@@ -159,7 +159,10 @@ import {
 } from '../web/spec-extension/adapters/request-cookies'
 import { HeadersAdapter } from '../web/spec-extension/adapters/headers'
 import { createServerInsertedHTML } from './server-inserted-html'
-import { getRequiredScripts } from './required-scripts'
+import {
+  getRequiredScripts,
+  type TurbopackRuntimeScriptProps,
+} from './required-scripts'
 import { addPathPrefix } from '../../shared/lib/router/utils/add-path-prefix'
 import { makeGetServerInsertedHTML } from './make-get-server-inserted-html'
 import {
@@ -2356,14 +2359,14 @@ function App<T>({
   reactServerStream: Readable | BinaryStreamOf<T>
   reactDebugStream: AnyStream | undefined
   debugEndTime: number | undefined
-  preinitScripts: () => void
+  preinitScripts: () => TurbopackRuntimeScriptProps | null
   ServerInsertedHTMLProvider: ComponentType<{
     children: JSX.Element
   }>
   images: RenderOpts['images']
   nonce?: string
 }): JSX.Element {
-  preinitScripts()
+  const turbopackRuntimeScript = preinitScripts()
   const response = ReactClient.use(
     getFlightStream<InitialRSCPayload>(
       reactServerStream,
@@ -2391,18 +2394,26 @@ function App<T>({
     require('../../shared/lib/head-manager-context.shared-runtime') as typeof import('../../shared/lib/head-manager-context.shared-runtime')
 
   return (
-    <HeadManagerContext.Provider
-      value={{
-        appDir: true,
-        nonce,
-      }}
-    >
-      <ImageConfigContext.Provider value={images ?? imageConfigDefault}>
-        <ServerInsertedHTMLProvider>
-          <AppRouter actionQueue={actionQueue} globalErrorState={response.G} />
-        </ServerInsertedHTMLProvider>
-      </ImageConfigContext.Provider>
-    </HeadManagerContext.Provider>
+    <>
+      {turbopackRuntimeScript !== null && (
+        <script async={true} {...turbopackRuntimeScript} />
+      )}
+      <HeadManagerContext.Provider
+        value={{
+          appDir: true,
+          nonce,
+        }}
+      >
+        <ImageConfigContext.Provider value={images ?? imageConfigDefault}>
+          <ServerInsertedHTMLProvider>
+            <AppRouter
+              actionQueue={actionQueue}
+              globalErrorState={response.G}
+            />
+          </ServerInsertedHTMLProvider>
+        </ImageConfigContext.Provider>
+      </HeadManagerContext.Provider>
+    </>
   )
   /* eslint-enable @next/internal/no-ambiguous-jsx -- React Client */
 }
@@ -2418,7 +2429,7 @@ function ErrorApp<T>({
   images,
 }: {
   reactServerStream: BinaryStreamOf<T>
-  preinitScripts: () => void
+  preinitScripts: () => TurbopackRuntimeScriptProps | null
   ServerInsertedHTMLProvider: ComponentType<{
     children: JSX.Element
   }>
@@ -2426,7 +2437,7 @@ function ErrorApp<T>({
   images: RenderOpts['images']
 }): JSX.Element {
   /* eslint-disable @next/internal/no-ambiguous-jsx -- React Client */
-  preinitScripts()
+  const turbopackRuntimeScript = preinitScripts()
   const response = ReactClient.use(
     getFlightStream<InitialRSCPayload>(
       reactServerStream,
@@ -2451,11 +2462,16 @@ function ErrorApp<T>({
   const actionQueue = createMutableActionQueue(initialState)
 
   return (
-    <ImageConfigContext.Provider value={images ?? imageConfigDefault}>
-      <ServerInsertedHTMLProvider>
-        <AppRouter actionQueue={actionQueue} globalErrorState={response.G} />
-      </ServerInsertedHTMLProvider>
-    </ImageConfigContext.Provider>
+    <>
+      {turbopackRuntimeScript !== null && (
+        <script async={true} {...turbopackRuntimeScript} />
+      )}
+      <ImageConfigContext.Provider value={images ?? imageConfigDefault}>
+        <ServerInsertedHTMLProvider>
+          <AppRouter actionQueue={actionQueue} globalErrorState={response.G} />
+        </ServerInsertedHTMLProvider>
+      </ImageConfigContext.Provider>
+    </>
   )
   /* eslint-enable @next/internal/no-ambiguous-jsx -- React Client */
 }
@@ -7315,7 +7331,7 @@ async function warmupClientModulesForStagedValidation(
           validationAbortSignal,
         ])
 
-  const preinitScripts = () => {}
+  const preinitScripts = () => null
   const { ServerInsertedHTMLProvider } = createServerInsertedHTML()
 
   let initialClientPrerenderStore: PrerenderStore
@@ -7506,7 +7522,7 @@ async function validateStaticShellAtStage(
     validationAbortSignal,
   ])
 
-  const preinitScripts = () => {}
+  const preinitScripts = () => null
   const { ServerInsertedHTMLProvider } = createServerInsertedHTML()
 
   const finalClientPrerenderStore: PrerenderStore = {
@@ -7986,7 +8002,7 @@ async function validateInstantConfigs(
       validationAbortSignal === undefined
         ? reactController.signal
         : AbortSignal.any([reactController.signal, validationAbortSignal])
-    const preinitScripts = () => {}
+    const preinitScripts = () => null
     const { ServerInsertedHTMLProvider } = createServerInsertedHTML()
 
     const { stream: serverStream, debugStream } =
@@ -10292,7 +10308,7 @@ async function prerenderToStream(
             reactServerStream={foreverStream}
             reactDebugStream={undefined}
             debugEndTime={undefined}
-            preinitScripts={() => {}}
+            preinitScripts={() => null}
             ServerInsertedHTMLProvider={ServerInsertedHTMLProvider}
             nonce={nonce}
             images={ctx.renderOpts.images}
@@ -10872,7 +10888,7 @@ async function prerenderToStream(
             <ErrorApp
               reactServerStream={foreverStream}
               ServerInsertedHTMLProvider={ServerInsertedHTMLProvider}
-              preinitScripts={() => {}}
+              preinitScripts={() => null}
               nonce={nonce}
               images={ctx.renderOpts.images}
             />,

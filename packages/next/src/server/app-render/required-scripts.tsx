@@ -12,6 +12,20 @@ import type { BootstrapScriptDescriptor } from 'react-dom/server'
  */
 const TURBOPACK_BOOTSTRAP_ATTRIBUTE = 'data-turbopack-bootstrap'
 
+/**
+ * Props for the Turbopack runtime's `<script async>`. The caller renders it
+ * instead of preinitializing it, because a rendered script can carry the
+ * bootstrap data attribute. React hoists it to the same place as the
+ * preinitialized scripts.
+ */
+export type TurbopackRuntimeScriptProps = {
+  src: string
+  integrity: string | undefined
+  nonce: string | undefined
+  crossOrigin: undefined | '' | 'anonymous' | 'use-credentials'
+  [TURBOPACK_BOOTSTRAP_ATTRIBUTE]: string
+}
+
 export function getRequiredScripts(
   buildManifest: BuildManifest,
   assetPrefix: string,
@@ -21,7 +35,7 @@ export function getRequiredScripts(
   nonce: string | undefined,
   pagePath: string,
   externalBrowserRuntime: boolean
-): [() => void, BootstrapScriptDescriptor[]] {
+): [() => TurbopackRuntimeScriptProps | null, BootstrapScriptDescriptor[]] {
   const files = (
     buildManifest.rootMainFilesTree?.[pagePath] || buildManifest.rootMainFiles
   ).map(encodeURIPath)
@@ -44,9 +58,9 @@ export function getRequiredScripts(
   }))
 
   // With the Turbopack bootstrap as data, every root main file is
-  // preinitialized and there are no `bootstrapScripts`: React can only attach
-  // data attributes to preinitialized scripts, and the file that starts the app
-  // is the runtime, which is last, not the first file.
+  // preinitialized or rendered and there are no `bootstrapScripts`: React can't
+  // attach data attributes to bootstrap scripts, and the file that starts the
+  // app is the runtime, which is last, not the first file.
   const bootstrapScripts: BootstrapScriptDescriptor[] = []
   if (turbopackBootstrapData === undefined) {
     const { src, integrity } = scripts.shift()!
@@ -55,20 +69,30 @@ export function getRequiredScripts(
     )
   }
 
+  // The runtime is rendered by the caller with its bootstrap data. Every other
+  // file is preinitialized.
+  const turbopackRuntime =
+    turbopackBootstrapData !== undefined ? scripts.pop()! : undefined
+
   const preinitScripts = () => {
     for (let i = 0; i < scripts.length; i++) {
-      const isTurbopackRuntime =
-        turbopackBootstrapData !== undefined && i === scripts.length - 1
       ReactDOM.preinit(scripts[i].src, {
         as: 'script',
         integrity: scripts[i].integrity,
         nonce,
         crossOrigin,
-        dataAttributes: isTurbopackRuntime
-          ? { [TURBOPACK_BOOTSTRAP_ATTRIBUTE]: turbopackBootstrapData }
-          : undefined,
       })
     }
+    return turbopackRuntime !== undefined &&
+      turbopackBootstrapData !== undefined
+      ? {
+          src: turbopackRuntime.src,
+          integrity: turbopackRuntime.integrity,
+          nonce,
+          crossOrigin,
+          [TURBOPACK_BOOTSTRAP_ATTRIBUTE]: turbopackBootstrapData,
+        }
+      : null
   }
 
   return [preinitScripts, bootstrapScripts]
