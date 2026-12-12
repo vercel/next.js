@@ -18,8 +18,19 @@ function isInAppDir(context: Rule.RuleContext) {
       // Normalize Windows separators.
       .replace(/\\/g, '/')
 
-    return (
-      pathFromRoot.startsWith('app/') || pathFromRoot.startsWith('src/app/')
+    if (pathFromRoot.startsWith('src/app/')) {
+      return true
+    }
+
+    if (!pathFromRoot.startsWith('app/')) {
+      return false
+    }
+
+    // A nested Pages Router project in a directory named `app` (linted from a
+    // parent dir without `settings.next.rootDir`) keeps its diagnostics.
+    const pathFromApp = pathFromRoot.slice('app/'.length)
+    return !(
+      pathFromApp.startsWith('pages/') || pathFromApp.startsWith('src/pages/')
     )
   })
 }

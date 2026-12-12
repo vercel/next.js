@@ -61,6 +61,10 @@ const appDirInvalid = [
   // Without `settings.next.rootDir`, a nested project's `app` dir isn't
   // recognized from a monorepo root, so the existing behavior is kept.
   'apps/web/app/layout.tsx',
+  // A nested Pages Router project in a directory named `app`, linted from a
+  // parent directory without `settings.next.rootDir`.
+  'app/pages/index.js',
+  'app/src/pages/index.js',
 ].map((pagesFilename) => ({
   code: pageWithGoogleFont,
   filename: pagesFilename,
