@@ -521,17 +521,25 @@ describe('CLI Usage', () => {
           config,
           'export default { experimental: { routeGraph: true } }'
         )
+        // The CI runner can resolve workspace packages outside this fixture.
+        // Leave the local package entry missing to exercise MODULE_NOT_FOUND
+        // even when a copy is available higher in Node's search path.
+        const localPackage = join(cwd, 'node_modules/@next/route-graph')
+        await fs.mkdir(localPackage, { recursive: true })
+        await fs.writeFile(
+          join(localPackage, 'package.json'),
+          JSON.stringify({ exports: './dist/index.js' })
+        )
         const missing = await next.runCommand(args, { cwd })
         expect(missing).toMatchObject({
           code: 1,
           stdout: '',
           stderr: expect.stringContaining('Install @next/route-graph'),
         })
-        const scope = join(cwd, 'node_modules', '@next')
-        await fs.mkdir(scope, { recursive: true })
+        await fs.rm(localPackage, { recursive: true })
         await fs.symlink(
           path.dirname(require.resolve('@next/route-graph/package.json')),
-          join(scope, 'route-graph'),
+          localPackage,
           'junction'
         )
         const result = await next.runCommand(args, { cwd })
