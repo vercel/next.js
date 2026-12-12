@@ -63,6 +63,7 @@ import type {
 } from './cache-key'
 import { createCacheKey as createPrefetchRequestKey } from './cache-key'
 import {
+  addFlightMarkerToUrlInOutputExportMode,
   getPathnameFromRequestURL,
   getRenderedPathname,
   getRenderedSearch,
@@ -2679,7 +2680,10 @@ export async function fetchSegmentPrefetchesUsingRuntimeRequest(
   }
 
   try {
-    const response = await fetchPrefetchResponse(url, headers)
+    const requestUrl = isOutputExportMode
+      ? addFlightMarkerToUrlInOutputExportMode(url)
+      : url
+    const response = await fetchPrefetchResponse(requestUrl, headers)
     if (!response || !response.ok || !response.body) {
       // Server responded with an error, or with a miss. We should still cache
       // the response, but we can try again after 10 seconds.
