@@ -104,6 +104,8 @@ The default, `'auto'`, and `'shell'` options prefetch the route's [App Shell](/d
 
 The `'navigation'` option also prefetches content deferred with [`await navigation()`](/docs/app/api-reference/functions/navigation). See [Prefetching deferred content for a likely navigation](/docs/app/api-reference/functions/navigation#prefetching-deferred-content-for-a-likely-navigation).
 
+Without [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), `router.prefetch(href, { kind: 'full' })` prefetches the full route (matching `<Link href={href} prefetch={true}>`), while `router.prefetch(href)` (or `kind: 'auto'`) stops at the nearest [`loading.js`](/docs/app/api-reference/file-conventions/loading) boundary for dynamic routes.
+
 ### `router.back()`
 
 ```ts
