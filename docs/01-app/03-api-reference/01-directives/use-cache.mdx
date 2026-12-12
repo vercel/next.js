@@ -20,7 +20,7 @@ The `use cache` directive allows you to mark a route, React component, or a func
 >
 > - To use cookies or headers, read them outside cached scopes and pass values as arguments. This is the preferred pattern.
 > - If the in-memory cache isn't sufficient for runtime data, [`'use cache: remote'`](/docs/app/api-reference/directives/use-cache-remote) allows platforms to provide a dedicated cache handler, though it requires a network roundtrip to check the cache and typically incurs platform fees.
-> - For compliance requirements or when you can't refactor to pass runtime data as arguments to a `use cache` scope, see [`'use cache: private'`](/docs/app/api-reference/directives/use-cache-private).
+> - If you intend to read runtime APIs like `cookies()`, `headers()`, or `searchParams` directly inside a cached scope—and accept that anything accessed there can become part of the cache key—see [`'use cache: private'`](/docs/app/api-reference/directives/use-cache-private).
 
 ## Usage
 
@@ -273,7 +273,7 @@ If the default in-memory cache isn't enough, or your provider does not store run
 > [!NOTE]
 > With the default in-memory handler, serverless instances are ephemeral, so entries may not be reused between requests, unlike with `use cache: remote`. In-memory entries are also lost on a new deploy, while entries in a durable cache handler can be reused. See [Persistence across deploys](/docs/app/api-reference/directives/use-cache-remote#persistence-across-deploys).
 
-Very rarely, for compliance requirements or when you can't refactor your code to pass runtime data as arguments to a `use cache` scope, you might need [`use cache: private`](/docs/app/api-reference/directives/use-cache-private).
+If you intentionally need to read `cookies()`, `headers()`, or `searchParams` directly inside a cached scope—for example, for compliance requirements or when refactoring to pass explicit arguments isn't practical—and accept that any runtime data accessed inside can become part of the cache key (potentially making keys coarser), use [`use cache: private`](/docs/app/api-reference/directives/use-cache-private).
 
 ### Draft Mode
 
