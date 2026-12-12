@@ -24,7 +24,7 @@ use crate::{
     module::Module,
     module_graph::{
         GraphTraversalAction, ModuleGraph,
-        chunk_group_info::{ChunkGroup, ChunkGroupKey},
+        chunk_group_info::{ChunkGroup, ChunkGroupIdentSet, ChunkGroupKey},
         module_batch::{ChunkableModuleOrBatch, ModuleBatch, ModuleBatchGroup, ModuleOrBatch},
         traced_di_graph::{TracedDiGraph, iter_neighbors_rev},
     },
@@ -395,6 +395,12 @@ pub async fn compute_module_batches(
     );
     let span = outer_span.clone();
     async move {
+        let module_graph_vc = module_graph.to_resolved().await?;
+        // Batches are keyed by chunk group identity rather than index, see `ModuleBatch::new`.
+        let ident_hashes = module_graph
+            .chunk_group_info()
+            .chunk_group_ident_hashes()
+            .await?;
         let chunk_group_info = module_graph.chunk_group_info().await?;
         let module_chunk_groups = chunk_group_info.module_chunk_groups.await?;
         let chunk_groups = chunk_group_info.chunk_groups.await?;
@@ -828,7 +834,12 @@ pub async fn compute_module_batches(
                         .into_iter()
                         .chain(modules)
                         .collect::<Box<[_]>>();
-                    let batch = ModuleBatch::new(modules, Some(pre_batch.chunk_groups.clone()));
+                    let chunk_group_ident = ChunkGroupIdentSet::from_bitset(
+                        module_graph_vc,
+                        &pre_batch.chunk_groups,
+                        &ident_hashes,
+                    )?;
+                    let batch = ModuleBatch::new(modules, Some(chunk_group_ident));
                     Ok(ModuleOrBatch::Batch(batch.to_resolved().await?))
                 } else {
                     Ok(ModuleOrBatch::Module(ResolvedVc::upcast(first)))
@@ -888,7 +899,9 @@ pub async fn compute_module_batches(
                 if items.len() == 1 {
                     anyhow::Ok(Either::Left(std::iter::empty()))
                 } else {
-                    let batch_group = ModuleBatchGroup::new(items.clone(), (*key).clone())
+                    let chunk_group_ident =
+                        ChunkGroupIdentSet::from_bitset(module_graph_vc, &key, &ident_hashes)?;
+                    let batch_group = ModuleBatchGroup::new(items.clone(), chunk_group_ident)
                         .to_resolved()
                         .await?;
                     Ok(Either::Right(
