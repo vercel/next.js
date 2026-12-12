@@ -2388,6 +2388,9 @@ function App<T>({
   const { HeadManagerContext } =
     require('../../shared/lib/head-manager-context.shared-runtime') as typeof import('../../shared/lib/head-manager-context.shared-runtime')
 
+  // The script slot is always present, even when it's empty, and the client
+  // mirrors it with `null` in client/app-index.tsx. Keep both shapes in sync,
+  // or `useId` values won't match during hydration.
   return (
     <>
       {turbopackRuntimeScript !== null && (

@@ -122,6 +122,13 @@ describe('turbopack-bootstrap-attribute', () => {
     }
 
     await browser.waitForElementByCss('#counter[data-hydrated="true"]')
+    // The client's `useId` matches the server's, so the runtime script the
+    // server renders next to the app tree didn't shift the tree shape.
+    expect(
+      await browser.elementByCss('#counter').getAttribute('data-client-id')
+    ).toBe(
+      await browser.elementByCss('#counter').getAttribute('data-server-id')
+    )
     await browser.elementByCss('#counter').click()
     await retry(async () => {
       expect(await browser.elementByCss('#counter').text()).toBe('1')

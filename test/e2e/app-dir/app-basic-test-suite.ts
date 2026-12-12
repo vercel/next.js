@@ -1946,7 +1946,17 @@ function runBootstrapTests({ next, isNextDev }: AppDirFixture) {
 
       // We assume a minimum of 2 scripts, webpack runtime + main-app
       expect($('script[async]').length).toBeGreaterThan(1)
-      expect($('body').find('script[async]').length).toBe(1)
+      const turbopackRuntimeScripts = $('script[data-turbopack-bootstrap]')
+      if (turbopackRuntimeScripts.length > 0) {
+        // With the Turbopack shared runtime, the runtime script carries the
+        // bootstrap in a data attribute and every root script is hoisted into
+        // the head, so there is no body bootstrap script.
+        expect(turbopackRuntimeScripts.length).toBe(1)
+        expect(turbopackRuntimeScripts.attr('async')).toBeDefined()
+        expect($('body').find('script[async]').length).toBe(0)
+      } else {
+        expect($('body').find('script[async]').length).toBe(1)
+      }
     })
 
     // This test is here to ensure that we don't accidentally turn CSP off
