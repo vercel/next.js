@@ -82,8 +82,9 @@ impl ChunkGroupIdent {
             Some((task, cell)) if cell == Self::cell_id() => {
                 // The `TaskInput` of a `TaskId` doesn't report transience, so a transient identity
                 // would make a persistent task depend on a transient one. Chunk group identities
-                // are created by `ChunkGroupInfo::chunk_group_idents`, a persistent task.
-                debug_assert!(
+                // are created by `ChunkGroupInfo::chunk_group_idents`, a persistent task. Checked
+                // in release builds too, since the check is cheap.
+                assert!(
                     !task.is_transient(),
                     "chunk group identities must be persistent"
                 );
