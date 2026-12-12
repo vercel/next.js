@@ -2292,7 +2292,13 @@ impl TurboTasksBackend {
         turbo_tasks: &TurboTasks<TurboTasksBackend>,
     ) {
         let mut ctx = self.execute_context(turbo_tasks);
-        let mut task = ctx.task(task_id, TaskDataCategory::All);
+        // Cancellation only happens during shutdown, and the task may already be gone by then:
+        // e.g. it was scheduled after the foreground jobs were drained and is only picked up once
+        // storage is being torn down. A task that is in neither memory nor persistent storage has
+        // no state to notify or update, so skip it instead of aborting the process.
+        let Some(mut task) = ctx.try_task(task_id, TaskDataCategory::All) else {
+            return;
+        };
         if let Some(in_progress) = task.take_in_progress() {
             match in_progress {
                 InProgressState::Scheduled {
