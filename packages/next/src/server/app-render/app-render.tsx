@@ -8790,8 +8790,14 @@ async function validateInstantConfigInBuildWithSample(
     }
 
     const createRequestStore = (): RequestStore => {
+      const validationSampleTracking = createValidationSampleTracking()
+
       // Create exhaustive request data from sample
-      const sampleCookies = createCookiesFromSample(sample.cookies, route)
+      const sampleCookies = createCookiesFromSample(
+        sample.cookies,
+        route,
+        validationSampleTracking
+      )
 
       // We don't have to bother initializing these, pages can't access them anyway,
       // we just need them because RequestStore requires them.
@@ -8801,7 +8807,8 @@ async function validateInstantConfigInBuildWithSample(
       const sampleHeaders = createHeadersFromSample(
         sample.headers,
         sample.cookies,
-        route
+        route,
+        validationSampleTracking
       )
 
       const draftMode = createDraftModeForValidation()
@@ -8821,7 +8828,7 @@ async function validateInstantConfigInBuildWithSample(
         draftMode,
         rootParams: sampleRootParams,
         validationSamples,
-        validationSampleTracking: createValidationSampleTracking(),
+        validationSampleTracking,
         // This will be set when rendering
         resumeDataCache: null,
         stagedRendering: null,

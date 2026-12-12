@@ -59,16 +59,21 @@ function getExpectedSampleTracking(): InstantValidationSampleTracking {
   return validationSampleTracking
 }
 
-export function trackMissingSampleError(error: InstantValidationError): void {
-  const validationSampleTracking = getExpectedSampleTracking()
-  validationSampleTracking.missingSampleErrors.push(error)
+export function trackMissingSampleError(
+  error: InstantValidationError,
+  validationSampleTracking?: InstantValidationSampleTracking
+): void {
+  const resolvedTracking =
+    validationSampleTracking ?? getExpectedSampleTracking()
+  resolvedTracking.missingSampleErrors.push(error)
 }
 
 export function trackMissingSampleErrorAndThrow(
-  error: InstantValidationError
+  error: InstantValidationError,
+  validationSampleTracking?: InstantValidationSampleTracking
 ): never {
   // TODO(instant-validation-build): this should abort the render
-  trackMissingSampleError(error)
+  trackMissingSampleError(error, validationSampleTracking)
   throw error
 }
 
@@ -79,7 +84,8 @@ export function trackMissingSampleErrorAndThrow(
  */
 export function createCookiesFromSample(
   sampleCookies: InstantSample['cookies'],
-  route: string
+  route: string,
+  validationSampleTracking?: InstantValidationSampleTracking
 ): ReadonlyRequestCookies {
   const declaredNames = new Set<string>()
 
@@ -102,7 +108,8 @@ export function createCookiesFromSample(
         const wrappedMethod: typeof originalMethod = function (name) {
           if (!declaredNames.has(name)) {
             trackMissingSampleErrorAndThrow(
-              createMissingCookieSampleError(route, name)
+              createMissingCookieSampleError(route, name),
+              validationSampleTracking
             )
           }
           return originalMethod.call(target, name)
@@ -128,7 +135,8 @@ export function createCookiesFromSample(
 
           if (!declaredNames.has(name)) {
             trackMissingSampleErrorAndThrow(
-              createMissingCookieSampleError(route, name)
+              createMissingCookieSampleError(route, name),
+              validationSampleTracking
             )
           }
           return originalMethod.call(target, name)
@@ -163,7 +171,8 @@ function createMissingCookieSampleError(
 export function createHeadersFromSample(
   rawSampleHeaders: InstantSample['headers'],
   sampleCookies: InstantSample['cookies'],
-  route: string
+  route: string,
+  validationSampleTracking?: InstantValidationSampleTracking
 ): ReadonlyHeaders {
   // If we have cookie samples, add a `cookie` header to match.
   // Accessing it will be implicitly allowed by the proxy --
@@ -208,7 +217,8 @@ export function createHeadersFromSample(
                 `Route "${route}" accessed header "${name}" which is not defined in the \`unstable_samples\` ` +
                   `of \`instant\`. Add it to the sample's \`headers\` array, ` +
                   `or \`["${name}", null]\` if it should be absent.`
-              )
+              ),
+              validationSampleTracking
             )
           }
           // typescript can't reconcile a union of functions with a union of return types,
