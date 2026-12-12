@@ -100,6 +100,8 @@ export class AdaptiveWorkerSession {
   }
 
   private capacity(): number {
+    // Don't put unrelated pages at risk if this retry crashes again.
+    if (this.runningIsolated) return 0
     return this.controller.acceptable(
       this.running,
       this.queue.length,

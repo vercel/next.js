@@ -201,6 +201,24 @@ describe('runAdaptiveStaticGeneration', () => {
     expect(rendered.sort()).toEqual(paths.map((p) => p.path).sort())
   })
 
+  it('packs short routes without losing placement or overfilling the tail', async () => {
+    const workers = [new FakeWorker(0), new FakeWorker(1)]
+    const paths = exportPaths(30).map(({ path }) => ({ path, page: path }))
+    const batches: AdaptiveTaskInput[][] = []
+    const { promise } = run(workers, paths, {
+      callStep(slot, input) {
+        if (input.submit.length) batches.push(input.submit)
+        return workers[slot].step(input)
+      },
+    })
+    expect((await promise).map((r) => r.path)).toEqual(paths.map((p) => p.path))
+    expect(batches[0]).toHaveLength(5)
+    expect(batches.at(-1)).toHaveLength(1)
+    for (const task of batches.flat()) {
+      expect(task.placement).toBe(`claim:${task.exportPath.page}`)
+    }
+  })
+
   it('spreads a run of slow pages across workers', async () => {
     // Preserve the relative render times regardless of the host's timer
     // resolution or how long the test process is descheduled.
@@ -407,6 +425,21 @@ describe('runAdaptiveStaticGeneration', () => {
       .flatMap((w) => w.rendered)
       .filter((r) => r.placement === 'retry-after-crashed')
     expect(retried.map((r) => r.path)).toContain('/p/7')
+  })
+
+  it('advertises no capacity while an isolated retry is running', async () => {
+    const worker = new FakeWorker(0)
+    const step = worker.step({
+      sessionId: 'retry',
+      session: {} as AdaptiveSessionInput,
+      phase: 'initial',
+      slot: 0,
+      submit: [{ id: 0, exportPath: exportPaths(1)[0], isolate: true }],
+      wait: 'capacity',
+      limits: { maxConcurrency: 8, rssLimit: undefined },
+    })
+    expect(worker.session!.status().capacity).toBe(0)
+    expect((await step).status.capacity).toBeGreaterThan(0)
   })
 
   it('fails the build when a page keeps crashing workers', async () => {
