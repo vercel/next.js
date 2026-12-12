@@ -22,6 +22,7 @@ describe('next check', () => {
     expect(result.code).toBe(1)
     expect(result.cliOutput).toMatch(/✓ \/ {2}200/)
     expect(result.cliOutput).toMatch(/✓ \/streaming {2}200/)
+    expect(result.cliOutput).not.toContain('Route source (')
     // A blocking route answers 200: only dev validation reports it.
     expect(result.cliOutput).toMatch(/✗ \/blocking {2}200/)
     expect(result.cliOutput).toContain(
@@ -37,28 +38,6 @@ describe('next check', () => {
     expect(result.cliOutput).toMatch(
       /Use next build when you need a production build/
     )
-  })
-
-  it('prints the matching install command before starting graph mode without the package', async () => {
-    const result = await next.runCommand([
-      'check',
-      '/streaming',
-      '--route',
-      'graph',
-      '--url',
-      'http://127.0.0.1:1',
-    ])
-    expect(result.code).toBe(1)
-    expect(result.cliOutput).toContain('install @next/route-graph in this app')
-    expect(result.cliOutput).toMatch(
-      /(?:install --save-dev|add --dev) (?:https:\/\/\S+\/|)@next\/route-graph/
-    )
-  })
-
-  it('rejects graph mode with the whole-app check', async () => {
-    const result = await next.runCommand(['check', '--all', '--route', 'graph'])
-    expect(result.code).toBe(1)
-    expect(result.cliOutput).toMatch(/cannot be used with/)
   })
 
   it('without a route, says what to pass and when a production build is useful', async () => {
@@ -82,10 +61,11 @@ describe('next check', () => {
     ])
 
     expect(result.code).toBe(1)
-    expect(JSON.parse(result.cliOutput).routes).toEqual([
+    expect(JSON.parse(result.cliOutput).routes).toMatchObject([
       { route: '/streaming', status: 200, errors: [] },
       {
         route: '/throws',
+        source: { files: ['app/throws/page.tsx'] },
         status: 500,
         errors: [{ name: 'Error', message: 'Thrown while rendering' }],
       },
@@ -93,10 +73,11 @@ describe('next check', () => {
     ])
   })
 
-  it('checks one route and reports it as JSON', async () => {
+  it('skips source analysis with --no-graph', async () => {
     const result = await next.runCommand([
       'check',
       '/streaming',
+      '--no-graph',
       '--no-browser',
       '--json',
     ])
@@ -122,7 +103,7 @@ describe('next check', () => {
     ])
 
     expect(result.code).toBe(0)
-    expect(JSON.parse(result.cliOutput).routes).toEqual([
+    expect(JSON.parse(result.cliOutput).routes).toMatchObject([
       { route: '/users/1', status: 200, errors: [] },
     ])
   })
@@ -208,7 +189,7 @@ describe('next check', () => {
       result.cliOutput.slice(result.cliOutput.indexOf('{'))
     )
     expect(output.otherErrors).toEqual([])
-    expect(output.routes).toEqual([
+    expect(output.routes).toMatchObject([
       { route: '/streaming', status: 200, errors: [] },
       {
         route: '/rewritten',
@@ -228,24 +209,7 @@ describe('next check', () => {
       /- \/moved {2}307 redirects to \/streaming, not checked/
     )
     expect(result.cliOutput).not.toMatch(/✓ \/moved/)
-  })
-})
-
-describe('next check with the optional route graph', () => {
-  const { next } = nextTestSetup({
-    files: path.join(__dirname, 'fixture'),
-    dependencies: { '@next/route-graph': 'workspace:*' },
-  })
-
-  it('uses the regular check unless the graph view is requested', async () => {
-    const result = await next.runCommand([
-      'check',
-      '/streaming',
-      '--no-browser',
-      '--json',
-    ])
-    expect(result.code).toBe(0)
-    expect(JSON.parse(result.cliOutput).routes[0]).not.toHaveProperty('source')
+    expect(result.cliOutput).not.toContain('Route source (')
   })
 
   it('includes source sites on a passing route and resolves a concrete dynamic path', async () => {
@@ -253,8 +217,6 @@ describe('next check with the optional route graph', () => {
       'check',
       '/streaming',
       '/users/1',
-      '--route',
-      'graph',
       '--no-browser',
       '--json',
     ])

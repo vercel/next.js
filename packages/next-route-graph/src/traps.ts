@@ -295,7 +295,7 @@ class Trace {
   }
 }
 
-export function traceRoute(
+export function traceRoutes(
   root: string,
   manifest: RouteManifest,
   pages: RouteManifest['entries']
@@ -320,28 +320,36 @@ export function traceRoute(
         if (dir === app) break
       }
     }
-    return { file, segments }
+    return { route: page.route, file, segments }
   })
   const roots = chains.flatMap(({ file, segments }) => [
     file,
     ...segments.flatMap((s) => (s.layout ? [s.layout] : [])),
   ])
-  const trace = new Trace(new SourceProject(root, manifest, roots))
-  for (const { file, segments } of chains) {
+  const project = new SourceProject(root, manifest, [...new Set(roots)])
+  const traces = new Map<string, Trace>()
+  for (const { route, file, segments } of chains) {
+    const pageTrace = traces.get(route) ?? new Trace(project)
+    traces.set(route, pageTrace)
     const next = (i: number, depth: number) => {
       if (i === segments.length) {
-        return trace.segment(file, 'page', depth, new Map())
+        return pageTrace.segment(file, 'page', depth, new Map())
       }
       const { layout, loading, slot } = segments[i]
       const contents: Render = (level) => {
-        if (loading) trace.loading(loading, level)
+        if (loading) pageTrace.loading(loading, level)
         next(i + 1, level + (loading ? 1 : 0))
       }
       if (layout) {
-        trace.segment(layout, 'layout', depth, new Map([[slot, [contents]]]))
+        pageTrace.segment(
+          layout,
+          'layout',
+          depth,
+          new Map([[slot, [contents]]])
+        )
       } else contents(depth)
     }
     next(0, 0)
   }
-  return trace.rows
+  return new Map(Array.from(traces, ([route, trace]) => [route, trace.rows]))
 }

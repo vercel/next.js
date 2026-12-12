@@ -1335,6 +1335,9 @@ importers:
       '@next/env':
         specifier: workspace:*
         version: link:../next-env
+      '@next/route-graph':
+        specifier: workspace:*
+        version: link:../next-route-graph
       '@next/safe-image-optimization':
         specifier: 0.0.5
         version: 0.0.5
@@ -1468,9 +1471,6 @@ importers:
       '@next/react-refresh-utils':
         specifier: workspace:*
         version: link:../react-refresh-utils
-      '@next/route-graph':
-        specifier: workspace:*
-        version: link:../next-route-graph
       '@next/swc':
         specifier: workspace:*
         version: link:../next-swc

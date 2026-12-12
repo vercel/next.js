@@ -23,7 +23,7 @@ import { printAndExit } from '../server/lib/utils'
 import { bold, green, red, yellow } from '../lib/picocolors'
 
 export type NextCheckOptions = {
-  route?: 'graph'
+  graph?: boolean
   url?: string
   json?: boolean
   browser?: boolean
@@ -110,12 +110,6 @@ export async function nextCheck(
     )
   }
   const projectDir = getProjectDir(directory)
-  const traceRouteSource =
-    options.route === 'graph'
-      ? await (
-          await import('./next-check-route-source.js')
-        ).prepareRouteSource(projectDir)
-      : undefined
   let started: ChildProcess | undefined
   let devServerUrl = options.url
     ? parseUrl(options.url)
@@ -135,6 +129,7 @@ export async function nextCheck(
     devServerUrl = await waitForDevServer(projectDir, started)
   }
 
+  const pagesToTrace: RouteResult[] = []
   let result: CheckResult
   try {
     result = await checkRoutes(
@@ -142,19 +137,27 @@ export async function nextCheck(
       options.all ? undefined : routes,
       started ? 'started' : 'running',
       path.dirname(await lockfilePath(projectDir)),
-      options.browser === false ? null : findBrowser(projectDir)
+      options.browser === false ? null : findBrowser(projectDir),
+      pagesToTrace
     )
   } finally {
     started?.kill()
   }
 
-  if (traceRouteSource) {
+  if (options.graph !== false && !options.all && pagesToTrace.length) {
     try {
       // An explicit URL can point to a different project. Only pair a local
       // source tree with the dev server identified by its own lockfile.
       const local = options.url ? await findDevServer(projectDir) : devServerUrl
       if (local && sameDevServer(local, devServerUrl)) {
-        await traceRouteSource(result.routes, () => projectConfig(projectDir))
+        const { attachRouteSource } = await import(
+          './next-check-route-source.js'
+        )
+        await attachRouteSource(
+          projectDir,
+          pagesToTrace,
+          await projectConfig(projectDir)
+        )
       } else {
         result.sourceNote =
           'Route source requires the dev server for this local project.'
@@ -179,7 +182,8 @@ async function checkRoutes(
   devServer: CheckResult['devServer'],
   distDir: string,
   /** `null`: not asked for. `undefined`: none found. */
-  browser: string | null | undefined
+  browser: string | null | undefined,
+  pagesToTrace: RouteResult[]
 ): Promise<CheckResult> {
   const routes = only ?? (await listRoutes(devServerUrl))
   const request = async (pathname: string) => {
@@ -199,7 +203,9 @@ async function checkRoutes(
           response.status >= 300 && response.status < 400
             ? response.headers.get('location')
             : null
-        return { status: response.status, location }
+        const isPage =
+          response.headers.get('content-type')?.split(';')[0] === 'text/html'
+        return { status: response.status, location, isPage }
       },
       () => null
     )
@@ -250,6 +256,8 @@ async function checkRoutes(
     // A redirect answers without rendering the route: say where it went
     // instead of reporting a page nobody looked at as passed.
     if (response?.location) result.redirect = response.location
+    else if (response?.isPage && response.status !== 404)
+      pagesToTrace.push(result)
     results.push(result)
     requests.push({ result, started })
   }
@@ -787,7 +795,11 @@ function printResult(result: CheckResult) {
           `      ${read.site} at ${read.location}${read.boundary ? ' under Suspense at ' + read.boundary : ''}`
         )
       }
-      if (r.source.more) console.log('      Additional source sites omitted.')
+      if (r.source.more) {
+        console.log(
+          '      More reads: run next graph traps with the route pattern shown above.'
+        )
+      }
     }
   }
   if (result.sourceNote) console.log(result.sourceNote)

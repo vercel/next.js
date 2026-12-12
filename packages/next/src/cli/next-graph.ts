@@ -1,4 +1,3 @@
-import { createRequire } from 'node:module'
 import { join, relative } from 'node:path'
 
 import { findPagesDir } from '../lib/find-pages-dir'
@@ -8,18 +7,6 @@ import { discoverRoutes } from '../build/route-discovery'
 import loadConfig from '../server/config'
 import type { NextConfigComplete } from '../server/config-shared'
 import { PHASE_DEVELOPMENT_SERVER } from '../shared/lib/constants'
-
-export function resolveRouteGraph(dir: string) {
-  const projectRequire = createRequire(join(dir, 'package.json'))
-  let entry: string
-  try {
-    entry = projectRequire.resolve('@next/route-graph')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'MODULE_NOT_FOUND') return
-    throw error
-  }
-  return projectRequire(entry) as typeof import('@next/route-graph')
-}
 
 export async function discoverGraphRoutes(
   dir: string,
@@ -70,14 +57,7 @@ export async function nextGraph(
   json: boolean
 ) {
   const dir = process.cwd()
-  const graph = resolveRouteGraph(dir)
-  if (!graph) {
-    console.error(
-      'Install @next/route-graph as a dev dependency matching your next version to use next graph.'
-    )
-    process.exitCode = 1
-    return
-  }
+  const graph = await import('@next/route-graph')
   const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, dir, {
     silent: true,
   })

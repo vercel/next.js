@@ -1,6 +1,6 @@
 # @next/route-graph
 
-Inspect route source from the Next.js CLI. Install `@next/route-graph` as a development dependency at the same version as `next`, then run the queries from the app directory.
+Inspect route source from the Next.js CLI. Next.js includes the matching graph engine. Run queries from the app directory.
 
 | Command                                                | What it shows                                                                                                                                                                                     |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -9,7 +9,7 @@ Inspect route source from the Next.js CLI. Install `@next/route-graph` as a deve
 | `next graph callers 'lib/products.ts#getProduct'`      | Locations that directly call the function or render the component, including imports under another name.                                                                                          |
 | `next graph peers 'app/products/card.tsx#ProductCard'` | Other functions that call or render the same project definitions, ordered by the number of shared definitions.                                                                                    |
 
-With `next check /products/42 --route graph`, a targeted route check also reports the page file and up to four data reads with their enclosing Suspense boundaries.
+A targeted check such as `next check /products/42` includes the page file and up to four data reads with their enclosing Suspense boundaries. Pass `--no-graph` for runtime diagnostics alone. Whole-app checks skip source analysis.
 
 Add `--json` to any query for rows with project-relative source locations. An empty result means the scan found no matching sites.
 

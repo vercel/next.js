@@ -49,8 +49,8 @@ export async function queryRouteGraph(
         'Expected a page pattern from next graph routes, e.g. /products/[id].'
       )
     }
-    const { traceRoute } = await import('./traps')
-    return traceRoute(root, manifest, pages)
+    const results = await tracePageRoutes(root, manifest, pages)
+    return results.get(pages[0].route)!
   }
   if (query !== 'callers' && query !== 'peers') {
     throw new Error('Unknown graph query: ' + query)
@@ -60,6 +60,16 @@ export async function queryRouteGraph(
   }
   const { SourceProject } = await import('./project')
   return new SourceProject(root, manifest).related(query, target)
+}
+
+// Build one TypeScript program for all named pages and their imports.
+export async function tracePageRoutes(
+  root: string,
+  manifest: RouteManifest,
+  pages: RouteManifest['entries']
+): Promise<Map<string, GraphRow[]>> {
+  const { traceRoutes } = await import('./traps')
+  return traceRoutes(root, manifest, pages)
 }
 
 export function formatGraph(rows: GraphRow[]) {
