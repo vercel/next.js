@@ -574,21 +574,16 @@ pub(crate) async fn custom_evaluate(
     // worker. So we retry picking workers from the pools until we succeed
     // sending the job.
 
-    let operation = FutureRetry::new(
-        async || {
-            let mut operation = pool.operation().await?;
-            operation
-                .send(Bytes::from(serde_json::to_vec(
-                    &EvalJavaScriptOutgoingMessage::Evaluate { args },
-                )?))
-                .await?;
-            Ok(operation)
-        },
+    let evaluate_message = Bytes::from(serde_json::to_vec(
+        &EvalJavaScriptOutgoingMessage::Evaluate { args },
+    )?);
+    let evaluation = FutureRetry::new(
+        async || start_evaluation(pool.operation().await?, evaluate_message.clone()).await,
         PoolErrorHandler,
     )
     .await;
-    let mut operation = match operation {
-        Ok((operation, _)) => operation,
+    let mut evaluation = match evaluation {
+        Ok((evaluation, _)) => evaluation,
         Err((err, _)) => {
             if WorkerExitedError::is_in(&err) {
                 // The attempts ran out, and the last one got a worker that exited before the
@@ -601,15 +596,12 @@ pub(crate) async fn custom_evaluate(
         }
     };
 
-    // The evaluation sent an initial intermediate value without completing. We'll
-    // need to spawn a new thread to continually pull data out of the process,
-    // and ferry that along.
-    let result = pull_operation(&mut operation, &pool, &evaluate_context, &mut state).await?;
+    let result = pull_operation(&mut evaluation, &pool, &evaluate_context, &mut state).await?;
 
     evaluate_context.finish(state, &pool).await?;
 
     if kill {
-        operation.wait_or_kill().await?;
+        evaluation.operation.wait_or_kill().await?;
     }
 
     Ok(Vc::cell(result.map(RcStr::from)))
@@ -822,10 +814,53 @@ async fn send_reply(operation: &mut dyn Operation, reply: Bytes) -> Result<Reply
     }
 }
 
+/// An evaluation that is being sent to a worker, or that runs in it. Unless the worker's evaluation
+/// ended, the worker isn't reused once this is dropped: it could have received part of the evaluate
+/// message, still be running the evaluation, or wait for the reply to a request, and later
+/// evaluations sent to it would wait behind it or receive its messages.
+pub(crate) struct EvaluationInFlight {
+    operation: Box<dyn Operation>,
+    /// Whether the worker's reuse was decided: its evaluation ended, or its reuse was disallowed.
+    settled: bool,
+}
+
+impl EvaluationInFlight {
+    /// Disallows the reuse of the worker.
+    fn discard(&mut self) {
+        self.operation.disallow_reuse();
+        self.settled = true;
+    }
+}
+
+impl Drop for EvaluationInFlight {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.operation.disallow_reuse();
+        }
+    }
+}
+
+/// Sends the evaluate message to the operation's worker.
+pub(crate) async fn start_evaluation(
+    operation: Box<dyn Operation>,
+    evaluate_message: Bytes,
+) -> Result<EvaluationInFlight> {
+    let mut evaluation = EvaluationInFlight {
+        operation,
+        settled: false,
+    };
+    evaluation.operation.send(evaluate_message).await?;
+    Ok(evaluation)
+}
+
 /// Repeatedly pulls from the Operation until we receive a
 /// value/error/end.
-async fn pull_operation<T: EvaluateContext>(
-    operation: &mut Box<dyn Operation>,
+///
+/// The worker is reused when it sent the end of its evaluation. After an error or a crash, its
+/// reuse is disallowed. When this returns an error or is canceled, the worker isn't reused once the
+/// evaluation is dropped.
+pub(crate) async fn pull_operation<T: EvaluateContext>(
+    evaluation: &mut EvaluationInFlight,
     pool: &EvaluatePool,
     evaluate_context: &T,
     state: &mut T::State,
@@ -833,12 +868,12 @@ async fn pull_operation<T: EvaluateContext>(
     let _guard = duration_span!("Node.js evaluation", blocking = false);
 
     loop {
-        let recv_result = operation.recv().await;
+        let recv_result = evaluation.operation.recv().await;
         let bytes = match recv_result {
             Ok(bytes) => bytes,
             Err(err) => {
                 emit_operation_failure(evaluate_context, &err, pool).await?;
-                operation.disallow_reuse();
+                evaluation.discard();
                 return Ok(None);
             }
         };
@@ -848,16 +883,19 @@ async fn pull_operation<T: EvaluateContext>(
             EvalJavaScriptIncomingMessage::Error(error) => {
                 evaluate_context.emit_error(error, pool).await?;
                 // Do not reuse the process in case of error
-                operation.disallow_reuse();
+                evaluation.discard();
                 // Issue emitted, we want to break but don't want to return an error
                 return Ok(None);
             }
             EvalJavaScriptIncomingMessage::Crash { message } => {
                 emit_crash(evaluate_context, pool, &message).await?;
-                operation.disallow_reuse();
+                evaluation.discard();
                 return Ok(None);
             }
-            EvalJavaScriptIncomingMessage::End { data } => return Ok(data),
+            EvalJavaScriptIncomingMessage::End { data } => {
+                evaluation.settled = true;
+                return Ok(data);
+            }
             EvalJavaScriptIncomingMessage::Info { data } => {
                 evaluate_context
                     .info(state, serde_json::from_value(data)?, pool)
@@ -880,10 +918,12 @@ async fn pull_operation<T: EvaluateContext>(
                     },
                 };
                 let reply = Bytes::from(serde_json::to_vec(&reply)?);
-                if let ReplySent::WorkerExited(err) = send_reply(&mut **operation, reply).await? {
+                if let ReplySent::WorkerExited(err) =
+                    send_reply(&mut *evaluation.operation, reply).await?
+                {
                     // The worker exited while we answered its request: fail like a receive.
                     emit_operation_failure(evaluate_context, &err, pool).await?;
-                    operation.disallow_reuse();
+                    evaluation.discard();
                     return Ok(None);
                 }
             }
@@ -1027,7 +1067,13 @@ impl Issue for EvaluationIssue {
 
 #[cfg(test)]
 mod tests {
-    use std::process::ExitStatus;
+    use std::{
+        process::ExitStatus,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
 
     use anyhow::{Result, anyhow};
     use bytes::Bytes;
@@ -1035,7 +1081,7 @@ mod tests {
 
     use super::{
         EvalJavaScriptOutgoingMessage, MAX_ATTEMPTS, Operation, PoolErrorHandler, ReplySent,
-        WorkerExitedError, send_reply,
+        WorkerExitedError, send_reply, start_evaluation,
     };
 
     fn worker_exited() -> anyhow::Error {
@@ -1130,6 +1176,46 @@ mod tests {
         };
         let err = send_reply(&mut operation, reply(None)).await.unwrap_err();
         assert!(!WorkerExitedError::is_in(&err));
+    }
+
+    /// An operation whose send never completes, recording whether its worker's reuse was
+    /// disallowed.
+    struct PendingSend {
+        reuse_disallowed: Arc<AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl Operation for PendingSend {
+        async fn recv(&mut self) -> Result<Bytes> {
+            unreachable!()
+        }
+
+        async fn send(&mut self, _data: Bytes) -> Result<()> {
+            std::future::pending().await
+        }
+
+        async fn wait_or_kill(&mut self) -> Result<ExitStatus> {
+            unreachable!()
+        }
+
+        fn disallow_reuse(&mut self) {
+            self.reuse_disallowed.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// When the evaluation is dropped while the evaluate message is sent, the worker could have
+    /// received part of it, so it isn't reused.
+    #[tokio::test]
+    async fn an_evaluation_dropped_while_it_is_sent_disallows_reuse() {
+        let reuse_disallowed = Arc::default();
+        let operation = Box::new(PendingSend {
+            reuse_disallowed: Arc::clone(&reuse_disallowed),
+        });
+        let mut start = Box::pin(start_evaluation(operation, Bytes::new()));
+        assert!(futures::poll!(start.as_mut()).is_pending());
+        assert!(!reuse_disallowed.load(Ordering::SeqCst));
+        drop(start);
+        assert!(reuse_disallowed.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
