@@ -43,6 +43,43 @@ const cachedGetUrlFromAppDirectory = memoize(getUrlFromAppDirectory)
 
 const url = 'https://nextjs.org/docs/messages/no-html-link-for-pages'
 
+const nextConfigFiles = [
+  'next.config.js',
+  'next.config.cjs',
+  'next.config.mjs',
+  'next.config.ts',
+]
+
+/**
+ * Reads `pageExtensions` from the project's Next.js config, so files such as
+ * `about.page.tsx` count as pages when `pageExtensions` includes `page.tsx`.
+ * Returns `undefined` (keeping the default extensions) when the config is
+ * missing, cannot be loaded synchronously (e.g. ESM or TypeScript), or does
+ * not declare `pageExtensions`.
+ */
+function getPageExtensions(rootDir: string): string[] | undefined {
+  for (const file of nextConfigFiles) {
+    const configPath = path.join(rootDir, file)
+    if (!fs.existsSync(configPath)) continue
+    try {
+      const loaded = require(configPath)
+      const config = loaded?.default ?? loaded
+      const extensions = config?.pageExtensions
+      if (
+        Array.isArray(extensions) &&
+        extensions.length > 0 &&
+        extensions.every((ext) => typeof ext === 'string')
+      ) {
+        return extensions
+      }
+    } catch {
+      // Fall back to the default extensions instead of failing the lint run.
+    }
+    return undefined
+  }
+  return undefined
+}
+
 // Resolve direct constants first, then the first parameter of an inline map
 // callback over a static array. Unknown values are left to runtime.
 function getHrefValues(node: Rule.Node, sourceCode: SourceCode): unknown[] {
@@ -174,7 +211,14 @@ export default defineRule({
       return {}
     }
 
-    const pageUrls = cachedGetUrlFromPagesDirectories('/', foundPagesDirs)
+    const pageExtensions = rootDirs
+      .map((dir) => getPageExtensions(dir))
+      .find((extensions) => extensions !== undefined)
+    const pageUrls = cachedGetUrlFromPagesDirectories(
+      '/',
+      foundPagesDirs,
+      pageExtensions
+    )
     const appDirUrls = cachedGetUrlFromAppDirectory('/', foundAppDirs)
     const allUrlRegex = [...pageUrls, ...appDirUrls]
 

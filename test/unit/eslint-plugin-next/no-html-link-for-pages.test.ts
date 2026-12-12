@@ -10,6 +10,7 @@ const withCustomPagesDir = path.join(__dirname, 'with-custom-pages-dir')
 const withNestedPagesDir = path.join(__dirname, 'with-nested-pages-dir')
 const withoutPagesDir = path.join(__dirname, 'without-pages-dir')
 const withAppDir = path.join(__dirname, 'with-app-dir')
+const withPageExtensionsDir = path.join(__dirname, 'with-page-extensions')
 
 const linters = {
   withoutPages: new Linter({
@@ -26,6 +27,10 @@ const linters = {
   }),
   withCustomPages: new Linter({
     cwd: withCustomPagesDir,
+    configType: 'eslintrc',
+  }),
+  withPageExtensions: new Linter({
+    cwd: withPageExtensionsDir,
     configType: 'eslintrc',
   }),
 }
@@ -622,5 +627,37 @@ describe('no-html-link-for-pages', function () {
       report.message,
       'Do not use an `<a>` element to navigate to `/photo/1/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
     )
+  })
+
+  describe('pageExtensions from next.config.js', function () {
+    const linkTo = (href: string) => `
+      export class Blah extends Component {
+        render() {
+          return (
+            <div>
+              <a href='${href}'>Link</a>
+            </div>
+          );
+        }
+      }`
+
+    it('flags links to pages matching a custom pageExtensions entry', function () {
+      const reports = linters.withPageExtensions.verify(
+        linkTo('/about'),
+        linterConfig,
+        { filename: 'foo.js' }
+      )
+      assert.equal(reports.length, 1)
+      assert.equal(reports[0].ruleId, 'no-html-link-for-pages')
+    })
+
+    it('does not treat files outside pageExtensions as pages', function () {
+      const reports = linters.withPageExtensions.verify(
+        linkTo('/helper'),
+        linterConfig,
+        { filename: 'foo.js' }
+      )
+      assert.deepEqual(reports, [])
+    })
   })
 })
