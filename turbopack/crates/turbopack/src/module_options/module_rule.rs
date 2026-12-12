@@ -324,8 +324,7 @@ impl ConfiguredModuleType {
             }
             ConfiguredModuleType::Json => {
                 return generated(
-                    // TODO: can we switch this to `new_esm`?
-                    ResolvedVc::upcast(JsonSourceTransform::new_cjs().to_resolved().await?),
+                    ResolvedVc::upcast(JsonSourceTransform::new().to_resolved().await?),
                     SpecifiedModuleType::CommonJs,
                 )
                 .await;

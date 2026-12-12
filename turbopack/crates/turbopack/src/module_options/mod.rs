@@ -472,6 +472,18 @@ impl ModuleOptions {
         // JavaScript or following references introduced by the source transforms.
         let is_only_tracing = !analyze_mode.is_codegen;
 
+        // Plain `.json` imports and `type: 'json'` imports must create the same module.
+        let json_effects = if is_only_tracing {
+            vec![ModuleRuleEffect::ModuleType(ModuleType::Raw)]
+        } else {
+            vec![
+                ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![ResolvedVc::upcast(
+                    JsonSourceTransform::new().to_resolved().await?,
+                )])),
+                ModuleRuleEffect::ModuleType(cjs_module_type.clone()),
+            ]
+        };
+
         // Import attribute rules (bytes/text) must come BEFORE config rules.
         // Import attributes have a stronger API contract - they're explicit in the source code
         // and should override any file-pattern-based config rules.
@@ -712,17 +724,7 @@ impl ModuleOptions {
                 RuleCondition::ReferenceType(ReferenceTypeCondition::EcmaScriptModules(Some(
                     EcmaScriptModulesReferenceSubType::ImportWithType("json".into()),
                 ))),
-                if is_only_tracing {
-                    vec![ModuleRuleEffect::ModuleType(ModuleType::Raw)]
-                } else {
-                    vec![
-                        ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![
-                            // Use spec-compliant ESM for import attributes
-                            ResolvedVc::upcast(JsonSourceTransform::new_esm().to_resolved().await?),
-                        ])),
-                        ModuleRuleEffect::ModuleType(esm_module_type.clone()),
-                    ]
-                },
+                json_effects.clone(),
             ),
         ]);
 
@@ -733,17 +735,7 @@ impl ModuleOptions {
                     RuleCondition::ResourcePathEndsWith(".json".to_string()),
                     RuleCondition::ContentTypeStartsWith("application/json".to_string()),
                 ]),
-                if is_only_tracing {
-                    vec![ModuleRuleEffect::ModuleType(ModuleType::Raw)]
-                } else {
-                    vec![
-                        ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![
-                            // For backcompat with webpack we generate a cjs style export
-                            ResolvedVc::upcast(JsonSourceTransform::new_cjs().to_resolved().await?),
-                        ])),
-                        ModuleRuleEffect::ModuleType(cjs_module_type.clone()),
-                    ]
-                },
+                json_effects,
             ),
             ModuleRule::new_all(
                 RuleCondition::any(vec![

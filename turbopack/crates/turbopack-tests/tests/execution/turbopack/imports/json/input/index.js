@@ -1,6 +1,6 @@
 import pkg from './package.json'
 import huge from './huge.json'
-import { moduleCode } from '../../../__helpers__/module-factories.js'
+import { bundledCode } from '../../../__helpers__/module-factories.js'
 
 it('imports a JSON file', () => {
   expect(pkg).toEqual({ name: 'json-execution' })
@@ -14,8 +14,9 @@ it('imports a huge JSON file', () => {
 })
 
 it('parses a huge JSON file with `JSON.parse`', () => {
-  // Parsing a string is faster than evaluating a large object literal.
-  expect(moduleCode('huge.json')).toContain('JSON.parse(')
+  // Parsing a string is faster than evaluating a large object literal. The JSON module may be
+  // merged into this module, so search all module factories.
+  expect(bundledCode()).toMatch(/JSON\.parse\("\[\\"(foo)+/)
 })
 
 it('throws when importing an invalid JSON file', async () => {

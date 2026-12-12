@@ -15,37 +15,25 @@ use crate::utils::inline_source_map_comment;
 
 /// A source transform that converts a JSON file into a JavaScript module.
 ///
-/// Two modes are supported:
+/// The module exports the JSON value with `__turbopack_export_value__`, which behaves like
+/// `export default <value>`: `require()` returns the value and the ESM `default` export is the
+/// value. Like in webpack, named and namespace imports read the value's properties (e.g. `import {
+/// a } from './data.json'`). This also applies to `import ... with { type: 'json' }`, which, per
+/// the JSON Modules spec, would only have a `default` export. Using the same module for both kinds
+/// of imports means that a JSON file imported both ways is only included and evaluated once.
 ///
-/// - **Spec-compliant mode** (`use_esm = true`): Generates an ESM module with only a default
-///   export, per the JSON Modules spec. Used for `import ... with { type: 'json' }`.
-///
-/// - **Webpack-compatible mode** (`use_esm = false`): Generates a CommonJS module via
-///   `module.exports`, which allows both default imports and named property imports (e.g., `import
-///   { a } from './data.json'`). This matches webpack's historical behavior.
+/// The module is strict, so it can be merged into its importers (scope hoisting).
 ///
 /// For JSON files larger than 10KB, we use `JSON.parse()` for better performance.
 /// See: <https://v8.dev/blog/cost-of-javascript-2019#json>
 #[turbo_tasks::value]
-pub struct JsonSourceTransform {
-    /// If true, generate spec-compliant ESM with only an esm default export.
-    /// If false, generate CommonJS for webpack compatibility.
-    use_esm: bool,
-}
+pub struct JsonSourceTransform;
 
 #[turbo_tasks::value_impl]
 impl JsonSourceTransform {
-    /// Create a new JSON transform with webpack-compatible CommonJS output.
     #[turbo_tasks::function]
-    pub fn new_cjs() -> Vc<Self> {
-        JsonSourceTransform { use_esm: false }.cell()
-    }
-
-    /// Create a new JSON transform with spec-compliant ESM output.
-    /// Use this for `import ... with { type: 'json' }` imports.
-    #[turbo_tasks::function]
-    pub fn new_esm() -> Vc<Self> {
-        JsonSourceTransform { use_esm: true }.cell()
+    pub fn new() -> Vc<Self> {
+        JsonSourceTransform.cell()
     }
 }
 
@@ -57,37 +45,25 @@ impl SourceTransform for JsonSourceTransform {
         source: ResolvedVc<Box<dyn Source>>,
         _asset_context: Vc<Box<dyn AssetContext>>,
     ) -> Vc<Box<dyn Source>> {
-        Vc::upcast(
-            JsonSource {
-                source,
-                use_esm: self.use_esm,
-            }
-            .cell(),
-        )
+        Vc::upcast(JsonSource { source }.cell())
     }
 }
 
 #[turbo_tasks::value]
 struct JsonSource {
     source: ResolvedVc<Box<dyn Source>>,
-    use_esm: bool,
 }
 
 #[turbo_tasks::value_impl]
 impl Source for JsonSource {
     #[turbo_tasks::function]
     async fn ident(&self) -> Result<Vc<AssetIdent>> {
-        let modifier = if self.use_esm {
-            rcstr!("json esm")
-        } else {
-            rcstr!("json cjs")
-        };
         Ok(self
             .source
             .ident()
             .owned()
             .await?
-            .with_modifier(modifier)
+            .with_modifier(rcstr!("json"))
             .into_vc())
     }
 
@@ -109,21 +85,15 @@ impl Asset for JsonSource {
             FileJsonContent::Content(data) => {
                 let data_str = data.to_string();
 
-                // The "use turbopack: no side effects" directive marks this module as
-                // side-effect free for tree shaking
                 let mut code = String::with_capacity(
-                    data_str.len() + 100, /* estimate to account for our `use` comment, export
+                    data_str.len() + 150, /* estimate to account for our `use` comments, export
                                            * overhead and sourcemap comment */
                 );
-                code.push_str("\"use turbopack: no side effects\";\n");
-
-                if self.use_esm {
-                    // Spec-compliant ESM: only default export
-                    code.push_str("export default ");
-                } else {
-                    // Webpack-compatible CommonJS: allows named property imports
-                    code.push_str("module.exports = ");
-                }
+                // Strict mode allows merging the module into its importers. The "use turbopack:
+                // no side effects" directive marks this module as side-effect free for tree
+                // shaking.
+                code.push_str("\"use strict\";\n\"use turbopack: no side effects\";\n");
+                code.push_str("__turbopack_export_value__(");
                 // For large JSON files, wrap in JSON.parse for better performance
                 // https://v8.dev/blog/cost-of-javascript-2019#json
                 if data_str.len() > 10_000 {
@@ -133,7 +103,7 @@ impl Asset for JsonSource {
                 } else {
                     code.push_str(&data_str);
                 }
-                code.push_str(";\n");
+                code.push_str(");\n");
                 code.push_str(&inline_source_map_comment(&ident.path.path, &data_str));
 
                 code
