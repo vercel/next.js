@@ -5581,10 +5581,10 @@
       return hook.checkDCE ? !0 : !1;
     })({
       bundleType: 1,
-      version: "19.3.0-canary-a1612768-20261130",
+      version: "19.3.0-canary-ec57b8ff-20261207",
       rendererPackageName: "react-server-dom-webpack",
       currentDispatcherRef: ReactSharedInternals,
-      reconcilerVersion: "19.3.0-canary-a1612768-20261130",
+      reconcilerVersion: "19.3.0-canary-ec57b8ff-20261207",
       getCurrentComponentInfo: function () {
         return currentOwnerInDEV;
       }
