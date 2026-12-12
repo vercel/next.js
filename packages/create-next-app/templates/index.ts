@@ -14,7 +14,12 @@ import { cyan, bold } from "picocolors";
 import { Sema } from "async-sema";
 import pkg from "../package.json";
 
-import { Bundler, GetTemplateFileArgs, InstallTemplateArgs } from "./types";
+import {
+  Bundler,
+  GetTemplateEntriesArgs,
+  GetTemplateFileArgs,
+  InstallTemplateArgs,
+} from "./types";
 
 // Do not rename or format. sync-react script relies on this line.
 // prettier-ignore
@@ -41,6 +46,142 @@ export const getTemplateFile = ({
 };
 
 export const SRC_DIR_NAMES = ["app", "pages", "styles"];
+
+/**
+ * Top-level entries that are not copied from the template directory but are
+ * written while creating the app: by `installTemplate`, the package manager
+ * (any lockfile counts, since a foreign one confuses package manager and
+ * workspace root detection) or `next` itself.
+ */
+const GENERATED_ENTRIES = [
+  "package.json",
+  "pnpm-workspace.yaml",
+  "node_modules",
+  ".next",
+  "next-env.d.ts",
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+  "bun.lock",
+  "bun.lockb",
+];
+
+// Alternatives recognized by Next.js and package managers that conflict with
+// every template. These follow their conventions rather than the template, so
+// they are listed here.
+const OPTION_INDEPENDENT_ALTERNATIVES = [
+  /^(app|pages|public|tsconfig\.json|jsconfig\.json)$/i,
+  // Next.js also loads routes and special files from `src/`, even when the
+  // template writes them to the root. Only the name is checked; the
+  // contents of existing entries are never read.
+  /^src$/i,
+  /^(next|postcss|babel)\.config\./i,
+  /^\.(postcssrc|babelrc)/i,
+  /^(middleware|proxy|instrumentation|instrumentation-client|mdx-components)\./i,
+  // Configuration that package managers and Next.js load automatically and
+  // that can run code while the app is created or built (e.g. a Yarn
+  // `yarnPath`, a `.pnpmfile.cjs`, or `NODE_OPTIONS` in an env file).
+  /^(\.npmrc|\.yarnrc|\.yarnrc\.yml|bunfig\.toml)$/i,
+  /^\.(pnp\.cjs|pnp\.loader\.mjs|pnpmfile\.cjs|pnpmfile\.mjs)$/i,
+  /^\.env($|\.)/i,
+];
+
+const LOWER_CASE_GENERATED_ENTRIES = new Set(
+  GENERATED_ENTRIES.map((entry) => entry.toLowerCase()),
+);
+
+/**
+ * Whether an existing top-level entry conflicts with every built-in template,
+ * whatever the options are. Used to fail before the interactive prompts; the
+ * full check (`getTemplateConflictChecker`) includes these entries too.
+ */
+export const isOptionIndependentConflict = (name: string): boolean =>
+  LOWER_CASE_GENERATED_ENTRIES.has(name.toLowerCase()) ||
+  OPTION_INDEPENDENT_ALTERNATIVES.some((pattern) => pattern.test(name));
+
+/** Glob patterns of the template files that are copied to the app. */
+const getTemplateCopySource = ({
+  eslint,
+  biome,
+  tailwind,
+  bundler,
+}: Pick<
+  GetTemplateEntriesArgs,
+  "eslint" | "biome" | "tailwind" | "bundler"
+>): string[] => {
+  const copySource = ["**"];
+  if (!eslint) copySource.push("!eslint.config.mjs");
+  if (!biome) copySource.push("!biome.json");
+  if (!tailwind || bundler === Bundler.Turbopack) {
+    copySource.push("!postcss.config.mjs");
+  }
+  return copySource;
+};
+
+const renameTemplateFile = (name: string): string => {
+  switch (name) {
+    case "gitignore": {
+      return `.${name}`;
+    }
+    // README.md is ignored by webpack-asset-relocator-loader used by ncc:
+    // https://github.com/vercel/webpack-asset-relocator-loader/blob/e9308683d47ff507253e37c9bcbb99474603192b/src/asset-relocator.js#L227
+    case "README-template.md": {
+      return "README.md";
+    }
+    default: {
+      return name;
+    }
+  }
+};
+
+/**
+ * Returns a predicate telling whether an existing top-level entry conflicts
+ * with the app `installTemplate` creates for the given options: either the
+ * template writes an entry with that name, or it is an alternative that
+ * Next.js or a selected tool would also pick up (e.g. a `next.config.js` next
+ * to the generated `next.config.ts`, or a root `pages/` next to `app/`).
+ * Names are compared case-insensitively, since the file system may be
+ * case-insensitive.
+ */
+export const getTemplateConflictChecker = async ({
+  template,
+  mode,
+  eslint,
+  biome,
+  tailwind,
+  bundler,
+  srcDir,
+  agentsMd,
+}: GetTemplateEntriesArgs): Promise<(name: string) => boolean> => {
+  // Entries the template copy writes, derived from the template itself.
+  const files = await glob(
+    getTemplateCopySource({ eslint, biome, tailwind, bundler }),
+    { cwd: path.join(__dirname, template, mode), dot: true },
+  );
+  // `isOptionIndependentConflict` covers the generated entries.
+  const entries = new Set<string>();
+  if (agentsMd) entries.add("AGENTS.md");
+  if (srcDir) entries.add("src");
+  for (const file of files) {
+    const [first, ...rest] = file.split("/");
+    const name = rest.length === 0 ? renameTemplateFile(first) : first;
+    entries.add(srcDir && SRC_DIR_NAMES.includes(name) ? "src" : name);
+  }
+  const lowerCaseEntries = new Set(
+    Array.from(entries, (entry) => entry.toLowerCase()),
+  );
+
+  const alternatives: RegExp[] = [];
+  if (eslint) alternatives.push(/^eslint\.config\./i, /^\.eslintrc/i);
+  if (biome) alternatives.push(/^biome\.jsonc?$/i);
+  if (tailwind) alternatives.push(/^tailwind\.config\./i);
+
+  return (name) =>
+    isOptionIndependentConflict(name) ||
+    lowerCaseEntries.has(name.toLowerCase()) ||
+    alternatives.some((pattern) => pattern.test(name));
+};
 
 /**
  * Install a Next.js internal template to a given `root` directory.
@@ -71,32 +212,31 @@ export const installTemplate = async ({
   console.log("\nInitializing project with template:", template, "\n");
   const isApi = template === "app-api";
   const templatePath = path.join(__dirname, template, mode);
-  const copySource = ["**"];
-  if (!eslint) copySource.push("!eslint.config.mjs");
-  if (!biome) copySource.push("!biome.json");
-  if (!tailwind || bundler === Bundler.Turbopack) {
-    copySource.push("!postcss.config.mjs");
-  }
+  const copySource = getTemplateCopySource({
+    eslint,
+    biome,
+    tailwind,
+    bundler,
+  });
 
-  await copy(copySource, root, {
+  // With `--src-dir`, the directories in `SRC_DIR_NAMES` are copied straight
+  // into `src/`, so existing root entries with those names are never touched.
+  const copyOptions = {
     parents: true,
     cwd: templatePath,
-    rename(name) {
-      switch (name) {
-        case "gitignore": {
-          return `.${name}`;
-        }
-        // README.md is ignored by webpack-asset-relocator-loader used by ncc:
-        // https://github.com/vercel/webpack-asset-relocator-loader/blob/e9308683d47ff507253e37c9bcbb99474603192b/src/asset-relocator.js#L227
-        case "README-template.md": {
-          return "README.md";
-        }
-        default: {
-          return name;
-        }
-      }
-    },
-  });
+    rename: renameTemplateFile,
+  };
+  const srcDirSource = SRC_DIR_NAMES.map((name) => `${name}/**`);
+  const copiedFiles = srcDir
+    ? [
+        ...(await copy(
+          [...copySource, ...srcDirSource.map((source) => `!${source}`)],
+          root,
+          copyOptions,
+        )),
+        ...(await copy(srcDirSource, path.join(root, "src"), copyOptions)),
+      ]
+    : await copy(copySource, root, copyOptions);
 
   if (bundler === Bundler.Rspack) {
     const nextConfigFile = path.join(
@@ -199,58 +339,38 @@ export const installTemplate = async ({
       .replace(`"@/*":`, `"${importAlias}":`),
   );
 
-  // update import alias in any files if not using the default
+  // update import alias in the files copied from the template if not using
+  // the default
   if (importAlias !== "@/*") {
-    const files = await glob("**/*", {
-      cwd: root,
-      dot: true,
-      stats: false,
-      // We don't want to modify compiler options in [ts/js]config.json
-      // and none of the files in the .git folder
-      // TODO: Refactor this to be an allowlist, rather than a denylist,
-      // to avoid corrupting files that weren't intended to be replaced
-
-      ignore: [
-        "tsconfig.json",
-        "jsconfig.json",
-        ".git/**/*",
-        "**/fonts/**",
-        "**/favicon.ico",
-      ],
+    // We don't want to modify compiler options in [ts/js]config.json or
+    // binary assets.
+    const files = copiedFiles.filter((file) => {
+      const relative = path.relative(root, file).split(path.sep);
+      const name = relative[relative.length - 1];
+      return (
+        name !== "tsconfig.json" &&
+        name !== "jsconfig.json" &&
+        name !== "favicon.ico" &&
+        !relative.includes("fonts")
+      );
     });
     const writeSema = new Sema(8, { capacity: files.length });
     await Promise.all(
-      files.map(async (file) => {
+      files.map(async (filePath) => {
         await writeSema.acquire();
-        const filePath = path.join(root, file);
-        if ((await fs.stat(filePath)).isFile()) {
-          await fs.writeFile(
-            filePath,
-            (await fs.readFile(filePath, "utf8")).replace(
-              `@/`,
-              `${importAlias.replace(/\*/g, "")}`,
-            ),
-          );
-        }
+        await fs.writeFile(
+          filePath,
+          (await fs.readFile(filePath, "utf8")).replace(
+            `@/`,
+            `${importAlias.replace(/\*/g, "")}`,
+          ),
+        );
         writeSema.release();
       }),
     );
   }
 
   if (srcDir) {
-    await fs.mkdir(path.join(root, "src"), { recursive: true });
-    await Promise.all(
-      SRC_DIR_NAMES.map(async (file) => {
-        await fs
-          .rename(path.join(root, file), path.join(root, "src", file))
-          .catch((err) => {
-            if (err.code !== "ENOENT") {
-              throw err;
-            }
-          });
-      }),
-    );
-
     if (!isApi) {
       const isAppTemplate = template.startsWith("app");
 

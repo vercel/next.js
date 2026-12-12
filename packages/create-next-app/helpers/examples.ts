@@ -1,6 +1,7 @@
 /* eslint-disable import/no-extraneous-dependencies */
 import { Readable } from 'node:stream'
-import { sep, posix } from 'node:path'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join, sep, posix } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { x } from 'tar'
 
@@ -132,8 +133,31 @@ export async function downloadAndExtractRepo(
   )
 }
 
+const TESTING_RETRY_EXAMPLE = '__internal-testing-retry'
+const TESTING_PARTIAL_DOWNLOAD_EXAMPLE = '__internal-testing-partial-download'
+
+/**
+ * Internal example names that simulate a failed download for the CLI tests.
+ * The partial download writes into the target directory, so it is only
+ * available in the test environment.
+ */
+export function isInternalTestingExample(name: string): boolean {
+  return (
+    name === TESTING_RETRY_EXAMPLE ||
+    (name === TESTING_PARTIAL_DOWNLOAD_EXAMPLE &&
+      Boolean(process.env.NEXT_PRIVATE_TEST_VERSION))
+  )
+}
+
 export async function downloadAndExtractExample(root: string, name: string) {
-  if (name === '__internal-testing-retry') {
+  if (name === TESTING_RETRY_EXAMPLE) {
+    throw new Error('This is an internal example for testing the CLI.')
+  }
+  if (isInternalTestingExample(name)) {
+    // Simulates a download that fails after extracting some files. `mkdir`
+    // without `recursive` and the `wx` flag never reuse an existing entry.
+    await mkdir(join(root, 'components'))
+    await writeFile(join(root, 'components', 'partial.js'), '', { flag: 'wx' })
     throw new Error('This is an internal example for testing the CLI.')
   }
 

@@ -12,10 +12,10 @@ import updateCheck from 'update-check'
 import { createApp, DownloadError } from './create-app'
 import type { PackageManager } from './helpers/get-pkg-manager'
 import { getPkgManager } from './helpers/get-pkg-manager'
-import { isFolderEmpty } from './helpers/is-folder-empty'
+import { checkTargetDirectory } from './helpers/is-folder-empty'
 import { validateNpmName } from './helpers/validate-pkg'
 import packageJson from './package.json'
-import { Bundler } from './templates'
+import { Bundler, isOptionIndependentConflict } from './templates'
 
 let projectPath: string = ''
 
@@ -227,11 +227,22 @@ async function run(): Promise<void> {
     process.exit(1)
   }
 
-  if (existsSync(appPath) && !isFolderEmpty(appPath, appName)) {
+  const example = typeof opts.example === 'string' && opts.example.trim()
+
+  // An example's files are unknown, so any existing entry conflicts: fail
+  // before prompting. Built-in templates are checked in `createApp` once the
+  // options are known, since only the entries they write conflict (entries
+  // that conflict with every template are also checked before the
+  // interactive prompts below).
+  if (
+    example &&
+    example !== 'default' &&
+    existsSync(appPath) &&
+    !checkTargetDirectory(appPath, appName).ok
+  ) {
     process.exit(1)
   }
 
-  const example = typeof opts.example === 'string' && opts.example.trim()
   const preferences = (conf.get('preferences') || {}) as Record<
     string,
     boolean | string
@@ -358,6 +369,17 @@ async function run(): Promise<void> {
     // - Not in CI and not using --yes flag
     // - User hasn't provided any custom options
     if (!skipPrompt && !hasProvidedOptions) {
+      // The full conflict check runs once the options are known. Entries that
+      // conflict with every template can be reported before asking anything.
+      if (
+        existsSync(appPath) &&
+        !checkTargetDirectory(appPath, appName, isOptionIndependentConflict, {
+          partial: true,
+        }).ok
+      ) {
+        process.exit(1)
+      }
+
       const choices: Array<{
         title: string
         value: string
@@ -825,6 +847,13 @@ async function run(): Promise<void> {
     })
     if (!res.builtin) {
       throw reason
+    }
+
+    // The failed download may have extracted some of the example's files.
+    // The directory was empty before, so refuse anything it contains now
+    // rather than keeping leftovers as part of the new project.
+    if (!checkTargetDirectory(appPath, appName).ok) {
+      process.exit(1)
     }
 
     await createApp({
