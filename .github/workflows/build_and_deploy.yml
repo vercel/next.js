@@ -305,23 +305,33 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: Select native release toolchain
+        id: native-lto
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BUILD_TASK: ${{ matrix.build_task }}
+        run: |
+          set -euo pipefail
+          enabled=$(node scripts/native-release.js --needs-llvm "$TARGET" "$BUILD_TASK")
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+
       - name: Restore upstream LLVM for native LTO
-        if: ${{ matrix.target == 'aarch64-apple-darwin' && matrix.build_task == 'build-native-release' }}
+        if: ${{ !matrix.docker && steps.native-lto.outputs.enabled == 'true' }}
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: ${{ runner.temp }}/llvm-18.1.8
           key: native-llvm-18.1.8-${{ runner.os }}-${{ runner.arch }}
 
-      - name: Install upstream LLVM and cargo-rustflags
-        if: ${{ matrix.target == 'aarch64-apple-darwin' && matrix.build_task == 'build-native-release' }}
+      - name: Install upstream LLVM
+        if: ${{ !matrix.docker && steps.native-lto.outputs.enabled == 'true' }}
         env:
-          LLVM_BIN_DIR: ${{ runner.temp }}/llvm-18.1.8/bin
           LLVM_ROOT: ${{ runner.temp }}/llvm-18.1.8
         run: |
-          if [[ ! -x "${LLVM_BIN_DIR}/clang" ]]; then
-            scripts/install-native-llvm.sh "${LLVM_ROOT}"
+          set -euo pipefail
+          if [[ ! -x "$LLVM_ROOT/bin/clang" ]]; then
+            scripts/install-native-llvm.sh "$LLVM_ROOT"
           fi
-          cargo binstall --no-confirm cargo-rustflags@0.4.0
 
       - name: normalize versions
         run: node scripts/normalize-version-bump.js
@@ -365,17 +375,13 @@ jobs:
       - name: Build Docker builder image
         if: ${{ matrix.docker && steps.native-cache.outputs.cache-hit != 'true' }}
         env:
-          BUILD_TASK: ${{ matrix.build_task }}
           IMAGE_NAME: ${{ matrix.docker }}
-          TARGET: ${{ matrix.target }}
+          NATIVE_LTO: ${{ steps.native-lto.outputs.enabled }}
         run: |
           docker buildx create --use --name next-swc-builder-buildx
 
-          export NATIVE_LTO_DETECT_ONLY=1
-          source scripts/configure-native-lto.sh
-          unset NATIVE_LTO_DETECT_ONLY
           INSTALL_NATIVE_LLVM=0
-          if native_lto_is_enabled; then
+          if [[ "$NATIVE_LTO" == 'true' ]]; then
             INSTALL_NATIVE_LLVM=1
           fi
 
@@ -461,6 +467,7 @@ jobs:
           MATRIX_OS: ${{ matrix.os }}
           TARGET: ${{ matrix.target }}
           LLVM_BIN_DIR: ${{ runner.temp }}/llvm-18.1.8/bin
+          NATIVE_LTO: ${{ steps.native-lto.outputs.enabled }}
         run: |
           echo "Host arch: $(uname -m)"
           echo "Node arch: $(node -e 'console.log(process.arch)')"
@@ -470,18 +477,10 @@ jobs:
           node -v
           npm i -g "@napi-rs/cli@${NAPI_CLI_VERSION}"
 
-          if [[ "${TARGET}" == "aarch64-apple-darwin" && "${BUILD_TASK}" == "build-native-release" ]]; then
-            RUSTFLAGS=$(cargo rustflags --target "${TARGET}")
-            export RUSTFLAGS
-            source scripts/configure-native-lto.sh
-            "${LLVM_BIN_DIR}/clang" --version | head -1
-          fi
-
           TURBO_CACHE_FLAG="${NEXT_SKIP_BUILD_CACHE:+--force}"
           pnpm dlx turbo@${TURBO_VERSION} run "${BUILD_TASK}" ${TURBO_ARGS} ${TURBO_CACHE_FLAG} -- --target "${TARGET}"
 
-          if [[ "${TARGET}" == "aarch64-apple-darwin" && "${BUILD_TASK}" == "build-native-release" ]]; then
-            scripts/verify-native-lto.sh
+          if [[ "$NATIVE_LTO" == 'true' ]]; then
             MIN_OS=$(otool -l packages/next-swc/native/next-swc.*.node | awk '$1 == "minos" { print $2; exit }')
             if [[ "${MIN_OS}" != "${MACOSX_DEPLOYMENT_TARGET}" ]]; then
               echo "Expected macOS ${MACOSX_DEPLOYMENT_TARGET}, found ${MIN_OS:-unknown}" >&2

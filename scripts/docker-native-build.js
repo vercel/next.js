@@ -12,6 +12,7 @@ const { execFileSync } = require('child_process')
 const path = require('path')
 const fs = require('fs')
 const os = require('os')
+const { usesNativeLto } = require('./native-release')
 
 const REPO_ROOT = path.resolve(__dirname, '..')
 const DOCKER_IMAGE = 'next-swc-builder:latest'
@@ -85,6 +86,10 @@ if (targets.length === 0) {
   process.exit(1)
 }
 
+const buildTask = quick
+  ? 'build-native-release-with-assertions'
+  : 'build-native-release'
+
 function buildImage() {
   console.log(`Building Docker image: ${DOCKER_IMAGE}`)
   const ctx = fs.mkdtempSync(path.join(os.tmpdir(), 'next-swc-docker-'))
@@ -98,11 +103,9 @@ function buildImage() {
     path.join(REPO_ROOT, 'scripts/install-native-llvm.sh'),
     path.join(scriptsDir, 'install-native-llvm.sh')
   )
-  const installNativeLlvm =
-    !quick &&
-    targets.some(({ target }) =>
-      ['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu'].includes(target)
-    )
+  const installNativeLlvm = targets.some(({ target }) =>
+    usesNativeLto(target, buildTask)
+  )
   try {
     execFileSync(
       'docker',
@@ -127,10 +130,6 @@ function buildImage() {
 buildImage()
 
 // --- Build targets ---
-const buildTask = quick
-  ? 'build-native-release-with-assertions'
-  : 'build-native-release'
-
 if (quick) {
   console.log(
     'Quick mode: using release-with-assertions profile (no LTO, 64 codegen units)'
