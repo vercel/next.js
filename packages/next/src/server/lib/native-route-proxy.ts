@@ -52,6 +52,9 @@ export function proxyNativeRequest(
   if (headers['content-length'] === undefined && hasBody) {
     headers['transfer-encoding'] = 'chunked'
   }
+  // An override can remove Host. Keep it empty instead of letting Node expose
+  // the private worker address as the downstream application's Host.
+  headers.host ??= ''
   headers['x-next-internal-go-token'] = target.token
   headers[NATIVE_ROUTE_HEADER] = nativeRouteHeaderValue(route)
   return new Promise<void>((resolve, reject) => {
@@ -62,6 +65,7 @@ export function proxyNativeRequest(
       method: req.method,
       path: url,
       headers,
+      setHost: false,
     })
     const cancel = () => {
       upstream.destroy()
