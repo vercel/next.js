@@ -1357,15 +1357,15 @@ impl Pattern {
 impl Pattern {
     pub fn new(mut pattern: Pattern) -> Vc<Self> {
         pattern.normalize();
-        Pattern::new_internal(pattern)
+        Pattern::new_internal(ReadRef::new_owned(pattern))
     }
 }
 
 #[turbo_tasks::value_impl]
 impl Pattern {
-    #[turbo_tasks::function]
-    fn new_internal(pattern: Pattern) -> Vc<Self> {
-        Self::cell(pattern)
+    #[turbo_tasks::function(skip_cell_serialization)]
+    fn new_internal(pattern: ReadRef<Pattern>) -> Vc<Self> {
+        ReadRef::cell(pattern)
     }
 }
 

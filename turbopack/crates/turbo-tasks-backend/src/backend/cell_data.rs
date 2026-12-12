@@ -131,7 +131,8 @@ impl TurboBincodeEncode for CellData {
     /// Writes `count-of-persistable-entries` followed by each persistable
     /// `(CellId, encoded-value)`. Entries whose value type is `Skip` or
     /// `HashOnly` (no bincode codec) are skipped; they will be reconstructed
-    /// on the next task execution after restore.
+    /// on the next task execution after restore. Tasks using
+    /// `skip_cell_serialization` omit this field before this encoder runs.
     fn encode(&self, encoder: &mut TurboBincodeEncoder) -> Result<(), EncodeError> {
         // First pass: count persistable entries. One extra O(N) iteration over
         // the registry — cold path (snapshot time only) and the registry is a

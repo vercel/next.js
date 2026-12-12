@@ -190,14 +190,22 @@ pub trait MergeableModule: Module {
         entry_points: Vc<MergeableModules>,
     ) -> Vc<Box<dyn ChunkableModule>>;
 }
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, task_input)]
+#[derive(Clone, Debug, Hash)]
 pub struct MergeableModules(Box<[ResolvedVc<Box<dyn MergeableModule>>]>);
+
+impl MergeableModules {
+    pub fn interned(modules: Box<[ResolvedVc<Box<dyn MergeableModule>>]>) -> Vc<Self> {
+        // Share one allocation between the task input and the cell.
+        Self::interned_inner(ReadRef::new_owned(MergeableModules(modules)))
+    }
+}
 
 #[turbo_tasks::value_impl]
 impl MergeableModules {
-    #[turbo_tasks::function]
-    pub fn interned(modules: Box<[ResolvedVc<Box<dyn MergeableModule>>]>) -> Vc<Self> {
-        Vc::cell(modules)
+    #[turbo_tasks::function(skip_cell_serialization)]
+    fn interned_inner(modules: ReadRef<MergeableModules>) -> Vc<Self> {
+        ReadRef::cell(modules)
     }
 }
 
@@ -222,14 +230,22 @@ pub type MergeableModuleWithExposure = (
     MergeableModuleExposure,
 );
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, task_input)]
+#[derive(Clone, Debug, Hash)]
 pub struct MergeableModulesExposed(Box<[MergeableModuleWithExposure]>);
+
+impl MergeableModulesExposed {
+    pub fn interned(modules: Box<[MergeableModuleWithExposure]>) -> Vc<Self> {
+        // Share one allocation between the task input and the cell.
+        Self::interned_inner(ReadRef::new_owned(MergeableModulesExposed(modules)))
+    }
+}
 
 #[turbo_tasks::value_impl]
 impl MergeableModulesExposed {
-    #[turbo_tasks::function]
-    pub fn interned(modules: Box<[MergeableModuleWithExposure]>) -> Vc<Self> {
-        Vc::cell(modules)
+    #[turbo_tasks::function(skip_cell_serialization)]
+    fn interned_inner(modules: ReadRef<MergeableModulesExposed>) -> Vc<Self> {
+        ReadRef::cell(modules)
     }
 }
 

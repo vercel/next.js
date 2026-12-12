@@ -1,0 +1,5 @@
+error: `skip_cell_serialization` on a trait declaration has no task to apply to; add it to the implementation instead
+ --> tests/value_trait/fail_skip_cell_serialization_without_default.rs:9:29
+  |
+9 |     #[turbo_tasks::function(skip_cell_serialization)]
+  |                             ^^^^^^^^^^^^^^^^^^^^^^^
