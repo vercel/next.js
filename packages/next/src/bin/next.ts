@@ -732,6 +732,24 @@ program
   })
 
 program
+  .command('experimental-graph')
+  .description(
+    'Query the source of a Next.js app with the optional graph package.'
+  )
+  .addArgument(
+    new Argument('<query>').choices(['routes', 'traps', 'callers', 'peers'])
+  )
+  .argument(
+    '[target]',
+    'Route for traps, or file and symbol for callers and peers.'
+  )
+  .option('--json', 'Print the query result as JSON.')
+  .action(async (query, target, options) => {
+    const { nextGraph } = await import('../cli/next-graph.js')
+    nextGraph(query, target, Boolean(options.json))
+  })
+
+program
   .command('experimental-test')
   .description(
     `Execute \`next/experimental/testmode\` tests using a specified test runner. The test runner defaults to 'playwright' if the \`experimental.defaultTestRunner\` configuration option or the \`--test-runner\` option are not set.`

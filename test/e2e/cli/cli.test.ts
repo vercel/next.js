@@ -492,6 +492,44 @@ describe('CLI Usage', () => {
     })
   })
 
+  describe('experimental-graph', () => {
+    test('resolves the optional query package from the project and forwards its result', async () => {
+      const cwd = await fs.mkdtemp(join(next.testDir, 'graph-project-'))
+      try {
+        const args = ['experimental-graph', 'traps', '/settings', '--json']
+        const missing = await next.runCommand(args, { cwd })
+        expect(missing.code).toBe(1)
+        expect(missing.stderr).toContain('@vercel/turbograph-query')
+
+        const dir = join(cwd, 'node_modules/@vercel/turbograph-query')
+        await fs.mkdir(dir, { recursive: true })
+        await fs.writeFile(
+          join(dir, 'package.json'),
+          JSON.stringify({ exports: { './cli': './query.mjs' } })
+        )
+        await fs.writeFile(
+          join(dir, 'query.mjs'),
+          'console.log(JSON.stringify(process.argv.slice(2))); process.exitCode = 7'
+        )
+        const result = await next.runCommand(args, { cwd })
+        expect(result.code).toBe(7)
+        expect(JSON.parse(result.stdout)).toEqual([
+          'traps',
+          '/settings',
+          '--json',
+        ])
+
+        const invalid = await next.runCommand(['experimental-graph', 'check'], {
+          cwd,
+        })
+        expect(invalid.code).not.toBe(0)
+        expect(invalid.stderr).toContain('invalid')
+      } finally {
+        await fs.rm(cwd, { recursive: true, force: true })
+      }
+    })
+  })
+
   describe('no command', () => {
     test('--help', async () => {
       const help = await next.runCommand(['--help'])
