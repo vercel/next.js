@@ -13,11 +13,13 @@ import { setGlobal } from './shared'
 import {
   clearTraceEvents,
   closeAllTraces,
+  createTraceSpan,
   exportTraceState,
   flushAllTraces,
   getTraceEvents,
   initializeTraceState,
   recordTraceEvents,
+  Span,
   trace,
 } from './trace'
 
@@ -90,6 +92,73 @@ describe('Trace', () => {
   })
 
   describe('Tracer', () => {
+    it('keeps epoch end times separate from monotonic stop times', () => {
+      const start = Date.now()
+      const end = start + 5
+      for (const endTime of [
+        new Date(end),
+        end,
+        end - performance.timeOrigin,
+        [Math.floor(end / 1000), (end % 1000) * 1_000_000] as [number, number],
+      ]) {
+        createTraceSpan({ name: 'epoch', startTime: new Date(start) }).end(
+          endTime
+        )
+      }
+      const span = new Span({
+        name: 'monotonic',
+        startTime: BigInt(123_456_789),
+        wallStartTimeMs: start,
+      })
+      span.stop(BigInt(123_462_788))
+      expect(getTraceEvents().map((event) => event.duration)).toEqual([
+        5000, 5000, 5000, 5000, 5,
+      ])
+    })
+
+    it.each(['sync', 'async'])(
+      'preserves the original %s trace error',
+      async (mode) => {
+        const tmpDir = await makeTmpDir()
+        setGlobal('distDir', tmpDir)
+        setGlobal('phase', 'anything')
+
+        const error = new Error()
+        Object.defineProperty(error, 'message', {
+          get() {
+            throw new Error('Cannot read the error message')
+          },
+        })
+        const fail = (span: Span) => {
+          span.setAttribute('before-error', true)
+          throw error
+        }
+
+        const span = trace('failed-span')
+        let received: unknown
+        try {
+          if (mode === 'sync') {
+            span.traceFn(fail)
+          } else {
+            await span.traceAsyncFn(async (child) => fail(child))
+          }
+        } catch (caught) {
+          received = caught
+        }
+        // Compare identity without asking Jest to format the unreadable error.
+        expect(received === error).toBe(true)
+
+        span.setAttribute('late', true)
+        expect(getTraceEvents()).toMatchObject([
+          { name: 'failed-span', tags: { failed: true, late: true } },
+        ])
+        flushAllTraces()
+        expect(readSpans(join(tmpDir, 'trace'))).toMatchObject([
+          { name: 'failed-span', tags: { failed: true, 'before-error': true } },
+        ])
+      }
+    )
+
     it('traces a block of code', async () => {
       const tmpDir = await makeTmpDir()
       setGlobal('distDir', tmpDir)
