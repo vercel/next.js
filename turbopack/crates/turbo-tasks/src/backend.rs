@@ -516,6 +516,14 @@ pub trait Backend: Sized + Sync + Send {
         turbo_tasks: &TurboTasks<Self>,
     ) -> Result<()>;
 
+    /// Hint that the data of the tasks `task_ids` (outputs and cells) is about to be read, so a
+    /// backend with a persistent cache may fetch the tasks that aren't in memory yet in one batch,
+    /// instead of one by one as each is read. See [`prefetch_cells`](crate::prefetch_cells).
+    ///
+    /// This doesn't read, track or compute anything, and tasks that no longer exist are skipped.
+    /// The default implementation does nothing.
+    fn prefetch_tasks(&self, _task_ids: &[TaskId], _turbo_tasks: &TurboTasks<Self>) {}
+
     /// INVALIDATION: Be careful with this, it will not track dependencies, so
     /// using it could break cache invalidation.
     fn try_read_own_task_cell(

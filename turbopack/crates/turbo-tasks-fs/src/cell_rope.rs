@@ -5,7 +5,7 @@ use std::{io::Write, ops::Range};
 
 use anyhow::{Result, ensure};
 use bincode::{Decode, Encode};
-use turbo_tasks::{NonLocalValue, ReadRef, ResolvedVc, Vc};
+use turbo_tasks::{NonLocalValue, ReadRef, ResolvedVc, Vc, prefetch_cells};
 
 use crate::{
     File, FileContent, FileMeta,
@@ -94,6 +94,16 @@ impl SkippableRope {
     }
 }
 
+/// Prefetches the cells `segments` reference, see [`CellRope::read_segments`].
+fn prefetch_segment_cells(segments: &[CellRopeSegment]) {
+    prefetch_cells(segments.iter().filter_map(|segment| match segment {
+        CellRopeSegment::Inline(_) => None,
+        CellRopeSegment::Cell(cell) => Some(Vc::into_raw(**cell)),
+        CellRopeSegment::Skippable { cell, .. } => Some(Vc::into_raw(**cell)),
+        CellRopeSegment::Nested(rope) => Some(Vc::into_raw(**rope)),
+    }));
+}
+
 impl CellRope {
     /// Reads every referenced cell (and nested rope) and concatenates the segments into a flat
     /// [`Rope`].
@@ -116,7 +126,13 @@ impl CellRope {
 
     /// Reads the segments in order, appending each to the result as it is read. Nested ropes are
     /// walked with an explicit stack instead of recursion.
+    ///
+    /// Before reading a rope's segments (this rope's, or a nested one's when it's reached), the
+    /// cells they reference are prefetched in one batch (see [`prefetch_cells`]): they belong to
+    /// different tasks, so on a warm build each read would otherwise restore its task by itself,
+    /// one after another.
     async fn read_segments(&self, tracked: bool) -> Result<Rope> {
+        prefetch_segment_cells(&self.segments);
         let mut builder = RopeBuilder::default();
         let mut next = 0;
         // Nested ropes being read, each with the index of its next segment.
@@ -168,6 +184,7 @@ impl CellRope {
                         // INVALIDATION: only `read_untracked` gets here, see `Cell` above.
                         rope.untracked().await?
                     };
+                    prefetch_segment_cells(&rope.segments);
                     nested.push((rope, 0));
                 }
             }

@@ -27,8 +27,8 @@ use tracing::Instrument;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
     CapturedEffect, Completion, Effect, EffectExt, EffectStateStorage, InvalidationReason,
-    Invalidator, NonLocalValue, OperationVc, ReadRef, ResolvedVc, TurboTasksApi, ValueToString, Vc,
-    debug::ValueDebugFormat, turbo_tasks_weak, turbobail,
+    Invalidator, NonLocalValue, OperationVc, RawVc, ReadRef, ResolvedVc, TurboTasksApi,
+    ValueToString, Vc, debug::ValueDebugFormat, turbo_tasks_weak, turbobail,
 };
 use turbo_tasks_hash::{hash_xxh3_hash64, hash_xxh3_hash128};
 use turbo_unix_path::{normalize_path, sys_to_unix, unix_to_sys};
@@ -1804,6 +1804,26 @@ impl Effect for WriteEffect {
             content,
             content_hash: self.content_hash,
         }) as Box<dyn CapturedEffect>)
+    }
+
+    /// The content cell [`WriteEffect::capture`] reads: the persisted content of a flat write, or
+    /// the rope of a composed one (whose segments [`CellRope::read_untracked`] prefetches
+    /// itself). Nothing when the effect state already records this content as applied, since then
+    /// the capture doesn't read it.
+    async fn prefetch_cells(&self) -> Result<Vec<RawVc>> {
+        let inner = (*self.fs).untracked().await?;
+        let key_bytes = self.full_path.as_os_str().as_encoded_bytes();
+        if inner
+            .inner
+            .effect_state_storage
+            .matches_applied(key_bytes, self.content_hash)
+        {
+            return Ok(Vec::new());
+        }
+        Ok(vec![match &self.content {
+            WriteEffectContent::Flat(content) => Vc::into_raw(**content),
+            WriteEffectContent::Composed { rope, .. } => Vc::into_raw(**rope),
+        }])
     }
 }
 

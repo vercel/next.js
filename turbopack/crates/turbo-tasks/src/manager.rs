@@ -31,9 +31,10 @@ use tracing::{Instrument, Span, instrument};
 use turbo_tasks_hash::{DeterministicHash, hash_xxh3_hash128};
 
 use crate::{
-    CellId, Completion, InvalidationReason, InvalidationReasonSet, NonLocalValue, OperationValue,
-    OperationVc, OutputContent, RawVc, ReadCellOptions, ReadOutcome, ReadOutputOptions, ResolvedVc,
-    SharedReference, TaskId, TraitMethod, ValueTypeId, Vc, VcRead, VcValueTrait, VcValueType,
+    CellId, Completion, FxIndexSet, InvalidationReason, InvalidationReasonSet, NonLocalValue,
+    OperationValue, OperationVc, OutputContent, RawVc, ReadCellOptions, ReadOutcome,
+    ReadOutputOptions, ResolvedVc, SharedReference, TaskId, TraitMethod, ValueTypeId, Vc, VcRead,
+    VcValueTrait, VcValueType,
     backend::{
         Backend, CellContent, CellHash, TaskCollectiblesMap, TaskExecutionSpec, TransientTaskType,
         TurboTasksExecutionError, TypedCellContent, VerificationMode,
@@ -212,6 +213,9 @@ pub trait TurboTasksApi: TurboTasksCallApi + Sync + Send {
 
     /// See [`Backend::drop_task_cell_content_hint`].
     fn drop_task_cell_content_hint(&self, task: TaskId, index: CellId) -> Result<()>;
+
+    /// See [`Backend::prefetch_tasks`].
+    fn prefetch_tasks(&self, task_ids: &[TaskId]);
 
     fn read_own_task_cell(&self, task: TaskId, index: CellId) -> Result<TypedCellContent>;
     fn update_own_task_cell(
@@ -2336,6 +2340,10 @@ impl<B: Backend + 'static> TurboTasksApi for TurboTasks<B> {
         self.backend.drop_task_cell_content_hint(task, index, self)
     }
 
+    fn prefetch_tasks(&self, task_ids: &[TaskId]) {
+        self.backend.prefetch_tasks(task_ids, self)
+    }
+
     #[track_caller]
     fn try_read_local_output(
         &self,
@@ -2833,6 +2841,36 @@ pub fn unmark_top_level_task_may_leak_eventually_consistent_state() {
 pub fn prevent_gc() {
     if let Some(task) = current_task_if_available("prevent_gc") {
         with_turbo_tasks(|tt| tt.pin_task_for_gc(task));
+    }
+}
+
+/// Hint that the cells (or task outputs) `vcs` are about to be read, so the tasks owning them that
+/// aren't in memory yet are fetched from the persistent cache in one batch. Reading many cells of
+/// different tasks one after another otherwise restores each task with its own lookup, waiting for
+/// one before starting the next.
+///
+/// Use this before reading many cells that weren't read by the current task before (so the task's
+/// own prefetch of its recorded dependencies doesn't cover them), e.g. untracked reads, or reads of
+/// cells referenced by another value.
+///
+/// This doesn't read the cells, track a dependency on them or compute anything: a task that isn't
+/// persisted, is already in memory, or no longer exists is skipped. A transient or local `Vc` is
+/// ignored. No-op outside of a turbo-tasks context.
+pub fn prefetch_cells(vcs: impl IntoIterator<Item = RawVc>) {
+    let mut task_ids = FxIndexSet::default();
+    for vc in vcs {
+        if let Some(task_id) = vc.try_get_task_id()
+            && !task_id.is_transient()
+        {
+            task_ids.insert(task_id);
+        }
+    }
+    if task_ids.len() <= 1 {
+        // A single task is restored just as fast by the read itself.
+        return;
+    }
+    if let Some(tt) = try_turbo_tasks() {
+        tt.prefetch_tasks(&task_ids.into_iter().collect::<Vec<_>>());
     }
 }
 
