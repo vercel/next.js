@@ -1,4 +1,5 @@
 import * as path from 'path'
+import { readdir } from 'node:fs/promises'
 import { nextTestSetup } from 'e2e-utils'
 import stripAnsi from 'strip-ansi'
 import { retry } from 'next-test-utils'
@@ -14,6 +15,30 @@ function normalizeCliOutput(output: string) {
 describe('app-dir - server source maps edge runtime', () => {
   const { next, isNextDev } = nextTestSetup({
     files: path.join(__dirname, 'fixtures/edge'),
+  })
+
+  // Debug IDs are a Turbopack option and this checks production build artifacts.
+  // @force-gate start && turbopack
+  it('emits matching debug IDs in Edge chunks and their source maps', async () => {
+    const chunksDir = path.join(next.distDir, 'server', 'edge', 'chunks')
+    const files = await readdir(path.join(next.testDir, chunksDir), {
+      recursive: true,
+    })
+    const chunks = files.filter(
+      (file) => file.endsWith('.js') && files.includes(`${file}.map`)
+    )
+    expect(chunks.length).toBeGreaterThan(0)
+
+    for (const chunk of chunks) {
+      const chunkPath = path.join(chunksDir, chunk)
+      const content = await next.readFile(chunkPath)
+      const debugId = content.match(/^\/\/# debugId=(\S+)$/m)?.[1]
+      expect(debugId).toBeDefined()
+      expect(await next.readJSON(`${chunkPath}.map`)).toHaveProperty(
+        'debugId',
+        debugId
+      )
+    }
   })
 
   it('logged errors have a sourcemapped stack with a codeframe', async () => {
