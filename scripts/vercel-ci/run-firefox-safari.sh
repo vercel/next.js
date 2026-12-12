@@ -17,7 +17,8 @@ run_firefox() {
   TEST_CONCURRENCY=3 TURBOPACK_BUILD=1 NEXT_TEST_MODE=start BROWSER_NAME=firefox node run-tests.js \
     test/production/pages-dir/production/test/index.test.ts \
     test/production/pages-dir/production/test/navigation.test.ts \
-    test/production/chunk-load-failure/chunk-load-failure.test.ts
+    test/production/chunk-load-failure/chunk-load-failure.test.ts \
+    test/e2e/app-dir/refresh-interrupted-by-document-navigation/refresh-interrupted-by-document-navigation.test.ts
 
   TEST_CONCURRENCY=2 TURBOPACK_DEV=1 NEXT_TEST_MODE=dev BROWSER_NAME=firefox node run-tests.js \
     test/e2e/app-dir/scss/hmr-module/hmr-module.test.ts \
@@ -34,7 +35,8 @@ run_safari() {
     test/production/pages-dir/production/test/navigation.test.ts \
     test/production/chunk-load-failure/chunk-load-failure.test.ts \
     test/e2e/basepath/basepath.test.ts \
-    test/e2e/basepath/error-pages.test.ts
+    test/e2e/basepath/error-pages.test.ts \
+    test/e2e/app-dir/refresh-interrupted-by-document-navigation/refresh-interrupted-by-document-navigation.test.ts
 
   TEST_CONCURRENCY=1 TURBOPACK_BUILD=1 NEXT_TEST_MODE=start BROWSER_NAME=safari DEVICE_NAME='iPhone XR' node run-tests.js \
     test/production/prerender-prefetch/index.test.ts
