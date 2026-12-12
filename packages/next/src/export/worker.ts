@@ -385,7 +385,8 @@ async function exportPageImpl(
       commonRenderOpts.experimental,
       buildId,
       deploymentId,
-      routeCache
+      routeCache,
+      commonRenderOpts.basePath
     )
   }
 

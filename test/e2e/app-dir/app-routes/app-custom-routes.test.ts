@@ -681,7 +681,7 @@ describe('app-custom-routes', () => {
         },
       })
 
-      const url = 'http://localhost:3000/dynamic'
+      const url = `http://localhost:3000${basePath}/dynamic`
 
       expect(res.status).toEqual(200)
       expect(await res.json()).toEqual({

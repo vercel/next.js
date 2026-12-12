@@ -54,7 +54,8 @@ export async function exportAppRoute(
   >,
   buildId: string,
   deploymentId: string,
-  routeCache?: RouteCacheMetadata
+  routeCache?: RouteCacheMetadata,
+  basePath?: string
 ): Promise<ExportRouteResult> {
   // Ensure that the URL is absolute.
   req.url = `http://localhost:3000${req.url}`
@@ -62,7 +63,8 @@ export async function exportAppRoute(
   // Adapt the request and response to the Next.js request and response.
   const request = NextRequestAdapter.fromNodeNextRequest(
     new NodeNextRequest(req),
-    signalFromNodeResponse(res)
+    signalFromNodeResponse(res),
+    { basePath }
   )
 
   const afterRunner = new AfterRunner()
