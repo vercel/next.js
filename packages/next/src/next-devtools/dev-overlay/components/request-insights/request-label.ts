@@ -23,9 +23,17 @@ export function getRequestInsightAgentPrompt(
 
 export function getRequestInsightSpanAgentPrompt(
   requestId: string,
-  span: { spanId: string; label: string }
+  spanId: string,
+  reactTimingKind?: string
 ): string {
-  return `Inspect Request Insights request ${requestId} with the get_request_insights MCP tool and focus on span ${span.spanId} (${span.label}). Explain what the span did, where its time went, and whether its children, fetches, cache behavior, or errors explain the duration.`
+  // Only include fixed descriptions, never labels from decoded timings.
+  const descriptor =
+    reactTimingKind === 'component'
+      ? ' (React render)'
+      : reactTimingKind === 'await'
+        ? ' (React await)'
+        : ''
+  return `Inspect Request Insights request ${requestId} with the get_request_insights MCP tool and focus on span ${spanId}${descriptor}. Explain what the span did, where its time went, and whether its children, fetches, cache behavior, or errors explain the duration.`
 }
 
 export function getRequestListDisplayUrl(
