@@ -275,12 +275,6 @@ Of the presets, only `seconds` falls under any of these thresholds: its `expire`
 
 This behavior allows you to mix static and dynamic content within the same page. Static parts are prerendered, while short-lived caches create boundaries where data is fetched at request time rather than build time. Use a `<Suspense>` boundary around dynamic caches to provide a fallback while content loads.
 
-<AgentsOnly>
-
-If the app has `@next/route-graph` installed, use `next graph callers 'lib/products.ts#getProducts'` to find the code that calls a cached function before changing its cache profile. Substitute the function's file and name.
-
-</AgentsOnly>
-
 ## Examples
 
 ### Using preset profiles

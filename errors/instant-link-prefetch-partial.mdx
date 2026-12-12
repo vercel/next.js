@@ -26,12 +26,6 @@ During a [client-side navigation](/docs/app/glossary#client-side-navigation), a 
 
 Routes that opt into Partial Prefetching skip the dynamic data at prefetch time, leaving you free to choose when it loads: at navigation via [streaming](/docs/app/glossary#streaming), ahead of time via [per-link prefetching](/docs/app/guides/optimizing-prefetching), or not at all. The check fires at navigation time, not prefetch time, so existing apps that have recently enabled Cache Components are not flooded with warnings for every `<Link prefetch={true}>` on the page.
 
-<AgentsOnly>
-
-If the app has `@next/route-graph` installed, use `next graph routes` to find the link’s destination page. Use `next graph traps <route>` to see which components and data reads that page reaches.
-
-</AgentsOnly>
-
 ## Ways to fix this
 
 <FixCardGrid>

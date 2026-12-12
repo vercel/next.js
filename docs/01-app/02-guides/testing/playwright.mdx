@@ -188,12 +188,6 @@ If you're using [Cache Components](/docs/app/api-reference/config/next-config-js
 
 > **Good to know:** The callback tests the same UI you can inspect with **Pause on navigations** in the [Navigation Inspector](/docs/app/guides/instant-navigation#visualize-loading-states-with-the-nextjs-devtools). When the callback finishes, `instant()` releases the pause, like clicking **Resume**.
 
-<AgentsOnly>
-
-If an instant-navigation assertion fails and the app has `@next/route-graph` installed, use `next graph traps <route>` with the destination page pattern to locate the component and data read for the missing UI.
-
-</AgentsOnly>
-
 ### Installing the helper
 
 Add the helper to the package that runs your Playwright checks:

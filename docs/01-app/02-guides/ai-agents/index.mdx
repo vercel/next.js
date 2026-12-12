@@ -163,16 +163,6 @@ The experimental [`agentUpgrade`](/docs/app/api-reference/config/next-config-js/
 
 When upgrade reminders are enabled, `next dev` also creates or updates a separate managed upgrade block in `AGENTS.md`. Set `experimental.agentUpgrade: false` to disable reminders and remove this block. Documentation rules and feedback instructions have independent settings.
 
-<AgentsOnly>
-
-## Inspect route source
-
-If the app has `@next/route-graph` installed, use `next graph routes` to find the source file for a page or route handler. Use `next graph traps '/products/[id]'` with a page pattern from that list to trace its layouts, components, Suspense boundaries, and data reads.
-
-Before changing a shared function or component, use `next graph callers 'lib/products.ts#getProduct'` with its file and symbol to find direct calls and JSX uses. Use `next graph peers 'lib/products.ts#getProduct'` to find other functions that call or render the same project definitions.
-
-</AgentsOnly>
-
 <span id="step-2-give-agents-runtime-visibility" />
 
 ## Runtime visibility
