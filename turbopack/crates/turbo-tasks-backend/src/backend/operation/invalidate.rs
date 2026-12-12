@@ -1,3 +1,8 @@
+//! Task invalidation and dirty propagation.
+//!
+//! [`invalidate`] marks tasks as dirty, propagates the new dirty state to their aggregating upper
+//! nodes, and then schedules the tasks for re-execution.
+
 use smallvec::SmallVec;
 #[cfg(feature = "task_dirty_cause")]
 use turbo_tasks::TaskDirtyCause;
