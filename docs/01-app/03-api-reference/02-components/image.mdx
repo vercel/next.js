@@ -231,6 +231,8 @@ In addition, `sizes` affects how `srcset` is generated:
 - Without `sizes`, on a `fill` image: Next.js generates a `srcset` from [`deviceSizes`](#devicesizes) only, as if the image spans the full viewport.
 - With `sizes`: Next.js generates a full `srcset` (e.g. 640w, 750w, etc.), optimized for responsive layouts.
 
+To check a responsive image, inspect the rendered `<img>` in the browser. Compare its displayed width with `sizes`, then inspect `currentSrc` to see which candidate the browser requested. A card displayed at 300 CSS pixels can need a 600-pixel image on a screen with a device pixel ratio of 2. If it downloads an image sized for the entire viewport, check the slot width in `sizes` before changing the available image widths.
+
 > Learn more about `srcset` and `sizes` on [web.dev](https://web.dev/learn/design/responsive-images/#sizes) and [mdn](https://developer.mozilla.org/docs/Web/HTML/Element/img#sizes).
 
 #### `quality`

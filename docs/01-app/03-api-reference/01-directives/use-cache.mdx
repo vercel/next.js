@@ -107,6 +107,8 @@ async function Component({ userId }: { userId: string }) {
 
 In the snippet above, `userId` is captured from the outer scope and `filter` is passed as an argument, so both become part of the `getData` function's cache key. This means different user and filter combinations will have separate cache entries.
 
+A cache key answers **which calls can share a result**. A lifetime answers **when that result can be reused or refreshed**. For example, if a price list differs by currency, pass the currency into the cached function. Shortening its lifetime can't separate prices for two currencies. Conversely, passing a timestamp for each call creates a new entry even when the configured lifetime is long.
+
 > **Good to know:** When a cached function reads [root parameters](/docs/app/api-reference/functions/next-root-params), only the ones it actually reads become part of its cache key.
 
 ### Cache output

@@ -63,6 +63,8 @@ export default function NavLink() {
 
 Automatic prefetching runs only in production. Disable with `prefetch={false}` or use the wrapper in [Disabled Prefetch](#disabled-prefetch).
 
+To check what a visible link prefetched, start a production build, open the page containing the link in a fresh browser session, and watch the Network panel **before** clicking. Then click the link and compare what was already available with what the navigation still requests. A second click can reuse segments from the first visit; it doesn't tell you what the link prefetched on the first visit.
+
 ### Prefetch scheduling
 
 Next.js maintains a small task queue, which prefetches in the following order:
