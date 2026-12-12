@@ -26,14 +26,17 @@ export const AGENT_UPGRADE_END_MARKER = '<!-- END:nextjs-agent-upgrade -->'
 const LEGACY_AGENT_RULES_START_MARKER = '<!-- NEXT-AGENTS-MD-START -->'
 const LEGACY_AGENT_RULES_END_MARKER = '<!-- NEXT-AGENTS-MD-END -->'
 
-function buildAgentRulesBlock(): string {
+function buildAgentRulesBlock(routeGraph: boolean): string {
+  const graphHint = routeGraph
+    ? 'When tracing a route through the source, you can use `next graph routes` to find its entry point and `next graph traps <route>` to inspect its Suspense boundaries and data reads.\n\n'
+    : ''
   return `${AGENT_RULES_START_MARKER}
 
 ## This is NOT the Next.js you know
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in \`node_modules/next/dist/docs/\` (resolved from this file's directory; in monorepos the \`next\` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 
-\`next dev\` restores this block if you remove it. Commit it with your changes to keep the working tree clean.
+${graphHint}\`next dev\` restores this block if you remove it. Commit it with your changes to keep the working tree clean.
 
 ${AGENT_RULES_END_MARKER}`
 }
@@ -119,8 +122,8 @@ function extractManagedBlock(
  * Next.js version (older wording, legacy markers) returns false so
  * callers know to upsert the current one over it.
  */
-export function hasCurrentAgentRules(dir: string): boolean {
-  const block = buildAgentRulesBlock()
+export function hasCurrentAgentRules(dir: string, routeGraph = false): boolean {
+  const block = buildAgentRulesBlock(routeGraph)
   const content = tryReadFile(path.join(dir, 'AGENTS.md'))
   if (!content) return false
   const installed = extractAgentRulesBlock(content)
@@ -161,9 +164,12 @@ export function hasCurrentAgentUpgrade(dir: string): boolean {
  * Idempotent: a file already containing the canonical block is
  * reported as `unchanged`.
  */
-export function writeAgentFiles(projectDir: string): AgentFilesResult {
+export function writeAgentFiles(
+  projectDir: string,
+  routeGraph = false
+): AgentFilesResult {
   const agentsMdPath = path.join(projectDir, 'AGENTS.md')
-  const block = buildAgentRulesBlock()
+  const block = buildAgentRulesBlock(routeGraph)
 
   if (fs.existsSync(agentsMdPath)) {
     return { agentsMd: upsertFile(agentsMdPath, block) }

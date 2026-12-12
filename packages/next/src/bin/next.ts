@@ -95,6 +95,7 @@ class NextRootCommand extends Command {
       const commandName = event.name()
       const defaultEnv =
         commandName === 'dev' ||
+        commandName === 'graph' ||
         (commandName === 'internal' &&
           actionCommand.name() === 'browser-warnings')
           ? 'development'
@@ -732,7 +733,7 @@ program
   })
 
 program
-  .command('experimental-graph')
+  .command('graph')
   .description(
     'Query the source of a Next.js app with the optional graph package.'
   )
@@ -746,7 +747,7 @@ program
   .option('--json', 'Print the query result as JSON.')
   .action(async (query, target, options) => {
     const { nextGraph } = await import('../cli/next-graph.js')
-    nextGraph(query, target, Boolean(options.json))
+    await nextGraph(query, target, Boolean(options.json))
   })
 
 program

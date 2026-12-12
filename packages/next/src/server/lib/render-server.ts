@@ -28,6 +28,7 @@ export type ServerInitResult = {
   mcpServer?: boolean
   // Whether AGENTS.md auto-generation is enabled (default true)
   agentRules?: boolean
+  routeGraph?: boolean
   // Whether managed agent-feedback instructions are enabled (default false)
   agentFeedback?: boolean
   // Whether managed upgrade instructions are enabled by the reminder policy

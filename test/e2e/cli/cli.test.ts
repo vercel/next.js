@@ -492,11 +492,20 @@ describe('CLI Usage', () => {
     })
   })
 
-  describe('experimental-graph', () => {
+  describe('graph', () => {
     test('resolves the optional query package from the project and forwards its result', async () => {
       const cwd = await fs.mkdtemp(join(next.testDir, 'graph-project-'))
       try {
-        const args = ['experimental-graph', 'traps', '/settings', '--json']
+        const args = ['graph', 'traps', '/settings', '--json']
+        const config = join(cwd, 'next.config.mjs')
+        await fs.writeFile(config, 'export default {}')
+        const disabled = await next.runCommand(args, { cwd })
+        expect(disabled.code).toBe(1)
+        expect(disabled.stderr).toContain('experimental.routeGraph')
+        await fs.writeFile(
+          config,
+          'export default { experimental: { routeGraph: true } }'
+        )
         const missing = await next.runCommand(args, { cwd })
         expect(missing.code).toBe(1)
         expect(missing.stderr).toContain('@vercel/turbograph-query')
@@ -519,7 +528,7 @@ describe('CLI Usage', () => {
           '--json',
         ])
 
-        const invalid = await next.runCommand(['experimental-graph', 'check'], {
+        const invalid = await next.runCommand(['graph', 'check'], {
           cwd,
         })
         expect(invalid.code).not.toBe(0)

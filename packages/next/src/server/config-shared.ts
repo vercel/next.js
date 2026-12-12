@@ -537,6 +537,8 @@ export interface ExperimentalConfig {
    * enabled. Requires telemetry and does not run in CI.
    */
   agentFeedback?: boolean
+  /** Enable on-demand source queries with the optional route graph package. */
+  routeGraph?: boolean
   /**
    * Additional filesystem roots that symlinked dependencies may resolve into.
    * Relative paths are resolved from the current working directory.
@@ -2552,6 +2554,7 @@ export const defaultConfig = Object.freeze({
   experimental: {
     agentUpgrade: 'security',
     agentFeedback: false,
+    routeGraph: false,
     coldCacheBadge: false,
     devValidationWorker: true,
     useSkewCookie: false,

@@ -2,12 +2,27 @@ import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 
-export function nextGraph(
+import loadConfig from '../server/config'
+import { PHASE_DEVELOPMENT_SERVER } from '../shared/lib/constants'
+
+export async function nextGraph(
   lens: string,
   target: string | undefined,
   json: boolean
 ) {
-  const projectRequire = createRequire(join(process.cwd(), 'package.json'))
+  const dir = process.cwd()
+  const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, dir, {
+    silent: true,
+  })
+  if (!config.experimental.routeGraph) {
+    console.error(
+      'Enable experimental.routeGraph in next.config to use next graph.'
+    )
+    process.exitCode = 1
+    return
+  }
+
+  const projectRequire = createRequire(join(dir, 'package.json'))
   let entry: string
   try {
     entry = projectRequire.resolve('@vercel/turbograph-query/cli')
@@ -16,7 +31,7 @@ export function nextGraph(
       throw error
     }
     console.error(
-      'This experiment requires @vercel/turbograph-query in the project.'
+      'next graph requires @vercel/turbograph-query in the project.'
     )
     process.exitCode = 1
     return

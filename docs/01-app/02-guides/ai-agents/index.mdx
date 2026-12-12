@@ -165,7 +165,7 @@ When upgrade reminders are enabled, `next dev` also creates or updates a separat
 
 ## Inspect route source
 
-If the experimental graph package is installed, you can use `next experimental-graph routes` to list routes and their source files. To see which components and data reads sit inside a route's Suspense boundaries, use `next experimental-graph traps /settings` with a route from your app. The output includes source locations and identifies calls the analysis could not resolve.
+With `experimental.routeGraph: true` and `@vercel/turbograph-query` installed, you can use `next graph routes` to list routes and their source files. To see which components and data reads sit inside a route's Suspense boundaries, use `next graph traps /settings` with a route from your app. The output includes source locations and identifies calls the analysis could not resolve. When agent rules are enabled, `next dev` also adds these commands to its managed block in `AGENTS.md`. Turning off `experimental.routeGraph` removes the hint on the next dev server startup.
 
 <span id="step-2-give-agents-runtime-visibility" />
 

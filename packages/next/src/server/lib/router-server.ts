@@ -1232,6 +1232,7 @@ export async function initialize(opts: {
     partialPrefetching: config.partialPrefetching,
     mcpServer: development?.config.experimental.mcpServer,
     agentRules: config.agentRules,
+    routeGraph: development?.config.experimental.routeGraph,
     agentFeedback: config.experimental.agentFeedback,
     agentUpgrade: development
       ? development.config.experimental.agentUpgrade !== false
