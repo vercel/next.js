@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +36,12 @@ const testTable = `{"contract":{"version":1},"basePath":"","maxHeaderBytes":1638
 "mimeTypes":{"application/json":true,"text/plain":true,"image/png":false}}}`
 
 func startDirect(t *testing.T, worker http.HandlerFunc) *directFixture {
+	t.Helper()
+	return startDirectWithTimeout(t, worker, time.Minute)
+}
+
+// startDirectWithTimeout is startDirect with the given request timeout.
+func startDirectWithTimeout(t *testing.T, worker http.HandlerFunc, requestTimeout time.Duration) *directFixture {
 	t.Helper()
 	fx := &directFixture{node: make(chan *http.Request, 16), worker: make(chan *http.Request, 16)}
 	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -69,7 +76,7 @@ func startDirect(t *testing.T, worker http.HandlerFunc) *directFixture {
 	}
 	public := ln.Addr().(*net.TCPAddr)
 	fx.switchyard = newSwitchyard(newProxy(node.Listener.Addr().String(), public, 4*time.Second, testToken), public, 4*time.Second)
-	srv := newServer(fx.switchyard, 4*time.Second, time.Minute, time.Minute, 16<<10)
+	srv := newServer(fx.switchyard, 4*time.Second, time.Minute, requestTimeout, 16<<10)
 	go srv.Serve(clientSocketListener{ln})
 	t.Cleanup(func() { srv.Close() })
 	fx.addr = ln.Addr().String()
@@ -154,16 +161,30 @@ func TestAWorkerThatCannotBeReachedHandsTheRequestToNode(t *testing.T) {
 	dead := ln.Addr().String()
 	ln.Close()
 	fx.announce(dead, "/api/echo/route")
-	if res := fx.raw(t, "GET /api/echo HTTP/1.1"); !strings.HasSuffix(res, "node") {
-		t.Fatalf("%q", res)
-	}
-	got := <-fx.node
-	if got.RequestURI != "/api/echo" {
-		t.Errorf("Node got %q", got.RequestURI)
-	}
-	for _, name := range []string{"X-Next-Internal-Go-Token", "X-Forwarded-Host", "X-Forwarded-Proto"} {
-		if value := got.Header.Get(name); value != "" {
-			t.Errorf("fallback added %s: %q", name, value)
+	for _, c := range []struct{ request, body string }{
+		{"GET /api/echo HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n", ""},
+		{"POST /api/echo HTTP/1.1\r\nHost: example.com\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody", "body"},
+	} {
+		conn, err := net.Dial("tcp", fx.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		io.WriteString(conn, c.request)
+		out, err := io.ReadAll(conn)
+		conn.Close()
+		if err != nil || !strings.HasSuffix(string(out), "node") {
+			t.Fatalf("%q: %q, %v", c.request, out, err)
+		}
+		got := <-fx.node
+		body, _ := io.ReadAll(got.Body)
+		if got.RequestURI != "/api/echo" || string(body) != c.body {
+			t.Errorf("Node got %q with body %q", got.RequestURI, body)
+		}
+		for _, name := range []string{"X-Next-Internal-Go-Token", "X-Forwarded-Host", "X-Forwarded-Proto"} {
+			if value := got.Header.Get(name); value != "" {
+				t.Errorf("fallback added %s: %q", name, value)
+			}
 		}
 	}
 }
@@ -310,6 +331,197 @@ func TestBodylessRequestsWithAnIdempotencyKeyGoToNode(t *testing.T) {
 	defer mu.Unlock()
 	if seen["POST"] > 0 {
 		t.Errorf("the worker got the POST %d times, want it to go to Node", seen["POST"])
+	}
+}
+
+func TestADirectResponseCanArriveBeforeTheUploadFinishes(t *testing.T) {
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+		// The stand-in for the worker answers after the first body byte, then
+		// reads the rest of the upload, as a route.go behind Node can.
+		controller := http.NewResponseController(w)
+		if err := controller.EnableFullDuplex(); err != nil {
+			t.Error(err)
+			return
+		}
+		var first [1]byte
+		if _, err := io.ReadFull(r.Body, first[:]); err != nil {
+			t.Error(err)
+			return
+		}
+		io.WriteString(w, "first")
+		controller.Flush()
+		rest, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("reading the rest of the upload: %v", err)
+		}
+		io.WriteString(w, "-"+string(rest))
+	})
+	conn, err := net.Dial("tcp", fx.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(conn, "POST /api/echo HTTP/1.1\r\nHost: example.com\r\nContent-Length: 4\r\n\r\na")
+	reader := bufio.NewReader(conn)
+	res, err := http.ReadResponse(reader, &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatalf("response before the upload finished: %v", err)
+	}
+	defer res.Body.Close()
+	var first [5]byte
+	if _, err := io.ReadFull(res.Body, first[:]); err != nil || string(first[:]) != "first" {
+		t.Fatalf("first chunk %q, %v", first, err)
+	}
+	// Only now send the rest of the body.
+	io.WriteString(conn, "bcd")
+	rest, err := io.ReadAll(res.Body)
+	if err != nil || string(rest) != "-bcd" {
+		t.Fatalf("rest %q, %v", rest, err)
+	}
+}
+
+func TestADirectAnswerSentMidUploadClosesTheConnection(t *testing.T) {
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+		// The worker answers without reading the rest of the body (the
+		// stand-in has to allow that, as a route.go behind Node can).
+		controller := http.NewResponseController(w)
+		if err := controller.EnableFullDuplex(); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusForbidden)
+		controller.Flush()
+	})
+	conn, err := net.Dial("tcp", fx.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(conn, "POST /api/echo HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\na")
+	res, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	// The rest of the body is still on the connection; reusing it would read
+	// those bytes as the next request.
+	if res.StatusCode != http.StatusForbidden || !res.Close {
+		t.Fatalf("status %d, close %v", res.StatusCode, res.Close)
+	}
+}
+
+func TestADirectUploadThatHitsTheRequestTimeoutGets408(t *testing.T) {
+	fx := startDirectWithTimeout(t, func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		io.WriteString(w, "worker")
+	}, 300*time.Millisecond)
+	conn, err := net.Dial("tcp", fx.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// Headers announce a 10-byte body; only 1 byte ever comes.
+	io.WriteString(conn, "POST /api/echo HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\nx")
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	answer, err := io.ReadAll(conn)
+	if err != nil {
+		t.Fatalf("connection not closed by the server: %v", err)
+	}
+	// Node answers a request that hits its requestTimeout with 408, from its
+	// HTTP server, outside the compression middleware: no Vary.
+	if !strings.HasPrefix(string(answer), "HTTP/1.1 408 Request Timeout\r\n") {
+		t.Errorf("answered %q, want 408 Request Timeout", answer)
+	}
+	if strings.Contains(string(answer), "Vary:") {
+		t.Errorf("answered %q, want no Vary", answer)
+	}
+	select {
+	case <-fx.worker:
+	default:
+		t.Error("the upload went to Node, want the worker")
+	}
+}
+
+func TestADirectEarlyAnswerLetsTheUploadFinishAndKeepsTheConnection(t *testing.T) {
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+		// Answers before reading the upload, as Node's worker can.
+		http.NewResponseController(w).EnableFullDuplex()
+		w.Header().Set("Content-Length", "2")
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, "no")
+		w.(http.Flusher).Flush()
+	})
+	conn, err := net.Dial("tcp", fx.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	const size = 100 << 10
+	io.WriteString(conn, "POST /api/echo HTTP/1.1\r\nHost: example.com\r\nContent-Length: "+strconv.Itoa(size)+"\r\n\r\n")
+	reader := bufio.NewReader(conn)
+	done := make(chan error, 1)
+	go func() {
+		chunk := strings.Repeat("x", 1<<10)
+		for sent := 0; sent < size; sent += len(chunk) {
+			if _, err := io.WriteString(conn, chunk); err != nil {
+				done <- err
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		done <- nil
+	}()
+	res, err := http.ReadResponse(reader, &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatalf("no answer: %v", err)
+	}
+	io.Copy(io.Discard, res.Body)
+	if res.StatusCode != http.StatusForbidden || res.Close {
+		t.Errorf("got %d with Close=%v, want 403 keeping the connection", res.StatusCode, res.Close)
+	}
+	// Node reads and discards the rest of the upload, so the client finishes
+	// sending and can use the connection again.
+	if err := <-done; err != nil {
+		t.Fatalf("upload cut off after the answer: %v", err)
+	}
+	io.WriteString(conn, "GET /api/echo HTTP/1.1\r\nHost: example.com\r\n\r\n")
+	if _, err := http.ReadResponse(reader, nil); err != nil {
+		t.Errorf("connection not kept after the answer: %v", err)
+	}
+}
+
+func TestABrokenDirectUploadGets400AsFromNode(t *testing.T) {
+	for name, upload := range map[string]string{
+		// The client stops after 4 of the 10 bytes it announced.
+		"short body": "POST /api/echo HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\nabcd",
+		// "zz" isn't a chunk length.
+		"bad chunk": "POST /api/echo HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nabcd\r\n0\r\n\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+				io.ReadAll(r.Body)
+				io.WriteString(w, "worker")
+			})
+			conn, err := net.Dial("tcp", fx.addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			io.WriteString(conn, upload)
+			conn.(*net.TCPConn).CloseWrite()
+			conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			answer, err := io.ReadAll(conn)
+			if err != nil {
+				t.Fatalf("connection not closed by the server: %v", err)
+			}
+			// Node's HTTP server answers a body it can't read with 400 and
+			// closes the connection.
+			if !strings.HasPrefix(string(answer), "HTTP/1.1 400 Bad Request\r\n") || !strings.Contains(string(answer), "Connection: close\r\n") {
+				t.Errorf("answered %q, want 400 Bad Request and Connection: close", answer)
+			}
+		})
 	}
 }
 
