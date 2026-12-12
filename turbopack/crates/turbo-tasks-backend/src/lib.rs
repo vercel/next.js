@@ -14,16 +14,8 @@
 //!
 //! # Architecture
 //!
-//! The backend uses snapshot-based persistence: modifications accumulate in memory, and a
-//! background job periodically writes the modified tasks to disk in a single batch. Tasks are
-//! restored from disk lazily when they are first accessed.
-//!
-//! Tasks form an aggregation tree for efficient propagation of dirty state and collectibles.
-//! Each task's state is stored in a `TaskStorage` struct generated from the schema in
-//! `src/backend/storage_schema.rs`, with fields organized into meta (persisted, rarely changed),
-//! data (persisted, frequently changed), and transient (memory-only) categories.
-//!
-//! See the crate's `README.md` for an overview of the architecture.
+//! See the crate's `README.md` for an overview of the architecture: snapshot-based persistence,
+//! the aggregation tree, and the task storage schema.
 
 #![feature(current_thread_id)]
 #![feature(deref_patterns)]
