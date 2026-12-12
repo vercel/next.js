@@ -77,11 +77,6 @@ import type { AnyStream } from './stream-ops'
 import { encodeTextChunk } from '../stream-utils/node-web-streams-helper'
 import { createRenderInBrowserAbortSignal } from './render-in-browser'
 import { getInstantTestBootstrapScriptContent } from './instant-test-bootstrap'
-import {
-  createTurbopackBootstrapStream,
-  getTurbopackBootstrap,
-  type TurbopackBootstrap,
-} from './turbopack-bootstrap-script'
 import { stripInternalQueries } from '../internal-utils'
 import { getRenderedSearch } from '../../shared/lib/router/utils/querystring'
 import {
@@ -159,7 +154,10 @@ import {
 } from '../web/spec-extension/adapters/request-cookies'
 import { HeadersAdapter } from '../web/spec-extension/adapters/headers'
 import { createServerInsertedHTML } from './server-inserted-html'
-import { getRequiredScripts } from './required-scripts'
+import {
+  getRequiredScripts,
+  type TurbopackRuntimeScriptProps,
+} from './required-scripts'
 import { addPathPrefix } from '../../shared/lib/router/utils/add-path-prefix'
 import { makeGetServerInsertedHTML } from './make-get-server-inserted-html'
 import {
@@ -2356,14 +2354,14 @@ function App<T>({
   reactServerStream: Readable | BinaryStreamOf<T>
   reactDebugStream: AnyStream | undefined
   debugEndTime: number | undefined
-  preinitScripts: () => void
+  preinitScripts: () => TurbopackRuntimeScriptProps | null
   ServerInsertedHTMLProvider: ComponentType<{
     children: JSX.Element
   }>
   images: RenderOpts['images']
   nonce?: string
 }): JSX.Element {
-  preinitScripts()
+  const turbopackRuntimeScript = preinitScripts()
   const response = ReactClient.use(
     getFlightStream<InitialRSCPayload>(
       reactServerStream,
@@ -2390,19 +2388,30 @@ function App<T>({
   const { HeadManagerContext } =
     require('../../shared/lib/head-manager-context.shared-runtime') as typeof import('../../shared/lib/head-manager-context.shared-runtime')
 
+  // The script slot is always present, even when it's empty, and the client
+  // mirrors it with `null` in client/app-index.tsx. Keep both shapes in sync,
+  // or `useId` values won't match during hydration.
   return (
-    <HeadManagerContext.Provider
-      value={{
-        appDir: true,
-        nonce,
-      }}
-    >
-      <ImageConfigContext.Provider value={images ?? imageConfigDefault}>
-        <ServerInsertedHTMLProvider>
-          <AppRouter actionQueue={actionQueue} globalErrorState={response.G} />
-        </ServerInsertedHTMLProvider>
-      </ImageConfigContext.Provider>
-    </HeadManagerContext.Provider>
+    <>
+      {turbopackRuntimeScript !== null && (
+        <script async={true} {...turbopackRuntimeScript} />
+      )}
+      <HeadManagerContext.Provider
+        value={{
+          appDir: true,
+          nonce,
+        }}
+      >
+        <ImageConfigContext.Provider value={images ?? imageConfigDefault}>
+          <ServerInsertedHTMLProvider>
+            <AppRouter
+              actionQueue={actionQueue}
+              globalErrorState={response.G}
+            />
+          </ServerInsertedHTMLProvider>
+        </ImageConfigContext.Provider>
+      </HeadManagerContext.Provider>
+    </>
   )
   /* eslint-enable @next/internal/no-ambiguous-jsx -- React Client */
 }
@@ -2418,7 +2427,7 @@ function ErrorApp<T>({
   images,
 }: {
   reactServerStream: BinaryStreamOf<T>
-  preinitScripts: () => void
+  preinitScripts: () => TurbopackRuntimeScriptProps | null
   ServerInsertedHTMLProvider: ComponentType<{
     children: JSX.Element
   }>
@@ -2426,7 +2435,7 @@ function ErrorApp<T>({
   images: RenderOpts['images']
 }): JSX.Element {
   /* eslint-disable @next/internal/no-ambiguous-jsx -- React Client */
-  preinitScripts()
+  const turbopackRuntimeScript = preinitScripts()
   const response = ReactClient.use(
     getFlightStream<InitialRSCPayload>(
       reactServerStream,
@@ -2451,11 +2460,16 @@ function ErrorApp<T>({
   const actionQueue = createMutableActionQueue(initialState)
 
   return (
-    <ImageConfigContext.Provider value={images ?? imageConfigDefault}>
-      <ServerInsertedHTMLProvider>
-        <AppRouter actionQueue={actionQueue} globalErrorState={response.G} />
-      </ServerInsertedHTMLProvider>
-    </ImageConfigContext.Provider>
+    <>
+      {turbopackRuntimeScript !== null && (
+        <script async={true} {...turbopackRuntimeScript} />
+      )}
+      <ImageConfigContext.Provider value={images ?? imageConfigDefault}>
+        <ServerInsertedHTMLProvider>
+          <AppRouter actionQueue={actionQueue} globalErrorState={response.G} />
+        </ServerInsertedHTMLProvider>
+      </ImageConfigContext.Provider>
+    </>
   )
   /* eslint-enable @next/internal/no-ambiguous-jsx -- React Client */
 }
@@ -3619,7 +3633,7 @@ async function renderToStream(
     subresourceIntegrityManifest
   )
 
-  const [preinitScripts, bootstrapScript] = getRequiredScripts(
+  const [preinitScripts, bootstrapScripts] = getRequiredScripts(
     buildManifest,
     // Why is assetPrefix optional on renderOpts?
     // @TODO make it default empty string on renderOpts and get rid of it from ctx
@@ -3636,10 +3650,6 @@ async function renderToStream(
   // For MPA navigations (page reload, direct URL entry), the request ID
   // header is not present, so we generate a random one.
   let bootstrapScriptContent: string | undefined
-  // The Turbopack chunk-group bootstrap is only set when the shared runtime is
-  // used. A Cache Components static shell doesn't include it (see
-  // `prerenderToStream`), so resuming one emits it with the request's nonce.
-  let turbopackBootstrap: TurbopackBootstrap | undefined
   if (process.env.__NEXT_DEV_SERVER) {
     bootstrapScriptContent = `self.__next_r=${JSON.stringify(
       requestId ?? crypto.randomUUID()
@@ -3651,13 +3661,6 @@ async function renderToStream(
         JSON.stringify(initialHmrVersion)
       )};`
     }
-  } else {
-    turbopackBootstrap = getTurbopackBootstrap(
-      buildManifest,
-      [page],
-      externalBrowserRuntime
-    )
-    bootstrapScriptContent = turbopackBootstrap?.scriptContent
   }
 
   // Instant Navigation Testing API: embed the cookie-guarded bootstrap so it
@@ -4135,15 +4138,11 @@ async function renderToStream(
             // We have a complete HTML Document in the prerender but we need to
             // still include the new server component render because it was not included
             // in the static prelude.
-            const inlinedDataStream = withTurbopackBootstrap(
-              createNodeInlinedDataStream(
-                reactServerResult.tee(),
-                nonce,
-                formState,
-                externalBrowserRuntime
-              ),
-              turbopackBootstrap,
-              nonce
+            const inlinedDataStream = createNodeInlinedDataStream(
+              reactServerResult.tee(),
+              nonce,
+              formState,
+              externalBrowserRuntime
             )
 
             // There's no async HTML rendering in this path.
@@ -4192,15 +4191,11 @@ async function renderToStream(
             return await continueDynamicHTMLResumeNode(htmlStream, {
               delayDataUntilFirstHtmlChunk:
                 preludeState === DynamicHTMLPreludeState.Empty,
-              inlinedDataStream: withTurbopackBootstrap(
-                createNodeInlinedDataStream(
-                  reactServerResult.consume(),
-                  nonce,
-                  formState,
-                  externalBrowserRuntime
-                ),
-                turbopackBootstrap,
-                nonce
+              inlinedDataStream: createNodeInlinedDataStream(
+                reactServerResult.consume(),
+                nonce,
+                formState,
+                externalBrowserRuntime
               ),
               getServerInsertedHTML,
               getServerInsertedMetadata,
@@ -4242,7 +4237,7 @@ async function renderToStream(
           },
           maxHeadersLength: reactMaxHeadersLength,
           bootstrapScriptContent,
-          bootstrapScripts: [bootstrapScript],
+          bootstrapScripts,
           unstable_externalRuntimeSrc: externalRuntimeSrc,
           formState,
         }
@@ -4260,15 +4255,11 @@ async function renderToStream(
         )
 
         return await continueFizzStream(htmlStream, {
-          inlinedDataStream: withTurbopackBootstrap(
-            createNodeInlinedDataStream(
-              reactServerResult.consume(),
-              nonce,
-              formState,
-              externalBrowserRuntime
-            ),
-            externalBrowserRuntime ? turbopackBootstrap : undefined,
-            nonce
+          inlinedDataStream: createNodeInlinedDataStream(
+            reactServerResult.consume(),
+            nonce,
+            formState,
+            externalBrowserRuntime
           ),
           waitForAllReady,
           allReady,
@@ -4286,15 +4277,11 @@ async function renderToStream(
             // We have a complete HTML Document in the prerender but we need to
             // still include the new server component render because it was not included
             // in the static prelude.
-            const inlinedDataStream = withTurbopackBootstrap(
-              createWebInlinedDataStream(
-                reactServerResult.tee(),
-                nonce,
-                formState,
-                externalBrowserRuntime
-              ),
-              turbopackBootstrap,
-              nonce
+            const inlinedDataStream = createWebInlinedDataStream(
+              reactServerResult.tee(),
+              nonce,
+              formState,
+              externalBrowserRuntime
             )
 
             // There's no async HTML rendering in this path.
@@ -4343,15 +4330,11 @@ async function renderToStream(
             return await continueDynamicHTMLResumeWeb(htmlStream, {
               delayDataUntilFirstHtmlChunk:
                 preludeState === DynamicHTMLPreludeState.Empty,
-              inlinedDataStream: withTurbopackBootstrap(
-                createWebInlinedDataStream(
-                  reactServerResult.consume(),
-                  nonce,
-                  formState,
-                  externalBrowserRuntime
-                ),
-                turbopackBootstrap,
-                nonce
+              inlinedDataStream: createWebInlinedDataStream(
+                reactServerResult.consume(),
+                nonce,
+                formState,
+                externalBrowserRuntime
               ),
               getServerInsertedHTML,
               getServerInsertedMetadata,
@@ -4391,7 +4374,7 @@ async function renderToStream(
           },
           maxHeadersLength: reactMaxHeadersLength,
           bootstrapScriptContent,
-          bootstrapScripts: [bootstrapScript],
+          bootstrapScripts,
           unstable_externalRuntimeSrc: externalRuntimeSrc,
           formState,
         }
@@ -4407,15 +4390,11 @@ async function renderToStream(
         void allReady.then(finishHtmlRender, finishHtmlRender)
 
         return await continueFizzStream(htmlStream, {
-          inlinedDataStream: withTurbopackBootstrap(
-            createWebInlinedDataStream(
-              reactServerResult.consume(),
-              nonce,
-              formState,
-              externalBrowserRuntime
-            ),
-            externalBrowserRuntime ? turbopackBootstrap : undefined,
-            nonce
+          inlinedDataStream: createWebInlinedDataStream(
+            reactServerResult.consume(),
+            nonce,
+            formState,
+            externalBrowserRuntime
           ),
           waitForAllReady,
           allReady,
@@ -4485,7 +4464,7 @@ async function renderToStream(
         metadata.statusCode = res.statusCode
       }
 
-      const [errorPreinitScripts, errorBootstrapScript] = getRequiredScripts(
+      const [errorPreinitScripts, errorBootstrapScripts] = getRequiredScripts(
         buildManifest,
         assetPrefix,
         crossOrigin,
@@ -4495,16 +4474,9 @@ async function renderToStream(
         UNDERSCORE_NOT_FOUND_ROUTE_ENTRY
       )
 
-      const errorBootstrap = process.env.__NEXT_DEV_SERVER
-        ? undefined
-        : getTurbopackBootstrap(
-            buildManifest,
-            [UNDERSCORE_NOT_FOUND_ROUTE_ENTRY],
-            externalBrowserRuntime
-          )
       const errorBootstrapScriptContent = process.env.__NEXT_DEV_SERVER
         ? bootstrapScriptContent
-        : errorBootstrap?.scriptContent
+        : undefined
 
       if (process.env.__NEXT_USE_NODE_STREAMS) {
         // MARK: nodeStreams errorRecovery RSC + HTML
@@ -4560,7 +4532,7 @@ async function renderToStream(
             {
               nonce,
               bootstrapScriptContent: errorBootstrapScriptContent,
-              bootstrapScripts: [errorBootstrapScript],
+              bootstrapScripts: errorBootstrapScripts,
               unstable_externalRuntimeSrc: externalRuntimeSrc,
               formState,
               onAllReady: finishHtmlRender,
@@ -4569,18 +4541,14 @@ async function renderToStream(
           )
 
           return await continueFizzStream(errorHtmlStream, {
-            inlinedDataStream: withTurbopackBootstrap(
-              createNodeInlinedDataStream(
-                // This is intentionally using the readable datastream from the
-                // main render rather than the flight data from the error page
-                // render
-                reactServerResult.consume(),
-                nonce,
-                formState,
-                externalBrowserRuntime
-              ),
-              externalBrowserRuntime ? errorBootstrap : undefined,
-              nonce
+            inlinedDataStream: createNodeInlinedDataStream(
+              // This is intentionally using the readable datastream from the
+              // main render rather than the flight data from the error page
+              // render
+              reactServerResult.consume(),
+              nonce,
+              formState,
+              externalBrowserRuntime
             ),
             waitForAllReady,
             deploymentId: ctx.sharedContext.deploymentId,
@@ -4661,7 +4629,7 @@ async function renderToStream(
               {
                 nonce,
                 bootstrapScriptContent: errorBootstrapScriptContent,
-                bootstrapScripts: [errorBootstrapScript],
+                bootstrapScripts: errorBootstrapScripts,
                 unstable_externalRuntimeSrc: externalRuntimeSrc,
                 formState,
               }
@@ -4671,18 +4639,14 @@ async function renderToStream(
           void errorAllReady.then(finishHtmlRender, finishHtmlRender)
 
           return await continueFizzStream(errorHtmlStream, {
-            inlinedDataStream: withTurbopackBootstrap(
-              createWebInlinedDataStream(
-                // This is intentionally using the readable datastream from the
-                // main render rather than the flight data from the error page
-                // render
-                reactServerResult.consume(),
-                nonce,
-                formState,
-                externalBrowserRuntime
-              ),
-              externalBrowserRuntime ? errorBootstrap : undefined,
-              nonce
+            inlinedDataStream: createWebInlinedDataStream(
+              // This is intentionally using the readable datastream from the
+              // main render rather than the flight data from the error page
+              // render
+              reactServerResult.consume(),
+              nonce,
+              formState,
+              externalBrowserRuntime
             ),
             waitForAllReady,
             deploymentId: ctx.sharedContext.deploymentId,
@@ -7313,7 +7277,7 @@ async function warmupClientModulesForStagedValidation(
           validationAbortSignal,
         ])
 
-  const preinitScripts = () => {}
+  const preinitScripts = () => null
   const { ServerInsertedHTMLProvider } = createServerInsertedHTML()
 
   let initialClientPrerenderStore: PrerenderStore
@@ -7504,7 +7468,7 @@ async function validateStaticShellAtStage(
     validationAbortSignal,
   ])
 
-  const preinitScripts = () => {}
+  const preinitScripts = () => null
   const { ServerInsertedHTMLProvider } = createServerInsertedHTML()
 
   const finalClientPrerenderStore: PrerenderStore = {
@@ -7984,7 +7948,7 @@ async function validateInstantConfigs(
       validationAbortSignal === undefined
         ? reactController.signal
         : AbortSignal.any([reactController.signal, validationAbortSignal])
-    const preinitScripts = () => {}
+    const preinitScripts = () => null
     const { ServerInsertedHTMLProvider } = createServerInsertedHTML()
 
     const { stream: serverStream, debugStream } =
@@ -8967,8 +8931,7 @@ async function continueStaticPrerenderWithInlinedData(
   renderFlightStream: typeof renderToWebFlightStream,
   clientModules: Parameters<typeof renderToWebFlightStream>[2],
   filterStackFrameForError: typeof filterStackFrame,
-  serverComponentsErrorHandler: (err: unknown) => string | undefined,
-  turbopackBootstrap: TurbopackBootstrap | undefined
+  serverComponentsErrorHandler: (err: unknown) => string | undefined
 ): Promise<AnyStream> {
   const hasFallbackRouteParams =
     fallbackRouteParams && fallbackRouteParams.size > 0
@@ -8996,15 +8959,11 @@ async function continueStaticPrerenderWithInlinedData(
           onError: serverComponentsErrorHandler,
         })
       )
-    const inlinedDataStream = withTurbopackBootstrap(
-      createInlinedDataStream(
-        emptyReactServerResult.consumeAsStream(),
-        nonce,
-        formState,
-        externalBrowserRuntime
-      ),
-      turbopackBootstrap,
-      nonce
+    const inlinedDataStream = createInlinedDataStream(
+      emptyReactServerResult.consumeAsStream(),
+      nonce,
+      formState,
+      externalBrowserRuntime
     )
     return continueStaticFallbackPrerender(htmlStream, {
       inlinedDataStream,
@@ -9015,15 +8974,11 @@ async function continueStaticPrerenderWithInlinedData(
     })
   }
 
-  const inlinedDataStream = withTurbopackBootstrap(
-    createInlinedDataStream(
-      reactServerResult.consumeAsStream(),
-      nonce,
-      formState,
-      externalBrowserRuntime
-    ),
-    turbopackBootstrap,
-    nonce
+  const inlinedDataStream = createInlinedDataStream(
+    reactServerResult.consumeAsStream(),
+    nonce,
+    formState,
+    externalBrowserRuntime
   )
   return continueStaticPrerender(htmlStream, {
     inlinedDataStream,
@@ -9031,28 +8986,6 @@ async function continueStaticPrerenderWithInlinedData(
     getServerInsertedMetadata,
     deploymentId,
   })
-}
-
-/**
- * Emits the Turbopack chunk-group bootstrap ahead of the inlined Flight data,
- * as a data template or an inline script. Cache Components leave it out of the static
- * shell, which is prerendered without a request and so can't carry a CSP
- * nonce. The shell then gets it from here: as part of the response when the
- * shell is complete, or from the per-request resume (with the request's nonce)
- * when the shell has postponed parts.
- */
-function withTurbopackBootstrap(
-  inlinedDataStream: AnyStream,
-  turbopackBootstrap: TurbopackBootstrap | undefined,
-  nonce: string | undefined
-): AnyStream {
-  if (!turbopackBootstrap) {
-    return inlinedDataStream
-  }
-  return chainStreams(
-    createTurbopackBootstrapStream(turbopackBootstrap, nonce),
-    inlinedDataStream
-  )
 }
 
 async function prerenderToStream(
@@ -9144,7 +9077,7 @@ async function prerenderToStream(
     subresourceIntegrityManifest
   )
 
-  const [preinitScripts, bootstrapScript] = getRequiredScripts(
+  const [preinitScripts, bootstrapScripts] = getRequiredScripts(
     buildManifest,
     // Why is assetPrefix optional on renderOpts?
     // @TODO make it default empty string on renderOpts and get rid of it from ctx
@@ -9154,20 +9087,6 @@ async function prerenderToStream(
     getAssetQueryString(ctx, true),
     nonce,
     page
-  )
-
-  // The Turbopack chunk-group bootstrap (only set with the shared runtime). The
-  // Cache Components prerenders below keep it out of the static shell: the
-  // shell is prerendered without a request, so an inline script in it can't
-  // carry the request's CSP nonce, and on Vercel the shell is served before any
-  // Next.js code runs, so it can't be added later either. Instead it's emitted
-  // after the shell: in the stored response when the shell is complete, or by
-  // the per-request resume (with the nonce) when the shell has postponed parts.
-  // See `withTurbopackBootstrap`.
-  const turbopackBootstrap = getTurbopackBootstrap(
-    buildManifest,
-    [page],
-    externalBrowserRuntime
   )
 
   let bootstrapScriptContent: string | undefined
@@ -9668,7 +9587,7 @@ async function prerenderToStream(
               }
             },
             bootstrapScriptContent,
-            bootstrapScripts: [bootstrapScript],
+            bootstrapScripts,
             unstable_externalRuntimeSrc: externalRuntimeSrc,
           }
         )
@@ -10117,7 +10036,7 @@ async function prerenderToStream(
                 onHeaders: finalClientOnHeaders,
                 maxHeadersLength: reactMaxHeadersLength,
                 bootstrapScriptContent,
-                bootstrapScripts: [bootstrapScript],
+                bootstrapScripts,
                 unstable_externalRuntimeSrc: externalRuntimeSrc,
               }
             )
@@ -10286,7 +10205,7 @@ async function prerenderToStream(
             reactServerStream={foreverStream}
             reactDebugStream={undefined}
             debugEndTime={undefined}
-            preinitScripts={() => {}}
+            preinitScripts={() => null}
             ServerInsertedHTMLProvider={ServerInsertedHTMLProvider}
             nonce={nonce}
             images={ctx.renderOpts.images}
@@ -10325,8 +10244,7 @@ async function prerenderToStream(
         renderFlightStream,
         clientModules,
         filterStackFrame,
-        serverComponentsErrorHandler,
-        turbopackBootstrap
+        serverComponentsErrorHandler
       )
 
       return {
@@ -10397,14 +10315,8 @@ async function prerenderToStream(
         {
           onError: htmlRendererErrorHandler,
           nonce,
-          // Without Cache Components the document is never resumed, so script
-          // bootstraps can be included in the initial render.
-          bootstrapScriptContent: turbopackBootstrap?.scriptContent
-            ? bootstrapScriptContent
-              ? `${turbopackBootstrap.scriptContent};${bootstrapScriptContent}`
-              : turbopackBootstrap.scriptContent
-            : bootstrapScriptContent,
-          bootstrapScripts: [bootstrapScript],
+          bootstrapScriptContent,
+          bootstrapScripts,
           unstable_externalRuntimeSrc: externalRuntimeSrc,
         },
         { waitForAllReady: true }
@@ -10433,15 +10345,11 @@ async function prerenderToStream(
         digestErrorsMap: renderErrorsByDigest,
         ssrErrors: allCapturedErrors,
         stream: await continueFizzStream(htmlStream, {
-          inlinedDataStream: withTurbopackBootstrap(
-            createInlinedDataStream(
-              reactServerResult.consumeAsStream(),
-              nonce,
-              formState,
-              externalBrowserRuntime
-            ),
-            externalBrowserRuntime ? turbopackBootstrap : undefined,
-            nonce
+          inlinedDataStream: createInlinedDataStream(
+            reactServerResult.consumeAsStream(),
+            nonce,
+            formState,
+            externalBrowserRuntime
           ),
           waitForAllReady: true,
           getServerInsertedHTML,
@@ -10544,7 +10452,7 @@ async function prerenderToStream(
       }
     }
 
-    const [errorPreinitScripts, errorBootstrapScript] = getRequiredScripts(
+    const [errorPreinitScripts, errorBootstrapScripts] = getRequiredScripts(
       buildManifest,
       assetPrefix,
       crossOrigin,
@@ -10552,12 +10460,6 @@ async function prerenderToStream(
       getAssetQueryString(ctx, false),
       nonce,
       UNDERSCORE_NOT_FOUND_ROUTE_ENTRY
-    )
-
-    const errorBootstrap = getTurbopackBootstrap(
-      buildManifest,
-      [UNDERSCORE_NOT_FOUND_ROUTE_ENTRY],
-      externalBrowserRuntime
     )
 
     if (cacheComponents) {
@@ -10735,9 +10637,7 @@ async function prerenderToStream(
               />,
               {
                 nonce,
-                // Like the regular prerender, the Turbopack bootstrap is left
-                // out of the shell; see `withTurbopackBootstrap`.
-                bootstrapScripts: [errorBootstrapScript],
+                bootstrapScripts: errorBootstrapScripts,
                 unstable_externalRuntimeSrc: externalRuntimeSrc,
                 formState,
                 signal: errorClientReactController.signal,
@@ -10865,7 +10765,7 @@ async function prerenderToStream(
             <ErrorApp
               reactServerStream={foreverStream}
               ServerInsertedHTMLProvider={ServerInsertedHTMLProvider}
-              preinitScripts={() => {}}
+              preinitScripts={() => null}
               nonce={nonce}
               images={ctx.renderOpts.images}
             />,
@@ -10902,8 +10802,7 @@ async function prerenderToStream(
           renderFlightStream,
           clientModules,
           filterStackFrame,
-          serverComponentsErrorHandler,
-          errorBootstrap
+          serverComponentsErrorHandler
         )
 
         errorServerResult.consume()
@@ -10996,8 +10895,7 @@ async function prerenderToStream(
         />,
         {
           nonce,
-          bootstrapScriptContent: errorBootstrap?.scriptContent,
-          bootstrapScripts: [errorBootstrapScript],
+          bootstrapScripts: errorBootstrapScripts,
           unstable_externalRuntimeSrc: externalRuntimeSrc,
           formState,
         },
@@ -11022,15 +10920,11 @@ async function prerenderToStream(
         digestErrorsMap: renderErrorsByDigest,
         ssrErrors: allCapturedErrors,
         stream: await continueFizzStream(errorHtmlStream, {
-          inlinedDataStream: withTurbopackBootstrap(
-            createInlinedDataStream(
-              reactServerPrerenderResult.consumeAsStream(),
-              nonce,
-              formState,
-              externalBrowserRuntime
-            ),
-            externalBrowserRuntime ? errorBootstrap : undefined,
-            nonce
+          inlinedDataStream: createInlinedDataStream(
+            reactServerPrerenderResult.consumeAsStream(),
+            nonce,
+            formState,
+            externalBrowserRuntime
           ),
           waitForAllReady: true,
           getServerInsertedHTML: makeGetServerInsertedHTML({

@@ -1,6 +1,6 @@
 (globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push([
     "output/1ece_tests_snapshot_workers_shared-from-worker_input_shared-worker_1qmso9bbosur6.js",
-    {"otherChunks":["output/0_9x_turbopack-tests_tests_snapshot_workers_shared-from-worker_input_0_y61nwl28m4z._.js"],"runtimeModuleIds":["[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/shared-from-worker/input/shared-worker.js [test] (ecmascript)"]}
+    [["output/0_9x_turbopack-tests_tests_snapshot_workers_shared-from-worker_input_0_y61nwl28m4z._.js"],["[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/shared-from-worker/input/shared-worker.js [test] (ecmascript)"]]
 ]);
 (() => {
 var chunksToRegister = globalThis["TURBOPACK"];
@@ -860,6 +860,13 @@ contextPrototype.a = asyncModule;
 // Used in WebWorkers to tell the runtime about the chunk suffix
 const browserContextPrototype = Context.prototype;
 const RUNTIME_CHUNK_BASE_PATH = typeof TURBOPACK_CHUNK_BASE_PATH === 'string' ? TURBOPACK_CHUNK_BASE_PATH : CHUNK_BASE_PATH;
+/**
+ * Whether a value pushed onto the chunk-loading global is a bare `RuntimeParams`
+ * tuple rather than a `ChunkRegistration`, which starts with the chunk path or
+ * script (never an array).
+ */ function isRuntimeParams(registration) {
+    return Array.isArray(registration[0]);
+}
 // The load caches below dedupe in-flight and successful loads. A failed load must not stay
 // cached, or every later load of the same chunk would reuse the rejection without requesting
 // the chunk again, so entries are added with `cacheLoadPromise`.
@@ -910,8 +917,8 @@ function loadChunk(chunkData) {
     return loadChunkInternal(SourceType.Parent, this.m.id, chunkData);
 }
 browserContextPrototype.l = loadChunk;
-// `chunkPath` is the source chunk; it is `undefined` for entry-only registrations,
-// which have no self chunk.
+// `chunkPath` is the source chunk; it is `undefined` for a bootstrap without a
+// source chunk, which has no self chunk.
 function loadInitialChunk(chunkPath, chunkData) {
     return loadChunkInternal(SourceType.Runtime, chunkPath, chunkData);
 }
@@ -2284,8 +2291,10 @@ function handleApply(chunkListPath, update) {
     runtimeChunkLists.add(chunkListPath);
 }
 function registerChunk(registration) {
-    // An inlined entry-only registration is a bare params object (no source chunk).
-    if (!Array.isArray(registration)) {
+    // A bare params tuple (no source chunk), pushed by a host to bootstrap a
+    // chunk group. Its first element is the chunk list, while a registration
+    // starts with the chunk path or script.
+    if (isRuntimeParams(registration)) {
         return BACKEND.registerChunk(undefined, registration);
     }
     const chunk = getChunkFromRegistration(registration[0]);
@@ -2293,7 +2302,9 @@ function registerChunk(registration) {
         markChunkComponentsAvailable(chunk);
     }
     let runtimeParams;
-    // When bootstrapping we are passed a single runtimeParams object so we can distinguish purely based on length
+    // An evaluate chunk passes a single runtimeParams tuple, compressed module
+    // factories always span more entries, so we can distinguish purely based on
+    // length.
     if (registration.length === 2) {
         runtimeParams = registration[1];
     } else {
@@ -2410,7 +2421,8 @@ let BACKEND;
 (()=>{
     BACKEND = {
         async registerChunk (chunk, params) {
-            // `chunk` is `undefined` for an inlined entry-only registration, which has no source chunk.
+            // `chunk` is `undefined` for a bootstrap without a source chunk (a bare
+            // params tuple, or the runtime script's `data-turbopack-bootstrap`).
             let chunkPath;
             if (chunk != null) {
                 chunkPath = getPathFromScript(chunk);
@@ -2420,16 +2432,17 @@ let BACKEND;
             if (params == null) {
                 return;
             }
-            for (const otherChunkData of params.otherChunks){
+            const [otherChunks, runtimeModuleIds] = params;
+            for (const otherChunkData of otherChunks){
                 const otherChunkPath = getChunkPath(otherChunkData);
                 const otherChunkUrl = getChunkRelativeUrl(otherChunkPath);
                 // Chunk might have started loading, so we want to avoid triggering another load.
                 getOrCreateResolver(otherChunkUrl);
             }
             // This waits for chunks to be loaded, but also marks included items as available.
-            await Promise.all(params.otherChunks.map((otherChunkData)=>loadInitialChunk(chunkPath, otherChunkData)));
-            if (params.runtimeModuleIds.length > 0) {
-                for (const moduleId of params.runtimeModuleIds){
+            await Promise.all(otherChunks.map((otherChunkData)=>loadInitialChunk(chunkPath, otherChunkData)));
+            if (runtimeModuleIds.length > 0) {
+                for (const moduleId of runtimeModuleIds){
                     getOrInstantiateRuntimeModule(chunkPath, moduleId);
                 }
             }

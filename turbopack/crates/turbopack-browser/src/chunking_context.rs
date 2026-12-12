@@ -199,12 +199,6 @@ impl BrowserChunkingContextBuilder {
         self
     }
 
-    /// The template attribute containing JSON-encoded entry bootstrap params.
-    pub fn bootstrap_metadata_attribute(mut self, attribute: Option<RcStr>) -> Self {
-        self.chunking_context.bootstrap_metadata_attribute = attribute;
-        self
-    }
-
     /// Marks this context as being shared by multiple independent module graphs (e.g. per-page
     /// graphs), each of which only sees part of what is written to `chunk_root_path`.
     ///
@@ -389,9 +383,6 @@ pub struct BrowserChunkingContext {
     /// entrypoint's chunk group bootstrap params via
     /// `ChunkGroupResult.chunk_group_bootstrap_params`.
     shared_runtime: bool,
-    /// An optional template attribute containing an array of JSON-encoded entry bootstrap params.
-    /// The DOM runtime consumes these templates as they arrive while the document is loading.
-    bootstrap_metadata_attribute: Option<RcStr>,
     /// Whether the runtime chunk is shared with other module graphs using this context.
     /// See [`BrowserChunkingContextBuilder::shared_runtime_chunk`].
     shared_runtime_chunk: bool,
@@ -475,7 +466,6 @@ impl BrowserChunkingContext {
                 enable_dynamic_chunk_content_loading: false,
                 debug_ids: false,
                 shared_runtime: false,
-                bootstrap_metadata_attribute: None,
                 shared_runtime_chunk: false,
                 environment,
                 runtime_type,
@@ -597,16 +587,11 @@ impl BrowserChunkingContext {
     }
 
     /// Whether the browser runtime is shared across routes (as a single `runtime.js` asset) and
-    /// the chunk-group bootstrap is inlined by the consumer. When `false`, the runtime is emitted
-    /// inline in each route's evaluate chunk (the pre-shared-runtime behavior).
+    /// the chunk-group bootstrap is passed to it by the consumer. When `false`, the runtime is
+    /// emitted inline in each route's evaluate chunk (the pre-shared-runtime behavior).
     #[turbo_tasks::function]
     pub fn shared_runtime(&self) -> Vc<bool> {
         Vc::cell(self.shared_runtime)
-    }
-
-    #[turbo_tasks::function]
-    pub fn bootstrap_metadata_attribute(&self) -> Vc<Option<RcStr>> {
-        Vc::cell(self.bootstrap_metadata_attribute.clone())
     }
 
     /// Whether the runtime chunk is shared with other module graphs using this context, meaning no
@@ -1057,8 +1042,9 @@ impl ChunkingContext for BrowserChunkingContext {
 
             // The evaluate chunk registers this entry's chunks/modules onto the
             // `globalThis[TURBOPACK]` queue. When `shared_runtime` is enabled we return that chunk
-            // group's bootstrap params for the host to inline into the HTML and skip emitting the
-            // per-route evaluate chunk file. Only `ChunkGroup::Entry` groups can be inlined. When
+            // group's bootstrap params for the host to pass to the shared runtime and skip emitting
+            // the per-route evaluate chunk file. Only `ChunkGroup::Entry` groups can be passed this
+            // way. When
             // `shared_runtime` is disabled the evaluate chunk itself carries the runtime, so it is
             // always emitted as an asset.
             let evaluate_chunk = self

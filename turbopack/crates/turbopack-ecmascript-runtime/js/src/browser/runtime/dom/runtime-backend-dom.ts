@@ -118,7 +118,8 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
 ;(() => {
   BACKEND = {
     async registerChunk(chunk, params) {
-      // `chunk` is `undefined` for an inlined entry-only registration, which has no source chunk.
+      // `chunk` is `undefined` for a bootstrap without a source chunk (a bare
+      // params tuple, or the runtime script's `data-turbopack-bootstrap`).
       let chunkPath: ChunkPath | undefined
       if (chunk != null) {
         chunkPath = getPathFromScript(chunk)
@@ -130,7 +131,9 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
         return
       }
 
-      for (const otherChunkData of params.otherChunks) {
+      const [otherChunks, runtimeModuleIds] = params
+
+      for (const otherChunkData of otherChunks) {
         const otherChunkPath = getChunkPath(otherChunkData)
         const otherChunkUrl = getChunkRelativeUrl(otherChunkPath)
 
@@ -140,13 +143,13 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
 
       // This waits for chunks to be loaded, but also marks included items as available.
       await Promise.all(
-        params.otherChunks.map((otherChunkData) =>
+        otherChunks.map((otherChunkData) =>
           loadInitialChunk(chunkPath, otherChunkData)
         )
       )
 
-      if (params.runtimeModuleIds.length > 0) {
-        for (const moduleId of params.runtimeModuleIds) {
+      if (runtimeModuleIds.length > 0) {
+        for (const moduleId of runtimeModuleIds) {
           getOrInstantiateRuntimeModule(chunkPath, moduleId)
         }
       }

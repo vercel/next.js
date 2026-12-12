@@ -1,6 +1,6 @@
 (globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push([
     "output/1ece_tests_snapshot_swc_transforms_preset_env_input_index_0mant_vdtd0tq.js",
-    {"otherChunks":["output/turbopack_crates_turbopack-tests_tests_snapshot_0_32zj5udwwc2._.js"],"runtimeModuleIds":["[project]/turbopack/crates/turbopack-tests/tests/snapshot/swc_transforms/preset_env/input/index.js [test] (ecmascript)"]}
+    [["output/turbopack_crates_turbopack-tests_tests_snapshot_0_32zj5udwwc2._.js"],["[project]/turbopack/crates/turbopack-tests/tests/snapshot/swc_transforms/preset_env/input/index.js [test] (ecmascript)"]]
 ]);
 (function(){
 var chunksToRegister = globalThis["TURBOPACK"];
@@ -1141,6 +1141,13 @@ function _unsupported_iterable_to_array(o, minLen) {
 }
 var browserContextPrototype = Context.prototype;
 var RUNTIME_CHUNK_BASE_PATH = typeof TURBOPACK_CHUNK_BASE_PATH === 'string' ? TURBOPACK_CHUNK_BASE_PATH : CHUNK_BASE_PATH;
+/**
+ * Whether a value pushed onto the chunk-loading global is a bare `RuntimeParams`
+ * tuple rather than a `ChunkRegistration`, which starts with the chunk path or
+ * script (never an array).
+ */ function isRuntimeParams(registration) {
+    return Array.isArray(registration[0]);
+}
 // The load caches below dedupe in-flight and successful loads. A failed load must not stay
 // cached, or every later load of the same chunk would reuse the rejection without requesting
 // the chunk again, so entries are added with `cacheLoadPromise`.
@@ -1191,8 +1198,8 @@ function loadChunk(chunkData) {
     return loadChunkInternal(SourceType.Parent, this.m.id, chunkData);
 }
 browserContextPrototype.l = loadChunk;
-// `chunkPath` is the source chunk; it is `undefined` for entry-only registrations,
-// which have no self chunk.
+// `chunkPath` is the source chunk; it is `undefined` for a bootstrap without a
+// source chunk, which has no self chunk.
 function loadInitialChunk(chunkPath, chunkData) {
     return loadChunkInternal(SourceType.Runtime, chunkPath, chunkData);
 }
@@ -1678,8 +1685,10 @@ function instantiateModule(id, sourceType, sourceData) {
 }
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 function registerChunk(registration) {
-    // An inlined entry-only registration is a bare params object (no source chunk).
-    if (!Array.isArray(registration)) {
+    // A bare params tuple (no source chunk), pushed by a host to bootstrap a
+    // chunk group. Its first element is the chunk list, while a registration
+    // starts with the chunk path or script.
+    if (isRuntimeParams(registration)) {
         return BACKEND.registerChunk(undefined, registration);
     }
     var chunk = getChunkFromRegistration(registration[0]);
@@ -1687,7 +1696,9 @@ function registerChunk(registration) {
         markChunkComponentsAvailable(chunk);
     }
     var runtimeParams;
-    // When bootstrapping we are passed a single runtimeParams object so we can distinguish purely based on length
+    // An evaluate chunk passes a single runtimeParams tuple, compressed module
+    // factories always span more entries, so we can distinguish purely based on
+    // length.
     if (registration.length === 2) {
         runtimeParams = registration[1];
     } else {
@@ -1697,6 +1708,14 @@ function registerChunk(registration) {
         registerLoadedJsChunk(chunk);
     }
     return BACKEND.registerChunk(chunk, runtimeParams);
+}
+function _array_like_to_array(arr, len) {
+    if (len == null || len > arr.length) len = arr.length;
+    for(var i = 0, arr2 = new Array(len); i < len; i++)arr2[i] = arr[i];
+    return arr2;
+}
+function _array_with_holes(arr) {
+    if (Array.isArray(arr)) return arr;
 }
 function asyncGeneratorStep(gen, resolve, reject, _next, _throw, key, arg) {
     try {
@@ -1729,6 +1748,36 @@ function _instanceof(left, right) {
     if (right != null && typeof Symbol !== "undefined" && right[Symbol.hasInstance]) {
         return !!right[Symbol.hasInstance](left);
     } else return left instanceof right;
+}
+function _iterable_to_array_limit(arr, i) {
+    var _i = arr == null ? null : typeof Symbol !== "undefined" && arr[Symbol.iterator] || arr["@@iterator"];
+    if (_i == null) return;
+    var _arr = [];
+    var _n = true;
+    var _d = false;
+    var _s, _e;
+    try {
+        for(_i = _i.call(arr); !(_n = (_s = _i.next()).done); _n = true){
+            _arr.push(_s.value);
+            if (i && _arr.length === i) break;
+        }
+    } catch (err) {
+        _d = true;
+        _e = err;
+    } finally{
+        try {
+            if (!_n && _i["return"] != null) _i["return"]();
+        } finally{
+            if (_d) throw _e;
+        }
+    }
+    return _arr;
+}
+function _non_iterable_rest() {
+    throw new TypeError("Invalid attempt to destructure non-iterable instance.\nIn order to be iterable, non-array objects must have a [Symbol.iterator]() method.");
+}
+function _sliced_to_array(arr, i) {
+    return _array_with_holes(arr) || _iterable_to_array_limit(arr, i) || _unsupported_iterable_to_array(arr, i) || _non_iterable_rest();
 }
 function _ts_generator(thisArg, body) {
     var f, y, t, _ = {
@@ -1829,6 +1878,14 @@ function _ts_generator(thisArg, body) {
         };
     }
 }
+function _unsupported_iterable_to_array(o, minLen) {
+    if (!o) return;
+    if (typeof o === "string") return _array_like_to_array(o, minLen);
+    var n = Object.prototype.toString.call(o).slice(8, -1);
+    if (n === "Object" && o.constructor) n = o.constructor.name;
+    if (n === "Map" || n === "Set") return Array.from(o);
+    if (n === "Arguments" || /^(?:Ui|I)nt(?:8|16|32)(?:Clamped)?Array$/.test(n)) return _array_like_to_array(o, minLen);
+}
 /**
  * This file contains the runtime code specific to the Turbopack ECMAScript DOM runtime.
  *
@@ -1910,7 +1967,7 @@ var BACKEND;
     BACKEND = {
         registerChunk: function registerChunk(chunk, params) {
             return _async_to_generator(function() {
-                var chunkPath, resolver, _iteratorNormalCompletion, _didIteratorError, _iteratorError, _iterator, _step, otherChunkData, otherChunkPath, otherChunkUrl, _iteratorNormalCompletion1, _didIteratorError1, _iteratorError1, _iterator1, _step1, moduleId;
+                var chunkPath, resolver, _params, otherChunks, runtimeModuleIds, _iteratorNormalCompletion, _didIteratorError, _iteratorError, _iterator, _step, otherChunkData, otherChunkPath, otherChunkUrl, _iteratorNormalCompletion1, _didIteratorError1, _iteratorError1, _iterator1, _step1, moduleId;
                 return _ts_generator(this, function(_state) {
                     switch(_state.label){
                         case 0:
@@ -1924,9 +1981,10 @@ var BACKEND;
                                     2
                                 ];
                             }
+                            _params = _sliced_to_array(params, 2), otherChunks = _params[0], runtimeModuleIds = _params[1];
                             _iteratorNormalCompletion = true, _didIteratorError = false, _iteratorError = undefined;
                             try {
-                                for(_iterator = params.otherChunks[Symbol.iterator](); !(_iteratorNormalCompletion = (_step = _iterator.next()).done); _iteratorNormalCompletion = true){
+                                for(_iterator = otherChunks[Symbol.iterator](); !(_iteratorNormalCompletion = (_step = _iterator.next()).done); _iteratorNormalCompletion = true){
                                     otherChunkData = _step.value;
                                     otherChunkPath = getChunkPath(otherChunkData);
                                     otherChunkUrl = getChunkRelativeUrl(otherChunkPath);
@@ -1950,16 +2008,16 @@ var BACKEND;
                             // This waits for chunks to be loaded, but also marks included items as available.
                             return [
                                 4,
-                                Promise.all(params.otherChunks.map(function(otherChunkData) {
+                                Promise.all(otherChunks.map(function(otherChunkData) {
                                     return loadInitialChunk(chunkPath, otherChunkData);
                                 }))
                             ];
                         case 1:
                             _state.sent();
-                            if (params.runtimeModuleIds.length > 0) {
+                            if (runtimeModuleIds.length > 0) {
                                 _iteratorNormalCompletion1 = true, _didIteratorError1 = false, _iteratorError1 = undefined;
                                 try {
-                                    for(_iterator1 = params.runtimeModuleIds[Symbol.iterator](); !(_iteratorNormalCompletion1 = (_step1 = _iterator1.next()).done); _iteratorNormalCompletion1 = true){
+                                    for(_iterator1 = runtimeModuleIds[Symbol.iterator](); !(_iteratorNormalCompletion1 = (_step1 = _iterator1.next()).done); _iteratorNormalCompletion1 = true){
                                         moduleId = _step1.value;
                                         getOrInstantiateRuntimeModule(chunkPath, moduleId);
                                     }
