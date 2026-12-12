@@ -10,6 +10,15 @@ console.log(global.process.env.INLINED2)
 const { FOO4 } = globalThis.process.env
 console.log(FOO4)
 
+// Destructuring `env` through the global object behaves like the bare form
+const {
+  env: { FOO5 },
+} = globalThis.process
+const {
+  env: { FOO6 },
+} = process
+console.log(FOO5, FOO6)
+
 if (globalThis.process.env.FOO_EXISTENCE1) {
   console.log('exists')
 }
