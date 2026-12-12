@@ -643,6 +643,7 @@ export default abstract class Server<
         authInterrupts: !!this.nextConfig.experimental.authInterrupts,
         reactBrowserBailout:
           this.nextConfig.experimental.reactBrowserBailout ?? false,
+        progressiveChunkSize: this.nextConfig.experimental.progressiveChunkSize,
         serverComponentsHmrCancellation:
           this.nextConfig.experimental.serverComponentsHmrCancellation,
         useCacheTimeout: this.nextConfig.experimental.useCacheTimeout,

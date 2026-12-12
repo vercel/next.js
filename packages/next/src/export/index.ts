@@ -536,6 +536,7 @@ async function exportAppImpl(
       prefetchInlining: nextConfig.experimental.prefetchInlining ?? false,
       authInterrupts: !!nextConfig.experimental.authInterrupts,
       reactBrowserBailout: nextConfig.experimental.reactBrowserBailout ?? false,
+      progressiveChunkSize: nextConfig.experimental.progressiveChunkSize,
       useCacheTimeout: nextConfig.experimental.useCacheTimeout,
       durableUseCacheEntries: Boolean(
         nextConfig.experimental.durableUseCacheEntries

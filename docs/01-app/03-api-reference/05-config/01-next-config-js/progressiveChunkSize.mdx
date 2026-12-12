@@ -1,0 +1,50 @@
+---
+title: progressiveChunkSize
+description: Set the size above which React outlines a completed Suspense boundary in server-rendered HTML.
+version: experimental
+---
+
+## Usage
+
+When React writes the HTML for a `<Suspense>` boundary whose content is larger than its progressive chunk size (12,800 bytes by default), it outlines the boundary: it writes the fallback in place, writes the content into a hidden element later in the document, and adds an inline script that swaps them. It does this even when the content was already rendered, including in a prerendered static shell.
+
+The `progressiveChunkSize` option sets that size in bytes. It is passed to React when Next.js renders and prerenders App Router pages.
+
+```ts filename="next.config.ts" switcher
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  experimental: {
+    progressiveChunkSize: 100_000,
+  },
+}
+
+export default nextConfig
+```
+
+```js filename="next.config.js" switcher
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  experimental: {
+    progressiveChunkSize: 100_000,
+  },
+}
+
+module.exports = nextConfig
+```
+
+The value must be a positive integer. When it is not set, React's default is used.
+
+> **Good to know**: This option is only available in App Router.
+
+## Trade-Offs
+
+Raising the value writes completed boundaries in place:
+
+- The content is in the HTML where it belongs, so the page shows it without first painting the fallback, and clients that don't run JavaScript see it.
+- The HTML has no reveal scripts for those boundaries. In a prerendered shell these are static inline scripts, which a [Content Security Policy](/docs/app/guides/content-security-policy) that relies on nonces would otherwise have to allow by hash.
+- The HTML is smaller, since the fallback and the reveal script are not written.
+
+Lowering it, or keeping the default, lets the browser paint the rest of the page before a large boundary's content has arrived, which can help first paint on slow connections.
+
+Boundaries that are still waiting for data when the HTML is sent, such as the dynamic parts of a [partially prerendered](/docs/app/glossary#partial-prerendering-ppr) page, always stream in later with a reveal script, whatever the value.

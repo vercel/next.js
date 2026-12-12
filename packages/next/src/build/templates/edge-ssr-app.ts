@@ -205,6 +205,7 @@ async function requestHandler(
         reactBrowserBailout: Boolean(
           nextConfig.experimental.reactBrowserBailout
         ),
+        progressiveChunkSize: nextConfig.experimental.progressiveChunkSize,
         // Edge has no Node response-close signal, so HMR cancellation is a
         // no-op.
         serverComponentsHmrCancellation: false,

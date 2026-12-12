@@ -172,6 +172,7 @@ export interface RenderOptsPartial {
     prefetchInlining: PrefetchInliningConfig
     authInterrupts: boolean
     reactBrowserBailout: boolean
+    progressiveChunkSize: number | undefined
     serverComponentsHmrCancellation?: boolean
     useCacheTimeout: number
     durableUseCacheEntries: boolean
