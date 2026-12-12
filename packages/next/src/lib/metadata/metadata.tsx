@@ -16,6 +16,7 @@ import { createServerPathnameForMetadata } from '../../server/request/pathname'
 
 import {
   MetadataBoundary,
+  MetadataCommit,
   ViewportBoundary,
   OutletBoundary,
 } from '../framework/boundary-components'
@@ -110,7 +111,7 @@ export function createMetadataComponents({
   }
 
   async function Metadata() {
-    return await getSelectedMetadata()
+    return <MetadataCommit>{await getSelectedMetadata()}</MetadataCommit>
   }
   Metadata.displayName = 'Next.Metadata'
 
