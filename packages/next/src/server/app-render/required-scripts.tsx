@@ -1,16 +1,12 @@
 import { encodeURIPath } from '../../shared/lib/encode-uri-path'
-import type { BuildManifest } from '../get-page-files'
-import { getTurbopackBootstrap } from './turbopack-bootstrap-script'
+import {
+  getTurbopackBootstrapData,
+  TURBOPACK_BOOTSTRAP_ATTRIBUTE,
+  type BuildManifest,
+} from '../get-page-files'
 
 import ReactDOM from 'react-dom'
 import type { BootstrapScriptDescriptor } from 'react-dom/server'
-
-/**
- * The Turbopack runtime reads its chunk-group bootstrap from this attribute on
- * its own `<script>` tag (`document.currentScript`), so no inline bootstrap
- * script is needed. The name is defined by the Turbopack browser runtime.
- */
-const TURBOPACK_BOOTSTRAP_ATTRIBUTE = 'data-turbopack-bootstrap'
 
 /**
  * Props for the Turbopack runtime's `<script async>`. The caller renders it
@@ -33,8 +29,7 @@ export function getRequiredScripts(
   SRIManifest: undefined | Record<string, string>,
   qs: string,
   nonce: string | undefined,
-  pagePath: string,
-  externalBrowserRuntime: boolean
+  pagePath: string
 ): [() => TurbopackRuntimeScriptProps | null, BootstrapScriptDescriptor[]] {
   const files = (
     buildManifest.rootMainFilesTree?.[pagePath] || buildManifest.rootMainFiles
@@ -46,11 +41,11 @@ export function getRequiredScripts(
   }
 
   // With the shared runtime, Turbopack always emits the runtime chunk as the
-  // last asset of the entry chunk group, so it's the last root main file.
-  const turbopackBootstrapData =
-    externalBrowserRuntime && !process.env.__NEXT_DEV_SERVER
-      ? getTurbopackBootstrap(buildManifest, [pagePath], true)?.data
-      : undefined
+  // last asset of the entry chunk group, so it's the last root main file. Only
+  // Turbopack production builds with the shared runtime have bootstrap params.
+  const turbopackBootstrapData = process.env.__NEXT_DEV_SERVER
+    ? undefined
+    : getTurbopackBootstrapData(buildManifest, [pagePath])
 
   const scripts = files.map((file) => ({
     src: `${assetPrefix}/_next/` + file + qs,

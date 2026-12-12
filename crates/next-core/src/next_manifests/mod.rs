@@ -45,8 +45,9 @@ pub struct BuildManifest {
     /// ...per_page_files]` so that `required-scripts.tsx` can load the correct
     /// page-specific scripts without polluting the shared `rootMainFiles`.
     pub root_main_files_per_page: OrderedAutoMap<RcStr, Vec<ResolvedVc<Box<dyn OutputAsset>>>>,
-    /// Per-page inline chunk group bootstrap params, as JSON. Empty when the
-    /// bootstrap is emitted as a per-route chunk instead (e.g. dev).
+    /// Per-page chunk group bootstrap params, as `[chunks, runtimeModuleIds]` JSON tuples, which
+    /// the host passes to the shared runtime. Empty when the bootstrap is emitted as a per-route
+    /// chunk instead (e.g. dev).
     pub pages_chunk_group_bootstrap_params: OrderedAutoMap<RcStr, RcJsonRawValue>,
     /// The `globalThis[...]` chunk-loading global the runtime drains.
     pub chunk_loading_global: RcStr,

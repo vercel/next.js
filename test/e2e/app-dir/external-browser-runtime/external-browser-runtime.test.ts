@@ -52,14 +52,10 @@ describe('external-browser-runtime', () => {
         const params = JSON.parse(
           runtimeScripts.attr('data-turbopack-bootstrap')
         )
-        expect(params).toEqual([
-          {
-            otherChunks: expect.any(Array),
-            runtimeModuleIds: expect.any(Array),
-          },
-        ])
-        expect(params[0].otherChunks.length).toBeGreaterThan(0)
-        expect(params[0].runtimeModuleIds.length).toBeGreaterThan(0)
+        // A `[chunks, runtimeModuleIds]` tuple.
+        expect(params).toEqual([expect.any(Array), expect.any(Array)])
+        expect(params[0].length).toBeGreaterThan(0)
+        expect(params[1].length).toBeGreaterThan(0)
       } else {
         expect(runtimeScripts).toHaveLength(0)
       }

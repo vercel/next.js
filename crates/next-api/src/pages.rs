@@ -1408,8 +1408,8 @@ impl PageEndpoint {
     async fn build_manifest(
         &self,
         client_chunks: ResolvedVc<OutputAssets>,
-        // Inline bootstrap params, present when the bootstrap is inlined rather
-        // than emitted as a per-route chunk.
+        // Bootstrap params for the shared runtime, present when the bootstrap is passed by the
+        // host rather than emitted as a per-route chunk.
         chunk_group_bootstrap_params: Option<RcJsonRawValue>,
     ) -> Result<Vc<Box<dyn OutputAsset>>> {
         let node_root = self.pages_project.project().node_root().owned().await?;

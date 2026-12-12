@@ -78,11 +78,12 @@ impl EcmascriptBrowserEvaluateChunk {
         ))
     }
 
-    /// The params for bootstrapping: `{ otherChunks, runtimeModuleIds }`. This
+    /// The params for bootstrapping: an `[otherChunks, runtimeModuleIds]` tuple. This
     /// describes which other chunks must load and which runtime modules to instantiate.
     ///
     /// The emitted evaluate-chunk file ([`Self::code`]) reuses these same params,
-    /// wrapping them as `push([selfPath, params])`. Next.js inlines them in production.
+    /// wrapping them as `push([selfPath, params])`. With a shared runtime chunk, a host can
+    /// instead pass them in the runtime script's `data-turbopack-bootstrap` attribute.
     #[turbo_tasks::function]
     pub(crate) async fn chunk_group_bootstrap_params(self: Vc<Self>) -> Result<Vc<RcJsonRawValue>> {
         let this = self.await?;
@@ -120,10 +121,7 @@ impl EcmascriptBrowserEvaluateChunk {
             .flatten()
             .collect();
 
-        let params = EcmascriptBrowserChunkRuntimeParams {
-            other_chunks: &other_chunks_data,
-            runtime_module_ids,
-        };
+        let params = EcmascriptBrowserChunkRuntimeParams(&other_chunks_data, runtime_module_ids);
 
         Ok(RcJsonRawValue::from_serialize(&params)?.cell())
     }
@@ -359,15 +357,16 @@ impl GenerateSourceMap for EcmascriptBrowserEvaluateChunk {
     }
 }
 
+/// Serialized as a two-element JSON array, `[otherChunks, runtimeModuleIds]`, to keep the
+/// params compact where they are inlined.
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct EcmascriptBrowserChunkRuntimeParams<'a, T> {
+struct EcmascriptBrowserChunkRuntimeParams<'a, T>(
     /// Other chunks in the chunk group this chunk belongs to, if any. Does not
     /// include the chunk itself.
     ///
-    /// These chunks must be loaed before the runtime modules can be
+    /// These chunks must be loaded before the runtime modules can be
     /// instantiated.
-    other_chunks: &'a [T],
+    &'a [T],
     /// List of module IDs that this chunk should instantiate when executed.
-    runtime_module_ids: Vec<ModuleId>,
-}
+    Vec<ModuleId>,
+);
