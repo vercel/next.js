@@ -44,6 +44,9 @@ _You can skip these steps if you don't intend to modify any Rust code._
 
   ```
   sudo apt install build-essential
+
+  # openSUSE
+  sudo zypper install gcc gcc-c++ make
   ```
 
 - _(macOS)_ Install the Command Line Tools for Xcode package:
