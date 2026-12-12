@@ -672,6 +672,34 @@ export async function handleAction({
     }
   }
 
+  const decodeBoundActionArguments = async (
+    decodeFn: () => Promise<unknown[]>
+  ): Promise<
+    { ok: true; args: unknown[] } | { ok: false; response: HandleActionResult }
+  > => {
+    let decoded: unknown
+    try {
+      decoded = await decodeFn()
+    } catch (err) {
+      return {
+        ok: false,
+        response: handleUnrecognizedAction(err, 400),
+      }
+    }
+
+    if (!Array.isArray(decoded)) {
+      return {
+        ok: false,
+        response: handleUnrecognizedAction(
+          new Error('Invalid Server Action arguments.'),
+          400
+        ),
+      }
+    }
+
+    return { ok: true, args: decoded }
+  }
+
   // If it can't be a Server Action, skip handling.
   // Note that this can be a false positive -- any multipart/urlencoded POST can get us here,
   // But won't know if it's an MPA action or not until we call `decodeAction` below.
@@ -922,11 +950,15 @@ export async function handleAction({
                 )
               }
 
-              boundActionArguments = await decodeReply<unknown[]>(
-                formData,
-                serverModuleMap,
-                { temporaryReferences }
+              const decodedArgs = await decodeBoundActionArguments(() =>
+                decodeReply<unknown[]>(formData, serverModuleMap, {
+                  temporaryReferences,
+                })
               )
+              if (!decodedArgs.ok) {
+                return decodedArgs.response
+              }
+              boundActionArguments = decodedArgs.args
             } else {
               // Multipart POST, but not a fetch action.
               // Potentially an MPA action, we have to try decoding it to check.
@@ -1021,11 +1053,15 @@ export async function handleAction({
 
             const actionData = Buffer.concat(chunks).toString('utf-8')
 
-            boundActionArguments = await decodeReply<unknown[]>(
-              actionData,
-              serverModuleMap,
-              { temporaryReferences }
+            const decodedArgs = await decodeBoundActionArguments(() =>
+              decodeReply<unknown[]>(actionData, serverModuleMap, {
+                temporaryReferences,
+              })
             )
+            if (!decodedArgs.ok) {
+              return decodedArgs.response
+            }
+            boundActionArguments = decodedArgs.args
           }
         } else if (
           // The type check here ensures that `req` is correctly typed, and the
@@ -1103,7 +1139,8 @@ export async function handleAction({
 
               const abortController = new AbortController()
               try {
-                ;[, boundActionArguments] = await Promise.all([
+                let decoded: unknown
+                ;[, decoded] = await Promise.all([
                   pipeline(body, sizeLimitTransform, busboy, {
                     signal: abortController.signal,
                   }),
@@ -1111,9 +1148,24 @@ export async function handleAction({
                     temporaryReferences,
                   }),
                 ])
+                if (!Array.isArray(decoded)) {
+                  return handleUnrecognizedAction(
+                    new Error('Invalid Server Action arguments.'),
+                    400
+                  )
+                }
+                boundActionArguments = decoded
               } catch (err) {
                 abortController.abort()
-                throw err
+                if (
+                  err != null &&
+                  typeof err === 'object' &&
+                  'statusCode' in err &&
+                  err.statusCode === 413
+                ) {
+                  throw err
+                }
+                return handleUnrecognizedAction(err, 400)
               }
             } else {
               // Multipart POST, but not a fetch action.
@@ -1230,11 +1282,15 @@ export async function handleAction({
 
             const actionData = Buffer.concat(chunks).toString('utf-8')
 
-            boundActionArguments = await decodeReply<unknown[]>(
-              actionData,
-              serverModuleMap,
-              { temporaryReferences }
+            const decodedArgs = await decodeBoundActionArguments(() =>
+              decodeReply<unknown[]>(actionData, serverModuleMap, {
+                temporaryReferences,
+              })
             )
+            if (!decodedArgs.ok) {
+              return decodedArgs.response
+            }
+            boundActionArguments = decodedArgs.args
           }
         } else {
           throw new Error('Invariant: Unknown request type.')

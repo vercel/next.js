@@ -25,7 +25,7 @@ describe('app-dir action handling', () => {
     await browser.elementById('redirect-revalidate').click()
     await retry(async () => {
       const newJustPutIt = await browser.elementById('justputit').text()
-      expect(newJustPutIt).not.toBe(initialJustPutit)
+      expect(newJustPutIt).not.toBe(initialJustPutIt)
 
       expect(await browser.url()).toBe(`${next.url}/revalidate?foo=bar`)
     })
@@ -392,6 +392,48 @@ describe('app-dir action handling', () => {
         })
       }
     )
+
+    it('should return 400 for malformed or non-array server action arguments', async () => {
+      const browser = await next.browser('/client-static')
+
+      let actionId: string | undefined
+      await browser.page().route('**/*', async (route) => {
+        const request = route.request()
+        const headers = request.headers()
+        if (request.method() === 'POST' && headers['next-action']) {
+          actionId = headers['next-action']
+        }
+        await route.continue()
+      })
+
+      await browser.elementByCss('#increment').click()
+      await retry(async () => {
+        expect(actionId).toBeDefined()
+      })
+      await browser.page().unroute('**/*')
+
+      const malformedRes = await next.fetch('/client-static', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'text/plain;charset=UTF-8',
+          Accept: 'text/x-component',
+          'Next-Action': actionId!,
+        },
+        body: 'ZAP%n%s',
+      })
+      expect(malformedRes.status).toBe(400)
+
+      const nonArrayRes = await next.fetch('/client-static', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'text/plain;charset=UTF-8',
+          Accept: 'text/x-component',
+          'Next-Action': actionId!,
+        },
+        body: '1234567890',
+      })
+      expect(nonArrayRes.status).toBe(400)
+    })
   })
 
   describe('caching disabled by default', () => {
