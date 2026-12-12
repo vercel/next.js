@@ -2,11 +2,7 @@ import type { FlightRouterState } from '../../shared/lib/app-router-types'
 import type { CacheNode } from '../../shared/lib/app-router-types'
 import type { ScrollRef } from '../../shared/lib/app-router-types'
 import { PrefetchHint } from '../../shared/lib/app-router-types'
-import {
-  DEFAULT_SEGMENT_KEY,
-  NOT_FOUND_SEGMENT_KEY,
-  PAGE_SEGMENT_KEY,
-} from '../../shared/lib/segment'
+import { DEFAULT_SEGMENT_KEY, PAGE_SEGMENT_KEY } from '../../shared/lib/segment'
 import { HEAD_REQUEST_KEY } from '../../shared/lib/segment-cache/segment-value-encoding'
 import { createHrefFromUrl } from './router-reducer/create-href-from-url'
 import { fetchServerResponse } from './router-reducer/fetch-server-response'
@@ -353,7 +349,6 @@ function updateRenderTreeOnNavigation(
 ): NavigationTask | null {
   // Check if the route structure changed. If only the params changed, that's
   // handled further down.
-  const newSegment = newRouteTree.segment
   if (!doesRouteStructureMatch(oldRenderTree, newRouteTree)) {
     // This segment does not match the previous route. We're now entering the
     // new part of the target route. Switch to the "create" path.
@@ -380,20 +375,24 @@ function updateRenderTreeOnNavigation(
       // once we've descended past the root layout, a segment change can't alter
       // the root layout. We also only need to compare the subtree that is not
       // shared. In the common case, this branch is skipped completely.
-      ((newRouteTree.prefetchHints & PrefetchHint.IsRootLayoutOrAbove) !== 0 &&
+      (((newRouteTree.prefetchHints | oldRenderTree.prefetchHints) &
+        PrefetchHint.IsRootLayoutOrAbove) !==
+        0 &&
         isNavigatingToNewRootLayout(oldRenderTree, newRouteTree)) ||
       // The global Not Found route (app/global-not-found.tsx) is a special
       // case, because it acts like a root layout, but in the router tree, it
       // is rendered in the same position as app/layout.tsx.
       //
       // Any navigation to or from the global Not Found route should trigger a
-      // full-page navigation.
+      // full-page navigation. Regular root `not-found.tsx` boundaries share the
+      // root layout and navigate client-side as normal.
       //
       // TODO: We should probably model this by changing the key of the root
       // segment when this happens. Then the root layout check would work
       // as expected, without a special case.
-      newSegment === NOT_FOUND_SEGMENT_KEY ||
-      oldRenderTree.segment === NOT_FOUND_SEGMENT_KEY
+      ((newRouteTree.prefetchHints | oldRenderTree.prefetchHints) &
+        PrefetchHint.IsGlobalNotFound) !==
+        0
     ) {
       return null
     }
