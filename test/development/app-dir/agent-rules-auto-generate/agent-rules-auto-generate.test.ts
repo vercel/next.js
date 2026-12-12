@@ -44,20 +44,6 @@ describe('agent-rules auto-generate on next dev (agent detected)', () => {
   })
 })
 
-describe('route graph hint in agent rules', () => {
-  const { next } = nextTestSetup({
-    files: __dirname,
-    nextConfig: { experimental: { routeGraph: true } },
-  })
-
-  it('mentions the graph queries when enabled', async () => {
-    await next.fetch('/')
-    const content = await next.readFile('AGENTS.md')
-    expect(content).toContain('next graph routes')
-    expect(content).toContain('next graph traps <route>')
-  })
-})
-
 describe('agent-rules auto-generate on next dev (no agent)', () => {
   const { next } = nextTestSetup({
     files: __dirname,
@@ -73,7 +59,6 @@ describe('agent-rules auto-generate on next dev (no agent)', () => {
       'utf-8'
     )
     expect(content).toContain(currentAgentRulesBlock())
-    expect(content).not.toContain('next graph')
     expect(content).toContain(AGENT_UPGRADE_MARKER)
     expect(content).not.toContain(AGENT_FEEDBACK_MARKER)
   })

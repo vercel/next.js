@@ -714,11 +714,7 @@ export async function startServer(
           })
 
           logAgentFileSync(
-            await syncAgentRulesForDev(
-              dir,
-              initResult.agentRules !== false,
-              initResult.routeGraph
-            ),
+            await syncAgentRulesForDev(dir, initResult.agentRules !== false),
             (files) =>
               `Generated ${files} for AI agents. Set \`agentRules: false\` in next.config to disable.`,
             (files) =>

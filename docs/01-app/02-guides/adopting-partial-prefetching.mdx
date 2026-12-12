@@ -47,6 +47,12 @@ To adopt an existing app by hand:
 
 Both insights are development-only and never block the build. They appear in the dev overlay with fix cards that link the docs page for each fix. If a route isn't ready to adopt, export [`instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) from its page or layout to opt the route out of instant-navigation validation, and return to it later.
 
+<AgentsOnly>
+
+If the app has `@next/route-graph` installed, `next graph routes` lists the existing pages. Trace a page with `next graph traps <route>` to locate reads you may need to move behind Suspense.
+
+</AgentsOnly>
+
 ## Enable Partial Prefetching
 
 > **Good to know**: In an existing app, review the UI delivered by [`<Link prefetch={true}>`](#migrate-existing-full-prefetches) before enabling Partial Prefetching. These links use the legacy full prefetch, and enabling Partial Prefetching changes their behavior.

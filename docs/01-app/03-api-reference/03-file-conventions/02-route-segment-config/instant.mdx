@@ -118,6 +118,12 @@ Cache Components also validates that each page in your app produces a non-empty 
 
 Setting `false` on the root layout disables static shell validation for the entire app. Place the `false` as low as possible — only as high as needed to cover the routes you want to opt out — so the rest of the app keeps validating.
 
+<AgentsOnly>
+
+If the app has `@next/route-graph` installed, use `next graph traps <route>` with the affected page pattern to trace the layouts and components leading to the reported read.
+
+</AgentsOnly>
+
 ## How validation works
 
 `instant` triggers validation at every shared layout boundary in the route. Validation runs during development (on page loads and HMR updates) and surfaces errors in the dev error overlay.

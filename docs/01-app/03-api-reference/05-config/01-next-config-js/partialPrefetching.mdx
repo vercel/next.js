@@ -58,6 +58,12 @@ A link can ask for more than the App Shell with [`<Link prefetch={true}>`](/docs
 
 > **Good to know**: If you use `<Link prefetch={true}>` to a route that hasn't opted into Partial Prefetching, a dev console error suggests enabling `partialPrefetching` app-wide or `prefetch = 'partial'` on the segment. The [dev warning Insight](/docs/messages/instant-link-prefetch-partial) covers each fix in detail.
 
+<AgentsOnly>
+
+If the app has `@next/route-graph` installed, `next graph routes` identifies the destination file and `next graph traps <route>` traces the reads and boundaries for that page pattern.
+
+</AgentsOnly>
+
 ## Per-segment overrides
 
 A segment that exports an explicit [`prefetch`](/docs/app/api-reference/file-conventions/route-segment-config/prefetch) value overrides the app-level default for that route.

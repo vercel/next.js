@@ -44,6 +44,12 @@ export async function cyclePriority(taskId: string) {
 }
 ```
 
+<AgentsOnly>
+
+If the app has `@next/route-graph` installed, use `next graph callers 'app/ui/card.tsx#Card'` with the component’s file and name to find where other components render it.
+
+</AgentsOnly>
+
 ### Step 1: Stream slow data with Suspense
 
 The task detail page reads the task and its comments. When both are awaited at the top of the page component, the whole page blocks until the slowest read resolves.

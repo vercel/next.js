@@ -28,6 +28,12 @@ During runtime rendering, `prefetch()` excludes subsequent content from the [App
 
 For the same insight in metadata or viewport code, see [`prefetch()` or `navigation()` in `generateMetadata()`](/docs/messages/instant-navigation-stage-metadata) or [`prefetch()` or `navigation()` in `generateViewport()`](/docs/messages/instant-navigation-stage-viewport).
 
+<AgentsOnly>
+
+If the app has `@next/route-graph` installed, use `next graph traps <route>` on the affected page pattern to find where the reported work starts relative to the page’s Suspense boundaries.
+
+</AgentsOnly>
+
 ## Ways to fix this
 
 <FixCardGrid>

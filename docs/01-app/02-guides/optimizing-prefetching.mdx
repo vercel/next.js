@@ -22,6 +22,12 @@ With [Cache Components](/docs/app/getting-started/caching) and [Partial Prefetch
 
 Use [`prefetch()`](/docs/app/api-reference/functions/prefetch) and [`navigation()`](/docs/app/api-reference/functions/navigation) to move expensive work to a later stage. To require that a stage stays static across a route, see [Keeping pages static](/docs/app/guides/keeping-pages-static).
 
+<AgentsOnly>
+
+To locate the data read for a part of the page you want to prefetch, use `next graph routes` and then `next graph traps <route>` if the app has `@next/route-graph` installed.
+
+</AgentsOnly>
+
 ## Use the optimizer skill (recommended)
 
 The [`next-partial-prefetching-optimizer`](/docs/app/guides/ai-agents#next-partial-prefetching-optimizer) skill applies this guide with a coding agent. It defines the UI that should be ready for a selected link in an [`instant()` test](/docs/app/guides/testing/playwright#testing-instant-navigations), proves the current behavior, and works the test to green.

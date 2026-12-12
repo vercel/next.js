@@ -125,13 +125,12 @@ export function logExperimentalInfo({
  */
 export async function syncAgentRulesForDev(
   dir: string,
-  enabled: boolean,
-  routeGraph = false
+  enabled: boolean
 ): Promise<AgentFilesResult | null> {
   if (!enabled) return removeAgentRulesFiles(dir)
-  if (hasCurrentAgentRules(dir, routeGraph)) return null
+  if (hasCurrentAgentRules(dir)) return null
 
-  return writeAgentFiles(dir, routeGraph)
+  return writeAgentFiles(dir)
 }
 
 /**

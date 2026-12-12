@@ -389,7 +389,7 @@ See the Playwright guide for [installation](/docs/app/guides/testing/playwright#
 
 <AgentsOnly>
 
-If the project enables `experimental.routeGraph` and has `@next/route-graph` installed, run `next graph routes` and then `next graph traps <route>` for the navigation you’re investigating. Inspect the reported layouts, Suspense boundaries, and awaits before changing the route.
+If the app has `@next/route-graph` installed, use `next graph routes` to find the destination page and `next graph traps <route>` to see where its layouts and components await data relative to each Suspense boundary.
 
 </AgentsOnly>
 

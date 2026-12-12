@@ -494,7 +494,7 @@ describe('CLI Usage', () => {
   })
 
   describe('graph', () => {
-    test('runs source queries only when the project opts in and installs the package', async () => {
+    test('runs source queries with the optional package and no Next.js config', async () => {
       const cwd = await fs.mkdtemp(join(tmpdir(), 'next-graph-'))
       try {
         await fs.writeFile(
@@ -509,18 +509,6 @@ describe('CLI Usage', () => {
         )
         await fs.writeFile(join(cwd, 'src/app/robots.txt'), 'User-agent: *')
         const args = ['graph', 'routes', '--json']
-        const config = join(cwd, 'next.config.mjs')
-        await fs.writeFile(config, 'export default {}')
-        const disabled = await next.runCommand(args, { cwd })
-        expect(disabled).toMatchObject({
-          code: 1,
-          stdout: '',
-          stderr: expect.stringContaining('experimental.routeGraph'),
-        })
-        await fs.writeFile(
-          config,
-          'export default { experimental: { routeGraph: true } }'
-        )
         // The CI runner can resolve workspace packages outside this fixture.
         // Leave the local package entry missing to exercise MODULE_NOT_FOUND
         // even when a copy is available higher in Node's search path.

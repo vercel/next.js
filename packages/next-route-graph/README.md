@@ -1,6 +1,6 @@
 # @next/route-graph
 
-Inspect route source from the Next.js CLI. Install this development dependency at the same version as `next` and enable `experimental.routeGraph` in `next.config`.
+Inspect route source from the Next.js CLI. Install `@next/route-graph` as a development dependency at the same version as `next`, then run the queries from the app directory.
 
 | Command                                                | What it shows                                                                                                                                                                                     |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

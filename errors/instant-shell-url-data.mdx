@@ -28,6 +28,12 @@ The `params` and `searchParams` props are [URL data](/docs/app/glossary#url-data
 
 Next.js validates the route on both initial loads and client navigations, but this insight applies to the App Shell used for client-side navigation. On initial load, the same read surfaces as [runtime data during prerendering](/docs/messages/blocking-prerender-runtime) while Next.js validates the route's [static shell](/docs/app/glossary#static-shell). For URL data read through client hooks like [`useSearchParams`](/docs/app/api-reference/functions/use-search-params), see [URL data in a Client Component outside of Suspense](/docs/messages/blocking-prerender-client-hook).
 
+<AgentsOnly>
+
+If the app has `@next/route-graph` installed, use `next graph traps <route>` on the affected page pattern to see where the URL read occurs relative to its Suspense boundary.
+
+</AgentsOnly>
+
 ## Ways to fix this
 
 <FixCardGrid>

@@ -10,6 +10,12 @@ Start with [`next dev`](/docs/app/guides/building#find-blocking-work) and open t
 
 If the error only appears during `next build`, follow [Debug prerender errors](/docs/app/guides/building#debug-prerender-errors) to enable more detailed stack traces and code frames. You can combine `--debug-prerender` with `--debug-build-paths` to focus on specific routes.
 
+<AgentsOnly>
+
+If the app has `@next/route-graph` installed, match the validation stack to the page pattern from `next graph routes`. Use `next graph traps <route>` to trace the source from its layout to the reported read.
+
+</AgentsOnly>
+
 ## Static shell and prerendering
 
 - [Runtime data during prerendering](/docs/messages/blocking-prerender-runtime)

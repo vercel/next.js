@@ -14,17 +14,6 @@ export async function nextGraph(
   json: boolean
 ) {
   const dir = process.cwd()
-  const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, dir, {
-    silent: true,
-  })
-  if (!config.experimental.routeGraph) {
-    console.error(
-      'Enable experimental.routeGraph in next.config to use next graph.'
-    )
-    process.exitCode = 1
-    return
-  }
-
   const projectRequire = createRequire(join(dir, 'package.json'))
   let entry: string
   try {
@@ -40,6 +29,9 @@ export async function nextGraph(
     return
   }
 
+  const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, dir, {
+    silent: true,
+  })
   const { appDir, pagesDir } = findPagesDir(dir)
   const matcher = createValidFileMatcher(config.pageExtensions, appDir)
   const routes = await discoverRoutes({
