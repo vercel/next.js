@@ -25,7 +25,7 @@ import {
 } from '../../../lib/constants'
 import { areTagsExpired, tagsManifest } from './tags-manifest.external'
 import { MultiFileWriter } from '../../../lib/multi-file-writer'
-import { getMemoryCache } from './memory-cache.external'
+import { getMemoryCache, toMemoryCacheValue } from './memory-cache.external'
 
 /**
  * A fetch cache entry as written to disk. `lastModified` is absent from entries
@@ -630,7 +630,7 @@ export default class FileSystemCache implements CacheHandler {
     const lastModified = Math.floor(performance.timeOrigin + performance.now())
 
     FileSystemCache.memoryCache?.set(key, {
-      value: data,
+      value: toMemoryCacheValue(data),
       lastModified,
       cacheControl,
     })
