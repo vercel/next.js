@@ -9,7 +9,9 @@
  * nothing when the attribute is absent.
  *
  * Must run synchronously while the runtime script executes, since
- * `document.currentScript` is only set then.
+ * `document.currentScript` is only set then. It's set for every classic
+ * (non-module) script, including `async` ones, in all browsers the runtime
+ * supports, so no `querySelector` fallback is needed.
  */
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 function registerBootstrapFromScript() {

@@ -12,10 +12,10 @@ if (process.env.__NEXT_DEV_SERVER) {
   // `document.currentScript` still is the entry script.
   require('./dev/hot-reloader/app/asset-prefix') as typeof import('./dev/hot-reloader/app/asset-prefix')
 } else {
-  // Only the dev server needs the asset prefix. In production,
-  // `document.currentScript` isn't reliable: the Turbopack shared runtime can
-  // run this module after its chunks load, when the current script is another
-  // chunk or none at all.
+  // Only the dev server needs the asset prefix. In production this module
+  // can't read it from `document.currentScript`: the Turbopack shared runtime
+  // instantiates this module asynchronously, once all of its chunks have
+  // loaded, so the current script is then another chunk or none at all.
 }
 
 const version = process.env.__NEXT_VERSION
