@@ -1,0 +1,149 @@
+[
+    (
+        "caughtThrow",
+        Function(
+            4,
+            204,
+            Alternatives {
+                total_nodes: 3,
+                values: [
+                    Constant(
+                        Str(
+                            Atom(
+                                "try",
+                            ),
+                        ),
+                    ),
+                    Constant(
+                        Undefined,
+                    ),
+                ],
+                logical_property: None,
+            },
+        ),
+    ),
+    (
+        "condition#11",
+        Argument(
+            673,
+            0,
+        ),
+    ),
+    (
+        "condition#5",
+        Argument(
+            204,
+            0,
+        ),
+    ),
+    (
+        "condition#8",
+        Argument(
+            439,
+            0,
+        ),
+    ),
+    (
+        "e",
+        Unknown {
+            original_value: Some(
+                Variable(
+                    (
+                        "e",
+                        #4,
+                    ),
+                ),
+            ),
+            reason: "pattern without value",
+            has_side_effects: false,
+        },
+    ),
+    (
+        "pkg",
+        Alternatives {
+            total_nodes: 8,
+            values: [
+                Unknown {
+                    original_value: Some(
+                        Variable(
+                            (
+                                "pkg",
+                                #2,
+                            ),
+                        ),
+                    ),
+                    reason: "pattern without value",
+                    has_side_effects: false,
+                },
+                Call(
+                    3,
+                    FreeVar(
+                        "require",
+                    ),
+                    [
+                        Constant(
+                            Str(
+                                Atom(
+                                    "packages/not-found",
+                                ),
+                            ),
+                        ),
+                    ],
+                ),
+                Call(
+                    3,
+                    FreeVar(
+                        "require",
+                    ),
+                    [
+                        Constant(
+                            Str(
+                                Atom(
+                                    "packages/found",
+                                ),
+                            ),
+                        ),
+                    ],
+                ),
+            ],
+            logical_property: None,
+        },
+    ),
+    (
+        "throwWithFinally",
+        Function(
+            4,
+            439,
+            Alternatives {
+                total_nodes: 3,
+                values: [
+                    Constant(
+                        Str(
+                            Atom(
+                                "try",
+                            ),
+                        ),
+                    ),
+                    Constant(
+                        Undefined,
+                    ),
+                ],
+                logical_property: None,
+            },
+        ),
+    ),
+    (
+        "throwingFinally",
+        Function(
+            2,
+            673,
+            Constant(
+                Str(
+                    Atom(
+                        "value",
+                    ),
+                ),
+            ),
+        ),
+    ),
+]

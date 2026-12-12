@@ -1,0 +1,47 @@
+import { nextTestSetup } from 'e2e-utils'
+import path from 'path'
+import { getTreeView } from './build-output-tree-view.util'
+
+describe('build-output-tree-view', () => {
+  // TODO(NAR-423): Migrate to Cache Components.
+  describe('with mixed static and dynamic pages and app router routes', () => {
+    const { next } = nextTestSetup({
+      files: path.join(__dirname, 'fixtures/mixed'),
+      skipStart: true,
+      env: {
+        __NEXT_PRIVATE_DETERMINISTIC_BUILD_OUTPUT: '1',
+      },
+    })
+
+    beforeAll(() => next.build())
+
+    it('should show info about prerendered and dynamic routes in a tree view', async () => {
+      expect(getTreeView(next.cliOutput)).toMatchInlineSnapshot(`
+       "Route (app)             Revalidate  Expire
+       ┌ ○ /_not-found
+       ├ ƒ /api
+       ├ ○ /api/force-static
+       ├ ○ /app-static
+       ├ ○ /cache-life-custom         ≈7m     ≈2h
+       ├ ○ /cache-life-hours           1h      1d
+       ├ ƒ /dynamic
+       ├   /ppr/[slug]
+       │ ├ ◐ /ppr/[slug]
+       │ ├ ◐ /ppr/days                 1d      1w
+       │ └ ◐ /ppr/weeks                1w     30d
+       └ ○ /revalidate                15m      1y
+
+       Route (pages)           Revalidate  Expire
+       ┌ ƒ /api/hello
+       ├ ● /gsp-revalidate             5m      1y
+       ├ ƒ /gssp
+       └ ○ /static
+
+       ○  (Static)             prerendered as static content
+       ●  (SSG)                prerendered as static HTML (uses generateStaticParams)
+       ◐  (Partial Prerender)  prerendered as static HTML with dynamic server-streamed content
+       ƒ  (Dynamic)            server-rendered on demand"
+      `)
+    })
+  })
+})

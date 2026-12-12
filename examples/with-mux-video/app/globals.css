@@ -1,0 +1,6 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: var(--sans), sans-serif;
+  --font-mono: var(--mono), monospace;
+}

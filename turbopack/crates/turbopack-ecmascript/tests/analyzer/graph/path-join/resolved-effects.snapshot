@@ -1,0 +1,34 @@
+0 -> 1 free var = FreeVar(require)
+
+0 -> 2 call = require*0*("foo")
+- *0* require: The require method from CommonJS
+
+0 -> 3 free var = FreeVar(require)
+
+0 -> 4 call = require*0*("path")
+- *0* require: The require method from CommonJS
+
+0 -> 6 member call = path*0*["join"]("foo", "bar")
+- *0* path: The Node.js path module: https://nodejs.org/api/path.html
+
+0 -> 8 member call = path*0*["join"]("foo/", "bar")
+- *0* path: The Node.js path module: https://nodejs.org/api/path.html
+
+0 -> 10 member call = path*0*["join"]("foo", "/bar")
+- *0* path: The Node.js path module: https://nodejs.org/api/path.html
+
+0 -> 12 member call = path*0*["join"]("foo/", "/bar")
+- *0* path: The Node.js path module: https://nodejs.org/api/path.html
+
+0 -> 14 member call = path*0*["join"]("foo", "bar", "..", "baz", global*1*, "..", "foo")
+- *0* path: The Node.js path module: https://nodejs.org/api/path.html
+- *1* global: The Node.js global object: https://nodejs.org/api/globals.html#global
+
+14 -> 15 free var = FreeVar(global)
+
+0 -> 16 free var = FreeVar(require)
+
+0 -> 17 call = require*0*("path")
+- *0* require: The require method from CommonJS
+
+0 -> 23 dynamic import = FreeVar(import)("path")

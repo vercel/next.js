@@ -1,0 +1,3743 @@
+*anonymous function 10064* = (...) => "OR"
+
+*anonymous function 10192* = (...) => "NOT"
+
+*anonymous function 10796* = (...) => {"type": "identifier", "name": name}
+
+*anonymous function 11187* = (...) => (head + tail["join"](""))
+
+*anonymous function 11339* = (...) => {"type": "parameter_name", "name": text()}
+
+*anonymous function 11668* = (...) => text()
+
+*anonymous function 11725* = (...) => seq
+
+*anonymous function 11890* = (...) => "\b"
+
+*anonymous function 12016* = (...) => "\f"
+
+*anonymous function 12142* = (...) => "\n"
+
+*anonymous function 12268* = (...) => "\r"
+
+*anonymous function 12394* = (...) => "\t"
+
+*anonymous function 12449* = (...) => text()
+
+*anonymous function 12577* = (...) => FreeVar(String)["fromCharCode"](FreeVar(parseInt)(digits, 16))
+
+*anonymous function 1271* = (...) => "any character"
+
+*anonymous function 12829* = (...) => v
+
+*anonymous function 12892* = (...) => {"property": property, "alias": alias}
+
+*anonymous function 12977* = (...) => expression
+
+*anonymous function 13048* = (...) => {"type": "array_subquery_expression", "expression": expression}
+
+*anonymous function 13181* = (...) => {"type": "exists_subquery_expression", "expression": expression}
+
+*anonymous function 13315* = (...) => {"type": "scalar_subquery_expression", "expression": expression}
+
+*anonymous function 1343* = (...) => "end of input"
+
+*anonymous function 13449* = (...) => {"property": property, "computed": false}
+
+*anonymous function 13543* = (...) => {"property": property, "computed": true}
+
+*anonymous function 13636* = (...) => tail["reduce"](*arrow function 13694*, head)
+
+*anonymous function 13891* = (...) => {"type": "scalar_unary_expression", "operator": operator, "argument": argument}
+
+*anonymous function 1416* = (...) => expectation["description"]
+
+*anonymous function 14188* = (...) => {
+    "type": "scalar_conditional_expression",
+    "test": test,
+    "consequent": consequent,
+    "alternate": alternate
+}
+
+*anonymous function 14448* = (...) => buildBinaryExpression(head, tail)
+
+*anonymous function 15047* = (...) => {"type": "scalar_in_expression", "value": value, "list": list}
+
+*anonymous function 15185* = (...) => {"type": "scalar_between_expression", "value": value, "begin": begin, "end": end}
+
+*anonymous function 15997* = (...) => {"key": key, "value": value}
+
+*anonymous function 16072* = (...) => {"type": "collection_expression", "expression": expression}
+
+*anonymous function 16201* = (...) => tail["reduce"](*arrow function 16259*, head)
+
+*anonymous function 16460* = (...) => {"type": "collection_subquery_expression", "expression": expression}
+
+*anonymous function 16598* = (...) => {"type": "top_specification", "value": value}
+
+*anonymous function 16713* = (...) => {"type": "number_constant", "value": FreeVar(Number)(text())}
+
+*anonymous function 16837* = (...) => (head ? ???*0* : [])
+- *0* spread is not supported
+  ⚠️  This value might have side effects
+
+*anonymous function 16925* = (...) => subquery
+
+*anonymous function 1822* = (...) => `\x0${hex(ch)}`
+
+*anonymous function 1920* = (...) => `\x${hex(ch)}`
+
+*anonymous function 2287* = (...) => `\x0${hex(ch)}`
+
+*anonymous function 2385* = (...) => `\x${hex(ch)}`
+
+*anonymous function 3852* = (...) => {"type": "sql", "body": body}
+
+*anonymous function 3949* = (...) => v
+
+*anonymous function 4000* = (...) => v
+
+*anonymous function 4064* = (...) => v
+
+*anonymous function 4134* = (...) => v
+
+*anonymous function 4211* = (...) => {
+    "type": "select_query",
+    "top": top,
+    "select": select,
+    "from": from,
+    "where": where,
+    "orderBy": orderBy
+}
+
+*anonymous function 4474* = (...) => {"type": "select_specification", "*": true}
+
+*anonymous function 4589* = (...) => {"type": "select_specification", "properties": properties}
+
+*anonymous function 4716* = (...) => {"type": "select_specification", "value": value}
+
+*anonymous function 4902* = (...) => v
+
+*anonymous function 4960* = (...) => {"type": "object_property_list", "properties": ???*0*}
+- *0* spread is not supported
+  ⚠️  This value might have side effects
+
+*anonymous function 5104* = (...) => v
+
+*anonymous function 5164* = (...) => {"type": "from_specification", "source": source, "joins": joins}
+
+*anonymous function 5303* = (...) => {"type": "from_source", "expression": expression, "alias": alias, "iteration": true}
+
+*anonymous function 5468* = (...) => v
+
+*anonymous function 5532* = (...) => {"type": "from_source", "expression": expression, "alias": alias}
+
+*anonymous function 5672* = (...) => {"type": "filter_condition", "condition": condition}
+
+*anonymous function 5793* = (...) => {"type": "sort_specification", "expressions": ???*0*}
+- *0* spread is not supported
+  ⚠️  This value might have side effects
+
+*anonymous function 5936* = (...) => {"type": "sort_expression", "expression": expression, "order": order}
+
+*anonymous function 625* = (...) => `Expected ${describeExpected(expected)} but ${describeFound(found)} found.`
+
+*anonymous function 6287* = (...) => {"type": "scalar_function_expression", "name": name, "arguments": args, "udf": true}
+
+*anonymous function 6458* = (...) => {"type": "scalar_function_expression", "name": name, "arguments": args}
+
+*anonymous function 6748* = (...) => {"type": "scalar_object_expression", "properties": (head ? ???*0* : [])}
+- *0* spread is not supported
+  ⚠️  This value might have side effects
+
+*anonymous function 702* = (...) => `"${literalEscape(expectation["text"])}"`
+
+*anonymous function 7046* = (...) => {"type": "scalar_array_expression", "elements": elements}
+
+*anonymous function 7257* = (...) => {"type": "undefined_constant"}
+
+*anonymous function 7337* = (...) => {"type": "null_constant"}
+
+*anonymous function 7412* = (...) => {"type": "boolean_constant", "value": false}
+
+*anonymous function 7527* = (...) => {"type": "boolean_constant", "value": true}
+
+*anonymous function 7869* = (...) => {
+    "type": "number_constant",
+    "value": (hex ? FreeVar(parseInt)(text(), 16) : FreeVar(parseFloat)(text()))
+}
+
+*anonymous function 804* = (...) => `[${(expectation["inverted"] ? "^" : "")}${escapedParts}]`
+
+*anonymous function 8139* = (...) => {"type": "string_constant", "value": chars["join"]("")}
+
+*anonymous function 8336* = (...) => {"type": "array_constant", "elements": ???*0*}
+- *0* spread is not supported
+  ⚠️  This value might have side effects
+
+*anonymous function 8472* = (...) => {"type": "object_constant", "properties": ???*0*}
+- *0* spread is not supported
+  ⚠️  This value might have side effects
+
+*anonymous function 9682* = (...) => "ASC"
+
+*anonymous function 9811* = (...) => "DESC"
+
+*anonymous function 9939* = (...) => "AND"
+
+*arrow function 13694* = (...) => {"type": "scalar_member_expression", "object": object, "property": property, "computed": computed}
+
+*arrow function 16259* = (...) => {
+    "type": "collection_member_expression",
+    "object": object,
+    "property": property,
+    "computed": computed
+}
+
+*arrow function 169161* = (...) => {"type": "scalar_binary_expression", "left": left, "operator": operator, "right": right}
+
+DESCRIBE_EXPECTATION_FNS = {
+    "literal": (...) => `"${literalEscape(expectation["text"])}"`,
+    "class": (...) => `[${(expectation["inverted"] ? "^" : "")}${escapedParts}]`,
+    "any": (...) => "any character",
+    "end": (...) => "end of input",
+    "other": (...) => expectation["description"]
+}
+
+alias#43 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+alias#45 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+alias#79 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+alternate = ???*0*
+- *0* arguments[2]
+  ⚠️  function calls are not analyzed yet
+
+args#49 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+args#50 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+argument = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+begin = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+body = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+buildBinaryExpression = (...) => tail["reduce"](*arrow function 169161*, head)
+
+ch#14 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+ch#16 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+ch#17 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+ch#19 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+ch#20 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+chars = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+child = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+classEscape = (...) => ...[...](..., ...)["replace"](/\]/g, "\\]")["replace"](/\^/g, "\\^")["replace"](/-/g, "\\-")["replace"](/\0/g, "\\0")["replace"](/\t/g, "\\t")["replace"](/\n/g, "\\n")["replace"](/\r/g, "\\r")["replace"](/[\x00-\x0F]/g, *anonymous function 2287*)["replace"](/[\x10-\x1F\x7F-\x9F]/g, *anonymous function 2385*)
+
+computed#87 = ???*0*
+- *0* ???*1*["computed"]
+  ⚠️  unknown object
+- *1* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+computed#96 = ???*0*
+- *0* ???*1*["computed"]
+  ⚠️  unknown object
+- *1* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+condition = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+consequent = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+ctor = (...) => undefined
+
+describeExpectation = (...) => DESCRIBE_EXPECTATION_FNS[expectation["type"]](expectation)
+
+describeExpected = (...) => (
+  | descriptions[0]
+  | `${descriptions[0]} or ${descriptions[1]}`
+  | `${descriptions["slice"](0, -1)["join"](", ")}, or ${descriptions[???*0*]}`
+  | undefined
+)
+- *0* unsupported expression
+  ⚠️  This value might have side effects
+
+describeFound = (...) => (found ? `"${literalEscape(found)}"` : "end of input")
+
+description#106 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+description#112 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+descriptions = new ???*0*(???*1*)
+- *0* FreeVar(Array)
+  ⚠️  unknown global
+  ⚠️  This value might have side effects
+- *1* ???*2*["length"]
+  ⚠️  unknown object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+details = ({"line": 1, "column": 1} | ???*0* | {"line": ???*2*, "column": ???*4*})
+- *0* [][???*1*]
+  ⚠️  unknown array prototype methods or values
+- *1* arguments[0]
+  ⚠️  function calls are not analyzed yet
+- *2* ???*3*["line"]
+  ⚠️  unknown object
+- *3* details
+  ⚠️  circular variable reference
+- *4* ???*5*["column"]
+  ⚠️  unknown object
+- *5* details
+  ⚠️  circular variable reference
+
+digits = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+elements = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+end = ???*0*
+- *0* arguments[2]
+  ⚠️  function calls are not analyzed yet
+
+endPos = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+endPosDetails = ({"line": 1, "column": 1} | ???*0* | {"line": ???*2*, "column": ???*4*})
+- *0* [][???*1*]
+  ⚠️  unknown array prototype methods or values
+- *1* arguments[1]
+  ⚠️  function calls are not analyzed yet
+- *2* ???*3*["line"]
+  ⚠️  unknown object
+- *3* details
+  ⚠️  circular variable reference
+- *4* ???*5*["column"]
+  ⚠️  unknown object
+- *5* details
+  ⚠️  circular variable reference
+
+error = (...) => undefined
+
+escapedParts = ("" | (???*0* + ???*1*))
+- *0* escapedParts
+  ⚠️  circular variable reference
+- *1* (???*2* ? ???*3* : ???*10*)
+  ⚠️  nested operation
+- *2* unsupported expression
+  ⚠️  This value might have side effects
+- *3* `${???*4*}-${???*7*}`
+  ⚠️  nested operation
+- *4* ???*5*["replace"](/[\x10-\x1F\x7F-\x9F]/g, *anonymous function 2385*)
+  ⚠️  unknown callee object
+- *5* ???*6*["replace"](/[\x00-\x0F]/g, *anonymous function 2287*)
+  ⚠️  unknown callee object
+- *6* ???["replace"](/\r/g, "\\r")
+  ⚠️  unknown callee object
+- *7* ???*8*["replace"](/[\x10-\x1F\x7F-\x9F]/g, *anonymous function 2385*)
+  ⚠️  unknown callee object
+- *8* ???*9*["replace"](/[\x00-\x0F]/g, *anonymous function 2287*)
+  ⚠️  unknown callee object
+- *9* ???["replace"](/\r/g, "\\r")
+  ⚠️  unknown callee object
+- *10* ???*11*["replace"](/[\x10-\x1F\x7F-\x9F]/g, *anonymous function 2385*)
+  ⚠️  unknown callee object
+- *11* ???*12*["replace"](/[\x00-\x0F]/g, *anonymous function 2287*)
+  ⚠️  unknown callee object
+- *12* ???*13*["replace"](/\r/g, "\\r")
+  ⚠️  unknown callee object
+- *13* ???["replace"](/\n/g, "\\n")
+  ⚠️  unknown callee object
+
+expectation#11 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expectation#12 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expectation#13 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expectation#21 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expectation#8 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expectation#9 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expected#121 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expected#125 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expected#22 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expected#29 = (...) => undefined
+
+expected#5 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+expected#7 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expression#43 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+expression#44 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expression#45 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expression#48 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expression#80 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expression#81 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expression#82 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expression#83 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expression#94 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+expression#97 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+found#125 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+found#28 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+found#5 = ???*0*
+- *0* arguments[2]
+  ⚠️  function calls are not analyzed yet
+
+found#7 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+from#33 = ???*0*
+- *0* arguments[2]
+  ⚠️  function calls are not analyzed yet
+
+from#34 = ???*0*
+- *0* arguments[2]
+  ⚠️  function calls are not analyzed yet
+
+from#35 = ???*0*
+- *0* arguments[2]
+  ⚠️  function calls are not analyzed yet
+
+head#100 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+head#1802 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+head#39 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+head#40 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+head#47 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+head#51 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+head#59 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+head#60 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+head#67 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+head#84 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+head#85 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+head#86 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+head#90 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+head#95 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+hex#57 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+hex#7 = (...) => ch["charCodeAt"](0)["toString"](16)["toUpperCase"]()
+
+i#22 = (???*0* | 0 | ???*1* | 1)
+- *0* i
+  ⚠️  pattern without value
+- *1* updated with update expression
+  ⚠️  This value might have side effects
+
+i#9 = (???*0* | 0 | ???*1*)
+- *0* i
+  ⚠️  pattern without value
+- *1* updated with update expression
+  ⚠️  This value might have side effects
+
+ignoreCase#108 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+ignoreCase#109 = ???*0*
+- *0* arguments[2]
+  ⚠️  function calls are not analyzed yet
+
+input = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+inverted = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+j = (???*0* | 1 | ???*1*)
+- *0* j
+  ⚠️  pattern without value
+- *1* updated with update expression
+  ⚠️  This value might have side effects
+
+joins = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+key = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+left = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+list = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+literalEscape = (...) => s["replace"](/\\/g, "\\\\")["replace"](/"/g, "\\\"")["replace"](/\0/g, "\\0")["replace"](/\t/g, "\\t")["replace"](/\n/g, "\\n")["replace"](/\r/g, "\\r")["replace"](/[\x00-\x0F]/g, *anonymous function 1822*)["replace"](/[\x10-\x1F\x7F-\x9F]/g, *anonymous function 1920*)
+
+location#106 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+location#107 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+location#124 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+location#125 = ???*0*
+- *0* arguments[2]
+  ⚠️  function calls are not analyzed yet
+
+location#29 = (...) => peg$computeLocation(peg$savedPos, peg$currPos)
+
+location#5 = ???*0*
+- *0* arguments[3]
+  ⚠️  function calls are not analyzed yet
+
+message#107 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+message#124 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+message#5 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+name#49 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+name#50 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+name#66 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+object#87 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+object#96 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+operator#1803 = ???*0*
+- *0* ???*1*[1]
+  ⚠️  unknown object
+- *1* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+operator#88 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+options = (???*0* | (???*1* ? ???*3* : {}))
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+- *1* (???*2* !== undefined)
+  ⚠️  nested operation
+- *2* options
+  ⚠️  circular variable reference
+- *3* options
+  ⚠️  circular variable reference
+
+order = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+orderBy = ???*0*
+- *0* arguments[4]
+  ⚠️  function calls are not analyzed yet
+
+p = (???*0* | ???*1* | ???*2*)
+- *0* p
+  ⚠️  pattern without value
+- *1* unsupported expression
+  ⚠️  This value might have side effects
+- *2* updated with update expression
+  ⚠️  This value might have side effects
+
+parent = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+parts = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+peg$FAILED = {}
+
+peg$SyntaxError = (...) => undefined
+
+peg$anyExpectation = (...) => {"type": "any"}
+
+peg$buildSimpleError = (...) => new peg$SyntaxError(message, null, null, location)
+
+peg$buildStructuredError = (...) => new peg$SyntaxError(peg$SyntaxError["buildMessage"](expected, found), expected, found, location)
+
+peg$c0 = (...) => {"type": "sql", "body": body}
+
+peg$c1 = (...) => v
+
+peg$c10 = (...) => {"type": "select_specification", "value": value}
+
+peg$c100 = {"type": "literal", "text": "NOT", "ignoreCase": true}
+
+peg$c101 = (...) => "NOT"
+
+peg$c102 = "between"
+
+peg$c103 = {"type": "literal", "text": "BETWEEN", "ignoreCase": true}
+
+peg$c104 = "exists"
+
+peg$c105 = {"type": "literal", "text": "EXISTS", "ignoreCase": true}
+
+peg$c106 = "array"
+
+peg$c107 = {"type": "literal", "text": "ARRAY", "ignoreCase": true}
+
+peg$c108 = "null"
+
+peg$c109 = {"type": "literal", "text": "null", "ignoreCase": false}
+
+peg$c11 = ","
+
+peg$c110 = "true"
+
+peg$c111 = {"type": "literal", "text": "true", "ignoreCase": false}
+
+peg$c112 = "false"
+
+peg$c113 = {"type": "literal", "text": "false", "ignoreCase": false}
+
+peg$c114 = "udf"
+
+peg$c115 = {"type": "literal", "text": "udf", "ignoreCase": false}
+
+peg$c116 = (...) => {"type": "identifier", "name": name}
+
+peg$c117 = /^[a-zA-Z_]/
+
+peg$c118 = {"type": "class", "parts": [["a", "z"], ["A", "Z"], "_"], "inverted": false, "ignoreCase": false}
+
+peg$c119 = /^[a-zA-Z0-9_]/
+
+peg$c12 = {"type": "literal", "text": ",", "ignoreCase": false}
+
+peg$c120 = {
+    "type": "class",
+    "parts": [["a", "z"], ["A", "Z"], ["0", "9"], "_"],
+    "inverted": false,
+    "ignoreCase": false
+}
+
+peg$c121 = (...) => (head + tail["join"](""))
+
+peg$c122 = "@"
+
+peg$c123 = {"type": "literal", "text": "@", "ignoreCase": false}
+
+peg$c124 = (...) => {"type": "parameter_name", "name": text()}
+
+peg$c125 = "+"
+
+peg$c126 = {"type": "literal", "text": "+", "ignoreCase": false}
+
+peg$c127 = "~"
+
+peg$c128 = {"type": "literal", "text": "~", "ignoreCase": false}
+
+peg$c129 = "\\"
+
+peg$c13 = (...) => v
+
+peg$c130 = {"type": "literal", "text": "\\", "ignoreCase": false}
+
+peg$c131 = (...) => text()
+
+peg$c132 = (...) => seq
+
+peg$c133 = {"type": "any"}
+
+peg$c134 = "b"
+
+peg$c135 = {"type": "literal", "text": "b", "ignoreCase": false}
+
+peg$c136 = (...) => "\b"
+
+peg$c137 = "f"
+
+peg$c138 = {"type": "literal", "text": "f", "ignoreCase": false}
+
+peg$c139 = (...) => "\f"
+
+peg$c14 = (...) => {"type": "object_property_list", "properties": ???*0*}
+- *0* spread is not supported
+  ⚠️  This value might have side effects
+
+peg$c140 = "n"
+
+peg$c141 = {"type": "literal", "text": "n", "ignoreCase": false}
+
+peg$c142 = (...) => "\n"
+
+peg$c143 = "r"
+
+peg$c144 = {"type": "literal", "text": "r", "ignoreCase": false}
+
+peg$c145 = (...) => "\r"
+
+peg$c146 = "t"
+
+peg$c147 = {"type": "literal", "text": "t", "ignoreCase": false}
+
+peg$c148 = (...) => "\t"
+
+peg$c149 = (...) => text()
+
+peg$c15 = (...) => v
+
+peg$c150 = "u"
+
+peg$c151 = {"type": "literal", "text": "u", "ignoreCase": false}
+
+peg$c152 = (...) => FreeVar(String)["fromCharCode"](FreeVar(parseInt)(digits, 16))
+
+peg$c153 = /^[0-9a-f]/i
+
+peg$c154 = {"type": "class", "parts": [["0", "9"], ["a", "f"]], "inverted": false, "ignoreCase": true}
+
+peg$c155 = (...) => v
+
+peg$c156 = (...) => {"property": property, "alias": alias}
+
+peg$c157 = (...) => expression
+
+peg$c158 = (...) => {"type": "array_subquery_expression", "expression": expression}
+
+peg$c159 = (...) => {"type": "exists_subquery_expression", "expression": expression}
+
+peg$c16 = (...) => {"type": "from_specification", "source": source, "joins": joins}
+
+peg$c160 = (...) => {"type": "scalar_subquery_expression", "expression": expression}
+
+peg$c161 = (...) => {"property": property, "computed": false}
+
+peg$c162 = (...) => {"property": property, "computed": true}
+
+peg$c163 = (...) => tail["reduce"](*arrow function 13694*, head)
+
+peg$c164 = (...) => {"type": "scalar_unary_expression", "operator": operator, "argument": argument}
+
+peg$c165 = "?"
+
+peg$c166 = {"type": "literal", "text": "?", "ignoreCase": false}
+
+peg$c167 = ":"
+
+peg$c168 = {"type": "literal", "text": ":", "ignoreCase": false}
+
+peg$c169 = (...) => {
+    "type": "scalar_conditional_expression",
+    "test": test,
+    "consequent": consequent,
+    "alternate": alternate
+}
+
+peg$c17 = (...) => {"type": "from_source", "expression": expression, "alias": alias, "iteration": true}
+
+peg$c170 = "??"
+
+peg$c171 = {"type": "literal", "text": "??", "ignoreCase": false}
+
+peg$c172 = (...) => buildBinaryExpression(head, tail)
+
+peg$c173 = "="
+
+peg$c174 = {"type": "literal", "text": "=", "ignoreCase": false}
+
+peg$c175 = "!="
+
+peg$c176 = {"type": "literal", "text": "!=", "ignoreCase": false}
+
+peg$c177 = "<>"
+
+peg$c178 = {"type": "literal", "text": "<>", "ignoreCase": false}
+
+peg$c179 = "<="
+
+peg$c18 = (...) => v
+
+peg$c180 = {"type": "literal", "text": "<=", "ignoreCase": false}
+
+peg$c181 = ">="
+
+peg$c182 = {"type": "literal", "text": ">=", "ignoreCase": false}
+
+peg$c183 = "<"
+
+peg$c184 = {"type": "literal", "text": "<", "ignoreCase": false}
+
+peg$c185 = ">"
+
+peg$c186 = {"type": "literal", "text": ">", "ignoreCase": false}
+
+peg$c187 = (...) => {"type": "scalar_in_expression", "value": value, "list": list}
+
+peg$c188 = (...) => {"type": "scalar_between_expression", "value": value, "begin": begin, "end": end}
+
+peg$c189 = "|"
+
+peg$c19 = (...) => {"type": "from_source", "expression": expression, "alias": alias}
+
+peg$c190 = {"type": "literal", "text": "|", "ignoreCase": false}
+
+peg$c191 = "^"
+
+peg$c192 = {"type": "literal", "text": "^", "ignoreCase": false}
+
+peg$c193 = "&"
+
+peg$c194 = {"type": "literal", "text": "&", "ignoreCase": false}
+
+peg$c195 = "<<"
+
+peg$c196 = {"type": "literal", "text": "<<", "ignoreCase": false}
+
+peg$c197 = ">>>"
+
+peg$c198 = {"type": "literal", "text": ">>>", "ignoreCase": false}
+
+peg$c199 = ">>"
+
+peg$c2 = (...) => v
+
+peg$c20 = (...) => {"type": "filter_condition", "condition": condition}
+
+peg$c200 = {"type": "literal", "text": ">>", "ignoreCase": false}
+
+peg$c201 = "||"
+
+peg$c202 = {"type": "literal", "text": "||", "ignoreCase": false}
+
+peg$c203 = "/"
+
+peg$c204 = {"type": "literal", "text": "/", "ignoreCase": false}
+
+peg$c205 = "%"
+
+peg$c206 = {"type": "literal", "text": "%", "ignoreCase": false}
+
+peg$c207 = (...) => {"key": key, "value": value}
+
+peg$c208 = (...) => {"type": "collection_expression", "expression": expression}
+
+peg$c209 = (...) => tail["reduce"](*arrow function 16259*, head)
+
+peg$c21 = (...) => {"type": "sort_specification", "expressions": ???*0*}
+- *0* spread is not supported
+  ⚠️  This value might have side effects
+
+peg$c210 = (...) => {"type": "collection_subquery_expression", "expression": expression}
+
+peg$c211 = (...) => {"type": "top_specification", "value": value}
+
+peg$c212 = (...) => {"type": "number_constant", "value": FreeVar(Number)(text())}
+
+peg$c213 = (...) => (head ? ???*0* : [])
+- *0* spread is not supported
+  ⚠️  This value might have side effects
+
+peg$c214 = (...) => subquery
+
+peg$c22 = (...) => {"type": "sort_expression", "expression": expression, "order": order}
+
+peg$c23 = "."
+
+peg$c24 = {"type": "literal", "text": ".", "ignoreCase": false}
+
+peg$c25 = "("
+
+peg$c26 = {"type": "literal", "text": "(", "ignoreCase": false}
+
+peg$c27 = ")"
+
+peg$c28 = {"type": "literal", "text": ")", "ignoreCase": false}
+
+peg$c29 = (...) => {"type": "scalar_function_expression", "name": name, "arguments": args, "udf": true}
+
+peg$c3 = (...) => v
+
+peg$c30 = (...) => {"type": "scalar_function_expression", "name": name, "arguments": args}
+
+peg$c31 = "{"
+
+peg$c32 = {"type": "literal", "text": "{", "ignoreCase": false}
+
+peg$c33 = "}"
+
+peg$c34 = {"type": "literal", "text": "}", "ignoreCase": false}
+
+peg$c35 = (...) => {"type": "scalar_object_expression", "properties": (head ? ???*0* : [])}
+- *0* spread is not supported
+  ⚠️  This value might have side effects
+
+peg$c36 = "["
+
+peg$c37 = {"type": "literal", "text": "[", "ignoreCase": false}
+
+peg$c38 = "]"
+
+peg$c39 = {"type": "literal", "text": "]", "ignoreCase": false}
+
+peg$c4 = (...) => v
+
+peg$c40 = (...) => {"type": "scalar_array_expression", "elements": elements}
+
+peg$c41 = "undefined"
+
+peg$c42 = {"type": "literal", "text": "undefined", "ignoreCase": false}
+
+peg$c43 = (...) => {"type": "undefined_constant"}
+
+peg$c44 = (...) => {"type": "null_constant"}
+
+peg$c45 = (...) => {"type": "boolean_constant", "value": false}
+
+peg$c46 = (...) => {"type": "boolean_constant", "value": true}
+
+peg$c47 = "-"
+
+peg$c48 = {"type": "literal", "text": "-", "ignoreCase": false}
+
+peg$c49 = "0x"
+
+peg$c5 = (...) => {
+    "type": "select_query",
+    "top": top,
+    "select": select,
+    "from": from,
+    "where": where,
+    "orderBy": orderBy
+}
+
+peg$c50 = {"type": "literal", "text": "0x", "ignoreCase": false}
+
+peg$c51 = /^[0-9]/
+
+peg$c52 = {"type": "class", "parts": [["0", "9"]], "inverted": false, "ignoreCase": false}
+
+peg$c53 = (...) => {
+    "type": "number_constant",
+    "value": (hex ? FreeVar(parseInt)(text(), 16) : FreeVar(parseFloat)(text()))
+}
+
+peg$c54 = "\""
+
+peg$c55 = {"type": "literal", "text": "\"", "ignoreCase": false}
+
+peg$c56 = (...) => {"type": "string_constant", "value": chars["join"]("")}
+
+peg$c57 = "'"
+
+peg$c58 = {"type": "literal", "text": "'", "ignoreCase": false}
+
+peg$c59 = (...) => {"type": "array_constant", "elements": ???*0*}
+- *0* spread is not supported
+  ⚠️  This value might have side effects
+
+peg$c6 = "*"
+
+peg$c60 = (...) => {"type": "object_constant", "properties": ???*0*}
+- *0* spread is not supported
+  ⚠️  This value might have side effects
+
+peg$c61 = /^[ \t\n\r]/
+
+peg$c62 = {"type": "class", "parts": [" ", "\t", "\n", "\r"], "inverted": false, "ignoreCase": false}
+
+peg$c63 = "--"
+
+peg$c64 = {"type": "literal", "text": "--", "ignoreCase": false}
+
+peg$c65 = /^[\n\r]/
+
+peg$c66 = {"type": "class", "parts": ["\n", "\r"], "inverted": false, "ignoreCase": false}
+
+peg$c67 = "select"
+
+peg$c68 = {"type": "literal", "text": "SELECT", "ignoreCase": true}
+
+peg$c69 = "top"
+
+peg$c7 = {"type": "literal", "text": "*", "ignoreCase": false}
+
+peg$c70 = {"type": "literal", "text": "TOP", "ignoreCase": true}
+
+peg$c71 = "from"
+
+peg$c72 = {"type": "literal", "text": "FROM", "ignoreCase": true}
+
+peg$c73 = "where"
+
+peg$c74 = {"type": "literal", "text": "WHERE", "ignoreCase": true}
+
+peg$c75 = "order"
+
+peg$c76 = {"type": "literal", "text": "ORDER", "ignoreCase": true}
+
+peg$c77 = "by"
+
+peg$c78 = {"type": "literal", "text": "BY", "ignoreCase": true}
+
+peg$c79 = "as"
+
+peg$c8 = (...) => {"type": "select_specification", "*": true}
+
+peg$c80 = {"type": "literal", "text": "AS", "ignoreCase": true}
+
+peg$c81 = "join"
+
+peg$c82 = {"type": "literal", "text": "JOIN", "ignoreCase": true}
+
+peg$c83 = "in"
+
+peg$c84 = {"type": "literal", "text": "IN", "ignoreCase": true}
+
+peg$c85 = "value"
+
+peg$c86 = {"type": "literal", "text": "VALUE", "ignoreCase": true}
+
+peg$c87 = "asc"
+
+peg$c88 = {"type": "literal", "text": "ASC", "ignoreCase": true}
+
+peg$c89 = (...) => "ASC"
+
+peg$c9 = (...) => {"type": "select_specification", "properties": properties}
+
+peg$c90 = "desc"
+
+peg$c91 = {"type": "literal", "text": "DESC", "ignoreCase": true}
+
+peg$c92 = (...) => "DESC"
+
+peg$c93 = "and"
+
+peg$c94 = {"type": "literal", "text": "AND", "ignoreCase": true}
+
+peg$c95 = (...) => "AND"
+
+peg$c96 = "or"
+
+peg$c97 = {"type": "literal", "text": "OR", "ignoreCase": true}
+
+peg$c98 = (...) => "OR"
+
+peg$c99 = "not"
+
+peg$classExpectation = (...) => {"type": "class", "parts": parts, "inverted": inverted, "ignoreCase": ignoreCase}
+
+peg$computeLocation = (...) => {
+    "start": {"offset": startPos, "line": startPosDetails["line"], "column": startPosDetails["column"]},
+    "end": {"offset": endPos, "line": endPosDetails["line"], "column": endPosDetails["column"]}
+}
+
+peg$computePosDetails = (...) => details
+
+peg$currPos = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+peg$endExpectation = (...) => {"type": "end"}
+
+peg$fail = (...) => undefined
+
+peg$literalExpectation = (...) => {"type": "literal", "text": text, "ignoreCase": ignoreCase}
+
+peg$maxFailExpected = []
+
+peg$maxFailPos = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+peg$otherExpectation = (...) => {"type": "other", "description": description}
+
+peg$parse = (...) => peg$result
+
+peg$parse_ = (...) => s0
+
+peg$parseand = (...) => s0
+
+peg$parsearray = (...) => s0
+
+peg$parsearray_constant = (...) => s0
+
+peg$parsearray_subquery_expression = (...) => s0
+
+peg$parseas = (...) => s0
+
+peg$parseasc = (...) => s0
+
+peg$parsebetween = (...) => s0
+
+peg$parseboolean_constant = (...) => s0
+
+peg$parseby = (...) => s0
+
+peg$parsecharactor_escape_sequence = (...) => s0
+
+peg$parsecollection_expression = (...) => s0
+
+peg$parsecollection_member_expression = (...) => s0
+
+peg$parsecollection_primary_expression = (...) => s0
+
+peg$parsecollection_subquery_expression = (...) => s0
+
+peg$parsecomment = (...) => s0
+
+peg$parseconstant = (...) => s0
+
+peg$parsedesc = (...) => s0
+
+peg$parsedouble_string_character = (...) => s0
+
+peg$parseescape_character = (...) => s0
+
+peg$parseescape_sequence = (...) => s0
+
+peg$parseexists = (...) => s0
+
+peg$parseexists_subquery_expression = (...) => s0
+
+peg$parsefalse = (...) => s0
+
+peg$parsefilter_condition = (...) => s0
+
+peg$parsefrom = (...) => s0
+
+peg$parsefrom_source = (...) => s0
+
+peg$parsefrom_specification = (...) => s0
+
+peg$parsehex_digit = (...) => s0
+
+peg$parseidentifier = (...) => s0
+
+peg$parseidentifier_name = (...) => s0
+
+peg$parseidentifier_start = (...) => s0
+
+peg$parsein = (...) => s0
+
+peg$parsejoin = (...) => s0
+
+peg$parsenon_escape_character = (...) => s0
+
+peg$parsenot = (...) => s0
+
+peg$parsenull = (...) => s0
+
+peg$parsenull_constant = (...) => s0
+
+peg$parsenumber_constant = (...) => s0
+
+peg$parseobject_constant = (...) => s0
+
+peg$parseobject_constant_property = (...) => s0
+
+peg$parseobject_property = (...) => s0
+
+peg$parseobject_property_list = (...) => s0
+
+peg$parseor = (...) => s0
+
+peg$parseorder = (...) => s0
+
+peg$parseparameter_name = (...) => s0
+
+peg$parsereserved = (...) => s0
+
+peg$parsescalar_array_expression = (...) => s0
+
+peg$parsescalar_between_expression = (...) => s0
+
+peg$parsescalar_binary_additive_expression = (...) => s0
+
+peg$parsescalar_binary_and_expression = (...) => s0
+
+peg$parsescalar_binary_bitwise_and_expression = (...) => s0
+
+peg$parsescalar_binary_bitwise_or_expression = (...) => s0
+
+peg$parsescalar_binary_bitwise_xor_expression = (...) => s0
+
+peg$parsescalar_binary_equality_expression = (...) => s0
+
+peg$parsescalar_binary_multiplicative_expression = (...) => s0
+
+peg$parsescalar_binary_or_expression = (...) => s0
+
+peg$parsescalar_binary_relational_expression = (...) => s0
+
+peg$parsescalar_binary_shift_expression = (...) => s0
+
+peg$parsescalar_conditional_expression = (...) => s0
+
+peg$parsescalar_expression_list = (...) => s0
+
+peg$parsescalar_function_expression = (...) => s0
+
+peg$parsescalar_in_expression = (...) => s0
+
+peg$parsescalar_member_expression = (...) => s0
+
+peg$parsescalar_object_element_property = (...) => s0
+
+peg$parsescalar_object_expression = (...) => s0
+
+peg$parsescalar_primary_expression = (...) => s0
+
+peg$parsescalar_subquery_expression = (...) => s0
+
+peg$parsescalar_unary_expression = (...) => s0
+
+peg$parseselect = (...) => s0
+
+peg$parseselect_query = (...) => s0
+
+peg$parseselect_specification = (...) => s0
+
+peg$parsesingle_escape_character = (...) => s0
+
+peg$parsesingle_string_character = (...) => s0
+
+peg$parsesort_expression = (...) => s0
+
+peg$parsesort_specification = (...) => s0
+
+peg$parsesource_character = (...) => s0
+
+peg$parsesql = (...) => s0
+
+peg$parsestring_constant = (...) => s0
+
+peg$parsesubquery = (...) => s0
+
+peg$parsesubquery_expression = (...) => s0
+
+peg$parsetop = (...) => s0
+
+peg$parsetop_specification = (...) => s0
+
+peg$parsetrue = (...) => s0
+
+peg$parseudf = (...) => s0
+
+peg$parseunary_operator = (...) => s0
+
+peg$parseundefined_constant = (...) => s0
+
+peg$parseunicode_escape_sequence = (...) => s0
+
+peg$parseunsigned_integer = (...) => s0
+
+peg$parsevalue = (...) => s0
+
+peg$parsewhere = (...) => s0
+
+peg$parsewhitespace = (...) => s0
+
+peg$posDetailsCache = [{"line": 1, "column": 1}]
+
+peg$result = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+peg$savedPos = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+peg$silentFails = (0 | ???*0*)
+- *0* updated with update expression
+  ⚠️  This value might have side effects
+
+peg$startRuleFunction = ((...) => s0 | ???*0*)
+- *0* {}[???*1*]
+  ⚠️  unknown object prototype methods or values
+  ⚠️  This value might have side effects
+- *1* ???*2*["startRule"]
+  ⚠️  unknown object
+- *2* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+peg$startRuleFunctions = {"sql": (...) => s0}
+
+peg$subclass = (...) => undefined
+
+pos = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+properties = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+property#78 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+property#79 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+property#84 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+property#85 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+property#87 = ???*0*
+- *0* ???*1*["property"]
+  ⚠️  unknown object
+- *1* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+property#96 = ???*0*
+- *0* ???*1*["property"]
+  ⚠️  unknown object
+- *1* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+right = ???*0*
+- *0* ???*1*[3]
+  ⚠️  unknown object
+- *1* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+s#15 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s#18 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s0#1020 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1027 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1032 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1050 = (???*0* | ???*1* | {})
+- *0* s0
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s0#1054 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1071 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1094 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1097 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1104 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1111 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1113 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1187 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1196 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1222 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1252 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#126 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1274 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1318 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#133 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1370 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1396 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1416 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1444 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1472 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1500 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1544 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1588 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1632 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1647 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1662 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1664 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1740 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1742 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1745 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1756 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#1785 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#188 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#202 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#230 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#252 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#280 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#283 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#285 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#313 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#324 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#377 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#420 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#437 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#444 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#449 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#451 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#455 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#498 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#526 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#568 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#610 = (???*0* | [])
+- *0* s0
+  ⚠️  pattern without value
+
+s0#614 = (???*0* | ???*1* | {})
+- *0* s0
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s0#618 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#645 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#655 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#665 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#675 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#685 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#695 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#705 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#715 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#725 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#735 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#745 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#755 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#765 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#775 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#785 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#795 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#805 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#815 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#825 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#835 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#845 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#855 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#865 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#887 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#894 = (???*0* | ???*1* | {})
+- *0* s0
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s0#898 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#910 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#918 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#931 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#953 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#975 = (???*0* | ???*1* | {})
+- *0* s0
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s0#979 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#981 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s0#983 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1020 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1032 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1054 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1071 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1097 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1104 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1111 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1113 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1187 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1196 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1222 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1252 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#126 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1274 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1318 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#133 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1370 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1396 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1416 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1444 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1472 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1500 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1544 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1588 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1632 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1647 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1662 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1664 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1740 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1742 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1745 = (???*0* | [] | {} | {"type": "number_constant", "value": ???*1*})
+- *0* s1
+  ⚠️  pattern without value
+- *1* ???*2*(text())
+  ⚠️  unknown callee
+  ⚠️  This value might have side effects
+- *2* FreeVar(Number)
+  ⚠️  unknown global
+  ⚠️  This value might have side effects
+
+s1#1756 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#1785 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#188 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#202 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#230 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#252 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#283 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#285 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#313 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#324 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#377 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#420 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#444 = (???*0* | "undefined" | {} | {"type": "undefined_constant"})
+- *0* s1
+  ⚠️  pattern without value
+
+s1#449 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#451 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#455 = (
+  | ???*0*
+  | "-"
+  | {}
+  | null
+  | {
+        "type": "number_constant",
+        "value": ((???*1* | "0x" | {} | null) ? ???*2* : ???*4*)
+    }
+)
+- *0* s1
+  ⚠️  pattern without value
+- *1* s2
+  ⚠️  pattern without value
+- *2* ???*3*(text(), 16)
+  ⚠️  unknown callee
+  ⚠️  This value might have side effects
+- *3* FreeVar(parseInt)
+  ⚠️  unknown global
+  ⚠️  This value might have side effects
+- *4* ???*5*(text())
+  ⚠️  unknown callee
+  ⚠️  This value might have side effects
+- *5* FreeVar(parseFloat)
+  ⚠️  unknown global
+  ⚠️  This value might have side effects
+
+s1#498 = (
+  | ???*0*
+  | "\""
+  | {}
+  | {"type": "string_constant", "value": (???*1* | ???*3*)}
+  | "'"
+)
+- *0* s1
+  ⚠️  pattern without value
+- *1* ???*2*["join"]("")
+  ⚠️  unknown callee object
+- *2* s2
+  ⚠️  pattern without value
+- *3* ???*4*("")
+  ⚠️  unknown callee
+- *4* []["join"]
+  ⚠️  non-num constant property on array
+
+s1#526 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#568 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#610 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#618 = (???*0* | "--" | {} | [???*1*, (???*2* | [])])
+- *0* s1
+  ⚠️  pattern without value
+- *1* s1
+  ⚠️  circular variable reference
+- *2* s2
+  ⚠️  pattern without value
+
+s1#645 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#655 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#665 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#675 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#685 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#695 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#705 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#715 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#725 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#735 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#745 = (???*0* | ???*1* | {} | "ASC")
+- *0* s1
+  ⚠️  pattern without value
+- *1* ???*2*["substr"](peg$currPos, 3)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s1#755 = (???*0* | ???*1* | {} | "DESC")
+- *0* s1
+  ⚠️  pattern without value
+- *1* ???*2*["substr"](peg$currPos, 4)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s1#765 = (???*0* | ???*1* | {} | "AND")
+- *0* s1
+  ⚠️  pattern without value
+- *1* ???*2*["substr"](peg$currPos, 3)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s1#775 = (???*0* | ???*1* | {} | "OR")
+- *0* s1
+  ⚠️  pattern without value
+- *1* ???*2*["substr"](peg$currPos, 2)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s1#785 = (???*0* | ???*1* | {} | "NOT")
+- *0* s1
+  ⚠️  pattern without value
+- *1* ???*2*["substr"](peg$currPos, 3)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s1#795 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#805 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#815 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#825 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#835 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#845 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#855 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#887 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#898 = (???*0* | ???*1* | {} | (???*3* + (???*4* | ???*6*)))
+- *0* s1
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+- *3* s1
+  ⚠️  circular variable reference
+- *4* ???*5*["join"]("")
+  ⚠️  unknown callee object
+- *5* s2
+  ⚠️  pattern without value
+- *6* ???*7*("")
+  ⚠️  unknown callee
+- *7* []["join"]
+  ⚠️  non-num constant property on array
+
+s1#910 = (???*0* | "@" | {} | {"type": "parameter_name", "name": ???*1*})
+- *0* s1
+  ⚠️  pattern without value
+- *1* ???*2*["substring"](peg$savedPos, peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s1#931 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#953 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s1#983 = (???*0* | "b" | {} | "\b" | "f" | "\f" | "n" | "\n" | "r" | "\r" | "t" | "\t")
+- *0* s1
+  ⚠️  pattern without value
+
+s10#133 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s10#324 = (???*0* | [])
+- *0* s10
+  ⚠️  pattern without value
+
+s11#133 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s11#324 = (???*0* | ")" | {})
+- *0* s11
+  ⚠️  pattern without value
+
+s12 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s13 = (???*0* | [])
+- *0* s13
+  ⚠️  pattern without value
+
+s14 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s15 = (???*0* | [])
+- *0* s15
+  ⚠️  pattern without value
+
+s16 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#1020 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#1032 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#1054 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#1071 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1097 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1104 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1113 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1187 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1196 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1222 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1252 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#126 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#1274 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1318 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#133 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1370 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1396 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1416 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1444 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1472 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1500 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1544 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1588 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1632 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1647 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1664 = (???*0* | [] | {})
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1745 = (???*0* | ???*1* | {})
+- *0* s2
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s2#1756 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#1785 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#188 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#202 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#230 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#252 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#285 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#313 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#324 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#377 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#420 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#455 = (???*0* | "0x" | {} | null)
+- *0* s2
+  ⚠️  pattern without value
+
+s2#498 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#526 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#568 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#618 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#645 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#655 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#665 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#675 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#685 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#695 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#705 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#715 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#725 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#735 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#745 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#755 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#765 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#775 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#785 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#795 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#805 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#815 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#825 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#835 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#845 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#855 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#887 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#898 = (???*0* | [])
+- *0* s2
+  ⚠️  pattern without value
+
+s2#910 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#931 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s2#953 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1032 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1054 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1071 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1097 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1104 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1113 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1187 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1196 = (???*0* | "?" | {})
+- *0* s3
+  ⚠️  pattern without value
+
+s3#1222 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1252 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#126 = (???*0* | [])
+- *0* s3
+  ⚠️  pattern without value
+
+s3#1274 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1318 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#133 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1370 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1396 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1416 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1444 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1472 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1500 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1544 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1588 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1632 = (???*0* | ":" | {})
+- *0* s3
+  ⚠️  pattern without value
+
+s3#1647 = (???*0* | ":" | {})
+- *0* s3
+  ⚠️  pattern without value
+
+s3#1664 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1756 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#1785 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#188 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#202 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#230 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#252 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#285 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#313 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#324 = (???*0* | "." | {} | "(")
+- *0* s3
+  ⚠️  pattern without value
+
+s3#377 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#420 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#455 = (???*0* | [] | {})
+- *0* s3
+  ⚠️  pattern without value
+
+s3#498 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#526 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#568 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#618 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s3#645 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#655 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#665 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#675 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#685 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#695 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#705 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#715 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#725 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#735 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#745 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#755 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#765 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#775 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#785 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#795 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#805 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#815 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#825 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#835 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#845 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#855 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s3#898 = (???*0* | ???*1* | {})
+- *0* s3
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s4#1032 = (
+  | ???*0*
+  | ???*1*
+  | {}
+  | [???*3*, (???*4* | ???*5* | {}), (???*7* | ???*8* | {}), (???*10* | ???*11* | {})]
+)
+- *0* s4
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+- *3* s4
+  ⚠️  circular variable reference
+- *4* s5
+  ⚠️  pattern without value
+- *5* ???*6*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *6* arguments[0]
+  ⚠️  function calls are not analyzed yet
+- *7* s6
+  ⚠️  pattern without value
+- *8* ???*9*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *9* arguments[0]
+  ⚠️  function calls are not analyzed yet
+- *10* s7
+  ⚠️  pattern without value
+- *11* ???*12*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *12* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s4#1054 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#1071 = (???*0* | [])
+- *0* s4
+  ⚠️  pattern without value
+
+s4#1113 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#1196 = (???*0* | [])
+- *0* s4
+  ⚠️  pattern without value
+
+s4#1222 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#1252 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#1274 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#1318 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#133 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#1370 = (???*0* | [])
+- *0* s4
+  ⚠️  pattern without value
+
+s4#1396 = (???*0* | [])
+- *0* s4
+  ⚠️  pattern without value
+
+s4#1416 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#1444 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#1472 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#1500 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#1544 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#1588 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#1632 = (???*0* | [])
+- *0* s4
+  ⚠️  pattern without value
+
+s4#1647 = (???*0* | [])
+- *0* s4
+  ⚠️  pattern without value
+
+s4#1664 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#1756 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#1785 = (???*0* | [])
+- *0* s4
+  ⚠️  pattern without value
+
+s4#202 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#230 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#252 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#285 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#313 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#324 = (???*0* | [])
+- *0* s4
+  ⚠️  pattern without value
+
+s4#377 = (???*0* | [])
+- *0* s4
+  ⚠️  pattern without value
+
+s4#420 = (???*0* | [])
+- *0* s4
+  ⚠️  pattern without value
+
+s4#455 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s4#526 = (???*0* | [])
+- *0* s4
+  ⚠️  pattern without value
+
+s4#568 = (???*0* | [])
+- *0* s4
+  ⚠️  pattern without value
+
+s4#618 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s5#1032 = (???*0* | ???*1* | {})
+- *0* s5
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s5#1054 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s5#1071 = (???*0* | ")" | {})
+- *0* s5
+  ⚠️  pattern without value
+
+s5#1113 = (???*0* | "." | {} | "[")
+- *0* s5
+  ⚠️  pattern without value
+
+s5#1196 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s5#1222 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s5#1252 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s5#1274 = (???*0* | "=" | {} | "!=" | "<>")
+- *0* s5
+  ⚠️  pattern without value
+
+s5#1318 = (???*0* | "<=" | {} | ">=" | "<" | ">")
+- *0* s5
+  ⚠️  pattern without value
+
+s5#133 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s5#1370 = (???*0* | "(" | {})
+- *0* s5
+  ⚠️  pattern without value
+
+s5#1396 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s5#1416 = (???*0* | "|" | {})
+- *0* s5
+  ⚠️  pattern without value
+
+s5#1444 = (???*0* | "^" | {})
+- *0* s5
+  ⚠️  pattern without value
+
+s5#1472 = (???*0* | "&" | {})
+- *0* s5
+  ⚠️  pattern without value
+
+s5#1500 = (???*0* | "<<" | {} | ">>>" | ">>")
+- *0* s5
+  ⚠️  pattern without value
+
+s5#1544 = (???*0* | "+" | {} | "-" | "||")
+- *0* s5
+  ⚠️  pattern without value
+
+s5#1588 = (???*0* | "*" | {} | "/" | "%")
+- *0* s5
+  ⚠️  pattern without value
+
+s5#1632 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s5#1647 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s5#1664 = (???*0* | "." | {} | "[")
+- *0* s5
+  ⚠️  pattern without value
+
+s5#1756 = (???*0* | "," | {})
+- *0* s5
+  ⚠️  pattern without value
+
+s5#1785 = (???*0* | ")" | {})
+- *0* s5
+  ⚠️  pattern without value
+
+s5#202 = (???*0* | "," | {})
+- *0* s5
+  ⚠️  pattern without value
+
+s5#230 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s5#252 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s5#285 = (???*0* | "," | {})
+- *0* s5
+  ⚠️  pattern without value
+
+s5#324 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s5#377 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s5#420 = (???*0* | "]" | {})
+- *0* s5
+  ⚠️  pattern without value
+
+s5#455 = (???*0* | "." | {} | [???*1*, (???*2* | [] | {})])
+- *0* s5
+  ⚠️  pattern without value
+- *1* s5
+  ⚠️  circular variable reference
+- *2* s6
+  ⚠️  pattern without value
+
+s5#526 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s5#568 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s5#618 = (???*0* | ???*1* | {})
+- *0* s5
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s6#1032 = (???*0* | ???*1* | {})
+- *0* s6
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s6#1113 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#1196 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#1222 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#1252 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#1274 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#1318 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#133 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s6#1370 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#1396 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#1416 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#1444 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#1472 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#1500 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#1544 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#1588 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#1664 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#1756 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#202 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#230 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#285 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#324 = (???*0* | [])
+- *0* s6
+  ⚠️  pattern without value
+
+s6#377 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s6#455 = (???*0* | [] | {})
+- *0* s6
+  ⚠️  pattern without value
+
+s6#526 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s6#568 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#1032 = (???*0* | ???*1* | {})
+- *0* s7
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s7#1113 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#1196 = (???*0* | ":" | {})
+- *0* s7
+  ⚠️  pattern without value
+
+s7#1222 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#1252 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#1274 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#1318 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#133 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#1370 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#1396 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#1416 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#1444 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#1472 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#1500 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#1544 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#1588 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#1664 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#1756 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#202 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#230 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#285 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s7#324 = (???*0* | "(" | {} | ")")
+- *0* s7
+  ⚠️  pattern without value
+
+s7#377 = (???*0* | "," | {})
+- *0* s7
+  ⚠️  pattern without value
+
+s7#455 = (???*0* | ???*1* | {})
+- *0* s7
+  ⚠️  pattern without value
+- *1* ???*2*["charAt"](peg$currPos)
+  ⚠️  unknown callee object
+- *2* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+s7#526 = (???*0* | "," | {})
+- *0* s7
+  ⚠️  pattern without value
+
+s7#568 = (???*0* | "," | {})
+- *0* s7
+  ⚠️  pattern without value
+
+s8#1113 = (???*0* | [])
+- *0* s8
+  ⚠️  pattern without value
+
+s8#1196 = (???*0* | [])
+- *0* s8
+  ⚠️  pattern without value
+
+s8#133 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s8#1370 = (???*0* | [])
+- *0* s8
+  ⚠️  pattern without value
+
+s8#1396 = (???*0* | [])
+- *0* s8
+  ⚠️  pattern without value
+
+s8#1664 = (???*0* | [])
+- *0* s8
+  ⚠️  pattern without value
+
+s8#324 = (???*0* | [])
+- *0* s8
+  ⚠️  pattern without value
+
+s8#377 = (???*0* | [])
+- *0* s8
+  ⚠️  pattern without value
+
+s8#526 = (???*0* | [])
+- *0* s8
+  ⚠️  pattern without value
+
+s8#568 = (???*0* | [])
+- *0* s8
+  ⚠️  pattern without value
+
+s9#1113 = (???*0* | "]" | {})
+- *0* s9
+  ⚠️  pattern without value
+
+s9#1196 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s9#133 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s9#1370 = (???*0* | ")" | {})
+- *0* s9
+  ⚠️  pattern without value
+
+s9#1396 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s9#1664 = (???*0* | "]" | {})
+- *0* s9
+  ⚠️  pattern without value
+
+s9#324 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s9#377 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s9#526 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+s9#568 = ???*0*
+- *0* max number of linking steps reached
+  ⚠️  This value might have side effects
+
+select#32 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+select#33 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+select#34 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+select#35 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+seq = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+source#41 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+source#42 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+startPos = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+startPosDetails = ({"line": 1, "column": 1} | ???*0* | {"line": ???*2*, "column": ???*4*})
+- *0* [][???*1*]
+  ⚠️  unknown array prototype methods or values
+- *1* arguments[0]
+  ⚠️  function calls are not analyzed yet
+- *2* ???*3*["line"]
+  ⚠️  unknown object
+- *3* details
+  ⚠️  circular variable reference
+- *4* ???*5*["column"]
+  ⚠️  unknown object
+- *5* details
+  ⚠️  circular variable reference
+
+subquery = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+tail#100 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+tail#1802 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+tail#40 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+tail#47 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+tail#51 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+tail#59 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+tail#60 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+tail#67 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+tail#86 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+tail#90 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+tail#95 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+test = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+text#108 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+text#29 = (...) => input["substring"](peg$savedPos, peg$currPos)
+
+top#32 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+top#33 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+top#34 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+top#35 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+v#31 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+v#32 = ???*0*
+- *0* arguments[2]
+  ⚠️  function calls are not analyzed yet
+
+v#33 = ???*0*
+- *0* arguments[3]
+  ⚠️  function calls are not analyzed yet
+
+v#34 = ???*0*
+- *0* arguments[4]
+  ⚠️  function calls are not analyzed yet
+
+v#39 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+v#41 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+v#44 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+v#78 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+value#38 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+value#91 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+value#92 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+value#93 = ???*0*
+- *0* arguments[1]
+  ⚠️  function calls are not analyzed yet
+
+value#98 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+where#34 = ???*0*
+- *0* arguments[3]
+  ⚠️  function calls are not analyzed yet
+
+where#35 = ???*0*
+- *0* arguments[3]
+  ⚠️  function calls are not analyzed yet

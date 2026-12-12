@@ -1,0 +1,68 @@
+[package]
+name = "turbopack-core"
+version = "0.1.0"
+description = "TBD"
+license = "MIT"
+edition = "2024"
+autobenches = false
+
+[lib]
+bench = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+auto-hash-map = { workspace = true }
+bincode = { workspace = true }
+bitfield = { workspace = true }
+browserslist-rs = { workspace = true }
+bytes-str = { workspace = true }
+const_format = { workspace = true }
+data-encoding = { workspace = true }
+either = { workspace = true }
+erased-serde = { workspace = true }
+fixedbitset = { workspace = true }
+futures = { workspace = true }
+indexmap = { workspace = true }
+itertools = { workspace = true }
+memchr = { workspace = true }
+num-bigint = { version = "0.4", features = ["serde"] }
+patricia_tree = { version = "0.10.1", features = ["serde"] }
+petgraph = { workspace = true, features = ["serde-1"] }
+preset_env_base = { workspace = true }
+ref-cast = "1.0.20"
+rustc-hash = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
+serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
+simd-utf16-len = { workspace = true }
+smallvec = { workspace = true }
+swc_sourcemap = { workspace = true }
+tracing = { workspace = true }
+turbo-bincode = { workspace = true }
+turbo-bitset = { workspace = true }
+turbo-esregex = { workspace = true }
+turbo-frozenmap = { workspace = true }
+turbo-prehash = { workspace = true }
+turbo-rcstr = { workspace = true }
+turbo-tasks = { workspace = true }
+turbo-tasks-env = { workspace = true }
+turbo-tasks-fs = { workspace = true }
+turbo-tasks-hash = { workspace = true }
+turbo-unix-path = { workspace = true }
+url = { workspace = true }
+urlencoding = { workspace = true }
+uuid = { workspace = true}
+
+[dev-dependencies]
+rstest = { workspace = true }
+tokio = { workspace = true }
+turbo-tasks-testing = { workspace = true }
+turbo-tasks-backend = { workspace = true }
+tempfile = { workspace = true }
+
+[features]
+default = []

@@ -1,0 +1,224 @@
+[
+    Member {
+        obj: FreeVar(
+            "A",
+        ),
+        prop: Constant(
+            Str(
+                Atom(
+                    "B",
+                ),
+            ),
+        ),
+        base_effects: [
+            FreeVar {
+                var: "A",
+                ast_path: [
+                    Program(
+                        Script,
+                    ),
+                    Script(
+                        Body(
+                            0,
+                        ),
+                    ),
+                    Stmt(
+                        Expr,
+                    ),
+                    ExprStmt(
+                        Expr,
+                    ),
+                    Expr(
+                        Member,
+                    ),
+                    MemberExpr(
+                        Obj,
+                    ),
+                    Expr(
+                        Ident,
+                    ),
+                ],
+                span: 1..2,
+            },
+        ],
+        ast_path: [
+            Program(
+                Script,
+            ),
+            Script(
+                Body(
+                    0,
+                ),
+            ),
+            Stmt(
+                Expr,
+            ),
+            ExprStmt(
+                Expr,
+            ),
+            Expr(
+                Member,
+            ),
+        ],
+        span: 1..4,
+        usage: Escapes,
+    },
+    Member {
+        obj: FreeVar(
+            "A",
+        ),
+        prop: Member(
+            3,
+            FreeVar(
+                "B",
+            ),
+            Constant(
+                Str(
+                    Atom(
+                        "C",
+                    ),
+                ),
+            ),
+        ),
+        base_effects: [
+            FreeVar {
+                var: "A",
+                ast_path: [
+                    Program(
+                        Script,
+                    ),
+                    Script(
+                        Body(
+                            1,
+                        ),
+                    ),
+                    Stmt(
+                        Expr,
+                    ),
+                    ExprStmt(
+                        Expr,
+                    ),
+                    Expr(
+                        Member,
+                    ),
+                    MemberExpr(
+                        Obj,
+                    ),
+                    Expr(
+                        Ident,
+                    ),
+                ],
+                span: 6..7,
+            },
+            Member {
+                obj: FreeVar(
+                    "B",
+                ),
+                prop: Constant(
+                    Str(
+                        Atom(
+                            "C",
+                        ),
+                    ),
+                ),
+                base_effects: [
+                    FreeVar {
+                        var: "B",
+                        ast_path: [
+                            Program(
+                                Script,
+                            ),
+                            Script(
+                                Body(
+                                    1,
+                                ),
+                            ),
+                            Stmt(
+                                Expr,
+                            ),
+                            ExprStmt(
+                                Expr,
+                            ),
+                            Expr(
+                                Member,
+                            ),
+                            MemberExpr(
+                                Prop,
+                            ),
+                            MemberProp(
+                                Computed,
+                            ),
+                            ComputedPropName(
+                                Expr,
+                            ),
+                            Expr(
+                                Member,
+                            ),
+                            MemberExpr(
+                                Obj,
+                            ),
+                            Expr(
+                                Ident,
+                            ),
+                        ],
+                        span: 8..9,
+                    },
+                ],
+                ast_path: [
+                    Program(
+                        Script,
+                    ),
+                    Script(
+                        Body(
+                            1,
+                        ),
+                    ),
+                    Stmt(
+                        Expr,
+                    ),
+                    ExprStmt(
+                        Expr,
+                    ),
+                    Expr(
+                        Member,
+                    ),
+                    MemberExpr(
+                        Prop,
+                    ),
+                    MemberProp(
+                        Computed,
+                    ),
+                    ComputedPropName(
+                        Expr,
+                    ),
+                    Expr(
+                        Member,
+                    ),
+                ],
+                span: 8..11,
+                usage: Escapes,
+            },
+        ],
+        ast_path: [
+            Program(
+                Script,
+            ),
+            Script(
+                Body(
+                    1,
+                ),
+            ),
+            Stmt(
+                Expr,
+            ),
+            ExprStmt(
+                Expr,
+            ),
+            Expr(
+                Member,
+            ),
+        ],
+        span: 6..12,
+        usage: Escapes,
+    },
+]

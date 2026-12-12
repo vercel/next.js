@@ -1,0 +1,32 @@
+a = false
+
+b = true
+
+c = true
+
+chain1 = global*0*
+- *0* global: The Node.js global object: https://nodejs.org/api/globals.html#global
+
+chain2 = global*0*
+- *0* global: The Node.js global object: https://nodejs.org/api/globals.html#global
+
+d = false
+
+e = true
+
+resolve1 = 4
+
+resolve2 = 0
+
+resolve3 = global*0*
+- *0* global: The Node.js global object: https://nodejs.org/api/globals.html#global
+
+resolve4 = true
+
+resolve5 = false
+
+resolve6 = false
+
+x = true
+
+y = false
