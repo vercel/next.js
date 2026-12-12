@@ -345,5 +345,5 @@
             }))
           : Internals.d.m(href));
     };
-    exports.version = "19.3.0-experimental-a1612768-20261130";
+    exports.version = "19.3.0-experimental-f0e50bd4-20261204";
   })();
