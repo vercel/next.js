@@ -23,6 +23,51 @@ pub trait KeyBase {
         self.hash(&mut capture);
         (capture.len == 4).then(|| u32::from_le_bytes(capture.bytes))
     }
+
+    /// Returns the first 8 bytes of the key decoded as a little-endian `u64`. Keys shorter than 8
+    /// bytes are zero-padded (the missing high-order bytes are 0), bytes past the 8th are ignored.
+    ///
+    /// Used by [`KeyHash::PrehashedLeU64`]. Implementations backed by a contiguous slice should
+    /// override this with [`prefix_u64_le`] for an exactly-8-byte fast path.
+    fn prefix_u64_le(&self) -> u64 {
+        let mut capture = U64PrefixCapture {
+            bytes: [0; 8],
+            len: 0,
+        };
+        self.hash(&mut capture);
+        u64::from_le_bytes(capture.bytes)
+    }
+}
+
+/// [`KeyBase::prefix_u64_le`] for a contiguous byte slice.
+#[inline]
+pub fn prefix_u64_le(bytes: &[u8]) -> u64 {
+    if let Ok(bytes) = <[u8; 8]>::try_from(bytes) {
+        u64::from_le_bytes(bytes)
+    } else {
+        let mut buf = [0u8; 8];
+        let len = min(bytes.len(), 8);
+        buf[..len].copy_from_slice(&bytes[..len]);
+        u64::from_le_bytes(buf)
+    }
+}
+
+struct U64PrefixCapture {
+    bytes: [u8; 8],
+    len: usize,
+}
+
+impl Hasher for U64PrefixCapture {
+    fn finish(&self) -> u64 {
+        0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let remaining = self.bytes.len().saturating_sub(self.len);
+        let to_copy = min(remaining, bytes.len());
+        self.bytes[self.len..self.len + to_copy].copy_from_slice(&bytes[..to_copy]);
+        self.len += to_copy;
+    }
 }
 
 struct U32Capture {
@@ -60,6 +105,11 @@ impl KeyBase for &'_ [u8] {
     fn as_u32_le(&self) -> Option<u32> {
         <[u8; 4]>::try_from(*self).ok().map(u32::from_le_bytes)
     }
+
+    #[inline]
+    fn prefix_u64_le(&self) -> u64 {
+        prefix_u64_le(self)
+    }
 }
 
 impl<const N: usize> KeyBase for [u8; N] {
@@ -78,6 +128,11 @@ impl<const N: usize> KeyBase for [u8; N] {
     #[inline]
     fn as_u32_le(&self) -> Option<u32> {
         <[u8; 4]>::try_from(&self[..]).ok().map(u32::from_le_bytes)
+    }
+
+    #[inline]
+    fn prefix_u64_le(&self) -> u64 {
+        prefix_u64_le(self)
     }
 }
 
@@ -100,6 +155,11 @@ impl KeyBase for Vec<u8> {
             .ok()
             .map(u32::from_le_bytes)
     }
+
+    #[inline]
+    fn prefix_u64_le(&self) -> u64 {
+        prefix_u64_le(self)
+    }
 }
 
 impl KeyBase for Box<[u8]> {
@@ -118,6 +178,11 @@ impl KeyBase for Box<[u8]> {
     #[inline]
     fn as_u32_le(&self) -> Option<u32> {
         <[u8; 4]>::try_from(&**self).ok().map(u32::from_le_bytes)
+    }
+
+    #[inline]
+    fn prefix_u64_le(&self) -> u64 {
+        prefix_u64_le(self)
     }
 }
 
@@ -169,6 +234,11 @@ impl<T: KeyBase> KeyBase for &'_ T {
     #[inline]
     fn as_u32_le(&self) -> Option<u32> {
         (*self).as_u32_le()
+    }
+
+    #[inline]
+    fn prefix_u64_le(&self) -> u64 {
+        (*self).prefix_u64_le()
     }
 }
 
@@ -319,6 +389,12 @@ pub enum KeyHash {
     /// balance) while keeping the low 10 bits (`0..1024`) intact at the bottom so consecutive
     /// keys stay adjacent inside SST blocks. Falls back to `Xxh3` for non-4-byte keys.
     ChunkedLeU32 = 1,
+    /// For keys that already are uniformly distributed 64-bit hashes, stored little-endian.
+    ///
+    /// Uses the key bytes directly instead of hashing them again: the first 8 bytes decoded as a
+    /// little-endian `u64`. Shorter keys are zero-padded (the missing high-order bytes are 0) and
+    /// bytes past the 8th are ignored. Optimized for keys of exactly 8 bytes.
+    PrehashedLeU64 = 2,
 }
 
 impl KeyHash {
@@ -326,6 +402,7 @@ impl KeyHash {
         match value {
             v if v == Self::Xxh3 as u8 => Some(Self::Xxh3),
             v if v == Self::ChunkedLeU32 as u8 => Some(Self::ChunkedLeU32),
+            v if v == Self::PrehashedLeU64 as u8 => Some(Self::PrehashedLeU64),
             _ => None,
         }
     }
@@ -344,6 +421,7 @@ impl KeyHash {
                     hash_key(key)
                 }
             }
+            KeyHash::PrehashedLeU64 => key.prefix_u64_le(),
         }
     }
 
@@ -351,11 +429,12 @@ impl KeyHash {
     ///
     /// For [`KeyHash::ChunkedLeU32`], consecutive keys share identical upper bits and sequential
     /// low bits, which would cluster into long quotient-filter runs if used directly. Mixing the
-    /// sort hash restores uniform bucket distribution in ~1 ns.
+    /// sort hash restores uniform bucket distribution in ~1 ns. [`KeyHash::Xxh3`] and
+    /// [`KeyHash::PrehashedLeU64`] hashes are already uniform and are used as is.
     #[inline]
     pub(crate) fn amqf_fingerprint(self, key_hash: u64) -> u64 {
         match self {
-            KeyHash::Xxh3 => key_hash,
+            KeyHash::Xxh3 | KeyHash::PrehashedLeU64 => key_hash,
             KeyHash::ChunkedLeU32 => mix64(key_hash),
         }
     }
@@ -374,7 +453,7 @@ mod tests {
 
     use crate::{
         QueryKey,
-        key::{CHUNKED_U32_LOCALITY_MASK, KeyBase, KeyHash, hash_key},
+        key::{CHUNKED_U32_LOCALITY_MASK, KeyBase, KeyHash, hash_key, prefix_u64_le},
     };
 
     #[test]
@@ -442,6 +521,7 @@ mod tests {
         assert_eq!(composite_3.as_u32_le(), None);
 
         // AMQF fingerprint is identity for Xxh3 and mixed for ChunkedLeU32.
+        assert_eq!(KeyHash::PrehashedLeU64.amqf_fingerprint(first), first);
         assert_eq!(KeyHash::Xxh3.amqf_fingerprint(first), first);
         assert_ne!(
             KeyHash::ChunkedLeU32.amqf_fingerprint(first + 1),
@@ -449,5 +529,54 @@ mod tests {
                 .amqf_fingerprint(first)
                 .wrapping_add(1)
         );
+    }
+
+    #[test]
+    fn prehashed_le_u64_uses_key_bytes() {
+        let value = 0x0123_4567_89ab_cdefu64;
+        let bytes = value.to_le_bytes();
+        assert_eq!(KeyHash::PrehashedLeU64.hash_key(&bytes), value);
+        assert_eq!(KeyHash::PrehashedLeU64.hash_key(&&bytes[..]), value);
+        assert_eq!(KeyHash::PrehashedLeU64.hash_key(&bytes.to_vec()), value);
+        assert_eq!(
+            KeyHash::PrehashedLeU64.hash_key(&Box::<[u8]>::from(&bytes[..])),
+            value
+        );
+        assert_eq!(KeyHash::PrehashedLeU64.hash_key(&&&bytes[..]), value);
+        assert_eq!(prefix_u64_le(&bytes), value);
+
+        // Shorter keys are zero-padded in the high-order bytes.
+        let short: &[u8] = &[1, 2, 3];
+        assert_eq!(KeyHash::PrehashedLeU64.hash_key(&short), 0x03_02_01);
+        let empty: &[u8] = &[];
+        assert_eq!(KeyHash::PrehashedLeU64.hash_key(&empty), 0);
+
+        // Bytes past the 8th are ignored.
+        let long: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        assert_eq!(
+            KeyHash::PrehashedLeU64.hash_key(&long),
+            u64::from_le_bytes([1, 2, 3, 4, 5, 6, 7, 8])
+        );
+
+        // Composite keys go through the generic path and match their flat equivalent.
+        let composite = (&bytes[..4], &bytes[4..]);
+        assert_eq!(KeyHash::PrehashedLeU64.hash_key(&composite), value);
+        let composite_short = (&[1u8, 2][..], 3u8);
+        assert_eq!(
+            KeyHash::PrehashedLeU64.hash_key(&composite_short),
+            0x03_02_01
+        );
+        let composite_long = (&long[..6], &long[6..]);
+        assert_eq!(
+            KeyHash::PrehashedLeU64.hash_key(&composite_long),
+            KeyHash::PrehashedLeU64.hash_key(&long)
+        );
+
+        assert_eq!(
+            KeyHash::from_u8(KeyHash::PrehashedLeU64 as u8),
+            Some(KeyHash::PrehashedLeU64)
+        );
+        assert_eq!(KeyHash::PrehashedLeU64 as u8, 2);
+        assert_eq!(KeyHash::PrehashedLeU64.amqf_fingerprint(value), value);
     }
 }

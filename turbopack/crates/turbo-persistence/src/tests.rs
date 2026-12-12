@@ -3914,6 +3914,130 @@ fn chunked_le_u32_full_cycle(#[case] mmap: bool) -> Result<()> {
     Ok(())
 }
 
+/// `PrehashedLeU64` on a `MultiValue` family, modeled after the `TaskCache` keyspace: keys are
+/// already 8-byte little-endian hashes, and each key can hold several values (hash collisions).
+#[cfg(not(miri))]
+#[rstest]
+#[case::mmap(true)]
+#[case::file(false)]
+fn prehashed_le_u64_multi_value_full_cycle(#[case] mmap: bool) -> Result<()> {
+    let tempdir = tempfile::tempdir()?;
+    let path = tempdir.path();
+    let mut config = config_with_mmap::<1>(mmap);
+    config.family_configs[0] = FamilyConfig {
+        name: "task_cache",
+        kind: FamilyKind::MultiValue,
+        compression: Compression::Lz4,
+        key_hash: KeyHash::PrehashedLeU64,
+        initial_shard_bits: crate::shard::ShardBits::new(0),
+    };
+
+    const KEYS: u64 = 10_000;
+    let key_for = |i: u64| crate::key::hash_key(&i.to_le_bytes()).to_le_bytes();
+    // Every 7th key collides: it holds three values instead of one.
+    let values_for = |i: u64| -> Vec<[u8; 4]> {
+        let base = (i as u32) * 4;
+        if i.is_multiple_of(7) {
+            vec![
+                base.to_le_bytes(),
+                (base + 1).to_le_bytes(),
+                (base + 2).to_le_bytes(),
+            ]
+        } else {
+            vec![base.to_le_bytes()]
+        }
+    };
+    let sorted = |mut v: Vec<Vec<u8>>| {
+        v.sort();
+        v
+    };
+
+    {
+        let db = open_db_with_config::<1>(path, config.clone())?;
+        let batch = db.write_batch()?;
+        for i in 0..KEYS {
+            for value in values_for(i) {
+                batch.put(0, key_for(i).to_vec(), value.to_vec().into())?;
+            }
+        }
+        db.commit_write_batch(batch)?;
+
+        for i in (0..KEYS).step_by(3) {
+            let got = db.get_multiple(0, &key_for(i))?;
+            let got = sorted(got.iter().map(|v| v.to_vec()).collect());
+            let expected = sorted(values_for(i).iter().map(|v| v.to_vec()).collect());
+            assert_eq!(got, expected, "i={i}");
+        }
+
+        // Remove the middle value of every colliding key, and every 11th key entirely.
+        let batch = db.write_batch()?;
+        for i in 0..KEYS {
+            if i.is_multiple_of(11) {
+                batch.delete(0, key_for(i).to_vec())?;
+            } else if i.is_multiple_of(7) {
+                batch.delete_value(0, key_for(i).to_vec(), values_for(i)[1].to_vec().into())?;
+            }
+        }
+        db.commit_write_batch(batch)?;
+        db.full_compact()?;
+        db.shutdown();
+    }
+
+    let db = open_db_with_config::<1>(path, config)?;
+    for i in 0..KEYS + 50 {
+        let expected: Vec<Vec<u8>> = if i >= KEYS || i.is_multiple_of(11) {
+            vec![]
+        } else if i.is_multiple_of(7) {
+            let v = values_for(i);
+            sorted(vec![v[0].to_vec(), v[2].to_vec()])
+        } else {
+            vec![values_for(i)[0].to_vec()]
+        };
+        let got = sorted(
+            db.get_multiple(0, &key_for(i))?
+                .iter()
+                .map(|v| v.to_vec())
+                .collect(),
+        );
+        assert_eq!(got, expected, "i={i}");
+    }
+    db.shutdown();
+    Ok(())
+}
+
+#[test]
+fn prehashed_key_hash_mismatch_fails_to_open() -> Result<()> {
+    let tempdir = tempfile::tempdir()?;
+    let path = tempdir.path();
+
+    let multi_value_config = |key_hash| {
+        let mut config = DbConfig::<1>::default();
+        config.family_configs[0].kind = FamilyKind::MultiValue;
+        config.family_configs[0].key_hash = key_hash;
+        config
+    };
+    {
+        let db = open_db_with_config::<1>(path, multi_value_config(KeyHash::Xxh3))?;
+        let batch = db.write_batch()?;
+        batch.put(
+            0,
+            42u64.to_le_bytes().to_vec(),
+            1u32.to_le_bytes().to_vec().into(),
+        )?;
+        db.commit_write_batch(batch)?;
+        db.shutdown();
+    }
+
+    let err = open_db_with_config::<1>(path, multi_value_config(KeyHash::PrehashedLeU64))
+        .err()
+        .expect("opening an Xxh3 family as PrehashedLeU64 must fail");
+    assert!(
+        format!("{err:#}").contains("KeyHash configuration mismatch"),
+        "unexpected error: {err:#}"
+    );
+    Ok(())
+}
+
 #[test]
 fn key_hash_config_mismatch_fails_to_open() -> Result<()> {
     let tempdir = tempfile::tempdir()?;
