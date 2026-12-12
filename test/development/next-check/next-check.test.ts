@@ -1,6 +1,8 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 import path from 'path'
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 
 describe('next check', () => {
   const { next } = nextTestSetup({
@@ -22,7 +24,6 @@ describe('next check', () => {
     expect(result.code).toBe(1)
     expect(result.cliOutput).toMatch(/✓ \/ {2}200/)
     expect(result.cliOutput).toMatch(/✓ \/streaming {2}200/)
-    expect(result.cliOutput).not.toContain('Route source (')
     // A blocking route answers 200: only dev validation reports it.
     expect(result.cliOutput).toMatch(/✗ \/blocking {2}200/)
     expect(result.cliOutput).toContain(
@@ -61,11 +62,10 @@ describe('next check', () => {
     ])
 
     expect(result.code).toBe(1)
-    expect(JSON.parse(result.cliOutput).routes).toMatchObject([
+    expect(JSON.parse(result.cliOutput).routes).toEqual([
       { route: '/streaming', status: 200, errors: [] },
       {
         route: '/throws',
-        source: { files: ['app/throws/page.tsx'] },
         status: 500,
         errors: [{ name: 'Error', message: 'Thrown while rendering' }],
       },
@@ -73,11 +73,10 @@ describe('next check', () => {
     ])
   })
 
-  it('skips source analysis with --no-graph', async () => {
+  it('reports the normal JSON result when the graph package is absent', async () => {
     const result = await next.runCommand([
       'check',
       '/streaming',
-      '--no-graph',
       '--no-browser',
       '--json',
     ])
@@ -94,6 +93,57 @@ describe('next check', () => {
     })
   })
 
+  it('adds installed graph output to an ordinary check', async () => {
+    // Stand in for the separately distributed binary with a portable executable.
+    // Only this invocation can resolve it. Node will execute the "query" fixture.
+    const modules = await mkdtemp(path.join(tmpdir(), 'next-check-modules-'))
+    try {
+      const pkg = path.join(
+        modules,
+        '@vercel',
+        `turbograph-${process.platform}-${process.arch}`
+      )
+      await mkdir(pkg, { recursive: true })
+      await copyFile(process.execPath, path.join(pkg, 'node.exe'))
+      await writeFile(
+        path.join(pkg, 'package.json'),
+        JSON.stringify({ exports: { './bin/turbograph': './node.exe' } })
+      )
+      const report = {
+        schema: 'turbograph-query/1',
+        query: 'traps',
+        exhaustive: true,
+        results: [
+          { kind: 'route', note: '/app/streaming/page.tsx', children: [] },
+        ],
+      }
+      await next.patchFile(
+        'query',
+        `console.log(${JSON.stringify(JSON.stringify(report))})`,
+        async () => {
+          const env = {
+            NODE_PATH: [modules, process.env.NODE_PATH]
+              .filter(Boolean)
+              .join(path.delimiter),
+          }
+          const args = ['check', '/streaming', '--no-browser', '--json']
+          const result = await next.runCommand(args, { env })
+          expect(result.code).toBe(0)
+          expect(JSON.parse(result.stdout).routes[0].source.file).toBe(
+            'app/streaming/page.tsx'
+          )
+          const optOut = await next.runCommand([...args, '--no-graph'], { env })
+          expect(optOut.code).toBe(0)
+          expect(JSON.parse(optOut.stdout).routes[0]).not.toHaveProperty(
+            'source'
+          )
+        }
+      )
+    } finally {
+      await rm(modules, { recursive: true, force: true })
+    }
+  })
+
   it('checks a dynamic route without generateStaticParams when given a path', async () => {
     const result = await next.runCommand([
       'check',
@@ -103,7 +153,7 @@ describe('next check', () => {
     ])
 
     expect(result.code).toBe(0)
-    expect(JSON.parse(result.cliOutput).routes).toMatchObject([
+    expect(JSON.parse(result.cliOutput).routes).toEqual([
       { route: '/users/1', status: 200, errors: [] },
     ])
   })
@@ -189,7 +239,7 @@ describe('next check', () => {
       result.cliOutput.slice(result.cliOutput.indexOf('{'))
     )
     expect(output.otherErrors).toEqual([])
-    expect(output.routes).toMatchObject([
+    expect(output.routes).toEqual([
       { route: '/streaming', status: 200, errors: [] },
       {
         route: '/rewritten',
@@ -209,33 +259,5 @@ describe('next check', () => {
       /- \/moved {2}307 redirects to \/streaming, not checked/
     )
     expect(result.cliOutput).not.toMatch(/✓ \/moved/)
-    expect(result.cliOutput).not.toContain('Route source (')
-  })
-
-  it('includes source sites on a passing route and resolves a concrete dynamic path', async () => {
-    const result = await next.runCommand([
-      'check',
-      '/streaming',
-      '/users/1',
-      '--no-browser',
-      '--json',
-    ])
-    expect(result.code).toBe(0)
-    const { routes } = JSON.parse(result.cliOutput)
-    expect(routes[0]).toMatchObject({
-      route: '/streaming',
-      errors: [],
-      source: {
-        pattern: '/streaming',
-        files: ['app/streaming/page.tsx'],
-        reads: expect.arrayContaining([
-          expect.objectContaining({
-            site: 'await connection()',
-            boundary: expect.stringContaining('app/streaming/page.tsx:'),
-          }),
-        ]),
-      },
-    })
-    expect(routes[1].source.pattern).toBe('/users/[id]')
   })
 })

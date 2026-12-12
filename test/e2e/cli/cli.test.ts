@@ -1,7 +1,6 @@
 import { nextTestSetup } from 'e2e-utils'
 import { findPort, killApp, retry } from 'next-test-utils'
 import path, { join } from 'path'
-import { tmpdir } from 'os'
 // @ts-expect-error
 import pkg from 'next/package'
 import http from 'http'
@@ -490,59 +489,6 @@ describe('CLI Usage', () => {
           'Invalid project directory provided, no such directory'
         )
       })
-    })
-  })
-
-  describe('graph', () => {
-    test('runs source queries without an app-level graph dependency or Next.js config', async () => {
-      const cwd = await fs.mkdtemp(join(tmpdir(), 'next-graph-'))
-      try {
-        await fs.writeFile(
-          join(cwd, 'package.json'),
-          JSON.stringify({ name: 'graph-fixture', private: true })
-        )
-        const routeDir = join(cwd, 'src', 'app', '(group)', '[slug]')
-        await fs.mkdir(routeDir, { recursive: true })
-        await fs.writeFile(
-          join(routeDir, 'page.jsx'),
-          'export default async function Page() { return await getData() }'
-        )
-        await fs.writeFile(join(cwd, 'src/app/robots.txt'), 'User-agent: *')
-        const args = ['graph', 'routes', '--json']
-        const result = await next.runCommand(args, { cwd })
-        expect(result.code).toBe(0)
-        expect(JSON.parse(result.stdout)).toEqual([
-          {
-            kind: 'page',
-            detail: '/[slug]',
-            file: 'src/app/(group)/[slug]/page.jsx',
-          },
-          {
-            kind: 'handler',
-            detail: '/robots.txt',
-            file: 'src/app/robots.txt',
-          },
-        ])
-        const trace = await next.runCommand(['graph', 'traps', '/[slug]'], {
-          cwd,
-        })
-        expect(trace.code).toBe(0)
-        expect(trace.stdout).toContain(
-          'await getData()  src/app/(group)/[slug]/page.jsx:1:'
-        )
-        const unknown = await next.runCommand(['graph', 'traps', '/absent'], {
-          cwd,
-        })
-        expect(unknown.code).toBe(1)
-        expect(unknown.stderr).toContain('next graph routes')
-        const invalid = await next.runCommand(['graph', 'check'], {
-          cwd,
-        })
-        expect(invalid.code).not.toBe(0)
-        expect(invalid.stderr).toContain('invalid')
-      } finally {
-        await fs.rm(cwd, { recursive: true, force: true })
-      }
     })
   })
 

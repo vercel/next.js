@@ -1,88 +1,146 @@
-import { projectPath, tracePageRoutes, type GraphRow } from '@next/route-graph'
-import { discoverGraphRoutes } from './next-graph'
-import type { NextConfigComplete } from '../server/config-shared'
+import { execFile } from 'node:child_process'
+import path from 'node:path'
+import { createRequire } from 'node:module'
+import { promisify } from 'node:util'
 import type { RouteResult } from './next-check'
-import { getRouteRegex } from '../shared/lib/router/utils/route-regex'
-import { getSortedRoutes } from '../shared/lib/router/utils/sorted-routes'
 
-export type RouteSource = {
-  pattern: string
-  files: string[]
-  reads: { site: string; location: string; boundary?: string }[]
-  more: boolean
+const run = promisify(execFile)
+const MAX_SITES = 4
+const GRAPH_BUDGET_MS = 8_000
+
+// Resolve the native package directly, including pnpm's nested installation
+// under the SDK. Looking up the manifest loads no SDK code.
+export function findTurbograph(dir: string): string | undefined {
+  const resolve = createRequire(path.join(dir, 'package.json')).resolve
+  const paths = [dir]
+  try {
+    paths.push(
+      path.dirname(resolve('@vercel/turbograph/package.json', { paths }))
+    )
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND')
+      throw error
+  }
+  try {
+    return resolve(
+      `@vercel/turbograph-${process.platform}-${process.arch}/bin/turbograph`,
+      { paths }
+    )
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND')
+      throw error
+  }
 }
 
-const location = (row: GraphRow) =>
-  row.line === undefined ? row.file : `${row.file}:${row.line}:${row.column}`
+type Site = { label: string; location: string; detail?: string }
+export type RouteSource = {
+  file: string
+  sites: Site[]
+  partial: boolean
+  truncated: boolean
+}
 
-export function summarizeRouteReads(
-  rows: GraphRow[]
-): Pick<RouteSource, 'reads' | 'more'> {
-  const reads: RouteSource['reads'] = []
-  const boundaries: (string | undefined)[] = []
-  const seen = new Set<string>()
-  for (const row of rows) {
-    const depth = row.depth ?? 0
-    boundaries.length = depth
-    const boundary = boundaries[depth - 1]
-    boundaries[depth] = row.kind === 'boundary' ? location(row) : boundary
-    if (row.kind !== 'await' && row.kind !== 'read') continue
-    const loc = location(row)
-    const key = JSON.stringify([loc, boundary])
-    if (seen.has(key)) continue
-    if (reads.length === 4) return { reads, more: true }
-    seen.add(key)
-    const detail = row.detail.replace(/\s+/g, ' ').trim()
-    reads.push({
-      site:
-        row.kind +
-        ' ' +
-        (detail.length > 100 ? detail.slice(0, 99) + '…' : detail),
-      location: loc,
-      boundary,
-    })
+type GraphNode = {
+  kind: string
+  label: string
+  site?: string
+  note?: string
+  children: GraphNode[]
+}
+
+function compact(text: string, limit: number) {
+  const line = text.replace(/\s+/g, ' ').trim()
+  return line.length > limit ? line.slice(0, limit - 1) + '…' : line
+}
+
+function summarize(stdout: string): RouteSource | undefined {
+  const report = JSON.parse(stdout)
+  if (
+    report.schema !== 'turbograph-query/1' ||
+    report.query !== 'traps' ||
+    !Array.isArray(report.results)
+  ) {
+    throw new Error('Unsupported Turbograph response')
   }
-  return { reads, more: false }
+  const roots: GraphNode[] = report.results.filter(
+    (node: GraphNode) => node.kind === 'route' && node.note
+  )
+  // Multiple route roots can match a concrete URL. Avoid attributing one
+  // page's source to another.
+  if (roots.length !== 1) return
+  const root = roots[0]
+  const sites: Site[] = []
+  const pending = [...root.children].reverse()
+  let truncated = false
+  while (pending.length) {
+    const node = pending.pop()!
+    if (node.site && (node.kind === 'active' || node.kind === 'suspense')) {
+      if (sites.length === MAX_SITES) {
+        truncated = true
+        break
+      }
+      sites.push({
+        label: compact(node.label, 100),
+        location: compact(node.site.replace(/^\//, ''), 180),
+        detail: node.note ? compact(node.note, 140) : undefined,
+      })
+    }
+    for (let i = node.children.length - 1; i >= 0; i--)
+      pending.push(node.children[i])
+  }
+  return {
+    file: compact(root.note!.replace(/^\//, ''), 180),
+    sites,
+    partial: report.exhaustive !== true,
+    truncated,
+  }
 }
 
 export async function attachRouteSource(
   dir: string,
+  binary: string,
   routes: RouteResult[],
-  config: NextConfigComplete
+  basePath: string
 ) {
-  const context = await discoverGraphRoutes(dir, config)
-  const pages = context.entries.filter((entry) => entry.kind === 'page')
-  const patterns = getSortedRoutes([
-    ...new Set(context.entries.map((entry) => entry.route)),
-  ]).map((pattern) => ({ pattern, regex: getRouteRegex(pattern).re }))
-  const matches = new Map<string, RouteResult[]>()
+  const deadline = Date.now() + GRAPH_BUDGET_MS
+  const seen = new Map<string, RouteSource | undefined>()
+  let note: string | undefined
   for (const route of routes) {
-    let pathname =
-      (route.path ?? route.route).split(/[?#]/)[0].replace(/\/+$/, '') || '/'
+    let target = route.route.split(/[?#]/)[0].replace(/\/+$/, '') || '/'
     if (
-      config.basePath &&
-      (pathname === config.basePath ||
-        pathname.startsWith(config.basePath + '/'))
+      basePath &&
+      (target === basePath || target.startsWith(basePath + '/'))
     ) {
-      pathname = pathname.slice(config.basePath.length) || '/'
+      target = target.slice(basePath.length) || '/'
     }
-    const match = patterns.find(({ regex }) => regex.test(pathname))
-    if (!match) continue
-    const existing = matches.get(match.pattern)
-    if (existing) existing.push(route)
-    else matches.set(match.pattern, [route])
-  }
-  const selected = pages.filter((page) => matches.has(page.route))
-  if (!selected.length) return
-  const traces = await tracePageRoutes(dir, context, selected)
-  for (const [pattern, rows] of traces) {
-    const source = {
-      pattern,
-      files: selected
-        .filter((page) => page.route === pattern)
-        .map((page) => projectPath(dir, page.filePath)),
-      ...summarizeRouteReads(rows),
+    if (!target.startsWith('/') || target.startsWith('//')) continue
+    if (!seen.has(target)) {
+      const timeout = deadline - Date.now()
+      if (timeout <= 0) return 'Route source analysis reached its time limit.'
+      try {
+        const { stdout } = await run(
+          binary,
+          ['query', 'traps', target, '--json'],
+          {
+            cwd: dir,
+            timeout,
+            killSignal: 'SIGKILL',
+            maxBuffer: 1024 * 1024,
+            encoding: 'utf8',
+          }
+        )
+        seen.set(target, summarize(stdout))
+      } catch (error) {
+        // execFile errors can include the entire child output. Keep it out of
+        // the check report and preserve the runtime diagnostics.
+        if ((error as { killed?: boolean }).killed)
+          return 'Route source analysis stopped before it finished.'
+        note = 'Turbograph could not trace one or more routes.'
+        seen.set(target, undefined)
+      }
     }
-    for (const route of matches.get(pattern)!) route.source = source
+    const source = seen.get(target)
+    if (source) route.source = source
   }
+  return note
 }

@@ -105,7 +105,6 @@
   },
   "dependencies": {
     "@next/env": "workspace:*",
-    "@next/route-graph": "workspace:*",
     "@next/safe-image-optimization": "0.0.5",
     "@swc/helpers": "0.5.24",
     "baseline-browser-mapping": "^2.9.19",

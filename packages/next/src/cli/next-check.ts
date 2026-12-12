@@ -146,21 +146,23 @@ export async function nextCheck(
 
   if (options.graph !== false && !options.all && pagesToTrace.length) {
     try {
-      // An explicit URL can point to a different project. Only pair a local
-      // source tree with the dev server identified by its own lockfile.
-      const local = options.url ? await findDevServer(projectDir) : devServerUrl
-      if (local && sameDevServer(local, devServerUrl)) {
-        const { attachRouteSource } = await import(
-          './next-check-route-source.js'
-        )
-        await attachRouteSource(
-          projectDir,
-          pagesToTrace,
-          await projectConfig(projectDir)
-        )
-      } else {
-        result.sourceNote =
-          'Route source requires the dev server for this local project.'
+      const { findTurbograph, attachRouteSource } = await import(
+        './next-check-route-source.js'
+      )
+      const binary = findTurbograph(projectDir)
+      if (binary) {
+        // An explicit URL can refer to a server running another project.
+        const local = options.url
+          ? await findDevServer(projectDir)
+          : devServerUrl
+        if (local && sameDevServer(local, devServerUrl)) {
+          result.sourceNote = await attachRouteSource(
+            projectDir,
+            binary,
+            pagesToTrace,
+            (await projectConfig(projectDir)).basePath
+          )
+        }
       }
     } catch (error) {
       result.sourceNote = `Route source unavailable: ${error instanceof Error ? error.message : String(error)}`
@@ -787,19 +789,16 @@ function printResult(result: CheckResult) {
       for (const w of r.warnings ?? []) console.log(`    Warning: ${w}`)
     }
     if (r.source) {
-      console.log(
-        `    Route source (${r.source.pattern}): ${r.source.files.join(', ')}`
-      )
-      for (const read of r.source.reads) {
+      console.log(`    Route source (Turbograph): ${r.source.file}`)
+      for (const site of r.source.sites) {
         console.log(
-          `      ${read.site} at ${read.location}${read.boundary ? ' under Suspense at ' + read.boundary : ''}`
+          `      ${site.label} at ${site.location}${site.detail ? ' — ' + site.detail : ''}`
         )
       }
-      if (r.source.more) {
-        console.log(
-          '      More reads: run next graph traps with the route pattern shown above.'
-        )
-      }
+      if (r.source.truncated)
+        console.log('      Additional source sites omitted.')
+      if (r.source.partial)
+        console.log('      Some source paths could not be resolved.')
     }
   }
   if (result.sourceNote) console.log(result.sourceNote)

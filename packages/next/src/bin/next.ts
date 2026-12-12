@@ -96,7 +96,6 @@ class NextRootCommand extends Command {
       const commandName = event.name()
       const defaultEnv =
         commandName === 'dev' ||
-        commandName === 'graph' ||
         (commandName === 'internal' &&
           actionCommand.name() === 'browser-warnings')
           ? 'development'
@@ -671,7 +670,7 @@ program
     '--all',
     'Checks every route. This compiles every route in development, which is slow and uses a lot of memory in a large application.'
   )
-  .option('--no-graph', 'Skip the route source graph.')
+  .option('--no-graph', 'Skip the optional Turbograph route trace.')
   .option('--url <url>', 'Override automatic dev server discovery.')
   .option('--json', 'Output the result as JSON.')
   .option(
@@ -759,24 +758,6 @@ program
         ? { id: options.internalNudgeId, recipient: 'agent' }
         : null
     )
-  })
-
-program
-  .command('graph')
-  .description(
-    'Query route source, data reads, and relationships between functions.'
-  )
-  .addArgument(
-    new Argument('<query>').choices(['routes', 'traps', 'callers', 'peers'])
-  )
-  .argument(
-    '[target]',
-    'Route for traps, or file and symbol for callers and peers.'
-  )
-  .option('--json', 'Print the query result as JSON.')
-  .action(async (query, target, options) => {
-    const { nextGraph } = await import('../cli/next-graph.js')
-    await nextGraph(query, target, Boolean(options.json))
   })
 
 program
