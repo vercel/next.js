@@ -9,6 +9,8 @@ Inspect route source from the Next.js CLI. Install `@next/route-graph` as a deve
 | `next graph callers 'lib/products.ts#getProduct'`      | Locations that directly call the function or render the component, including imports under another name.                                                                                          |
 | `next graph peers 'app/products/card.tsx#ProductCard'` | Other functions that call or render the same project definitions, ordered by the number of shared definitions.                                                                                    |
 
+With `next check /products/42 --route graph`, a targeted route check also reports the page file and up to four data reads with their enclosing Suspense boundaries.
+
 Add `--json` to any query for rows with project-relative source locations. An empty result means the scan found no matching sites.
 
 The route trace follows JavaScript and TypeScript source, including imports resolved through the project's TypeScript or JavaScript configuration. It follows layout children and named slots, and distinguishes evaluating an expression in a parent from rendering a component under a boundary. Both sides of conditionals can appear. External components, callbacks, dynamic dispatch and higher-order wrappers can leave gaps in a trace. The output cannot establish that a component suspends or that a navigation blocks. Verify those behaviors in a running app.

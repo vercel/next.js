@@ -23,6 +23,7 @@ import { printAndExit } from '../server/lib/utils'
 import { bold, green, red, yellow } from '../lib/picocolors'
 
 export type NextCheckOptions = {
+  route?: 'graph'
   url?: string
   json?: boolean
   browser?: boolean
@@ -109,6 +110,12 @@ export async function nextCheck(
     )
   }
   const projectDir = getProjectDir(directory)
+  const traceRouteSource =
+    options.route === 'graph'
+      ? await (
+          await import('./next-check-route-source.js')
+        ).prepareRouteSource(projectDir)
+      : undefined
   let started: ChildProcess | undefined
   let devServerUrl = options.url
     ? parseUrl(options.url)
@@ -141,18 +148,16 @@ export async function nextCheck(
     started?.kill()
   }
 
-  if (!options.all) {
+  if (traceRouteSource) {
     try {
       // An explicit URL can point to a different project. Only pair a local
       // source tree with the dev server identified by its own lockfile.
       const local = options.url ? await findDevServer(projectDir) : devServerUrl
       if (local && sameDevServer(local, devServerUrl)) {
-        const { attachRouteSource } = await import(
-          './next-check-route-source.js'
-        )
-        await attachRouteSource(result.routes, projectDir, () =>
-          projectConfig(projectDir)
-        )
+        await traceRouteSource(result.routes, () => projectConfig(projectDir))
+      } else {
+        result.sourceNote =
+          'Route source requires the dev server for this local project.'
       }
     } catch (error) {
       result.sourceNote = `Route source unavailable: ${error instanceof Error ? error.message : String(error)}`

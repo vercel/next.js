@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { summarizeRouteReads } from '../../packages/next/src/cli/next-check-route-source'
+import { summarizeRouteReads } from 'next/dist/cli/next-check-route-source'
 import {
   formatGraph,
   queryRouteGraph,

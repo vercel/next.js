@@ -1,5 +1,8 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { getPkgManager } from '../lib/helpers/get-pkg-manager'
+import { printAndExit } from '../server/lib/utils'
+import { discoverGraphRoutes, resolveRouteGraph } from './next-graph'
 import type { GraphRow } from '@next/route-graph'
 import type { NextConfigComplete } from '../server/config-shared'
 import type { RouteResult } from './next-check'
@@ -46,76 +49,83 @@ export function summarizeRouteReads(
   return { reads, more: false }
 }
 
-export async function attachRouteSource(
-  routes: RouteResult[],
-  dir: string,
-  getConfig: () => Promise<NextConfigComplete>
-) {
-  // An ambient installation higher in a monorepo does not opt this app in.
+export async function prepareRouteSource(dir: string) {
+  // A copy hoisted by another project is not an installation in this app.
   let manifest
   try {
     manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'))
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-    throw error
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
-  if (
-    !(
-      manifest.devDependencies?.['@next/route-graph'] ||
-      manifest.dependencies?.['@next/route-graph'] ||
-      manifest.optionalDependencies?.['@next/route-graph']
-    )
-  )
-    return
-  const { discoverGraphRoutes, resolveRouteGraph } = await import(
-    './next-graph.js'
-  )
-  const graph = resolveRouteGraph(dir)
-  if (!graph)
-    throw new Error(
-      'The app declares @next/route-graph but it is not installed.'
-    )
-  const config = await getConfig()
-  const context = await discoverGraphRoutes(dir, config)
-  const patterns = getSortedRoutes([
-    ...new Set(context.entries.map((e) => e.route)),
-  ])
-  const resolved = new Map<string, RouteSource>()
-  for (const route of routes) {
-    if (
-      route.skipped ||
-      route.redirect ||
-      route.status === null ||
-      route.status === 404
-    )
-      continue
-    let pathname = route.route.split(/[?#]/)[0].replace(/\/+$/, '') || '/'
-    if (
-      config.basePath &&
-      (pathname === config.basePath ||
-        pathname.startsWith(config.basePath + '/'))
-    ) {
-      pathname = pathname.slice(config.basePath.length) || '/'
+  const name = '@next/route-graph'
+  const declared =
+    manifest?.devDependencies?.[name] ||
+    manifest?.dependencies?.[name] ||
+    manifest?.optionalDependencies?.[name]
+  const graph = declared ? resolveRouteGraph(dir) : undefined
+  if (!graph) {
+    const next = require('../../package.json') as {
+      version: string
+      devDependencies?: Record<string, string>
     }
-    const pattern = patterns.find(
-      (p) => p === pathname || getRouteRegex(p).re.test(pathname)
+    // Commit previews record the matching tarball in the Next.js manifest.
+    const preview = next.devDependencies?.[name]
+    const spec = preview?.startsWith('https://')
+      ? preview
+      : name + '@' + next.version
+    const pm = getPkgManager(dir)
+    const install = pm === 'npm' ? 'npm install --save-dev' : pm + ' add --dev'
+    return printAndExit(
+      `To use --route graph, install ${name} in this app and rerun the check:\n\n  ${install} ${spec}`
     )
-    if (!pattern) continue
-    const pages = context.entries.filter(
-      (e) => e.route === pattern && e.kind === 'page'
-    )
-    if (!pages.length) continue
+  }
 
-    let source = resolved.get(pattern)
-    if (!source) {
-      const rows = await graph.queryRouteGraph(dir, context, 'traps', pattern)
-      source = {
-        pattern,
-        files: pages.map((p) => graph.projectPath(dir, p.filePath)),
-        ...summarizeRouteReads(rows),
+  return async (
+    routes: RouteResult[],
+    getConfig: () => Promise<NextConfigComplete>
+  ) => {
+    const config = await getConfig()
+    const context = await discoverGraphRoutes(dir, config)
+    const patterns = getSortedRoutes([
+      ...new Set(context.entries.map((e) => e.route)),
+    ])
+    const resolved = new Map<string, RouteSource>()
+    for (const route of routes) {
+      if (
+        route.skipped ||
+        route.redirect ||
+        route.status === null ||
+        route.status === 404
+      )
+        continue
+      let pathname = route.route.split(/[?#]/)[0].replace(/\/+$/, '') || '/'
+      if (
+        config.basePath &&
+        (pathname === config.basePath ||
+          pathname.startsWith(config.basePath + '/'))
+      ) {
+        pathname = pathname.slice(config.basePath.length) || '/'
       }
-      resolved.set(pattern, source)
+      const pattern = patterns.find(
+        (p) => p === pathname || getRouteRegex(p).re.test(pathname)
+      )
+      if (!pattern) continue
+      const pages = context.entries.filter(
+        (e) => e.route === pattern && e.kind === 'page'
+      )
+      if (!pages.length) continue
+
+      let source = resolved.get(pattern)
+      if (!source) {
+        const rows = await graph.queryRouteGraph(dir, context, 'traps', pattern)
+        source = {
+          pattern,
+          files: pages.map((p) => graph.projectPath(dir, p.filePath)),
+          ...summarizeRouteReads(rows),
+        }
+        resolved.set(pattern, source)
+      }
+      route.source = source
     }
-    route.source = source
   }
 }

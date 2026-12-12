@@ -39,6 +39,28 @@ describe('next check', () => {
     )
   })
 
+  it('prints the matching install command before starting graph mode without the package', async () => {
+    const result = await next.runCommand([
+      'check',
+      '/streaming',
+      '--route',
+      'graph',
+      '--url',
+      'http://127.0.0.1:1',
+    ])
+    expect(result.code).toBe(1)
+    expect(result.cliOutput).toContain('install @next/route-graph in this app')
+    expect(result.cliOutput).toMatch(
+      /(?:install --save-dev|add --dev) (?:https:\/\/\S+\/|)@next\/route-graph/
+    )
+  })
+
+  it('rejects graph mode with the whole-app check', async () => {
+    const result = await next.runCommand(['check', '--all', '--route', 'graph'])
+    expect(result.code).toBe(1)
+    expect(result.cliOutput).toMatch(/cannot be used with/)
+  })
+
   it('without a route, says what to pass and when a production build is useful', async () => {
     const result = await next.runCommand(['check'])
 
@@ -215,11 +237,24 @@ describe('next check with the optional route graph', () => {
     dependencies: { '@next/route-graph': 'workspace:*' },
   })
 
+  it('uses the regular check unless the graph view is requested', async () => {
+    const result = await next.runCommand([
+      'check',
+      '/streaming',
+      '--no-browser',
+      '--json',
+    ])
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.cliOutput).routes[0]).not.toHaveProperty('source')
+  })
+
   it('includes source sites on a passing route and resolves a concrete dynamic path', async () => {
     const result = await next.runCommand([
       'check',
       '/streaming',
       '/users/1',
+      '--route',
+      'graph',
       '--no-browser',
       '--json',
     ])

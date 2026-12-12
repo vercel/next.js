@@ -671,6 +671,14 @@ program
     '--all',
     'Checks every route. This compiles every route in development, which is slow and uses a lot of memory in a large application.'
   )
+  .addOption(
+    new Option(
+      '--route <view>',
+      'Includes a source view for the named pages using @next/route-graph.'
+    )
+      .choices(['graph'])
+      .conflicts('all')
+  )
   .option('--url <url>', 'Override automatic dev server discovery.')
   .option('--json', 'Output the result as JSON.')
   .option(

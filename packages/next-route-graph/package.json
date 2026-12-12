@@ -12,7 +12,8 @@
   "scripts": {
     "build": "node ../../scripts/rm.mjs dist && tsc -d -p tsconfig.json",
     "dev": "tsc -d -w -p tsconfig.json",
-    "typescript": "tsc --noEmit -p tsconfig.json"
+    "typescript": "tsc --noEmit -p tsconfig.json",
+    "pack-for-isolated-tests": "pnpm pack --out ./packed.tgz"
   },
   "description": "On-demand source queries for next graph",
   "dependencies": {
