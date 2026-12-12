@@ -397,10 +397,7 @@ pub async fn compute_module_batches(
     async move {
         let module_graph_vc = module_graph.to_resolved().await?;
         // Batches are keyed by chunk group identity rather than index, see `ModuleBatch::new`.
-        let ident_hashes = module_graph
-            .chunk_group_info()
-            .chunk_group_ident_hashes()
-            .await?;
+        let chunk_group_idents = module_graph.chunk_group_info().chunk_group_idents().await?;
         let chunk_group_info = module_graph.chunk_group_info().await?;
         let module_chunk_groups = chunk_group_info.module_chunk_groups.await?;
         let chunk_groups = chunk_group_info.chunk_groups.await?;
@@ -837,7 +834,7 @@ pub async fn compute_module_batches(
                     let chunk_group_ident = ChunkGroupIdentSet::from_bitset(
                         module_graph_vc,
                         &pre_batch.chunk_groups,
-                        &ident_hashes,
+                        &chunk_group_idents,
                     )?;
                     let batch = ModuleBatch::new(modules, Some(chunk_group_ident));
                     Ok(ModuleOrBatch::Batch(batch.to_resolved().await?))
@@ -899,8 +896,11 @@ pub async fn compute_module_batches(
                 if items.len() == 1 {
                     anyhow::Ok(Either::Left(std::iter::empty()))
                 } else {
-                    let chunk_group_ident =
-                        ChunkGroupIdentSet::from_bitset(module_graph_vc, &key, &ident_hashes)?;
+                    let chunk_group_ident = ChunkGroupIdentSet::from_bitset(
+                        module_graph_vc,
+                        &key,
+                        &chunk_group_idents,
+                    )?;
                     let batch_group = ModuleBatchGroup::new(items.clone(), chunk_group_ident)
                         .to_resolved()
                         .await?;

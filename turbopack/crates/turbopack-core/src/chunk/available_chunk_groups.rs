@@ -5,12 +5,15 @@ use turbo_tasks_hash::Xxh3Hash64Hasher;
 
 use crate::module_graph::{
     ModuleGraph,
-    chunk_group_info::{ChunkGroupIdentSet, ChunkGroupKey, ident_hashes_to_bitset},
+    chunk_group_info::{
+        ChunkGroupIdent, ChunkGroupIdentSet, ChunkGroupKey, UnknownChunkGroups,
+        chunk_group_idents_to_bitset, sort_chunk_group_idents,
+    },
 };
 
 /// Chunk groups whose content is already available.
 ///
-/// The members are identified by their [`chunk_group_ident_hash`], not by their index in the
+/// The members are identified by their [`ChunkGroupIdent`], not by their index in the
 /// [`ChunkGroupInfo`] of the graph: indices shift whenever a chunk group is added or removed
 /// earlier in the order. Holding identities keeps both the task identity *and* the content of an
 /// availability unchanged when chunk groups are merely renumbered, so a renumbering does not
@@ -20,15 +23,15 @@ use crate::module_graph::{
 /// Whether an individual module is available is derived by intersecting the member indices
 /// ([`available_chunk_group_indices`]) with the module's chunk group membership bitmap.
 ///
-/// [`chunk_group_ident_hash`]: crate::module_graph::chunk_group_info::chunk_group_ident_hash
 /// [`ChunkGroupInfo`]: crate::module_graph::chunk_group_info::ChunkGroupInfo
 #[turbo_tasks::value]
 #[derive(Clone, Debug)]
 pub struct AvailableChunkGroups {
     /// The module graph whose chunk groups the members are.
     module_graph: ResolvedVc<ModuleGraph>,
-    /// Identity hashes of the available chunk groups, sorted and deduplicated.
-    members: Box<[u64]>,
+    /// The available chunk groups, sorted and deduplicated by
+    /// [`sort_chunk_group_idents`].
+    members: Box<[ChunkGroupIdent]>,
 }
 
 impl AvailableChunkGroups {
@@ -69,23 +72,18 @@ pub struct AvailableChunkGroupIndices(Bitset);
 
 #[turbo_tasks::value_impl]
 impl AvailableChunkGroups {
-    /// The availability of a single chunk group, identified by its
-    /// [`chunk_group_ident_hash`].
+    /// The availability of a single chunk group.
     ///
-    /// Keyed by identity rather than by index or [`ChunkGroupKey`]: both change when chunk groups
-    /// are renumbered (a merged key holds its parent's index). A task keyed by a stale key would
-    /// stay active and compute a membership for whatever chunk group that index means now, which
-    /// cascades through every availability chained from it. See
-    /// [`AvailabilityInfo::with_chunk_group`] for the lookup.
-    ///
-    /// [`chunk_group_ident_hash`]: crate::module_graph::chunk_group_info::chunk_group_ident_hash
-    /// [`AvailabilityInfo::with_chunk_group`]:
-    /// crate::chunk::availability_info::AvailabilityInfo::with_chunk_group
+    /// Keyed by the chunk group's identity rather than its index or [`ChunkGroupKey`]: both change
+    /// when chunk groups are renumbered (a merged key holds its parent's index). A task keyed by a
+    /// stale key would stay active and compute a membership for whatever chunk group that index
+    /// means now, which cascades through every availability chained from it. See
+    /// [`chunk_group_ident_of`] for the lookup.
     #[turbo_tasks::function]
-    pub fn new(module_graph: ResolvedVc<ModuleGraph>, ident_hash: u64) -> Vc<Self> {
+    pub fn new(module_graph: ResolvedVc<ModuleGraph>, chunk_group: ChunkGroupIdent) -> Vc<Self> {
         Self {
             module_graph,
-            members: Box::new([ident_hash]),
+            members: Box::new([chunk_group]),
         }
         .cell()
     }
@@ -102,14 +100,14 @@ impl AvailableChunkGroups {
         }
         Ok(Self {
             module_graph: chunk_groups.module_graph(),
-            members: chunk_groups.ident_hashes().into(),
+            members: chunk_groups.idents().into(),
         }
         .cell())
     }
 
-    /// Adds the chunk group with identity `ident_hash` to the set. Adding a chunk group that is
-    /// already available is a no-op: a chunk group can be reached again further down a chunking
-    /// chain, and availability is a set, not a count.
+    /// Adds `chunk_group` to the set. Adding a chunk group that is already available is a no-op:
+    /// a chunk group can be reached again further down a chunking chain, and availability is a
+    /// set, not a count.
     ///
     /// Keyed by identity for the same reason as [`AvailableChunkGroups::new`], and a pure set
     /// operation, so neither its identity nor its result change when chunk groups are renumbered.
@@ -117,18 +115,17 @@ impl AvailableChunkGroups {
     pub fn with_chunk_group(
         &self,
         module_graph: ResolvedVc<ModuleGraph>,
-        ident_hash: u64,
+        chunk_group: ChunkGroupIdent,
     ) -> Result<Vc<Self>> {
         self.assert_module_graph(module_graph)?;
-        let members = match self.members.binary_search(&ident_hash) {
-            Ok(_) => self.members.clone(),
-            Err(pos) => {
-                let mut members = Vec::with_capacity(self.members.len() + 1);
-                members.extend_from_slice(&self.members[..pos]);
-                members.push(ident_hash);
-                members.extend_from_slice(&self.members[pos..]);
-                members.into_boxed_slice()
-            }
+        let members = if self.members.contains(&chunk_group) {
+            self.members.clone()
+        } else {
+            let mut members = Vec::with_capacity(self.members.len() + 1);
+            members.extend_from_slice(&self.members);
+            members.push(chunk_group);
+            sort_chunk_group_idents(&mut members);
+            members.into_boxed_slice()
         };
         Ok(Self {
             module_graph: self.module_graph,
@@ -139,10 +136,18 @@ impl AvailableChunkGroups {
 
     /// The members as indices into the current `ChunkGroupInfo`. See
     /// [`available_chunk_group_indices`].
+    ///
+    /// A member that is no longer a chunk group of the graph is left out, the conservative
+    /// direction: it can only lead to a module being emitted again, never to one being omitted.
     #[turbo_tasks::function]
     pub async fn indices(&self) -> Result<Vc<AvailableChunkGroupIndices>> {
         Ok(Vc::cell(
-            ident_hashes_to_bitset(self.module_graph, &self.members).await?,
+            chunk_group_idents_to_bitset(
+                self.module_graph,
+                &self.members,
+                UnknownChunkGroups::Skip,
+            )
+            .await?,
         ))
     }
 
@@ -162,14 +167,14 @@ impl AvailableChunkGroups {
         }
         let to = module_graph
             .chunk_group_info()
-            .chunk_group_ident_hash_to_index()
+            .chunk_group_ident_to_index()
             .keyed_reader()
             .await?;
         let members = self
             .members
             .iter()
             .copied()
-            .filter(|hash| to.contains_key(hash))
+            .filter(|ident| to.contains_key(ident))
             .collect();
         drop(to);
         Ok(Self {
@@ -207,23 +212,44 @@ impl AvailableChunkGroups {
     ///
     /// This value reaches asset idents and therefore output file names (see
     /// [`crate::chunk::availability_info::AvailabilityInfo::ident`]), so it must mean the same
-    /// thing everywhere. It is derived from the *identity* of each available chunk group -- module
-    /// idents and merge tags -- never from chunk group indices.
+    /// thing in every cache. It is derived from the rendered identity of each available chunk
+    /// group (module idents and merge tags), through
+    /// [`ChunkGroupInfo::chunk_group_ident_to_name_hash`], never from task ids or indices.
+    ///
+    /// [`ChunkGroupInfo::chunk_group_ident_to_name_hash`]:
+    /// crate::module_graph::chunk_group_info::ChunkGroupInfo::chunk_group_ident_to_name_hash
     #[turbo_tasks::function]
-    pub fn hash(&self) -> Vc<FixintU64> {
-        Vc::cell(hash_chunk_group_ident_hashes(self.members.to_vec()))
+    pub async fn hash(&self) -> Result<Vc<FixintU64>> {
+        let name_hashes = self
+            .module_graph
+            .chunk_group_info()
+            .chunk_group_ident_to_name_hash()
+            .keyed_reader()
+            .await?;
+        let hashes = self
+            .members
+            .iter()
+            .map(|ident| {
+                name_hashes
+                    .get(ident)
+                    .copied()
+                    .context("an available chunk group is not part of the module graph")
+            })
+            .collect::<Result<Vec<_>>>();
+        drop(name_hashes);
+        Ok(Vc::cell(hash_chunk_group_ident_hashes(hashes?)))
     }
 }
 
-/// The identity hash of the chunk group `key` of `module_graph`. Only depends on that key's entry
-/// of the keyed key-to-hash map, so the caller only re-runs when this key's identity changes.
-pub async fn chunk_group_ident_hash_of(
+/// The identity of the chunk group `key` of `module_graph`. Only depends on that key's entry of
+/// the keyed key-to-identity map, so the caller only re-runs when this key's identity changes.
+pub async fn chunk_group_ident_of(
     module_graph: ResolvedVc<ModuleGraph>,
     key: ChunkGroupKey,
-) -> Result<u64> {
+) -> Result<ChunkGroupIdent> {
     Ok(*module_graph
         .chunk_group_info()
-        .chunk_group_key_to_ident_hash()
+        .chunk_group_key_to_ident()
         .get(&key)
         .await?
         .context("chunk group is not part of the module graph")?)
