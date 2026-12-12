@@ -60,11 +60,8 @@ function insertSorted<T extends RouteTask>(list: T[], task: T) {
 
 export class RouteQueue<T extends RouteTask> {
   private readonly routes = new Map<string, Route<T>>()
-  /** Unowned routes with pages left, in the order of their first page. */
-  private unclaimed: Set<Route<T>>
-  private unclaimedCursor: ReturnType<Set<Route<T>>['values']>
-  private firstUnclaimed: Route<T> | undefined
-  private unclaimedNeedsSort = false
+  private readonly ordered: Route<T>[] = []
+  private nextClaim = 0
   private readonly owned = new Map<number, Route<T>>()
   private pendingCount = 0
   /** Median render time over measured routes, recomputed after a page completes. */
@@ -75,8 +72,6 @@ export class RouteQueue<T extends RouteTask> {
       this.routeFor(task.route).pending.push(task)
       this.pendingCount++
     }
-    this.unclaimed = new Set(this.routes.values())
-    this.unclaimedCursor = this.unclaimed.values()
   }
 
   private routeFor(name: string): Route<T> {
@@ -90,6 +85,7 @@ export class RouteQueue<T extends RouteTask> {
         cost: { pages: 0, avgMs: 0 },
       }
       this.routes.set(name, route)
+      this.ordered.push(route)
     }
     return route
   }
@@ -137,9 +133,9 @@ export class RouteQueue<T extends RouteTask> {
     }
 
     // 2b. Claim a route nobody is rendering.
-    const pick = this.firstClaimable()
-    if (pick) {
-      this.unclaimed.delete(pick)
+    while (this.nextClaim < this.ordered.length) {
+      const pick = this.ordered[this.nextClaim++]
+      if (pick.owner !== undefined || pick.pending.length === 0) continue
       pick.owner = slot
       this.owned.set(slot, pick)
       return this.fromFront(pick, count, 'claim')
@@ -147,46 +143,26 @@ export class RouteQueue<T extends RouteTask> {
 
     // 3. Everything left is owned by someone else: help the route with the
     // most remaining work, from the end.
-    const helpable = [...this.owned.values()]
-      .filter((r) => r.pending.length > 0 && r.owner !== slot)
-      .sort((a, b) => a.order - b.order)
-    let best = helpable[0]
-    for (const route of helpable) {
-      if (this.remainingWork(route) > this.remainingWork(best)) best = route
+    let best: Route<T> | undefined
+    let mostWork = 0
+    for (const route of this.owned.values()) {
+      if (route.pending.length === 0) continue
+      const work = this.remainingWork(route)
+      if (
+        !best ||
+        work > mostWork ||
+        (work === mostWork && route.order < best.order)
+      ) {
+        best = route
+        mostWork = work
+      }
     }
-    return this.fromEnd(best, count, 'help')
-  }
-
-  private firstClaimable(): Route<T> | undefined {
-    // Releasing work can make earlier routes claimable again. Restore their
-    // order once, before the next claim. Ordinary claims only delete entries.
-    if (this.unclaimedNeedsSort) {
-      this.unclaimed = new Set(
-        [...this.unclaimed].sort((a, b) => a.order - b.order)
-      )
-      this.unclaimedCursor = this.unclaimed.values()
-      this.firstUnclaimed = undefined
-      this.unclaimedNeedsSort = false
-    }
-    // Keep the iterator between claims so deleting a route never forces the
-    // next lookup to walk past all previously deleted entries in the Set.
-    while (!this.firstUnclaimed || !this.unclaimed.has(this.firstUnclaimed)) {
-      this.firstUnclaimed = this.unclaimedCursor.next().value
-      if (!this.firstUnclaimed) break
-    }
-    return this.firstUnclaimed
-  }
-
-  private markClaimable(route: Route<T>) {
-    if (route.pending.length > 0 && !this.unclaimed.has(route)) {
-      this.unclaimed.add(route)
-      this.unclaimedNeedsSort = true
-    }
+    return this.fromEnd(best!, count, 'help')
   }
 
   private fromFront(route: Route<T>, count: number, placement: string) {
     const tasks = route.pending.splice(0, count)
-    this.handOut(route, tasks.length)
+    this.pendingCount -= tasks.length
     return { tasks, placement: `${placement}:${route.name}` }
   }
 
@@ -194,13 +170,8 @@ export class RouteQueue<T extends RouteTask> {
     const tasks = route.pending.splice(
       Math.max(0, route.pending.length - count)
     )
-    this.handOut(route, tasks.length)
+    this.pendingCount -= tasks.length
     return { tasks, placement: `${placement}:${route.name}` }
-  }
-
-  private handOut(route: Route<T>, n: number) {
-    this.pendingCount -= n
-    if (route.pending.length === 0) this.unclaimed.delete(route)
   }
 
   /** Puts handed-out pages back (refused, or the worker restarted). */
@@ -208,7 +179,10 @@ export class RouteQueue<T extends RouteTask> {
     for (const task of tasks) {
       const route = this.routeFor(task.route)
       insertSorted(route.pending, task)
-      if (route.owner === undefined) this.markClaimable(route)
+      // A refusal can reopen an earlier route. Skip still-owned routes on replay.
+      if (route.owner === undefined) {
+        this.nextClaim = Math.min(this.nextClaim, route.order)
+      }
       this.pendingCount++
     }
   }
