@@ -1849,6 +1849,10 @@ async function fetchMissingDynamicData(
       nextUrl,
       isHmrRefresh: freshnessPolicy === FreshnessPolicy.HMRRefresh,
       signal,
+      // WebKit can cancel a fetch as soon as a document navigation starts.
+      // Keep refresh requests alive so the RSC failure fallback does not send
+      // the browser back to the page it is already leaving.
+      keepalive: freshnessPolicy === FreshnessPolicy.RefreshAll,
     })
     if (typeof result === 'string') {
       // fetchServerResponse will return an href to indicate that the SPA
