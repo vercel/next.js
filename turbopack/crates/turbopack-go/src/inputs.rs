@@ -29,6 +29,14 @@ pub(crate) struct Stamp {
     changed: Option<(u64, u64, u64)>,
 }
 
+impl Stamp {
+    /// Equal apart from the ctime.
+    fn eq_except_ctime(&self, other: &Stamp) -> bool {
+        let inode = |stamp: &Stamp| stamp.changed.map(|(_, _, inode)| inode);
+        self.modified == other.modified && self.len == other.len && inode(self) == inode(other)
+    }
+}
+
 /// Read uncached OS metadata, recording a missing path as `None`.
 fn stamp(path: &Path) -> Result<Option<Stamp>> {
     let meta = match std::fs::metadata(path) {
@@ -277,6 +285,45 @@ impl Inputs {
     pub(crate) async fn is_current(&self) -> Result<bool> {
         for (path, input) in self.files.values() {
             if stamp(&input_sys_path(path).await?)? != input.stamp {
+                return Ok(false);
+            }
+        }
+        for (path, input) in self.directories.values() {
+            if input_directory(path, &input_sys_path(path).await?)
+                .await?
+                .names
+                != input.names
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Like [`Inputs::is_current`], but for a finished build: a file whose only change is its
+    /// ctime is compared by contents instead.
+    ///
+    /// ctime also changes without a content change, e.g. when a hard link to the same inode is
+    /// created or removed elsewhere, as package managers do with files linked from a shared
+    /// store. While Go runs, ctime is the only way to notice an edit that restores the size and
+    /// mtime, so discovery and compilation keep the strict check. A finished compilation
+    /// already verified with it that its inputs did not change while Go ran, so afterwards
+    /// matching contents mean the output still corresponds to these inputs.
+    pub(crate) async fn is_current_after_build(&self) -> Result<bool> {
+        for (path, input) in self.files.values() {
+            let path = input_sys_path(path).await?;
+            let live = stamp(&path)?;
+            if live == input.stamp {
+                continue;
+            }
+            let (Some(live), Some(recorded)) = (&live, &input.stamp) else {
+                return Ok(false);
+            };
+            // Re-stamp afterwards to reject a change while hashing.
+            if !live.eq_except_ctime(recorded)
+                || content_digest(&path)? != input.digest
+                || stamp(&path)?.as_ref() != Some(live)
+            {
                 return Ok(false);
             }
         }
