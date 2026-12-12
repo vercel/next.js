@@ -317,7 +317,8 @@ pub(crate) struct ProgramDeclUsage {
     pub(crate) decl_usages: FxHashMap<Id, DeclUsage>,
     // import -> immediate usage (top level decl)
     pub(crate) import_usages: FxHashMap<usize, DeclUsage>,
-    // import reference -> names it is directly re-exported as (`export { x } from '...'`)
+    // import reference -> names it is re-exported as, either directly (`export { x } from '...'`)
+    // or through a local export list (`import { x } from '...'; export { x }`)
     pub(crate) named_reexports: FxHashMap<usize, AutoSet<RcStr>>,
     // export name -> top level decl
     pub(crate) exports: FxHashMap<RcStr, Id>,
@@ -367,7 +368,8 @@ impl ProgramDeclUsage {
                 );
             }
         }
-        // Fold re-exports (`export { x } from "foo"`) into `import_usage` for tree-shaking.
+        // Fold re-exports (`export { x } from "foo"` and `import { x } from "foo"; export { x }`)
+        // into `import_usage` for tree-shaking.
         for (reference, names) in &self.named_reexports {
             let usage = match import_usage.get(reference) {
                 Some(ImportUsage::TopLevel) => continue,
@@ -594,6 +596,12 @@ pub(crate) struct ImportMapReference {
     pub imported_symbol: ImportedSymbol,
     pub annotations: Option<Arc<ImportAnnotations>>,
     pub span: Span,
+    /// Whether this reference re-exports an imported binding through a local export list
+    /// (`import { x } from '...'; export { x }`). Such a reference must stay separate from the
+    /// import's own reference, which is needed for the module's own reads of the binding, even
+    /// when all other fields are equal. That happens when a transform creates both declarations
+    /// with `DUMMY_SP`, as the `next/font` transform does.
+    pub local_reexport: bool,
 }
 
 impl ImportMap {
@@ -713,11 +721,22 @@ impl ImportMap {
     /// Indices of references that also provide a binding used by the module's own code, i.e. a
     /// named import or a namespace import. A re-export whose reference is in here cannot have its
     /// import subsumed by a compact registration: the binding would be left undefined.
+    ///
+    /// This includes the references of imported bindings re-exported through a local export list
+    /// (see [`ImportMapReference::local_reexport`]): the import declaration binds the same module
+    /// for the module's own code.
     pub fn locally_bound_reference_idxs(&self) -> impl Iterator<Item = usize> {
         self.imports
             .values()
             .map(|(i, _)| *i)
             .chain(self.namespace_imports.values().copied())
+            .chain(
+                self.references
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, reference)| reference.local_reexport)
+                    .map(|(i, _)| i),
+            )
     }
 
     /// How this module's export registration can be emitted.
@@ -1077,11 +1096,35 @@ impl Analyzer<'_> {
         imported_symbol: ImportedSymbol,
         annotations: Option<ImportAnnotations>,
     ) -> usize {
+        self.ensure_reference_inner(span, module_path, imported_symbol, annotations, false)
+    }
+
+    /// Like [`Self::ensure_reference`], for re-exporting an imported binding through a local
+    /// export list. See [`ImportMapReference::local_reexport`].
+    fn ensure_local_reexport_reference(
+        &mut self,
+        span: Span,
+        module_path: Wtf8Atom,
+        imported_symbol: ImportedSymbol,
+        annotations: Option<ImportAnnotations>,
+    ) -> usize {
+        self.ensure_reference_inner(span, module_path, imported_symbol, annotations, true)
+    }
+
+    fn ensure_reference_inner(
+        &mut self,
+        span: Span,
+        module_path: Wtf8Atom,
+        imported_symbol: ImportedSymbol,
+        annotations: Option<ImportAnnotations>,
+        local_reexport: bool,
+    ) -> usize {
         let reference = ImportMapReference {
             module_path,
             imported_symbol,
             span,
             annotations: annotations.map(Arc::new),
+            local_reexport,
         };
         self.data
             .ensure_reference(reference, self.current_module_item_order)
@@ -1251,6 +1294,7 @@ impl Visit for Analyzer<'_> {
                     .insert(name);
             }
         } else {
+            let export_span = export.span;
             for spec in export.specifiers.iter() {
                 match spec {
                     ExportSpecifier::Namespace(_) => {
@@ -1289,7 +1333,31 @@ impl Visit for Analyzer<'_> {
                             };
                             if let Some((index, export)) = imported_binding {
                                 // This is a export of an imported binding. Rewrite to a true
-                                // reexport.
+                                // reexport, handled like `export { x } from '...'`: it gets its
+                                // own reference (at the span of this export) that is only needed
+                                // when the export is used. The import's reference is only kept
+                                // for the module's own uses of the binding. The reference stays
+                                // separate from the import's even when both have the same span.
+                                let export = export.cloned();
+                                let import = &self.data.references[index];
+                                let (module_path, imported_symbol, annotations) = (
+                                    import.module_path.clone(),
+                                    import.imported_symbol.clone(),
+                                    import.annotations.as_deref().cloned(),
+                                );
+                                let index = self.ensure_local_reexport_reference(
+                                    export_span,
+                                    module_path,
+                                    imported_symbol,
+                                    annotations,
+                                );
+                                self.program_decl_usage
+                                    .named_reexports
+                                    .entry(index)
+                                    .or_default()
+                                    .insert(RcStr::from(
+                                        exported.as_ref().unwrap_or(orig).atom().as_str(),
+                                    ));
                                 if let Some(export) = export {
                                     Export::ImportedBinding(
                                         index,
@@ -1447,7 +1515,11 @@ impl Visit for Analyzer<'_> {
         self.program_decl_usage
             .exports
             .insert(exported, local.to_id());
-        n.visit_children_with(self);
+        // Exporting an imported binding is not a read of the import: it is rewritten to a reexport
+        // with its own reference in `visit_named_export`.
+        if self.data.get_binding(&local.to_id()).is_none() {
+            n.visit_children_with(self);
+        }
     }
 
     fn visit_export_default_specifier(&mut self, n: &ExportDefaultSpecifier) {
@@ -2014,6 +2086,7 @@ mod tests {
                     imported_symbol: ImportedSymbol::Symbol(Atom::from("x")),
                     annotations: None,
                     span: Span::new(BytePos(i as u32 + 1), BytePos(i as u32 + 2)),
+                    local_reexport: false,
                 },
                 i,
             );
@@ -2033,6 +2106,7 @@ mod tests {
             imported_symbol: ImportedSymbol::Symbol("value".into()),
             annotations: None,
             span: DUMMY_SP,
+            local_reexport: false,
         };
 
         let first = map.ensure_reference(reference.clone(), 2);
@@ -2140,6 +2214,7 @@ mod tests {
                 imported_symbol: ImportedSymbol::ModuleEvaluation,
                 annotations: None,
                 span: DUMMY_SP,
+                local_reexport: false,
             },
             1,
         );
@@ -2205,6 +2280,68 @@ mod tests {
     }
 
     #[test]
+    fn local_reexport_of_import_has_own_reference_with_dummy_spans() {
+        // `import x from './a'; export { x }; x;`, with every node at `DUMMY_SP`, as the
+        // `next/font` transform generates for `export const x = font(...)`. The re-export must get
+        // a reference separate from the import's, which the module's own read of `x` needs.
+        let ident = || Ident::new("x".into(), DUMMY_SP, Default::default());
+        let program = Program::Module(Module {
+            span: DUMMY_SP,
+            body: vec![
+                ModuleItem::ModuleDecl(ModuleDecl::Import(ImportDecl {
+                    span: DUMMY_SP,
+                    specifiers: vec![ImportSpecifier::Default(ImportDefaultSpecifier {
+                        span: DUMMY_SP,
+                        local: ident(),
+                    })],
+                    src: Box::new(Str {
+                        span: DUMMY_SP,
+                        value: "./a".into(),
+                        raw: None,
+                    }),
+                    type_only: false,
+                    with: None,
+                    phase: Default::default(),
+                })),
+                ModuleItem::ModuleDecl(ModuleDecl::ExportNamed(NamedExport {
+                    span: DUMMY_SP,
+                    specifiers: vec![ExportSpecifier::Named(ExportNamedSpecifier {
+                        span: DUMMY_SP,
+                        orig: ModuleExportName::Ident(ident()),
+                        exported: None,
+                        is_type_only: false,
+                    })],
+                    src: None,
+                    type_only: false,
+                    with: None,
+                })),
+                ModuleItem::Stmt(Stmt::Expr(ExprStmt {
+                    span: DUMMY_SP,
+                    expr: Box::new(Expr::Ident(ident())),
+                })),
+            ],
+            shebang: None,
+        });
+        let globals = Default::default();
+        let map = GLOBALS.set(&globals, || ImportMap::analyze(Mark::new(), &program, None));
+
+        let (import_index, _) = map.get_binding(&ident().to_id()).unwrap();
+        let Some(Export::ImportedBinding(reexport_index, name, _)) = map.exports.get("x") else {
+            panic!("expected `x` to be exported as an imported binding");
+        };
+        assert_eq!(name, "default");
+        assert_ne!(*reexport_index, import_index);
+        assert!(!map.references[import_index].local_reexport);
+        assert!(map.references[*reexport_index].local_reexport);
+        // The import binds the re-exported module for the module's own code, so a compact
+        // re-export registration must not subsume it.
+        assert!(
+            map.locally_bound_reference_idxs()
+                .any(|i| i == *reexport_index)
+        );
+    }
+
+    #[test]
     fn export_registration_mode_does_not_use_spans_or_reference_indices_for_order() {
         // The references are grouped evaluation-first rather than by declaration, and every
         // declaration has DUMMY_SP, as can happen for transform-inserted imports:
@@ -2224,6 +2361,7 @@ mod tests {
                     imported_symbol: symbol,
                     annotations: None,
                     span: DUMMY_SP,
+                    local_reexport: false,
                 },
                 declaration_order,
             );
