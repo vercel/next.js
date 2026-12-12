@@ -1134,7 +1134,7 @@ export async function handleBuildComplete({
           } else {
             const staticOutput = {
               id: page,
-              pathname: route,
+              pathname: page,
               type: AdapterOutputType.STATIC_FILE,
               filePath: pageFile.replace(/\.js$/, '.html'),
               immutableHash: undefined,
@@ -1211,7 +1211,7 @@ export async function handleBuildComplete({
             })
 
             if (appPageKeys && appPageKeys.length > 0) {
-              const rscPage = `${page === '/' ? '/index' : page}.rsc`
+              const rscPage = `${route}.rsc`
               outputs.staticFiles.push({
                 id: rscPage,
                 pathname: rscPage,
@@ -2042,7 +2042,7 @@ export async function handleBuildComplete({
         outputs.prerenders.push({ ...initialOutput, ...classification })
 
         if (!isAppPage && appPageKeys && appPageKeys.length > 0) {
-          const rscPage = `${route === '/' ? '/index' : route}.rsc`
+          const rscPage = `${normalizePagePath(route)}.rsc`
           outputs.staticFiles.push({
             id: rscPage,
             pathname: rscPage,
@@ -2323,7 +2323,7 @@ export async function handleBuildComplete({
             appPageKeys &&
             appPageKeys.length > 0
           ) {
-            const rscPage = `${srcRoute === '/' ? '/index' : srcRoute}.rsc`
+            const rscPage = `${normalizePagePath(srcRoute)}.rsc`
             outputs.staticFiles.push({
               id: rscPage,
               pathname: rscPage,
@@ -2530,6 +2530,25 @@ export async function handleBuildComplete({
     }
 
     normalizePathnames(config, outputs)
+
+    if (process.env.__NEXT_TEST_MODE) {
+      // Static files and prerenders share a URL namespace. Executable routes
+      // can intentionally share a pathname with their prerender.
+      const outputsByPathname = new Map<
+        string,
+        AdapterOutput['STATIC_FILE'] | AdapterOutput['PRERENDER']
+      >()
+      for (const output of [...outputs.staticFiles, ...outputs.prerenders]) {
+        const { pathname } = output
+        const existingOutput = outputsByPathname.get(pathname)
+        if (existingOutput) {
+          throw new InvariantError(
+            `Multiple adapter outputs target ${JSON.stringify(pathname)} (${existingOutput.type} ${JSON.stringify(existingOutput.id)} and ${output.type} ${JSON.stringify(output.id)})`
+          )
+        }
+        outputsByPathname.set(pathname, output)
+      }
+    }
 
     const dynamicRoutes: DynamicRouteItem[] = []
     const dynamicDataRoutes: DynamicRouteItem[] = []
