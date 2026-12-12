@@ -1764,12 +1764,15 @@ export default class NextNodeServer extends BaseServer<
       // For middleware to "fetch" we must always provide an absolute URL
       const query = urlQueryToSearchParams(params.parsed.query).toString()
       const locale = getRequestMeta(params.request, 'locale')
+      const pathname = params.parsed.pathname || '/'
+      const pathLocale =
+        locale &&
+        getNextPathnameInfo(pathname, { nextConfig: this.nextConfig }).locale
+      const localePrefix = locale && pathLocale !== locale ? `/${locale}` : ''
 
       url = `${getRequestMeta(params.request, 'initProtocol')}://${
         this.fetchHostname || 'localhost'
-      }:${this.port}${locale ? `/${locale}` : ''}${params.parsed.pathname}${
-        query ? `?${query}` : ''
-      }`
+      }:${this.port}${localePrefix}${pathname}${query ? `?${query}` : ''}`
     }
 
     if (!url.startsWith('http')) {
