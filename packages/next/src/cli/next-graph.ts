@@ -2,6 +2,8 @@ import { createRequire } from 'node:module'
 import { join, relative } from 'node:path'
 
 import { findPagesDir } from '../lib/find-pages-dir'
+import { isAPIRoute } from '../lib/is-api-route'
+import { createValidFileMatcher } from '../server/lib/find-page-file'
 import { discoverRoutes } from '../build/route-discovery'
 import loadConfig from '../server/config'
 import { PHASE_DEVELOPMENT_SERVER } from '../shared/lib/constants'
@@ -39,7 +41,9 @@ export async function nextGraph(
   }
 
   const { appDir, pagesDir } = findPagesDir(dir)
+  const matcher = createValidFileMatcher(config.pageExtensions, appDir)
   const routes = await discoverRoutes({
+    validFileMatcher: matcher,
     appDir,
     pagesDir,
     baseDir: dir,
@@ -51,12 +55,20 @@ export async function nextGraph(
   })
   const context = {
     entries: [
-      ...routes.appRoutes.map((r) => ({ ...r, kind: 'page' as const })),
+      ...routes.appRoutes.map((r) => ({
+        ...r,
+        kind: matcher.isMetadataFile(r.filePath)
+          ? ('handler' as const)
+          : ('page' as const),
+      })),
       ...routes.appRouteHandlers.map((r) => ({
         ...r,
         kind: 'handler' as const,
       })),
-      ...routes.pageRoutes.map((r) => ({ ...r, kind: 'page' as const })),
+      ...routes.pageRoutes.map((r) => ({
+        ...r,
+        kind: isAPIRoute(r.route) ? ('handler' as const) : ('page' as const),
+      })),
       ...routes.pageApiRoutes.map((r) => ({ ...r, kind: 'handler' as const })),
     ],
     layouts: routes.layoutRoutes.map((r) => r.filePath),

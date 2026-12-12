@@ -523,6 +523,7 @@ describe('CLI Usage', () => {
           join(routeDir, 'page.jsx'),
           'export default async function Page() { return await getData() }'
         )
+        await fs.writeFile(join(cwd, 'src/app/robots.txt'), 'User-agent: *')
         const result = await next.runCommand(args, { cwd })
         expect(result.code).toBe(0)
         expect(JSON.parse(result.stdout)).toEqual([
@@ -530,6 +531,11 @@ describe('CLI Usage', () => {
             kind: 'page',
             detail: '/[slug]',
             file: 'src/app/(group)/[slug]/page.jsx',
+          },
+          {
+            kind: 'handler',
+            detail: '/robots.txt',
+            file: 'src/app/robots.txt',
           },
         ])
         const trace = await next.runCommand(['graph', 'traps', '/[slug]'], {
