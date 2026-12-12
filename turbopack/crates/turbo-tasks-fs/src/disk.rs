@@ -46,6 +46,7 @@ use crate::{
     invalidator_map::InvalidatorMap,
     mutex_map::MutexMap,
     path_map::OrderedPathMapExt,
+    path_stamp::{PathStamp, PathStampKind, use_path_stamp},
     retry::{can_retry, retry_blocking, retry_blocking_custom},
     watcher::{DiskWatcher, DiskWatcherConfig},
 };
@@ -329,6 +330,11 @@ pub(crate) struct DiskFileSystemInner {
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     #[bincode(skip)]
     created_dirs: CreatedDirs,
+    /// How often each [`PathStamp`] was computed in the current session, see
+    /// [`PathStamp::Exists::session_recomputations`].
+    #[turbo_tasks(debug_ignore, unsafe_ignore)]
+    #[bincode(skip)]
+    path_stamp_computations: dashmap::DashMap<(Arc<PathBuf>, PathStampKind), u32>,
     map: OperationVc<DiskFileSystemMap>,
 }
 
@@ -967,6 +973,7 @@ impl DiskFileSystem {
                 tokio_handle: Handle::current(),
                 effect_state_storage: EffectStateStorage::default(),
                 created_dirs: CreatedDirs::default(),
+                path_stamp_computations: Default::default(),
                 map,
             }),
         };
@@ -1019,29 +1026,91 @@ impl DiskFileSystem {
         }
         Ok(Completion::new())
     }
+
+    /// A metadata-only check of `fs_path`, used to validate a read operation of the given `kind`
+    /// after restoring the persistent cache instead of re-executing it. See the `path_stamp`
+    /// module.
+    #[turbo_tasks::function(fs, session_dependent)]
+    pub(crate) async fn path_stamp(
+        &self,
+        fs_path: FileSystemPath,
+        kind: PathStampKind,
+    ) -> Result<Vc<PathStamp>> {
+        let full_path = Arc::new(self.to_sys_path_raw(&fs_path));
+        match kind {
+            PathStampKind::Directory => self.inner.register_dir_invalidator(&full_path).await?,
+            PathStampKind::File | PathStampKind::Link => {
+                self.inner.register_read_invalidator(&full_path).await?
+            }
+        }
+        let session_recomputations = *self
+            .inner
+            .path_stamp_computations
+            .entry((full_path.clone(), kind))
+            .and_modify(|count| *count = count.saturating_add(1))
+            .or_insert(0);
+
+        let _lock = self.inner.lock_path(full_path.clone()).await;
+        let metadata = retry_blocking(|| {
+            if kind.follows_symlinks() {
+                std::fs::metadata(&*full_path)
+            } else {
+                std::fs::symlink_metadata(&*full_path)
+            }
+        })
+        .instrument(tracing::info_span!("stat path", name = ?full_path))
+        .concurrency_limited(&self.inner.read_semaphore)
+        .await;
+        Ok(PathStamp::from_metadata_result(metadata, session_recomputations).cell())
+    }
+}
+
+/// Validates the current execution of a read operation of `kind` on `fs_path` with a
+/// [`PathStamp`] instead of depending on [`Completion::session_dependent`]. Must be called within
+/// the read operation's task, after [`use_path_stamp`] returned `true`.
+async fn depend_on_path_stamp(
+    fs: ResolvedVc<DiskFileSystem>,
+    fs_path: &FileSystemPath,
+    kind: PathStampKind,
+) -> Result<()> {
+    let stamp = fs.path_stamp(fs_path.clone(), kind).await?;
+    if stamp.is_unknown() {
+        // The metadata can't prove that nothing changed, fall back to re-executing the operation.
+        Completion::session_dependent().await?;
+    }
+    Ok(())
 }
 
 #[turbo_tasks::value_impl]
 impl FileSystem for DiskFileSystem {
-    #[turbo_tasks::function(fs, session_dependent)]
-    async fn read(&self, fs_path: FileSystemPath) -> Result<Vc<FileContent>> {
+    // Re-executed after a restore (it depends on `Completion::session_dependent()`), unless
+    // validated with a `PathStamp`, see `use_path_stamp`.
+    #[turbo_tasks::function(fs)]
+    async fn read(self: ResolvedVc<Self>, fs_path: FileSystemPath) -> Result<Vc<FileContent>> {
+        let use_stamp = use_path_stamp(&fs_path.path).await?;
+        let this = self.await?;
         // Check if path is denied - if so, treat as NotFound
-        if self.inner.is_path_denied(&fs_path) {
+        if this.inner.is_path_denied(&fs_path) {
             return Ok(FileContent::NotFound.cell());
         }
-        let full_path = Arc::new(self.to_sys_path_raw(&fs_path));
+        if use_stamp {
+            depend_on_path_stamp(self, &fs_path, PathStampKind::File).await?;
+        }
+        let full_path = Arc::new(this.to_sys_path_raw(&fs_path));
 
-        self.inner.register_read_invalidator(&full_path).await?;
+        this.inner.register_read_invalidator(&full_path).await?;
 
-        let _lock = self.inner.lock_path(full_path.clone()).await;
+        let _lock = this.inner.lock_path(full_path.clone()).await;
+        #[cfg(test)]
+        crate::path_stamp::test_content_reads::record(&full_path);
         let content = match retry_blocking(|| File::from_path(&full_path))
             .instrument(tracing::info_span!("read file", name = ?full_path))
-            .concurrency_limited(&self.inner.read_semaphore)
+            .concurrency_limited(&this.inner.read_semaphore)
             .await
         {
             Ok(file) => {
                 #[cfg(debug_assertions)]
-                self.ensure_path_is_realpath("read_file", &full_path)
+                this.ensure_path_is_realpath("read_file", &full_path)
                     .await?;
                 FileContent::new(file)
             }
@@ -1054,25 +1123,37 @@ impl FileSystem for DiskFileSystem {
         Ok(content.cell())
     }
 
-    #[turbo_tasks::function(fs, session_dependent)]
-    async fn raw_read_dir(&self, fs_path: FileSystemPath) -> Result<Vc<RawDirectoryContent>> {
+    // Re-executed after a restore (it depends on `Completion::session_dependent()`), unless
+    // validated with a `PathStamp`, see `use_path_stamp`.
+    #[turbo_tasks::function(fs)]
+    async fn raw_read_dir(
+        self: ResolvedVc<Self>,
+        fs_path: FileSystemPath,
+    ) -> Result<Vc<RawDirectoryContent>> {
+        let use_stamp = use_path_stamp(&fs_path.path).await?;
+        let this = self.await?;
         // Check if directory itself is denied - if so, treat as NotFound
-        if self.inner.is_path_denied(&fs_path) {
+        if this.inner.is_path_denied(&fs_path) {
             return Ok(RawDirectoryContent::not_found());
         }
-        let full_path = Arc::new(self.to_sys_path_raw(&fs_path));
+        if use_stamp {
+            depend_on_path_stamp(self, &fs_path, PathStampKind::Directory).await?;
+        }
+        let full_path = Arc::new(this.to_sys_path_raw(&fs_path));
 
-        self.inner.register_dir_invalidator(&full_path).await?;
+        this.inner.register_dir_invalidator(&full_path).await?;
 
+        #[cfg(test)]
+        crate::path_stamp::test_content_reads::record(&full_path);
         // we use the sync std function here as it's a lot faster (600%) in node-file-trace
         let read_dir = match retry_blocking(|| std::fs::read_dir(&*full_path))
             .instrument(tracing::info_span!("read directory", name = ?full_path))
-            .concurrency_limited(&self.inner.read_semaphore)
+            .concurrency_limited(&this.inner.read_semaphore)
             .await
         {
             Ok(dir) => {
                 #[cfg(debug_assertions)]
-                self.ensure_path_is_realpath("read_dir", &full_path).await?;
+                this.ensure_path_is_realpath("read_dir", &full_path).await?;
                 dir
             }
             Err(e)
@@ -1088,7 +1169,7 @@ impl FileSystem for DiskFileSystem {
             }
         };
         let dir_path = fs_path.path.as_str();
-        let denied_entries: FxHashSet<&str> = self
+        let denied_entries: FxHashSet<&str> = this
             .inner
             .denied_paths
             .iter()
@@ -1146,8 +1227,11 @@ impl FileSystem for DiskFileSystem {
         Ok(RawDirectoryContent::new(entries))
     }
 
-    #[turbo_tasks::function(fs, session_dependent)]
+    // Re-executed after a restore (it depends on `Completion::session_dependent()`), unless
+    // validated with a `PathStamp`, see `use_path_stamp`.
+    #[turbo_tasks::function(fs)]
     async fn read_link(self: ResolvedVc<Self>, fs_path: FileSystemPath) -> Result<Vc<LinkContent>> {
+        let use_stamp = use_path_stamp(&fs_path.path).await?;
         let this = self.await?;
         let inner = &this.inner;
         if inner.is_path_denied(&fs_path) {
@@ -1156,11 +1240,16 @@ impl FileSystem for DiskFileSystem {
             }
             .cell());
         }
+        if use_stamp {
+            depend_on_path_stamp(self, &fs_path, PathStampKind::Link).await?;
+        }
         let full_link_path = Arc::new(this.to_sys_path_raw(&fs_path));
 
         inner.register_read_invalidator(&full_link_path).await?;
 
         let _lock = inner.lock_path(full_link_path.clone()).await;
+        #[cfg(test)]
+        crate::path_stamp::test_content_reads::record(&full_link_path);
         let mut target_sys_path = match retry_blocking(|| std::fs::read_link(&**full_link_path))
             .instrument(tracing::info_span!("read symlink", name = ?full_link_path))
             .concurrency_limited(&inner.read_semaphore)
@@ -1195,8 +1284,9 @@ impl FileSystem for DiskFileSystem {
             // If that failed, the target may just be spelled differently than our canonicalized
             // filesystem root (e.g. case insensitive filesystem, a Windows 8.3 short name, or a
             // symlink in the path). This performs session-dependent IO to resolve the fs root
-            // path.
+            // path, which can't be validated with a `PathStamp`.
             if target_fs_path.is_none() {
+                Completion::session_dependent().await?;
                 target_fs_path = this
                     .resolve_path_ancestry_slow_path(self, &target_sys_path)
                     .await?;
@@ -1268,6 +1358,8 @@ impl FileSystem for DiskFileSystem {
             let resolved = if let Some(resolved) = fs_path.parent().try_join(&raw) {
                 resolved
             } else {
+                // Untracked, session-dependent IO, see above.
+                Completion::session_dependent().await?;
                 let absolute_target = this
                     .to_sys_path_raw(&fs_path.parent())
                     .join(&target_sys_path)
