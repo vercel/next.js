@@ -1,4 +1,4 @@
-;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="065ec023-8f3e-5cb8-f012-23f22226b682")}catch(e){}}();
+;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="57dc4250-ba60-56cc-9fc0-e9a620772e5c")}catch(e){}}();
 (globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push([
     "output/0rv8_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js",
     {"otherChunks":["output/0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_03ibyvsq4xsbk.js"],"runtimeModuleIds":["[project]/turbopack/crates/turbopack-tests/tests/snapshot/debug-ids/browser/input/index.js [test] (ecmascript)"]}
@@ -838,8 +838,13 @@ function asyncModule(body, hasAwait) {
     });
     module[turbopackRequireExports] = ()=>{
         if (!requirePromise) {
-            requirePromise = Object.assign(promise.then(()=>requireExports), {
-                [turbopackQueues]: promise[turbopackQueues]
+            const derivedPromise = promise.then(()=>requireExports);
+            requirePromise = Object.assign(derivedPromise, {
+                [turbopackQueues]: (fn)=>{
+                    promise[turbopackQueues](fn);
+                    // The error is propagated through `turbopackError` to the dependent async module.
+                    derivedPromise['catch'](()=>{});
+                }
             });
             Object.defineProperties(requirePromise, {
                 [turbopackExports]: {
@@ -2771,5 +2776,5 @@ chunkListsToRegister.forEach(registerChunkList);
 })();
 
 
-//# debugId=065ec023-8f3e-5cb8-f012-23f22226b682
+//# debugId=57dc4250-ba60-56cc-9fc0-e9a620772e5c
 //# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js.map

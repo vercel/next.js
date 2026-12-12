@@ -837,8 +837,13 @@ function asyncModule(body, hasAwait) {
     });
     module[turbopackRequireExports] = ()=>{
         if (!requirePromise) {
-            requirePromise = Object.assign(promise.then(()=>requireExports), {
-                [turbopackQueues]: promise[turbopackQueues]
+            const derivedPromise = promise.then(()=>requireExports);
+            requirePromise = Object.assign(derivedPromise, {
+                [turbopackQueues]: (fn)=>{
+                    promise[turbopackQueues](fn);
+                    // The error is propagated through `turbopackError` to the dependent async module.
+                    derivedPromise['catch'](()=>{});
+                }
             });
             Object.defineProperties(requirePromise, {
                 [turbopackExports]: {
