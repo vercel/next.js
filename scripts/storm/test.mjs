@@ -275,14 +275,15 @@ export function buildStormInvocation(argv, repoRoot = REPO_ROOT) {
     testArgs.unshift('--group', '{sandbox+1}/{sandboxes}')
   }
 
+  // An executable path lets Storm start the sandbox command without a
+  // separate PATH lookup. Windows launch-machine runs still need Node.
+  const runnerCommand =
+    process.platform === 'win32'
+      ? ['node', 'scripts/storm/run-tests.mjs']
+      : ['./scripts/storm/run-tests.mjs']
+
   return {
-    finalArgs: [
-      ...stormArgs,
-      '--',
-      'node',
-      'scripts/storm/run-tests.mjs',
-      ...testArgs,
-    ],
+    finalArgs: [...stormArgs, '--', ...runnerCommand, ...testArgs],
   }
 }
 
