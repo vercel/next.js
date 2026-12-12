@@ -6,6 +6,7 @@ version: experimental
 related:
   links:
     - app/api-reference/cli/next
+    - app/guides/open-telemetry
     - app/guides/devtools
     - app/guides/debugging
 ---
@@ -13,6 +14,8 @@ related:
 Request Insights shows where your Next.js app spends time handling App Router requests in development, recording a timeline for compilation, module loading, data fetching, and rendering. The development server keeps up to 500 completed requests in memory until it restarts.
 
 You can inspect these timelines in the Next.js DevTools overlay, or query them from the terminal with the [CLI for scripts and coding agents](#cli-for-scripts-and-coding-agents). Enable Request Insights in `next.config.js` and restart `next dev` to start recording requests.
+
+When Next.js matches an application route, the request row shows its route pattern, such as `/products/[id]`. For a rewrite, this is the matched destination route, even if the response renders a fallback page. The request URL still identifies the incoming path.
 
 ## Example
 
@@ -71,6 +74,44 @@ This shows that `generateMetadata` blocked the response while waiting on `/metad
 
 When part of a span bar is not covered by a child span, that unattributed time belongs to its nearest visible parent. Turn on **Verbose traces** in the Request Insights settings menu (the gear icon) to show framework spans hidden by default.
 
+## Include database queries and other OpenTelemetry spans
+
+By default, Request Insights records Next.js spans and `fetch` calls. If a request is slow because of work that doesn't use `fetch`, such as a database query, Redis lookup, or custom application logic, that wait appears as an unattributed gap on the parent span.
+
+If your app or database client emits [OpenTelemetry](/docs/app/guides/open-telemetry) spans, register `createRequestInsightsSpanProcessor()` from `next/experimental/request-insights` in `instrumentation.ts` to feed those spans directly into Request Insights during `next dev`:
+
+```ts filename="instrumentation.ts" switcher
+export async function register() {
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    const { NodeTracerProvider } = await import('@opentelemetry/sdk-trace-node')
+    const { createRequestInsightsSpanProcessor } = await import(
+      'next/experimental/request-insights'
+    )
+
+    new NodeTracerProvider({
+      spanProcessors: [createRequestInsightsSpanProcessor()],
+    }).register()
+  }
+}
+```
+
+```js filename="instrumentation.js" switcher
+export async function register() {
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    const { NodeTracerProvider } = await import('@opentelemetry/sdk-trace-node')
+    const { createRequestInsightsSpanProcessor } = await import(
+      'next/experimental/request-insights'
+    )
+
+    new NodeTracerProvider({
+      spanProcessors: [createRequestInsightsSpanProcessor()],
+    }).register()
+  }
+}
+```
+
+Spans from OpenTelemetry database instrumentations or `@opentelemetry/api` then appear on the Request Insights timeline nested under the Next.js span that started them, without needing an external OpenTelemetry collector. Click an OpenTelemetry span in the trace to inspect its attributes (such as `db.query.summary` or `db.operation.name`), or use the **Filter** menu to filter requests by **OpenTelemetry** activity. Outside `next dev`, `createRequestInsightsSpanProcessor()` is a no-op.
+
 ## CLI for scripts and coding agents
 
 For terminal workflows, scripts, and coding agents such as [`next-performance`](/docs/app/guides/ai-agents#next-performance), `next experimental-request-insights` queries the same in-memory history from the running `next dev` server.
@@ -92,7 +133,7 @@ Showing 1 of 1 matching requests (newest first).
 Each entry reports its request `kind`:
 
 - `request` is browser or server request work, such as a page load, client RSC navigation, or API request.
-- `instant-insights` is a background validation render started in development for a `parent` request to check [Instant Navigation](/docs/app/guides/instant-navigation). Validation renders execute in the same development server and can overlap with, and add contention to, page or API requests.
+- `instant-insights` is a background render that Next.js runs in development, after a `parent` request, for [Instant Navigation validation](/docs/app/guides/instant-navigation#validate-instant-navigation). Validation renders run in the same development server, so they can overlap with and slow down page or API requests.
 
 To inspect concurrency in chronological order, sort by start time to include relative start and end times:
 
@@ -132,7 +173,7 @@ next experimental-request-insights get UCnuZCvP
     +112 ms 3.53 s 200 skip (cache: no-store) GET http://127.0.0.1:4318/metadata
 ```
 
-`get` prints the request's spans and fetches relative to the request start, and lists any concurrent requests or `instant-insights` validation renders under `Overlapping requests` with the amount of shared time.
+`get` prints the request's spans and fetches relative to the request start, and lists any concurrent requests, including `instant-insights` entries, under `Overlapping requests` with the amount of shared time. After the request, `get` prints the `instant-insights` entries it started, if any.
 
 Add `--json` to `list` for machine-readable summaries, or to `get` for the complete request with span attributes. If automatic lockfile discovery cannot find a custom dev server, pass its origin with `--url http://localhost:3000`.
 

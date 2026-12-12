@@ -55,6 +55,11 @@ it('merges fragments with dynamic CJS reexports', () => {
   expect(dynamicValue).toBe('from-cjs')
   expect(dynamicNamespace.staticValue).toBe('from-esm')
   expect(dynamicNamespace.dynamicValue).toBe('from-cjs')
+  expect(Object.keys(dynamicNamespace).sort()).toEqual([
+    'dynamicValue',
+    'staticValue',
+    'unusedDynamic',
+  ])
 })
 
 it('preserves mutable bindings across merged and unmerged fragments', () => {

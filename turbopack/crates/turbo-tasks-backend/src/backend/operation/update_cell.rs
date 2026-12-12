@@ -352,7 +352,6 @@ fn invalidate_cell_dependents(
             ));
         }
     }
-    ctx.schedule_tasks(&to_schedule);
     let mut task = ctx.task(cell_ref.task, TaskDataCategory::Data);
 
     if let Some(content) = content {
@@ -371,7 +370,11 @@ fn invalidate_cell_dependents(
         in_progress.event.notify(usize::MAX);
     }
 
+    // Propagate the new dirty state to the aggregating uppers before scheduling the dependents, so
+    // a scheduled dependent that waits for the dirty state of an aggregating task sees all tasks
+    // dirtied by this change (see `invalidate`).
     queue.execute(ctx);
+    ctx.schedule_tasks(&to_schedule);
 }
 
 #[cfg(test)]

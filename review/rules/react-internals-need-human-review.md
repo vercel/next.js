@@ -4,7 +4,7 @@ rule: A change that couples Next.js to React's internal implementation details a
 
 The test is whether React would treat changing the behavior as a breaking change, not whether it's written down. Long-standing behavior that ordinary apps rely on is part of React's contract, documented or not. Internals are what React changes in a minor release or a sync without telling anyone: protocol encodings, private fields, internal states, and scheduler mechanics. When it's unclear which side something falls on, it's a judgment call to raise as a comment, not a trigger.
 
-severity: escalate (strong). It can't be justified: no explanation in the description turns it into a medium. It applies even when the author owns every matching area, because it's a trigger, not an area signal. The agent never approves a PR that matches it. A human must.
+severity: escalate (strong). It can't be justified: no explanation in the description turns it into a medium. It applies to every author, because it's a trigger, not an area signal. The agent never approves a PR that matches it. A human must.
 
 In scope: any new coupling, or a change to existing coupling. Moving, renaming, or deleting existing coupling counts too, since the reviewer has to confirm the new code still matches what React does.
 

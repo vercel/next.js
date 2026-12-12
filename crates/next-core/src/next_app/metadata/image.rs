@@ -39,7 +39,7 @@ async fn dynamic_image_metadata_with_generator_source(
         .await?;
     let hash = hash.as_ref().context("metadata file not found")?;
 
-    let use_numeric_sizes = ty == "twitter" || ty == "openGraph";
+    let use_numeric_sizes = ty == "twitter" || ty == "openGraphImage";
     let sizes = if use_numeric_sizes {
         "data.width = size.width; data.height = size.height;".to_string()
     } else {
@@ -116,7 +116,7 @@ async fn dynamic_image_metadata_without_generator_source(
         .await?;
     let hash = hash.as_ref().context("metadata file not found")?;
 
-    let use_numeric_sizes = ty == "twitter" || ty == "openGraph";
+    let use_numeric_sizes = ty == "twitter" || ty == "openGraphImage";
     let sizes = if use_numeric_sizes {
         "data.width = size.width; data.height = size.height;".to_string()
     } else {

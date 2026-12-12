@@ -55,7 +55,6 @@ use turbopack_core::{
 use turbopack_css::{CssModule, EcmascriptCssModule};
 use turbopack_ecmascript::{
     AnalyzeMode, EcmascriptInputTransforms, EcmascriptModuleAsset, EcmascriptModuleAssetType,
-    EcmascriptOptions,
     async_chunk::proxy::LazyCompilationProxyModule,
     module_canonicalization::{EcmascriptModuleCanonicalization, canonicalize_ecmascript_module},
     references::external_module::{
@@ -758,18 +757,25 @@ async fn process_default_internal(
             );
         }
 
-        // If turbopackModuleType is specified, skip rule matching and directly
-        // apply the requested module type with empty transforms (loader output
-        // is already processed).
+        // An explicit module type skips rule matching and ECMAScript input transforms,
+        // but keeps the ECMAScript options for the source's directory after any loader or rename.
         if let Some(type_str) = module_type {
             let empty_transforms = EcmascriptInputTransforms::empty().to_resolved().await?;
-            let default_options = EcmascriptOptions::default().resolved_cell();
-            let effect = ConfiguredModuleType::parse(type_str)?
-                .into_effect(
+            let module_type = ConfiguredModuleType::parse(type_str)?;
+            let path = current_source.ident().await?.path.parent();
+            let ecmascript_options = ModuleOptions::new(
+                path,
+                module_asset_context.module_options_context(),
+                module_asset_context.resolve_options_context(),
+            )
+            .await?
+            .ecmascript_options;
+            let effects = module_type
+                .into_effects(
                     empty_transforms,
                     empty_transforms,
                     empty_transforms,
-                    default_options,
+                    ecmascript_options,
                     None,
                     module_options_context.css.source_map_generation_options,
                     Default::default(),
@@ -784,26 +790,28 @@ async fn process_default_internal(
                     .to_resolved()
                     .await?,
             );
-            match effect {
-                ModuleRuleEffect::ModuleType(module_type) => {
-                    return apply_module_type(
-                        current_source,
-                        module_asset_context,
-                        module_type.cell(),
-                        reference_type,
-                        inner_assets,
-                    )
-                    .await;
+            for effect in effects {
+                match effect {
+                    ModuleRuleEffect::ModuleType(module_type) => {
+                        return apply_module_type(
+                            current_source,
+                            module_asset_context,
+                            module_type.cell(),
+                            reference_type,
+                            inner_assets,
+                        )
+                        .await;
+                    }
+                    ModuleRuleEffect::SourceTransforms(transforms) => {
+                        current_source = transforms
+                            .transform(*current_source, Vc::upcast(module_asset_context))
+                            .to_resolved()
+                            .await?;
+                    }
+                    _ => bail!("Unexpected module rule effect for turbopackModuleType"),
                 }
-                ModuleRuleEffect::SourceTransforms(transforms) => {
-                    current_source = transforms
-                        .transform(*current_source, Vc::upcast(module_asset_context))
-                        .to_resolved()
-                        .await?;
-                    // Fall through to re-process with new ident
-                }
-                _ => bail!("Unexpected module rule effect for turbopackModuleType"),
             }
+            bail!("Expected a module type effect for turbopackModuleType");
         }
 
         // If the ident changed (e.g., due to rename_as), re-process from the
@@ -859,8 +867,16 @@ async fn process_default_internal(
                             .transform(*current_source, Vc::upcast(module_asset_context))
                             .to_resolved()
                             .await?;
-                        if current_source.ident().to_resolved().await? != ident {
-                            // The ident has been changed, so we need to apply new rules.
+                        let transformed_ident = current_source.ident().to_resolved().await?;
+                        if transformed_ident == ident {
+                            continue;
+                        }
+                        let transformed_ident = transformed_ident.await?;
+                        // Restart only for identifier fields that module rules can match.
+                        if transformed_ident.path != ident_ref.path
+                            || transformed_ident.query != ident_ref.query
+                            || transformed_ident.content_type != ident_ref.content_type
+                        {
                             if let Some(transition) = module_asset_context
                                 .await?
                                 .transitions
@@ -1046,7 +1062,7 @@ impl AssetContext for ModuleAssetContext {
         Ok(options.with_extended_import_map(*runtime_import_map))
     }
 
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_asset(
         self: Vc<Self>,
         origin_path: FileSystemPath,

@@ -346,6 +346,10 @@ impl InputResolution {
 pub enum ReadConsistency {
     /// The default behavior for most APIs. Reads are faster, but may return stale values, which
     /// may later trigger re-computation.
+    ///
+    /// A read of the output of an aggregating task waits until the subgraph aggregated by that
+    /// task is clean. This is only part of the subgraph below the task, so the read can still
+    /// return stale values.
     #[default]
     Eventual,
     /// Ensures all dependencies are fully resolved before returning the cell or output data, at

@@ -74,6 +74,7 @@ import {
   completeRequestInsight,
   getRequestInsightsSnapshot,
   isRequestInsightsEnabled,
+  recordRequestInsightMatchedRoute,
   recordRequestInsightSource,
 } from './trace/request-insights'
 import {
@@ -553,14 +554,26 @@ export async function initialize(opts: {
       try {
         const initResult =
           await renderServer?.instance?.initialize(renderServerOpts)
+        let retrying = false
         try {
           await initResult?.requestHandler(req, res)
         } catch (err) {
           if (err instanceof NoFallbackError) {
+            retrying = true
             await handleRequest(handleIndex + 1)
             return
           }
           throw err
+        } finally {
+          // A declined match can be replaced on retry. A 404/500 render, on
+          // the other hand, does not replace the application route we matched.
+          if (!retrying && opts.dev && isRequestInsightsEnabled()) {
+            const route = additionalRequestMeta?.match?.definition.pathname
+            const identity = getRequestMeta(req, 'requestInsightsIdentity')
+            if (route && identity) {
+              recordRequestInsightMatchedRoute(identity.requestId, route)
+            }
+          }
         }
         return
       } catch (e) {

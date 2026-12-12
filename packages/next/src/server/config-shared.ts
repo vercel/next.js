@@ -569,18 +569,6 @@ export interface ExperimentalConfig {
    * regardless of this flag.
    */
   coldCacheBadge?: boolean
-  /**
-   * Whether a build may serve several dynamic routes from one entry in the
-   * route table that it passes to an adapter. Several routes of an app can
-   * differ only in a part that a single pattern also matches, and one entry for
-   * them keeps the table smaller.
-   *
-   * A collapsed entry resolves each request to the same output as the entries
-   * that it replaces.
-   *
-   * @default true
-   */
-  collapseAdapterRoutes?: boolean
   useSkewCookie?: boolean
   /** @deprecated use top-level `cacheHandlers` instead */
   cacheHandlers?: NextConfig['cacheHandlers']
@@ -913,23 +901,22 @@ export interface ExperimentalConfig {
    * Selects the backend used by Turbopack for Node.js evaluation, e.g. webpack
    * loaders, Babel, or PostCSS.
    *
-   * This defaults to `'childProcesses'`, which creates a pool of child node.js
-   * processes and communciates with them over sockets.
+   * Defaults to `'childProcesses'`.
    *
-   * `'workerThreads'` runs the same work in worker threads instead, which should
-   * use less memory and CPU. It may become the default in a future version of
-   * Next.js. On affected Node.js versions, a teardown bug can abort the process
+   * `'auto'` uses worker threads on unaffected Node.js versions (and on
+   * Bun/Deno) and silently falls back to `'childProcesses'` on affected
+   * Node.js versions where a teardown bug can abort the process
    * when a native addon has a live Node-API threadsafe function as a worker
-   * exits. Next.js falls back to `'childProcesses'` on those versions.
-   * See <https://github.com/nodejs/node/issues/65100>.
+   * exits. See <https://github.com/nodejs/node/issues/65100>.
    *
-   * `'forceWorkerThreads'` bypasses this fallback. It may cause the process to
+   * `'workerThreads'` forces worker threads, which should use less memory and
+   * CPU, bypassing the affected-version fallback. It may cause the process to
    * abort on affected Node.js versions.
+   *
+   * `'childProcesses'` forces a pool of child Node.js processes communicating
+   * over sockets.
    */
-  turbopackPluginRuntimeStrategy?:
-    | 'workerThreads'
-    | 'childProcesses'
-    | 'forceWorkerThreads'
+  turbopackPluginRuntimeStrategy?: 'auto' | 'workerThreads' | 'childProcesses'
 
   /**
    * Enable minification. Defaults to true in build mode and false in dev mode.
@@ -1585,7 +1572,7 @@ export interface ExperimentalConfig {
   staticGenerationRetryCount?: number
 
   /**
-   * The amount of pages to export per worker during static generation.
+   * The maximum number of pages to export concurrently per worker. Defaults to 8.
    */
   staticGenerationMaxConcurrency?: number
 
@@ -1593,6 +1580,13 @@ export interface ExperimentalConfig {
    * The minimum number of pages to be chunked into each export worker.
    */
   staticGenerationMinPagesPerWorker?: number
+
+  /**
+   * Opt into the adaptive static generation scheduler. Pages start rendering
+   * as soon as a render slot frees up instead of in fixed groups of
+   * `staticGenerationMaxConcurrency`.
+   */
+  staticGenerationAdaptive?: boolean
 
   /**
    * Allows previously fetched data to be re-used when editing server components.
@@ -2559,7 +2553,6 @@ export const defaultConfig = Object.freeze({
     agentUpgrade: 'security',
     agentFeedback: false,
     coldCacheBadge: false,
-    collapseAdapterRoutes: true,
     devValidationWorker: true,
     useSkewCookie: false,
     cssChunking: true,

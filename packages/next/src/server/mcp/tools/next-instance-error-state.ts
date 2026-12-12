@@ -39,8 +39,10 @@ export const MAX_SERVER_RUNTIME_ERRORS = 20
 
 export const NextInstanceErrorState: {
   nextConfig: unknown[]
+  nextConfigWarnings: Set<string>
 } = {
   nextConfig: [],
+  nextConfigWarnings: new Set(),
 }
 
 // The server runtime errors are shared via globalThis, so that every copy of
