@@ -320,10 +320,16 @@ fn path_join<'a>(arena: &'a Bump, args: BumpVec<'a, JsValue<'a>>) -> JsValue<'a>
     if args.is_empty() {
         return rcstr!(".").into();
     }
+    // A leading `/` is tracked separately so that it isn't confused with an empty
+    // argument, which Node ignores.
+    let mut absolute = false;
     let mut locked_prefix: SmallVec<[JsValue<'a>; 16]> = SmallVec::new();
     let mut segments: SmallVec<[JsValue<'a>; 16]> = SmallVec::new();
     for arg in args {
         let arg_parts = if let Some(str) = arg.as_str() {
+            if str.is_empty() {
+                continue;
+            }
             let split = str.split('/');
             Either::Left(split.map(|s| s.into()))
         } else {
@@ -333,12 +339,17 @@ fn path_join<'a>(arena: &'a Bump, args: BumpVec<'a, JsValue<'a>>) -> JsValue<'a>
             if let Some(str) = item.as_str() {
                 match str {
                     "" | "." => {
-                        if locked_prefix.is_empty() && segments.is_empty() {
-                            locked_prefix.push(item);
+                        if locked_prefix.is_empty() && segments.is_empty() && !absolute {
+                            if str.is_empty() {
+                                absolute = true;
+                            } else {
+                                locked_prefix.push(item);
+                            }
                         }
                     }
                     ".." => {
-                        if segments.pop().is_none() {
+                        // `..` can't go above the root.
+                        if segments.pop().is_none() && !(absolute && locked_prefix.is_empty()) {
                             locked_prefix.push(item);
                         }
                     }
@@ -351,12 +362,18 @@ fn path_join<'a>(arena: &'a Bump, args: BumpVec<'a, JsValue<'a>>) -> JsValue<'a>
         }
     }
     locked_prefix.append(&mut segments);
+    if locked_prefix.is_empty() {
+        return if absolute { rcstr!("/") } else { rcstr!(".") }.into();
+    }
     let mut iter = locked_prefix.into_iter();
     let first = iter.next().unwrap();
     let mut last_is_str = first.as_str().is_some();
     // `segments` is now empty; reuse it as the render buffer (`result`) for the
     // joined parts to avoid allocating a third vec.
     let mut result = segments;
+    if absolute {
+        result.push(rcstr!("/").into());
+    }
     result.push(first);
     for part in iter {
         let is_str = part.as_str().is_some();
@@ -1425,8 +1442,7 @@ mod tests {
     }
 
     /// When `segments` is empty there is nothing to pop, so `..` is committed to
-    /// `locked_prefix` instead. Once there it can no longer be cancelled, which
-    /// is why `..` is not clamped at the root.
+    /// `locked_prefix` instead. Once there it can no longer be cancelled.
     #[test]
     fn unpoppable_dotdot_is_locked_into_prefix() {
         let arena = Bump::new();
@@ -1435,11 +1451,11 @@ mod tests {
         // The leading `..` is locked into the prefix; the later `foo/..` cancels
         // within `segments`, leaving only the locked `..`.
         assert_eq!(join(&arena, &["..", "foo", ".."]), "..");
-        // `..` past an absolute root accumulates rather than being clamped.
-        assert_eq!(join(&arena, &["/foo", "../../bar"]), "/../bar");
+        // `..` past an absolute root is clamped at the root.
+        assert_eq!(join(&arena, &["/foo", "../../bar"]), "/bar");
     }
 
-    /// A leading `.` (or empty segment) is locked into `locked_prefix`, but only
+    /// A leading `.` is locked into `locked_prefix`, but only
     /// while both stacks are still empty — interior `.`/empty segments are
     /// dropped.
     #[test]
@@ -1451,45 +1467,26 @@ mod tests {
         assert_eq!(join(&arena, &[".", ".", "."]), ".");
     }
 
-    /// Cases where `path_join`'s static-analysis result diverges from Node's
-    /// `path.posix.join`. These all involve absolute paths (a leading `/`) or
-    /// empty-string inputs, which the static analysis does not model the same way
-    /// Node does at runtime.
-    ///
-    /// The assertions below are intentionally commented out — they describe the
-    /// behaviour we would want to match (Node's computed value) but which
-    /// `path_join` does not currently produce. The trailing comment on each line
-    /// records what `path_join` returns today.
+    /// Cases involving absolute paths (a leading `/`) or empty-string inputs.
     ///
     /// Mirrors additional rows of the `joinTests` table in Node's
     /// `test/parallel/test-path-join.js`:
     /// <https://github.com/nodejs/node/blob/main/test/parallel/test-path-join.js>
     #[test]
     fn diverges_from_node_path_posix_join() {
-        // let arena = Bump::new();
+        let arena = Bump::new();
 
-        // path_join: "/foo"
-        // assert_eq!(join(&arena, &["", "foo"]), "foo");
-        // path_join: "/foo"
-        // assert_eq!(join(&arena, &["", "", "foo"]), "foo");
-        // path_join: "/../../foo"
-        // assert_eq!(join(&arena, &["", "..", "..", "/foo"]), "../../foo");
-        // path_join: ""
-        // assert_eq!(join(&arena, &["/"]), "/");
-        // path_join: ""
-        // assert_eq!(join(&arena, &["/", "."]), "/");
-        // path_join: "/../../bar"
-        // assert_eq!(join(&arena, &["/foo", "../../../bar"]), "/bar");
-        // path_join: "/.."
-        // assert_eq!(join(&arena, &["/", ".."]), "/");
-        // path_join: "/../.."
-        // assert_eq!(join(&arena, &["/", "..", ".."]), "/");
-        // path_join: ""
-        // assert_eq!(join(&arena, &["", "."]), ".");
-        // path_join: ""
-        // assert_eq!(join(&arena, &[""]), ".");
-        // path_join: ""
-        // assert_eq!(join(&arena, &["", ""]), ".");
+        assert_eq!(join(&arena, &["", "foo"]), "foo");
+        assert_eq!(join(&arena, &["", "", "foo"]), "foo");
+        assert_eq!(join(&arena, &["", "..", "..", "/foo"]), "../../foo");
+        assert_eq!(join(&arena, &["/"]), "/");
+        assert_eq!(join(&arena, &["/", "."]), "/");
+        assert_eq!(join(&arena, &["/foo", "../../../bar"]), "/bar");
+        assert_eq!(join(&arena, &["/", ".."]), "/");
+        assert_eq!(join(&arena, &["/", "..", ".."]), "/");
+        assert_eq!(join(&arena, &["", "."]), ".");
+        assert_eq!(join(&arena, &[""]), ".");
+        assert_eq!(join(&arena, &["", ""]), ".");
     }
 
     /// A non-constant (dynamic) segment flushes the working `segments` stack into
