@@ -40,8 +40,8 @@ Therefore there are these value types:
 
 ### Value type trade-offs
 
-|                       | Inline            | Small                                           | Medium                                | Blob                                      |
-| --------------------- | ----------------- | ----------------------------------------------- | ------------------------------------- | ----------------------------------------- |
+|                       | Inline            | Small                                            | Medium                                | Blob                                      |
+| --------------------- | ----------------- | ------------------------------------------------ | ------------------------------------- | ----------------------------------------- |
 | Size                  | ≤ 8 B             | 9 B .. 4 kB                                      | 4 kB .. 64 MB                         | > 64 MB                                   |
 | Compression unit      | key block         | shared value block (≥ 16 kB)                     | dedicated value block                 | separate file                             |
 | Compression unit size | ≤ 16 kB           | 16 kB .. 20 kB                                   | 4 kB .. 64 MB                         | > 64 MB                                   |
