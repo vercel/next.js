@@ -10,6 +10,8 @@ import {
 import os from 'os'
 import { spawn, type ChildProcess } from 'child_process'
 import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
+import type { RouteSource } from './next-check-route-source'
+import type { NextConfigComplete } from '../server/config-shared'
 import { getProjectDir } from '../lib/get-project-dir'
 import {
   PHASE_DEVELOPMENT_SERVER,
@@ -48,7 +50,8 @@ type ErrorsOutput = {
   }[]
 }
 
-type RouteResult = {
+export type RouteResult = {
+  source?: RouteSource
   route: string
   /** The path requested for a dynamic route. */
   path?: string
@@ -73,6 +76,7 @@ export type CheckResult = {
   otherErrors: { name: string; message: string }[]
   /** `not found`: no browser to load the pages in. */
   browser: 'checked' | 'skipped' | 'not found'
+  sourceNote?: string
 }
 
 const DEV_SERVER_DISCOVERY_TIMEOUT_MS = 1000
@@ -135,6 +139,24 @@ export async function nextCheck(
     )
   } finally {
     started?.kill()
+  }
+
+  if (!options.all) {
+    try {
+      // An explicit URL can point to a different project. Only pair a local
+      // source tree with the dev server identified by its own lockfile.
+      const local = options.url ? await findDevServer(projectDir) : devServerUrl
+      if (local && sameDevServer(local, devServerUrl)) {
+        const { attachRouteSource } = await import(
+          './next-check-route-source.js'
+        )
+        await attachRouteSource(result.routes, projectDir, () =>
+          projectConfig(projectDir)
+        )
+      }
+    } catch (error) {
+      result.sourceNote = `Route source unavailable: ${error instanceof Error ? error.message : String(error)}`
+    }
   }
 
   if (options.json) {
@@ -629,22 +651,38 @@ async function callTool<T>(devServerUrl: URL, name: string): Promise<T> {
   }
 }
 
+function sameDevServer(a: URL, b: URL) {
+  const local = (host: string) =>
+    ['localhost', '127.0.0.1', '[::1]'].includes(host)
+  return (
+    a.origin === b.origin ||
+    (a.protocol === b.protocol &&
+      a.port === b.port &&
+      local(a.hostname) &&
+      local(b.hostname))
+  )
+}
+
 // The config is loaded once per project: loading it runs the application's
 // config file, which can be slow or start work of its own.
-const lockfilePaths = new Map<string, Promise<string>>()
+const configs = new Map<string, Promise<NextConfigComplete>>()
 
-function lockfilePath(projectDir: string): Promise<string> {
-  let lockfile = lockfilePaths.get(projectDir)
-  if (!lockfile) {
-    // Sets the bundler the way `next dev` does, so that options only
-    // Turbopack supports are accepted.
+function projectConfig(projectDir: string) {
+  let config = configs.get(projectDir)
+  if (!config) {
     parseBundlerArgs({})
-    lockfile = loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir, {
-      silent: true,
-    }).then((config) => path.join(projectDir, config.distDir, 'lock'))
-    lockfilePaths.set(projectDir, lockfile)
+    config = loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir, { silent: true })
+    configs.set(projectDir, config)
   }
-  return lockfile
+  return config
+}
+
+async function lockfilePath(projectDir: string) {
+  return path.join(
+    projectDir,
+    (await projectConfig(projectDir)).distDir,
+    'lock'
+  )
 }
 
 async function findDevServer(projectDir: string): Promise<URL | undefined> {
@@ -735,7 +773,19 @@ function printResult(result: CheckResult) {
       for (const e of r.errors) console.log(`    ${e.name}: ${e.message}`)
       for (const w of r.warnings ?? []) console.log(`    Warning: ${w}`)
     }
+    if (r.source) {
+      console.log(
+        `    Route source (${r.source.pattern}): ${r.source.files.join(', ')}`
+      )
+      for (const read of r.source.reads) {
+        console.log(
+          `      ${read.site} at ${read.location}${read.boundary ? ' under Suspense at ' + read.boundary : ''}`
+        )
+      }
+      if (r.source.more) console.log('      Additional source sites omitted.')
+    }
   }
+  if (result.sourceNote) console.log(result.sourceNote)
   for (const message of result.buildErrors)
     line(red('✗'), `build error\n${message}`)
   for (const e of result.otherErrors) line(red('✗'), `${e.name}: ${e.message}`)

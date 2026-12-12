@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { summarizeRouteReads } from '../../packages/next/src/cli/next-check-route-source'
 import {
   formatGraph,
   queryRouteGraph,
@@ -28,6 +29,40 @@ const query = (lens: string, target?: string) =>
   queryRouteGraph(root, manifest, lens, target)
 
 describe('next route graph', () => {
+  it('shows the source boundary for each read and limits repeated output', () => {
+    const row = (kind: string, depth: number, line: number, detail = kind) => ({
+      kind,
+      detail,
+      depth,
+      file: 'app/page.tsx',
+      line,
+      column: 1,
+    })
+    const rows = [
+      row('page', 0, 1),
+      row('boundary', 1, 2),
+      row('component', 2, 3),
+      row('await', 3, 4, 'load()'),
+      row('await', 3, 4, 'load()'),
+      row('await', 1, 5, 'session()'),
+      row('read', 1, 6),
+      row('read', 1, 7),
+    ]
+    const summary = summarizeRouteReads(rows)
+    expect(summary.more).toBe(false)
+    expect(summary.reads).toHaveLength(4)
+    expect(summary.reads[0]).toEqual({
+      site: 'await load()',
+      location: 'app/page.tsx:4:1',
+      boundary: 'app/page.tsx:2:1',
+    })
+    expect(summary.reads[1].boundary).toBeUndefined()
+    expect(summarizeRouteReads([...rows, row('read', 1, 8)])).toEqual({
+      ...summary,
+      more: true,
+    })
+  })
+
   it('lists discovered patterns in order without reading the project', async () => {
     const rows = await queryRouteGraph('/missing', manifest, 'routes')
     expect(rows.map((r) => [r.kind, r.detail])).toEqual([

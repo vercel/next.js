@@ -208,3 +208,37 @@ describe('next check', () => {
     expect(result.cliOutput).not.toMatch(/✓ \/moved/)
   })
 })
+
+describe('next check with the optional route graph', () => {
+  const { next } = nextTestSetup({
+    files: path.join(__dirname, 'fixture'),
+    dependencies: { '@next/route-graph': 'workspace:*' },
+  })
+
+  it('includes source sites on a passing route and resolves a concrete dynamic path', async () => {
+    const result = await next.runCommand([
+      'check',
+      '/streaming',
+      '/users/1',
+      '--no-browser',
+      '--json',
+    ])
+    expect(result.code).toBe(0)
+    const { routes } = JSON.parse(result.cliOutput)
+    expect(routes[0]).toMatchObject({
+      route: '/streaming',
+      errors: [],
+      source: {
+        pattern: '/streaming',
+        files: ['app/streaming/page.tsx'],
+        reads: expect.arrayContaining([
+          expect.objectContaining({
+            site: 'await connection()',
+            boundary: expect.stringContaining('app/streaming/page.tsx:'),
+          }),
+        ]),
+      },
+    })
+    expect(routes[1].source.pattern).toBe('/users/[id]')
+  })
+})
