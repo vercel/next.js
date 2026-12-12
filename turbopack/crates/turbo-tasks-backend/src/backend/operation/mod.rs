@@ -778,7 +778,11 @@ impl<'e> ExecuteContext<'e> {
             if !entry.self_restored || entry.failed {
                 continue;
             }
-            if let Some(task_type) = entry.task_type.clone() {
+            // GC must not repopulate the task cache after releasing a restored task's lock: a peer
+            // GC job may collect that task and remove its mapping before this insert runs.
+            if self.gc_collectible.is_none()
+                && let Some(task_type) = entry.task_type.clone()
+            {
                 // Insert into the task cache to avoid future lookups
                 self.backend()
                     .storage
@@ -1981,6 +1985,47 @@ impl<'a> TaskGuard<'a> {
             .collect::<FxIndexMap<_, _>>();
         (map.len() > 1).then_some(map)
     }
+
+    /// Determine which tasks to prefetch before garbage collection tears down this task's edges,
+    /// with the categories that teardown and the GC cascade open them with: cell and output
+    /// dependency targets need `Data`, collectibles dependency targets need `Meta`, and children
+    /// need `All` (their parent count is adjusted, and unreferenced children are collected).
+    ///
+    /// Returns `None` when [`Self::prefetch`] already ran for this task (its dependencies were
+    /// restored when it executed) or when there is at most one target. Unlike [`Self::prefetch`]
+    /// it doesn't mark the task as prefetched, so a task that turns out not to be collectible
+    /// still gets its execution prefetch.
+    pub fn gc_prefetch(&self) -> Option<FxIndexMap<TaskId, TaskDataCategory>> {
+        if self.task.flags.prefetched() {
+            return None;
+        }
+        let mut map = FxIndexMap::default();
+        let mut add = |task_id: TaskId, category: TaskDataCategory| {
+            map.entry(task_id)
+                .and_modify(|existing: &mut TaskDataCategory| {
+                    if *existing != category {
+                        *existing = TaskDataCategory::All;
+                    }
+                })
+                .or_insert(category);
+        };
+        for target in self.iter_output_dependencies() {
+            add(target, TaskDataCategory::Data);
+        }
+        for r in self.iter_cell_dependencies() {
+            add(r.task, TaskDataCategory::Data);
+        }
+        for (r, _) in self.iter_cell_dependencies_keyed() {
+            add(r.task, TaskDataCategory::Data);
+        }
+        for target in self.iter_collectibles_dependencies() {
+            add(target.task, TaskDataCategory::Meta);
+        }
+        for child in self.iter_children() {
+            add(child, TaskDataCategory::All);
+        }
+        (map.len() > 1).then_some(map)
+    }
 }
 
 impl TaskStorageAccessors for TaskGuard<'_> {
@@ -2512,6 +2557,77 @@ mod must_exist_tests {
         }
     }
 
+    /// GC's prefetch restores each edge target with the category GC opens it with: `Data` for cell
+    /// and output dependency targets, `Meta` for collectibles dependency targets, `All` for
+    /// children and for targets needed with both. It also leaves the execution prefetch in place.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gc_prefetch_restores_the_categories_gc_opens() {
+        use turbo_tasks::{CellId, CellKey, TraitTypeId, ValueTypeId};
+
+        use crate::data::{CellRef, CollectiblesRef};
+
+        let source = persistent(1);
+        let output_dep = persistent(2);
+        let cell_dep = persistent(3);
+        let keyed_cell_dep = persistent(4);
+        let collectibles_dep = persistent(5);
+        let output_and_collectibles_dep = persistent(6);
+        let child_and_cell_dep = persistent(7);
+        let (tt, _dir) = persisted_tasks(&[
+            output_dep,
+            cell_dep,
+            keyed_cell_dep,
+            collectibles_dep,
+            output_and_collectibles_dep,
+            child_and_cell_dep,
+        ]);
+        resident(&tt, source, TaskDataCategory::All);
+        let cell_ref = |task| CellRef {
+            task,
+            // SAFETY: only used as an opaque key; the registry is never consulted.
+            cell: CellId::new(unsafe { ValueTypeId::new_unchecked(1) }, 0),
+        };
+        let collectibles_ref = |task| CollectiblesRef {
+            task,
+            // SAFETY: only used as an opaque key; the registry is never consulted.
+            collectible_type: unsafe { TraitTypeId::new_unchecked(1) },
+        };
+
+        let mut ctx = ExecuteContext::new(&tt);
+        let tasks = {
+            let mut task = ctx.task(source, TaskDataCategory::All);
+            assert!(task.add_output_dependencies(output_dep));
+            assert!(task.add_output_dependencies(output_and_collectibles_dep));
+            assert!(task.add_cell_dependencies(cell_ref(cell_dep)));
+            assert!(task.add_cell_dependencies(cell_ref(child_and_cell_dep)));
+            assert!(task.add_cell_dependencies_keyed((cell_ref(keyed_cell_dep), CellKey::hash(1))));
+            assert!(task.add_collectibles_dependencies(collectibles_ref(collectibles_dep)));
+            assert!(
+                task.add_collectibles_dependencies(collectibles_ref(output_and_collectibles_dep))
+            );
+            assert!(task.add_children(child_and_cell_dep));
+            task.gc_prefetch().expect("several targets to prefetch")
+        };
+        ctx.prepare_tasks(tasks, "gc prefetch test");
+
+        let restored = |id| {
+            let task = tt.backend().storage.access_mut(id);
+            (task.flags.data_restored(), task.flags.meta_restored())
+        };
+        assert_eq!(restored(output_dep), (true, false));
+        assert_eq!(restored(cell_dep), (true, false));
+        assert_eq!(restored(keyed_cell_dep), (true, false));
+        assert_eq!(restored(collectibles_dep), (false, true));
+        assert_eq!(restored(output_and_collectibles_dep), (true, true));
+        assert_eq!(restored(child_and_cell_dep), (true, true));
+
+        // GC's prefetch didn't consume the execution prefetch, and after the execution prefetch
+        // ran, GC skips its own.
+        let mut task = ctx.task(source, TaskDataCategory::All);
+        assert!(task.prefetch().is_some());
+        assert!(task.gc_prefetch().is_none());
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn try_tasks_missing_persistent_skipped() {
         let present = persistent(1);
@@ -2874,6 +2990,101 @@ mod task_by_type_tests {
         resident(&tt, deleted, true);
         resident(&tt, replacement, false);
         assert_eq!(task_by_type(&tt), Some(replacement));
+    }
+
+    /// A backend over a store holding both categories of `ids`, each of type `test_fn((n,))` for
+    /// its id `n`. None of the tasks is resident.
+    fn persisted_typed_tasks(ids: &[TaskId]) -> (Arc<TurboTasks<TurboTasksBackend>>, TempDir) {
+        use turbo_bincode::{TurboBincodeBuffer, new_turbo_bincode_encoder};
+
+        use crate::backing_storage::SnapshotItem;
+
+        let tempdir = test_temp_dir().unwrap();
+        let db = TurboKeyValueDatabase::new(
+            tempdir.path().to_path_buf(),
+            BackingStorageOptions {
+                is_ci: false,
+                is_short_session: true,
+                skip_compaction: true,
+            },
+        )
+        .unwrap();
+        let backing = TurboBackingStorage::new_in_memory(db);
+        let items = ids
+            .iter()
+            .map(|&task_id| {
+                let mut storage = TaskStorage::default();
+                storage.set_persistent_task_type(CachedTaskTypeArc::new(
+                    &TEST_FN,
+                    None,
+                    (*task_id as i32,),
+                ));
+                let mut data = TurboBincodeBuffer::new();
+                let mut meta = TurboBincodeBuffer::new();
+                storage
+                    .encode(
+                        SpecificTaskDataCategory::Data,
+                        &mut new_turbo_bincode_encoder(&mut data),
+                    )
+                    .unwrap();
+                storage
+                    .encode(
+                        SpecificTaskDataCategory::Meta,
+                        &mut new_turbo_bincode_encoder(&mut meta),
+                    )
+                    .unwrap();
+                SnapshotItem::Put {
+                    task_id,
+                    data: Some(Box::from(&data[..])),
+                    meta: Some(Box::from(&meta[..])),
+                    task_type_hash: None,
+                    #[cfg(feature = "print_cache_item_size")]
+                    stats: Default::default(),
+                }
+            })
+            .collect::<Vec<_>>();
+        backing.save_snapshot(None, vec![items]).unwrap();
+        let tt = TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions {
+                storage_mode: Some(StorageMode::ReadOnly),
+                num_workers: Some(1),
+                small_preallocation: true,
+                ..Default::default()
+            },
+            backing,
+        ));
+        (tt, tempdir)
+    }
+
+    /// Batched restores populate `task_cache`, except under GC. A GC job prefetches dependencies
+    /// that a peer job may collect after their locks are released (which removes their mappings).
+    /// A later insert would map a type to a deleted task.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gc_batch_restore_does_not_populate_task_cache() {
+        let ids = [persistent(1), persistent(2)];
+        let cached = |tt: &TurboTasks<TurboTasksBackend>| {
+            ids.map(|id| {
+                let task_type = CachedTaskTypeArc::new(&TEST_FN, None, (*id as i32,));
+                tt.backend()
+                    .storage
+                    .task_cache
+                    .get(task_type.as_ref())
+                    .map(|entry| *entry.value())
+            })
+        };
+
+        let (tt, _tempdir) = persisted_typed_tasks(&ids);
+        let collector = |_| {};
+        let mut ctx = ExecuteContext::new_with_gc_collectible_for_testing(&tt, &collector);
+        ctx.prepare_tasks(ids.map(|id| (id, TaskDataCategory::All)), "gc restore");
+        drop(ctx);
+        assert_eq!(cached(&tt), [None, None]);
+
+        let (tt, _tempdir) = persisted_typed_tasks(&ids);
+        let mut ctx = ExecuteContext::new(&tt);
+        ctx.prepare_tasks(ids.map(|id| (id, TaskDataCategory::All)), "restore");
+        drop(ctx);
+        assert_eq!(cached(&tt), ids.map(Some));
     }
 }
 
