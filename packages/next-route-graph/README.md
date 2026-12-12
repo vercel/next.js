@@ -1,0 +1,16 @@
+# @next/route-graph
+
+Inspect route source from the Next.js CLI. Install `@next/route-graph` as a development dependency at the same version as `next`, then run the queries from the app directory.
+
+| Command                                                | What it shows                                                                                                                                                                                     |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `next graph routes`                                    | The page and handler patterns discovered by Next.js, including the source file for each entry.                                                                                                    |
+| `next graph traps '/products/[id]'`                    | Layouts and components reached from that page pattern, with explicit Suspense boundaries, segment loading fallbacks, awaits and unresolved calls. Indentation shows the source path to each site. |
+| `next graph callers 'lib/products.ts#getProduct'`      | Locations that directly call the function or render the component, including imports under another name.                                                                                          |
+| `next graph peers 'app/products/card.tsx#ProductCard'` | Other functions that call or render the same project definitions, ordered by the number of shared definitions.                                                                                    |
+
+Add `--json` to any query for rows with project-relative source locations. An empty result means the scan found no matching sites.
+
+The route trace follows JavaScript and TypeScript source, including imports resolved through the project's TypeScript or JavaScript configuration. It follows layout children and named slots, and distinguishes evaluating an expression in a parent from rendering a component under a boundary. Both sides of conditionals can appear. External components, callbacks, dynamic dispatch and higher-order wrappers can leave gaps in a trace. The output cannot establish that a component suspends or that a navigation blocks. Verify those behaviors in a running app.
+
+The queries run on demand. They do not build the app or add a runtime dependency to the client or server bundles.

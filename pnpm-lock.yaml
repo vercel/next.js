@@ -313,6 +313,9 @@ importers:
       '@next/polyfill-nomodule':
         specifier: workspace:*
         version: link:packages/next-polyfill-nomodule
+      '@next/route-graph':
+        specifier: workspace:*
+        version: link:packages/next-route-graph
       '@next/swc':
         specifier: workspace:*
         version: link:packages/next-swc
@@ -1465,6 +1468,9 @@ importers:
       '@next/react-refresh-utils':
         specifier: workspace:*
         version: link:../react-refresh-utils
+      '@next/route-graph':
+        specifier: workspace:*
+        version: link:../next-route-graph
       '@next/swc':
         specifier: workspace:*
         version: link:../next-swc
@@ -2187,6 +2193,12 @@ importers:
       whatwg-fetch:
         specifier: 3.0.0
         version: 3.0.0
+
+  packages/next-route-graph:
+    dependencies:
+      typescript:
+        specifier: 6.0.2
+        version: 6.0.2
 
   packages/next-routing:
     devDependencies:

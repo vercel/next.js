@@ -1,6 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
 import { findPort, killApp, retry } from 'next-test-utils'
 import path, { join } from 'path'
+import { tmpdir } from 'os'
 // @ts-expect-error
 import pkg from 'next/package'
 import http from 'http'
@@ -489,6 +490,80 @@ describe('CLI Usage', () => {
           'Invalid project directory provided, no such directory'
         )
       })
+    })
+  })
+
+  describe('graph', () => {
+    test('runs source queries with the optional package and no Next.js config', async () => {
+      const cwd = await fs.mkdtemp(join(tmpdir(), 'next-graph-'))
+      try {
+        await fs.writeFile(
+          join(cwd, 'package.json'),
+          JSON.stringify({ name: 'graph-fixture', private: true })
+        )
+        const routeDir = join(cwd, 'src', 'app', '(group)', '[slug]')
+        await fs.mkdir(routeDir, { recursive: true })
+        await fs.writeFile(
+          join(routeDir, 'page.jsx'),
+          'export default async function Page() { return await getData() }'
+        )
+        await fs.writeFile(join(cwd, 'src/app/robots.txt'), 'User-agent: *')
+        const args = ['graph', 'routes', '--json']
+        // The CI runner can resolve workspace packages outside this fixture.
+        // Leave the local package entry missing to exercise MODULE_NOT_FOUND
+        // even when a copy is available higher in Node's search path.
+        const localPackage = join(cwd, 'node_modules/@next/route-graph')
+        await fs.mkdir(localPackage, { recursive: true })
+        await fs.writeFile(
+          join(localPackage, 'package.json'),
+          JSON.stringify({ exports: './dist/index.js' })
+        )
+        const missing = await next.runCommand(args, { cwd })
+        expect(missing).toMatchObject({
+          code: 1,
+          stdout: '',
+          stderr: expect.stringContaining('Install @next/route-graph'),
+        })
+        await fs.rm(localPackage, { recursive: true })
+        await fs.symlink(
+          path.dirname(require.resolve('@next/route-graph/package.json')),
+          localPackage,
+          'junction'
+        )
+        const result = await next.runCommand(args, { cwd })
+        expect(result.code).toBe(0)
+        expect(JSON.parse(result.stdout)).toEqual([
+          {
+            kind: 'page',
+            detail: '/[slug]',
+            file: 'src/app/(group)/[slug]/page.jsx',
+          },
+          {
+            kind: 'handler',
+            detail: '/robots.txt',
+            file: 'src/app/robots.txt',
+          },
+        ])
+        const trace = await next.runCommand(['graph', 'traps', '/[slug]'], {
+          cwd,
+        })
+        expect(trace.code).toBe(0)
+        expect(trace.stdout).toContain(
+          'await getData()  src/app/(group)/[slug]/page.jsx:1:'
+        )
+        const unknown = await next.runCommand(['graph', 'traps', '/absent'], {
+          cwd,
+        })
+        expect(unknown.code).toBe(1)
+        expect(unknown.stderr).toContain('next graph routes')
+        const invalid = await next.runCommand(['graph', 'check'], {
+          cwd,
+        })
+        expect(invalid.code).not.toBe(0)
+        expect(invalid.stderr).toContain('invalid')
+      } finally {
+        await fs.rm(cwd, { recursive: true, force: true })
+      }
     })
   })
 
