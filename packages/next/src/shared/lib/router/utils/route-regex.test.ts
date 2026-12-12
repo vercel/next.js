@@ -1,4 +1,4 @@
-import { getNamedRouteRegex } from './route-regex'
+import { getNamedRouteRegex, getRouteRegex } from './route-regex'
 import { parseParameter } from './get-dynamic-param'
 import { pathToRegexp } from 'next/dist/compiled/path-to-regexp'
 
@@ -1261,5 +1261,35 @@ describe('getNamedRouteRegex - pathToRegexpPattern Conformance', () => {
         ]
       `)
     })
+  })
+})
+
+describe('includePrefix with an optional catch-all', () => {
+  it('should build a valid regex for getRouteRegex', () => {
+    const { re, groups } = getRouteRegex('/a/pre[[...x]]', {
+      includePrefix: true,
+    })
+
+    expect(re.source).toBe('^\\/a\\/pre(?:(.+?))?(?:\\/)?$')
+    expect(groups.x).toEqual({ pos: 1, repeat: true, optional: true })
+
+    expect('/a/pre'.match(re)?.[1]).toBeUndefined()
+    expect('/a/prefoo/bar'.match(re)?.[1]).toBe('foo/bar')
+    expect('/a/other').not.toMatch(re)
+  })
+
+  it('should build a valid regex for getNamedRouteRegex', () => {
+    const { namedRegex } = getNamedRouteRegex('/a/pre[[...x]]', {
+      prefixRouteKeys: false,
+      includePrefix: true,
+    })
+
+    expect(namedRegex).toBe('^/a/pre(?:(?<x>.+?))?(?:/)?$')
+
+    const re = new RegExp(namedRegex)
+
+    expect('/a/pre'.match(re)?.groups?.x).toBeUndefined()
+    expect('/a/prefoo/bar'.match(re)?.groups?.x).toBe('foo/bar')
+    expect('/a/other').not.toMatch(re)
   })
 })
