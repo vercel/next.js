@@ -109,6 +109,20 @@ describe('ppr-shared-runtime-csp-nonce', () => {
     expect(runtimeScripts).toHaveLength(1)
     expect(runtimeScripts[0].src).toBeTruthy()
     expect(runtimeScripts[0].async).toBeDefined()
+    // The static shell is prerendered before any request nonce exists, so no
+    // root script in it has one. The runtime script gets the same nonce as
+    // the other root scripts (the request nonce when rendered at request
+    // time).
+    const $static = cheerio.load(staticPart)
+    const rootScriptNonces = $static(
+      `script[src]:not([${BOOTSTRAP_ATTRIBUTE}])`
+    )
+      .toArray()
+      .map((element) => $static(element).attr('nonce'))
+    expect(rootScriptNonces.length).toBeGreaterThan(0)
+    for (const rootScriptNonce of rootScriptNonces) {
+      expect(runtimeScripts[0].nonce).toBe(rootScriptNonce)
+    }
     expectBootstrapTuple(runtimeScripts[0].bootstrap)
     expect(
       (staticPart + dynamicPart).split(`${BOOTSTRAP_ATTRIBUTE}=`)
