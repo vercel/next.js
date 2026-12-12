@@ -59,7 +59,7 @@ A meta file can contain metadata about multiple SST files. The metadata is store
   - 4 bytes magic number (0xFE4ADA4A)
   - 4 bytes key family
   - 1 byte compression algorithm, which must match the configuration used to open the database
-  - 1 byte key hash strategy, which must match the configuration used to open the database
+  - 1 byte key hash strategy (`KeyHash`: 0 = `Xxh3`, 1 = `ChunkedLeU32`, 2 = `PrehashedLeU64`), which must match the configuration used to open the database
   - 1 byte shard bits: the family had `2^bits` shards when the SST files were split
   - 4 bytes count of obsolete SST files
   - foreach obsolete SST file
