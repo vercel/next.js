@@ -1,9 +1,28 @@
 import { defineRule } from '../utils/define-rule'
 import NodeAttributes from '../utils/node-attributes'
-import { sep, posix } from 'path'
-import type { AST } from 'eslint'
+import { getRootDirs } from '../utils/get-root-dirs'
+import { sep, posix, relative, resolve } from 'path'
+import type { AST, Rule } from 'eslint'
 
 const url = 'https://nextjs.org/docs/messages/no-page-custom-font'
+
+/**
+ * Whether the linted file is inside the App Router `app` (or `src/app`)
+ * directory of a Next.js root dir (`settings.next.rootDir`, or the ESLint cwd).
+ */
+function isInAppDir(context: Rule.RuleContext) {
+  const filename = resolve(context.cwd, context.filename)
+
+  return getRootDirs(context).some((rootDir) => {
+    const pathFromRoot = relative(resolve(context.cwd, rootDir), filename)
+      // Normalize Windows separators.
+      .replace(/\\/g, '/')
+
+    return (
+      pathFromRoot.startsWith('app/') || pathFromRoot.startsWith('src/app/')
+    )
+  })
+}
 
 function isIdentifierMatch(id1, id2) {
   return (id1 === null && id2 === null) || (id1 && id2 && id1.name === id2.name)
@@ -24,8 +43,12 @@ export default defineRule({
     const paths = context.filename.split('pages')
     const page = paths[paths.length - 1]
 
-    // outside of a file within `pages`, bail
     if (!page) {
+      return {}
+    }
+
+    // This rule's custom Document guidance doesn't apply to the App Router.
+    if (isInAppDir(context)) {
       return {}
     }
 

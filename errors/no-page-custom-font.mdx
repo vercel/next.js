@@ -65,6 +65,8 @@ export default function Document() {
 
 If you have a reason to only load a font for a particular page or don't care about font optimization, then you can disable this rule.
 
+This rule doesn't apply to files in the App Router `app` directory (or `src/app`), which has no custom Document. There, add fonts to the [root layout](/docs/app/api-reference/file-conventions/layout#root-layout), or use [`next/font`](/docs/app/api-reference/components/font). When ESLint runs from outside the Next.js project directory (for example, a monorepo root), set [`settings.next.rootDir`](/docs/app/api-reference/config/eslint#specifying-a-root-directory-within-a-monorepo) so the rule can find the `app` directory.
+
 ## Useful Links
 
 - [Custom Document](/docs/pages/building-your-application/routing/custom-document)
