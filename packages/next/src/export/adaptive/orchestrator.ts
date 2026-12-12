@@ -330,6 +330,7 @@ export function runAdaptiveStaticGeneration(
         )
         for (const task of tasks) {
           task.fromRouteQueue = true
+          // Keep both the refusal and the new placement in the profile.
           task.placement = task.placement.startsWith('refused-by-')
             ? `${task.placement};${placement}`
             : placement
