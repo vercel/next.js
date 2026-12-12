@@ -150,10 +150,11 @@ import {
 import type { VersionInfo } from './parse-version-info'
 import { getMcpMiddleware } from '../mcp/get-mcp-middleware'
 import { formatCompilationIssues } from '../mcp/tools/utils/format-compilation-issues'
+import { getRequestInsightsWindowSnapshot } from '../lib/trace/request-insights'
 import {
-  getRequestInsightsSnapshot,
-  isRequestInsightsEnabled,
-} from '../lib/trace/request-insights'
+  createRequestInsightsResyncHandler,
+  filterRequestInsightsHmrMessage,
+} from './request-insights-hmr'
 import { resolvePathToRoute } from '../mcp/tools/utils/resolve-path-to-route'
 import { handleErrorStateResponse } from '../mcp/tools/get-errors'
 import { handlePageMetadataResponse } from '../mcp/tools/get-page-metadata'
@@ -930,6 +931,7 @@ export async function createHotReloaderTurbopack(
 
   const clientsWithoutHtmlRequestId = new Set<ws>()
   const clientsByHtmlRequestId = new Map<string, ws>()
+  const requestInsightsClients = new WeakSet<ws>()
   const runtimeErrorStates =
     nextConfig.experimental.exposeRuntimeErrorsToHMR ||
     Boolean(process.env.__NEXT_EXPOSE_RUNTIME_ERRORS_TO_HMR)
@@ -939,12 +941,36 @@ export async function createHotReloaderTurbopack(
   const clientStates = new WeakMap<ws, ClientState>()
 
   function sendToClient(client: ws, message: HmrMessageSentToBrowser) {
+    const outgoing = filterRequestInsightsHmrMessage(
+      message,
+      requestInsightsClients.has(client)
+    )
+    if (!outgoing) return
+
     const data =
-      typeof message.type === 'number'
-        ? createBinaryHmrMessageData(message)
-        : JSON.stringify(message)
+      typeof outgoing.type === 'number'
+        ? createBinaryHmrMessageData(outgoing)
+        : JSON.stringify(outgoing)
 
     client.send(data)
+  }
+
+  function sendJsonToClients(
+    message: HmrMessageSentToBrowser,
+    clients: Iterable<ws>
+  ) {
+    const hmrOnlyMessage = filterRequestInsightsHmrMessage(message, false)
+    const payload = JSON.stringify(message)
+    if (hmrOnlyMessage === message) {
+      for (const client of clients) client.send(payload)
+      return
+    }
+
+    const hmrOnlyPayload = hmrOnlyMessage && JSON.stringify(hmrOnlyMessage)
+    for (const client of clients) {
+      const data = requestInsightsClients.has(client) ? payload : hmrOnlyPayload
+      if (data !== null) client.send(data)
+    }
   }
 
   let hasVulnerabilityInsight = false
@@ -1878,8 +1904,9 @@ export async function createHotReloaderTurbopack(
     },
 
     // TODO: Figure out if socket type can match the NextJsHotReloaderInterface
-    onHMR(req, socket: Socket, head, onUpgrade) {
+    onHMR(req, socket: Socket, head, onUpgrade, allowRequestInsights) {
       wsServer.handleUpgrade(req, socket, head, (client) => {
+        if (allowRequestInsights) requestInsightsClients.add(client)
         const clientIssues: EntryIssuesMap = new Map()
         const subscriptions: Map<string, AsyncIterator<any>> = new Map()
 
@@ -1965,6 +1992,11 @@ export async function createHotReloaderTurbopack(
           }
         })
 
+        const resyncRequestInsights = createRequestInsightsResyncHandler(
+          allowRequestInsights,
+          (message) => sendToClient(client, message)
+        )
+
         client.addEventListener('message', async ({ data }) => {
           const parsedData = JSON.parse(
             typeof data !== 'string' ? data.toString() : data
@@ -1972,6 +2004,9 @@ export async function createHotReloaderTurbopack(
 
           // Next.js messages
           switch (parsedData.event) {
+            case HMR_MESSAGE_SENT_TO_SERVER.REQUEST_INSIGHTS_RESYNC:
+              resyncRequestInsights?.()
+              return
             case 'span-end': {
               hotReloaderSpan.manualTraceChild(
                 parsedData.spanName,
@@ -2153,11 +2188,10 @@ export async function createHotReloaderTurbopack(
             },
             devIndicator: devIndicatorServerState,
             devToolsConfig,
-            requestInsights:
-              nextConfig.experimental.requestInsights ||
-              isRequestInsightsEnabled()
-                ? getRequestInsightsSnapshot()
-                : undefined,
+            requestInsights: allowRequestInsights
+              ? getRequestInsightsWindowSnapshot()
+              : undefined,
+            requestInsightsResync: allowRequestInsights ? true : undefined,
           }
 
           sendToClient(client, syncMessage)
@@ -2177,14 +2211,10 @@ export async function createHotReloaderTurbopack(
         }
       }
 
-      const payload = JSON.stringify(action)
-
-      for (const client of [
+      sendJsonToClients(action, [
         ...clientsWithoutHtmlRequestId,
         ...clientsByHtmlRequestId.values(),
-      ]) {
-        client.send(payload)
-      }
+      ])
     },
 
     getClientHmrVersion() {
@@ -2198,23 +2228,16 @@ export async function createHotReloaderTurbopack(
     },
 
     sendToLegacyClients(action) {
-      const payload = JSON.stringify(action)
-
       // Clients with a request ID are inferred App Router clients. If Cache
       // Components is not enabled, we consider those legacy clients. Pages
       // Router clients are also considered legacy clients. TODO: Maybe mark
       // clients as App Router / Pages Router clients explicitly, instead of
       // inferring it from the presence of a request ID.
 
-      if (!nextConfig.cacheComponents) {
-        for (const client of clientsByHtmlRequestId.values()) {
-          client.send(payload)
-        }
-      }
-
-      for (const client of clientsWithoutHtmlRequestId) {
-        client.send(payload)
-      }
+      sendJsonToClients(action, [
+        ...(!nextConfig.cacheComponents ? clientsByHtmlRequestId.values() : []),
+        ...clientsWithoutHtmlRequestId,
+      ])
     },
 
     setCacheStatus(status: ServerCacheStatus, htmlRequestId: string): void {

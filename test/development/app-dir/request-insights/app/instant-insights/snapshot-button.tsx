@@ -1,6 +1,9 @@
 'use client'
 
-import { dispatcher } from 'next/dist/compiled/next-devtools'
+import {
+  dispatcher,
+  getSerializedOverlayState,
+} from 'next/dist/compiled/next-devtools'
 
 export function EmitRequestInsightsSnapshot() {
   return (
@@ -10,6 +13,9 @@ export function EmitRequestInsightsSnapshot() {
         const startTime = Date.now()
         dispatcher.onRequestInsightsSnapshot({
           requests: [
+            // Retain live cursors; adding fixture rows shouldn't look like a
+            // missed window to the next real HMR update.
+            ...(getSerializedOverlayState()?.requestInsights ?? []),
             ...Array.from({ length: 200 }, (_, index) => ({
               requestId: `synthetic-request-${index}`,
               kind: 'request' as const,

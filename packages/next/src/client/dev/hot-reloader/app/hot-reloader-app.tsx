@@ -24,6 +24,7 @@ import {
 } from '../../../../server/dev/hot-reloader-types'
 import type {
   HmrMessageSentToBrowser,
+  RequestInsightsSnapshotMessage,
   TurbopackMessageSentToBrowser,
 } from '../../../../server/dev/hot-reloader-types'
 import type { McpErrorStateResponse } from '../../../../shared/lib/mcp-error-types'
@@ -256,10 +257,11 @@ function tryApplyUpdatesWebpack(
 
 /** Handles messages from the server for the App Router. */
 export function processMessage(
-  message: HmrMessageSentToBrowser,
+  message: Exclude<HmrMessageSentToBrowser, RequestInsightsSnapshotMessage>,
   sendMessage: (message: string) => void,
   processTurbopackMessage: (msg: TurbopackMessageSentToBrowser) => void,
-  staticIndicatorState: StaticIndicatorState
+  staticIndicatorState: StaticIndicatorState,
+  resyncRequestInsights?: () => void
 ) {
   function handleErrors(errors: ReadonlyArray<unknown>) {
     // "Massage" webpack messages.
@@ -374,8 +376,17 @@ export function processMessage(
         dispatcher.onDevIndicator(message.devIndicator)
       if ('devToolsConfig' in message)
         dispatcher.onDevToolsConfig(message.devToolsConfig)
-      if ('requestInsights' in message && message.requestInsights)
-        dispatcher.onRequestInsightsSnapshot(message.requestInsights)
+      if (message.type === HMR_MESSAGE_SENT_TO_BROWSER.SYNC) {
+        if (
+          !dispatcher.onRequestInsightsSnapshot(
+            message.requestInsights === undefined
+              ? { requests: [] }
+              : message.requestInsights
+          )
+        ) {
+          resyncRequestInsights?.()
+        }
+      }
 
       const hasErrors = Boolean(errors && errors.length)
       // Compilation with errors (e.g. syntax error or missing modules).
@@ -552,8 +563,20 @@ export function processMessage(
       dispatcher.onDevToolsConfig(message.data)
       return
     }
-    case HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_UPDATE: {
-      dispatcher.onRequestInsightsUpdate(message.insight)
+    case HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_UPDATE:
+    case HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_WINDOW_UPDATE: {
+      const { insight } = message
+      if (
+        !insight ||
+        typeof insight !== 'object' ||
+        !('spanOffset' in insight) ||
+        (message.type ===
+          HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_WINDOW_UPDATE) !==
+          'spanWindowStart' in insight ||
+        !dispatcher.onRequestInsightsUpdate(insight)
+      ) {
+        resyncRequestInsights?.()
+      }
       return
     }
     case HMR_MESSAGE_SENT_TO_BROWSER.REACT_DEBUG_CHUNK: {

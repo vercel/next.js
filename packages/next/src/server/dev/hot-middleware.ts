@@ -35,8 +35,9 @@ import { HMR_MESSAGE_SENT_TO_BROWSER } from './hot-reloader-types'
 import { devIndicatorServerState } from './dev-indicator-server-state'
 import { createBinaryHmrMessageData } from './messages'
 import type { NextConfigComplete } from '../config-shared'
+import { filterRequestInsightsHmrMessage } from './request-insights-hmr'
 import {
-  getRequestInsightsSnapshot,
+  getRequestInsightsWindowSnapshot,
   isRequestInsightsEnabled,
 } from '../lib/trace/request-insights'
 
@@ -80,6 +81,7 @@ function getStatsForSyncEvent(
 
 export class WebpackHotMiddleware {
   private clientsWithoutHtmlRequestId = new Set<ws>()
+  private readonly requestInsightsClients = new WeakSet<ws>()
   private clientsByHtmlRequestId: Map<string, ws> = new Map()
   private runtimeErrorStates =
     this.config.experimental.exposeRuntimeErrorsToHMR ||
@@ -201,8 +203,13 @@ export class WebpackHotMiddleware {
    * and we still want to show the client overlay with the error while
    * the error page should be rendered just fine.
    */
-  onHMR = (client: ws, htmlRequestId: string | null) => {
+  onHMR = (
+    client: ws,
+    htmlRequestId: string | null,
+    allowRequestInsights: boolean
+  ) => {
     if (this.closed) return
+    if (allowRequestInsights) this.requestInsightsClients.add(client)
 
     if (htmlRequestId) {
       this.clientsByHtmlRequestId.set(htmlRequestId, client)
@@ -233,7 +240,8 @@ export class WebpackHotMiddleware {
         devIndicatorServerState.disabledUntil = 0
       }
 
-      this.publish({
+      // SYNC initializes this connection. Existing tabs already receive live updates.
+      this.publishToClient(client, {
         type: HMR_MESSAGE_SENT_TO_BROWSER.SYNC,
         hash: stats.hash!,
         errors: [...(stats.errors || []), ...(middlewareStats.errors || [])],
@@ -248,10 +256,10 @@ export class WebpackHotMiddleware {
         },
         devIndicator: devIndicatorServerState,
         devToolsConfig: this.devToolsConfig,
-        requestInsights:
-          this.config.experimental.requestInsights || isRequestInsightsEnabled()
-            ? getRequestInsightsSnapshot()
-            : undefined,
+        requestInsights: isRequestInsightsEnabled()
+          ? getRequestInsightsWindowSnapshot()
+          : undefined,
+        requestInsightsResync: isRequestInsightsEnabled() ? true : undefined,
       })
     }
   }
@@ -282,10 +290,16 @@ export class WebpackHotMiddleware {
       return
     }
 
+    const outgoing = filterRequestInsightsHmrMessage(
+      message,
+      this.requestInsightsClients.has(client)
+    )
+    if (!outgoing) return
+
     const data =
-      typeof message.type === 'number'
-        ? createBinaryHmrMessageData(message)
-        : JSON.stringify(message)
+      typeof outgoing.type === 'number'
+        ? createBinaryHmrMessageData(outgoing)
+        : JSON.stringify(outgoing)
 
     client.send(data)
   }

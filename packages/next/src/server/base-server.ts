@@ -119,6 +119,7 @@ import {
   SpanKind,
   SpanStatusCode,
 } from './lib/trace/tracer'
+import { api } from './lib/trace/otel-api'
 import { BaseServerSpan } from './lib/trace/constants'
 import {
   resolveRequestInsightsIdentity,
@@ -509,13 +510,6 @@ export default abstract class Server<
     // TODO: should conf be normalized to prevent missing
     // values from causing issues as this can be user provided
     this.nextConfig = conf as NextConfigRuntime
-    if (
-      (dev || process.env.__NEXT_DEV_SERVER) &&
-      this.nextConfig.experimental.requestInsights
-    ) {
-      process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-    }
-
     if (this.nextConfig.experimental.runtimeServerDeploymentId) {
       if (!process.env.NEXT_DEPLOYMENT_ID) {
         throw new Error(
@@ -913,20 +907,21 @@ export default abstract class Server<
       // With forced propagation the active (host) span isn't the parent, so
       // capture it before propagating to keep propagating `http.route` to it.
       const hostSpan = forcePropagation
-        ? tracer.getActiveScopeSpan()
+        ? api.trace.getSpan(api.context.active())
         : undefined
 
       return tracer.withPropagatedContext(
         req.headers,
         () => {
-          // Capture the parent span before creating the handleRequest span.
+          // Capture the SDK parent, not a local-only Request Insights span,
+          // before creating the handleRequest span.
           // When deployed with an adapter, the platform's runtime may create its
           // own OTEL HTTP server span before Next.js runs. We propagate http.route
           // to this parent span so APM tools (e.g. Datadog) can derive the
           // resource name correctly.
           const parentSpan = forcePropagation
             ? hostSpan
-            : tracer.getActiveScopeSpan()
+            : api.trace.getSpan(api.context.active())
 
           return tracer.trace(
             BaseServerSpan.handleRequest,
@@ -964,8 +959,11 @@ export default abstract class Server<
                 }
               }
 
+              if (span) addRequestMeta(req, 'nextServerRequestSpan', span)
+
               return this.handleRequestImpl(req, res, parsedUrl).finally(() => {
                 if (!span) return
+                removeRequestMeta(req, 'nextServerRequestSpan')
 
                 const isRSCRequest =
                   getRequestMeta(req, 'isRSCRequest') ?? false

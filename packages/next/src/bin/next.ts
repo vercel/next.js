@@ -788,7 +788,8 @@ requestInsights
 requestInsights.addHelpText(
   'after',
   `
-Enable experimental.requestInsights in next.config.js or next.config.ts, then restart next dev.
+Request Insights is enabled by default in next dev.
+To disable it, set experimental.requestInsights to false in next.config.js or next.config.ts and restart next dev.
 List requests: next experimental-request-insights list
 Learn more: ${cyan('https://nextjs.org/docs/app/guides/request-insights')}`
 )
