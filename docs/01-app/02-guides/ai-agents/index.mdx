@@ -163,11 +163,11 @@ The experimental [`agentUpgrade`](/docs/app/api-reference/config/next-config-js/
 
 When upgrade reminders are enabled, `next dev` also creates or updates a separate managed upgrade block in `AGENTS.md`. Set `experimental.agentUpgrade: false` to disable reminders and remove this block. Documentation rules and feedback instructions have independent settings.
 
-<span id="step-2-give-agents-runtime-visibility" />
-
 ## Inspect route source
 
 If the experimental graph package is installed, you can use `next experimental-graph routes` to list routes and their source files. To see which components and data reads sit inside a route's Suspense boundaries, use `next experimental-graph traps /settings` with a route from your app. The output includes source locations and identifies calls the analysis could not resolve.
+
+<span id="step-2-give-agents-runtime-visibility" />
 
 ## Runtime visibility
 
