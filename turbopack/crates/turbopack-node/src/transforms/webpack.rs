@@ -1,4 +1,4 @@
-use std::{mem::take, path::Path};
+use std::{mem::take, path::Path, time::SystemTime};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -23,7 +23,7 @@ use turbo_tasks_fs::{
     glob::{Glob, GlobOptions},
     json::parse_json_with_source_context,
     rope::Rope,
-    to_sys_path,
+    system_time_to_nanos, to_sys_path,
 };
 use turbopack_core::{
     asset::{Asset, AssetContent},
@@ -281,6 +281,22 @@ async fn resolve_loader_path(cwd: &FileSystemPath, path: &str) -> Result<Option<
         }
         Err(_) => Ok(None),
     }
+}
+
+/// Subscribes to the content of a file that the loader reported as read, and returns whether the
+/// file might have changed at or after `started` (when the loader execution started) without the
+/// loader task having been subscribed to that change yet.
+async fn track_loader_file(cwd: &FileSystemPath, file: &str, started: Option<u64>) -> Result<bool> {
+    if let Ok(Some(path)) = resolve_loader_path(cwd, file).await
+        && let Some(fs) = ResolvedVc::try_downcast_type::<DiskFileSystem>(path.fs)
+    {
+        let tracked = fs.track_file_with_timestamps(path).await?;
+        return Ok(started.is_some_and(|started| tracked.may_have_changed_since(started)));
+    }
+    // The real path can't be resolved, so there is no timestamp signal. Still subscribe to the
+    // content, which reports real errors.
+    loader_path(cwd, file).await?.read().await?;
+    Ok(false)
 }
 
 async fn register_loader_stat_dependencies(cwd: &FileSystemPath, file: &str) -> Result<()> {
@@ -655,6 +671,13 @@ enum LogType {
     Status,
 }
 
+#[derive(Default)]
+pub(super) struct WebpackLoaderState {
+    logs: Vec<LogInfo>,
+    /// When the loader execution started, in nanoseconds since the Unix epoch.
+    evaluation_started: Option<u64>,
+}
+
 #[derive(Deserialize, Debug, PartialEq, Eq, Encode, Decode)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct LogInfo {
@@ -806,7 +829,7 @@ impl EvaluateContext for WebpackLoaderContext {
     type InfoMessage = InfoMessage;
     type RequestMessage = RequestMessage;
     type ResponseMessage = ResponseMessage;
-    type State = Vec<LogInfo>;
+    type State = WebpackLoaderState;
 
     fn pool(&self) -> OperationVc<EvaluatePool> {
         get_evaluate_pool(
@@ -831,6 +854,10 @@ impl EvaluateContext for WebpackLoaderContext {
 
     fn cwd(&self) -> Vc<turbo_tasks_fs::FileSystemPath> {
         self.cwd.clone().cell()
+    }
+
+    fn evaluation_started(&self, state: &mut Self::State) {
+        state.evaluation_started = Some(system_time_to_nanos(SystemTime::now()));
     }
 
     fn keep_alive(&self) -> bool {
@@ -873,19 +900,38 @@ impl EvaluateContext for WebpackLoaderContext {
                 // dont bother.
                 if turbo_tasks::turbo_tasks().is_tracking_dependencies() {
                     // Track dependencies of the loader task
-                    // TODO: Because these are reported _after_ the loader actually read the
-                    // dependency there is a race condition where we may miss
-                    // updates that race with the loader execution.
+                    //
+                    // These are reported _after_ the loader actually read the dependency, so a
+                    // change that races with the loader execution could be missed: the
+                    // subscriptions below would only see the new content, while the loader result
+                    // was computed from the old content. The subscriptions below also report
+                    // until when a change might have gone unnoticed, which detects that case and
+                    // invalidates the loader execution.
 
                     // Track all the subscriptions in parallel, since certain loaders like tailwind
                     // might add thousands of subscriptions.
+                    let started = state.evaluation_started;
                     let env_subscriptions = env_variables
                         .iter()
                         .map(|e| self.env.read(e.clone()))
                         .try_join();
                     let file_subscriptions = file_paths
                         .iter()
-                        .map(async |p| loader_path(&self.cwd, p).await?.read().await)
+                        .map(|p| track_loader_file(&self.cwd, p, started))
+                        .try_join();
+                    // Build files keep their content subscription in `build_files_changed` below,
+                    // which also reports an issue for build dependencies that aren't files. This
+                    // only adds a best-effort timestamp check: its errors are ignored, since a
+                    // build dependency that isn't a file can't be read.
+                    let build_file_timestamps = build_file_paths
+                        .iter()
+                        .map(async |p| {
+                            anyhow::Ok(
+                                track_loader_file(&self.cwd, p, started)
+                                    .await
+                                    .unwrap_or(false),
+                            )
+                        })
                         .try_join();
                     let build_file_subscriptions = async {
                         // Resolve to `FileSystemPath`s before calling the task: system paths
@@ -911,19 +957,37 @@ impl EvaluateContext for WebpackLoaderContext {
                     let directory_subscriptions = directories
                         .iter()
                         .map(async |(dir, glob)| {
-                            loader_path(&self.cwd, dir)
+                            let tracked = loader_path(&self.cwd, dir)
                                 .await?
-                                .track_glob(Glob::new(glob.clone(), GlobOptions::default()), false)
-                                .await
+                                .track_glob_with_timestamps(
+                                    Glob::new(glob.clone(), GlobOptions::default()),
+                                    false,
+                                )
+                                .await?;
+                            anyhow::Ok(
+                                started
+                                    .is_some_and(|started| tracked.may_have_changed_since(started)),
+                            )
                         })
                         .try_join();
-                    try_join!(
+                    let (_, file_changed, build_file_changed, _, _, directory_changed) = try_join!(
                         env_subscriptions,
                         file_subscriptions,
+                        build_file_timestamps,
                         build_file_subscriptions,
                         build_dependency_request_subscriptions,
                         directory_subscriptions
                     )?;
+                    if file_changed
+                        .into_iter()
+                        .chain(build_file_changed)
+                        .chain(directory_changed)
+                        .any(|c| c)
+                    {
+                        // The loader might have read an outdated version of a dependency. Run it
+                        // again, the dependencies are tracked now.
+                        turbo_tasks::invalidate_current_task();
+                    }
                 }
             }
             InfoMessage::EmittedError { error, severity } => {
@@ -939,7 +1003,7 @@ impl EvaluateContext for WebpackLoaderContext {
                 .emit();
             }
             InfoMessage::Log { logs } => {
-                state.extend(logs);
+                state.logs.extend(logs);
             }
         }
         Ok(())
@@ -1146,6 +1210,7 @@ impl EvaluateContext for WebpackLoaderContext {
     }
 
     async fn finish(&self, state: Self::State, pool: &EvaluatePool) -> Result<()> {
+        let state = state.logs;
         let has_errors = state.iter().any(|log| log.log_type == LogType::Error);
         let has_warnings = state.iter().any(|log| log.log_type == LogType::Warn);
         if has_errors || has_warnings {

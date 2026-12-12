@@ -2,6 +2,7 @@ import { FileRef, nextTestSetup } from 'e2e-utils'
 import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
+import { resetMtimes } from '../../../lib/reset-mtimes'
 
 /** One entry of the `NEXT_TURBOPACK_TASK_STATISTICS` JSON, per function. */
 interface TaskFunctionStatistics {
@@ -38,7 +39,9 @@ function totalExecutions(stats: TaskStatistics): number {
 }
 
 // The Turbopack filesystem cache for `next build` should be portable: moving
-// the project to another directory must not invalidate it.
+// the project to another directory must not invalidate it. Neither must the
+// new modification times of a fresh git clone, so every build first sets all
+// modification times of the project to two seconds ago.
 //
 // Every build writes turbo-tasks statistics (`NEXT_TURBOPACK_TASK_STATISTICS`),
 // which count how often each function executed. A function that executes in a
@@ -67,12 +70,12 @@ describe('turbopack-portable-build-cache', () => {
     })
 
     it('reuses the build cache after moving the project', async () => {
-      const cold = await buildWithTaskStatistics(next)
+      const cold = await buildWithTaskStatistics(next, next.testDir)
       // Sanity check that the statistics count executions at all, so empty
       // snapshots below mean "fully cached", not "nothing was counted".
       expect(totalExecutions(cold.stats)).toBeGreaterThan(10_000)
 
-      const sameDir = await buildWithTaskStatistics(next)
+      const sameDir = await buildWithTaskStatistics(next, next.testDir)
       expect(executedFunctions(sameDir.stats)).toMatchInlineSnapshot(`
        [
          "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks_fs::FileSystem>::raw_read_dir",
@@ -87,7 +90,7 @@ describe('turbopack-portable-build-cache', () => {
       `)
 
       await moveProject(next, next.testDir)
-      const moved = await buildWithTaskStatistics(next)
+      const moved = await buildWithTaskStatistics(next, next.testDir)
       expect(executedFunctions(moved.stats)).toMatchInlineSnapshot(`
        [
          "<next_api::next_server_nft::ServerNftJsonAsset as dyn turbopack_core::asset::Asset>::content",
@@ -118,8 +121,9 @@ describe('turbopack-portable-build-cache', () => {
   // │   │                   client component routes
   // │   ├── pages/          pages router page and API route
   // │   ├── proxy.js
-  // │   ├── loaders/        webpack loader, applied via `turbopack.rules`
-  // │   ├── lib/            `turbopack.resolveAlias` target
+  // │   ├── loaders/        webpack loaders, applied via `turbopack.rules`; one
+  // │   │                   reports file, context and missing dependencies
+  // │   ├── lib/            `turbopack.resolveAlias` target, loader dependencies
   // │   ├── jsconfig.json   `paths` alias into `packages/shared`
   // │   ├── linked → ../../packages/shared                  (relative symlink)
   // │   └── node_modules/@portable/ui → …/packages/ui       (workspace symlink)
@@ -183,6 +187,9 @@ describe('turbopack-portable-build-cache', () => {
       const html = await next.readFile('.next/server/app/index.html')
       for (const marker of [
         'loader-applied',
+        'file-dependency-read',
+        'context-dependency-read',
+        'missing-dependency-absent',
         'resolve-alias-applied',
         'jsconfig-paths-applied',
         'symlink-resolved',
@@ -198,13 +205,13 @@ describe('turbopack-portable-build-cache', () => {
     }
 
     it('reuses the build cache after moving the project', async () => {
-      const cold = await buildWithTaskStatistics(next)
+      const cold = await buildWithTaskStatistics(next, workspaceRoot())
       await expectAllFeatures(cold.cliOutput)
       // Sanity check that the statistics count executions at all, so empty
       // snapshots below mean "fully cached", not "nothing was counted".
       expect(totalExecutions(cold.stats)).toBeGreaterThan(10_000)
 
-      const sameDir = await buildWithTaskStatistics(next)
+      const sameDir = await buildWithTaskStatistics(next, workspaceRoot())
       expect(executedFunctions(sameDir.stats)).toMatchInlineSnapshot(`
        [
          "<turbo_tasks_env::EnvMap as dyn turbo_tasks_env::ProcessEnv>::read_all",
@@ -223,7 +230,7 @@ describe('turbopack-portable-build-cache', () => {
       `)
 
       await moveProject(next, workspaceRoot())
-      const moved = await buildWithTaskStatistics(next)
+      const moved = await buildWithTaskStatistics(next, workspaceRoot())
       await expectAllFeatures(moved.cliOutput)
       expect(executedFunctions(moved.stats)).toMatchInlineSnapshot(`
        [
@@ -244,6 +251,9 @@ describe('turbopack-portable-build-cache', () => {
          "next_napi_bindings::next_api::project::write_dist_dir_files_operation",
          "turbo_tasks_env::uppercase_env_map",
          "turbo_tasks_fs::disk::DiskFileSystem::new_internal",
+         "turbo_tasks_fs::disk::DiskFileSystem::track_file_with_timestamps",
+         "turbo_tasks_fs::read_glob::track_glob_with_timestamps",
+         "turbo_tasks_fs::read_glob::track_glob_with_timestamps_inner",
          "turbopack_node::evaluate::common_node_env",
          "turbopack_node::evaluate::create_evaluate_pool_assets_operation",
          "turbopack_node::evaluate::evaluated_args_operation",
@@ -274,8 +284,11 @@ const env = {
 type Next = ReturnType<typeof nextTestSetup>['next']
 
 async function buildWithTaskStatistics(
-  next: Next
+  next: Next,
+  projectRoot: string
 ): Promise<{ cliOutput: string; stats: TaskStatistics }> {
+  // Simulate a fresh git clone before every build.
+  await resetMtimes(projectRoot)
   // Outside of the project, so it isn't moved with it.
   const statsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'task-statistics-'))
   const statsPath = path.join(statsDir, 'task-statistics.json')
