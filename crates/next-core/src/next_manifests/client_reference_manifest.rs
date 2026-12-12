@@ -15,8 +15,8 @@ use turbo_tasks_fs::{File, FileContent, FileSystemPath};
 use turbopack_core::{
     asset::{Asset, AssetContent},
     chunk::{
-        ChunkingContext, CrossOrigin, ModuleChunkItemIdExt, ModuleId as TurbopackModuleId,
-        OutputChunk,
+        ChunkGroupResult, ChunkingContext, CrossOrigin, ModuleChunkItemIdExt,
+        ModuleId as TurbopackModuleId, OutputChunk,
     },
     module_graph::async_module_info::AsyncModulesInfo,
     output::{OutputAsset, OutputAssets, OutputAssetsReference, OutputAssetsWithReferenced},
@@ -205,6 +205,7 @@ pub struct ClientReferenceManifest {
     pub entry_name: RcStr,
     pub client_references: ResolvedVc<ClientReferenceGraphResult>,
     pub client_references_chunks: ResolvedVc<ClientReferencesChunks>,
+    pub rsc_client_reference_proxy_chunks: ResolvedVc<ChunkGroupResult>,
     /// In development, the page's HMR chunk list register chunk(s). They are appended to the
     /// chunks of every client component (`clientModules[].chunks`), so when a client-side
     /// navigation loads the page's client components, it also loads the chunk list and
@@ -267,6 +268,7 @@ async fn build_manifest(
         entry_name,
         client_references,
         client_references_chunks,
+        rsc_client_reference_proxy_chunks,
         hmr_chunk_list,
         client_chunking_context,
         ssr_chunking_context,
@@ -401,6 +403,14 @@ async fn build_manifest(
         } else {
             Vec::new()
         };
+
+        references.extend(rsc_client_reference_proxy_chunks.all_assets().await?.iter());
+        let rsc_proxy_chunks = rsc_client_reference_proxy_chunks.await?.assets.await?;
+        let rsc_proxy_chunk_paths =
+            cached_chunk_paths(&mut ssr_chunk_path_cache, rsc_proxy_chunks.iter().copied())
+                .await?
+                .filter_map(|(_, path)| node_root_ref.get_path_to(&path).map(RcStr::from));
+        let rsc_proxy_chunk_list = chunk_tables.chunk_paths(rsc_proxy_chunk_paths);
 
         for (client_reference_module, client_reference_module_ref) in client_references_ecmascript {
             let app_client_reference_ty =
@@ -552,7 +562,7 @@ async fn build_manifest(
                     rcstr!("*"),
                     ManifestNodeEntry {
                         id: rsc_chunk_item_id.into(),
-                        chunks: chunk_tables.chunk_paths([]),
+                        chunks: rsc_proxy_chunk_list,
                         r#async: rsc_is_async,
                     },
                 );
