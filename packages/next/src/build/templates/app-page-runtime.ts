@@ -1609,8 +1609,13 @@ export function createAppPageEntrypoint({
               }
             }
 
-            // Regenerate stale entries without blocking this request.
+            // Regenerate stale entries without blocking this request. A request
+            // that bypasses the shared shell must not regenerate it either: the
+            // prerender would inherit its blocking metadata, and other user
+            // agents would get a shell without the `Next.MetadataOutlet`
+            // boundary that their RSC payload still contains.
             const hasStalePrerender =
+              !shouldForceDynamicPPRRender &&
               incrementalCacheEntry?.value?.kind === CachedRouteKind.APP_PAGE &&
               (incrementalCacheEntry.isStale === -1 ||
                 incrementalCacheEntry.isStale === true)
