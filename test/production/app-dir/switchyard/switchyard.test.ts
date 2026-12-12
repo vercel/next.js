@@ -28,7 +28,20 @@ describe('switchyard', () => {
     externalUpgrades = []
     const externalPort = await findPort()
     const wsServer = new WebSocket.Server({ noServer: true })
-    externalServer = http.createServer((_req, res) => res.end('external'))
+    externalServer = http.createServer(async (req, res) => {
+      if (req.url === '/inspect-framing') {
+        let bytes = 0
+        for await (const chunk of req) bytes += chunk.length
+        res.setHeader('x-body-bytes', String(bytes))
+        res.setHeader(
+          'x-request-content-length',
+          req.headers['content-length'] ?? ''
+        )
+        res.end()
+        return
+      }
+      res.end('external')
+    })
     externalServer.on('upgrade', (req, socket, head) => {
       externalUpgrades.push(req.url!)
       wsServer.handleUpgrade(req, socket, head, (client) => {
@@ -48,6 +61,34 @@ describe('switchyard', () => {
   afterAll(() => {
     externalServer?.close()
   })
+
+  it.each(['GET', 'HEAD'])(
+    'leaves fixed-length %s bodies alone on an ordinary external rewrite',
+    async (method) => {
+      const body = Buffer.from('body for external rewrite')
+      const response = await new Promise<http.IncomingMessage>(
+        (resolve, reject) => {
+          const req = http.request(
+            `${next.url}/external/inspect-framing`,
+            {
+              method,
+              agent: false,
+              headers: { 'content-length': body.length },
+            },
+            resolve
+          )
+          req.once('error', reject)
+          req.end(body)
+        }
+      )
+      response.resume()
+      expect(response.statusCode).toBe(200)
+      expect(response.headers['x-body-bytes']).toBe(String(body.length))
+      expect(response.headers['x-request-content-length']).toBe(
+        String(body.length)
+      )
+    }
+  )
 
   async function echo(
     head: string,
