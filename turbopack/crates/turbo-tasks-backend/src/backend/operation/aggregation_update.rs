@@ -134,6 +134,31 @@ const AGGREGATION_UPDATE_CATEGORY: TaskDataCategory = TaskDataCategory::All;
 
 type TaskIdVec = SmallVec<[TaskId; 4]>;
 type TaskIdWithCountVec = SmallVec<[(TaskId, u32); 2]>;
+
+/// Restores the [`AGGREGATION_UPDATE_CATEGORY`] of `follower_ids` in one batched read. Removing
+/// their inner edges opens them one by one, and followers of a follower are often not resident
+/// (e.g. when GC tears down persisted tasks), which would cost one read each.
+///
+/// Must be called without holding a task lock. Kept out of line: it is only needed when there are
+/// several followers.
+#[inline(never)]
+fn prefetch_lost_followers(ctx: &mut ExecuteContext<'_>, follower_ids: &[TaskId]) {
+    if !ctx.backend().should_restore() {
+        return;
+    }
+    let mut follower_ids: TaskIdVec = follower_ids.iter().copied().collect();
+    follower_ids.sort_unstable();
+    follower_ids.dedup();
+    if follower_ids.len() > 1 {
+        ctx.prepare_tasks(
+            follower_ids
+                .into_iter()
+                .map(|id| (id, AGGREGATION_UPDATE_CATEGORY)),
+            "prefetch lost followers",
+        );
+    }
+}
+
 /// Collectible count changes of an [`AggregatedDataUpdate`]. Most updates change a single
 /// collectible, so one entry is stored inline.
 pub type CollectiblesUpdateVec = SmallVec<[(CollectibleRef, i32); 1]>;
@@ -1738,6 +1763,10 @@ impl AggregationUpdateQueue {
                     } = *boxed;
                     let uppers = upper_ids.len();
                     let followers = lost_follower_ids.len();
+                    // Without uppers there are no inner edges to remove.
+                    if uppers > 0 && followers > 1 {
+                        prefetch_lost_followers(ctx, &lost_follower_ids);
+                    }
                     if uppers == 1 && followers == 1 {
                         #[cfg(feature = "trace_aggregation_update_stats")]
                         {
@@ -1812,6 +1841,7 @@ impl AggregationUpdateQueue {
                             self.stats.lost_followers += lost_follower_ids.len();
                             self.stats.inner_of_upper_lost_followers += 1;
                         }
+                        prefetch_lost_followers(ctx, &lost_follower_ids);
                         self.inner_of_upper_lost_followers(ctx, lost_follower_ids, upper_id);
                     }
                 }
