@@ -17,6 +17,15 @@ import type { Token } from 'next/dist/compiled/path-to-regexp'
 export const PARAM_SEPARATOR = '_NEXTSEP_'
 
 /**
+ * Internal separator inserted before a repeating (catch-all) parameter that
+ * directly follows an interception marker. It is followed by a synthetic `/`
+ * prefix, which is stripped together with the separator after compiling.
+ * It must not overlap with `PARAM_SEPARATOR`, so a param value that follows a
+ * `PARAM_SEPARATOR` can never be mistaken for it.
+ */
+const REPEAT_PARAM_SEPARATOR = '_NEXTREPEAT_'
+
+/**
  * Detects if a route pattern needs normalization for path-to-regexp compatibility.
  */
 export function hasAdjacentParameterIssues(route: string): boolean {
@@ -46,9 +55,18 @@ export function normalizeAdjacentParameters(route: string): string {
   let normalized = route
 
   // Handle interception route patterns: (.):param -> (.)_NEXTSEP_:param
+  //
+  // A repeating (catch-all) param also needs a `/` prefix: path-to-regexp
+  // rejects repeating a param without a prefix or suffix, and the prefix is
+  // what separates the repeated segments when compiling. A dedicated separator
+  // marks that synthetic `/`, so `stripNormalizedSeparators` removes only it:
+  // (.):param+ -> (.)_NEXTREPEAT_/:param+ -> compiles to (.)a/b
   normalized = normalized.replace(
     /(\([^)]*\)):([^/\s]+)/g,
-    `$1${PARAM_SEPARATOR}:$2`
+    (_, marker: string, param: string) =>
+      /[+*]$/.test(param)
+        ? `${marker}${REPEAT_PARAM_SEPARATOR}/:${param}`
+        : `${marker}${PARAM_SEPARATOR}:${param}`
   )
 
   // Handle other adjacent parameter patterns: :param1:param2 -> :param1_NEXTSEP_:param2
@@ -104,6 +122,8 @@ export function normalizeTokensForRegexp(tokens: Token[]): Token[] {
  *
  * Only removes separators in the specific contexts where they were inserted:
  * - After interception route markers: (.)_NEXTSEP_ -> (.)
+ * - Including the synthetic `/` prefix of a repeating param, so its first
+ *   segment follows the marker directly: (.)_NEXTREPEAT_/a/b -> (.)a/b
  *
  * This targeted approach ensures we don't accidentally remove the separator
  * from legitimate user content.
@@ -111,8 +131,14 @@ export function normalizeTokensForRegexp(tokens: Token[]): Token[] {
 export function stripNormalizedSeparators(pathname: string): string {
   // Remove separator after interception route markers
   // Pattern: (.)_NEXTSEP_ -> (.), (..)_NEXTSEP_ -> (..), etc.
-  // The separator appears after the closing paren of interception markers
-  return pathname.replace(new RegExp(`\\)${PARAM_SEPARATOR}`, 'g'), ')')
+  // The separator appears after the closing paren of interception markers.
+  // The repeating-param separator is removed first, together with the `/` it
+  // was inserted with. That `/` is missing when an optional catch-all is
+  // empty; since a catch-all is the last segment, nothing else can follow.
+  // Slashes in param values are kept.
+  return pathname
+    .replace(new RegExp(`\\)${REPEAT_PARAM_SEPARATOR}/?`, 'g'), ')')
+    .replace(new RegExp(`\\)${PARAM_SEPARATOR}`, 'g'), ')')
 }
 
 /**
