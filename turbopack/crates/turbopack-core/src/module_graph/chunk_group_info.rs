@@ -336,6 +336,7 @@ async fn chunk_group_ident(
         ChunkGroupKey::Collected(module) => {
             (rcstr!("collected"), std::slice::from_ref(module), None)
         }
+        ChunkGroupKey::Worker(module) => (rcstr!("worker"), std::slice::from_ref(module), None),
     };
     if modules.is_empty() && parent.is_none() {
         bail!("a {kind} chunk group needs an entry or a parent");
