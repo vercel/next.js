@@ -2311,19 +2311,19 @@ function getTargetInstForChangeEvent(domEventName, targetInst) {
 }
 var isInputEventSupported = !1;
 if (canUseDOM) {
-  var JSCompiler_inline_result$jscomp$364;
+  var JSCompiler_inline_result$jscomp$366;
   if (canUseDOM) {
-    var isSupported$jscomp$inline_517 = "oninput" in document;
-    if (!isSupported$jscomp$inline_517) {
-      var element$jscomp$inline_518 = document.createElement("div");
-      element$jscomp$inline_518.setAttribute("oninput", "return;");
-      isSupported$jscomp$inline_517 =
-        "function" === typeof element$jscomp$inline_518.oninput;
+    var isSupported$jscomp$inline_519 = "oninput" in document;
+    if (!isSupported$jscomp$inline_519) {
+      var element$jscomp$inline_520 = document.createElement("div");
+      element$jscomp$inline_520.setAttribute("oninput", "return;");
+      isSupported$jscomp$inline_519 =
+        "function" === typeof element$jscomp$inline_520.oninput;
     }
-    JSCompiler_inline_result$jscomp$364 = isSupported$jscomp$inline_517;
-  } else JSCompiler_inline_result$jscomp$364 = !1;
+    JSCompiler_inline_result$jscomp$366 = isSupported$jscomp$inline_519;
+  } else JSCompiler_inline_result$jscomp$366 = !1;
   isInputEventSupported =
-    JSCompiler_inline_result$jscomp$364 &&
+    JSCompiler_inline_result$jscomp$366 &&
     (!document.documentMode || 9 < document.documentMode);
 }
 function stopWatchingForValueChange() {
@@ -7075,6 +7075,13 @@ function updateSimpleMemoComponent(
     renderLanes
   );
 }
+function getPendingLanesOfHiddenChildren(current) {
+  var lanes = 0;
+  for (current = current.child; null !== current; )
+    (lanes = lanes | current.lanes | current.childLanes),
+      (current = current.sibling);
+  return lanes;
+}
 function updateOffscreenComponent(
   current,
   workInProgress,
@@ -7092,25 +7099,23 @@ function updateOffscreenComponent(
       _transitions: null
     });
   if ("hidden" === nextProps.mode) {
-    if (0 !== (workInProgress.flags & 128)) {
-      prevState =
-        null !== prevState ? prevState.baseLanes | renderLanes : renderLanes;
-      if (null !== current) {
-        nextProps = workInProgress.child = current.child;
-        for (nextChildren = 0; null !== nextProps; )
-          (nextChildren =
-            nextChildren | nextProps.lanes | nextProps.childLanes),
-            (nextProps = nextProps.sibling);
-        nextProps = nextChildren & ~prevState;
-      } else (nextProps = 0), (workInProgress.child = null);
-      return deferHiddenOffscreenComponent(
-        current,
-        workInProgress,
-        prevState,
-        renderLanes,
-        nextProps
+    if (0 !== (workInProgress.flags & 128))
+      return (
+        (nextProps =
+          null !== prevState ? prevState.baseLanes | renderLanes : renderLanes),
+        null !== current
+          ? ((workInProgress.child = current.child),
+            (nextChildren =
+              getPendingLanesOfHiddenChildren(current) & ~nextProps))
+          : ((nextChildren = 0), (workInProgress.child = null)),
+        deferHiddenOffscreenComponent(
+          current,
+          workInProgress,
+          nextProps,
+          renderLanes,
+          nextChildren
+        )
       );
-    }
     if (0 !== (renderLanes & 536870912))
       (workInProgress.memoizedState = { baseLanes: 0, cachePool: null }),
         null !== current &&
@@ -7124,13 +7129,19 @@ function updateOffscreenComponent(
         pushOffscreenSuspenseHandler(workInProgress);
     else
       return (
-        (nextProps = workInProgress.lanes = 536870912),
+        (workInProgress.lanes = 536870912),
+        (nextProps =
+          null !== prevState ? prevState.baseLanes | renderLanes : renderLanes),
+        (nextChildren = 536870912),
+        null !== current &&
+          ((prevState = getPendingLanesOfHiddenChildren(current) & ~nextProps),
+          (nextChildren |= prevState)),
         deferHiddenOffscreenComponent(
           current,
           workInProgress,
-          null !== prevState ? prevState.baseLanes | renderLanes : renderLanes,
+          nextProps,
           renderLanes,
-          nextProps
+          nextChildren
         )
       );
   } else
@@ -9527,6 +9538,37 @@ function completeWork(current, workInProgress, renderLanes) {
   }
   throw Error(formatProdErrorMessage(156, workInProgress.tag));
 }
+function transferRetryQueueToCapturingBoundary(unwoundBoundary) {
+  unwoundBoundary = unwoundBoundary.updateQueue;
+  if (null !== unwoundBoundary) {
+    var capturingBoundary = suspenseHandlerStackCursor.current;
+    if (null !== capturingBoundary && 0 !== (capturingBoundary.flags & 65536)) {
+      if (22 === capturingBoundary.tag) {
+        var offscreenQueue = capturingBoundary.updateQueue;
+        if (null === offscreenQueue) {
+          var capturingRetryQueue = new Set();
+          capturingBoundary.updateQueue = {
+            transitions: null,
+            markerInstances: null,
+            retryQueue: capturingRetryQueue
+          };
+        } else
+          (capturingRetryQueue = offscreenQueue.retryQueue),
+            null === capturingRetryQueue &&
+              ((capturingRetryQueue = new Set()),
+              (offscreenQueue.retryQueue = capturingRetryQueue));
+      } else
+        (capturingRetryQueue = capturingBoundary.updateQueue),
+          null === capturingRetryQueue &&
+            ((capturingRetryQueue = new Set()),
+            (capturingBoundary.updateQueue = capturingRetryQueue));
+      var targetRetryQueue = capturingRetryQueue;
+      unwoundBoundary.forEach(function (wakeable) {
+        targetRetryQueue.add(wakeable);
+      });
+    }
+  }
+}
 function unwindWork(current, workInProgress) {
   popTreeContext(workInProgress);
   switch (workInProgress.tag) {
@@ -9576,12 +9618,15 @@ function unwindWork(current, workInProgress) {
         resetHydrationState();
       }
       current = workInProgress.flags;
-      return current & 65536
-        ? ((workInProgress.flags = (current & -65537) | 128),
+      if (current & 65536)
+        return (
+          (workInProgress.flags = (current & -65537) | 128),
           0 !== (workInProgress.mode & 2) &&
             transferActualDuration(workInProgress),
-          workInProgress)
-        : null;
+          workInProgress
+        );
+      transferRetryQueueToCapturingBoundary(workInProgress);
+      return null;
     case 19:
       return (
         popSuspenseListContext(workInProgress),
@@ -15639,20 +15684,20 @@ function extractEvents$1(
   }
 }
 for (
-  var i$jscomp$inline_1961 = 0;
-  i$jscomp$inline_1961 < simpleEventPluginEvents.length;
-  i$jscomp$inline_1961++
+  var i$jscomp$inline_1972 = 0;
+  i$jscomp$inline_1972 < simpleEventPluginEvents.length;
+  i$jscomp$inline_1972++
 ) {
-  var eventName$jscomp$inline_1962 =
-      simpleEventPluginEvents[i$jscomp$inline_1961],
-    domEventName$jscomp$inline_1963 =
-      eventName$jscomp$inline_1962.toLowerCase(),
-    capitalizedEvent$jscomp$inline_1964 =
-      eventName$jscomp$inline_1962[0].toUpperCase() +
-      eventName$jscomp$inline_1962.slice(1);
+  var eventName$jscomp$inline_1973 =
+      simpleEventPluginEvents[i$jscomp$inline_1972],
+    domEventName$jscomp$inline_1974 =
+      eventName$jscomp$inline_1973.toLowerCase(),
+    capitalizedEvent$jscomp$inline_1975 =
+      eventName$jscomp$inline_1973[0].toUpperCase() +
+      eventName$jscomp$inline_1973.slice(1);
   registerSimpleEvent(
-    domEventName$jscomp$inline_1963,
-    "on" + capitalizedEvent$jscomp$inline_1964
+    domEventName$jscomp$inline_1974,
+    "on" + capitalizedEvent$jscomp$inline_1975
   );
 }
 registerSimpleEvent(ANIMATION_CANCEL, "onAnimationCancel");
@@ -20552,16 +20597,16 @@ ReactDOMHydrationRoot.prototype.unstable_scheduleHydration = function (target) {
     0 === i && attemptExplicitHydrationTarget(target);
   }
 };
-var isomorphicReactPackageVersion$jscomp$inline_2339 = React.version;
+var isomorphicReactPackageVersion$jscomp$inline_2350 = React.version;
 if (
-  "19.3.0-canary-a1612768-20261130" !==
-  isomorphicReactPackageVersion$jscomp$inline_2339
+  "19.3.0-canary-ce9bb343-20261207" !==
+  isomorphicReactPackageVersion$jscomp$inline_2350
 )
   throw Error(
     formatProdErrorMessage(
       527,
-      isomorphicReactPackageVersion$jscomp$inline_2339,
-      "19.3.0-canary-a1612768-20261130"
+      isomorphicReactPackageVersion$jscomp$inline_2350,
+      "19.3.0-canary-ce9bb343-20261207"
     )
   );
 ReactDOMSharedInternals.findDOMNode = function (componentOrElement) {
@@ -20581,24 +20626,24 @@ ReactDOMSharedInternals.findDOMNode = function (componentOrElement) {
     null === componentOrElement ? null : componentOrElement.stateNode;
   return componentOrElement;
 };
-var internals$jscomp$inline_2904 = {
+var internals$jscomp$inline_2915 = {
   bundleType: 0,
-  version: "19.3.0-canary-a1612768-20261130",
+  version: "19.3.0-canary-ce9bb343-20261207",
   rendererPackageName: "react-dom",
   currentDispatcherRef: ReactSharedInternals,
-  reconcilerVersion: "19.3.0-canary-a1612768-20261130"
+  reconcilerVersion: "19.3.0-canary-ce9bb343-20261207"
 };
 if ("undefined" !== typeof __REACT_DEVTOOLS_GLOBAL_HOOK__) {
-  var hook$jscomp$inline_2905 = __REACT_DEVTOOLS_GLOBAL_HOOK__;
+  var hook$jscomp$inline_2916 = __REACT_DEVTOOLS_GLOBAL_HOOK__;
   if (
-    !hook$jscomp$inline_2905.isDisabled &&
-    hook$jscomp$inline_2905.supportsFiber
+    !hook$jscomp$inline_2916.isDisabled &&
+    hook$jscomp$inline_2916.supportsFiber
   )
     try {
-      (rendererID = hook$jscomp$inline_2905.inject(
-        internals$jscomp$inline_2904
+      (rendererID = hook$jscomp$inline_2916.inject(
+        internals$jscomp$inline_2915
       )),
-        (injectedHook = hook$jscomp$inline_2905);
+        (injectedHook = hook$jscomp$inline_2916);
     } catch (err) {}
 }
 function getCrossOriginStringAs(as, input) {
@@ -20855,7 +20900,7 @@ exports.useFormState = function (action, initialState, permalink) {
 exports.useFormStatus = function () {
   return ReactSharedInternals.H.useHostTransitionStatus();
 };
-exports.version = "19.3.0-canary-a1612768-20261130";
+exports.version = "19.3.0-canary-ce9bb343-20261207";
 "undefined" !== typeof __REACT_DEVTOOLS_GLOBAL_HOOK__ &&
   "function" ===
     typeof __REACT_DEVTOOLS_GLOBAL_HOOK__.registerInternalModuleStop &&
