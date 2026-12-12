@@ -411,6 +411,30 @@ This can lead to subtle rendering differences when migrating from webpack to Tur
 
 Turbopack does not support webpack plugins. This affects third-party tools that rely on webpack's plugin system for integration. We do support [webpack loaders](/docs/app/api-reference/config/next-config-js/turbopack#configuring-webpack-loaders). If you depend on webpack plugins, you'll need to find Turbopack-compatible alternatives or continue using webpack until equivalent functionality is available.
 
+## Scope hoisting limitations
+
+In production builds, Turbopack [scope hoists](#configuration) modules by default: it merges modules into a shared scope to reduce bundle size and improve runtime performance.
+
+### Namespace member calls lose `this`
+
+When an exported function reads `this`, calling it through a namespace import passes the namespace object as `this`:
+
+```js filename="utils.js"
+export function getReceiver() {
+  return this
+}
+```
+
+```js filename="app.js"
+import * as utils from './utils'
+
+utils.getReceiver() // `this` should be the `utils` namespace object
+```
+
+If Turbopack merges `utils.js` into the same scope as `app.js`, the call becomes a plain `getReceiver()` call, and `this` is `undefined`. This also affects optional calls (`utils.getReceiver?.()`) and tagged templates (`` utils.tag`...` ``).
+
+Avoid relying on `this` in exported functions. Pass values as explicit arguments instead. If you can't change the code, disable scope hoisting with `experimental.turbopackScopeHoisting: false`.
+
 ## Unsupported and unplanned features
 
 Some features are not yet implemented or not planned:
