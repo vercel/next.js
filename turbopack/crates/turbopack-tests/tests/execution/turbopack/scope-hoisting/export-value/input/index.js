@@ -4,6 +4,7 @@ import esModuleValue, { a as esModuleA } from './esmodule-value.js'
 import * as esModuleNs from './esmodule-value.js'
 import contextValue from './context-value.js'
 import greet from './fn-value.js'
+import codegenValue from './codegen-value.js'
 import nested from './nested.js'
 import double from './double.js'
 import shadowed from './shadowed.js'
@@ -38,6 +39,15 @@ it('should merge modules with a single top-level export value statement', () => 
   expect(hasModuleFactory('esmodule-value.js')).toBe(false)
   expect(hasModuleFactory('context-value.js')).toBe(false)
   expect(hasModuleFactory('fn-value.js')).toBe(false)
+})
+
+it('should merge modules whose exported value is rewritten by code generation', async () => {
+  expect(codegenValue.dep).toEqual({ dep: true })
+  expect(codegenValue.dep).toBe(require('./codegen-dep.js'))
+  expect(codegenValue.resolved).toBe(require.resolve('./codegen-dep.js'))
+  const loaded = await codegenValue.load()
+  expect(loaded.default).toBe(codegenValue.dep)
+  expect(hasModuleFactory('codegen-value.js')).toBe(false)
 })
 
 it('should not merge other export value shapes', () => {

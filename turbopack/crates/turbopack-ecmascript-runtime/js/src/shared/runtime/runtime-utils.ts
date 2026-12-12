@@ -554,9 +554,9 @@ function dynamicExport(
 contextPrototype.j = dynamicExport
 
 /**
- * Exports a single value, like `export default value`: `require()` returns the value itself and
- * the ESM namespace has the value as `default` (regardless of `__esModule`), plus its properties
- * as named exports.
+ * Exports a single value, like `export default value`: `require()` returns the value itself (for
+ * async modules, a promise resolving to it) and the ESM namespace has the value as `default`
+ * (regardless of `__esModule`), plus its properties as named exports.
  */
 function exportValue(
   this: TurbopackBaseContext<Module>,
@@ -570,8 +570,8 @@ function exportValue(
     module = this.m
   }
   module.exports = value
-  // Assigned last: in async modules both properties share the async payload, which must be the
-  // namespace.
+  // Assigned last: in async modules both properties set the payload ESM imports resolve to, which
+  // must be the namespace (`require()` resolves to the value assigned to `module.exports`).
   module.namespaceObject = interopEsm(value, createNS(value))
 }
 contextPrototype.v = exportValue
