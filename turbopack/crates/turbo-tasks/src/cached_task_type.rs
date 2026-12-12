@@ -495,6 +495,7 @@ mod tests {
                 &into_task_fn(dummy_fn),
                 false,
                 false,
+                false,
             );
         };
         ($name:ident: $ty:ty) => {

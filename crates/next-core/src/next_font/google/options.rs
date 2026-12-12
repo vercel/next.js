@@ -37,7 +37,7 @@ impl NextFontGoogleOptions {
 
 #[turbo_tasks::value_impl]
 impl NextFontGoogleOptions {
-    #[turbo_tasks::function]
+    #[turbo_tasks::function(skip_cell_serialization)]
     pub fn new(options: NextFontGoogleOptions) -> Vc<NextFontGoogleOptions> {
         Self::cell(options)
     }
