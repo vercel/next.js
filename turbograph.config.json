@@ -1,0 +1,13 @@
+{
+  "rules": {
+    "next/no-dynamic-in-cache": "error",
+    "next/no-viewer-in-shared-cache": "error",
+    "next/no-update-tag-outside-action": "error",
+    "next/no-stale-result-after-revalidate-tag": "warn",
+    "next/no-unrendered-parallel-slot": "warn",
+    "next/no-dead-internal-request": "error",
+    "next/no-current-time-in-cache": "off",
+    "scope/no-over-suspension": "warn",
+    "flow/no-unguarded-sink": "error"
+  }
+}
