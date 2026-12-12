@@ -15,6 +15,7 @@
 const turbopackQueues = Symbol('turbopack queues')
 const turbopackExports = Symbol('turbopack exports')
 const turbopackError = Symbol('turbopack error')
+const turbopackRequireExports = Symbol('turbopack require exports')
 
 const enum QueueStatus {
   Unknown = -1,
@@ -36,6 +37,13 @@ type AsyncModuleExt = {
 }
 
 type AsyncModulePromise<T = Exports> = Promise<T> & AsyncModuleExt
+
+type AsyncModuleObject = Module & {
+  /**
+   * Returns the promise that `require()` of the async module resolves to (see `asyncModule`).
+   */
+  [turbopackRequireExports]?: () => AsyncModulePromise
+}
 
 function isPromise<T = any>(maybePromise: any): maybePromise is Promise<T> {
   return (
@@ -138,7 +146,24 @@ function asyncModule(
     },
   } satisfies AsyncModuleExt)
 
-  const attributes: PropertyDescriptor = {
+  // The value last assigned to `module.exports`. It is the ESM namespace, unless the module
+  // exports a single value (`exportValue`): then `require()` resolves to the value itself, while
+  // ESM imports resolve to the namespace.
+  let requireExports: Exports = module.exports
+  let requirePromise: AsyncModulePromise | undefined
+
+  Object.defineProperty(module, 'exports', {
+    get(): any {
+      return promise
+    },
+    set(v: any) {
+      if (v !== promise) {
+        requireExports = v
+        promise[turbopackExports] = v
+      }
+    },
+  })
+  Object.defineProperty(module, 'namespaceObject', {
     get(): any {
       return promise
     },
@@ -148,10 +173,26 @@ function asyncModule(
         promise[turbopackExports] = v
       }
     },
+  })
+  ;(module as AsyncModuleObject)[turbopackRequireExports] = () => {
+    if (!requirePromise) {
+      const derivedPromise: Promise<Exports> = promise.then(
+        () => requireExports
+      )
+      requirePromise = Object.assign(derivedPromise, {
+        [turbopackQueues]: (fn: (queue: AsyncQueue) => void) => {
+          promise[turbopackQueues](fn)
+          // The error is propagated through `turbopackError` to the dependent async module.
+          derivedPromise['catch'](() => {})
+        },
+      }) as AsyncModulePromise
+      Object.defineProperties(requirePromise, {
+        [turbopackExports]: { get: () => requireExports },
+        [turbopackError]: { get: () => promise[turbopackError] },
+      })
+    }
+    return requirePromise
   }
-
-  Object.defineProperty(module, 'exports', attributes)
-  Object.defineProperty(module, 'namespaceObject', attributes)
 
   function handleAsyncDependencies(deps: Dep[]) {
     const currentDeps = wrapDeps(deps)
@@ -200,3 +241,20 @@ function asyncModule(
   }
 }
 contextPrototype.a = asyncModule
+
+/**
+ * Replaces `commonJsRequire` when the module graph contains async modules: `require()` of an
+ * async module resolves to its `module.exports` rather than to its ESM namespace.
+ */
+function asyncModuleCommonJsRequire(
+  this: TurbopackBaseContext<Module>,
+  id: ModuleId
+): Exports {
+  const module = getOrInstantiateModuleFromParent(
+    id,
+    this.m
+  ) as AsyncModuleObject
+  const requireExports = module[turbopackRequireExports]
+  return requireExports ? requireExports() : module.exports
+}
+contextPrototype.r = asyncModuleCommonJsRequire

@@ -829,6 +829,7 @@ async fn analyze_ecmascript_module_internal(
 
     let EcmascriptExportsAnalysis {
         exports: _,
+        mergeable_export_value: _,
         import_references,
         esm_reexport_reference_idxs,
         esm_evaluation_reference_idxs,

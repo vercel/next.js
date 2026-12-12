@@ -73,7 +73,7 @@ use swc_core::{
     ecma::{
         ast::{
             self, CallExpr, Callee, Decl, EmptyStmt, Expr, ExprStmt, Id, Ident, ModuleItem,
-            Program, Script, SourceMapperExt, Stmt,
+            Program, Script, SourceMapperExt, Stmt, VarDecl, VarDeclKind, VarDeclarator,
         },
         codegen::{Emitter, text_writer::JsWriter},
         utils::StmtLikeInjector,
@@ -124,6 +124,7 @@ use crate::{
     code_gen::{CodeGeneration, CodeGenerationHoistedStmt, CodeGens, ModifiableAst},
     directive::parse_module_turbopack_directives,
     emit_options::EcmascriptEmitOptions,
+    magic_identifier::MAGIC_IDENTIFIER_DEFAULT_EXPORT_ATOM,
     merged_module::MergedEcmascriptModule,
     parse::{IdentCollector, ParseResult, generate_js_source_map, parse},
     path_visitor::{ApplyVisitors, Visitors},
@@ -131,11 +132,12 @@ use crate::{
         analyze_ecmascript_module,
         async_module::OptionAsyncModule,
         esm::{UrlRewriteBehavior, base::EsmAssetReferences, export},
-        exports::compute_ecmascript_module_exports,
+        exports::{compute_ecmascript_module_exports, find_export_value_statement},
     },
     side_effect_optimization::reference::EcmascriptModulePartReference,
     swc_comments::{CowComments, ImmutableComments, ReadOnlyComments},
     transform::{remove_directives, remove_shebang},
+    utils::module_id_to_lit,
 };
 pub use crate::{
     references::{AnalyzeEcmascriptModuleResult, TURBOPACK_HELPER},
@@ -1005,11 +1007,15 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleAsset {
 impl MergeableModule for EcmascriptModuleAsset {
     #[turbo_tasks::function]
     async fn is_mergeable(self: ResolvedVc<Self>) -> Result<Vc<bool>> {
-        if !matches!(
-            &*self.get_exports().await?,
-            EcmascriptExports::EsmExports(_)
-        ) {
-            return Ok(Vc::cell(false));
+        match &*self.get_exports().await? {
+            EcmascriptExports::EsmExports(_) => {}
+            // A single top-level `__turbopack_export_value__(expr)` is merged like
+            // `export default expr`.
+            EcmascriptExports::Value
+                if compute_ecmascript_module_exports(*self, None)
+                    .await?
+                    .mergeable_export_value => {}
+            _ => return Ok(Vc::cell(false)),
         }
 
         // A direct `eval` can access module bindings by name, which breaks when merging
@@ -1982,6 +1988,134 @@ struct ScopeHoistingOptions<'a> {
     modules: &'a FxIndexMap<ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>, MergeableModuleExposure>,
 }
 
+/// Lowers the single top-level `__turbopack_export_value__(expr);` statement of a merged module
+/// (see [`find_export_value_statement`]) like `export default expr`, to
+/// `const __TURBOPACK__default__export__ = expr;` followed by
+/// `__turbopack_export_value__(__TURBOPACK__default__export__, <module id>);`.
+///
+/// `default` imports from the other modules of the group bind to the declaration. The value is
+/// still registered under the module id, so `require()`, `import()` and the other imports, which
+/// use the runtime namespace, keep working.
+struct ExportValueLowering {
+    /// The span of the statement, which identifies it after the code generations.
+    span: Span,
+    module_id: ModuleId,
+    /// Whether `const` can be used, otherwise `var` is used (like for `export default`).
+    supports_block_scoping: bool,
+}
+
+impl ExportValueLowering {
+    async fn new(
+        program: &Program,
+        globals: &Globals,
+        eval_context: &EvalContext,
+        module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
+        chunking_context: Vc<Box<dyn ChunkingContext>>,
+    ) -> Result<Self> {
+        // Only modules with such a statement are mergeable.
+        let span = GLOBALS
+            .set(globals, || {
+                find_export_value_statement(program, eval_context.unresolved_mark)
+            })
+            .and_then(|index| match program {
+                Program::Module(module) => module.body.get(index).map(|item| item.span()),
+                Program::Script(script) => script.body.get(index).map(|stmt| stmt.span()),
+            })
+            .context("merged module without a top-level export value statement")?;
+        if span.is_dummy() {
+            bail!("the export value statement has no span");
+        }
+        Ok(Self {
+            span,
+            module_id: module.chunk_item_id(chunking_context).await?,
+            supports_block_scoping: *chunking_context
+                .environment()
+                .runtime_versions()
+                .supports_block_scoping()
+                .await?,
+        })
+    }
+
+    fn default_export_id() -> Id {
+        (
+            MAGIC_IDENTIFIER_DEFAULT_EXPORT_ATOM.clone(),
+            SyntaxContext::empty(),
+        )
+    }
+
+    fn apply(&self, program: &mut Program) -> Result<()> {
+        match program {
+            Program::Module(module) => {
+                let index = module
+                    .body
+                    .iter()
+                    .position(|item| item.span() == self.span)
+                    .context("export value statement not found")?;
+                let ModuleItem::Stmt(stmt) = &mut module.body[index] else {
+                    bail!("export value statement is not a statement");
+                };
+                let register = self.lower(stmt)?;
+                module.body.insert(index + 1, ModuleItem::Stmt(register));
+            }
+            Program::Script(script) => {
+                let index = script
+                    .body
+                    .iter()
+                    .position(|stmt| stmt.span() == self.span)
+                    .context("export value statement not found")?;
+                let register = self.lower(&mut script.body[index])?;
+                script.body.insert(index + 1, register);
+            }
+        }
+        Ok(())
+    }
+
+    /// Replaces `stmt` with the declaration and returns the registration statement.
+    fn lower(&self, stmt: &mut Stmt) -> Result<Stmt> {
+        let Stmt::Expr(ExprStmt { expr, .. }) = stmt else {
+            bail!("export value statement is not an expression statement");
+        };
+        let Expr::Call(CallExpr { callee, args, .. }) = &mut **expr else {
+            bail!("export value statement is not a call");
+        };
+        let [arg] = &mut args[..] else {
+            bail!("export value call must have a single argument");
+        };
+        let init = arg.expr.take();
+        let binding = Ident::from(Self::default_export_id());
+        let register = Stmt::Expr(ExprStmt {
+            span: DUMMY_SP,
+            expr: Box::new(Expr::Call(CallExpr {
+                span: DUMMY_SP,
+                callee: callee.take(),
+                args: vec![
+                    Expr::Ident(binding.clone()).into(),
+                    module_id_to_lit(&self.module_id).into(),
+                ],
+                ..Default::default()
+            })),
+        });
+
+        *stmt = Stmt::Decl(Decl::Var(Box::new(VarDecl {
+            span: self.span,
+            ctxt: Default::default(),
+            kind: if self.supports_block_scoping {
+                VarDeclKind::Const
+            } else {
+                VarDeclKind::Var
+            },
+            declare: false,
+            decls: vec![VarDeclarator {
+                span: DUMMY_SP,
+                name: binding.into(),
+                init: Some(init),
+                definite: false,
+            }],
+        })));
+        Ok(register)
+    }
+}
+
 async fn process_parse_result(
     parsed: Option<ResolvedVc<ParseResult>>,
     ident: Vc<AssetIdent>,
@@ -2015,23 +2149,41 @@ async fn process_parse_result(
                         options.unwrap().merged_code_gens(ctx, eval_context).await?;
 
                     let export_contexts = &eval_context.imports.exports_ids;
-                    let preserved_exports =
-                        match &*scope_hoisting_options.module.get_exports().await? {
-                            EcmascriptExports::EsmExports(exports) => exports
-                                .await?
-                                .exports
-                                .iter()
-                                .filter(|(_, e)| matches!(e, export::EsmExport::LocalBinding(_, _)))
-                                .map(|(name, e)| {
-                                    if let Some(((sym, ctxt), _)) = export_contexts.get(name) {
-                                        Ok((sym.clone(), *ctxt))
-                                    } else {
-                                        bail!("Couldn't find export {} for binding {:?}", name, e);
-                                    }
-                                })
-                                .collect::<Result<FxHashSet<_>>>()?,
-                            _ => Default::default(),
-                        };
+                    let exports = scope_hoisting_options.module.get_exports().await?;
+                    let export_value = if let EcmascriptExports::Value = &*exports {
+                        Some(
+                            ExportValueLowering::new(
+                                &program,
+                                globals,
+                                eval_context,
+                                scope_hoisting_options.module,
+                                *options.unwrap().chunking_context,
+                            )
+                            .await?,
+                        )
+                    } else {
+                        None
+                    };
+                    let preserved_exports = match &*exports {
+                        // `ExportValueLowering` declares the default export binding.
+                        EcmascriptExports::Value => {
+                            FxHashSet::from_iter([ExportValueLowering::default_export_id()])
+                        }
+                        EcmascriptExports::EsmExports(exports) => exports
+                            .await?
+                            .exports
+                            .iter()
+                            .filter(|(_, e)| matches!(e, export::EsmExport::LocalBinding(_, _)))
+                            .map(|(name, e)| {
+                                if let Some(((sym, ctxt), _)) = export_contexts.get(name) {
+                                    Ok((sym.clone(), *ctxt))
+                                } else {
+                                    bail!("Couldn't find export {} for binding {:?}", name, e);
+                                }
+                            })
+                            .collect::<Result<FxHashSet<_>>>()?,
+                        _ => Default::default(),
+                    };
 
                     let prepend_ident_comment = if emit_options.merged_module_comments {
                         Some(Comment {
@@ -2050,6 +2202,7 @@ async fn process_parse_result(
                             is_import_mark,
                             module_syntax_contexts_cache,
                             preserved_exports,
+                            export_value,
                         )),
                         prepend_ident_comment,
                     )
@@ -2070,6 +2223,11 @@ async fn process_parse_result(
                 ast_paths.as_deref().map(|p| &p.ast_paths),
                 &mut code_gens,
             );
+
+            // After the code generations, which address nodes inside of the statement by path.
+            if let Some((_, _, _, Some(export_value))) = &retain_syntax_context {
+                export_value.apply(&mut program)?;
+            }
 
             // The visitors in `code_gens` may still hold clones of these comments; `take_all`
             // moves the comments out instead of copying them.
@@ -2125,7 +2283,7 @@ async fn process_parse_result(
                     }
                 }
 
-                if let Some((is_import_mark, _, preserved_exports)) = &retain_syntax_context {
+                if let Some((is_import_mark, _, preserved_exports, _)) = &retain_syntax_context {
                     program.visit_mut_with(&mut hygiene_rename_only(
                         Some(top_level_mark),
                         *is_import_mark,
@@ -2189,8 +2347,18 @@ async fn process_parse_result(
                         .transpose()?,
                 ),
                 indent: emit_options.indent,
-                scope_hoisting_syntax_contexts: retain_syntax_context
-                    .map(|(_, ctxts, _)| (ctxts, eval_context.take_exports_ids())),
+                scope_hoisting_syntax_contexts: retain_syntax_context.map(
+                    |(_, ctxts, _, export_value)| {
+                        let mut exports_ids = eval_context.take_exports_ids();
+                        if let Some(export_value) = export_value {
+                            exports_ids.insert(
+                                rcstr!("default"),
+                                (ExportValueLowering::default_export_id(), export_value.span),
+                            );
+                        }
+                        (ctxts, exports_ids)
+                    },
+                ),
             })
         },
         async |parse_result| -> Result<CodeGenResult> {
