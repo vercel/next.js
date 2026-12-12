@@ -30,6 +30,8 @@ describe('adapter-config export', () => {
       'app/node-app/[slug]/page.tsx',
       'app/node-app/@dialog/default.tsx',
       'app/node-app/@dialog/[slug]/page.tsx',
+      'app/index/handler/route.ts',
+      'pages/index/[slug].tsx',
     ]
 
     for (const file of nonExportFiles) {
