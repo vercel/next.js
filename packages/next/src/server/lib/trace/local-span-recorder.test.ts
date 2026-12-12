@@ -7,6 +7,7 @@ import { setFlagsFromString } from 'node:v8'
 import { SpanStatusCode, trace } from 'next/dist/compiled/@opentelemetry/api'
 import {
   createLocalSpan,
+  createRecordingSpan,
   getLocalParentSpan,
   getOpenTelemetrySpan,
   traceLocalSpan,
@@ -254,6 +255,39 @@ describe('local recording span', () => {
         ],
       }),
     ])
+  })
+
+  it('forwards error details to the OpenTelemetry delegate', () => {
+    const delegate = Object.assign(
+      trace.wrapSpanContext({
+        traceId: '0123456789abcdef0123456789abcdef',
+        spanId: '0123456789abcdef',
+        traceFlags: 1,
+      }),
+      {
+        recordException: jest.fn(),
+        setAttribute: jest.fn(),
+        setStatus: jest.fn(),
+      }
+    )
+    const span = createRecordingSpan(
+      { name: 'delegated span', delegateSpan: delegate },
+      () => {}
+    )
+    const error = new TypeError('boom')
+
+    span.recordError(error)
+    span.end()
+
+    expect(delegate.recordException).toHaveBeenCalledWith(error, undefined)
+    expect(delegate.setAttribute).toHaveBeenCalledWith(
+      'error.type',
+      'TypeError'
+    )
+    expect(delegate.setStatus).toHaveBeenCalledWith({
+      code: SpanStatusCode.ERROR,
+      message: 'boom',
+    })
   })
 
   it('ends traced local spans and records thrown errors', async () => {
