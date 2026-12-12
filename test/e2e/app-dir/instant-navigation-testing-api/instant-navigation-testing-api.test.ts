@@ -313,4 +313,45 @@ describe('instant-navigation-testing-api', () => {
       'Dynamic content loaded'
     )
   })
+
+  it('runs a Server Action inside instant() and locks the navigation it starts', async () => {
+    const page = await openPage(next, '/server-action-page')
+    await page
+      .locator('[data-testid="server-action-title"]')
+      .waitFor({ state: 'visible' })
+
+    await instant(page, async () => {
+      const actionResponse = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'POST' &&
+          response.request().headers()['next-action'] !== undefined
+      )
+      await page.click('#submit-action')
+
+      // The action request must reach the Server Action and receive a Flight
+      // response, not the page's static HTML shell.
+      const response = await actionResponse
+      expect((await response.request().allHeaders())['cookie']).toContain(
+        'next-instant-navigation-testing='
+      )
+      expect(response.headers()['content-type']).toContain('text/x-component')
+
+      // The form only navigates after it receives the action's result, so
+      // seeing the target's loading shell proves the action completed. That
+      // navigation is still held by the lock: only the prefetched loading
+      // shell is shown.
+      const loadingShell = page.locator('[data-testid="loading-shell"]')
+      await loadingShell.waitFor({ state: 'visible' })
+      const dynamicContent = page.locator('[data-testid="dynamic-content"]')
+      expect(await dynamicContent.count()).toBe(0)
+    })
+
+    // After exiting the instant scope, the navigation completes.
+    const dynamicContent = page.locator('[data-testid="dynamic-content"]')
+    await dynamicContent.waitFor({ state: 'visible' })
+    expect(await dynamicContent.textContent()).toContain(
+      'Dynamic content loaded'
+    )
+    expect(new URL(page.url()).pathname).toBe('/target-page')
+  })
 })

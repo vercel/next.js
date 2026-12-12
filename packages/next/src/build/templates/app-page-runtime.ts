@@ -518,8 +518,13 @@ export function createAppPageEntrypoint({
     // - it's a prefetch RSC request — covers client-side prefetches
     // Regular RSC navigation requests proceed normally even during a locked
     // scope; blocking happens on the client side.
+    // Server Action requests are never test renders, even though fetch actions
+    // don't carry the RSC header: they must reach the action handler and return
+    // its response. Any navigation the action starts is still locked on the
+    // client.
     const isInstantNavigationTest =
       exposeTestingApi &&
+      !isPossibleServerAction &&
       typeof req.headers.cookie === 'string' &&
       req.headers.cookie.includes(NEXT_INSTANT_TEST_COOKIE + '=') &&
       (!isRSCRequestHeader(req.headers[RSC_HEADER]) ||
