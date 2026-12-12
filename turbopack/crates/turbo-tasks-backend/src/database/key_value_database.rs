@@ -61,7 +61,9 @@ impl KeySpace {
                 // TaskCache uses hash-based lookups with potential collisions.
                 kind: FamilyKind::MultiValue,
                 compression: Compression::Lz4,
-                key_hash: KeyHash::Xxh3,
+                // Keys are already 8-byte xxh3 hashes of the task type (`compute_task_type_hash`),
+                // so use them directly instead of hashing them again.
+                key_hash: KeyHash::PrehashedLeU64,
                 initial_shard_bits: ShardBits::new(0),
             },
         }

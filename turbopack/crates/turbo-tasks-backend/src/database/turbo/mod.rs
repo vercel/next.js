@@ -278,6 +278,11 @@ impl KeyBase for WriteBuffer<'_> {
     fn as_u32_le(&self) -> Option<u32> {
         <[u8; 4]>::try_from(&**self).ok().map(u32::from_le_bytes)
     }
+
+    #[inline]
+    fn prefix_u64_le(&self) -> u64 {
+        turbo_persistence::prefix_u64_le(self)
+    }
 }
 
 impl StoreKey for WriteBuffer<'_> {

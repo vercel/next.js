@@ -168,7 +168,7 @@ impl<const FAMILIES: usize> Default for DbConfig<FAMILIES> {
         Self::new()
     }
 }
-pub use key::{KeyBase, KeyHash, QueryKey, StoreKey, hash_key};
+pub use key::{KeyBase, KeyHash, QueryKey, StoreKey, hash_key, prefix_u64_le};
 pub use meta_file::MetaEntryFlags;
 pub use parallel_scheduler::{ParallelScheduler, SerialScheduler};
 pub use static_sorted_file::{
