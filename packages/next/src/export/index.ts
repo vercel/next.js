@@ -915,18 +915,6 @@ async function exportAppImpl(
         routesWithInstantValidation.add(route)
       }
     }
-
-    // Only the fallback phase consumes resume data from the parent. Keep
-    // every candidate for these pages so seed selection stays in input order.
-    if (finalPhaseExportPaths.length > 0) {
-      const pagesWithShells = new Set(
-        finalPhaseExportPaths.map(({ page }) => page)
-      )
-      for (const entry of initialPhaseExportPaths) {
-        if (pagesWithShells.has(entry.page))
-          entry._collectResumeDataCache = true
-      }
-    }
   } else {
     initialPhaseExportPaths = allExportPaths
   }

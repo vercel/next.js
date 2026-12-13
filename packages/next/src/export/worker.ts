@@ -396,8 +396,7 @@ async function exportPageImpl(
       fileWriter,
       sharedContext,
       routeMatch,
-      routeCache,
-      exportPath._collectResumeDataCache
+      routeCache
     )
   } else {
     const sharedContext: PagesSharedContext = {

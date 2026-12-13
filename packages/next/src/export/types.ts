@@ -21,8 +21,6 @@ import type { StaticGenerationPhase } from './static-generation-profile'
 
 export type ExportPathEntry = ExportPathMap[keyof ExportPathMap] & {
   path: string
-  /** A fallback shell for this page may need the initial render's cache. */
-  _collectResumeDataCache?: boolean
 }
 
 export interface ExportPagesInput {

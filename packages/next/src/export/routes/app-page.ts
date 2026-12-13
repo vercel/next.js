@@ -56,8 +56,7 @@ export async function exportAppPage(
   fileWriter: MultiFileWriter,
   sharedContext: AppSharedContext,
   routeMatch: RouteMatch,
-  routeCache?: RouteCacheMetadata,
-  collectResumeDataCache = false
+  routeCache?: RouteCacheMetadata
 ): Promise<ExportRouteResult> {
   const afterRunner = new AfterRunner()
 
@@ -251,8 +250,7 @@ export async function exportAppPage(
     )
 
     let serializedRenderResumeDataCache: string | undefined
-    // This copy is only for seeding fallback shells, not the postponed state on disk.
-    if (collectResumeDataCache && renderResumeDataCache) {
+    if (renderResumeDataCache) {
       serializedRenderResumeDataCache = await stringifyResumeDataCache(
         renderResumeDataCache,
         renderOpts.cacheComponents
