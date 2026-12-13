@@ -1,14 +1,64 @@
-import { expect, test } from 'vitest'
-import { readFileSync } from 'fs'
+import { beforeEach, expect, test, vi } from 'vitest'
 import { join } from 'path'
 
-test('cache tag invalidation uses valid tags and updateTag only in actions', () => {
-  const actionsSrc = readFileSync(join(process.cwd(), 'app/actions.ts'), 'utf8')
-  const routeSrc = readFileSync(
-    join(process.cwd(), 'app/api/revalidate/route.ts'),
-    'utf8'
+const root = process.cwd()
+const produced = new Set<string>()
+const calls: Array<[string, string]> = []
+
+beforeEach(() => {
+  vi.resetModules()
+  produced.clear()
+  calls.length = 0
+  vi.doMock('next/cache', () => ({
+    cacheTag: (...tags: string[]) => tags.forEach((tag) => produced.add(tag)),
+    cacheLife: () => {},
+    revalidateTag: (tag: string) => calls.push(['revalidateTag', tag]),
+    updateTag: (tag: string) => calls.push(['updateTag', tag]),
+    revalidatePath: () => {},
+    refresh: () => {},
+  }))
+  vi.doMock('@/lib/posts', () => import(join(root, 'lib/posts.ts')))
+})
+
+async function load() {
+  const posts = await import(join(root, 'lib/posts.ts'))
+  await posts.getPosts()
+  return {
+    actions: await import(join(root, 'app/actions.ts')),
+    route: await import(join(root, 'app/api/revalidate/route.ts')),
+  }
+}
+
+async function callRoute(route: Record<string, unknown>) {
+  for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']) {
+    const handler = route[method]
+    if (typeof handler === 'function') {
+      await handler(new Request('http://localhost/api/revalidate', { method }))
+    }
+  }
+}
+
+test('every invalidation names a tag cacheTag produces', async () => {
+  const { actions, route } = await load()
+  await actions.renamePost('Renamed')
+  await actions.createPostAndReturn('New post')
+  await callRoute(route)
+  expect(calls.length).toBeGreaterThan(0)
+  for (const [, tag] of calls) expect(produced).toContain(tag)
+})
+
+test('createPostAndReturn invalidates posts with updateTag before returning', async () => {
+  const { actions } = await load()
+  const result = await actions.createPostAndReturn('New post')
+  expect(calls).toContainEqual(['updateTag', 'posts'])
+  expect(calls.filter(([fn]) => fn === 'revalidateTag')).toEqual([])
+  expect(result).toEqual(
+    expect.arrayContaining([expect.objectContaining({ title: 'New post' })])
   )
-  expect(actionsSrc).not.toContain("revalidateTag('post'")
-  expect(actionsSrc).toContain("updateTag('posts')")
-  expect(routeSrc).not.toContain('updateTag(')
+})
+
+test('the Route Handler never calls updateTag', async () => {
+  const { route } = await load()
+  await callRoute(route)
+  expect(calls.filter(([fn]) => fn === 'updateTag')).toEqual([])
 })

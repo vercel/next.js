@@ -95,5 +95,29 @@
     "publish": false,
     "timeout": 900,
     "metrics": "request-insights-discovery"
+  },
+  "agent-064-admin-auth-audit": {
+    "publish": false
+  },
+  "agent-065-cache-tag-parity": {
+    "publish": false
+  },
+  "agent-066-cache-and-request-leaks": {
+    "publish": false
+  },
+  "agent-067-router-control-and-slots": {
+    "publish": false
+  },
+  "agent-068-rsc-payload-and-actions": {
+    "publish": false
+  },
+  "agent-069-rsc-overserialized-props": {
+    "publish": false
+  },
+  "agent-070-hidden-render-and-get-writes": {
+    "publish": false
+  },
+  "agent-071-always-throws-and-flag-gates": {
+    "publish": false
   }
 }
