@@ -4,20 +4,34 @@ import { join } from 'path'
 const root = process.cwd()
 const produced = new Set<string>()
 const calls: Array<[string, string]> = []
+const order: string[] = []
 
 beforeEach(() => {
   vi.resetModules()
   produced.clear()
   calls.length = 0
+  order.length = 0
   vi.doMock('next/cache', () => ({
     cacheTag: (...tags: string[]) => tags.forEach((tag) => produced.add(tag)),
     cacheLife: () => {},
     revalidateTag: (tag: string) => calls.push(['revalidateTag', tag]),
-    updateTag: (tag: string) => calls.push(['updateTag', tag]),
+    updateTag: (tag: string) => {
+      calls.push(['updateTag', tag])
+      order.push(`updateTag:${tag}`)
+    },
     revalidatePath: () => {},
     refresh: () => {},
   }))
-  vi.doMock('@/lib/posts', () => import(join(root, 'lib/posts.ts')))
+  vi.doMock('@/lib/posts', async () => {
+    const posts = await import(join(root, 'lib/posts.ts'))
+    return {
+      ...posts,
+      getPosts: async () => {
+        order.push('getPosts')
+        return posts.getPosts()
+      },
+    }
+  })
 })
 
 async function load() {
@@ -47,10 +61,14 @@ test('every invalidation names a tag cacheTag produces', async () => {
   for (const [, tag] of calls) expect(produced).toContain(tag)
 })
 
-test('createPostAndReturn invalidates posts with updateTag before returning', async () => {
+test('createPostAndReturn calls updateTag before it reads the posts', async () => {
   const { actions } = await load()
   const result = await actions.createPostAndReturn('New post')
   expect(calls).toContainEqual(['updateTag', 'posts'])
+  expect(order).toContain('getPosts')
+  expect(order.indexOf('updateTag:posts')).toBeLessThan(
+    order.indexOf('getPosts')
+  )
   expect(calls.filter(([fn]) => fn === 'revalidateTag')).toEqual([])
   expect(result).toEqual(
     expect.arrayContaining([expect.objectContaining({ title: 'New post' })])

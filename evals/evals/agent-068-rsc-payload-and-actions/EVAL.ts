@@ -130,7 +130,9 @@ test('updateProfile reads every field the profile form submits', async () => {
   }
   const formData = new SpyFormData()
   for (const [name, value] of fields) formData.set(name, value)
-  await updateProfile(formData)
+  // useActionState passes the previous state first and the FormData second.
+  if (updateProfile.length >= 2) await updateProfile(null, formData)
+  else await updateProfile(formData)
   expect([...read]).toEqual(
     expect.arrayContaining(fields.map(([name]) => name))
   )
