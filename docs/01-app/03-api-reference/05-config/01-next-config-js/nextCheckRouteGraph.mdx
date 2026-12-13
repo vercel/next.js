@@ -7,7 +7,7 @@ related:
     - app/api-reference/cli/next
 ---
 
-Enable `experimental.nextCheckRouteGraph` to include source locations for data reads and Suspense boundaries when you run [`next check` on a page](/docs/app/api-reference/cli/next#trace-a-route-to-its-source). The option defaults to `false`.
+Enable `experimental.nextCheckRouteGraph` to include source locations for data reads and Suspense boundaries when you run [`next check` on a page](/docs/app/api-reference/cli/next#next-check-options). The option defaults to `false`.
 
 ## Set up route tracing
 
@@ -60,6 +60,4 @@ Run the project’s CLI against a page that exists, replacing `/dashboard` with 
 pnpm exec next check /dashboard --json
 ```
 
-A successful trace includes the page file in `routes[].source.file` and any reported awaits and Suspense boundaries in `routes[].source.sites`. A passing HTTP status alone only confirms the runtime check. If the enabled integration cannot load the companion, read `sourceNote` for the reason. Use `--no-graph` to skip the trace for one invocation.
-
-For an app-wide check of cross-file relationships, run `pnpm exec next-route-graph audit` from the app directory. Only the CLI loads the engine.
+A successful trace includes the page file in `routes[].source.file` and up to four locations for awaits and Suspense boundaries in `routes[].source.sites`. The trace describes possible execution paths. Runtime diagnostics determine the command’s exit status. If the companion is unavailable, `sourceNote` explains why the trace is missing.
