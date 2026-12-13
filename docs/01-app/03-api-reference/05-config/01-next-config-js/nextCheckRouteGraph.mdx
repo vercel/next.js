@@ -1,0 +1,35 @@
+---
+title: nextCheckRouteGraph
+description: Use a project-installed Turbograph executable to show source locations for named pages in next check.
+version: experimental
+related:
+  links:
+    - app/api-reference/cli/next
+---
+
+Enable `experimental.nextCheckRouteGraph` to include source locations for data reads and Suspense boundaries when you run [`next check` on a page](/docs/app/api-reference/cli/next#trace-a-route-to-its-source). The option defaults to `false`.
+
+Add `@vercel/turbograph` as a development dependency of the project you want to check. The preview requires access to the [Turbograph repository and its platform-specific packages](https://github.com/vercel-labs/turbograph).
+
+```ts filename="next.config.ts" switcher
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  experimental: {
+    nextCheckRouteGraph: true,
+  },
+}
+
+export default nextConfig
+```
+
+```js filename="next.config.js" switcher
+/** @type {import('next').NextConfig} */
+module.exports = {
+  experimental: {
+    nextCheckRouteGraph: true,
+  },
+}
+```
+
+Run `next check /dashboard` to trace that page. Only the CLI loads the integration. The native executable stays in the project's development dependencies. Use `next check /dashboard --no-graph` to skip it for one invocation.

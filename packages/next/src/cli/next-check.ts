@@ -110,6 +110,7 @@ export async function nextCheck(
     )
   }
   const projectDir = getProjectDir(directory)
+  const config = await projectConfig(projectDir)
   let started: ChildProcess | undefined
   let devServerUrl = options.url
     ? parseUrl(options.url)
@@ -129,7 +130,12 @@ export async function nextCheck(
     devServerUrl = await waitForDevServer(projectDir, started)
   }
 
-  const pagesToTrace: RouteResult[] = []
+  const pagesToTrace: RouteResult[] | undefined =
+    config.experimental.nextCheckRouteGraph &&
+    !options.all &&
+    options.graph !== false
+      ? []
+      : undefined
   let result: CheckResult
   try {
     result = await checkRoutes(
@@ -144,25 +150,23 @@ export async function nextCheck(
     started?.kill()
   }
 
-  if (options.graph !== false && !options.all && pagesToTrace.length) {
+  if (pagesToTrace?.length) {
     try {
-      const { findTurbograph, attachRouteSource } = await import(
-        './next-check-route-source.js'
-      )
-      const binary = findTurbograph(projectDir)
-      if (binary) {
-        // An explicit URL can refer to a server running another project.
-        const local = options.url
-          ? await findDevServer(projectDir)
-          : devServerUrl
-        if (local && sameDevServer(local, devServerUrl)) {
-          result.sourceNote = await attachRouteSource(
-            projectDir,
-            binary,
-            pagesToTrace,
-            (await projectConfig(projectDir)).basePath
-          )
-        }
+      // An explicit URL can refer to a server running another project.
+      const local = options.url ? await findDevServer(projectDir) : devServerUrl
+      if (local && sameDevServer(local, devServerUrl)) {
+        const { findTurbograph, attachRouteSource } = await import(
+          './next-check-route-source.js'
+        )
+        const binary = findTurbograph(projectDir)
+        result.sourceNote = binary
+          ? await attachRouteSource(
+              projectDir,
+              binary,
+              pagesToTrace,
+              config.basePath
+            )
+          : 'Route source unavailable: could not find the native @vercel/turbograph executable for this platform.'
       }
     } catch (error) {
       result.sourceNote = `Route source unavailable: ${error instanceof Error ? error.message : String(error)}`
@@ -185,7 +189,7 @@ async function checkRoutes(
   distDir: string,
   /** `null`: not asked for. `undefined`: none found. */
   browser: string | null | undefined,
-  pagesToTrace: RouteResult[]
+  pagesToTrace?: RouteResult[]
 ): Promise<CheckResult> {
   const routes = only ?? (await listRoutes(devServerUrl))
   const request = async (pathname: string) => {
@@ -259,7 +263,7 @@ async function checkRoutes(
     // instead of reporting a page nobody looked at as passed.
     if (response?.location) result.redirect = response.location
     else if (response?.isPage && response.status !== 404)
-      pagesToTrace.push(result)
+      pagesToTrace?.push(result)
     results.push(result)
     requests.push({ result, started })
   }

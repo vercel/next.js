@@ -1,6 +1,9 @@
 /** @type {import('next').NextConfig} */
 module.exports = {
   cacheComponents: true,
+  experimental: {
+    nextCheckRouteGraph: process.env.NEXT_TEST_ROUTE_GRAPH === '1',
+  },
   async rewrites() {
     return [{ source: '/rewritten', destination: '/throws' }]
   },

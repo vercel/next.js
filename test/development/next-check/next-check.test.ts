@@ -73,13 +73,11 @@ describe('next check', () => {
     ])
   })
 
-  it('reports the normal JSON result when the graph package is absent', async () => {
-    const result = await next.runCommand([
-      'check',
-      '/streaming',
-      '--no-browser',
-      '--json',
-    ])
+  it('reports a missing graph package and preserves the runtime result when enabled', async () => {
+    const result = await next.runCommand(
+      ['check', '/streaming', '--no-browser', '--json'],
+      { env: { NEXT_TEST_ROUTE_GRAPH: '1' } }
+    )
 
     expect(result.code).toBe(0)
     expect(JSON.parse(result.cliOutput)).toEqual({
@@ -90,10 +88,11 @@ describe('next check', () => {
       configErrors: [],
       otherErrors: [],
       browser: 'skipped',
+      sourceNote: expect.stringContaining('@vercel/turbograph'),
     })
   })
 
-  it('adds installed graph output to an ordinary check', async () => {
+  it('traces with an installed graph package only when enabled', async () => {
     // Stand in for the separately distributed binary with a portable executable.
     // Only this invocation can resolve it. Node will execute the "query" fixture.
     const modules = await mkdtemp(path.join(tmpdir(), 'next-check-modules-'))
@@ -127,12 +126,20 @@ describe('next check', () => {
               .join(path.delimiter),
           }
           const args = ['check', '/streaming', '--no-browser', '--json']
-          const result = await next.runCommand(args, { env })
+          const disabled = await next.runCommand(args, { env })
+          expect(disabled.code).toBe(0)
+          expect(JSON.parse(disabled.stdout).routes[0]).not.toHaveProperty(
+            'source'
+          )
+          const enabledEnv = { ...env, NEXT_TEST_ROUTE_GRAPH: '1' }
+          const result = await next.runCommand(args, { env: enabledEnv })
           expect(result.code).toBe(0)
           expect(JSON.parse(result.stdout).routes[0].source.file).toBe(
             'app/streaming/page.tsx'
           )
-          const optOut = await next.runCommand([...args, '--no-graph'], { env })
+          const optOut = await next.runCommand([...args, '--no-graph'], {
+            env: enabledEnv,
+          })
           expect(optOut.code).toBe(0)
           expect(JSON.parse(optOut.stdout).routes[0]).not.toHaveProperty(
             'source'
