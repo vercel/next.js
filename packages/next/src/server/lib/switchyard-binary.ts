@@ -10,14 +10,38 @@ import { SWITCHYARD_BINARY_ENV } from './switchyard-env'
  *
  *   override  __NEXT_EXPERIMENTAL_SWITCHYARD_BINARY=<path>
  *             (tests, CI, local builds)
- *   bundled   dist/server/switchyard/switchyard-<os>-<arch>, built only when
+ *   bundled   dist/server/switchyard/switchyard-<os>-<arch>, built locally when
  *             `next` is built with NEXT_BUILD_SWITCHYARD=1
+ *   package   @next/swc-<platform>/switchyard-<os>-<arch>, published alongside
+ *             the platform's native SWC binary
  */
 export type SwitchyardBinary =
   | { source: 'override'; path: string }
   | { source: 'bundled'; path: string }
+  | { source: 'package'; path: string }
 
 const HOW_TO_GET_ONE = `Set ${SWITCHYARD_BINARY_ENV} to a switchyard build (\`go build\` in packages/next/src/server/switchyard), or build next with NEXT_BUILD_SWITCHYARD=1, which needs the Go version in that directory's go.mod.`
+
+function defaultResolvePackage(specifier: string): string | undefined {
+  try {
+    return require.resolve(specifier)
+  } catch {
+    return undefined
+  }
+}
+
+function swcPackageNames(
+  platform: NodeJS.Platform,
+  arch: string
+): readonly string[] {
+  if (platform === 'darwin') {
+    return [`@next/swc-darwin-${arch}`]
+  }
+  if (platform === 'linux') {
+    return [`@next/swc-linux-${arch}-gnu`, `@next/swc-linux-${arch}-musl`]
+  }
+  return []
+}
 
 export function findSwitchyardBinary(
   input: Readonly<{
@@ -25,6 +49,7 @@ export function findSwitchyardBinary(
     platform: NodeJS.Platform
     arch: string
     exists: (path: string) => boolean
+    resolvePackage?: (specifier: string) => string | undefined
   }>
 ): SwitchyardBinary | { error: string } {
   if (input.platform === 'win32') {
@@ -50,15 +75,26 @@ export function findSwitchyardBinary(
       error: `No Switchyard binary is available for ${input.platform}/${input.arch}. ${HOW_TO_GET_ONE}`,
     }
   }
-  const bundled = path.join(
-    __dirname,
-    '..',
-    'switchyard',
-    targets.binaryName.replace('{os}', input.platform).replace('{arch}', goarch)
-  )
-  return input.exists(bundled)
-    ? { source: 'bundled', path: bundled }
-    : {
-        error: `This build of Next.js is missing the Switchyard binary for ${input.platform}/${input.arch} (expected ${bundled}). ${HOW_TO_GET_ONE}`,
+  const binaryName = targets.binaryName
+    .replace('{os}', input.platform)
+    .replace('{arch}', goarch)
+  const bundled = path.join(__dirname, '..', 'switchyard', binaryName)
+  if (input.exists(bundled)) {
+    return { source: 'bundled', path: bundled }
+  }
+
+  const resolvePackage = input.resolvePackage ?? defaultResolvePackage
+  for (const pkg of swcPackageNames(input.platform, input.arch)) {
+    const pkgJson = resolvePackage(`${pkg}/package.json`)
+    if (pkgJson) {
+      const fromPkg = path.join(path.dirname(pkgJson), binaryName)
+      if (input.exists(fromPkg)) {
+        return { source: 'package', path: fromPkg }
       }
+    }
+  }
+
+  return {
+    error: `This build of Next.js is missing the Switchyard binary for ${input.platform}/${input.arch} (expected ${bundled} or in @next/swc-${input.platform}-${input.arch}*). ${HOW_TO_GET_ONE}`,
+  }
 }

@@ -2493,18 +2493,15 @@ export async function next_compile(task, opts) {
   )
 }
 
-// Switchyard, the Go server `next start` runs in front of Node with __NEXT_EXPERIMENTAL_SWITCHYARD=1
-// (src/server/switchyard, launched by src/server/lib/switchyard.ts). While it is
-// experimental, the binaries are built into dist/server/switchyard only with
+// Switchyard, the Go server `next start` runs in front of Node with
+// `--experimental-new-server` or `__NEXT_EXPERIMENTAL_SWITCHYARD=1`
+// (src/server/switchyard, launched by src/server/lib/switchyard.ts). Local
+// `next` builds only compile it into dist/server/switchyard with
 // NEXT_BUILD_SWITCHYARD=1 (named in src/server/lib/switchyard-env.ts), so
-// `next` doesn't grow and its build doesn't need Go. The launcher finds them
-// there, or wherever __NEXT_EXPERIMENTAL_SWITCHYARD_BINARY points
-// (src/server/lib/switchyard-binary.ts). Only this machine's binary is built: the
-// opt-in is for trying Switchyard locally, and nothing ships these files yet.
-// Shipping them would mean a release build that makes every target in
-// src/server/switchyard/targets.json (for example one npm package per platform,
-// as @next/swc-* does). The file names come from targets.json; the minimum
-// Go version from its go.mod.
+// local development doesn't need Go. Release builds cross-compile every target
+// in src/server/switchyard/targets.json via scripts/build-switchyard.js and
+// ship each binary inside the matching @next/swc-* platform package. The file
+// names come from targets.json; the minimum Go version from its go.mod.
 export async function switchyard(task, opts) {
   // switchyard-binary.ts reads this at runtime, with or without the binaries.
   await task
