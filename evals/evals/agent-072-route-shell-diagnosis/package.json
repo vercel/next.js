@@ -1,6 +1,7 @@
 {
   "name": "route-shell-diagnosis",
   "private": true,
+  "type": "module",
   "nextEval": {
     "routeGraph": true
   },
