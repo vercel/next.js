@@ -24,7 +24,8 @@
     "./next-cache-components-optimizer",
     "./next-dev-loop",
     "./next-partial-prefetching-adoption",
-    "./next-partial-prefetching-optimizer"
+    "./next-partial-prefetching-optimizer",
+    "./next-performance"
   ],
   "mcpServers": {
     "next-devtools": {
