@@ -1,5 +1,4 @@
 {
-  "audit": ["agent-072-route-shell-diagnosis"],
   "regression": [
     "agent-000-app-router-migration-simple",
     "agent-021-avoid-fetch-in-effect",

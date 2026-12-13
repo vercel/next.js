@@ -580,23 +580,12 @@ function main() {
       : availableVariants
   // Fixtures that install their own pinned app (such as Pokédex) do not use
   // the local package. Match installNextJs's root-package check before packing.
-  const manifests = (selectedEvals ?? listEvals()).map((name) =>
-    JSON.parse(
+  const needsLocalNext = (selectedEvals ?? listEvals()).some((name) => {
+    const pkg = JSON.parse(
       fs.readFileSync(path.join(FIXTURES_DIR, name, 'package.json'), 'utf8')
     )
-  )
-  const needsLocalNext = manifests.some(
-    (pkg) => pkg.dependencies?.next ?? pkg.devDependencies?.next
-  )
-  if (!argv.dry && manifests.some((pkg) => pkg.nextEval?.routeGraph)) {
-    const companion = path.join(ROOT, 'packages/next-route-graph')
-    if (!fs.existsSync(path.join(companion, 'dist/commands.js'))) {
-      throw new Error(
-        'Build the companion first with pnpm --filter @next/route-graph build'
-      )
-    }
-    packPackage(companion, path.join(TARBALL_DIR, 'next-route-graph.tgz'))
-  }
+    return Boolean(pkg.dependencies?.next ?? pkg.devDependencies?.next)
+  })
   if (argv.effortGate) {
     // writeAgentsMd skips non-Next fixtures, so agents-md would rerun baseline.
     const gateVariants = needsLocalNext

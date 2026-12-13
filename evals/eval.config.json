@@ -95,9 +95,5 @@
     "publish": false,
     "timeout": 900,
     "metrics": "request-insights-discovery"
-  },
-  "agent-072-route-shell-diagnosis": {
-    "publish": false,
-    "timeout": 900
   }
 }

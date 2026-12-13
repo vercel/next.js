@@ -162,7 +162,6 @@ export async function installPlaywright(sandbox: Sandbox): Promise<void> {
  */
 export async function prepareFixture(sandbox: Sandbox): Promise<void> {
   let pkg: {
-    nextEval?: { routeGraph?: boolean }
     scripts?: Record<string, string>
     dependencies?: { next?: string }
     devDependencies?: { next?: string }
@@ -180,11 +179,6 @@ export async function prepareFixture(sandbox: Sandbox): Promise<void> {
         'utf8'
       ),
     })
-  }
-
-  if (pkg.nextEval?.routeGraph) {
-    const { installRouteGraph } = await import('./install-route-graph.js')
-    await installRouteGraph(sandbox, REPO_ROOT)
   }
 
   if (!pkg.scripts?.['eval:setup']) return

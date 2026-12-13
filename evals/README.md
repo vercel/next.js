@@ -93,10 +93,6 @@ version. `baseline` skips this setup step. Both variants use the same prompt and
 model; agents can still discover docs or have `next dev` generate instructions
 during either trial.
 
-Build the companion with `pnpm --filter @next/route-graph build` before running the hosted `agent-072-route-shell-diagnosis` fixture. The runner packs the checkout’s companion once, installs it in every variant, and verifies that the trace includes the blocking board read and the jobs Suspense boundary before the agent starts.
-
-Run `pnpm eval agent-072-route-shell-diagnosis --runs 2` on the hosted runner. The baseline and bundled-docs variants use the same model and Next.js build. The grader checks the diagnosis and runtime evidence. The transcripts show whether an agent used a route trace to locate the blocking await.
-
 ### Evaluating a local skill
 
 Docs can link to a canonical skill, but an unmerged skill revision isn't part of the `next` package tarball. To compare the current checkout's skill with the baseline and bundled-docs variants, add the fixture to `evals/eval.config.json`:
