@@ -31,5 +31,15 @@
     "agent-051-prefetch-until-navigation",
     "agent-053-cache-components-url-shell",
     "agent-054-cache-components-empty-static-params"
+  ],
+  "audit": [
+    "agent-064-admin-auth-audit",
+    "agent-065-cache-tag-parity",
+    "agent-066-cache-and-request-leaks",
+    "agent-067-router-control-and-slots",
+    "agent-068-rsc-payload-and-actions",
+    "agent-069-rsc-overserialized-props",
+    "agent-070-hidden-render-and-get-writes",
+    "agent-071-always-throws-and-flag-gates"
   ]
 }
