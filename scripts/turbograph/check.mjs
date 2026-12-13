@@ -18,7 +18,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '../..')
-const sharedConfig = fs.readFileSync(path.join(repoRoot, 'turbograph.config.json'), 'utf8')
+const sharedConfig = fs.readFileSync(
+  path.join(repoRoot, 'turbograph.config.json'),
+  'utf8'
+)
 
 async function loadSdk() {
   if (process.env.TURBOGRAPH_SDK) {
@@ -44,8 +47,12 @@ function parseArgs(argv) {
 }
 
 function runOnProject(sdk, projectDir) {
-  const hasLocalConfig = fs.existsSync(path.join(projectDir, 'turbograph.config.json'))
-  const hasNodeModules = fs.existsSync(path.join(projectDir, 'node_modules', 'next'))
+  const hasLocalConfig = fs.existsSync(
+    path.join(projectDir, 'turbograph.config.json')
+  )
+  const hasNodeModules = fs.existsSync(
+    path.join(projectDir, 'node_modules', 'next')
+  )
   const graph = sdk.openGraph(projectDir, {
     allowMissingDeps: !hasNodeModules,
     config: hasLocalConfig ? undefined : sharedConfig,
@@ -80,7 +87,9 @@ for (const t of opts.targets) {
   dirs.push(path.resolve(process.cwd(), t))
 }
 if (dirs.length === 0) {
-  console.error('Usage: node scripts/turbograph/check.mjs <app-dir> | --instant-validation | --all-evals')
+  console.error(
+    'Usage: node scripts/turbograph/check.mjs <app-dir> | --instant-validation | --all-evals'
+  )
   process.exit(2)
 }
 
@@ -100,12 +109,18 @@ if (opts.json) {
 } else {
   for (const r of reports) {
     if (r.diagnostics.length === 0) continue
-    console.log(`\n${r.project} (${r.summary.errors} errors, ${r.summary.warnings} warnings)`)
+    console.log(
+      `\n${r.project} (${r.summary.errors} errors, ${r.summary.warnings} warnings)`
+    )
     for (const d of r.diagnostics) {
-      console.log(`  [${d.severity}] ${d.ruleId}  ${d.location.file}:${d.location.line}:${d.location.column}  ${d.message}`)
+      console.log(
+        `  [${d.severity}] ${d.ruleId}  ${d.location.file}:${d.location.line}:${d.location.column}  ${d.message}`
+      )
     }
   }
-  console.log(`\nTotal: ${totalErrors} errors, ${totalWarnings} warnings across ${reports.length} project(s)`)
+  console.log(
+    `\nTotal: ${totalErrors} errors, ${totalWarnings} warnings across ${reports.length} project(s)`
+  )
 }
 
 process.exit(totalErrors > 0 ? 1 : 0)
