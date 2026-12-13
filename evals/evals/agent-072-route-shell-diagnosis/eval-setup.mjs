@@ -1,6 +1,6 @@
 import { startNextServer } from './__agent_eval__/next-test-utils.mjs'
 import { execFileSync } from 'node:child_process'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 
 const server = await startNextServer({
   mode: 'dev',
@@ -33,6 +33,11 @@ if (
 ) {
   throw new Error(
     'The prepared dev server must return the real route trace for /dispatch.'
+  )
+}
+if (existsSync('AGENTS.md') || existsSync('CLAUDE.md')) {
+  throw new Error(
+    'Agent instructions must be installed by the selected variant.'
   )
 }
 const manifest = JSON.parse(readFileSync('package.json', 'utf8'))
