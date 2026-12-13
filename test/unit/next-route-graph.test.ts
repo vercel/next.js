@@ -4,8 +4,8 @@ import path from 'node:path'
 import {
   attachRouteSource,
   findTurbograph,
-} from '../../packages/next/src/cli/next-check-route-source'
-import type { RouteResult } from '../../packages/next/src/cli/next-check'
+} from 'next/dist/cli/next-check-route-source'
+import type { RouteResult } from 'next/dist/cli/next-check'
 
 const page = (route: string): RouteResult => ({
   route,
