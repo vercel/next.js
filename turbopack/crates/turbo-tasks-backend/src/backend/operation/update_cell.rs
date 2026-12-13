@@ -19,8 +19,27 @@ use crate::{
         },
         storage_schema::TaskStorageAccessors,
     },
-    data::CellRef,
+    data::{CellRef, KeyedDependentOrder},
 };
+
+/// The number of hashed keyed dependents (`cell_dependents_keyed`) above which keyed changes may
+/// switch the set to its sorted form. A smaller set is scanned in full (at most 1024 entries of
+/// 12 bytes).
+const SORTED_LOOKUP_THRESHOLD: usize = 1024;
+
+/// Whether a change of `changed_keys()` keys of a task with `entries` hashed keyed dependents is
+/// sparse: it looks up the dependents of each changed key in the sorted set (sorting the set on the
+/// second such change, see `update_cell`) instead of scanning the set. A lookup costs about
+/// `log2(entries)` steps per changed key, the scan one step per entry, so a change is only sparse
+/// when `changed_keys * ceil(log2(entries)) < entries`. `changed_keys` is only called for a set
+/// above [`SORTED_LOOKUP_THRESHOLD`].
+fn use_sorted_lookup(entries: usize, changed_keys: impl FnOnce() -> usize) -> bool {
+    if entries <= SORTED_LOOKUP_THRESHOLD {
+        return false;
+    }
+    let ceil_log2 = (usize::BITS - (entries - 1).leading_zeros()) as usize;
+    changed_keys().saturating_mul(ceil_log2) < entries
+}
 
 pub fn update_cell(
     task_id: TaskId,
@@ -132,32 +151,112 @@ pub fn update_cell(
                         .push(None);
                 }
             }
-            for (
-                CellRef {
-                    task: dependent_task,
-                    cell: dependent_cell,
-                },
-                key,
-            ) in task.iter_keyed_cell_dependents()
-            {
-                if dependent_cell != cell {
-                    continue;
+            // A large `cell_dependents_keyed` set that a sparse keyed change finds unchanged since
+            // the previous sparse keyed change (`cell_dependents_keyed_scanned`) is switched to an
+            // array sorted by cell and key (it stays sorted from then on), to visit only the
+            // dependents of the changed keys. The first sparse change since the set changed scans
+            // it and marks it, so a set that changes between keyed changes is never sorted. Other
+            // changes scan it and leave the mark as it is. A sorted set's unsorted elements (added
+            // or moved by changes) are sorted again before each lookup.
+            let sparse_change = updated_key_hashes_set
+                .as_ref()
+                .filter(|updated_key_hashes_set| {
+                    use_sorted_lookup(task.cell_dependents_keyed_len(), || {
+                        updated_key_hashes_set.len()
+                    })
+                });
+            let mut mark_scanned = false;
+            let sorted_lookup = match sparse_change {
+                Some(updated_key_hashes_set)
+                    if task
+                        .cell_dependents_keyed()
+                        .is_some_and(|dependents| dependents.is_sorted()) =>
+                {
+                    task.cell_dependents_keyed_make_sorted();
+                    Some(updated_key_hashes_set)
                 }
-                let affected = match key.kind() {
-                    // Hashed dependents: invalidate only when the changed sub-value (key)
-                    // matches.
-                    CellKeyKind::Hash(_) => updated_key_hashes_set
-                        .as_ref()
-                        .is_none_or(|set| set.contains(&key)),
-                    // Provisional `keyed_reader()` / `lazy_reader()` read dependents: always
-                    // invalidate, like keyless dependents.
-                    CellKeyKind::Provisional(_) => true,
-                };
-                if affected {
-                    dependent_tasks
-                        .entry(dependent_task)
-                        .or_default()
-                        .push(Some(key));
+                Some(updated_key_hashes_set) if task.is_cell_dependents_keyed_scanned() => {
+                    task.cell_dependents_keyed_make_sorted();
+                    task.clear_cell_dependents_keyed_scanned();
+                    Some(updated_key_hashes_set)
+                }
+                Some(_) => {
+                    mark_scanned = true;
+                    None
+                }
+                None => None,
+            };
+            if let Some(updated_key_hashes_set) = sorted_lookup {
+                let dependents = task
+                    .cell_dependents_keyed()
+                    .expect("a large set is allocated");
+                // Hashed dependents: invalidate only when the changed sub-value (key) matches.
+                for &key in updated_key_hashes_set.iter() {
+                    let (from, to) = KeyedDependentOrder::dependents_of(cell, key);
+                    for &(
+                        CellRef {
+                            task: dependent_task,
+                            ..
+                        },
+                        key,
+                    ) in dependents
+                        .sorted_range(from, to)
+                        .expect("the set is sorted, without unsorted elements")
+                    {
+                        dependent_tasks
+                            .entry(dependent_task)
+                            .or_default()
+                            .push(Some(key));
+                    }
+                }
+                // Provisional `keyed_reader()` / `lazy_reader()` read dependents: always
+                // invalidate, like keyless dependents.
+                for (
+                    CellRef {
+                        task: dependent_task,
+                        cell: dependent_cell,
+                    },
+                    key,
+                ) in task.iter_cell_dependents_provisional()
+                {
+                    if dependent_cell == cell {
+                        dependent_tasks
+                            .entry(dependent_task)
+                            .or_default()
+                            .push(Some(key));
+                    }
+                }
+            } else {
+                for (
+                    CellRef {
+                        task: dependent_task,
+                        cell: dependent_cell,
+                    },
+                    key,
+                ) in task.iter_keyed_cell_dependents()
+                {
+                    if dependent_cell != cell {
+                        continue;
+                    }
+                    let affected = match key.kind() {
+                        // Hashed dependents: invalidate only when the changed sub-value (key)
+                        // matches.
+                        CellKeyKind::Hash(_) => updated_key_hashes_set
+                            .as_ref()
+                            .is_none_or(|set| set.contains(&key)),
+                        // Provisional `keyed_reader()` / `lazy_reader()` read dependents: always
+                        // invalidate, like keyless dependents.
+                        CellKeyKind::Provisional(_) => true,
+                    };
+                    if affected {
+                        dependent_tasks
+                            .entry(dependent_task)
+                            .or_default()
+                            .push(Some(key));
+                    }
+                }
+                if mark_scanned {
+                    task.mark_cell_dependents_keyed_scanned();
                 }
             }
         }

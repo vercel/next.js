@@ -2182,6 +2182,7 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
     let set_name = field.prefixed_ident("set");
     let has_name = field.suffixed_ident("contains");
     let inflate_name = field.suffixed_ident("inflate");
+    let make_sorted_name = field.suffixed_ident("make_sorted");
     let iter_name = field.iter_ident();
     let len_name = field.len_ident();
     let is_empty_name = field.is_empty_ident();
@@ -2207,6 +2208,29 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
         } else {
             quote! { #mut_expr.inflate() }
         };
+        let make_sorted_fn = if edge_set_has_order(field_type) {
+            let make_sorted_body = if is_option {
+                let extractor = field.lazy_extractor_closure();
+                quote! {
+                    if let Some((idx, _)) = self.typed().find_lazy_ref(#extractor) {
+                        self.typed_mut().lazy_at_mut(idx, #extractor).make_sorted();
+                    }
+                }
+            } else {
+                quote! { #mut_expr.make_sorted() }
+            };
+            quote! {
+                #[doc = "Switches the set to its sorted form (or sorts its unsorted elements again),"]
+                #[doc = "for range queries by its order. It stays sorted until it is cleared."]
+                #[doc = "Untracked: the contents don't change."]
+                fn #make_sorted_name(&mut self) {
+                    #check_access
+                    #make_sorted_body
+                }
+            }
+        } else {
+            quote! {}
+        };
         quote! {
             #[doc = "Switches a large set to a hash table ahead of a run of lookups. Inserts and"]
             #[doc = "removals do this themselves. Untracked: the contents don't change."]
@@ -2214,6 +2238,8 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
                 #check_access
                 #inflate_body
             }
+
+            #make_sorted_fn
         }
     } else {
         quote! {}
@@ -3626,6 +3652,19 @@ fn is_edge_set(ty: &Type) -> bool {
         && let Some(segment) = type_path.path.segments.last()
     {
         segment.ident == "EdgeSet"
+    } else {
+        false
+    }
+}
+
+/// Whether an `EdgeSet<T, INLINE, O>` type names its `EdgeOrder` (`O`), so it can be sorted.
+fn edge_set_has_order(ty: &Type) -> bool {
+    if let Type::Path(type_path) = ty
+        && let Some(segment) = type_path.path.segments.last()
+        && segment.ident == "EdgeSet"
+        && let syn::PathArguments::AngleBracketed(args) = &segment.arguments
+    {
+        args.args.len() >= 3
     } else {
         false
     }
