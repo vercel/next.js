@@ -71,7 +71,7 @@ This shows that `generateMetadata` blocked the response while waiting on `/metad
 
 When part of a span bar is not covered by a child span, that unattributed time belongs to its nearest visible parent. Turn on **Verbose traces** in the Request Insights settings menu (the gear icon) to show framework spans hidden by default.
 
-If the timeline points to a delay during page rendering, a route trace can help you find the code to inspect. With tracing enabled, run `next check /reports --json` and look at `routes[].source.sites` for an `await` that delays rendering the page’s Suspense fallback. After editing, repeat the request and compare its render span in Request Insights. [Set up route tracing](/docs/app/api-reference/config/next-config-js/nextCheckRouteGraph#set-up-route-tracing).
+If the timeline points to a delay during page rendering, a route trace can help you find the code to inspect. With `@next/route-graph` installed, run `next check /reports --analyze --json` and look at `routes[].source.sites` for an `await` that delays rendering the page’s Suspense fallback. After editing, repeat the request and compare its render span in Request Insights. [Set up route tracing](/docs/app/api-reference/config/next-config-js/nextCheckRouteGraph#set-up-route-tracing).
 
 ## CLI for scripts and coding agents
 

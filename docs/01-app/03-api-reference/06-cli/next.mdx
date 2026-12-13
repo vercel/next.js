@@ -225,7 +225,7 @@ next check /dashboard /settings
 
 Use `next check` on changed routes as you iterate. Use `next build` when you need to check the whole application in production mode.
 
-When [route tracing](/docs/app/api-reference/config/next-config-js/nextCheckRouteGraph) is enabled, `--json` includes source locations in `routes[].source` for named pages. Use `--no-graph` to skip tracing. `--all` skips it automatically.
+With [`@next/route-graph` installed](/docs/app/api-reference/config/next-config-js/nextCheckRouteGraph#set-up-route-tracing), run `next check /dashboard --analyze` to trace data reads and Suspense boundaries. Add `--json` to get source locations in `routes[].source`. You can also enable tracing by default for named pages in your Next.js config.
 
 The following options are available for the `next check` command:
 
@@ -235,7 +235,8 @@ The following options are available for the `next check` command:
 | `[routes...]`  | Paths to check, such as `/dashboard`.                                                                                                                               |
 | `[directory]`  | The directory of the application. If not provided, the current directory will be used.                                                                              |
 | `--all`        | Checks every route. This compiles every route in development, which is slow and uses a lot of memory in a large application. Prefer passing the routes you changed. |
-| `--no-graph`   | Skips tracing source locations for the named pages.                                                                                                                 |
+| `--analyze`    | Traces source locations for the named pages using `@next/route-graph`.                                                                                              |
+| `--no-graph`   | Skips route tracing enabled in the Next.js config.                                                                                                                  |
 | `--no-browser` | Skips loading each route in a headless browser.                                                                                                                     |
 | `--json`       | Outputs the result as JSON.                                                                                                                                         |
 | `--url <url>`  | The URL of the development server to check. By default, the project's server is discovered.                                                                         |

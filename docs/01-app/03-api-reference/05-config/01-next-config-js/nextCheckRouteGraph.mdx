@@ -29,7 +29,7 @@ yarn add -D @next/route-graph
 bun add -D @next/route-graph
 ```
 
-Enable the flag in the app’s existing configuration.
+Once the package is installed, run `next check /dashboard --analyze` for a one-off trace. To trace named pages by default, enable the flag in the app’s existing configuration.
 
 ```ts filename="next.config.ts" switcher
 import type { NextConfig } from 'next'
@@ -57,7 +57,7 @@ module.exports = {
 Run the project’s CLI against a page that exists, replacing `/dashboard` with its URL path.
 
 ```bash filename="Terminal"
-pnpm exec next check /dashboard --json
+pnpm exec next check /dashboard --analyze --json
 ```
 
 A successful trace includes the page file in `routes[].source.file` and up to four locations for awaits and Suspense boundaries in `routes[].source.sites`. The trace describes possible execution paths. Runtime diagnostics determine the command’s exit status. If the companion is unavailable, `sourceNote` explains why the trace is missing.

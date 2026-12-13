@@ -23,6 +23,7 @@ import { printAndExit } from '../server/lib/utils'
 import { bold, green, red, yellow } from '../lib/picocolors'
 
 export type NextCheckOptions = {
+  analyze?: boolean
   graph?: boolean
   url?: string
   json?: boolean
@@ -131,7 +132,7 @@ export async function nextCheck(
   }
 
   const pagesToTrace: RouteResult[] | undefined =
-    config.experimental.nextCheckRouteGraph &&
+    (options.analyze || config.experimental.nextCheckRouteGraph) &&
     !options.all &&
     options.graph !== false
       ? []

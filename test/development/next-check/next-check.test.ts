@@ -111,6 +111,11 @@ describe('next check', () => {
       const disabled = await next.runCommand(args, { env })
       expect(disabled.code).toBe(0)
       expect(JSON.parse(disabled.stdout).routes[0]).not.toHaveProperty('source')
+      const analyzed = await next.runCommand([...args, '--analyze'], { env })
+      expect(analyzed.code).toBe(0)
+      expect(JSON.parse(analyzed.stdout).routes[0].source.file).toBe(
+        'app/streaming/page.tsx'
+      )
       const enabledEnv = { ...env, NEXT_TEST_ROUTE_GRAPH: '1' }
       const result = await next.runCommand(args, { env: enabledEnv })
       expect(result.code).toBe(0)
