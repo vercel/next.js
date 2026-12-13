@@ -4,9 +4,9 @@
  * `test/e2e/app-dir/instant-validation`, or all `evals/evals/agent-*` apps.
  *
  * Usage:
- *   node scripts/turbograph/check.mjs <app-dir> [--assume-cache-components] [--json]
+ *   node scripts/turbograph/check.mjs <app-dir> [--json]
  *   node scripts/turbograph/check.mjs --instant-validation [--json]
- *   node scripts/turbograph/check.mjs --all-evals [--assume-cache-components] [--json]
+ *   node scripts/turbograph/check.mjs --all-evals [--json]
  *
  * Env overrides:
  *   TURBOGRAPH_SDK        Path to @vercel/turbograph/sdk/index.mjs
@@ -15,12 +15,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { createNextRules } from './rules.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '../..')
-const configPath = path.join(repoRoot, 'turbograph.config.json')
-const sharedConfigObj = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+const sharedConfig = fs.readFileSync(path.join(repoRoot, 'turbograph.config.json'), 'utf8')
 
 async function loadSdk() {
   if (process.env.TURBOGRAPH_SDK) {
@@ -34,58 +32,27 @@ function parseArgs(argv) {
     targets: [],
     allEvals: false,
     instantValidation: false,
-    assumeCacheComponents: false,
     json: false,
   }
   for (const arg of argv) {
     if (arg === '--all-evals') opts.allEvals = true
     else if (arg === '--instant-validation') opts.instantValidation = true
-    else if (arg === '--assume-cache-components') opts.assumeCacheComponents = true
     else if (arg === '--json') opts.json = true
     else if (!arg.startsWith('-')) opts.targets.push(arg)
   }
   return opts
 }
 
-function loadMergedConfig(projectDir) {
-  const localPath = path.join(projectDir, 'turbograph.config.json')
-  if (!fs.existsSync(localPath)) {
-    return JSON.stringify(sharedConfigObj)
-  }
-  const localObj = JSON.parse(fs.readFileSync(localPath, 'utf8'))
-  const merged = {
-    ...sharedConfigObj,
-    ...localObj,
-    rules: {
-      ...(sharedConfigObj.rules || {}),
-      ...(localObj.rules || {}),
-    },
-  }
-  if (sharedConfigObj.families || localObj.families) {
-    merged.families = {
-      ...(sharedConfigObj.families || {}),
-      ...(localObj.families || {}),
-    }
-  }
-  return JSON.stringify(merged)
-}
-
-function runOnProject(sdk, projectDir, opts) {
-  const config = loadMergedConfig(projectDir)
+function runOnProject(sdk, projectDir) {
+  const hasLocalConfig = fs.existsSync(path.join(projectDir, 'turbograph.config.json'))
   const hasNodeModules = fs.existsSync(path.join(projectDir, 'node_modules', 'next'))
   const graph = sdk.openGraph(projectDir, {
     allowMissingDeps: !hasNodeModules,
-    config,
+    config: hasLocalConfig ? undefined : sharedConfig,
     libdir: process.env.TURBOGRAPH_TS_LIBDIR || undefined,
     noCache: true,
   })
-  const customRules = createNextRules(sdk.defineRule, projectDir, {
-    assumeCacheComponents: opts.assumeCacheComponents,
-  })
-  const result = graph.check({
-    config,
-    customRules,
-  })
+  const result = graph.check()
   return {
     project: path.relative(repoRoot, projectDir) || '.',
     summary: result.summary,
@@ -122,7 +89,7 @@ let totalErrors = 0
 let totalWarnings = 0
 
 for (const dir of dirs) {
-  const report = runOnProject(sdk, dir, opts)
+  const report = runOnProject(sdk, dir)
   reports.push(report)
   totalErrors += report.summary.errors
   totalWarnings += report.summary.warnings

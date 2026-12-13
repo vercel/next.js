@@ -1,11 +1,16 @@
 {
-  "families": {
-    "admin-auth": {
-      "entries": {
-        "roles": ["next-server-action", "next-route-handler"]
-      },
-      "guards": ["/lib/auth.ts#requireAdmin"],
-      "sinks": ["/lib/store.ts#writeRecord"]
+  "extends": "../../../turbograph.config.json",
+  "rules": {
+    "no-unguarded-sink": {
+      "families": {
+        "admin-auth": {
+          "entries": {
+            "roles": ["next-server-action", "next-route-handler"]
+          },
+          "guards": ["/lib/auth.ts#requireAdmin"],
+          "sinks": ["/lib/store.ts#writeRecord"]
+        }
+      }
     }
   }
 }

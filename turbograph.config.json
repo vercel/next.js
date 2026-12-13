@@ -8,6 +8,6 @@
     "next/no-dead-internal-request": "error",
     "next/no-current-time-in-cache": "off",
     "scope/no-over-suspension": "warn",
-    "flow/no-unguarded-sink": "error"
+    "no-unguarded-sink": "error"
   }
 }
