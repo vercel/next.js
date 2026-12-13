@@ -73,20 +73,13 @@ class FakeWorker {
             results: [],
             refused: input.submit.map((task) => task.id),
             status: {
-              workerId: this.workerId,
               running: 0,
               queued: 0,
               capacity: 0,
-              concurrency: 0,
               saturated: false,
-              eventLoopUtilization: 0,
               rss: 0,
               rawRss: 0,
-              heapUsed: 0,
-              heapLimit: 0,
               memoryUsage: 0,
-              memoryPerPage: undefined,
-              postGcFloor: undefined,
             },
           })
           return
@@ -106,7 +99,6 @@ class FakeWorker {
             liveRss: 200 * MB,
             heapLimit: 1000 * MB,
             postGcHeap: 100 * MB,
-            postGcFloor: 100 * MB,
             ...this.behavior.memory?.(),
           }),
           exportPage: async (task: AdaptiveTaskInput) => {

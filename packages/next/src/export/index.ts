@@ -719,6 +719,8 @@ async function exportAppImpl(
     phase: StaticGenerationPhase,
     renderResumeDataCachesByPage?: Record<string, string>
   ): Promise<ExportPagesResult> => {
+    if (exportPaths.length === 0) return []
+
     // The parent owns the trace writer and assigns span IDs across all slots.
     const recordPageTraces = (results: ExportPagesResult) => {
       for (const result of results) {
@@ -754,6 +756,26 @@ async function exportAppImpl(
       Math.ceil(exportPaths.length / minPageCountPerBatch)
     )
 
+    const workerInput = {
+      buildId,
+      deploymentId: nextConfig.deploymentId,
+      clientAssetToken: nextConfig.supportsImmutableAssets
+        ? ''
+        : nextConfig.deploymentId,
+      pagesDataDir,
+      renderOpts,
+      options,
+      dir,
+      distDir,
+      outDir: options.buildExport ? join(distDir, 'server', 'pages') : outDir,
+      nextConfig,
+      cacheHandler: nextConfig.cacheHandler,
+      cacheMaxMemorySize: nextConfig.cacheMaxMemorySize,
+      fetchCache: true,
+      fetchCacheKeyPrefix: nextConfig.experimental.fetchCacheKeyPrefix,
+      profileStaticGeneration,
+    }
+
     const exportBatch = async (batch: ExportPathEntry[]) => {
       // Only send the seeds this batch needs. Sending the whole map to
       // every worker can exceed the maximum IPC message size.
@@ -770,25 +792,9 @@ async function exportAppImpl(
       }
 
       const results = await worker.exportPages({
-        buildId,
-        deploymentId: nextConfig.deploymentId,
-        clientAssetToken: nextConfig.supportsImmutableAssets
-          ? ''
-          : nextConfig.deploymentId,
+        ...workerInput,
         exportPaths: batch,
-        pagesDataDir,
-        renderOpts,
-        options,
-        dir,
-        distDir,
-        outDir: options.buildExport ? join(distDir, 'server', 'pages') : outDir,
-        nextConfig,
-        cacheHandler: nextConfig.cacheHandler,
-        cacheMaxMemorySize: nextConfig.cacheMaxMemorySize,
-        fetchCache: true,
-        fetchCacheKeyPrefix: nextConfig.experimental.fetchCacheKeyPrefix,
         renderResumeDataCachesByPage: batchRenderResumeDataCaches,
-        profileStaticGeneration,
         phase,
       })
       recordPageTraces(results)
@@ -835,28 +841,7 @@ async function exportAppImpl(
         exportPaths,
         phase,
         sessionId,
-        session: {
-          buildId,
-          deploymentId: nextConfig.deploymentId,
-          clientAssetToken: nextConfig.supportsImmutableAssets
-            ? ''
-            : nextConfig.deploymentId,
-          pagesDataDir,
-          renderOpts,
-          options,
-          profileStaticGeneration,
-          dir,
-          distDir,
-          outDir: options.buildExport
-            ? join(distDir, 'server', 'pages')
-            : outDir,
-          nextConfig,
-          cacheHandler: nextConfig.cacheHandler,
-          cacheMaxMemorySize: nextConfig.cacheMaxMemorySize,
-          fetchCache: true,
-          fetchCacheKeyPrefix: nextConfig.experimental.fetchCacheKeyPrefix,
-          sessionId,
-        },
+        session: workerInput,
         renderResumeDataCachesByPage,
         getPageKey: getExportPathPageKey,
         // Fetch deduplication is process-local, so more workers than the
@@ -901,12 +886,6 @@ async function exportAppImpl(
       exportPaths.slice(i * pageCountPerBatch, (i + 1) * pageCountPerBatch)
     )
 
-    // Distribute remaining pages.
-    const remainingPages = exportPaths.slice(numWorkers * pageCountPerBatch)
-    remainingPages.forEach((page, index) => {
-      batches[index % batches.length].push(page)
-    })
-
     return (
       await Promise.all(batches.map((batch) => exportBatch(batch)))
     ).flat()
@@ -934,6 +913,18 @@ async function exportAppImpl(
       if (!routesWithInstantValidation.has(route)) {
         exportPath._runInstantValidation = true
         routesWithInstantValidation.add(route)
+      }
+    }
+
+    // Only the fallback phase consumes resume data from the parent. Keep
+    // every candidate for these pages so seed selection stays in input order.
+    if (finalPhaseExportPaths.length > 0) {
+      const pagesWithShells = new Set(
+        finalPhaseExportPaths.map(({ page }) => page)
+      )
+      for (const entry of initialPhaseExportPaths) {
+        if (pagesWithShells.has(entry.page))
+          entry._collectResumeDataCache = true
       }
     }
   } else {

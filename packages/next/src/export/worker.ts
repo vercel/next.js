@@ -86,51 +86,6 @@ import type {
 
 type IncrementalCacheOptions = Parameters<typeof createIncrementalCache>[0]
 
-/**
- * With `staticGenerationAdaptive`, pages arrive in many small steps. Keep one
- * incremental cache per worker for the whole session and phase, so the
- * in-memory fetch cache is shared by every page this worker renders in that
- * phase, as it was when each worker got one big batch.
- *
- * The cache is rebuilt when the session, the phase, or any cache option
- * changes, so nothing leaks between `exportApp` runs or between the initial
- * and final (fallback shell) phases.
- */
-let sharedIncrementalCache:
-  | {
-      key: string
-      cache: ReturnType<typeof createIncrementalCache>
-    }
-  | undefined
-
-function getSharedIncrementalCache(
-  scope: { sessionId: string | undefined; phase: string },
-  options: IncrementalCacheOptions
-): ReturnType<typeof createIncrementalCache> {
-  const key = JSON.stringify([
-    scope.sessionId,
-    scope.phase,
-    options.cacheHandler,
-    options.cacheMaxMemorySize,
-    options.fetchCacheKeyPrefix,
-    options.distDir,
-    options.dir,
-    options.flushToDisk,
-    options.cacheHandlers,
-  ])
-  if (sharedIncrementalCache?.key !== key) {
-    const cache = createIncrementalCache(options)
-    sharedIncrementalCache = { key, cache }
-    // Don't keep a failed creation around; the next call retries.
-    cache.catch(() => {
-      if (sharedIncrementalCache?.cache === cache) {
-        sharedIncrementalCache = undefined
-      }
-    })
-  }
-  return sharedIncrementalCache.cache
-}
-
 class TimeoutError extends Error {
   code = 'NEXT_EXPORT_TIMEOUT_ERROR'
 }
@@ -441,7 +396,8 @@ async function exportPageImpl(
       fileWriter,
       sharedContext,
       routeMatch,
-      routeCache
+      routeCache,
+      exportPath._collectResumeDataCache
     )
   } else {
     const sharedContext: PagesSharedContext = {
@@ -549,6 +505,23 @@ function getIncrementalCacheOptions(
     // changes to better support it
     flushToDisk: !hasNextSupport,
     cacheHandlers: input.nextConfig.cacheHandlers,
+  }
+}
+
+async function createPageContext(
+  input: AdaptiveSessionInput,
+  phase: StaticGenerationPhase,
+  profiler: ExportPageContext['profiler']
+): Promise<ExportPageContext> {
+  const incrementalCache = await createIncrementalCache(
+    getIncrementalCacheOptions(input)
+  )
+  profiler?.instrumentIncrementalCache(incrementalCache)
+  return {
+    input,
+    phase,
+    profiler,
+    renderOpts: { ...input.renderOpts, incrementalCache },
   }
 }
 
@@ -722,7 +695,6 @@ export async function exportPages(
   const {
     exportPaths,
     distDir,
-    renderOpts,
     nextConfig,
     renderResumeDataCachesByPage = {},
     phase = 'initial',
@@ -738,18 +710,9 @@ export async function exportPages(
   try {
     await prepareExportWorker(nextConfig)
 
-    // If the fetch cache was enabled, we need to create an incremental
-    // cache instance for this page.
-    const incrementalCache = await createIncrementalCache(
-      getIncrementalCacheOptions(input)
-    )
-
-    renderOpts.incrementalCache = incrementalCache
-    profiler?.instrumentIncrementalCache(incrementalCache)
-
+    const context = await createPageContext(input, phase, profiler)
     const maxConcurrency =
       nextConfig.experimental.staticGenerationMaxConcurrency ?? 8
-    const context: ExportPageContext = { input, renderOpts, phase, profiler }
     const retryCount = nextConfig.experimental.staticGenerationRetryCount ?? 1
     const exportOne = (exportPath: ExportPathEntry) =>
       exportPageWithRetry(
@@ -821,37 +784,23 @@ async function createAdaptiveSession(
   const profiler = input.profileStaticGeneration
     ? getStaticGenerationProfiler(true)
     : undefined
-  const incrementalCacheOptions = getIncrementalCacheOptions(input)
   const retryCount =
     input.nextConfig.experimental.staticGenerationRetryCount ?? 1
 
-  // One render options object per phase, each with that phase's cache.
+  // The session owns immutable cache options. Share creation across steps,
+  // but never share a cache between initial renders and fallback shells.
   let current:
-    | {
-        phase: StaticGenerationPhase
-        renderOpts: Promise<WorkerRenderOptsPartial>
-      }
+    | { phase: StaticGenerationPhase; context: Promise<ExportPageContext> }
     | undefined
-  const getRenderOpts = (phase: StaticGenerationPhase) => {
+  const getContext = (phase: StaticGenerationPhase) => {
     if (current?.phase !== phase) {
-      const entry: NonNullable<typeof current> = {
-        phase,
-        renderOpts: getSharedIncrementalCache(
-          { sessionId, phase },
-          incrementalCacheOptions
-        ).then((incrementalCache) => {
-          profiler?.instrumentIncrementalCache(incrementalCache)
-          return { ...input.renderOpts, incrementalCache }
-        }),
-      }
-      current = entry
-      // Like `getSharedIncrementalCache`, don't keep a failed creation
-      // around, so the next page retries it.
-      entry.renderOpts.catch(() => {
-        if (current === entry) current = undefined
+      const context = createPageContext(input, phase, profiler)
+      current = { phase, context }
+      context.catch(() => {
+        if (current?.context === context) current = undefined
       })
     }
-    return current.renderOpts
+    return current.context
   }
 
   const monitor = new MemoryMonitor()
@@ -862,9 +811,8 @@ async function createAdaptiveSession(
     readMemory: () => monitor.read(),
     exportPage: async (task) => {
       const phase = task.phase ?? 'initial'
-      const renderOpts = await getRenderOpts(phase)
       return exportPageWithRetry(
-        { input, renderOpts, phase, profiler },
+        await getContext(phase),
         task.exportPath,
         retryCount,
         task.renderResumeDataCache,
@@ -903,20 +851,13 @@ export async function exportPagesAdaptive(
         results: [],
         refused: step.submit.map((task) => task.id),
         status: {
-          workerId,
           running: 0,
           queued: 0,
           capacity: 0,
-          concurrency: 0,
           saturated: false,
-          eventLoopUtilization: 0,
           rss: 0,
-          rawRss: process.memoryUsage.rss(),
-          heapUsed: 0,
-          heapLimit: 0,
+          rawRss: isMainThread ? process.memoryUsage.rss() : 0,
           memoryUsage: 0,
-          memoryPerPage: undefined,
-          postGcFloor: undefined,
         },
       }
     }

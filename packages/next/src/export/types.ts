@@ -21,6 +21,8 @@ import type { StaticGenerationPhase } from './static-generation-profile'
 
 export type ExportPathEntry = ExportPathMap[keyof ExportPathMap] & {
   path: string
+  /** A fallback shell for this page may need the initial render's cache. */
+  _collectResumeDataCache?: boolean
 }
 
 export interface ExportPagesInput {
@@ -49,11 +51,6 @@ export interface ExportPagesInput {
   profileStaticGeneration: boolean
   /** Which static generation phase these pages belong to. */
   phase?: StaticGenerationPhase
-  /**
-   * Identifies one `exportApp` run. With `staticGenerationAdaptive`, workers
-   * keep their incremental cache across calls that share a session and phase.
-   */
-  sessionId?: string
   /** Why these pages were sent to this worker (for profiling). */
   placement?: string
 }
