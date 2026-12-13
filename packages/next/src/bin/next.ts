@@ -661,6 +661,36 @@ program
   .usage('[directory] [options]')
 
 program
+  .command('graph')
+  .description(
+    'Trace an App Router route through its source files with Turbograph.'
+  )
+  .argument(
+    '<route>',
+    'The route pathname or pattern, such as /dashboard or /blog/[slug].'
+  )
+  .argument(
+    '[directory]',
+    'The Next.js project directory. Defaults to the current directory.'
+  )
+  .option('--json', 'Print the Turbograph query result as JSON.')
+  .action(
+    async (
+      route: string,
+      directory: string | undefined,
+      options: { json?: boolean }
+    ) => {
+      const { nextGraph } = await import('../cli/next-graph.js')
+      try {
+        process.exitCode = nextGraph(route, directory, Boolean(options.json))
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : error)
+        process.exitCode = 1
+      }
+    }
+  )
+
+program
   .command('check')
   .description(
     'Requests the given routes from the dev server and a headless browser, and reports the errors of each.'
@@ -670,7 +700,6 @@ program
     '--all',
     'Checks every route. This compiles every route in development, which is slow and uses a lot of memory in a large application.'
   )
-  .option('--no-graph', 'Skip the optional Turbograph route trace.')
   .option('--url <url>', 'Override automatic dev server discovery.')
   .option('--json', 'Output the result as JSON.')
   .option(

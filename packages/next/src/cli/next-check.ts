@@ -10,8 +10,6 @@ import {
 import os from 'os'
 import { spawn, type ChildProcess } from 'child_process'
 import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
-import type { RouteSource } from './next-check-route-source'
-import type { NextConfigComplete } from '../server/config-shared'
 import { getProjectDir } from '../lib/get-project-dir'
 import {
   PHASE_DEVELOPMENT_SERVER,
@@ -23,7 +21,6 @@ import { printAndExit } from '../server/lib/utils'
 import { bold, green, red, yellow } from '../lib/picocolors'
 
 export type NextCheckOptions = {
-  graph?: boolean
   url?: string
   json?: boolean
   browser?: boolean
@@ -51,8 +48,7 @@ type ErrorsOutput = {
   }[]
 }
 
-export type RouteResult = {
-  source?: RouteSource
+type RouteResult = {
   route: string
   /** The path requested for a dynamic route. */
   path?: string
@@ -77,7 +73,6 @@ export type CheckResult = {
   otherErrors: { name: string; message: string }[]
   /** `not found`: no browser to load the pages in. */
   browser: 'checked' | 'skipped' | 'not found'
-  sourceNote?: string
 }
 
 const DEV_SERVER_DISCOVERY_TIMEOUT_MS = 1000
@@ -129,7 +124,6 @@ export async function nextCheck(
     devServerUrl = await waitForDevServer(projectDir, started)
   }
 
-  const pagesToTrace: RouteResult[] = []
   let result: CheckResult
   try {
     result = await checkRoutes(
@@ -137,36 +131,10 @@ export async function nextCheck(
       options.all ? undefined : routes,
       started ? 'started' : 'running',
       path.dirname(await lockfilePath(projectDir)),
-      options.browser === false ? null : findBrowser(projectDir),
-      pagesToTrace
+      options.browser === false ? null : findBrowser(projectDir)
     )
   } finally {
     started?.kill()
-  }
-
-  if (options.graph !== false && !options.all && pagesToTrace.length) {
-    try {
-      const { findTurbograph, attachRouteSource } = await import(
-        './next-check-route-source.js'
-      )
-      const binary = findTurbograph(projectDir)
-      if (binary) {
-        // An explicit URL can refer to a server running another project.
-        const local = options.url
-          ? await findDevServer(projectDir)
-          : devServerUrl
-        if (local && sameDevServer(local, devServerUrl)) {
-          result.sourceNote = await attachRouteSource(
-            projectDir,
-            binary,
-            pagesToTrace,
-            (await projectConfig(projectDir)).basePath
-          )
-        }
-      }
-    } catch (error) {
-      result.sourceNote = `Route source unavailable: ${error instanceof Error ? error.message : String(error)}`
-    }
   }
 
   if (options.json) {
@@ -184,8 +152,7 @@ async function checkRoutes(
   devServer: CheckResult['devServer'],
   distDir: string,
   /** `null`: not asked for. `undefined`: none found. */
-  browser: string | null | undefined,
-  pagesToTrace: RouteResult[]
+  browser: string | null | undefined
 ): Promise<CheckResult> {
   const routes = only ?? (await listRoutes(devServerUrl))
   const request = async (pathname: string) => {
@@ -205,9 +172,7 @@ async function checkRoutes(
           response.status >= 300 && response.status < 400
             ? response.headers.get('location')
             : null
-        const isPage =
-          response.headers.get('content-type')?.split(';')[0] === 'text/html'
-        return { status: response.status, location, isPage }
+        return { status: response.status, location }
       },
       () => null
     )
@@ -258,8 +223,6 @@ async function checkRoutes(
     // A redirect answers without rendering the route: say where it went
     // instead of reporting a page nobody looked at as passed.
     if (response?.location) result.redirect = response.location
-    else if (response?.isPage && response.status !== 404)
-      pagesToTrace.push(result)
     results.push(result)
     requests.push({ result, started })
   }
@@ -666,38 +629,22 @@ async function callTool<T>(devServerUrl: URL, name: string): Promise<T> {
   }
 }
 
-function sameDevServer(a: URL, b: URL) {
-  const local = (host: string) =>
-    ['localhost', '127.0.0.1', '[::1]'].includes(host)
-  return (
-    a.origin === b.origin ||
-    (a.protocol === b.protocol &&
-      a.port === b.port &&
-      local(a.hostname) &&
-      local(b.hostname))
-  )
-}
-
 // The config is loaded once per project: loading it runs the application's
 // config file, which can be slow or start work of its own.
-const configs = new Map<string, Promise<NextConfigComplete>>()
+const lockfilePaths = new Map<string, Promise<string>>()
 
-function projectConfig(projectDir: string) {
-  let config = configs.get(projectDir)
-  if (!config) {
+function lockfilePath(projectDir: string): Promise<string> {
+  let lockfile = lockfilePaths.get(projectDir)
+  if (!lockfile) {
+    // Sets the bundler the way `next dev` does, so that options only
+    // Turbopack supports are accepted.
     parseBundlerArgs({})
-    config = loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir, { silent: true })
-    configs.set(projectDir, config)
+    lockfile = loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir, {
+      silent: true,
+    }).then((config) => path.join(projectDir, config.distDir, 'lock'))
+    lockfilePaths.set(projectDir, lockfile)
   }
-  return config
-}
-
-async function lockfilePath(projectDir: string) {
-  return path.join(
-    projectDir,
-    (await projectConfig(projectDir)).distDir,
-    'lock'
-  )
+  return lockfile
 }
 
 async function findDevServer(projectDir: string): Promise<URL | undefined> {
@@ -788,20 +735,7 @@ function printResult(result: CheckResult) {
       for (const e of r.errors) console.log(`    ${e.name}: ${e.message}`)
       for (const w of r.warnings ?? []) console.log(`    Warning: ${w}`)
     }
-    if (r.source) {
-      console.log(`    Route source (Turbograph): ${r.source.file}`)
-      for (const site of r.source.sites) {
-        console.log(
-          `      ${site.label} at ${site.location}${site.detail ? ' — ' + site.detail : ''}`
-        )
-      }
-      if (r.source.truncated)
-        console.log('      Additional source sites omitted.')
-      if (r.source.partial)
-        console.log('      Some source paths could not be resolved.')
-    }
   }
-  if (result.sourceNote) console.log(result.sourceNote)
   for (const message of result.buildErrors)
     line(red('✗'), `build error\n${message}`)
   for (const e of result.otherErrors) line(red('✗'), `${e.name}: ${e.message}`)
