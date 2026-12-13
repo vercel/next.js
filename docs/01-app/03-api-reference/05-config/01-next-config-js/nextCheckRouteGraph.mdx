@@ -11,15 +11,23 @@ Enable `experimental.nextCheckRouteGraph` to include source locations for data r
 
 ## Set up route tracing
 
-Install matching builds of `next` and `@next/route-graph`. For this draft, use the commit SHA from a completed **Deploy preview tarball** check on the [graph PR](https://github.com/vercel/next.js/pull/103272). Replace `COMMIT_SHA` in the commands below with that SHA.
+Add `@next/route-graph` as a development dependency in your Next.js app. The CLI uses it to analyze the app’s source with TypeScript.
 
-```bash filename="Terminal"
-preview=https://vercel-packages.vercel.app/next/commits/COMMIT_SHA
-npm install "next@${preview}/next"
-npm install --save-dev "@next/route-graph@${preview}/@next/route-graph"
+```bash package="pnpm"
+pnpm add -D @next/route-graph
 ```
 
-The companion analyzes the app’s source with TypeScript. Only the CLI loads it.
+```bash package="npm"
+npm install -D @next/route-graph
+```
+
+```bash package="yarn"
+yarn add -D @next/route-graph
+```
+
+```bash package="bun"
+bun add -D @next/route-graph
+```
 
 Enable the flag in the app’s existing configuration.
 
