@@ -1,35 +1,24 @@
-import { execFile } from 'node:child_process'
 import path from 'node:path'
 import { createRequire } from 'node:module'
-import { promisify } from 'node:util'
 import type { RouteResult } from './next-check'
 
-const run = promisify(execFile)
 const MAX_SITES = 4
 const GRAPH_BUDGET_MS = 8_000
 
-// Resolve the native package directly, including pnpm's nested installation
-// under the SDK. Looking up the manifest loads no SDK code.
-export function findTurbograph(dir: string): string | undefined {
-  const resolve = createRequire(path.join(dir, 'package.json')).resolve
-  const paths = [dir]
+type RouteGraph = {
+  queryRoute(route: string, timeout: number): Promise<string>
+}
+
+export function loadRouteGraph(dir: string): RouteGraph | undefined {
+  const fromProject = createRequire(path.join(dir, 'package.json'))
+  let adapter: string
   try {
-    paths.push(
-      path.dirname(resolve('@vercel/turbograph/package.json', { paths }))
-    )
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND')
-      throw error
+    adapter = fromProject.resolve('@next/route-graph')
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'MODULE_NOT_FOUND') return
+    throw err
   }
-  try {
-    return resolve(
-      `@vercel/turbograph-${process.platform}-${process.arch}/bin/turbograph`,
-      { paths }
-    )
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND')
-      throw error
-  }
+  return fromProject(adapter).openProject(dir)
 }
 
 type Site = { label: string; location: string; detail?: string }
@@ -97,8 +86,7 @@ function summarize(stdout: string): RouteSource | undefined {
 }
 
 export async function attachRouteSource(
-  dir: string,
-  binary: string,
+  graph: RouteGraph,
   routes: RouteResult[],
   basePath: string
 ) {
@@ -118,17 +106,7 @@ export async function attachRouteSource(
       const timeout = deadline - Date.now()
       if (timeout <= 0) return 'Route source analysis reached its time limit.'
       try {
-        const { stdout } = await run(
-          binary,
-          ['query', 'traps', target, '--json'],
-          {
-            cwd: dir,
-            timeout,
-            killSignal: 'SIGKILL',
-            maxBuffer: 1024 * 1024,
-            encoding: 'utf8',
-          }
-        )
+        const stdout = await graph.queryRoute(target, timeout)
         seen.set(target, summarize(stdout))
       } catch (error) {
         // execFile errors can include the entire child output. Keep it out of

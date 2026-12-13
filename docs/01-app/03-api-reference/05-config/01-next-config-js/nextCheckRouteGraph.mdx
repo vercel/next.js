@@ -9,7 +9,7 @@ related:
 
 Enable `experimental.nextCheckRouteGraph` to include source locations for data reads and Suspense boundaries when you run [`next check` on a page](/docs/app/api-reference/cli/next#trace-a-route-to-its-source). The option defaults to `false`.
 
-Add `@vercel/turbograph` as a development dependency of the project you want to check. The preview requires access to the [Turbograph repository and its platform-specific packages](https://github.com/vercel-labs/turbograph).
+Add the Next.js companion `@next/route-graph` and `@vercel/turbograph@0.10.0` as development dependencies of the project you want to check. The preview requires access to the [Turbograph repository and its platform-specific packages](https://github.com/vercel-labs/turbograph).
 
 ```ts filename="next.config.ts" switcher
 import type { NextConfig } from 'next'
@@ -32,4 +32,4 @@ module.exports = {
 }
 ```
 
-Run `next check /dashboard` to trace that page. Only the CLI loads the integration. The native executable stays in the project's development dependencies. Use `next check /dashboard --no-graph` to skip it for one invocation.
+Run `next check /dashboard` to trace that page. Only the CLI loads the integration. For an app-wide check against Turbograph’s built-in rules, run `next-route-graph audit` from the project directory. The native executable stays in the project's development dependencies. Use `next check /dashboard --no-graph` to skip it for one invocation.

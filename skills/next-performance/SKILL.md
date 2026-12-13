@@ -24,6 +24,16 @@ Default: diagnose. Edit only on explicit request.
   reproduce the affected request once. State that an unrecorded original
   request cannot be recovered.
 
+- **Slow page shell or navigation:** When the project has route tracing enabled,
+  run its local `next check /affected-page` with a concrete URL path. Follow
+  the reported data reads and Suspense boundaries into the source. Compare
+  them with the time until the shell and its delayed content arrive in the
+  same request. Use the trace to locate the wait and runtime timing to
+  measure its cost. If tracing is unavailable, continue with source inspection and
+  Request Insights. For a requested app-wide audit, `next-route-graph audit`
+  runs the installed engine’s rules. Verify a finding on the affected route
+  before attributing a slowdown to it.
+
 - **Browser:** For slow startup or navigation, or excess client JavaScript, use
   `next-bundle-optimizer` in audit mode. If unavailable, ask before installing it:
 

@@ -248,7 +248,7 @@ The following options are available for the `next check` command:
 
 #### Trace a route to its source
 
-With [`experimental.nextCheckRouteGraph`](/docs/app/api-reference/config/next-config-js/nextCheckRouteGraph) enabled and [Turbograph](https://github.com/vercel-labs/turbograph) installed in your project, `next check /dashboard` can show the page file and up to four source locations for data reads and Suspense boundaries. For example, if a dashboard waits for data from a shared component, the trace can point to the file and line containing its `await`. You can start investigating there even when the route passes its runtime checks.
+With [`experimental.nextCheckRouteGraph`](/docs/app/api-reference/config/next-config-js/nextCheckRouteGraph) enabled and the `@next/route-graph` companion installed with [Turbograph](https://github.com/vercel-labs/turbograph) 0.10.0 in your project, `next check /dashboard` can show the page file and up to four source locations for data reads and Suspense boundaries. For example, if a dashboard waits for data from a shared component, the trace can point to the file and line containing its `await`. You can start investigating there even when the route passes its runtime checks.
 
 The trace describes possible paths through the source. Runtime diagnostics determine the exit status. With `--json`, the trace appears in `routes[].source`. If you enable the option and the native executable is unavailable, `next check` reports this alongside the runtime diagnostics. Use `--no-graph` to skip the trace for a named page. Whole-app checks (`--all`) skip it automatically.
 

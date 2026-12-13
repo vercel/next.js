@@ -1,0 +1,27 @@
+{
+  "name": "@next/route-graph",
+  "version": "16.6.0-canary.11",
+  "description": "Trace Next.js routes and audit applications with Turbograph.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vercel/next.js.git",
+    "directory": "packages/next-route-graph"
+  },
+  "license": "MIT",
+  "main": "./index.js",
+  "bin": {
+    "next-route-graph": "./cli.js"
+  },
+  "files": [
+    "cli.js",
+    "index.js"
+  ],
+  "peerDependencies": {
+    "@vercel/turbograph": "0.10.0"
+  },
+  "peerDependenciesMeta": {
+    "@vercel/turbograph": {
+      "optional": true
+    }
+  }
+}

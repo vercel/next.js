@@ -93,6 +93,10 @@ version. `baseline` skips this setup step. Both variants use the same prompt and
 model; agents can still discover docs or have `next dev` generate instructions
 during either trial.
 
+The `agent-072-route-shell-diagnosis` performance-skill fixture runs against the PR build with route tracing enabled in every variant. On the hosted Linux runner, set `NEXT_EVAL_TURBOGRAPH_DIR` to the directory containing `vercel-turbograph-0.10.0.tgz` and `vercel-turbograph-linux-x64-0.10.0.tgz` from the same private release or rebuild. The runner installs those artifacts and the checkout’s `@next/route-graph` companion before handing off the app. Its setup checks a real route trace before any paid attempt. Keep the artifacts outside the repository.
+
+Run `pnpm eval agent-072-route-shell-diagnosis --runs 2` on the hosted runner. Compare the baseline, bundled-docs pointer, and performance-skill variants using the same model and Next.js build. Grade the measured diagnosis. Inspect the transcripts separately for skill discovery, the first actual source trace, and whether the agent used it to locate the blocking await.
+
 ### Evaluating a local skill
 
 Docs can link to a canonical skill, but an unmerged skill revision isn't part of the `next` package tarball. To compare the current checkout's skill with the baseline and bundled-docs variants, add the fixture to `evals/eval.config.json`:

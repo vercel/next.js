@@ -97,6 +97,20 @@ describe('next check', () => {
     // Only this invocation can resolve it. Node will execute the "query" fixture.
     const modules = await mkdtemp(path.join(tmpdir(), 'next-check-modules-'))
     try {
+      const adapter = path.join(modules, '@next/route-graph')
+      await mkdir(adapter, { recursive: true })
+      for (const file of ['index.js', 'package.json']) {
+        await copyFile(
+          path.join(__dirname, '../../../packages/next-route-graph', file),
+          path.join(adapter, file)
+        )
+      }
+      const sdk = path.join(modules, '@vercel/turbograph')
+      await mkdir(sdk, { recursive: true })
+      await writeFile(
+        path.join(sdk, 'package.json'),
+        JSON.stringify({ version: '0.10.0' })
+      )
       const pkg = path.join(
         modules,
         '@vercel',
@@ -106,7 +120,13 @@ describe('next check', () => {
       await copyFile(process.execPath, path.join(pkg, 'node.exe'))
       await writeFile(
         path.join(pkg, 'package.json'),
-        JSON.stringify({ exports: { './bin/turbograph': './node.exe' } })
+        JSON.stringify({
+          version: '0.10.0',
+          exports: {
+            './package.json': './package.json',
+            './bin/turbograph': './node.exe',
+          },
+        })
       )
       const report = {
         schema: 'turbograph-query/1',

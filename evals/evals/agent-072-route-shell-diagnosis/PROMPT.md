@@ -1,0 +1,1 @@
+On /dispatch the heading and toolbar stay blank for about a second when I open the page, even though the job list has a loading state. Can you diagnose what holds up the first useful content, show how you verified it, and tell me where you would make the smallest change? Please leave the implementation as it is.

@@ -155,18 +155,13 @@ export async function nextCheck(
       // An explicit URL can refer to a server running another project.
       const local = options.url ? await findDevServer(projectDir) : devServerUrl
       if (local && sameDevServer(local, devServerUrl)) {
-        const { findTurbograph, attachRouteSource } = await import(
+        const { loadRouteGraph, attachRouteSource } = await import(
           './next-check-route-source.js'
         )
-        const binary = findTurbograph(projectDir)
-        result.sourceNote = binary
-          ? await attachRouteSource(
-              projectDir,
-              binary,
-              pagesToTrace,
-              config.basePath
-            )
-          : 'Route source unavailable: could not find the native @vercel/turbograph executable for this platform.'
+        const graph = loadRouteGraph(projectDir)
+        result.sourceNote = graph
+          ? await attachRouteSource(graph, pagesToTrace, config.basePath)
+          : 'Route source unavailable: install @next/route-graph with @vercel/turbograph 0.10.0 and its platform package.'
       }
     } catch (error) {
       result.sourceNote = `Route source unavailable: ${error instanceof Error ? error.message : String(error)}`
