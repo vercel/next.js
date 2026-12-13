@@ -1,6 +1,8 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 import path from 'path'
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 
 describe('next check', () => {
   const { next } = nextTestSetup({
@@ -71,7 +73,7 @@ describe('next check', () => {
     ])
   })
 
-  it('checks one route and reports it as JSON', async () => {
+  it('reports the normal JSON result when the graph package is absent', async () => {
     const result = await next.runCommand([
       'check',
       '/streaming',
@@ -89,6 +91,57 @@ describe('next check', () => {
       otherErrors: [],
       browser: 'skipped',
     })
+  })
+
+  it('adds installed graph output to an ordinary check', async () => {
+    // Stand in for the separately distributed binary with a portable executable.
+    // Only this invocation can resolve it. Node will execute the "query" fixture.
+    const modules = await mkdtemp(path.join(tmpdir(), 'next-check-modules-'))
+    try {
+      const pkg = path.join(
+        modules,
+        '@vercel',
+        `turbograph-${process.platform}-${process.arch}`
+      )
+      await mkdir(pkg, { recursive: true })
+      await copyFile(process.execPath, path.join(pkg, 'node.exe'))
+      await writeFile(
+        path.join(pkg, 'package.json'),
+        JSON.stringify({ exports: { './bin/turbograph': './node.exe' } })
+      )
+      const report = {
+        schema: 'turbograph-query/1',
+        query: 'traps',
+        exhaustive: true,
+        results: [
+          { kind: 'route', note: '/app/streaming/page.tsx', children: [] },
+        ],
+      }
+      await next.patchFile(
+        'query',
+        `console.log(${JSON.stringify(JSON.stringify(report))})`,
+        async () => {
+          const env = {
+            NODE_PATH: [modules, process.env.NODE_PATH]
+              .filter(Boolean)
+              .join(path.delimiter),
+          }
+          const args = ['check', '/streaming', '--no-browser', '--json']
+          const result = await next.runCommand(args, { env })
+          expect(result.code).toBe(0)
+          expect(JSON.parse(result.stdout).routes[0].source.file).toBe(
+            'app/streaming/page.tsx'
+          )
+          const optOut = await next.runCommand([...args, '--no-graph'], { env })
+          expect(optOut.code).toBe(0)
+          expect(JSON.parse(optOut.stdout).routes[0]).not.toHaveProperty(
+            'source'
+          )
+        }
+      )
+    } finally {
+      await rm(modules, { recursive: true, force: true })
+    }
   })
 
   it('checks a dynamic route without generateStaticParams when given a path', async () => {
