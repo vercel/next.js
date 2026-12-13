@@ -1720,7 +1720,9 @@ const nextConfig = ${JSON.stringify(nextConfig)}
 process.env.__NEXT_PRIVATE_STANDALONE_CONFIG = JSON.stringify(nextConfig)
 
 require('next')
-const { startServer } = require('next/dist/server/lib/start-server')
+const {
+  startServer: startNodeServer,
+} = require('next/dist/server/lib/start-server')
 const {
   isSwitchyardEnabled,
   startSwitchyard,
@@ -1734,12 +1736,12 @@ if (
   keepAliveTimeout = undefined
 }
 
-const start =
+const startServer =
   process.argv.includes('--experimental-new-server') || isSwitchyardEnabled()
     ? startSwitchyard
-    : startServer
+    : startNodeServer
 
-start({
+startServer({
   dir,
   isDev: false,
   config: nextConfig,
