@@ -51,6 +51,13 @@ describe('next check', () => {
     )
   })
 
+  it('requires named routes for --graph', async () => {
+    const result = await next.runCommand(['check', '--all', '--graph'])
+
+    expect(result.code).toBe(1)
+    expect(result.cliOutput).toContain('Cannot combine --graph with --all')
+  })
+
   it('checks the routes it is given', async () => {
     const result = await next.runCommand([
       'check',
@@ -111,9 +118,9 @@ describe('next check', () => {
       const disabled = await next.runCommand(args, { env })
       expect(disabled.code).toBe(0)
       expect(JSON.parse(disabled.stdout).routes[0]).not.toHaveProperty('source')
-      const analyzed = await next.runCommand([...args, '--analyze'], { env })
-      expect(analyzed.code).toBe(0)
-      expect(JSON.parse(analyzed.stdout).routes[0].source.file).toBe(
+      const traced = await next.runCommand([...args, '--graph'], { env })
+      expect(traced.code).toBe(0)
+      expect(JSON.parse(traced.stdout).routes[0].source.file).toBe(
         'app/streaming/page.tsx'
       )
       const enabledEnv = { ...env, NEXT_TEST_ROUTE_GRAPH: '1' }

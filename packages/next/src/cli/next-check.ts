@@ -23,7 +23,6 @@ import { printAndExit } from '../server/lib/utils'
 import { bold, green, red, yellow } from '../lib/picocolors'
 
 export type NextCheckOptions = {
-  analyze?: boolean
   graph?: boolean
   url?: string
   json?: boolean
@@ -105,6 +104,11 @@ export async function nextCheck(
   routes: string[],
   directory: string | undefined
 ): Promise<void> {
+  if (options.all && options.graph) {
+    return printAndExit(
+      'Cannot combine --graph with --all. Pass named routes, such as next check /dashboard --graph.'
+    )
+  }
   if (routes.length === 0 && !options.all) {
     return printAndExit(
       `Pass the routes to check, such as next check /dashboard. ${BUILD_REMINDER}`
@@ -132,9 +136,7 @@ export async function nextCheck(
   }
 
   const pagesToTrace: RouteResult[] | undefined =
-    (options.analyze || config.experimental.nextCheckRouteGraph) &&
-    !options.all &&
-    options.graph !== false
+    !options.all && (options.graph ?? config.experimental.nextCheckRouteGraph)
       ? []
       : undefined
   let result: CheckResult
