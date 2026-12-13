@@ -22,14 +22,6 @@ export type SwitchyardBinary =
 
 const HOW_TO_GET_ONE = `Set ${SWITCHYARD_BINARY_ENV} to a switchyard build (\`go build\` in packages/next/src/server/switchyard), or build next with NEXT_BUILD_SWITCHYARD=1, which needs the Go version in that directory's go.mod.`
 
-function defaultResolvePackage(specifier: string): string | undefined {
-  try {
-    return require.resolve(specifier)
-  } catch {
-    return undefined
-  }
-}
-
 function swcPackageNames(
   platform: NodeJS.Platform,
   arch: string
@@ -41,6 +33,68 @@ function swcPackageNames(
     return [`@next/swc-linux-${arch}-gnu`, `@next/swc-linux-${arch}-musl`]
   }
   return []
+}
+
+function resolveFromSwcPackage(
+  platform: NodeJS.Platform,
+  arch: string,
+  binaryName: string,
+  exists: (path: string) => boolean,
+  resolvePackage?: (specifier: string) => string | undefined
+): string | undefined {
+  if (resolvePackage) {
+    for (const pkg of swcPackageNames(platform, arch)) {
+      const fromPkg = resolvePackage(`${pkg}/${binaryName}`)
+      if (fromPkg && exists(fromPkg)) {
+        return fromPkg
+      }
+    }
+    return undefined
+  }
+
+  // Static string literals so @vercel/nft traces the installed platform's
+  // Switchyard binary (and its package symlinks) into `output: 'standalone'`
+  // without tracing `next-swc.*.node`.
+  const tryResolve = (fn: () => string): string | undefined => {
+    try {
+      const resolved = fn()
+      return exists(resolved) ? resolved : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  if (platform === 'darwin' && arch === 'arm64') {
+    return tryResolve(() =>
+      require.resolve('@next/swc-darwin-arm64/switchyard-darwin-arm64')
+    )
+  }
+  if (platform === 'darwin' && arch === 'x64') {
+    return tryResolve(() =>
+      require.resolve('@next/swc-darwin-x64/switchyard-darwin-amd64')
+    )
+  }
+  if (platform === 'linux' && arch === 'arm64') {
+    return (
+      tryResolve(() =>
+        require.resolve('@next/swc-linux-arm64-gnu/switchyard-linux-arm64')
+      ) ??
+      tryResolve(() =>
+        require.resolve('@next/swc-linux-arm64-musl/switchyard-linux-arm64')
+      )
+    )
+  }
+  if (platform === 'linux' && arch === 'x64') {
+    return (
+      tryResolve(() =>
+        require.resolve('@next/swc-linux-x64-gnu/switchyard-linux-amd64')
+      ) ??
+      tryResolve(() =>
+        require.resolve('@next/swc-linux-x64-musl/switchyard-linux-amd64')
+      )
+    )
+  }
+  return undefined
 }
 
 export function findSwitchyardBinary(
@@ -83,15 +137,15 @@ export function findSwitchyardBinary(
     return { source: 'bundled', path: bundled }
   }
 
-  const resolvePackage = input.resolvePackage ?? defaultResolvePackage
-  for (const pkg of swcPackageNames(input.platform, input.arch)) {
-    const pkgJson = resolvePackage(`${pkg}/package.json`)
-    if (pkgJson) {
-      const fromPkg = path.join(path.dirname(pkgJson), binaryName)
-      if (input.exists(fromPkg)) {
-        return { source: 'package', path: fromPkg }
-      }
-    }
+  const fromPkg = resolveFromSwcPackage(
+    input.platform,
+    input.arch,
+    binaryName,
+    input.exists,
+    input.resolvePackage
+  )
+  if (fromPkg) {
+    return { source: 'package', path: fromPkg }
   }
 
   return {
