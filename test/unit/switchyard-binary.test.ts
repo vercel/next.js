@@ -1,9 +1,15 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { nodeFileTrace } from 'next/dist/compiled/@vercel/nft'
 import { findSwitchyardBinary } from 'next/dist/server/lib/switchyard-binary'
 import { SWITCHYARD_BINARY_ENV } from 'next/dist/server/lib/switchyard-env'
+
+const { nodeFileTrace } = require('next/dist/compiled/@vercel/nft') as {
+  nodeFileTrace: (
+    files: string[],
+    opts?: { base?: string }
+  ) => Promise<{ fileList: Set<string> }>
+}
 
 describe('findSwitchyardBinary', () => {
   it('resolves the Switchyard binary from @next/swc-* on darwin', () => {
