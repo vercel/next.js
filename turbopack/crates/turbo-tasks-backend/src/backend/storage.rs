@@ -811,6 +811,12 @@ impl Storage {
                 }
                 match value_evictability {
                     ValueEvictability::Evictable { meta, data } => {
+                        if data {
+                            // `drop_partial` keeps transient fields, but drops
+                            // `cell_dependents_keyed` (or reduces it to its transient entries)
+                            // and it is restored flat later, so its scanned mark would be stale.
+                            task.take_cell_dependents_keyed_scanned();
+                        }
                         match task.drop_partial(data, meta) {
                             DropPartialOutcome::Empty => {
                                 evicted.full += 1;

@@ -22,7 +22,7 @@ use std::{
     sync::Arc,
 };
 
-use auto_hash_map::EdgeSet;
+use auto_hash_map::{EdgeOrder, EdgeSet};
 use parking_lot::Mutex;
 use rustc_hash::FxHasher;
 use turbo_tasks::{
@@ -37,7 +37,8 @@ use crate::{
     backend::{cell_data::CellData, counter_map::CounterMap},
     data::{
         ActivenessState, AggregationNumber, CellRef, CollectibleRef, CollectiblesRef, Dirtyness,
-        InProgressCellState, InProgressState, LeafDistance, OutputValue, RootType, TransientTask,
+        InProgressCellState, InProgressState, KeyedDependentOrder, LeafDistance, OutputValue,
+        RootType, TransientTask,
     },
 };
 
@@ -382,7 +383,11 @@ struct TaskStorageSchema {
     /// Tasks that depend on this task's cells with a `CellKeyKind::Hash` key, only invalidated
     /// when that sub-value changes. Reverse of `cell_dependencies_keyed`, together with
     /// `cell_dependents_provisional`. Only grows until the edges become outdated, so it stays a
-    /// flat array even for widely read cells.
+    /// flat array even for widely read cells. The second sparse keyed change of a large set
+    /// without a change of the set in between (see `update_cell` and
+    /// `cell_dependents_keyed_scanned`) switches it to a tree ordered by [`KeyedDependentOrder`],
+    /// to visit only the dependents of the changed keys. It stays ordered until it is shrunk
+    /// (flattened).
     #[field(
         storage = "auto_set",
         category = "data",
@@ -390,7 +395,15 @@ struct TaskStorageSchema {
         drop_on_completion_if_immutable,
         bincode_codec = "crate::backend::edge_codec::keyed_cell_ref_set"
     )]
-    cell_dependents_keyed: EdgeSet<(CellRef, CellKey), 1>,
+    cell_dependents_keyed: EdgeSet<(CellRef, CellKey), 1, KeyedDependentOrder>,
+
+    /// Present (`true`) when a sparse keyed `update_cell` scanned the flat or hashed
+    /// `cell_dependents_keyed` since the set last changed (transient). The next such update orders
+    /// the set (see `update_cell`), so a set that changes between keyed changes is never ordered.
+    /// Removed whenever `cell_dependents_keyed` changes or the task's data is evicted. (A lazy
+    /// field rather than a flag: the flags are full.)
+    #[field(storage = "direct", category = "transient")]
+    pub cell_dependents_keyed_scanned: bool,
 
     /// Tasks that depend on this task's cells with a `CellKeyKind::Provisional` key, invalidated
     /// like `cell_dependents`. These are removed again soon, when the reader's `KeyedReadRef` or
@@ -1136,7 +1149,7 @@ where
         self.extend(items)
     }
 }
-impl<V: Copy + Eq + Hash, const I: usize> MergeRestore for EdgeSet<V, I> {
+impl<V: Copy + Eq + Hash, const I: usize, O: EdgeOrder<V>> MergeRestore for EdgeSet<V, I, O> {
     type Item = V;
     fn merge_restore(&mut self, items: impl IntoIterator<Item = Self::Item>) {
         // The transient residue and the restored persistent entries are disjoint, so append them
@@ -1274,7 +1287,9 @@ impl<T: IsTransient + Hash + Eq, const I: usize> DropPartial for AutoSet<T, I> {
     }
 }
 
-impl<T: IsTransient + Copy + Eq + Hash, const I: usize> DropPartial for EdgeSet<T, I> {
+impl<T: IsTransient + Copy + Eq + Hash, const I: usize, O: EdgeOrder<T>> DropPartial
+    for EdgeSet<T, I, O>
+{
     fn drop_partial(&mut self) -> DropPartialOutcome {
         self.retain(|t| t.is_transient());
         if self.is_empty() {

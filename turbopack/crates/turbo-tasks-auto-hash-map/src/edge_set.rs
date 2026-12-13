@@ -7,26 +7,32 @@
 //! * Inflating is implicit: [`EdgeSet::insert`] and [`EdgeSet::remove`] switch an array of more
 //!   than 32 elements to a hash table first, as more changes usually follow. [`EdgeSet::contains`]
 //!   never changes the representation.
-//! * Flattening is explicit: [`EdgeSet::shrink_to_fit`] turns a hash table back into an exactly
-//!   sized array. The callers know when a batch of changes is done, e.g. when the owning task
-//!   completes.
+//! * Flattening is explicit: [`EdgeSet::shrink_to_fit`] turns a hash table (or an ordered tree)
+//!   back into an exactly sized array. The callers know when a batch of changes is done, e.g. when
+//!   the owning task completes.
 //! * [`EdgeSet::push`] adds an element the caller guarantees is new, without looking it up or
 //!   inflating. A task's reverse edges are only added when the forward edge is new, so they are
 //!   pushed.
+//! * A set with an [`EdgeOrder`] can be switched to an ordered tree with [`EdgeSet::make_ordered`],
+//!   for range queries ([`EdgeSet::ordered_range`]). Only that call switches to it. The set then
+//!   stays ordered through inserts, pushes and removals, until it is flattened.
 //!
 //! # Representation
 //! * A [`TinyVec`] with a `u32` length: up to `INLINE` elements inline, then a heap array.
-//! * Or, while inflated, a boxed hash table. The `TinyVec`'s non-zero length leaves room for the
-//!   enum's discriminant, so this costs no space.
+//! * Or, while inflated or ordered, a boxed hash table or B-tree. The `TinyVec`'s non-zero length
+//!   leaves room for the enum's discriminant, so this costs no space.
 //!
 //! The encoded form (the length, then the elements) is the same as an [`AutoSet`]'s.
 //!
 //! [`AutoSet`]: crate::AutoSet
 
 use std::{
+    cmp::Ordering,
+    collections::{BTreeSet, btree_set},
     fmt::{self, Debug},
     hash::{BuildHasherDefault, Hash},
     iter::FusedIterator,
+    marker::PhantomData,
     slice,
 };
 
@@ -46,6 +52,9 @@ use crate::{TinyVec, tiny_vec};
 /// The hash table form. A map, as only hashbrown's maps report their allocation size.
 type Table<T> = HashMap<T, (), BuildHasherDefault<FxHasher>>;
 
+/// The ordered form.
+type Tree<T, O> = BTreeSet<Ordered<T, O>>;
+
 /// The largest number of elements a set can hold.
 const MAX_LEN: usize = u32::MAX as usize - 1;
 /// An array of at most this many elements is scanned rather than inflated.
@@ -54,27 +63,95 @@ const MAX_SCANNED_LEN: usize = 32;
 /// The flat form.
 type Array<T, const INLINE: usize> = TinyVec<T, INLINE, MAX_LEN, u32>;
 
-/// A set of `Copy` values for a task's dependency edges, see the module docs.
-pub struct EdgeSet<T, const INLINE: usize = 0>(Repr<T, INLINE>);
+/// The order of an [`EdgeSet`]'s elements while it is ordered, see [`EdgeSet::make_ordered`].
+///
+/// Implemented by a marker type, so a set's order can differ from its elements' [`Ord`] (or the
+/// elements don't need to implement [`Ord`] at all). It must be a total order consistent with the
+/// elements' [`Eq`].
+pub trait EdgeOrder<T> {
+    /// Whether this is an order at all: `false` only for [`Unordered`].
+    const ORDERED: bool = true;
 
-enum Repr<T, const INLINE: usize> {
-    Flat(Array<T, INLINE>),
-    Hashed(Box<Table<T>>),
+    fn cmp(a: &T, b: &T) -> Ordering;
 }
 
-impl<T, const INLINE: usize> Default for EdgeSet<T, INLINE> {
+/// The default [`EdgeOrder`] of an [`EdgeSet`]: none. Such a set is never ordered:
+/// [`EdgeSet::make_ordered`] panics.
+pub enum Unordered {}
+
+impl<T> EdgeOrder<T> for Unordered {
+    const ORDERED: bool = false;
+
+    fn cmp(_: &T, _: &T) -> Ordering {
+        unreachable!("an `EdgeSet` without an `EdgeOrder` is never ordered")
+    }
+}
+
+/// An element of an ordered set, compared by the set's [`EdgeOrder`].
+#[repr(transparent)]
+struct Ordered<T, O>(T, PhantomData<fn() -> O>);
+
+impl<T, O> Ordered<T, O> {
+    fn new(value: T) -> Self {
+        Self(value, PhantomData)
+    }
+}
+
+impl<T, O: EdgeOrder<T>> PartialEq for Ordered<T, O> {
+    fn eq(&self, other: &Self) -> bool {
+        O::cmp(&self.0, &other.0) == Ordering::Equal
+    }
+}
+
+impl<T, O: EdgeOrder<T>> Eq for Ordered<T, O> {}
+
+impl<T, O: EdgeOrder<T>> PartialOrd for Ordered<T, O> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<T, O: EdgeOrder<T>> Ord for Ordered<T, O> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        O::cmp(&self.0, &other.0)
+    }
+}
+
+/// A set of `Copy` values for a task's dependency edges, see the module docs. `O` is the order of
+/// the set while it is ordered, see [`EdgeSet::make_ordered`].
+pub struct EdgeSet<T, const INLINE: usize = 0, O = Unordered>(Repr<T, INLINE, O>);
+
+enum Repr<T, const INLINE: usize, O> {
+    Flat(Array<T, INLINE>),
+    /// Behind one box for both, so the enum fits in the `TinyVec`'s single niche.
+    Boxed(Box<Boxed<T, O>>),
+}
+
+enum Boxed<T, O> {
+    Hashed(Table<T>),
+    Ordered(Tree<T, O>),
+}
+
+impl<T, const INLINE: usize, O> Default for EdgeSet<T, INLINE, O> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-/// An iterator over an [`EdgeSet`]'s elements, in no particular order.
-pub enum Iter<'a, T> {
+/// An iterator over an [`EdgeSet`]'s elements, in no particular order (in the set's order while
+/// it is ordered).
+pub enum Iter<'a, T, O = Unordered> {
     Slice(slice::Iter<'a, T>),
     Table(hashbrown::hash_map::Keys<'a, T, ()>),
+    #[doc(hidden)]
+    Tree(TreeIter<'a, T, O>),
 }
 
-impl<'a, T> Iterator for Iter<'a, T> {
+/// An iterator over an ordered [`EdgeSet`]'s elements.
+#[doc(hidden)]
+pub struct TreeIter<'a, T, O>(btree_set::Iter<'a, Ordered<T, O>>);
+
+impl<'a, T, O> Iterator for Iter<'a, T, O> {
     type Item = &'a T;
 
     #[inline]
@@ -82,6 +159,7 @@ impl<'a, T> Iterator for Iter<'a, T> {
         match self {
             Iter::Slice(iter) => iter.next(),
             Iter::Table(iter) => iter.next(),
+            Iter::Tree(iter) => iter.0.next().map(|value| &value.0),
         }
     }
 
@@ -89,25 +167,27 @@ impl<'a, T> Iterator for Iter<'a, T> {
         match self {
             Iter::Slice(iter) => iter.size_hint(),
             Iter::Table(iter) => iter.size_hint(),
+            Iter::Tree(iter) => iter.0.size_hint(),
         }
     }
 }
 
-impl<T> ExactSizeIterator for Iter<'_, T> {}
+impl<T, O> ExactSizeIterator for Iter<'_, T, O> {}
 
-// Both inner iterators are fused.
-impl<T> FusedIterator for Iter<'_, T> {}
+// All inner iterators are fused.
+impl<T, O> FusedIterator for Iter<'_, T, O> {}
 
-impl<T> Clone for Iter<'_, T> {
+impl<T, O> Clone for Iter<'_, T, O> {
     fn clone(&self) -> Self {
         match self {
             Iter::Slice(iter) => Iter::Slice(iter.clone()),
             Iter::Table(iter) => Iter::Table(iter.clone()),
+            Iter::Tree(iter) => Iter::Tree(TreeIter(iter.0.clone())),
         }
     }
 }
 
-impl<T, const INLINE: usize> EdgeSet<T, INLINE> {
+impl<T, const INLINE: usize, O> EdgeSet<T, INLINE, O> {
     pub const fn new() -> Self {
         Self(Repr::Flat(TinyVec::new()))
     }
@@ -120,7 +200,7 @@ impl<T, const INLINE: usize> EdgeSet<T, INLINE> {
 
     #[inline]
     fn is_hashed(&self) -> bool {
-        matches!(self.0, Repr::Hashed(_))
+        matches!(&self.0, Repr::Boxed(boxed) if matches!(**boxed, Boxed::Hashed(_)))
     }
 
     /// Whether the elements are in a hash table, i.e. the set is inflated.
@@ -128,11 +208,19 @@ impl<T, const INLINE: usize> EdgeSet<T, INLINE> {
         self.is_hashed()
     }
 
+    /// Whether the elements are in an ordered tree, see [`EdgeSet::make_ordered`].
+    pub fn is_ordered(&self) -> bool {
+        matches!(&self.0, Repr::Boxed(boxed) if matches!(**boxed, Boxed::Ordered(_)))
+    }
+
     #[inline]
     pub fn len(&self) -> usize {
         match &self.0 {
             Repr::Flat(array) => array.len(),
-            Repr::Hashed(table) => table.len(),
+            Repr::Boxed(boxed) => match &**boxed {
+                Boxed::Hashed(table) => table.len(),
+                Boxed::Ordered(tree) => tree.len(),
+            },
         }
     }
 
@@ -149,10 +237,13 @@ impl<T, const INLINE: usize> EdgeSet<T, INLINE> {
         }
     }
 
-    pub fn iter(&self) -> Iter<'_, T> {
+    pub fn iter(&self) -> Iter<'_, T, O> {
         match &self.0 {
             Repr::Flat(array) => Iter::Slice(array.iter()),
-            Repr::Hashed(table) => Iter::Table(table.keys()),
+            Repr::Boxed(boxed) => match &**boxed {
+                Boxed::Hashed(table) => Iter::Table(table.keys()),
+                Boxed::Ordered(tree) => Iter::Tree(TreeIter(tree.iter())),
+            },
         }
     }
 
@@ -161,46 +252,133 @@ impl<T, const INLINE: usize> EdgeSet<T, INLINE> {
     }
 }
 
-impl<T: Copy + Eq + Hash, const INLINE: usize> EdgeSet<T, INLINE> {
-    /// Bytes this set owns on the heap. Excludes heap memory owned by the elements.
+/// Elements per node of the standard library's B-tree (`2 * B - 1` with `B = 6`).
+const TREE_NODE_CAPACITY: usize = 11;
+
+/// An estimate of the nodes of a B-tree of `len` elements: full leaves, as when it is built from
+/// a sorted sequence, and one internal node per [`TREE_NODE_CAPACITY`] + 1 children. Insertions
+/// split nodes, so a tree that grew by insertions has up to about twice as many.
+fn tree_nodes(len: usize) -> (usize, usize) {
+    let leaves = len.div_ceil(TREE_NODE_CAPACITY);
+    let mut internal = 0;
+    let mut level = leaves;
+    while level > 1 {
+        level = level.div_ceil(TREE_NODE_CAPACITY + 1);
+        internal += level;
+    }
+    (leaves, internal)
+}
+
+impl<T: Copy + Eq + Hash, const INLINE: usize, O: EdgeOrder<T>> EdgeSet<T, INLINE, O> {
+    /// Bytes this set owns on the heap. Excludes heap memory owned by the elements. An estimate
+    /// for an ordered set, whose tree doesn't report its allocations: full leaves plus their
+    /// internal nodes, as when the tree is built from a sorted sequence.
     pub fn heap_size(&self) -> usize {
         match &self.0 {
             Repr::Flat(_) => self.heap_capacity() * size_of::<T>(),
-            Repr::Hashed(table) => size_of::<Table<T>>() + table.allocation_size(),
+            Repr::Boxed(boxed) => {
+                size_of::<Boxed<T, O>>()
+                    + match &**boxed {
+                        Boxed::Hashed(table) => table.allocation_size(),
+                        Boxed::Ordered(tree) => {
+                            // A leaf holds the elements, a parent pointer and two `u16`s; an
+                            // internal node also holds its child pointers.
+                            let leaf = TREE_NODE_CAPACITY * size_of::<T>()
+                                + size_of::<usize>()
+                                + 2 * size_of::<u16>();
+                            let internal = leaf + (TREE_NODE_CAPACITY + 1) * size_of::<usize>();
+                            let (leaves, internals) = tree_nodes(tree.len());
+                            leaves * leaf + internals * internal
+                        }
+                    }
+            }
         }
     }
 
-    /// Entry slots in the heap allocation: the array's capacity or the hash table's buckets.
+    /// Entry slots in the heap allocation: the array's capacity, the hash table's buckets, or an
+    /// estimate of the ordered tree's element slots (see [`Self::heap_size`]).
     pub fn heap_slots(&self) -> usize {
         match &self.0 {
             Repr::Flat(_) => self.heap_capacity(),
-            Repr::Hashed(table) => match table.capacity() {
-                0 => 0,
-                capacity if capacity < 8 => capacity + 1,
-                capacity => capacity / 7 * 8,
+            Repr::Boxed(boxed) => match &**boxed {
+                Boxed::Hashed(table) => match table.capacity() {
+                    0 => 0,
+                    capacity if capacity < 8 => capacity + 1,
+                    capacity => capacity / 7 * 8,
+                },
+                Boxed::Ordered(tree) => {
+                    let (leaves, internals) = tree_nodes(tree.len());
+                    (leaves + internals) * TREE_NODE_CAPACITY
+                }
             },
         }
     }
 
-    /// Whether `value` is in the set: a hash lookup while inflated, a scan otherwise.
+    /// Whether `value` is in the set: a hash or tree lookup while inflated or ordered, a scan
+    /// otherwise.
     pub fn contains(&self, value: &T) -> bool {
         match &self.0 {
             Repr::Flat(array) => array.contains(value),
-            Repr::Hashed(table) => table.contains_key(value),
+            Repr::Boxed(boxed) => match &**boxed {
+                Boxed::Hashed(table) => table.contains_key(value),
+                Boxed::Ordered(tree) => tree.contains(&Ordered::new(*value)),
+            },
         }
     }
 
     /// Switches a large array to a hash table, ahead of a run of lookups. Small arrays stay
-    /// arrays: scanning them is about as fast. [`Self::insert`] and [`Self::remove`] do this
-    /// themselves.
+    /// arrays: scanning them is about as fast. An ordered set stays ordered. [`Self::insert`] and
+    /// [`Self::remove`] do this themselves.
     pub fn inflate(&mut self) {
         if let Repr::Flat(array) = &self.0
             && array.len() > MAX_SCANNED_LEN
         {
             let mut table = Table::with_capacity_and_hasher(array.len(), Default::default());
             table.extend(array.iter().map(|&value| (value, ())));
-            self.0 = Repr::Hashed(Box::new(table));
+            self.0 = Repr::Boxed(Box::new(Boxed::Hashed(table)));
         }
+    }
+
+    /// Switches the set to a tree ordered by `O`, for [`Self::ordered_range`]. It stays ordered
+    /// through inserts, pushes and removals, until [`Self::shrink_to_fit`] flattens it (or it is
+    /// cleared). The previous array or hash table is freed before this returns. Does nothing if
+    /// the set is already ordered.
+    ///
+    /// # Panics
+    ///
+    /// If `O` is [`Unordered`].
+    pub fn make_ordered(&mut self) {
+        assert!(
+            O::ORDERED,
+            "an `EdgeSet` without an `EdgeOrder` is never ordered"
+        );
+        let tree: Tree<T, O> = match &self.0 {
+            Repr::Flat(array) => array.iter().map(|&value| Ordered::new(value)).collect(),
+            Repr::Boxed(boxed) => match &**boxed {
+                Boxed::Hashed(table) => table.keys().map(|&value| Ordered::new(value)).collect(),
+                Boxed::Ordered(_) => return,
+            },
+        };
+        self.0 = Repr::Boxed(Box::new(Boxed::Ordered(tree)));
+    }
+
+    /// The elements from `from` to `to` (both inclusive) in the set's order, or `None` if the set
+    /// isn't ordered (see [`Self::make_ordered`]).
+    ///
+    /// # Panics
+    ///
+    /// If `from` is after `to`.
+    pub fn ordered_range(&self, from: T, to: T) -> Option<impl Iterator<Item = &T> + '_> {
+        let Repr::Boxed(boxed) = &self.0 else {
+            return None;
+        };
+        let Boxed::Ordered(tree) = &**boxed else {
+            return None;
+        };
+        Some(
+            tree.range(Ordered::new(from)..=Ordered::new(to))
+                .map(|value| &value.0),
+        )
     }
 
     /// Adds `value`, returning whether it was not in the set yet. Looks it up first, inflating a
@@ -215,7 +393,10 @@ impl<T: Copy + Eq + Hash, const INLINE: usize> EdgeSet<T, INLINE> {
                 array.push(value);
                 true
             }
-            Repr::Hashed(table) => table.insert(value, ()).is_none(),
+            Repr::Boxed(boxed) => match &mut **boxed {
+                Boxed::Hashed(table) => table.insert(value, ()).is_none(),
+                Boxed::Ordered(tree) => tree.insert(Ordered::new(value)),
+            },
         }
     }
 
@@ -230,8 +411,11 @@ impl<T: Copy + Eq + Hash, const INLINE: usize> EdgeSet<T, INLINE> {
                 );
                 array.push(value);
             }
-            Repr::Hashed(table) => {
-                let new = table.insert(value, ()).is_none();
+            Repr::Boxed(boxed) => {
+                let new = match &mut **boxed {
+                    Boxed::Hashed(table) => table.insert(value, ()).is_none(),
+                    Boxed::Ordered(tree) => tree.insert(Ordered::new(value)),
+                };
                 debug_assert!(new, "EdgeSet::push of a value that is already in the set");
             }
         }
@@ -248,7 +432,10 @@ impl<T: Copy + Eq + Hash, const INLINE: usize> EdgeSet<T, INLINE> {
                 array.swap_remove(at);
                 true
             }
-            Repr::Hashed(table) => table.remove(value).is_some(),
+            Repr::Boxed(boxed) => match &mut **boxed {
+                Boxed::Hashed(table) => table.remove(value).is_some(),
+                Boxed::Ordered(tree) => tree.remove(&Ordered::new(*value)),
+            },
         }
     }
 
@@ -275,25 +462,28 @@ impl<T: Copy + Eq + Hash, const INLINE: usize> EdgeSet<T, INLINE> {
                 // The elements are `Copy`, so dropping the tail needs no destructors.
                 array.set_len(kept);
             }
-            Repr::Hashed(table) => table.retain(|value, ()| keep(value)),
+            Repr::Boxed(boxed) => match &mut **boxed {
+                Boxed::Hashed(table) => table.retain(|value, ()| keep(value)),
+                Boxed::Ordered(tree) => tree.retain(|value| keep(&value.0)),
+            },
         }
     }
 
-    /// Flattens a hash table into an exactly sized array, and drops an array's spare capacity,
-    /// moving the elements inline if they fit.
+    /// Flattens a hash table or an ordered tree into an exactly sized array, and drops an array's
+    /// spare capacity, moving the elements inline if they fit.
     pub fn shrink_to_fit(&mut self) {
         match &mut self.0 {
             Repr::Flat(array) => array.shrink_to_fit(),
-            Repr::Hashed(table) => {
-                let mut array = Array::with_capacity(table.len());
-                array.extend(table.keys().copied());
+            Repr::Boxed(_) => {
+                let mut array = Array::with_capacity(self.len());
+                array.extend(self.iter().copied());
                 self.0 = Repr::Flat(array);
             }
         }
     }
 }
 
-impl<T: Copy + Eq + Hash, const INLINE: usize> Clone for EdgeSet<T, INLINE> {
+impl<T: Copy + Eq + Hash, const INLINE: usize, O: EdgeOrder<T>> Clone for EdgeSet<T, INLINE, O> {
     /// A flat, exactly sized copy.
     fn clone(&self) -> Self {
         let mut array = Array::with_capacity(self.len());
@@ -302,21 +492,25 @@ impl<T: Copy + Eq + Hash, const INLINE: usize> Clone for EdgeSet<T, INLINE> {
     }
 }
 
-impl<T: Debug, const INLINE: usize> Debug for EdgeSet<T, INLINE> {
+impl<T: Debug, const INLINE: usize, O> Debug for EdgeSet<T, INLINE, O> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_set().entries(self.iter()).finish()
     }
 }
 
-impl<T: Copy + Eq + Hash, const INLINE: usize> PartialEq for EdgeSet<T, INLINE> {
+impl<T: Copy + Eq + Hash, const INLINE: usize, O: EdgeOrder<T>> PartialEq
+    for EdgeSet<T, INLINE, O>
+{
     fn eq(&self, other: &Self) -> bool {
         self.len() == other.len() && self.iter().all(|value| other.contains(value))
     }
 }
 
-impl<T: Copy + Eq + Hash, const INLINE: usize> Eq for EdgeSet<T, INLINE> {}
+impl<T: Copy + Eq + Hash, const INLINE: usize, O: EdgeOrder<T>> Eq for EdgeSet<T, INLINE, O> {}
 
-impl<T: Copy + Eq + Hash, const INLINE: usize> FromIterator<T> for EdgeSet<T, INLINE> {
+impl<T: Copy + Eq + Hash, const INLINE: usize, O: EdgeOrder<T>> FromIterator<T>
+    for EdgeSet<T, INLINE, O>
+{
     /// Adds each value, like [`EdgeSet::insert`], and shrinks the result to fit. Presized from
     /// the iterator's lower size bound: as a hash table if inserting that many would inflate the
     /// set anyway.
@@ -324,10 +518,10 @@ impl<T: Copy + Eq + Hash, const INLINE: usize> FromIterator<T> for EdgeSet<T, IN
         let iter = iter.into_iter();
         let (lower, _) = iter.size_hint();
         let mut set = Self(if lower > MAX_SCANNED_LEN {
-            Repr::Hashed(Box::new(Table::with_capacity_and_hasher(
+            Repr::Boxed(Box::new(Boxed::Hashed(Table::with_capacity_and_hasher(
                 lower,
                 Default::default(),
-            )))
+            ))))
         } else {
             Repr::Flat(Array::with_capacity(lower))
         });
@@ -337,36 +531,41 @@ impl<T: Copy + Eq + Hash, const INLINE: usize> FromIterator<T> for EdgeSet<T, IN
     }
 }
 
-impl<'a, T, const INLINE: usize> IntoIterator for &'a EdgeSet<T, INLINE> {
+impl<'a, T, const INLINE: usize, O> IntoIterator for &'a EdgeSet<T, INLINE, O> {
     type Item = &'a T;
-    type IntoIter = Iter<'a, T>;
+    type IntoIter = Iter<'a, T, O>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
     }
 }
 
-impl<T: Copy, const INLINE: usize> IntoIterator for EdgeSet<T, INLINE> {
+impl<T: Copy, const INLINE: usize, O> IntoIterator for EdgeSet<T, INLINE, O> {
     type Item = T;
-    type IntoIter = IntoIter<T, INLINE>;
+    type IntoIter = IntoIter<T, INLINE, O>;
 
     fn into_iter(self) -> Self::IntoIter {
         IntoIter(match self.0 {
             Repr::Flat(array) => IntoIterInner::Array(array.into_iter()),
-            Repr::Hashed(table) => IntoIterInner::Table(table.into_keys()),
+            Repr::Boxed(boxed) => match *boxed {
+                Boxed::Hashed(table) => IntoIterInner::Table(table.into_keys()),
+                Boxed::Ordered(tree) => IntoIterInner::Tree(tree.into_iter()),
+            },
         })
     }
 }
 
-/// An owning iterator over an [`EdgeSet`]'s elements, in no particular order.
-pub struct IntoIter<T, const INLINE: usize>(IntoIterInner<T, INLINE>);
+/// An owning iterator over an [`EdgeSet`]'s elements, in no particular order (in the set's order
+/// while it is ordered).
+pub struct IntoIter<T, const INLINE: usize, O = Unordered>(IntoIterInner<T, INLINE, O>);
 
-enum IntoIterInner<T, const INLINE: usize> {
+enum IntoIterInner<T, const INLINE: usize, O> {
     Array(tiny_vec::IntoIter<T, INLINE, MAX_LEN, u32>),
     Table(hashbrown::hash_map::IntoKeys<T, ()>),
+    Tree(btree_set::IntoIter<Ordered<T, O>>),
 }
 
-impl<T: Copy, const INLINE: usize> Iterator for IntoIter<T, INLINE> {
+impl<T: Copy, const INLINE: usize, O> Iterator for IntoIter<T, INLINE, O> {
     type Item = T;
 
     #[inline]
@@ -374,6 +573,7 @@ impl<T: Copy, const INLINE: usize> Iterator for IntoIter<T, INLINE> {
         match &mut self.0 {
             IntoIterInner::Array(iter) => iter.next(),
             IntoIterInner::Table(keys) => keys.next(),
+            IntoIterInner::Tree(iter) => iter.next().map(|value| value.0),
         }
     }
 
@@ -381,22 +581,25 @@ impl<T: Copy, const INLINE: usize> Iterator for IntoIter<T, INLINE> {
         match &self.0 {
             IntoIterInner::Array(iter) => iter.size_hint(),
             IntoIterInner::Table(keys) => keys.size_hint(),
+            IntoIterInner::Tree(iter) => iter.size_hint(),
         }
     }
 }
 
-impl<T: Copy, const INLINE: usize> ExactSizeIterator for IntoIter<T, INLINE> {}
+impl<T: Copy, const INLINE: usize, O> ExactSizeIterator for IntoIter<T, INLINE, O> {}
 
-// Both inner iterators are fused.
-impl<T: Copy, const INLINE: usize> FusedIterator for IntoIter<T, INLINE> {}
+// All inner iterators are fused.
+impl<T: Copy, const INLINE: usize, O> FusedIterator for IntoIter<T, INLINE, O> {}
 
-impl<T: Copy + Eq + Hash, const INLINE: usize> ShrinkToFit for EdgeSet<T, INLINE> {
+impl<T: Copy + Eq + Hash, const INLINE: usize, O: EdgeOrder<T>> ShrinkToFit
+    for EdgeSet<T, INLINE, O>
+{
     fn shrink_to_fit(&mut self) {
         EdgeSet::shrink_to_fit(self);
     }
 }
 
-impl<T: Encode, const INLINE: usize> Encode for EdgeSet<T, INLINE> {
+impl<T: Encode, const INLINE: usize, O> Encode for EdgeSet<T, INLINE, O> {
     fn encode<E: Encoder>(&self, encoder: &mut E) -> Result<(), EncodeError> {
         self.len().encode(encoder)?;
         for value in self.iter() {
@@ -406,8 +609,8 @@ impl<T: Encode, const INLINE: usize> Encode for EdgeSet<T, INLINE> {
     }
 }
 
-impl<Context, T: Decode<Context> + Copy + Eq + Hash, const INLINE: usize> Decode<Context>
-    for EdgeSet<T, INLINE>
+impl<Context, T: Decode<Context> + Copy + Eq + Hash, const INLINE: usize, O> Decode<Context>
+    for EdgeSet<T, INLINE, O>
 {
     fn decode<D: Decoder<Context = Context>>(decoder: &mut D) -> Result<Self, DecodeError> {
         let len = usize::decode(decoder)?;
@@ -426,11 +629,11 @@ impl<Context, T: Decode<Context> + Copy + Eq + Hash, const INLINE: usize> Decode
 }
 
 impl_borrow_decode!(
-    EdgeSet<T, INLINE>,
+    EdgeSet<T, INLINE, O>,
     T: Decode<__Context> + Copy + Eq + Hash,
     const INLINE: usize,
+    O,
 );
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -449,16 +652,64 @@ mod tests {
         }
     }
 
-    fn sorted<const INLINE: usize>(set: &EdgeSet<u32, INLINE>) -> Vec<u32> {
+    fn sorted<const INLINE: usize, O: EdgeOrder<u32>>(set: &EdgeSet<u32, INLINE, O>) -> Vec<u32> {
         let mut elements: Vec<u32> = set.iter().copied().collect();
         elements.sort_unstable();
         elements
     }
 
+    /// Orders values by their residue modulo 16, then by value, so the values with one residue
+    /// form a contiguous range, like the dependents of one cell and key.
+    enum ByResidue {}
+
+    const RESIDUES: u32 = 16;
+
+    impl EdgeOrder<u32> for ByResidue {
+        fn cmp(a: &u32, b: &u32) -> Ordering {
+            (a % RESIDUES, a).cmp(&(b % RESIDUES, b))
+        }
+    }
+
+    /// The model's values with residue `residue`, via `ordered_range` on an ordered set.
+    fn check_ranges<const INLINE: usize>(
+        set: &EdgeSet<u32, INLINE, ByResidue>,
+        model: &BTreeSet<u32>,
+        range: u32,
+    ) {
+        for residue in 0..RESIDUES {
+            let last = (range.saturating_sub(1) / RESIDUES) * RESIDUES + residue;
+            let found: Vec<u32> = set
+                .ordered_range(residue, last.max(residue))
+                .expect("the set is ordered")
+                .copied()
+                .collect();
+            let expected: Vec<u32> = model
+                .iter()
+                .copied()
+                .filter(|v| v % RESIDUES == residue)
+                .collect();
+            assert_eq!(found, expected);
+        }
+    }
+
     fn random_ops<const INLINE: usize>(seed: u64, ops: usize, range: u32) {
+        random_ops_with::<INLINE, Unordered>(seed, ops, range, |_, _| {});
+    }
+
+    /// Random operations checked against a `BTreeSet`. With an order, operation 9 sometimes
+    /// switches the set to its ordered form, which must last until it is flattened or cleared,
+    /// and `check_ordered` checks it after each operation.
+    fn random_ops_with<const INLINE: usize, O: EdgeOrder<u32>>(
+        seed: u64,
+        ops: usize,
+        range: u32,
+        check_ordered: impl Fn(&EdgeSet<u32, INLINE, O>, &BTreeSet<u32>),
+    ) {
+        let ordered_order = O::ORDERED;
         let mut rng = Lcg(seed);
-        let mut set = EdgeSet::<u32, INLINE>::new();
+        let mut set = EdgeSet::<u32, INLINE, O>::new();
         let mut model = BTreeSet::new();
+        let mut ordered = false;
         for _ in 0..ops {
             let value = rng.next(range);
             match rng.next(12) {
@@ -474,22 +725,36 @@ mod tests {
                     set.retain(|v| v % 7 != value % 7);
                     model.retain(|v| v % 7 != value % 7);
                 }
+                9 if ordered_order && rng.next(2) == 0 => {
+                    set.make_ordered();
+                    ordered = true;
+                }
                 9 => set.inflate(),
                 10 if rng.next(16) == 0 => {
                     set.clear();
                     model.clear();
+                    ordered = false;
                 }
                 _ => {
                     if rng.next(4) == 0 {
                         set.shrink_to_fit();
+                        ordered = false;
                     }
                 }
+            }
+            assert_eq!(set.is_ordered(), ordered);
+            assert!(!(ordered && set.is_hashed()));
+            if ordered {
+                check_ordered(&set, &model);
+            } else {
+                assert_eq!(set.ordered_range(value, value).map(|r| r.count()), None);
             }
             assert_eq!(set.contains(&value), model.contains(&value));
             assert_eq!(set.len(), model.len());
             assert!(sorted(&set).iter().eq(model.iter()));
         }
         assert_eq!(set.clone(), set);
+        assert!(!set.clone().is_ordered());
         let mut owned: Vec<_> = set.clone().into_iter().collect();
         owned.sort_unstable();
         assert!(owned.iter().eq(model.iter()));
@@ -512,6 +777,94 @@ mod tests {
             random_ops::<4>(seed, ops, 2000);
             random_ops::<6>(seed, ops, 2000);
         }
+    }
+
+    #[test]
+    fn ordered_matches_a_btree_set() {
+        let ops = if cfg!(miri) { 400 } else { 20_000 };
+        for seed in 0..4 {
+            random_ops_with::<0, ByResidue>(seed, ops, 300, |set, model| {
+                check_ranges(set, model, 300)
+            });
+            random_ops_with::<1, ByResidue>(seed, ops, 2000, |set, model| {
+                // All ranges after every operation would be slow: check a few.
+                if model.len() % 8 == 0 {
+                    check_ranges(set, model, 2000)
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn ordering_lasts_until_flattened() {
+        let n = if cfg!(miri) { 300 } else { 10_000 };
+        for from_hashed in [false, true] {
+            let mut set = EdgeSet::<u32, 1, ByResidue>::new();
+            for i in 0..n {
+                set.push(i);
+            }
+            if from_hashed {
+                assert!(set.remove(&0));
+                assert!(set.is_hashed());
+                set.push(0);
+            }
+            set.make_ordered();
+            assert!(set.is_ordered() && !set.is_hashed());
+            // Iteration follows the order.
+            let mut expected: Vec<u32> = (0..n).collect();
+            expected.sort_by(ByResidue::cmp);
+            assert!(set.iter().copied().eq(expected.iter().copied()));
+            // Ordering again does nothing; changes keep it ordered.
+            set.make_ordered();
+            assert!(set.insert(n) && !set.insert(n));
+            set.push(n + 1);
+            assert!(set.remove(&5) && !set.remove(&5));
+            set.inflate();
+            set.retain(|&v| v != 7);
+            assert!(set.is_ordered());
+            assert!(set.heap_size() > 0 && set.heap_slots() >= set.len());
+            assert_eq!(
+                set.ordered_range(3, 3 + 16 * 4)
+                    .unwrap()
+                    .copied()
+                    .collect::<Vec<_>>(),
+                [3, 19, 35, 51, 67]
+            );
+            assert_eq!(set.ordered_range(5, 5).unwrap().count(), 0);
+            let ordered_copy: BTreeSet<u32> = set.iter().copied().collect();
+            assert_eq!(set.clone(), set);
+            // Flattening gives an exactly sized array of the same elements.
+            set.shrink_to_fit();
+            assert!(!set.is_ordered() && !set.is_hashed());
+            assert_eq!(set.heap_slots(), set.len());
+            assert_eq!(set.iter().copied().collect::<BTreeSet<u32>>(), ordered_copy);
+            set.make_ordered();
+            set.clear();
+            assert!(!set.is_ordered() && set.is_empty() && set.heap_size() == 0);
+        }
+    }
+
+    #[test]
+    fn ordered_owning_iteration_and_encoding() {
+        let mut set: EdgeSet<u32, 1, ByResidue> = (0..100).collect();
+        set.make_ordered();
+        let config = bincode::config::standard();
+        let encoded = bincode::encode_to_vec(&set, config).unwrap();
+        let (decoded, _): (EdgeSet<u32, 1, ByResidue>, _) =
+            bincode::decode_from_slice(&encoded, config).unwrap();
+        assert!(!decoded.is_ordered() && decoded.len() == 100);
+        assert_eq!(decoded, set);
+        let mut iter = set.into_iter();
+        assert_eq!(iter.len(), 100);
+        assert_eq!(iter.next(), Some(0));
+        assert_eq!(iter.next(), Some(16));
+    }
+
+    #[test]
+    #[should_panic(expected = "never ordered")]
+    fn unordered_sets_cant_be_ordered() {
+        let mut set: EdgeSet<u32, 1> = (0..1).collect();
+        set.make_ordered();
     }
 
     #[test]
