@@ -28,7 +28,7 @@ Default: diagnose. Edit only on explicit request.
   Suspense boundaries a page can reach. Check for `--no-graph` in the
   project’s `next check --help` and `experimental.nextCheckRouteGraph: true`
   in its Next.js config. [Check requirements and enable route tracing][route-tracing]
-  if the project needs setup. The preview requires private registry access.
+  if the project needs setup.
   Run the local `next check /affected-page --json` with a concrete path.
   Follow the locations in `routes[].source`, then time the shell and delayed
   content in the same request. If the trace is unavailable, continue with
@@ -50,4 +50,4 @@ Default: diagnose. Edit only on explicit request.
 
 Report the measured bottleneck, evidence, and next action.
 
-[route-tracing]: https://github.com/vercel/next.js/blob/77dba659f14395e97f058022d900de9fa242bf08/docs/01-app/03-api-reference/05-config/01-next-config-js/nextCheckRouteGraph.mdx#set-up-route-tracing
+[route-tracing]: https://github.com/vercel/next.js/blob/codex/next-check-route-source/docs/01-app/03-api-reference/05-config/01-next-config-js/nextCheckRouteGraph.mdx#set-up-route-tracing

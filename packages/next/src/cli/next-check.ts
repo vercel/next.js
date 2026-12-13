@@ -161,7 +161,7 @@ export async function nextCheck(
         const graph = loadRouteGraph(projectDir)
         result.sourceNote = graph
           ? await attachRouteSource(graph, pagesToTrace, config.basePath)
-          : 'Route source unavailable: install @next/route-graph with @vercel/turbograph 0.10.0 and its platform package.'
+          : 'Route source unavailable: install the matching @next/route-graph development dependency.'
       }
     } catch (error) {
       result.sourceNote = `Route source unavailable: ${error instanceof Error ? error.message : String(error)}`
@@ -788,7 +788,7 @@ function printResult(result: CheckResult) {
       for (const w of r.warnings ?? []) console.log(`    Warning: ${w}`)
     }
     if (r.source) {
-      console.log(`    Route source (Turbograph): ${r.source.file}`)
+      console.log(`    Route source: ${r.source.file}`)
       for (const site of r.source.sites) {
         console.log(
           `      ${site.label} at ${site.location}${site.detail ? ' — ' + site.detail : ''}`

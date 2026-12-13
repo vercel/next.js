@@ -45,11 +45,11 @@ function compact(text: string, limit: number) {
 function summarize(stdout: string): RouteSource | undefined {
   const report = JSON.parse(stdout)
   if (
-    report.schema !== 'turbograph-query/1' ||
+    report.schema !== 'next-route-graph/1' ||
     report.query !== 'traps' ||
     !Array.isArray(report.results)
   ) {
-    throw new Error('Unsupported Turbograph response')
+    throw new Error('Unsupported route graph response')
   }
   const roots: GraphNode[] = report.results.filter(
     (node: GraphNode) => node.kind === 'route' && node.note
@@ -113,7 +113,7 @@ export async function attachRouteSource(
         // the check report and preserve the runtime diagnostics.
         if ((error as { killed?: boolean }).killed)
           return 'Route source analysis stopped before it finished.'
-        note = 'Turbograph could not trace one or more routes.'
+        note = 'Could not trace one or more routes.'
         seen.set(target, undefined)
       }
     }

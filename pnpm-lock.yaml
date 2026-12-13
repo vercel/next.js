@@ -2188,7 +2188,11 @@ importers:
         specifier: 3.0.0
         version: 3.0.0
 
-  packages/next-route-graph: {}
+  packages/next-route-graph:
+    dependencies:
+      typescript:
+        specifier: 6.0.2
+        version: 6.0.2
 
   packages/next-routing:
     devDependencies:

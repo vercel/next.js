@@ -1,7 +1,7 @@
 {
   "name": "@next/route-graph",
   "version": "16.6.0-canary.11",
-  "description": "Trace Next.js routes and audit applications with Turbograph.",
+  "description": "Trace Next.js routes and audit cross-file React and Next.js behavior.",
   "repository": {
     "type": "git",
     "url": "https://github.com/vercel/next.js.git",
@@ -14,6 +14,14 @@
   },
   "files": [
     "cli.js",
-    "index.js"
-  ]
+    "index.js",
+    "dist"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/rm.mjs dist && tsc -d -p tsconfig.json",
+    "typescript": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "typescript": "6.0.2"
+  }
 }

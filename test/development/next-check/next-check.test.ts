@@ -1,7 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 import path from 'path'
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 
 describe('next check', () => {
@@ -88,84 +88,42 @@ describe('next check', () => {
       configErrors: [],
       otherErrors: [],
       browser: 'skipped',
-      sourceNote: expect.stringContaining('@vercel/turbograph'),
+      sourceNote: expect.stringContaining('@next/route-graph'),
     })
   })
 
   it('traces with an installed graph package only when enabled', async () => {
-    // Stand in for the separately distributed binary with a portable executable.
-    // Only this invocation can resolve it. Node will execute the "query" fixture.
     const modules = await mkdtemp(path.join(tmpdir(), 'next-check-modules-'))
     try {
-      const adapter = path.join(modules, '@next/route-graph')
-      await mkdir(adapter, { recursive: true })
-      for (const file of ['index.js', 'package.json']) {
-        await copyFile(
-          path.join(__dirname, '../../../packages/next-route-graph', file),
-          path.join(adapter, file)
-        )
+      await mkdir(path.join(modules, '@next'))
+      await symlink(
+        path.resolve(__dirname, '../../../packages/next-route-graph'),
+        path.join(modules, '@next/route-graph'),
+        'junction'
+      )
+      const env = {
+        NODE_PATH: [modules, process.env.NODE_PATH]
+          .filter(Boolean)
+          .join(path.delimiter),
       }
-      const sdk = path.join(modules, '@vercel/turbograph')
-      await mkdir(sdk, { recursive: true })
-      await writeFile(
-        path.join(sdk, 'package.json'),
-        JSON.stringify({ version: '0.10.0' })
-      )
-      const pkg = path.join(
-        modules,
-        '@vercel',
-        `turbograph-${process.platform}-${process.arch}`
-      )
-      await mkdir(pkg, { recursive: true })
-      await copyFile(process.execPath, path.join(pkg, 'node.exe'))
-      await writeFile(
-        path.join(pkg, 'package.json'),
-        JSON.stringify({
-          version: '0.10.0',
-          exports: {
-            './package.json': './package.json',
-            './bin/turbograph': './node.exe',
-          },
-        })
-      )
-      const report = {
-        schema: 'turbograph-query/1',
-        query: 'traps',
-        exhaustive: true,
-        results: [
-          { kind: 'route', note: '/app/streaming/page.tsx', children: [] },
-        ],
-      }
-      await next.patchFile(
-        'query',
-        `console.log(${JSON.stringify(JSON.stringify(report))})`,
-        async () => {
-          const env = {
-            NODE_PATH: [modules, process.env.NODE_PATH]
-              .filter(Boolean)
-              .join(path.delimiter),
-          }
-          const args = ['check', '/streaming', '--no-browser', '--json']
-          const disabled = await next.runCommand(args, { env })
-          expect(disabled.code).toBe(0)
-          expect(JSON.parse(disabled.stdout).routes[0]).not.toHaveProperty(
-            'source'
-          )
-          const enabledEnv = { ...env, NEXT_TEST_ROUTE_GRAPH: '1' }
-          const result = await next.runCommand(args, { env: enabledEnv })
-          expect(result.code).toBe(0)
-          expect(JSON.parse(result.stdout).routes[0].source.file).toBe(
-            'app/streaming/page.tsx'
-          )
-          const optOut = await next.runCommand([...args, '--no-graph'], {
-            env: enabledEnv,
-          })
-          expect(optOut.code).toBe(0)
-          expect(JSON.parse(optOut.stdout).routes[0]).not.toHaveProperty(
-            'source'
-          )
-        }
-      )
+      const args = ['check', '/streaming', '--no-browser', '--json']
+      const disabled = await next.runCommand(args, { env })
+      expect(disabled.code).toBe(0)
+      expect(JSON.parse(disabled.stdout).routes[0]).not.toHaveProperty('source')
+      const enabledEnv = { ...env, NEXT_TEST_ROUTE_GRAPH: '1' }
+      const result = await next.runCommand(args, { env: enabledEnv })
+      expect(result.code).toBe(0)
+      expect(JSON.parse(result.stdout).routes[0].source).toMatchObject({
+        file: 'app/streaming/page.tsx',
+        sites: expect.arrayContaining([
+          expect.objectContaining({ label: 'await connection()' }),
+        ]),
+      })
+      const optOut = await next.runCommand([...args, '--no-graph'], {
+        env: enabledEnv,
+      })
+      expect(optOut.code).toBe(0)
+      expect(JSON.parse(optOut.stdout).routes[0]).not.toHaveProperty('source')
     } finally {
       await rm(modules, { recursive: true, force: true })
     }

@@ -537,7 +537,7 @@ export interface ExperimentalConfig {
    * enabled. Requires telemetry and does not run in CI.
    */
   agentFeedback?: boolean
-  /** Use the project's Turbograph installation to trace named pages in `next check`. */
+  /** Use the project's @next/route-graph installation to trace named pages in `next check`. */
   nextCheckRouteGraph?: boolean
   /**
    * Additional filesystem roots that symlinked dependencies may resolve into.
