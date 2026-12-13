@@ -2165,8 +2165,6 @@ importers:
         specifier: 6.0.2
         version: 6.0.2
 
-  packages/next-route-graph: {}
-
   packages/next-plugin-storybook: {}
 
   packages/next-polyfill-module:
@@ -2189,6 +2187,8 @@ importers:
       whatwg-fetch:
         specifier: 3.0.0
         version: 3.0.0
+
+  packages/next-route-graph: {}
 
   packages/next-routing:
     devDependencies:

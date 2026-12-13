@@ -15,13 +15,5 @@
   "files": [
     "cli.js",
     "index.js"
-  ],
-  "peerDependencies": {
-    "@vercel/turbograph": "0.10.0"
-  },
-  "peerDependenciesMeta": {
-    "@vercel/turbograph": {
-      "optional": true
-    }
-  }
+  ]
 }

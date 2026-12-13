@@ -3,7 +3,9 @@ const { createRequire } = require('node:module')
 const { join } = require('node:path')
 const { promisify } = require('node:util')
 const run = promisify(execFile)
-const version = require('./package.json').peerDependencies['@vercel/turbograph']
+// The private preview is supplied by the application. Workspace installs
+// must work without access to the engine's registry.
+const version = '0.10.0'
 
 function openProject(dir) {
   const fromProject = createRequire(join(dir, 'package.json'))
