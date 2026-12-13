@@ -97,7 +97,6 @@
     "metrics": "request-insights-discovery"
   },
   "agent-072-route-shell-diagnosis": {
-    "skills": ["next-performance"],
     "publish": false,
     "timeout": 900
   }

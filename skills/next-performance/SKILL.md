@@ -24,20 +24,6 @@ Default: diagnose. Edit only on explicit request.
   reproduce the affected request once. State that an unrecorded original
   request cannot be recovered.
 
-- **Slow page shell or navigation:** Route tracing shows which awaits and
-  Suspense boundaries a page can reach. Check for `--no-graph` in the
-  project’s `next check --help` and `experimental.nextCheckRouteGraph: true`
-  in its Next.js config. [Check requirements and enable route tracing][route-tracing]
-  if the project needs setup.
-  Run the local `next check /affected-page --json` with a concrete path.
-  Follow the locations in `routes[].source`, then time the shell and delayed
-  content in the same request. If the trace is unavailable, continue with
-  source inspection and Request Insights.
-
-- **App-wide audit:** For a requested review across routes, run the installed
-  `next-route-graph audit`. Verify findings on the affected pages before
-  attributing a slowdown to them. [Installation requirements][route-tracing].
-
 - **Browser:** For slow startup or navigation, or excess client JavaScript, use
   `next-bundle-optimizer` in audit mode. If unavailable, ask before installing it:
 
@@ -49,5 +35,3 @@ Default: diagnose. Edit only on explicit request.
   main-thread timing. Follow the dominant side or report the gap.
 
 Report the measured bottleneck, evidence, and next action.
-
-[route-tracing]: https://github.com/vercel/next.js/blob/codex/next-check-route-source/docs/01-app/03-api-reference/05-config/01-next-config-js/nextCheckRouteGraph.mdx#set-up-route-tracing

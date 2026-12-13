@@ -95,7 +95,7 @@ during either trial.
 
 Build the companion with `pnpm --filter @next/route-graph build` before running the hosted `agent-072-route-shell-diagnosis` fixture. The runner packs the checkout’s companion once, installs it in every variant, and verifies that the trace includes the blocking board read and the jobs Suspense boundary before the agent starts.
 
-Run `pnpm eval agent-072-route-shell-diagnosis --runs 2` on the hosted runner. Compare the baseline, bundled-docs pointer, and performance-skill variants using the same model and Next.js build. Grade the measured diagnosis. Inspect the transcripts separately for skill discovery, the first actual source trace, and whether the agent used it to locate the blocking await.
+Run `pnpm eval agent-072-route-shell-diagnosis --runs 2` on the hosted runner. The baseline and bundled-docs variants use the same model and Next.js build. The grader checks the diagnosis and runtime evidence. The transcripts show whether an agent used a route trace to locate the blocking await.
 
 ### Evaluating a local skill
 
