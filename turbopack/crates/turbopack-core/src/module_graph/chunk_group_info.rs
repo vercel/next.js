@@ -1,4 +1,4 @@
-use std::{cmp::Reverse, hash::Hash, ops::Deref, sync::LazyLock};
+use std::{cmp::Reverse, collections::VecDeque, hash::Hash, ops::Deref, sync::LazyLock};
 
 use anyhow::{Context, Result, bail};
 use bincode::{Decode, Encode};
@@ -180,6 +180,12 @@ pub struct AsyncLoaderRelevantChunkGroups {
     /// observed here. So [`Self::canonicalize`] only removes chunk groups instead of producing a
     /// canonical value.
     pub reaches_activatable: bool,
+    /// The canonical availability made of the chunk groups that are loaded on every path to this
+    /// async chunk group: [`Self::chunk_groups`] without the members of the observed sets that
+    /// some path misses. It doesn't depend on the parent, so the async loader created with it is
+    /// the same from every parent. `None` with [`Self::reaches_activatable`], and when no path
+    /// from a chunk group that isn't async reaches this one.
+    pub guaranteed_chunk_groups: Option<Bitset>,
 }
 
 impl AsyncLoaderRelevantChunkGroups {
@@ -1700,6 +1706,37 @@ fn compute_async_loader_relevant_chunk_groups<'a>(
         closure.push((sets, collecting, is_opaque, reaches));
     }
 
+    // The ids of the sets that contain each chunk group: the sets that are hit once it is loaded.
+    let mut members: FxHashMap<u32, Bitset> = FxHashMap::default();
+    let mut seen_sets: FxHashSet<&Bitset> = FxHashSet::default();
+    for groups in module_chunk_groups
+        .values()
+        .chain(async_loader_chunk_groups.values())
+    {
+        if !seen_sets.insert(groups) {
+            continue;
+        }
+        let set = intern(groups);
+        for group in groups.iter() {
+            members.entry(group).or_default().insert(set);
+        }
+    }
+    // The chunk groups of the modules that create the async loader of each async chunk group.
+    let mut parents: FxHashMap<u32, Bitset> = FxHashMap::default();
+    for (parent, child) in async_references {
+        let target = index_of(&ChunkGroupKey::Async(*child))
+            .context("Async chunk group not found for async reference")?;
+        *parents.entry(target).or_default() |= groups_of(parent)?;
+    }
+    let guaranteed = sets_hit_on_every_path(
+        &async_chunk_groups
+            .iter()
+            .map(|(index, _)| *index)
+            .collect::<Vec<_>>(),
+        &parents,
+        &members,
+    );
+
     Ok(async_chunk_groups
         .into_iter()
         .filter_map(|(index, module)| {
@@ -1719,6 +1756,17 @@ fn compute_async_loader_relevant_chunk_groups<'a>(
             for set in &observed_chunk_groups {
                 chunk_groups |= set;
             }
+            let guaranteed_chunk_groups = if *reaches_activatable {
+                None
+            } else {
+                guaranteed.get(&index).map(|hit| {
+                    let mut missed = Bitset::new();
+                    for set in sets.iter().filter(|set| !hit.contains(*set)) {
+                        missed |= observed_sets[set as usize];
+                    }
+                    &chunk_groups - &missed
+                })
+            };
             Some((
                 module,
                 AsyncLoaderRelevantChunkGroups {
@@ -1726,10 +1774,79 @@ fn compute_async_loader_relevant_chunk_groups<'a>(
                     chunk_groups,
                     reaches_collecting_module: *reaches_collecting_module,
                     reaches_activatable: *reaches_activatable,
+                    guaranteed_chunk_groups,
                 },
             ))
         })
         .collect())
+}
+
+/// For each async chunk group in `async_groups`, the ids of the sets that are hit on every path to
+/// it. `parents` maps an async chunk group to the chunk groups that create its async loader, and
+/// `members` maps a chunk group to the ids of the sets it is a member of.
+///
+/// A must analysis over the async references: what is hit on entering an async chunk group is the
+/// intersection over its parents of what is hit once the parent is loaded. That is the parent's
+/// own members, plus, for an async parent, what is hit on entering the parent. Parents that are not
+/// async contribute only their own members. A parent without a result yet is skipped, so the values
+/// start high and only shrink until they settle. An async chunk group that no chunk group outside
+/// the async ones reaches gets no entry.
+fn sets_hit_on_every_path(
+    async_groups: &[u32],
+    parents: &FxHashMap<u32, Bitset>,
+    members: &FxHashMap<u32, Bitset>,
+) -> FxHashMap<u32, Bitset> {
+    let is_async = async_groups.iter().copied().collect::<Bitset>();
+    let mut children: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for (child, parents) in parents {
+        for parent in parents.iter() {
+            children.entry(parent).or_default().push(*child);
+        }
+    }
+    let empty = Bitset::new();
+    let mut on_entry: FxHashMap<u32, Bitset> = FxHashMap::default();
+    let mut once_loaded: FxHashMap<u32, Bitset> = FxHashMap::default();
+    let mut queue = async_groups.iter().copied().collect::<VecDeque<_>>();
+    let mut queued = is_async.clone();
+    while let Some(group) = queue.pop_front() {
+        queued.remove(group);
+        let Some(group_parents) = parents.get(&group) else {
+            continue;
+        };
+        let mut hit: Option<Bitset> = None;
+        for parent in group_parents.iter() {
+            let incoming = if is_async.contains(parent) {
+                match once_loaded.get(&parent) {
+                    Some(incoming) => incoming,
+                    None => continue,
+                }
+            } else {
+                members.get(&parent).unwrap_or(&empty)
+            };
+            hit = Some(match hit {
+                Some(hit) => &hit & incoming,
+                None => incoming.clone(),
+            });
+        }
+        let Some(hit) = hit else {
+            continue;
+        };
+        if on_entry.get(&group) == Some(&hit) {
+            continue;
+        }
+        let mut loaded = hit.clone();
+        if let Some(own) = members.get(&group) {
+            loaded |= own;
+        }
+        on_entry.insert(group, hit);
+        once_loaded.insert(group, loaded);
+        for &child in children.get(&group).into_iter().flatten() {
+            if queued.insert(child) {
+                queue.push_back(child);
+            }
+        }
+    }
+    on_entry
 }
 
 #[cfg(test)]
@@ -1781,6 +1898,7 @@ mod tests {
                         chunk_groups,
                         reaches_collecting_module: false,
                         reaches_activatable: false,
+                        guaranteed_chunk_groups: None,
                     };
                     let observed = &relevant.observed_chunk_groups;
                     let subset_only = AsyncLoaderRelevantChunkGroups {
@@ -1811,5 +1929,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Two entries reach `a`; `b` is nested in `a`; `c` and `d` load each other, entered from `b`;
+    /// `e` is only reached from itself.
+    #[test]
+    fn sets_hit_on_every_path_is_the_intersection_over_parents() {
+        let set = |ids: &[u32]| ids.iter().copied().collect::<Bitset>();
+        let (entry1, entry2, a, b, c, d, e) = (0, 1, 2, 3, 4, 5, 6);
+        let members = rustc_hash::FxHashMap::from_iter([
+            (entry1, set(&[0, 1])),
+            (entry2, set(&[1, 2])),
+            (a, set(&[3])),
+            (b, set(&[4])),
+            (c, set(&[5])),
+            (d, set(&[6])),
+            (e, set(&[7])),
+        ]);
+        let parents = rustc_hash::FxHashMap::from_iter([
+            (a, set(&[entry1, entry2])),
+            (b, set(&[a])),
+            (c, set(&[b, d])),
+            (d, set(&[c])),
+            (e, set(&[e])),
+        ]);
+        let hit = super::sets_hit_on_every_path(&[a, b, c, d, e], &parents, &members);
+        assert_eq!(hit.get(&a), Some(&set(&[1])));
+        assert_eq!(hit.get(&b), Some(&set(&[1, 3])));
+        assert_eq!(hit.get(&c), Some(&set(&[1, 3, 4])));
+        assert_eq!(hit.get(&d), Some(&set(&[1, 3, 4, 5])));
+        assert_eq!(hit.get(&e), None);
     }
 }

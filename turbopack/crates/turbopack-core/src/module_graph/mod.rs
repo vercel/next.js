@@ -5461,6 +5461,7 @@ pub mod tests {
             chunk_groups: Default::default(),
             reaches_collecting_module,
             reaches_activatable: false,
+            guaranteed_chunk_groups: None,
         };
         Ok(Vc::cell(FxHashMap::from_iter([
             (a, entry(step >= 3)),

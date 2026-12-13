@@ -216,6 +216,47 @@ impl AvailabilityInfo {
         })
     }
 
+    /// The availability for the async loader of `module` that is the same from every parent: the
+    /// chunk groups that are loaded on every path to the async chunk group of `module` (see
+    /// [`crate::module_graph::chunk_group_info::AsyncLoaderRelevantChunkGroups::guaranteed_chunk_groups`]),
+    /// with the flags of `self`, and its entry group if chunking reads it. `None` when that isn't
+    /// known for `module`; [`AvailabilityInfo::canonicalize_for_async_loader`] applies then.
+    pub async fn guaranteed_for_async_loader(
+        self,
+        module_graph: ResolvedVc<ModuleGraph>,
+        module: ResolvedVc<Box<dyn Module>>,
+    ) -> Result<Option<Self>> {
+        let relevant_chunk_groups = module_graph
+            .chunk_group_info()
+            .async_loader_relevant_chunk_groups();
+        let Some(relevant) = relevant_chunk_groups.get(&module).await? else {
+            return Ok(None);
+        };
+        let Some(guaranteed) = &relevant.guaranteed_chunk_groups else {
+            return Ok(None);
+        };
+        let available_chunk_groups = if guaranteed.is_zero() {
+            None
+        } else {
+            let mut guaranteed = guaranteed.clone();
+            guaranteed.shrink_to_fit();
+            Some(
+                AvailableChunkGroups::from_chunk_groups(*module_graph, guaranteed)
+                    .to_resolved()
+                    .await?,
+            )
+        };
+        Ok(Some(Self {
+            flags: self.flags,
+            available_chunk_groups,
+            entry_group: if relevant.needs_entry_group() {
+                self.entry_group
+            } else {
+                None
+            },
+        }))
+    }
+
     /// Like [`AvailabilityInfo::ident`], but identifies the available modules instead of the
     /// available chunk groups. See [`AvailableChunkGroups::modules_hash`].
     pub async fn modules_ident(&self) -> Result<Option<RcStr>> {

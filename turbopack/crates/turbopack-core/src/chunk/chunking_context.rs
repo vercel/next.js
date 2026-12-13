@@ -519,6 +519,22 @@ pub trait ChunkingContext {
         Vc::cell(false)
     }
 
+    /// Whether async loaders are created with the availability that is loaded on every path to
+    /// their async chunk group, instead of the availability of the chunk group that creates them
+    /// (see [`crate::chunk::availability_info::AvailabilityInfo::guaranteed_for_async_loader`]).
+    /// Every parent then shares one async chunk group per module, so nested availability no longer
+    /// multiplies the async chunk groups. It needs nested async availability, and async loaders are
+    /// named by their availability, which can't make two of them depend on each other when they
+    /// load each other. Chunk paths that hash chunk content can, so it is limited to Node.js chunk
+    /// loading.
+    #[turbo_tasks::function]
+    async fn is_guaranteed_async_loader_availability_enabled(self: Vc<Self>) -> Result<Vc<bool>> {
+        Ok(Vc::cell(
+            *self.is_nested_async_availability_enabled().await?
+                && matches!(*self.chunk_loading().await?, ChunkLoading::NodeJs),
+        ))
+    }
+
     /// Whether to use `MergeableModule` to merge modules if possible.
     #[turbo_tasks::function]
     fn is_module_merging_enabled(self: Vc<Self>) -> Vc<bool> {

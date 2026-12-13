@@ -27,4 +27,4 @@ __turbopack_context__.A("[project]/turbopack/crates/turbopack-tests/tests/snapsh
 __turbopack_context__.A("[project]/turbopack/crates/turbopack-tests/tests/snapshot/basic/cycle-shared-chunk/input/entry-b.js [test] (ecmascript, async loader)").then(({ b })=>console.log(b()));
 })];
 
-//# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_basic_cycle-shared-chunk_input_042p8wtd7fynl._.js.map
+//# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_basic_cycle-shared-chunk_input_1eh44cxwvtg76._.js.map

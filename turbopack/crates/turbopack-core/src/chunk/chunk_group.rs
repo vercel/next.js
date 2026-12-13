@@ -57,6 +57,9 @@ pub async fn make_chunk_group(
     let is_nested_async_availability_enabled = *chunking_context
         .is_nested_async_availability_enabled()
         .await?;
+    let is_guaranteed_async_loader_availability_enabled = *chunking_context
+        .is_guaranteed_async_loader_availability_enabled()
+        .await?;
     let should_merge_modules = *chunking_context.is_module_merging_enabled().await?;
     let batching_config = chunking_context.batching_config().to_resolved().await?;
 
@@ -151,11 +154,29 @@ pub async fn make_chunk_group(
         .iter()
         .copied()
         .map(async |module| {
-            // Only pass on what the async chunk group can observe. The full availability is
-            // specific to this chunk group, which would make every async loader unique to it.
-            let availability_info = async_availability_info
-                .canonicalize_for_async_loader(module_graph, ResolvedVc::upcast(module))
-                .await?;
+            let guaranteed = if !is_guaranteed_async_loader_availability_enabled {
+                None
+            } else if new_availability_info
+                .is_available(module_graph, ChunkableModuleOrBatch::Module(module))
+                .await?
+            {
+                // This chunk group already contains the module, so its async loader loads nothing.
+                Some(new_availability_info.in_async_module())
+            } else {
+                async_availability_info
+                    .guaranteed_for_async_loader(module_graph, ResolvedVc::upcast(module))
+                    .await?
+            };
+            let availability_info = match guaranteed {
+                Some(availability_info) => availability_info,
+                // Only pass on what the async chunk group can observe. The full availability is
+                // specific to this chunk group, which would make every async loader unique to it.
+                None => {
+                    async_availability_info
+                        .canonicalize_for_async_loader(module_graph, ResolvedVc::upcast(module))
+                        .await?
+                }
+            };
             let async_loader = chunking_context
                 .async_loader_chunk_item(*module, *module_graph, availability_info)
                 .to_resolved()
