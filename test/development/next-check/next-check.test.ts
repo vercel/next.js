@@ -76,7 +76,8 @@ describe('next check', () => {
   it('reports a missing graph package and preserves the runtime result when enabled', async () => {
     const result = await next.runCommand(
       ['check', '/streaming', '--no-browser', '--json'],
-      { env: { NEXT_TEST_ROUTE_GRAPH: '1' } }
+      // pnpm exposes workspace packages through NODE_PATH when launching Jest.
+      { env: { NEXT_TEST_ROUTE_GRAPH: '1', NODE_PATH: '' } }
     )
 
     expect(result.code).toBe(0)

@@ -4,7 +4,7 @@ import {
   type RouteManifest,
 } from '../../packages/next-route-graph/src'
 
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -30,7 +30,18 @@ describe('next check route graph integration', () => {
   })
 
   it('skips the query when the project has no graph package', () => {
-    expect(loadRouteGraph(dir)).toBeUndefined()
+    // Node initializes NODE_PATH at startup. Simulate an app outside the pnpm
+    // workspace, where the companion is absent from every module search path.
+    execFileSync(
+      process.execPath,
+      [
+        '--no-global-search-paths',
+        '-e',
+        "const {loadRouteGraph} = require(process.argv[1]); require('node:assert/strict').equal(loadRouteGraph(process.cwd()), undefined)",
+        require.resolve('next/dist/cli/next-check-route-source'),
+      ],
+      { cwd: dir }
+    )
   })
 
   it('traces a page and audits a project with the installed companion', async () => {
