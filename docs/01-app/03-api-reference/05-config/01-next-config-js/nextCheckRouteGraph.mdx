@@ -9,7 +9,27 @@ related:
 
 Enable `experimental.nextCheckRouteGraph` to include source locations for data reads and Suspense boundaries when you run [`next check` on a page](/docs/app/api-reference/cli/next#trace-a-route-to-its-source). The option defaults to `false`.
 
-Add the Next.js companion `@next/route-graph` and `@vercel/turbograph@0.10.0` as development dependencies of the project you want to check. The preview requires access to the [Turbograph repository and its platform-specific packages](https://github.com/vercel-labs/turbograph).
+## Set up route tracing
+
+From the app directory, run `pnpm exec next check --help`. A build with route tracing lists `--no-graph`. Check the app’s `next.config.*` for `experimental.nextCheckRouteGraph: true` and its development dependencies for `@next/route-graph` and `@vercel/turbograph@0.10.0`.
+
+To add tracing, use Node.js 24 or later and TypeScript 5.9 or later. Turbograph 0.10.0 has native packages for Apple silicon Macs and Linux x64 with glibc 2.38 or later. The engine and native packages are restricted on npm. Check that your registry account can read both packages for the machine that will run the check. Both commands should print `0.10.0`. A registry 403 or 404 means the packages are unavailable with the current registry and credentials. [Turbograph package and platform requirements](https://github.com/vercel-labs/turbograph#install)
+
+```bash filename="Terminal"
+platform=$(node -p "process.platform + '-' + process.arch")
+npm view @vercel/turbograph@0.10.0 version
+npm view "@vercel/turbograph-${platform}@0.10.0" version
+```
+
+For this preview, install matching Next.js and companion tarballs from the graph PR, then keep the engine pinned to 0.10.0. If the app already uses this Next.js preview, only the second install is needed. [Preview source](https://github.com/vercel/next.js/commit/be214b2ad6e53949a06340d6202a0556d810d5d8)
+
+```bash filename="Terminal"
+preview=https://vercel-packages.vercel.app/next/commits/be214b2ad6e53949a06340d6202a0556d810d5d8
+npm install "next@${preview}/next"
+npm install --save-dev --save-exact "@next/route-graph@${preview}/@next/route-graph" @vercel/turbograph@0.10.0
+```
+
+Enable the flag in the app’s existing configuration.
 
 ```ts filename="next.config.ts" switcher
 import type { NextConfig } from 'next'
@@ -32,4 +52,14 @@ module.exports = {
 }
 ```
 
-Run `next check /dashboard` to trace that page. Only the CLI loads the integration. For an app-wide check against Turbograph’s built-in rules, run `next-route-graph audit` from the project directory. The native executable stays in the project's development dependencies. Use `next check /dashboard --no-graph` to skip it for one invocation.
+## Verify a route trace
+
+Run the project’s CLI against a page that exists, replacing `/dashboard` with its URL path.
+
+```bash filename="Terminal"
+pnpm exec next check /dashboard --json
+```
+
+A successful trace includes the page file in `routes[].source.file` and any reported awaits and Suspense boundaries in `routes[].source.sites`. A passing HTTP status alone only confirms the runtime check. If the enabled integration cannot load the engine, read `sourceNote` for the reason. Use `--no-graph` to skip the trace for one invocation.
+
+For an app-wide check against the same engine’s built-in rules, run `pnpm exec next-route-graph audit` from the app directory. Only the CLI loads the engine.
