@@ -1,6 +1,6 @@
 # @next/route-graph
 
-This optional development dependency uses TypeScript to follow calls and JSX through an application’s source. [Installation and configuration](../../docs/01-app/03-api-reference/05-config/01-next-config-js/nextCheckRouteGraph.mdx#set-up-route-tracing)
+This optional development dependency uses TypeScript to follow calls and JSX through an application’s source. [Route graph guide](../../docs/01-app/02-guides/route-graph.mdx) · [Next.js configuration](../../docs/01-app/03-api-reference/05-config/01-next-config-js/nextCheckRouteGraph.mdx)
 
 - With the package installed, run `next check /dashboard` to see the page file and up to four await or Suspense locations alongside runtime diagnostics. A trace describes possible execution paths. Measure the running route to establish which path is slow.
 - Run `next-route-graph query routes` to find page patterns or `next-route-graph query traps /dashboard --json` for a full source trace. Use `query callers 'lib/data.ts#read'` and `query peers 'lib/data.ts#read'` to explore a function’s callers and related functions.

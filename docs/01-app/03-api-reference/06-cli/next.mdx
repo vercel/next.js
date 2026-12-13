@@ -225,7 +225,7 @@ next check /dashboard /settings
 
 Use `next check` on changed routes as you iterate. Use `next build` when you need to check the whole application in production mode.
 
-With [`@next/route-graph` installed](/docs/app/api-reference/config/next-config-js/nextCheckRouteGraph#set-up-route-tracing), `next check /dashboard` also shows source locations for data reads and Suspense boundaries. Add `--json` to read them from `routes[].source`. Tracing runs only for named pages. To check the whole app for cross-file issues, run `next-route-graph audit` separately.
+With `@next/route-graph` installed, the same command also shows source locations for data reads and Suspense boundaries. See [Tracing data reads in a route](/docs/app/guides/route-graph) for installation, example output, full traces, and the app-wide audit.
 
 The following options are available for the `next check` command:
 

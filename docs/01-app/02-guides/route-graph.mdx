@@ -1,0 +1,81 @@
+---
+title: Tracing data reads in a route
+nav_title: Route graph
+description: Follow the calls and Suspense boundaries in an App Router page and audit the application for cross-file issues.
+version: experimental
+related:
+  links:
+    - app/api-reference/cli/next
+    - app/api-reference/config/next-config-js/nextCheckRouteGraph
+---
+
+When a page waits for data, use a route graph to find the component that awaits it and the Suspense boundary that wraps it. The graph follows calls through the application’s source. To find out how long a read took, measure a request to the running page.
+
+## Install the route graph package
+
+Add `@next/route-graph` as a development dependency alongside the matching version of `next`. Run the commands below from the app directory.
+
+```bash package="pnpm"
+pnpm add -D @next/route-graph
+```
+
+```bash package="npm"
+npm install -D @next/route-graph
+```
+
+```bash package="yarn"
+yarn add -D @next/route-graph
+```
+
+```bash package="bun"
+bun add -D @next/route-graph
+```
+
+## Check a page
+
+Pass a URL you can open in the app. This example checks a product page.
+
+```bash filename="Terminal"
+pnpm exec next check /items/42
+```
+
+With the package installed, the runtime report also shows the page file and up to four source locations for awaits and Suspense boundaries. In this example, the excerpt identifies an await in the product page.
+
+```text
+Route source: src/app/(catalog)/items/[id]/page.jsx
+  await getHeading() at src/app/(catalog)/items/[id]/page.jsx:9:8
+```
+
+Open the reported location to see what the page waits for. Use `--json` for the same locations in `routes[].source`. The `truncated` field tells you there were more sites than the summary could show. The `partial` field tells you the analyzer could not follow every path.
+
+Tracing runs for named pages on the project’s dev server. Redirects, 404 responses and `next check --all` skip the trace. Use `--no-graph` to skip it for one check. Set `experimental.nextCheckRouteGraph` to `false` to turn off tracing for the project. The trace is informational. The check’s diagnostics determine its exit status. [Configuration reference](/docs/app/api-reference/config/next-config-js/nextCheckRouteGraph)
+
+## Follow a read through the source
+
+If the short trace omits the call you need, use the package CLI to list routes and inspect the full trace for one page. These commands read the local source and can run with the dev server stopped.
+
+```bash filename="Terminal"
+pnpm exec next-route-graph query routes
+pnpm exec next-route-graph query traps '/items/[id]' --json
+```
+
+Use the pattern printed by `query routes`. In the trace, follow each node’s `children` to see which component or helper leads to a read. For example, a page can render an `Item` component inside Suspense, with `Item` awaiting an imported `loadItem` function. The `site` field points to the source location. If the analyzer encounters a call it cannot resolve, the report sets `exhaustive` to `false`.
+
+To see where else a helper is used, pass its project-relative file and symbol. In this example, `callers` finds functions that call `loadItem`. `peers` finds functions that share a dependency with `Item`.
+
+```bash filename="Terminal"
+pnpm exec next-route-graph query callers 'src/ui/data.js#loadItem'
+pnpm exec next-route-graph query peers 'src/ui/cards.jsx#Item'
+```
+
+## Audit the app
+
+Run the audit when you want to check relationships across files throughout the app. For example, the `next/no-dynamic-in-cache` rule can follow a call from a cached function to a helper that reads `cookies()`.
+
+```bash filename="Terminal"
+pnpm exec next-route-graph audit
+```
+
+Each finding includes a rule ID, severity, source location and message. Add `--json` to read the findings from `diagnostics`. The audit exits with `0` for a clean or warnings-only report, `1` for rule errors, and `2` for a command or configuration error.
+
+For JavaScript and CSS bundle sizes, use [`next analyze`](/docs/app/api-reference/cli/next#next-analyze-options) to explore the Turbopack bundle graph. [`next build --analyze`](/docs/app/api-reference/cli/next#next-build-options) collects that data during a build.

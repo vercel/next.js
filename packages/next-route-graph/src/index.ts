@@ -48,7 +48,7 @@ export async function queryRouteGraph(
     )
     if (!pages.length) {
       throw new Error(
-        'Expected a page pattern from next graph routes, e.g. /products/[id].'
+        'Expected a page pattern from next-route-graph query routes, e.g. /products/[id].'
       )
     }
     const results = await tracePageRoutes(root, manifest, pages)
