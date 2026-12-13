@@ -104,11 +104,6 @@ export async function nextCheck(
   routes: string[],
   directory: string | undefined
 ): Promise<void> {
-  if (options.all && options.graph) {
-    return printAndExit(
-      'Cannot combine --graph with --all. Pass named routes, such as next check /dashboard --graph.'
-    )
-  }
   if (routes.length === 0 && !options.all) {
     return printAndExit(
       `Pass the routes to check, such as next check /dashboard. ${BUILD_REMINDER}`
@@ -136,7 +131,9 @@ export async function nextCheck(
   }
 
   const pagesToTrace: RouteResult[] | undefined =
-    !options.all && (options.graph ?? config.experimental.nextCheckRouteGraph)
+    !options.all &&
+    options.graph !== false &&
+    config.experimental.nextCheckRouteGraph !== false
       ? []
       : undefined
   let result: CheckResult
@@ -162,9 +159,16 @@ export async function nextCheck(
           './next-check-route-source.js'
         )
         const graph = loadRouteGraph(projectDir)
-        result.sourceNote = graph
-          ? await attachRouteSource(graph, pagesToTrace, config.basePath)
-          : 'Route source unavailable: install the matching @next/route-graph development dependency.'
+        if (graph) {
+          result.sourceNote = await attachRouteSource(
+            graph,
+            pagesToTrace,
+            config.basePath
+          )
+        } else if (config.experimental.nextCheckRouteGraph) {
+          result.sourceNote =
+            'Route source unavailable: install the matching @next/route-graph development dependency.'
+        }
       }
     } catch (error) {
       result.sourceNote = `Route source unavailable: ${error instanceof Error ? error.message : String(error)}`

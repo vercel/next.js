@@ -670,11 +670,7 @@ program
     '--all',
     'Checks every route. This compiles every route in development, which is slow and uses a lot of memory in a large application.'
   )
-  .option(
-    '--graph',
-    'Trace data reads and Suspense boundaries in the named pages using @next/route-graph.'
-  )
-  .option('--no-graph', 'Skip route tracing enabled in next.config.')
+  .option('--no-graph', 'Skip source tracing for the named pages.')
   .option('--url <url>', 'Override automatic dev server discovery.')
   .option('--json', 'Output the result as JSON.')
   .option(

@@ -7,7 +7,7 @@ related:
     - app/api-reference/cli/next
 ---
 
-Enable `experimental.nextCheckRouteGraph` to include source locations for data reads and Suspense boundaries when you run [`next check` on a page](/docs/app/api-reference/cli/next#next-check-options). The option defaults to `false`.
+By default, [`next check` on a named page](/docs/app/api-reference/cli/next#next-check-options) includes a source trace when the app has `@next/route-graph` installed. Set `experimental.nextCheckRouteGraph` to `false` to disable tracing for the project, or pass `--no-graph` to skip it for one check. Set it to `true` if you want a diagnostic when the package is missing.
 
 ## Set up route tracing
 
@@ -29,35 +29,12 @@ yarn add -D @next/route-graph
 bun add -D @next/route-graph
 ```
 
-Once the package is installed, run `next check /dashboard --graph` for a one-off trace. To trace named pages by default, enable the flag in the app’s existing configuration.
-
-```ts filename="next.config.ts" switcher
-import type { NextConfig } from 'next'
-
-const nextConfig: NextConfig = {
-  experimental: {
-    nextCheckRouteGraph: true,
-  },
-}
-
-export default nextConfig
-```
-
-```js filename="next.config.js" switcher
-/** @type {import('next').NextConfig} */
-module.exports = {
-  experimental: {
-    nextCheckRouteGraph: true,
-  },
-}
-```
-
 ## Verify a route trace
 
 Run the project’s CLI against a page that exists, replacing `/dashboard` with its URL path.
 
 ```bash filename="Terminal"
-pnpm exec next check /dashboard --graph --json
+pnpm exec next check /dashboard --json
 ```
 
-A successful trace includes the page file in `routes[].source.file` and up to four locations for awaits and Suspense boundaries in `routes[].source.sites`. The trace describes possible execution paths. Runtime diagnostics determine the command’s exit status. If the companion is unavailable, `sourceNote` explains why the trace is missing.
+A successful trace includes the page file in `routes[].source.file` and up to four locations for awaits and Suspense boundaries in `routes[].source.sites`. The trace describes possible execution paths. Runtime diagnostics determine the command’s exit status.

@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 describe('next check', () => {
   const { next } = nextTestSetup({
     files: path.join(__dirname, 'fixture'),
+    // Keep pnpm's workspace packages out of the test app's module search path.
+    env: { NODE_PATH: '' },
   })
 
   beforeAll(async () => {
@@ -51,13 +53,6 @@ describe('next check', () => {
     )
   })
 
-  it('requires named routes for --graph', async () => {
-    const result = await next.runCommand(['check', '--all', '--graph'])
-
-    expect(result.code).toBe(1)
-    expect(result.cliOutput).toContain('Cannot combine --graph with --all')
-  })
-
   it('checks the routes it is given', async () => {
     const result = await next.runCommand([
       'check',
@@ -69,7 +64,9 @@ describe('next check', () => {
     ])
 
     expect(result.code).toBe(1)
-    expect(JSON.parse(result.cliOutput).routes).toEqual([
+    const output = JSON.parse(result.cliOutput)
+    expect(output).not.toHaveProperty('sourceNote')
+    expect(output.routes).toEqual([
       { route: '/streaming', status: 200, errors: [] },
       {
         route: '/throws',
@@ -83,8 +80,7 @@ describe('next check', () => {
   it('reports a missing graph package and preserves the runtime result when enabled', async () => {
     const result = await next.runCommand(
       ['check', '/streaming', '--no-browser', '--json'],
-      // pnpm exposes workspace packages through NODE_PATH when launching Jest.
-      { env: { NEXT_TEST_ROUTE_GRAPH: '1', NODE_PATH: '' } }
+      { env: { NEXT_TEST_ROUTE_GRAPH: '1' } }
     )
 
     expect(result.code).toBe(0)
@@ -100,7 +96,7 @@ describe('next check', () => {
     })
   })
 
-  it('traces with an installed graph package only when enabled', async () => {
+  it('traces named pages by default when the graph package is installed', async () => {
     const modules = await mkdtemp(path.join(tmpdir(), 'next-check-modules-'))
     try {
       await mkdir(path.join(modules, '@next'))
@@ -109,22 +105,9 @@ describe('next check', () => {
         path.join(modules, '@next/route-graph'),
         'junction'
       )
-      const env = {
-        NODE_PATH: [modules, process.env.NODE_PATH]
-          .filter(Boolean)
-          .join(path.delimiter),
-      }
+      const env = { NODE_PATH: modules }
       const args = ['check', '/streaming', '--no-browser', '--json']
-      const disabled = await next.runCommand(args, { env })
-      expect(disabled.code).toBe(0)
-      expect(JSON.parse(disabled.stdout).routes[0]).not.toHaveProperty('source')
-      const traced = await next.runCommand([...args, '--graph'], { env })
-      expect(traced.code).toBe(0)
-      expect(JSON.parse(traced.stdout).routes[0].source.file).toBe(
-        'app/streaming/page.tsx'
-      )
-      const enabledEnv = { ...env, NEXT_TEST_ROUTE_GRAPH: '1' }
-      const result = await next.runCommand(args, { env: enabledEnv })
+      const result = await next.runCommand(args, { env })
       expect(result.code).toBe(0)
       expect(JSON.parse(result.stdout).routes[0].source).toMatchObject({
         file: 'app/streaming/page.tsx',
@@ -132,11 +115,15 @@ describe('next check', () => {
           expect.objectContaining({ label: 'await connection()' }),
         ]),
       })
-      const optOut = await next.runCommand([...args, '--no-graph'], {
-        env: enabledEnv,
-      })
+      const optOut = await next.runCommand([...args, '--no-graph'], { env })
       expect(optOut.code).toBe(0)
       expect(JSON.parse(optOut.stdout).routes[0]).not.toHaveProperty('source')
+
+      const disabled = await next.runCommand(args, {
+        env: { ...env, NEXT_TEST_ROUTE_GRAPH: '0' },
+      })
+      expect(disabled.code).toBe(0)
+      expect(JSON.parse(disabled.stdout).routes[0]).not.toHaveProperty('source')
     } finally {
       await rm(modules, { recursive: true, force: true })
     }
