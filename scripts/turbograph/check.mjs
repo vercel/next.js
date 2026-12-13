@@ -20,7 +20,7 @@ import { createNextRules } from './rules.mjs'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '../..')
 const configPath = path.join(repoRoot, 'turbograph.config.json')
-const sharedConfig = fs.readFileSync(configPath, 'utf8')
+const sharedConfigObj = JSON.parse(fs.readFileSync(configPath, 'utf8'))
 
 async function loadSdk() {
   if (process.env.TURBOGRAPH_SDK) {
@@ -47,10 +47,35 @@ function parseArgs(argv) {
   return opts
 }
 
+function loadMergedConfig(projectDir) {
+  const localPath = path.join(projectDir, 'turbograph.config.json')
+  if (!fs.existsSync(localPath)) {
+    return JSON.stringify(sharedConfigObj)
+  }
+  const localObj = JSON.parse(fs.readFileSync(localPath, 'utf8'))
+  const merged = {
+    ...sharedConfigObj,
+    ...localObj,
+    rules: {
+      ...(sharedConfigObj.rules || {}),
+      ...(localObj.rules || {}),
+    },
+  }
+  if (sharedConfigObj.families || localObj.families) {
+    merged.families = {
+      ...(sharedConfigObj.families || {}),
+      ...(localObj.families || {}),
+    }
+  }
+  return JSON.stringify(merged)
+}
+
 function runOnProject(sdk, projectDir, opts) {
+  const config = loadMergedConfig(projectDir)
+  const hasNodeModules = fs.existsSync(path.join(projectDir, 'node_modules', 'next'))
   const graph = sdk.openGraph(projectDir, {
-    allowMissingDeps: true,
-    config: sharedConfig,
+    allowMissingDeps: !hasNodeModules,
+    config,
     libdir: process.env.TURBOGRAPH_TS_LIBDIR || undefined,
     noCache: true,
   })
@@ -58,7 +83,7 @@ function runOnProject(sdk, projectDir, opts) {
     assumeCacheComponents: opts.assumeCacheComponents,
   })
   const result = graph.check({
-    config: sharedConfig,
+    config,
     customRules,
   })
   return {
