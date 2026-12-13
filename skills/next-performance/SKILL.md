@@ -4,12 +4,33 @@ description: >
   Slow Next.js app: load as the first step, before measuring anything yourself.
   Use when a route or request is slow or intermittent (including monorepo apps
   the user names without saying Next.js), browser startup or navigation is
-  slow, client JavaScript is heavy, or the slow side is unknown.
+  slow, client JavaScript is heavy, or the slow side is unknown. Also supports
+  an on-demand performance audit across App Router pages.
 ---
 
 # Next.js performance
 
 Default: diagnose. Edit only on explicit request.
+
+## Audit performance across routes
+
+When asked for an app-wide performance review, use the installed Turbograph
+engine to look for shared causes across page routes. Run the queries from the app directory.
+
+1. List route patterns with `turbograph query routes` if the project exposes
+   the Turbograph CLI. If only `next graph` is available, use the app's
+   generated route types or its `app/` or `src/app/` page files to find the
+   patterns. A dynamic page such as `/products/[id]` needs one source trace.
+2. Run `next graph '/products/[id]' --json` for each page in scope, substituting
+   its pattern. With the standalone Turbograph CLI, the equivalent is
+   `turbograph query traps '/products/[id]' --json`. Look for a shared layout
+   that waits before rendering its children, independent UI held up by the
+   same data read, or a fallback that shows nothing while data loads.
+3. Group candidates by source file and line. List the affected pages once per
+   cause, and identify any pages the graph could only partially trace. Confirm
+   the effect on a representative concrete URL with request timings or a
+   browser navigation before calling it a bottleneck. If graph tooling is
+   unavailable, use the measurements below and report the scope you covered.
 
 ## Route the bottleneck
 

@@ -253,7 +253,7 @@ After every edit, verify the page still works at runtime using the next-dev-loop
 
 ### `next-performance`
 
-The [`next-performance`](https://www.skills.sh/vercel/next.js/next-performance) skill diagnoses whether a slowdown comes from an App Router server request or browser-side JavaScript. It uses [Request Insights](/docs/app/guides/request-insights) for server latency and routes browser bundle problems to [`next-bundle-optimizer`](#next-bundle-optimizer).
+The [`next-performance`](https://www.skills.sh/vercel/next.js/next-performance) skill diagnoses whether a slowdown comes from an App Router server request or browser-side JavaScript. It uses [Request Insights](/docs/app/guides/request-insights) for server latency and routes browser bundle problems to [`next-bundle-optimizer`](#next-bundle-optimizer). For an app-wide performance audit, the skill can use Turbograph to trace page routes, find waits they share, and guide measurements on the affected pages.
 
 ```bash filename="Terminal"
 npx skills add vercel/next.js --skill next-performance
