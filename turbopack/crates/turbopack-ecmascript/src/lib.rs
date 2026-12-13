@@ -2744,13 +2744,24 @@ impl Files for CodeGenResultSourceMap {
         match self {
             CodeGenResultSourceMap::None => false,
             CodeGenResultSourceMap::Single { .. } => f.start_pos <= raw_pos && raw_pos < f.end_pos,
-            CodeGenResultSourceMap::ScopeHoisting { .. } => {
-                // let (module, pos) = CodeGenResultComments::decode_bytepos(*modules_header_width,
-                // pos);
-
-                // TODO optimize this, unfortunately, `SourceFile` doesn't know which `module` it
-                // belongs from.
-                false
+            CodeGenResultSourceMap::ScopeHoisting {
+                modules_header_width,
+                lookup_table,
+                source_maps,
+            } => {
+                let (module, pos) = CodeGenResultComments::decode_bytepos(
+                    *modules_header_width,
+                    raw_pos,
+                    lookup_table,
+                );
+                // Modules have independent byte-position ranges. Reuse SWC's UTF-16 column
+                // cursor only if the decoded position belongs to the same source file.
+                f.start_pos <= pos
+                    && pos < f.end_pos
+                    && matches!(
+                        source_maps[module].try_lookup_source_file(pos),
+                        Ok(Some(file)) if Arc::ptr_eq(&file, f)
+                    )
             }
         }
     }
@@ -3531,6 +3542,46 @@ mod tests {
             sorted_keys(&eval_context.imports.exports_ids),
             vec![rcstr!("a"), rcstr!("b")]
         );
+    }
+
+    #[test]
+    fn scope_hoisted_positions_reuse_only_their_own_source_file() {
+        let new_file = |name: &str| {
+            let map = Arc::new(SourceMap::default());
+            let file = map.new_source_file(
+                FileName::Custom(name.into()).into(),
+                "export default '中文';".to_string(),
+            );
+            (map, file)
+        };
+        let (first_map, first) = new_file("a.js");
+        let (second_map, second) = new_file("b.js");
+        assert_eq!(first.start_pos, second.start_pos);
+
+        let lookup = Arc::new(Mutex::new(Vec::new()));
+        let encode = |module, pos| {
+            CodeGenResultComments::encode_bytepos(2, module, pos, lookup.clone()).unwrap()
+        };
+        let single = |source_map, include_in_source_map| CodeGenResultSourceMap::Single {
+            source_map,
+            include_in_source_map,
+        };
+        let merged = CodeGenResultSourceMap::ScopeHoisting {
+            modules_header_width: 2,
+            lookup_table: lookup.clone(),
+            source_maps: vec![
+                single(first_map.clone(), true),
+                single(second_map, true),
+                single(first_map, false),
+            ],
+        };
+
+        assert!(merged.is_in_file(&first, encode(0, first.start_pos)));
+        let after_unicode = encode(1, second.end_pos - BytePos(1));
+        assert!(merged.is_in_file(&second, after_unicode));
+        assert!(!merged.is_in_file(&first, after_unicode));
+        assert!(!merged.is_in_file(&first, encode(2, first.start_pos)));
+        assert!(!merged.is_in_file(&first, encode(0, first.end_pos)));
     }
 
     #[test]
