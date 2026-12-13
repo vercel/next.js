@@ -154,14 +154,14 @@ pub async fn make_chunk_group(
         .iter()
         .copied()
         .map(async |module| {
-            let guaranteed = if !is_guaranteed_async_loader_availability_enabled {
-                None
-            } else if new_availability_info
-                .is_available(module_graph, ChunkableModuleOrBatch::Module(module))
-                .await?
+            // A module this chunk group already contains keeps the canonical availability below,
+            // under which it stays available, so its async loader loads nothing.
+            let guaranteed = if !is_guaranteed_async_loader_availability_enabled
+                || new_availability_info
+                    .is_available(module_graph, ChunkableModuleOrBatch::Module(module))
+                    .await?
             {
-                // This chunk group already contains the module, so its async loader loads nothing.
-                Some(new_availability_info.in_async_module())
+                None
             } else {
                 async_availability_info
                     .guaranteed_for_async_loader(module_graph, ResolvedVc::upcast(module))

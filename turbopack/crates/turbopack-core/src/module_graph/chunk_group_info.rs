@@ -180,11 +180,14 @@ pub struct AsyncLoaderRelevantChunkGroups {
     /// observed here. So [`Self::canonicalize`] only removes chunk groups instead of producing a
     /// canonical value.
     pub reaches_activatable: bool,
-    /// The canonical availability made of the chunk groups that are loaded on every path to this
-    /// async chunk group: [`Self::chunk_groups`] without the members of the observed sets that
-    /// some path misses. It doesn't depend on the parent, so the async loader created with it is
-    /// the same from every parent. `None` with [`Self::reaches_activatable`], and when no path
-    /// from a chunk group that isn't async reaches this one.
+    /// A canonical availability from the chunk groups that are loaded on every path to this async
+    /// chunk group: [`Self::chunk_groups`] without the members of the observed sets that some path
+    /// misses. It doesn't depend on the parent, so the async loader created with it is the same
+    /// from every parent. It can miss a set that every path hits, when each member of that set is
+    /// also in a set some path misses; chunking then emits that set's modules again, which costs
+    /// size but never leaves a module out. `None` with [`Self::reaches_activatable`], when no path
+    /// from a chunk group that isn't async reaches this one, and in a module graph with an
+    /// [`crate::module::ActivatableModule`], whose activation can add parents.
     pub guaranteed_chunk_groups: Option<Bitset>,
 }
 
@@ -1377,6 +1380,11 @@ pub async fn compute_chunk_group_info(
             &shared_references,
             &web_worker_references,
             collected_modules,
+            &entry_chunk_group_keys
+                .values()
+                .filter(|key| matches!(key, ChunkGroupKey::Async(_)))
+                .filter_map(|key| chunk_groups_map.get_index_of(key).map(|i| i as u32))
+                .collect::<Bitset>(),
         )?;
 
         let chunk_group_clusters: Vec<Vec<u16>> = clusters
@@ -1499,6 +1507,7 @@ fn compute_async_loader_relevant_chunk_groups<'a>(
     shared_references: &FxHashSet<SharedReference>,
     web_worker_references: &FxHashSet<AsyncReference>,
     collected_modules: &ReadRef<CollectedModules>,
+    async_roots: &Bitset,
 ) -> Result<FxHashMap<ResolvedVc<Box<dyn Module>>, AsyncLoaderRelevantChunkGroups>> {
     let _span = tracing::info_span!("compute async loader relevant chunk groups").entered();
 
@@ -1706,36 +1715,36 @@ fn compute_async_loader_relevant_chunk_groups<'a>(
         closure.push((sets, collecting, is_opaque, reaches));
     }
 
-    // The ids of the sets that contain each chunk group: the sets that are hit once it is loaded.
-    let mut members: FxHashMap<u32, Bitset> = FxHashMap::default();
-    let mut seen_sets: FxHashSet<&Bitset> = FxHashSet::default();
-    for groups in module_chunk_groups
-        .values()
-        .chain(async_loader_chunk_groups.values())
-    {
-        if !seen_sets.insert(groups) {
-            continue;
+    // The sets hit on every path to each async chunk group. Only the observed sets matter, so
+    // `members` maps each chunk group to the ids of the observed sets that contain it. An
+    // activatable module can gain async references when it activates, which would change these
+    // sets for modules that are already chunked, so a graph with one gets none.
+    let guaranteed = if activatable.is_zero() {
+        let mut members: FxHashMap<u32, Bitset> = FxHashMap::default();
+        for (id, set) in observed_sets.iter().enumerate() {
+            for group in set.iter() {
+                members.entry(group).or_default().insert(id as u32);
+            }
         }
-        let set = intern(groups);
-        for group in groups.iter() {
-            members.entry(group).or_default().insert(set);
+        // The chunk groups of the modules that create the async loader of each async chunk group.
+        let mut parents: FxHashMap<u32, Bitset> = FxHashMap::default();
+        for (parent, child) in async_references {
+            let target = index_of(&ChunkGroupKey::Async(*child))
+                .context("Async chunk group not found for async reference")?;
+            *parents.entry(target).or_default() |= groups_of(parent)?;
         }
-    }
-    // The chunk groups of the modules that create the async loader of each async chunk group.
-    let mut parents: FxHashMap<u32, Bitset> = FxHashMap::default();
-    for (parent, child) in async_references {
-        let target = index_of(&ChunkGroupKey::Async(*child))
-            .context("Async chunk group not found for async reference")?;
-        *parents.entry(target).or_default() |= groups_of(parent)?;
-    }
-    let guaranteed = sets_hit_on_every_path(
-        &async_chunk_groups
-            .iter()
-            .map(|(index, _)| *index)
-            .collect::<Vec<_>>(),
-        &parents,
-        &members,
-    );
+        sets_hit_on_every_path(
+            &async_chunk_groups
+                .iter()
+                .map(|(index, _)| *index)
+                .collect::<Vec<_>>(),
+            async_roots,
+            &parents,
+            &members,
+        )
+    } else {
+        FxHashMap::default()
+    };
 
     Ok(async_chunk_groups
         .into_iter()
@@ -1782,17 +1791,20 @@ fn compute_async_loader_relevant_chunk_groups<'a>(
 }
 
 /// For each async chunk group in `async_groups`, the ids of the sets that are hit on every path to
-/// it. `parents` maps an async chunk group to the chunk groups that create its async loader, and
-/// `members` maps a chunk group to the ids of the sets it is a member of.
+/// it. `roots` are async chunk groups that are also entries of the module graph, loaded with
+/// nothing available. `parents` maps an async chunk group to the chunk groups that create its async
+/// loader, and `members` maps a chunk group to the ids of the sets it is a member of.
 ///
 /// A must analysis over the async references: what is hit on entering an async chunk group is the
-/// intersection over its parents of what is hit once the parent is loaded. That is the parent's
-/// own members, plus, for an async parent, what is hit on entering the parent. Parents that are not
-/// async contribute only their own members. A parent without a result yet is skipped, so the values
-/// start high and only shrink until they settle. An async chunk group that no chunk group outside
-/// the async ones reaches gets no entry.
+/// intersection over its parents of what is hit once the parent is loaded, and nothing for a root.
+/// Once a parent is loaded, its own members are hit, plus, for an async parent, what is hit on
+/// entering it. Parents that are not async (entries, shared and isolated chunk groups) contribute
+/// only their own members, which can only make the result smaller. A parent without a result yet
+/// is skipped, so the values start high and only shrink until they settle. An async chunk group
+/// that is no root and that no chunk group outside the async ones reaches gets no entry.
 fn sets_hit_on_every_path(
     async_groups: &[u32],
+    roots: &Bitset,
     parents: &FxHashMap<u32, Bitset>,
     members: &FxHashMap<u32, Bitset>,
 ) -> FxHashMap<u32, Bitset> {
@@ -1810,11 +1822,12 @@ fn sets_hit_on_every_path(
     let mut queued = is_async.clone();
     while let Some(group) = queue.pop_front() {
         queued.remove(group);
-        let Some(group_parents) = parents.get(&group) else {
-            continue;
-        };
-        let mut hit: Option<Bitset> = None;
-        for parent in group_parents.iter() {
+        let mut hit: Option<Bitset> = roots.contains(group).then(Bitset::new);
+        for parent in parents
+            .get(&group)
+            .into_iter()
+            .flat_map(|parents| parents.iter())
+        {
             let incoming = if is_async.contains(parent) {
                 match once_loaded.get(&parent) {
                     Some(incoming) => incoming,
@@ -1953,11 +1966,30 @@ mod tests {
             (d, set(&[c])),
             (e, set(&[e])),
         ]);
-        let hit = super::sets_hit_on_every_path(&[a, b, c, d, e], &parents, &members);
+        let hit =
+            super::sets_hit_on_every_path(&[a, b, c, d, e], &Bitset::new(), &parents, &members);
         assert_eq!(hit.get(&a), Some(&set(&[1])));
         assert_eq!(hit.get(&b), Some(&set(&[1, 3])));
         assert_eq!(hit.get(&c), Some(&set(&[1, 3, 4])));
         assert_eq!(hit.get(&d), Some(&set(&[1, 3, 4, 5])));
         assert_eq!(hit.get(&e), None);
+    }
+
+    /// An async chunk group that is also an entry of the module graph is loaded with nothing
+    /// available, even when another chunk group also loads it.
+    #[test]
+    fn sets_hit_on_every_path_starts_roots_empty() {
+        let set = |ids: &[u32]| ids.iter().copied().collect::<Bitset>();
+        let (entry, root, child) = (0, 1, 2);
+        let members = rustc_hash::FxHashMap::from_iter([
+            (entry, set(&[0])),
+            (root, set(&[1])),
+            (child, set(&[2])),
+        ]);
+        let parents =
+            rustc_hash::FxHashMap::from_iter([(root, set(&[entry])), (child, set(&[root]))]);
+        let hit = super::sets_hit_on_every_path(&[root, child], &set(&[root]), &parents, &members);
+        assert_eq!(hit.get(&root), Some(&set(&[])));
+        assert_eq!(hit.get(&child), Some(&set(&[1])));
     }
 }

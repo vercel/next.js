@@ -296,8 +296,12 @@ impl EcmascriptChunkPlaceable for AsyncLoaderModule {
 
         // With guaranteed availability, two async loaders that load each other have the same
         // availability from every parent, so naming them by the chunks they load would make each
-        // name depend on the other. Their availability names them instead.
-        let availability_ident = if *nested_async_availability && !*guaranteed_availability {
+        // name depend on the other. Their availability names them instead. A loader whose
+        // availability keeps the entry group never has a guaranteed availability, and the ident of
+        // its availability leaves the entry group out, so it is still named by its chunks.
+        let availability_ident = if *nested_async_availability
+            && (!*guaranteed_availability || this.availability_info.entry_group().is_some())
+        {
             Some(
                 self.chunks_data(module_graph)
                     .hash()

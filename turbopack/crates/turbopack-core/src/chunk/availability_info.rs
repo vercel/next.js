@@ -219,8 +219,9 @@ impl AvailabilityInfo {
     /// The availability for the async loader of `module` that is the same from every parent: the
     /// chunk groups that are loaded on every path to the async chunk group of `module` (see
     /// [`crate::module_graph::chunk_group_info::AsyncLoaderRelevantChunkGroups::guaranteed_chunk_groups`]),
-    /// with the flags of `self`, and its entry group if chunking reads it. `None` when that isn't
-    /// known for `module`; [`AvailabilityInfo::canonicalize_for_async_loader`] applies then.
+    /// with the flags of `self`. `None` when that isn't known for `module`, and when chunking
+    /// reads the entry group, which differs between parents;
+    /// [`AvailabilityInfo::canonicalize_for_async_loader`] applies then.
     pub async fn guaranteed_for_async_loader(
         self,
         module_graph: ResolvedVc<ModuleGraph>,
@@ -235,6 +236,9 @@ impl AvailabilityInfo {
         let Some(guaranteed) = &relevant.guaranteed_chunk_groups else {
             return Ok(None);
         };
+        if relevant.needs_entry_group() {
+            return Ok(None);
+        }
         let available_chunk_groups = if guaranteed.is_zero() {
             None
         } else {
@@ -249,11 +253,7 @@ impl AvailabilityInfo {
         Ok(Some(Self {
             flags: self.flags,
             available_chunk_groups,
-            entry_group: if relevant.needs_entry_group() {
-                self.entry_group
-            } else {
-                None
-            },
+            entry_group: None,
         }))
     }
 
