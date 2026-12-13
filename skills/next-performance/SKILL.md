@@ -24,15 +24,19 @@ Default: diagnose. Edit only on explicit request.
   reproduce the affected request once. State that an unrecorded original
   request cannot be recovered.
 
-- **Slow page shell or navigation:** When the project has route tracing enabled,
-  run its local `next check /affected-page` with a concrete URL path. Follow
-  the reported data reads and Suspense boundaries into the source. Compare
-  them with the time until the shell and its delayed content arrive in the
-  same request. Use the trace to locate the wait and runtime timing to
-  measure its cost. If tracing is unavailable, continue with source inspection and
-  Request Insights. For a requested app-wide audit, `next-route-graph audit`
-  runs the installed engine’s rules. Verify a finding on the affected route
-  before attributing a slowdown to it.
+- **Slow page shell or navigation:** Route tracing shows which awaits and
+  Suspense boundaries a page can reach. Check for `--no-graph` in the
+  project’s `next check --help` and `experimental.nextCheckRouteGraph: true`
+  in its Next.js config. [Check requirements and enable route tracing][route-tracing]
+  if the project needs setup. The preview requires private registry access.
+  Run the local `next check /affected-page --json` with a concrete path.
+  Follow the locations in `routes[].source`, then time the shell and delayed
+  content in the same request. If the trace is unavailable, continue with
+  source inspection and Request Insights.
+
+- **App-wide audit:** For a requested review across routes, run the installed
+  `next-route-graph audit`. Verify findings on the affected pages before
+  attributing a slowdown to them. [Installation requirements][route-tracing].
 
 - **Browser:** For slow startup or navigation, or excess client JavaScript, use
   `next-bundle-optimizer` in audit mode. If unavailable, ask before installing it:
@@ -45,3 +49,5 @@ Default: diagnose. Edit only on explicit request.
   main-thread timing. Follow the dominant side or report the gap.
 
 Report the measured bottleneck, evidence, and next action.
+
+[route-tracing]: https://github.com/vercel/next.js/blob/77dba659f14395e97f058022d900de9fa242bf08/docs/01-app/03-api-reference/05-config/01-next-config-js/nextCheckRouteGraph.mdx#set-up-route-tracing
