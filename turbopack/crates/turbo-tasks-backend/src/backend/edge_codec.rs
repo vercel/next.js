@@ -414,7 +414,7 @@ pub mod cell_ref_set {
 /// encoding).
 ///
 /// The encoding is canonical (the entries are sorted first), so it doesn't depend on the set's
-/// representation: flat, hashed, or grouped by `KeyedDependentGroup`. Decoding gives a flat set.
+/// representation: flat, or double hashed by `KeyedDependentGroup`. Decoding gives a flat set.
 ///
 /// Format: `[len]`, then for a single entry `[task] [cell] [key]`, and otherwise `[grouping]` (a
 /// byte: 0 by task and cell, 1 by cell and key) and groups until `len` entries are read:
@@ -468,7 +468,8 @@ pub mod keyed_cell_ref_set {
             .extend_from_slice(&key.to_bits().to_le_bytes());
     }
 
-    /// Encodes the entries, given by reference or by value (a grouped set yields them by value).
+    /// Encodes the entries, given by reference or by value (a double hashed set yields them by
+    /// value).
     pub fn encode(
         entries: impl Iterator<Item: Borrow<(CellRef, CellKey)>>,
         encoder: &mut TurboBincodeEncoder<'_>,
@@ -844,8 +845,8 @@ mod tests {
 
     type KeyedSet = GroupedEdgeSet<(CellRef, CellKey), KeyedDependentGroup, 1>;
 
-    /// Round trips `entries` and returns the encoding, which is the same from a flat, a hashed and
-    /// a grouped set.
+    /// Round trips `entries` and returns the encoding, which is the same from a flat and a double
+    /// hashed set.
     fn roundtrip_keyed(entries: &[(CellRef, CellKey)]) -> Vec<u8> {
         let set: KeyedSet = entries.iter().copied().collect();
         let (buf, count) = encode_with(|e| keyed_cell_ref_set::encode(set.iter(), e));
@@ -853,16 +854,12 @@ mod tests {
         let mut decoder = new_turbo_bincode_decoder(&buf);
         let decoded: KeyedSet = keyed_cell_ref_set::decode(&mut decoder).unwrap();
         assert!(decoder.reader().buffer.is_empty());
-        assert!(!decoded.is_grouped() && !decoded.is_hash_table());
+        assert!(!decoded.is_grouped());
         assert_eq!(decoded, set);
-        let mut hashed = set.clone();
-        hashed.inflate();
         let mut grouped = set.clone();
         grouped.make_grouped();
-        for other in [hashed, grouped] {
-            let (other_buf, _) = encode_with(|e| keyed_cell_ref_set::encode(other.iter(), e));
-            assert_eq!(other_buf, buf);
-        }
+        let (grouped_buf, _) = encode_with(|e| keyed_cell_ref_set::encode(grouped.iter(), e));
+        assert_eq!(grouped_buf, buf);
         // Entries by reference encode the same.
         let (by_ref, _) = encode_with(|e| keyed_cell_ref_set::encode(entries.iter(), e));
         assert_eq!(by_ref, buf);

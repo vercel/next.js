@@ -382,12 +382,11 @@ struct TaskStorageSchema {
 
     /// Tasks that depend on this task's cells with a `CellKeyKind::Hash` key, only invalidated
     /// when that sub-value changes. Reverse of `cell_dependencies_keyed`, together with
-    /// `cell_dependents_provisional`. Only grows until the edges become outdated, so it stays a
-    /// flat array even for widely read cells. The second sparse keyed change of a large set
-    /// without a change of the set in between (see `update_cell` and
-    /// `cell_dependents_keyed_scanned`) groups it by cell and key ([`KeyedDependentGroup`]), to
-    /// visit only the dependents of the changed keys. It stays grouped until it is shrunk
-    /// (flattened).
+    /// `cell_dependents_provisional`. Like an [`EdgeSet`], a flat array that switches to a hashed
+    /// form when it is changed while it has more than 32 entries, but the hashed form is double
+    /// hashed: by cell and key ([`KeyedDependentGroup`]), then by dependent. A sparse keyed change
+    /// of a large set switches it too (see `update_cell`), to visit only the dependents of the
+    /// changed keys. It stays double hashed until it is shrunk (flattened).
     #[field(
         storage = "auto_set",
         category = "data",
@@ -396,14 +395,6 @@ struct TaskStorageSchema {
         bincode_codec = "crate::backend::edge_codec::keyed_cell_ref_set"
     )]
     cell_dependents_keyed: GroupedEdgeSet<(CellRef, CellKey), KeyedDependentGroup, 1>,
-
-    /// Present (`true`) when a sparse keyed `update_cell` scanned the flat or hashed
-    /// `cell_dependents_keyed` since the set last changed (transient). The next such update groups
-    /// the set (see `update_cell`), so a set that changes between keyed changes is never grouped.
-    /// Removed whenever `cell_dependents_keyed` changes or the task's data is evicted. (A lazy
-    /// field rather than a flag: the flags are full.)
-    #[field(storage = "direct", category = "transient")]
-    pub cell_dependents_keyed_scanned: bool,
 
     /// Tasks that depend on this task's cells with a `CellKeyKind::Provisional` key, invalidated
     /// like `cell_dependents`. These are removed again soon, when the reader's `KeyedReadRef` or

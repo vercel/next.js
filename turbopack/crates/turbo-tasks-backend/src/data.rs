@@ -62,10 +62,10 @@ impl CellRef {
     }
 }
 
-/// How a task's grouped keyed cell dependents (`cell_dependents_keyed`, see
-/// [`GroupedEdgeSet::make_grouped`](auto_hash_map::GroupedEdgeSet::make_grouped)) are grouped: by
-/// the task's cell and the key, with the dependent tasks (`CellRef.task`) as members. So the
-/// dependents of one key of one cell are one group.
+/// How a task's double hashed keyed cell dependents (`cell_dependents_keyed`, see
+/// [`GroupedEdgeSet`](auto_hash_map::GroupedEdgeSet)) are grouped: by the task's cell and the key,
+/// with the dependent tasks (`CellRef.task`) as members. So the dependents of one key of one cell
+/// are one group.
 pub enum KeyedDependentGroup {}
 
 impl EdgeGroup<(CellRef, CellKey)> for KeyedDependentGroup {

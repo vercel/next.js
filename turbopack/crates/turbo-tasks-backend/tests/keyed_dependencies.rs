@@ -461,22 +461,20 @@ async fn keyed_readers_collected_by_gc_remove_their_edges() {
     tt.stop_and_wait().await;
 }
 
-// The following tests use enough readers and keys (`n * m` edges) for sparse keyed changes to
-// group the owner's keyed dependents (`cell_dependents_keyed`) by cell and key, and look up the
-// dependents of the changed keys there. The first sparse change since the set last changed scans
-// and marks it, the second one converts it.
+// The following tests use enough readers and keys (`n * m` edges) for a sparse keyed change to
+// switch the owner's flat keyed dependents (`cell_dependents_keyed`) to the double hashed form, and
+// look up the dependents of the changed keys there.
 
-/// More hashed keyed dependents (1536) than `update_cell` scans in every case. A change of up to
-/// 139 keys is sparse (`changed keys * ceil(log2(1536)) < 1536`): changing `unread` or `one` (one
-/// key) is, changing `values` (all `2 * m + 1` keys) isn't.
-const LOOKUP_N: u32 = 16;
+/// More hashed keyed dependents (384) than `update_cell` scans for a change of one key, but few
+/// enough that changing all `values` (`2 * m + 1` keys) isn't sparse (`changed keys * 4 >= 384`):
+/// changing `unread` or `one` (one key) is sparse.
+const LOOKUP_N: u32 = 4;
 const LOOKUP_M: u32 = 96;
 
-/// The representation of the owner's keyed dependents after sparse keyed changes switched it.
-const CONVERTED: &str = "grouped";
+/// The representation of the owner's keyed dependents after a sparse keyed change switched it.
+const CONVERTED: &str = "double_hashed";
 
-/// Asserts the representation (`"flat"`, `"hashed"` or [`CONVERTED`]) of the owner's keyed
-/// dependents.
+/// Asserts the representation (`"flat"` or [`CONVERTED`]) of the owner's keyed dependents.
 fn assert_repr(tt: &TurboTasks<TurboTasksBackend>, owner: TaskId, expected: &str, step: &str) {
     assert_eq!(
         tt.backend()
@@ -484,14 +482,6 @@ fn assert_repr(tt: &TurboTasks<TurboTasksBackend>, owner: TaskId, expected: &str
         Some(expected),
         "{step}"
     );
-}
-
-/// Asserts that the owner's keyed dependents are not converted (flat or hashed).
-fn assert_unconverted(tt: &TurboTasks<TurboTasksBackend>, owner: TaskId, step: &str) {
-    let repr = tt
-        .backend()
-        .keyed_cell_dependents_repr_for_testing(owner, tt);
-    assert!(matches!(repr, Some("flat" | "hashed")), "{step}: {repr:?}");
 }
 
 /// Changes the `unread` key, `one` (key 0) or all `values` and checks the sum and the number of
@@ -569,10 +559,10 @@ impl<'a> LookupCheck<'a> {
     }
 }
 
-/// Dense changes scan and leave the set flat. The first sparse change scans and marks it, a dense
-/// change keeps the mark, and the next sparse change switches it. It stays switched through dense
-/// changes, re-executed readers and readers switching keys (removing and adding edges). Every
-/// change re-executes exactly the readers of the changed keys.
+/// Dense changes scan and leave the set flat. The first sparse change switches it to the double
+/// hashed form. It stays switched through dense changes, re-executed readers and readers switching
+/// keys (removing and adding edges). Every change re-executes exactly the readers of the changed
+/// keys.
 async fn check_converted_on_sparse_change(test: u32, mode: Mode, name: &str) {
     let (tt, _dir) = create_tt_with_workers(name, 4);
     let tt2 = tt.clone();
@@ -592,12 +582,10 @@ async fn check_converted_on_sparse_change(test: u32, mode: Mode, name: &str) {
         repr("flat", "registration pushes");
         c.change_values().await?;
         repr("flat", "a dense change scans");
-        c.change_unread().await?;
-        repr("flat", "the first sparse change scans");
         c.change_values().await?;
-        repr("flat", "a dense change scans and keeps the mark");
+        repr("flat", "another dense change scans");
         c.change_unread().await?;
-        repr(CONVERTED, "the second sparse change converts");
+        repr(CONVERTED, "the first sparse change converts");
         // Re-executed readers read the same keys again.
         c.change_one().await?;
         c.change_values().await?;
@@ -639,12 +627,12 @@ async fn keyed_get_converted_on_sparse_change() {
     check_converted_on_sparse_change(9, Mode::Get, "keyed_get_converted_on_sparse_change").await;
 }
 
-/// Readers switching keys (removing and adding edges) between two sparse changes clear the mark
-/// of the first one: the set is only switched after two more sparse changes.
+/// Readers switching keys remove and add edges, which switches the flat set to the double hashed
+/// form like an `EdgeSet` switches to its hash table. Later sparse changes look up the new keys.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn keyed_mark_cleared_by_edge_change() {
+async fn keyed_set_switched_by_edge_change() {
     const TEST: u32 = 20;
-    let (tt, _dir) = create_tt_with_workers("keyed_mark_cleared_by_edge_change", 4);
+    let (tt, _dir) = create_tt_with_workers("keyed_set_switched_by_edge_change", 4);
     let tt2 = tt.clone();
     turbo_tasks::run_once(tt.clone(), async move {
         let inputs_op = create_inputs(TEST);
@@ -658,52 +646,16 @@ async fn keyed_mark_cleared_by_edge_change() {
                 .read_strongly_consistent()
                 .await?,
         )?;
-        for _ in 0..2 {
-            c.change_unread().await?;
-            assert_unconverted(&tt2, owner, "the first sparse change scans");
-            c.change_shift().await?;
-            assert_unconverted(&tt2, owner, "readers switching keys clear the mark");
-        }
-        c.change_unread().await?;
-        assert_unconverted(&tt2, owner, "the first sparse change after the edge change");
+        assert_repr(&tt2, owner, "flat", "registration pushes");
+        c.change_shift().await?;
+        assert_repr(&tt2, owner, CONVERTED, "removing edges switches the set");
+        // Key 0 is read in every other shift.
         c.change_one().await?;
-        assert_repr(&tt2, owner, CONVERTED, "the second sparse change converts");
         c.change_unread().await?;
+        c.change_shift().await?;
+        c.change_one().await?;
         c.change_values().await?;
-        anyhow::Ok(())
-    })
-    .await
-    .unwrap();
-    tt.stop_and_wait().await;
-}
-
-/// Evicting the owner's data between two sparse changes clears the mark of the first one.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn keyed_mark_cleared_by_eviction() {
-    const TEST: u32 = 21;
-    let (tt, _dir) = create_tt_with_workers("keyed_mark_cleared_by_eviction", 4);
-    let tt2 = tt.clone();
-    turbo_tasks::run_once(tt.clone(), async move {
-        let inputs_op = create_inputs(TEST);
-        let inputs_vc = inputs_op.resolve().strongly_consistent().await?;
-        let inputs = inputs_op.read_strongly_consistent().await?;
-        let root = readers(inputs_vc, TEST, LOOKUP_N, LOOKUP_M, Mode::Get as u8);
-        let mut c = LookupCheck::new(TEST, &inputs, root);
-        c.check(LOOKUP_N as u64, 0).await?;
-        let owner = TaskId::try_from(
-            *map_task_id(inputs_vc, LOOKUP_M)
-                .read_strongly_consistent()
-                .await?,
-        )?;
-        c.change_unread().await?;
-        assert_unconverted(&tt2, owner, "the first sparse change scans");
-        let outcome = tt2.backend().snapshot_and_evict_for_testing(&tt2);
-        assert!(outcome.had_new_data);
-        c.change_unread().await?;
-        assert_unconverted(&tt2, owner, "eviction clears the mark");
-        c.change_one().await?;
-        assert_repr(&tt2, owner, CONVERTED, "the second sparse change converts");
-        c.change_unread().await?;
+        assert_repr(&tt2, owner, CONVERTED, "still switched");
         anyhow::Ok(())
     })
     .await
@@ -712,7 +664,7 @@ async fn keyed_mark_cleared_by_eviction() {
 }
 
 /// Shrinking the owner (as the eviction pass does for tasks it keeps in memory) flattens the set.
-/// The next two sparse changes switch it again, and invalidation stays exact.
+/// The next sparse change switches it again, and invalidation stays exact.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn keyed_converted_set_flattened_by_shrinking() {
     const TEST: u32 = 10;
@@ -733,14 +685,14 @@ async fn keyed_converted_set_flattened_by_shrinking() {
         let repr = |expected, step| assert_repr(&tt2, owner, expected, step);
         for _ in 0..2 {
             c.change_unread().await?;
-            c.change_unread().await?;
             repr(CONVERTED, "converted");
             tt2.backend().shrink_task_for_testing(owner, &tt2);
             repr("flat", "shrinking flattens");
             c.change_one().await?;
-            repr("flat", "the first sparse change after shrinking scans");
-            c.change_unread().await?;
-            repr(CONVERTED, "converted again");
+            repr(
+                CONVERTED,
+                "the first sparse change after shrinking converts",
+            );
             tt2.backend().shrink_task_for_testing(owner, &tt2);
             c.change_shift().await?;
             c.change_one().await?;
@@ -755,7 +707,8 @@ async fn keyed_converted_set_flattened_by_shrinking() {
 }
 
 /// Evicting the owner's data and restoring it gives a flat set (decoding flattens), with all its
-/// dependents. The next two sparse changes switch it again, and invalidation stays exact.
+/// dependents. Dense changes keep it flat, the next sparse change switches it again, and
+/// invalidation stays exact.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn keyed_converted_set_flattened_by_eviction() {
     const TEST: u32 = 11;
@@ -776,7 +729,6 @@ async fn keyed_converted_set_flattened_by_eviction() {
         let repr = |expected, step| assert_repr(&tt2, owner, expected, step);
         for _ in 0..2 {
             c.change_unread().await?;
-            c.change_unread().await?;
             repr(CONVERTED, "converted");
             let outcome = tt2.backend().snapshot_and_evict_for_testing(&tt2);
             assert!(outcome.had_new_data);
@@ -787,11 +739,13 @@ async fn keyed_converted_set_flattened_by_eviction() {
                     .keyed_cell_dependents_count_for_testing(owner, &tt2),
                 (LOOKUP_N * LOOKUP_M) as usize
             );
-            c.change_one().await?;
-            repr("flat", "the first sparse change after restoring scans");
             c.change_values().await?;
-            c.change_unread().await?;
-            repr(CONVERTED, "converted again");
+            repr("flat", "a dense change after restoring scans");
+            c.change_one().await?;
+            repr(
+                CONVERTED,
+                "the first sparse change after restoring converts",
+            );
         }
         anyhow::Ok(())
     })
@@ -863,7 +817,6 @@ async fn keyed_converted_set_dependents_added() {
         let mut c = LookupCheck::new(TEST, &inputs, root);
         c.check(n as u64, 0).await?;
         let owner = TaskId::try_from(*map_task_id(inputs_vc, m).read_strongly_consistent().await?)?;
-        c.change_unread().await?;
         c.change_unread().await?;
         assert_repr(&tt2, owner, CONVERTED, "converted");
 
@@ -979,13 +932,9 @@ async fn keyed_converted_set_same_key_other_cell() {
             assert_eq!(*root.read_strongly_consistent().await?, expected(0, one));
             assert_eq!(executions(TEST) - before_a, n as u64);
             assert_eq!(executions(TEST + 1) - before_b, 0);
-            if one == 1 {
-                assert_unconverted(&tt2, owner, "the first sparse change scans");
-            } else {
-                assert_repr(&tt2, owner, CONVERTED, "the second sparse change converts");
-            }
+            assert_repr(&tt2, owner, CONVERTED, "a sparse change converts");
         }
-        // A dense change of both cells re-executes all readers.
+        // Changing all values of both cells re-executes all readers.
         let (before_a, before_b) = (executions(TEST), executions(TEST + 1));
         inputs.values.set(1);
         assert_eq!(*root.read_strongly_consistent().await?, expected(1, 3));
@@ -1043,11 +992,7 @@ async fn keyed_converted_set_keyless_reader_invalidated() {
             );
             assert_eq!(executions(TEST) - before_keyed, 0);
             assert_eq!(executions(TEST + 1) - before_full, 1);
-            if unread == 1 {
-                assert_unconverted(&tt2, owner, "the first sparse change scans");
-            } else {
-                assert_repr(&tt2, owner, CONVERTED, "the second sparse change converts");
-            }
+            assert_repr(&tt2, owner, CONVERTED, "a sparse change converts");
         }
         anyhow::Ok(())
     })
@@ -1107,7 +1052,6 @@ async fn keyed_converted_set_change_invalidates_in_progress_keyed_reader() {
                 .read_strongly_consistent()
                 .await?,
         )?;
-        c.change_unread().await?;
         c.change_unread().await?;
         assert_repr(&tt2, owner, CONVERTED, "converted");
 

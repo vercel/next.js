@@ -541,8 +541,8 @@ impl TurboTasksBackend {
     }
 
     /// The representation of the hashed keyed dependents (`cell_dependents_keyed`) of a task:
-    /// `"flat"`, `"hashed"` or `"grouped"` (`None` if the task doesn't exist), restoring it if
-    /// needed. Test-only hook.
+    /// `"flat"` or `"double_hashed"` (`None` if the task doesn't exist), restoring it if needed.
+    /// Test-only hook.
     #[doc(hidden)]
     pub fn keyed_cell_dependents_repr_for_testing(
         &self,
@@ -552,8 +552,7 @@ impl TurboTasksBackend {
         let mut ctx = self.execute_context(turbo_tasks);
         let task = ctx.try_task(task, TaskDataCategory::Data)?;
         Some(match task.cell_dependents_keyed() {
-            Some(set) if set.is_grouped() => "grouped",
-            Some(set) if set.is_hash_table() => "hashed",
+            Some(set) if set.is_grouped() => "double_hashed",
             _ => "flat",
         })
     }

@@ -1605,8 +1605,7 @@ impl<'a> TaskGuard<'a> {
     /// Adds a keyed cell dependent, to `cell_dependents_provisional` for a
     /// [`CellKeyKind::Provisional`] key and to `cell_dependents_keyed` otherwise. The caller
     /// guarantees it is new (a reverse edge is only added when its forward edge is new), so it is
-    /// pushed. Adding to `cell_dependents_keyed` clears its scanned mark
-    /// (`cell_dependents_keyed_scanned`).
+    /// pushed.
     ///
     /// [`CellKeyKind::Provisional`]: turbo_tasks::CellKeyKind::Provisional
     pub fn add_keyed_cell_dependent(&mut self, dependent: (CellRef, CellKey)) {
@@ -1614,7 +1613,6 @@ impl<'a> TaskGuard<'a> {
             let _ = self.add_cell_dependents_provisional(dependent);
         } else {
             self.push_cell_dependents_keyed(dependent);
-            self.clear_cell_dependents_keyed_scanned();
         }
     }
 
@@ -1623,28 +1621,8 @@ impl<'a> TaskGuard<'a> {
         if dependent.1.is_provisional() {
             self.remove_cell_dependents_provisional(dependent)
         } else {
-            let removed = self.remove_cell_dependents_keyed(dependent);
-            if removed {
-                self.clear_cell_dependents_keyed_scanned();
-            }
-            removed
+            self.remove_cell_dependents_keyed(dependent)
         }
-    }
-
-    /// Whether a sparse keyed `update_cell` scanned `cell_dependents_keyed` since it last changed
-    /// (see `TaskStorageSchema::cell_dependents_keyed_scanned`).
-    pub fn is_cell_dependents_keyed_scanned(&self) -> bool {
-        self.get_cell_dependents_keyed_scanned().is_some()
-    }
-
-    /// Marks `cell_dependents_keyed` as scanned by a sparse keyed `update_cell` (transient).
-    pub fn mark_cell_dependents_keyed_scanned(&mut self) {
-        self.set_cell_dependents_keyed_scanned(true);
-    }
-
-    /// Clears the scanned mark of `cell_dependents_keyed`.
-    pub fn clear_cell_dependents_keyed_scanned(&mut self) {
-        self.take_cell_dependents_keyed_scanned();
     }
 
     /// Whether the task has a keyed cell dependent, see [`Self::add_keyed_cell_dependent`].
