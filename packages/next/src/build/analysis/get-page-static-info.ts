@@ -1,3 +1,7 @@
+import type { Module } from '@swc/core'
+import { isAppRouteRoute } from '../../lib/is-app-route-route'
+import { isMetadataRoute } from '../../lib/metadata/is-metadata-route'
+import { isHTTPMethod } from '../../server/web/http'
 import type { NextConfig } from '../../server/config-shared'
 import type { RouteHas } from '../../lib/load-custom-routes'
 
@@ -78,6 +82,7 @@ export type ProxyConfig = {
 }
 
 export interface SharedPageStaticInfo {
+  dynamicRouteHandler?: 'default' | 'force-dynamic'
   generateSitemaps?: boolean
   generateImageMetadata?: boolean
   middleware?: ProxyConfig
@@ -644,6 +649,103 @@ type GetPageStaticInfoParams = {
   pageType: PAGE_TYPES
 }
 
+// Match the bailout in exportAppRoute, not just the absence of static config
+// in checkExports: failed extraction and indirect exports are not proof.
+function analyzeDynamicRouteHandler(
+  ast: Module | null,
+  config: AppSegmentConfig
+): AppPageStaticInfo['dynamicRouteHandler'] {
+  if (ast?.type !== 'Module') return
+  let hasMethod = false
+  for (const node of ast.body) {
+    // Local named exports can add helpers or additional methods (e.g.
+    // OPTIONS), but cannot establish eligibility on their own. Check the
+    // public name: `export { seconds as revalidate }` changes rendering.
+    if (node.type === 'ExportNamedDeclaration') {
+      if (node.source) return
+      for (const specifier of node.specifiers) {
+        if (specifier.type !== 'ExportSpecifier') return
+        const name = (specifier.exported ?? specifier.orig).value
+        if (
+          name === 'default' ||
+          (!isHTTPMethod(name) && isReservedRouteExport(name))
+        )
+          return
+      }
+      continue
+    }
+    if (node.type !== 'ExportDeclaration') {
+      if (
+        node.type.startsWith('Export') ||
+        node.type === 'TsExportAssignment' ||
+        (node.type === 'TsImportEqualsDeclaration' && node.isExport)
+      )
+        return
+      continue
+    }
+    const decl = node.declaration
+    if (decl.type === 'FunctionDeclaration') {
+      if (!decl.body || decl.declare) return
+      const name = decl.identifier.value
+      if (isHTTPMethod(name)) hasMethod = true
+      else if (isReservedRouteExport(name)) return
+    } else if (decl.type === 'VariableDeclaration') {
+      for (const { id, init } of decl.declarations) {
+        if (id.type !== 'Identifier' || !init) return
+        const name = id.value
+        if (isHTTPMethod(name)) {
+          if (
+            decl.kind !== 'const' ||
+            (init.type !== 'ArrowFunctionExpression' &&
+              init.type !== 'FunctionExpression')
+          )
+            return
+          hasMethod = true
+        } else if (isReservedRouteExport(name)) {
+          // Only accept values already extracted and validated by the schema.
+          if (decl.kind !== 'const') return
+          if (
+            name === 'dynamic' &&
+            config.dynamic === 'force-dynamic' &&
+            init.type === 'StringLiteral'
+          )
+            continue
+          if (name === 'runtime' && config.runtime === 'nodejs') continue
+          if (name === 'maxDuration' && config.maxDuration !== undefined)
+            continue
+          if (
+            name === 'preferredRegion' &&
+            config.preferredRegion !== undefined
+          )
+            continue
+          return
+        }
+      }
+    } else {
+      return
+    }
+  }
+  if (hasMethod)
+    return config.dynamic === 'force-dynamic' ? 'force-dynamic' : 'default'
+}
+
+const reservedRouteExports = new Set<string>([
+  ...AppSegmentConfigSchemaKeys,
+  'config',
+  'generateStaticParams',
+  'unstable_paramMatching',
+  'unstable_generateParamMatching',
+  'generateImageMetadata',
+  'generateSitemaps',
+  'getStaticProps',
+  'getStaticPaths',
+  'getServerSideProps',
+])
+
+function isReservedRouteExport(name: string) {
+  return reservedRouteExports.has(name) || isHTTPMethod(name.toUpperCase())
+}
+
 export async function getAppPageStaticInfo({
   pageFilePath,
   nextConfig,
@@ -662,8 +764,15 @@ export async function getAppPageStaticInfo({
       hadUnsupportedValue: false,
     }
   }
+  const analyzeHandler =
+    !isDev &&
+    !nextConfig.cacheComponents &&
+    nextConfig.output !== 'export' &&
+    isAppRouteRoute(page) &&
+    !isMetadataRoute(page) &&
+    /(?:^|[\\/])route\.[jt]sx?$/.test(pageFilePath)
   const content = tryToReadFile(pageFilePath, !isDev)
-  if (!content || !PARSE_PATTERN.test(content)) {
+  if (!content || (!analyzeHandler && !PARSE_PATTERN.test(content))) {
     return {
       type: PAGE_TYPES.APP,
       config: undefined,
@@ -797,6 +906,13 @@ export async function getAppPageStaticInfo({
 
   return {
     type: PAGE_TYPES.APP,
+    dynamicRouteHandler:
+      analyzeHandler &&
+      !hadUnsupportedValue &&
+      directives?.size === 0 &&
+      !/\b(?:exports|module)\b/.test(content)
+        ? analyzeDynamicRouteHandler(ast, config)
+        : undefined,
     generateImageMetadata,
     generateSitemaps,
     config,
