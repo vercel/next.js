@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join, relative, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import JSON5 from 'json5'
 import minimatch from 'minimatch'
 
@@ -11,12 +11,32 @@ if (mode !== '--check' && mode !== '--write') {
   throw new Error('Expected --check or --write')
 }
 
+function relativePath(file) {
+  return relative(process.cwd(), file).split(sep).join('/') || '.'
+}
+
+// oxfmt reads !patterns as gitignore rules. Normalize once for both formatters,
+// keeping ./file and absolute paths anchored while !file matches any basename.
+function normalizeExclusion(arg) {
+  const file = arg.slice(1)
+  const path = relativePath(file)
+  if (path === '.') return '!**'
+  // Preserve gitignore-style !/src/... patterns already rooted at the repo.
+  if (isAbsolute(file) && (path.startsWith('../') || isAbsolute(path)))
+    return arg
+  const rooted =
+    isAbsolute(file) || file.startsWith('./') || file.startsWith('.' + sep)
+  // A literal route like [id] must not become a character class.
+  const pattern = existsSync(file) ? path.replaceAll('[', '[[]') : path
+  return `!${rooted ? '/' : ''}${pattern}`
+}
+
 const staged = args[0] === '--staged'
 if (staged) args.shift()
-const exclusions = args.filter((arg) => arg.startsWith('!'))
-const paths = args
-  .filter((arg) => !arg.startsWith('!'))
-  .map((file) => relative(process.cwd(), file).split(sep).join('/') || '.')
+const exclusions = args
+  .filter((arg) => arg.startsWith('!'))
+  .map(normalizeExclusion)
+const paths = args.filter((arg) => !arg.startsWith('!')).map(relativePath)
 if (!staged && !paths.length) paths.push('.')
 
 // Match only the known fallback and fixture paths; let oxfmt walk the tree.

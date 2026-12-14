@@ -53,6 +53,24 @@ describe('formatter path selection', () => {
     expect(format('--check', 'src/inde?.ts').status).toBe(0)
   })
 
+  it('normalizes relative and absolute exclusions for both formatters', () => {
+    write(
+      '.oxfmtrc.jsonc',
+      JSON.stringify({ ignorePatterns: ['/src/index.ts'] })
+    )
+    write('src/index.ts', 'const value=1')
+    write('src/other.ts', 'const other=2')
+    const files = ['src/index.ts', 'src/other.ts']
+    const relative = ['!./src/index.ts', '!./src/other.ts']
+    const absolute = files.map((file) => '!' + join(cwd, file))
+    for (const exclude of [relative, absolute]) {
+      expect(format('--check', ...files, ...exclude).status).toBe(0)
+      expect(format('--write', ...files, ...exclude).status).toBe(0)
+      expect(readFileSync(join(cwd, files[0]), 'utf8')).toBe('const value=1')
+      expect(readFileSync(join(cwd, files[1]), 'utf8')).toBe('const other=2')
+    }
+  })
+
   it('treats an existing dynamic route as a literal, not a character class', () => {
     write(
       '.oxfmtrc.jsonc',
@@ -61,6 +79,8 @@ describe('formatter path selection', () => {
     write('src/[id].ts', 'const value=1')
     write('src/i.ts', 'const other=2')
 
+    expect(format('--write', 'src/[id].ts', '!./src/[id].ts').status).toBe(0)
+    expect(readFileSync(join(cwd, 'src/[id].ts'), 'utf8')).toBe('const value=1')
     expect(format('--write', 'src/[id].ts').status).toBe(0)
     expect(readFileSync(join(cwd, 'src/[id].ts'), 'utf8')).toBe(
       'const value = 1;\n'
