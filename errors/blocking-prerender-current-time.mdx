@@ -113,7 +113,7 @@ export async function UpdatedAt() {
 
 #### Alternative: `await connection()`
 
-Use [`await connection()`](/docs/app/api-reference/functions/connection) under the same parent `<Suspense>` boundary when calling the function from a cache scope should throw.
+Use [`await connection()`](/docs/app/api-reference/functions/connection) to wait for an incoming request under the same parent `<Suspense>` boundary.
 
 ```jsx filename="app/dashboard/updated-at.js"
 import { connection } from 'next/server'

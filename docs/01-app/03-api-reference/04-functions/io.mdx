@@ -87,9 +87,9 @@ If an operation already suspends prerendering, such as an uncached `fetch` or as
 
 ## Synchronous IO after request data
 
-If a synchronous read after [`cookies()`](/docs/app/api-reference/functions/cookies) or [`headers()`](/docs/app/api-reference/functions/headers) needs a fresh value on every request, call `await io()` before the read.
+During build-time prerendering, awaiting [`cookies()`](/docs/app/api-reference/functions/cookies) or [`headers()`](/docs/app/api-reference/functions/headers) suspends before the following code executes. With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), these APIs can resolve during runtime prerendering. An uncached read of time or randomness after these APIs can still trigger a prerender error, even inside `<Suspense>`.
 
-With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), request data can resolve while Next.js renders an [App Shell](/docs/app/glossary#app-shell) or during a [per-link prefetch](/docs/app/guides/optimizing-prefetching). A read such as `Date.now()` can abort the render and leave unfinished sibling components out of the prefetched content. In this example, `await io()` suspends `CurrentTime` until request time so its siblings can finish rendering.
+Call `await io()` before the synchronous read, or before calling a helper that performs it. In this example, `await io()` suspends `CurrentTime` during prerendering so the rest of the route can finish rendering.
 
 ```tsx filename="app/page.tsx" highlight={15} switcher
 import { Suspense } from 'react'
@@ -131,13 +131,13 @@ async function CurrentTime() {
 }
 ```
 
-To reuse the value across requests, [pass the request data to a cached function](/docs/app/getting-started/caching#passing-runtime-values-to-cached-functions) and read the value inside the cache scope.
+To keep the helper eligible for runtime prefetching, [read the required request values outside a `use cache` scope and pass them as arguments](/docs/app/getting-started/caching#passing-runtime-values-to-cached-functions). Include the synchronous read in the cached scope.
 
 ## How `io()` differs from `connection()`
 
 With Cache Components, both `io()` and [`connection()`](/docs/app/api-reference/functions/connection) suspend during prerendering outside a cache scope.
 
-Use `io()` when callers can choose to cache the value. It resolves immediately inside a cache scope. Use `connection()` when a call from a cache scope should throw.
+Prefer `io()` for synchronous reads. It resolves immediately inside a [`"use cache"`](/docs/app/api-reference/directives/use-cache) scope, so the same function can run in cached and uncached code. Use `connection()` when the code must wait for an incoming request. Calling it inside a cache scope throws.
 
 Without Cache Components, `io()` resolves immediately. Use `connection()` to defer rendering to request time.
 
@@ -155,7 +155,7 @@ function io(): Promise<void>
 
 ### Returns
 
-A `Promise<void>`. With Cache Components enabled, awaiting this promise during prerendering suspends the component so the code that follows runs at request time. The promise resolves immediately during a request, inside a cache scope, in [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params), in the browser, and in routes without Cache Components.
+A `Promise<void>`. With Cache Components enabled, awaiting this promise outside a cache scope suspends the component during prerendering so the code that follows is excluded from the prerender output. The promise resolves immediately during a request, inside a cache scope, in [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params), in the browser, and in routes without Cache Components.
 
 ## Version History
 
