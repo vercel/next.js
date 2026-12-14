@@ -11,7 +11,7 @@ use next_core::{
 };
 use tracing::Instrument;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{Completion, ResolvedVc, Vc};
+use turbo_tasks::{FixintU64, ResolvedVc, Vc};
 use turbo_tasks_fs::{self, File, FileContent, FileSystemPath};
 use turbopack_core::{
     asset::AssetContent,
@@ -20,7 +20,7 @@ use turbopack_core::{
     module::Module,
     module_graph::{
         GraphEntries,
-        chunk_group_info::{ChunkGroup, ChunkGroupEntry, EntryHeuristics},
+        chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
     },
     output::{OutputAsset, OutputAssets, OutputAssetsWithReferenced},
     reference_type::{EntryReferenceSubType, ReferenceType},
@@ -81,7 +81,7 @@ impl MiddlewareEndpoint {
             .asset_context
             .process(
                 *self.source,
-                ReferenceType::Entry(EntryReferenceSubType::Middleware),
+                ReferenceType::Entry(EntryReferenceSubType::default()),
             )
             .module();
 
@@ -118,7 +118,7 @@ impl MiddlewareEndpoint {
         let edge_chunking_context = this.project.edge_chunking_context(false);
         let edge_chunk_grou = edge_chunking_context.evaluated_chunk_group_assets(
             module.ident(),
-            ChunkGroup::Entry(vec![module]),
+            ChunkGroupKey::Entry(vec![module]),
             module_graph,
             OutputAssets::empty(),
             AvailabilityInfo::root(),
@@ -144,7 +144,7 @@ impl MiddlewareEndpoint {
                     .node_root()
                     .await?
                     .join("server/middleware.js")?,
-                ChunkGroup::Entry(vec![userland_module]),
+                ChunkGroupKey::Entry(vec![userland_module]),
                 module_graph,
                 OutputAssets::empty(),
                 OutputAssets::empty(),
@@ -179,9 +179,16 @@ impl MiddlewareEndpoint {
             let mut output_assets = vec![chunk];
             if *this.project.should_write_nft_manifests().await? {
                 output_assets.push(ResolvedVc::upcast(
-                    NftJsonAsset::new(*this.project, None, *chunk, vec![], self.trace_result())
-                        .to_resolved()
-                        .await?,
+                    NftJsonAsset::new(
+                        *this.project,
+                        None,
+                        None,
+                        *chunk,
+                        vec![],
+                        self.trace_result(),
+                    )
+                    .to_resolved()
+                    .await?,
                 ));
             }
             let middleware_manifest_v2 = MiddlewaresManifestV2 {
@@ -249,7 +256,7 @@ impl MiddlewareEndpoint {
                 entrypoint,
                 regions,
                 matchers: matchers.clone(),
-                env: this.project.edge_env().owned().await?,
+                env: this.project.edge_env().owned().await?.into_iter().collect(),
             };
             let middleware_manifest_v2 = MiddlewaresManifestV2 {
                 middleware: [(rcstr!("/"), edge_function_definition)]
@@ -279,7 +286,7 @@ impl MiddlewareEndpoint {
         self.asset_context
             .process(
                 *self.source,
-                ReferenceType::Entry(EntryReferenceSubType::Middleware),
+                ReferenceType::Entry(EntryReferenceSubType::default()),
             )
             .module()
     }
@@ -333,6 +340,8 @@ impl Endpoint for MiddlewareEndpoint {
                 .resolved_cell(),
                 output_assets: output_assets.to_resolved().await?,
                 project: this.project,
+                native_build: None,
+                first_load_chunks: None,
             }
             .cell())
         }
@@ -341,13 +350,14 @@ impl Endpoint for MiddlewareEndpoint {
     }
 
     #[turbo_tasks::function]
-    async fn server_changed(self: Vc<Self>) -> Result<Vc<Completion>> {
+    async fn server_changed(self: Vc<Self>) -> Result<Vc<FixintU64>> {
         Ok(self.await?.project.server_changed(self.output_assets()))
     }
 
     #[turbo_tasks::function]
-    fn client_changed(self: Vc<Self>) -> Vc<Completion> {
-        Completion::immutable()
+    fn client_changed(self: Vc<Self>) -> Vc<FixintU64> {
+        // There is no client side output, so it never changes.
+        Vc::cell(0)
     }
 
     #[turbo_tasks::function]

@@ -5,14 +5,14 @@ use bincode::{Decode, Encode};
 use either::Either;
 use rustc_hash::FxHashMap;
 use smallvec::{SmallVec, smallvec};
+use turbo_bitset::Bitset;
 use turbo_tasks::{FxIndexMap, ReadRef, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, Vc};
 
 use crate::{
-    chunk::{ChunkItemWithAsyncModuleInfo, ChunkType, ChunkableModule, ChunkingContext},
+    chunk::{ChunkItem, ChunkItemWithAsyncModuleInfo, ChunkType, ChunkableModule, ChunkingContext},
     module_graph::{
         ModuleGraph,
         async_module_info::AsyncModulesInfo,
-        chunk_group_info::RoaringBitmapWrapper,
         module_batch::{ChunkableModuleBatchGroup, ChunkableModuleOrBatch, ModuleBatch},
     },
 };
@@ -43,12 +43,7 @@ pub async fn attach_async_info_to_chunkable_module(
         .as_chunk_item(module_graph, chunking_context)
         .to_resolved()
         .await?;
-    let chunk_type = chunk_item
-        .into_trait_ref()
-        .await?
-        .ty()
-        .to_resolved()
-        .await?;
+    let chunk_type = chunk_item.ty().await?.to_resolved().await?;
     Ok(ChunkItemWithAsyncModuleInfo {
         chunk_item,
         chunk_type,
@@ -118,7 +113,7 @@ impl ChunkItemOrBatchWithAsyncModuleInfo {
 #[derive(Debug, Clone, Hash)]
 pub struct ChunkItemBatchWithAsyncModuleInfo {
     pub chunk_items: Vec<ChunkItemWithAsyncModuleInfo>,
-    pub chunk_groups: Option<RoaringBitmapWrapper>,
+    pub chunk_groups: Option<Bitset>,
 }
 
 #[turbo_tasks::value_impl]
@@ -236,7 +231,7 @@ pub struct ChunkItemBatchGroups(Vec<ResolvedVc<ChunkItemBatchGroup>>);
 #[turbo_tasks::value]
 pub struct ChunkItemBatchGroup {
     pub items: Vec<ChunkItemOrBatchWithAsyncModuleInfo>,
-    pub chunk_groups: RoaringBitmapWrapper,
+    pub chunk_groups: Bitset,
 }
 
 #[turbo_tasks::value_impl]

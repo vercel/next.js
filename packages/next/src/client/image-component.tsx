@@ -5,6 +5,7 @@ import React, {
   useEffect,
   useContext,
   useState,
+  useMemo,
   forwardRef,
   use,
   useLayoutEffect,
@@ -28,6 +29,8 @@ import defaultLoader from 'next/dist/shared/lib/image-loader'
 import { useMergedRef } from './use-merged-ref'
 
 if (typeof window === 'undefined') {
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   ;(globalThis as any).__NEXT_IMAGE_IMPORTED = true
 }
 
@@ -45,6 +48,7 @@ type ImageElementProps = ImgProps & {
   onLoadingCompleteRef: React.MutableRefObject<OnLoadingComplete | undefined>
   setBlurComplete: (b: boolean) => void
   setShowAltText: (b: boolean) => void
+  setLoadedSrc?: (src: string) => void
   sizesInput: string | undefined
 }
 
@@ -57,8 +61,14 @@ function handleLoading(
   onLoadingCompleteRef: React.MutableRefObject<OnLoadingComplete | undefined>,
   setBlurComplete: (b: boolean) => void,
   unoptimized: boolean,
-  sizesInput: string | undefined
+  sizesInput: string | undefined,
+  setLoadedSrc?: (src: string) => void
 ) {
+  // Remember which candidate the img loaded, so that a re-render that still
+  // offers it (e.g. a `sizes` change) doesn't emit another preload.
+  if (setLoadedSrc && img?.naturalWidth && img.srcset && img.currentSrc) {
+    setLoadedSrc(img.currentSrc)
+  }
   const src = img?.src
   if (!img || img['data-loaded-src'] === src) {
     return
@@ -144,16 +154,31 @@ function handleLoading(
         }
       }
 
-      const heightModified =
-        img.height.toString() !== img.getAttribute('height')
-      const widthModified = img.width.toString() !== img.getAttribute('width')
+      // Compare the rendered box with the image's intrinsic proportions. The
+      // width and height props alone cannot tell a cropped or rounded image
+      // from a distorted one.
+      const { width, height, naturalWidth, naturalHeight } = img
       if (
-        (heightModified && !widthModified) ||
-        (!heightModified && widthModified)
+        img.getAttribute('data-nimg') !== 'fill' &&
+        width > 0 &&
+        height > 0 &&
+        naturalWidth > 0 &&
+        naturalHeight > 0 &&
+        // Other object-fit values crop or letterbox instead of distorting.
+        window.getComputedStyle(img).objectFit === 'fill'
       ) {
-        warnOnce(
-          `Image with src "${origSrc}" has either width or height modified, but not the other. If you use CSS to change the size of your image, also include the styles 'width: "auto"' or 'height: "auto"' to maintain the aspect ratio.`
-        )
+        const renderedRatio = width / height
+        const intrinsicRatio = naturalWidth / naturalHeight
+        // Rendered dimensions are rounded to whole pixels and natural
+        // dimensions are truncated after density correction, so allow for
+        // that much error in each dimension.
+        const tolerance =
+          0.5 / width + 0.5 / height + 1 / naturalWidth + 1 / naturalHeight
+        if (Math.abs(renderedRatio / intrinsicRatio - 1) > tolerance) {
+          warnOnce(
+            `Image with src "${origSrc}" is rendered with a different aspect ratio than its intrinsic dimensions. Adjust the width and height props, or use CSS 'width: "auto"' or 'height: "auto"' to preserve the aspect ratio. Read more: https://nextjs.org/docs/app/api-reference/components/image#style`
+          )
+        }
       }
     }
   })
@@ -202,6 +227,7 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
       onLoadingCompleteRef,
       setBlurComplete,
       setShowAltText,
+      setLoadedSrc,
       sizesInput,
       onLoad,
       onError,
@@ -246,7 +272,8 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
             onLoadingCompleteRef,
             setBlurComplete,
             unoptimized,
-            sizesInput
+            sizesInput,
+            setLoadedSrc
           )
         }
         didInsertRef.current = true
@@ -259,6 +286,7 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
       onError,
       unoptimized,
       sizesInput,
+      setLoadedSrc,
     ])
 
     const ref = useMergedRef(forwardedRef, insertedImgRef)
@@ -299,7 +327,8 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
             onLoadingCompleteRef,
             setBlurComplete,
             unoptimized,
-            sizesInput
+            sizesInput,
+            setLoadedSrc
           )
         }}
         onError={(event) => {
@@ -317,6 +346,33 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
     )
   }
 )
+
+/**
+ * Whether `loadedSrc` (an absolute `img.currentSrc`) is one of the candidate
+ * URLs in `srcSet`. In that case the img is already showing an image from this
+ * set and selects any further candidate itself, so no new preload is emitted:
+ * a preload for a smaller candidate can be fetched without ever being used,
+ * and a larger one is fetched by the img when the update commits.
+ */
+function isLoadedCandidate(
+  loadedSrc: string | null,
+  srcSet: string | undefined
+): boolean {
+  if (!loadedSrc || !srcSet) {
+    return false
+  }
+  // `generateImgAttrs` joins `<url> <descriptor>` candidates with ', '. If a
+  // custom loader's URL doesn't split cleanly, nothing matches and the
+  // preload is emitted as before.
+  return srcSet.split(', ').some((candidate) => {
+    const url = candidate.slice(0, candidate.lastIndexOf(' '))
+    try {
+      return new URL(url, document.baseURI).href === loadedSrc
+    } catch {
+      return false
+    }
+  })
+}
 
 function ImagePreload({
   isAppRouter,
@@ -389,12 +445,19 @@ export const Image = forwardRef<HTMLImageElement | null, ImageProps>(
 
     const [blurComplete, setBlurComplete] = useState(false)
     const [showAltText, setShowAltText] = useState(false)
+    // The candidate URL the img loaded. Only set on the client, after load.
+    const [loadedSrc, setLoadedSrc] = useState<string | null>(null)
     const { props: imgAttributes, meta: imgMeta } = getImgProps(props, {
       defaultLoader,
       imgConf: config,
       blurComplete,
       showAltText,
     })
+    // Parses the srcset URLs, so only redo it when one of them changes.
+    const loadedCandidate = useMemo(
+      () => isLoadedCandidate(loadedSrc, imgAttributes.srcSet),
+      [loadedSrc, imgAttributes.srcSet]
+    )
 
     return (
       <>
@@ -408,11 +471,12 @@ export const Image = forwardRef<HTMLImageElement | null, ImageProps>(
             onLoadingCompleteRef={onLoadingCompleteRef}
             setBlurComplete={setBlurComplete}
             setShowAltText={setShowAltText}
+            setLoadedSrc={imgMeta.preload ? setLoadedSrc : undefined}
             sizesInput={props.sizes}
             ref={forwardedRef}
           />
         }
-        {imgMeta.preload ? (
+        {imgMeta.preload && !loadedCandidate ? (
           <ImagePreload
             isAppRouter={isAppRouter}
             imgAttributes={imgAttributes}

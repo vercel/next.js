@@ -13,6 +13,7 @@
 #![feature(mpmc_channel)]
 
 pub mod backend;
+pub mod cached_task_type;
 mod capture_future;
 mod collectibles;
 mod completion;
@@ -24,6 +25,7 @@ mod dyn_task_inputs;
 mod effect;
 mod error;
 pub mod event;
+mod fixint;
 pub mod graph;
 mod id;
 mod id_factory;
@@ -36,9 +38,11 @@ pub mod macro_helpers;
 mod manager;
 pub mod mapped_read_ref;
 mod marker_trait;
+pub mod memory;
 pub mod message_queue;
 mod native_function;
 mod once_map;
+mod ordered_json;
 mod output;
 pub mod panic_hooks;
 pub mod parallel;
@@ -78,19 +82,18 @@ pub use crate::manager::InlineExecutionStats;
 #[cfg(feature = "task_dirty_cause")]
 pub use crate::task_dirty_cause::TaskDirtyCause;
 pub use crate::{
-    capture_future::TurboTasksPanic,
+    capture_future::{PersistentCacheUnreadablePanic, TurboTasksPanic, TurboTasksPanicKind},
     collectibles::CollectiblesSource,
     completion::{Completion, Completions},
     display::{ValueToString, ValueToStringRef},
-    dyn_task_inputs::{
-        DynTaskInputs, DynTaskInputsStorage, HeapDynTaskInputsStorage, StackDynTaskInputsStorage,
-    },
+    dyn_task_inputs::{DynTaskInputs, DynTaskInputsStorage, StackDynTaskInputsStorage},
     effect::{
         ApplyError, CapturedEffect, Effect, EffectError, EffectExt, EffectStateStorage, Effects,
         EffectsError, read_strongly_consistent_and_apply_effects,
         resolve_strongly_consistent_and_take_and_apply_effects, take_effects,
     },
     error::PrettyPrintError,
+    fixint::{FixintU64, FixintU128},
     id::{
         ExecutionId, FunctionId, LocalTaskId, TRANSIENT_TASK_BIT, TaskId, TraitTypeId, ValueTypeId,
     },
@@ -100,11 +103,12 @@ pub use crate::{
     },
     join_iter_ext::{JoinIterExt, TryFlatJoinIterExt, TryJoinIterExt},
     manager::{
-        CurrentCellRef, GcRoot, InputResolution, ReadCellTracking, ReadConsistency, ReadTracking,
-        ScheduleKey, TaskPersistence, TaskPriority, TurboTasks, TurboTasksApi, TurboTasksCallApi,
-        Unused, UpdateInfo, dynamic_call, emit, get_serialization_invalidator, mark_finished,
-        mark_stateful, mark_top_level_task, prevent_gc, run, run_once, run_once_with_reason,
-        trait_call, try_turbo_tasks, turbo_tasks, turbo_tasks_scope, turbo_tasks_weak,
+        CellKey, CellKeyKind, CurrentCellRef, GcRoot, InputResolution, ReadCellTracking,
+        ReadConsistency, ReadTracking, ScheduleKey, TaskPersistence, TaskPriority, TurboTasks,
+        TurboTasksApi, TurboTasksCallApi, Unused, UpdateInfo, dynamic_call, emit,
+        get_serialization_invalidator, mark_finished, mark_stateful, mark_top_level_task,
+        prevent_gc, run, run_once, run_once_with_reason, trait_call, try_turbo_tasks, turbo_tasks,
+        turbo_tasks_scope, turbo_tasks_weak,
         unmark_top_level_task_may_leak_eventually_consistent_state, with_turbo_tasks,
     },
     mapped_read_ref::MappedReadRef,
@@ -123,8 +127,9 @@ pub use crate::{
     value::{TransientInstance, TransientValue},
     value_type::{Evictability, TraitMethod, TraitType, ValueType, ValueTypePersistence},
     vc::{
-        CellId, Dynamic, NonLocalValue, OperationValue, OperationVc, OptionVcExt, OrdResolvedVc,
-        RawVc, RawVcUnpacked, ReadRawVcFuture, ReadVcFuture, ResolveOperationVcFuture,
+        CellId, Dynamic, KeyedReadRef, LazyReadRef, NonLocalValue, OperationValue, OperationVc,
+        OptionVcExt, OrdResolvedVc, RawVc, RawVcUnpacked, ReadKeyedReaderVcFuture,
+        ReadLazyReaderVcFuture, ReadRawVcFuture, ReadVcFuture, ResolveOperationVcFuture,
         ResolveRawVcFuture, ResolveVcFuture, ResolvedVc, ToResolvedVcFuture, Upcast, UpcastStrict,
         ValueDefault, Vc, VcCast, VcCellCompareMode, VcCellHashedCompareMode,
         VcCellKeyedCompareMode, VcCellNewMode, VcDefaultRead, VcRead, VcTransparentRead,
@@ -134,6 +139,10 @@ pub use crate::{
 
 pub type FxIndexSet<T> = indexmap::IndexSet<T, BuildHasherDefault<FxHasher>>;
 pub type FxIndexMap<K, V> = indexmap::IndexMap<K, V, BuildHasherDefault<FxHasher>>;
+/// Insertion ordered maps and sets with order sensitive equality, see [`auto_hash_map`].
+pub use auto_hash_map::{OrderedAutoMap, OrderedAutoSet};
+
+pub use crate::ordered_json::{OrderedJsonMap, OrderedJsonValue};
 pub type FxDashMap<K, V> = dashmap::DashMap<K, V, BuildHasherDefault<FxHasher>>;
 
 // Copied from indexmap! and indexset!
@@ -178,6 +187,11 @@ pub mod _singleton_pattern {}
 #[doc = include_str!("../function.md")]
 #[rustfmt::skip]
 pub use turbo_tasks_macros::function;
+
+/// Marks a method of a `#[turbo_tasks::value_trait]` trait, or of its
+/// `#[turbo_tasks::value_impl]` implementations, that runs inside the calling task instead of
+/// in a task of its own. See the "Plain trait methods" section of [`function`].
+pub use turbo_tasks_macros::plain_function;
 
 /// Implements [`VcValueType`] for the given `struct` or `enum`. These value types can be used
 /// inside of a "value cell" as [`Vc<...>`][Vc].
@@ -284,8 +298,9 @@ pub use turbo_tasks_macros::value;
 /// - `unsafe impl NonLocalValue for X {}` (unless `contains_unresolved_vcs` is set).
 /// - `impl TaskInput for X` with a field-walking `is_transient`. By default `is_resolved` and
 ///   `resolve_input` use the trait defaults (`true` and a `CloneReady` future — 8 bytes, no
-///   async-fn envelope); when `contains_unresolved_vcs` is set, both are emitted as
-///   field-walking implementations as well.
+///   async-fn envelope) and `MAY_NEED_RESOLVE` is `false`; when `contains_unresolved_vcs` is
+///   set, both are emitted as field-walking implementations as well, and `MAY_NEED_RESOLVE` is
+///   `true`.
 ///
 /// Default form (most types):
 ///
@@ -422,6 +437,11 @@ pub use turbo_tasks_macros::value_impl;
 ///   fields that are frequently accessed.
 /// - `default` - Use `Default::default()` semantics instead of `Option` for inline direct fields.
 /// - `filter_transient` - Filter out transient values during serialization.
+/// - `bincode_codec = "path::to::module"` - Encode and decode a collection field with the module's
+///   `encode(entries, encoder) -> usize` and `decode(decoder) -> Result<Field, DecodeError>`
+///   instead of its bincode traits. `encode` receives the collection's `iter()` (without
+///   transient entries for `filter_transient` fields), writes to the infallible
+///   `TurboBincodeEncoder`, and returns how many entries it wrote.
 /// - Serialization methods
 #[rustfmt::skip]
 pub use turbo_tasks_macros::task_storage;

@@ -36,7 +36,7 @@ impl AssetContext for NoopAssetContext {
         Ok(ResolveOptions::default().cell())
     }
 
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_asset(
         self: Vc<Self>,
         _origin_path: FileSystemPath,

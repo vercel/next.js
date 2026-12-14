@@ -5,7 +5,10 @@ import type {
 } from '../../shared/lib/app-router-types'
 import type { CacheNode } from '../../shared/lib/app-router-types'
 import { PrefetchHint } from '../../shared/lib/app-router-types'
-import { fetchServerResponse } from './router-reducer/fetch-server-response'
+import {
+  fetchServerResponse,
+  type FetchServerResponseResult,
+} from './router-reducer/fetch-server-response'
 import {
   startPPRNavigation,
   spawnDynamicRequests,
@@ -32,16 +35,21 @@ import {
   type NormalizedSearch,
 } from './segment-cache/cache-key'
 import type { CacheMap } from './segment-cache/cache-map'
+import type { NavigationLockPrefetch } from './segment-cache/navigation-testing-lock'
 import { schedulePrefetchTask } from './segment-cache/scheduler'
 import { PrefetchPriority, AppStage } from './segment-cache/types'
 import { getLinkForCurrentNavigation } from './links'
-import type { AppRouterState } from './router-reducer/router-reducer-types'
+import type {
+  AppRouterState,
+  PreparedNavigationRecord,
+} from './router-reducer/router-reducer-types'
 import { ScrollBehavior } from './router-reducer/router-reducer-types'
 import { computeChangedPath } from './router-reducer/compute-changed-path'
 import { isJavaScriptURLString } from '../lib/javascript-url'
 import {
   UnknownDynamicStaleTime,
   computeDynamicStaleAt,
+  getBFCacheVersion,
 } from './segment-cache/bfcache'
 import { createLinkPrefetchPartialError } from '../../shared/lib/instant-messages'
 import {
@@ -67,7 +75,10 @@ export function navigate(
   nextUrl: string | null,
   freshnessPolicy: FreshnessPolicy,
   scrollBehavior: ScrollBehavior,
-  navigateType: 'push' | 'replace'
+  navigateType: 'push' | 'replace',
+  // Set during both phases of a prepared navigation (freshnessPolicy Prepare
+  // or CommitPrepared). Null for all other navigations.
+  preparation: PreparedNavigationRecord | null
 ): AppRouterState | Promise<AppRouterState> {
   let navigationLock: NavigationLock | null = null
 
@@ -80,7 +91,9 @@ export function navigate(
   if (process.env.__NEXT_EXPOSE_TESTING_API) {
     const { isNavigationLocked } =
       require('./segment-cache/navigation-testing-lock') as typeof import('./segment-cache/navigation-testing-lock')
-    if (isNavigationLocked()) {
+    // The prepare phase is not a navigation from the lock's perspective; only
+    // the commit is.
+    if (isNavigationLocked() && freshnessPolicy !== FreshnessPolicy.Prepare) {
       // Signal that a new locked navigation is starting. This force-resolves the
       // previous locked navigation's withheld data (so a reused shared segment
       // no longer carries a pending deferred rsc) and returns this navigation's
@@ -97,7 +110,8 @@ export function navigate(
         freshnessPolicy,
         scrollBehavior,
         navigateType,
-        navigationLock
+        navigationLock,
+        preparation
       )
     }
   }
@@ -115,7 +129,8 @@ export function navigate(
     navigateType,
     navigationLock,
     // An unlocked navigation is bound to the shared map.
-    segmentCacheMap
+    segmentCacheMap,
+    preparation
   )
 }
 
@@ -133,7 +148,8 @@ function navigateImpl(
   navigationLock: NavigationLock | null,
   // The segment cache map this navigation is bound to: a locked navigation's
   // driving-task map, or the shared map. See `segmentCacheMap` in cache.ts.
-  map: CacheMap<SegmentCacheEntry>
+  map: CacheMap<SegmentCacheEntry>,
+  preparation: PreparedNavigationRecord | null
 ): AppRouterState | Promise<AppRouterState> {
   const now = Date.now()
   const href = url.href
@@ -155,7 +171,8 @@ function navigateImpl(
       navigateType,
       route,
       navigationLock,
-      map
+      map,
+      preparation
     )
   }
 
@@ -192,7 +209,8 @@ function navigateImpl(
           navigateType,
           optimisticRoute,
           navigationLock,
-          map
+          map,
+          preparation
         )
       }
     }
@@ -216,7 +234,8 @@ function navigateImpl(
     scrollBehavior,
     navigateType,
     navigationLock,
-    map
+    map,
+    preparation
   ).catch(() => {
     // If the navigation fails, return the current state
     return state
@@ -253,13 +272,19 @@ export function navigateToKnownRoute(
   // dynamic rewrite by traversing the known route tree (see
   // dispatchRetryDueToTreeMismatch).
   routeCacheEntry: FulfilledRouteCacheEntry | null,
-  signal: AbortSignal | undefined
+  signal: AbortSignal | undefined,
+  // Set during both phases of a prepared navigation (freshnessPolicy Prepare
+  // or CommitPrepared). Null for all other navigations.
+  preparation: PreparedNavigationRecord | null
 ): AppRouterState {
   // A version of navigate() that accepts the target route tree as an argument
   // rather than reading it from the prefetch cache.
   if (
     process.env.NODE_ENV !== 'production' &&
-    process.env.__NEXT_CACHE_COMPONENTS
+    process.env.__NEXT_CACHE_COMPONENTS &&
+    // The prepare phase isn't associated with a link. The link tracked for
+    // the current navigation belongs to an earlier navigation.
+    freshnessPolicy !== FreshnessPolicy.Prepare
   ) {
     // Warn when navigating via a link that asks for more than the shell, like
     // `<Link prefetch={true}>`, to a route that has not opted into Partial
@@ -352,7 +377,8 @@ export function navigateToKnownRoute(
     isSamePageNavigation,
     accumulation,
     map,
-    restrictToShell
+    restrictToShell,
+    preparation !== null ? preparation.preparedAt : null
   )
   if (navigation !== null) {
     if (freshnessPolicy !== FreshnessPolicy.Gesture) {
@@ -399,7 +425,8 @@ function navigateUsingPrefetchedRouteTree(
   navigateType: 'push' | 'replace',
   route: FulfilledRouteCacheEntry,
   navigationLock: NavigationLock | null,
-  map: CacheMap<SegmentCacheEntry>
+  map: CacheMap<SegmentCacheEntry>,
+  preparation: PreparedNavigationRecord | null
 ): AppRouterState {
   const canonicalUrl = route.canonicalUrl + url.hash
   const renderedSearch = route.renderedSearch
@@ -428,7 +455,8 @@ function navigateUsingPrefetchedRouteTree(
     null,
     route,
     // Not an HMR refresh, so there's no request generation to cancel.
-    undefined
+    undefined,
+    preparation
   )
 }
 
@@ -457,7 +485,8 @@ async function navigateToUnknownRoute(
   scrollBehavior: ScrollBehavior,
   navigateType: 'push' | 'replace',
   navigationLock: NavigationLock | null,
-  map: CacheMap<SegmentCacheEntry>
+  map: CacheMap<SegmentCacheEntry>,
+  preparation: PreparedNavigationRecord | null
 ): Promise<AppRouterState> {
   // Runs when a navigation happens but there's no cached prefetch we can use.
   // Don't bother to wait for a prefetch response; go straight to a full
@@ -474,6 +503,8 @@ async function navigateToUnknownRoute(
   let dynamicRequestTree: FlightRouterState
   switch (freshnessPolicy) {
     case FreshnessPolicy.Default:
+    case FreshnessPolicy.Prepare:
+    case FreshnessPolicy.CommitPrepared:
     case FreshnessPolicy.HistoryTraversal:
     case FreshnessPolicy.Gesture:
       dynamicRequestTree = currentFlightRouterState
@@ -489,11 +520,109 @@ async function navigateToUnknownRoute(
       break
   }
 
-  const promiseForDynamicServerResponse = fetchServerResponse(url, {
-    flightRouterState: dynamicRequestTree,
-    nextUrl,
-  })
-  const result = await promiseForDynamicServerResponse
+  if (
+    process.env.__NEXT_PREPARE_NAVIGATION &&
+    preparation !== null &&
+    freshnessPolicy === FreshnessPolicy.CommitPrepared
+  ) {
+    // This is a prepared navigation, but we didn't find a matching route in
+    // the route cache. This can sometimes happen if the previous route was
+    // evicted since the preparation began, but there's only one place where
+    // it happens in practice: the InliningHintsStale case, which the server
+    // sends to indicate that the prefetching hints cannot be trusted. A
+    // proper fix would allow the route to be marked invalid for a prefetch
+    // without marking it invalid for a regular navigation.
+    //
+    // For now, we allow whichever route was fetched during prepare to be
+    // passed straight through to the rest of the navigation algorithm. This
+    // is essentially what would happen during a regular navigation anyway; in
+    // this case it's just been decomposed into two separate stages.
+    //
+    // TODO: Remove this whole branch once we get rid of the InliningHintsStale
+    // mechanism. Refer to that code for more background.
+    const completed = preparation.completedNavigation
+    preparation.completedNavigation = null
+    if (
+      completed !== null &&
+      // Same conditions as taking over an in-flight request: the response was
+      // made against the current tree, and the BFCache wasn't invalidated.
+      completed.requestTree === dynamicRequestTree &&
+      preparation.bfcacheVersion === getBFCacheVersion()
+    ) {
+      return navigateToKnownRoute(
+        now,
+        state,
+        url,
+        completed.canonicalUrl,
+        completed.navigationSeed,
+        currentUrl,
+        currentRenderedSearch,
+        currentRoot,
+        freshnessPolicy,
+        nextUrl,
+        scrollBehavior,
+        navigateType,
+        navigationLock,
+        map,
+        completed.debugInfo,
+        null,
+        undefined,
+        preparation
+      )
+    }
+  }
+
+  let result: FetchServerResponseResult
+  if (!process.env.__NEXT_PREPARE_NAVIGATION || preparation === null) {
+    result = await fetchServerResponse(url, {
+      flightRouterState: dynamicRequestTree,
+      nextUrl,
+    })
+  } else {
+    // This is a prepared navigation (`router.experimental_prepare()`). The
+    // prepare phase exposes its request on the record, so that a commit that
+    // starts before the response arrives can take it over instead of fetching
+    // again. Only one of the two phases processes the response.
+    if (freshnessPolicy === FreshnessPolicy.Prepare) {
+      const request = fetchServerResponse(url, {
+        flightRouterState: dynamicRequestTree,
+        nextUrl,
+      })
+      preparation.inFlightRequest = request
+      preparation.inFlightRequestTree = dynamicRequestTree
+      result = await request
+      if (preparation.inFlightRequest !== request) {
+        // Only a commit clears the request before its response arrives, so
+        // the commit took it over and processes the response itself. The
+        // result of the prepare phase is discarded, so it doesn't matter what
+        // state is returned.
+        return state
+      }
+      preparation.inFlightRequest = null
+      preparation.inFlightRequestTree = null
+    } else if (
+      preparation.inFlightRequest !== null &&
+      // The prepared request was made against the tree at the time it
+      // started. If the tree has changed since, or the BFCache was
+      // invalidated, the response is no longer usable.
+      preparation.inFlightRequestTree === dynamicRequestTree &&
+      preparation.bfcacheVersion === getBFCacheVersion()
+    ) {
+      // This is the commit, and the prepare phase is still waiting on its
+      // response. Take over its request instead of issuing another one.
+      const request = preparation.inFlightRequest
+      preparation.inFlightRequest = null
+      preparation.inFlightRequestTree = null
+      result = await request
+    } else {
+      // This is the commit, and there's no usable prepared request to take
+      // over.
+      result = await fetchServerResponse(url, {
+        flightRouterState: dynamicRequestTree,
+        nextUrl,
+      })
+    }
+  }
   if (typeof result === 'string') {
     // This is an MPA navigation.
     const redirectUrl = new URL(result, location.origin)
@@ -583,6 +712,34 @@ async function navigateToUnknownRoute(
     await result.revealAfter
   }
 
+  if (
+    process.env.__NEXT_PREPARE_NAVIGATION &&
+    preparation !== null &&
+    freshnessPolicy === FreshnessPolicy.Prepare &&
+    getBFCacheVersion() !== preparation.bfcacheVersion
+  ) {
+    // A refresh or server action invalidated the BFCache since the prepare
+    // phase started. Don't write the response into the BFCache, where the
+    // commit would reuse it. This check comes after the last await, right
+    // before the write. The result of the prepare phase is discarded, so it
+    // doesn't matter what state is returned.
+    return state
+  }
+
+  if (
+    process.env.__NEXT_PREPARE_NAVIGATION &&
+    preparation !== null &&
+    freshnessPolicy === FreshnessPolicy.Prepare
+  ) {
+    // Save the processed response for the commit. See completedNavigation.
+    preparation.completedNavigation = {
+      navigationSeed,
+      canonicalUrl: createHrefFromUrl(canonicalUrl),
+      debugInfo,
+      requestTree: dynamicRequestTree,
+    }
+  }
+
   return navigateToKnownRoute(
     now,
     state,
@@ -605,7 +762,8 @@ async function navigateToUnknownRoute(
     // entry as having a dynamic rewrite.
     null,
     // Not an HMR refresh, so there's no request generation to cancel.
-    undefined
+    undefined,
+    preparation
   )
 }
 
@@ -705,47 +863,46 @@ export function completeSoftNavigation(
   let forceScroll: boolean
   if (scrollBehavior === ScrollBehavior.NoScroll) {
     // The user explicitly opted out of scrolling (e.g. scroll={false}
-    // on a Link or router.push).
+    // on a Link or router.push), or this is a refresh.
     //
-    // If this navigation created new scroll targets (scrollRef !== null),
-    // neutralize them. If it didn't, any prior scroll targets carried
-    // forward on reused cache nodes remain active.
-    if (scrollRef !== null) {
-      scrollRef.current = false
+    // If this navigation created new scroll targets (scrollRef !== null)
+    // or changed the hash, neutralize them and invalidate any prior
+    // pending scroll/hash. Otherwise (e.g. a refresh), any prior scroll
+    // targets carried forward on reused cache nodes remain active.
+    if (scrollRef !== null || onlyHashChange) {
+      invalidateScrollRef(scrollRef)
+      invalidateScrollRef(oldState.scrollRef.scrollRef)
+      activeScrollRef = null
+    } else {
+      activeScrollRef = oldState.scrollRef.scrollRef
     }
-    activeScrollRef = oldState.scrollRef.scrollRef
     forceScroll = false
   } else if (onlyHashChange) {
     // Hash-only navigations should scroll regardless of per-node state.
     // Create a fresh ref so the first segment to scroll consumes it.
     //
     // Invalidate any scroll ref from a prior navigation that hasn't
-    // been consumed yet.
-    const oldScrollRef = oldState.scrollRef.scrollRef
-    if (oldScrollRef !== null) {
-      oldScrollRef.current = false
+    // been consumed yet, as well as any per-node refs accumulated during
+    // this navigation's tree construction.
+    invalidateScrollRef(oldState.scrollRef.scrollRef)
+    invalidateScrollRef(scrollRef)
+    activeScrollRef = {
+      current: true,
+      hashFragment: decodeHashFragment(url.hash),
     }
-    // Also invalidate any per-node refs that were accumulated during
-    // this navigation's tree construction — the hash-only ref
-    // supersedes them.
-    if (scrollRef !== null) {
-      scrollRef.current = false
-    }
-    activeScrollRef = { current: true }
     forceScroll = true
   } else {
-    // Default case. Use the accumulated scrollRef (may be null if no
-    // new segments were created). The handler checks per-node refs, so
-    // unchanged parallel route slots won't scroll.
-    activeScrollRef = scrollRef
-
-    // If this navigation created new scroll targets, invalidate any
-    // pending scroll from a previous navigation.
+    // Default case. If this navigation created new scroll targets,
+    // use the accumulated scrollRef and invalidate any pending scroll
+    // (and pending hash) from a previous navigation. Otherwise (e.g. a
+    // revalidating server action on the same route), leave any prior
+    // pending scroll and hash intact.
     if (scrollRef !== null) {
-      const oldScrollRef = oldState.scrollRef.scrollRef
-      if (oldScrollRef !== null) {
-        oldScrollRef.current = false
-      }
+      invalidateScrollRef(oldState.scrollRef.scrollRef)
+      scrollRef.hashFragment = decodeHashFragment(url.hash)
+      activeScrollRef = scrollRef
+    } else {
+      activeScrollRef = oldState.scrollRef.scrollRef
     }
     forceScroll = false
   }
@@ -762,16 +919,6 @@ export function completeSoftNavigation(
       scrollRef: activeScrollRef,
       forceScroll,
       onlyHashChange,
-      hashFragment:
-        // Remove leading # and decode hash to make non-latin hashes work.
-        //
-        // Empty hash should trigger default behavior of scrolling layout into
-        // view. #top is handled in layout-router.
-        //
-        // Refer to `ScrollHandler` for details on how this is used.
-        scrollBehavior !== ScrollBehavior.NoScroll && url.hash !== ''
-          ? decodeURIComponent(url.hash.slice(1))
-          : oldState.scrollRef.hashFragment,
     },
     root: createRootRouteTree(navigation.tree.node, navigation.head.node),
     tree,
@@ -780,6 +927,30 @@ export function completeSoftNavigation(
     debugInfo: collectedDebugInfo,
   }
   return newState
+}
+
+function invalidateScrollRef(scrollRef: ScrollRef | null): void {
+  if (scrollRef !== null) {
+    scrollRef.current = false
+    scrollRef.hashFragment = null
+  }
+}
+
+/**
+ * Remove leading `#` and decode hash to make non-latin hashes work.
+ *
+ * Empty hash triggers the default behavior of scrolling the layout into view.
+ * `#top` is handled in layout-router. Falls back to the raw hash if percent-
+ * decoding fails (e.g. `#100%`).
+ */
+function decodeHashFragment(hash: string): string | null {
+  if (hash === '') return null
+  const raw = hash.slice(1)
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
 }
 
 export function completeTraverseNavigation(
@@ -831,7 +1002,8 @@ async function ensurePrefetchThenNavigate(
   freshnessPolicy: FreshnessPolicy,
   scrollBehavior: ScrollBehavior,
   navigateType: 'push' | 'replace',
-  navigationLock: NavigationLock | null
+  navigationLock: NavigationLock | null,
+  preparation: PreparedNavigationRecord | null
 ): Promise<AppRouterState> {
   const link = getLinkForCurrentNavigation()
   const prefetchStage = link !== null ? link.prefetchStage : AppStage.Shell
@@ -843,9 +1015,16 @@ async function ensurePrefetchThenNavigate(
   // resolves when the task completes — after every segment response the task
   // cares about has settled — so the navigation below reads present data
   // rather than a still-in-flight entry.
-  const { beginNavigationLockPrefetch } =
-    require('./segment-cache/navigation-testing-lock') as typeof import('./segment-cache/navigation-testing-lock')
-  const navigationLockPrefetch = beginNavigationLockPrefetch()
+  //
+  // The testing API check lets the bundler drop the `require` where the
+  // flag is false at build time. Without the testing API, nothing calls
+  // this function.
+  let navigationLockPrefetch: NavigationLockPrefetch | null = null
+  if (process.env.__NEXT_EXPOSE_TESTING_API) {
+    const { beginNavigationLockPrefetch } =
+      require('./segment-cache/navigation-testing-lock') as typeof import('./segment-cache/navigation-testing-lock')
+    navigationLockPrefetch = beginNavigationLockPrefetch()
+  }
   const prefetchTask = schedulePrefetchTask(
     cacheKey,
     currentRoot,
@@ -875,16 +1054,19 @@ async function ensurePrefetchThenNavigate(
     scrollBehavior,
     navigateType,
     navigationLock,
-    prefetchTask.segmentCacheMap
+    prefetchTask.segmentCacheMap,
+    preparation
   )
 
   // Only transition to captured-SPA once the navigation is known to be an SPA.
   // If the result is an MPA navigation, leave the cookie pending and let the new
   // document load transition it to captured-MPA.
-  if (!result.pushRef.mpaNavigation) {
-    const { updateCapturedSPAToTree } =
-      require('./segment-cache/navigation-testing-lock') as typeof import('./segment-cache/navigation-testing-lock')
-    updateCapturedSPAToTree(currentFlightRouterState, result.tree)
+  if (process.env.__NEXT_EXPOSE_TESTING_API) {
+    if (!result.pushRef.mpaNavigation) {
+      const { updateCapturedSPAToTree } =
+        require('./segment-cache/navigation-testing-lock') as typeof import('./segment-cache/navigation-testing-lock')
+      updateCapturedSPAToTree(currentFlightRouterState, result.tree)
+    }
   }
 
   return result

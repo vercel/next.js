@@ -7,6 +7,7 @@ export default function UI({
   getHeader,
   setCookie,
   setCookieAndRedirect,
+  setCookieAndPermanentRedirect,
   getAuthedUppercase,
 }) {
   const [result, setResult] = useState('')
@@ -92,6 +93,35 @@ export default function UI({
           }}
         >
           setCookieAndRedirectReplace
+        </button>
+      </form>
+      <form>
+        <button
+          id="setCookieAndPermanentRedirect"
+          formAction={async () => {
+            await setCookieAndPermanentRedirect(
+              'redirect',
+              Math.random().toString(36).substring(7),
+              '/redirect-target'
+            )
+          }}
+        >
+          setCookieAndPermanentRedirect
+        </button>
+      </form>
+      <form>
+        <button
+          id="setCookieAndPermanentRedirectReplace"
+          formAction={async () => {
+            await setCookieAndPermanentRedirect(
+              'redirect',
+              Math.random().toString(36).substring(7),
+              '/redirect-target',
+              'replace'
+            )
+          }}
+        >
+          setCookieAndPermanentRedirectReplace
         </button>
       </form>
     </div>

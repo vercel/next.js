@@ -19,7 +19,12 @@ import {
   trace,
 } from '@opentelemetry/api'
 
-import { setSpanRecorderForTest, type SpanStoreRecord } from './span-store'
+import {
+  isLocalSpanRecordingEnabled,
+  runWithLocalSpanSink,
+  setSpanRecorderForTest,
+  type SpanStoreRecord,
+} from './span-store'
 import {
   registerLocalSpanRecorder,
   traceLocalSpan,
@@ -31,6 +36,7 @@ import {
   InstrumentationSpan,
   LoadComponentsSpan,
   NextNodeServerSpan,
+  NextServerSpan,
   NodeSpan,
   RouteModuleSpan,
 } from './constants'
@@ -44,7 +50,6 @@ import {
 } from './tracer'
 
 const customContextKey = createContextKey('next.tracer.test.custom-context')
-const originalRequestInsights = process.env.__NEXT_REQUEST_INSIGHTS
 const originalDevServer = process.env.__NEXT_DEV_SERVER
 const originalOtelVerbose = process.env.NEXT_OTEL_VERBOSE
 const spanRecords: SpanStoreRecord[] = []
@@ -285,18 +290,12 @@ describe('trace context with the W3C propagator', () => {
 describe('local span recording', () => {
   beforeEach(() => {
     process.env.__NEXT_DEV_SERVER = '1'
-    delete process.env.__NEXT_REQUEST_INSIGHTS
     delete process.env.NEXT_OTEL_VERBOSE
     setSpanRecorderForTest((span) => spanRecords.push(span))
     registerLocalSpanRecorder()
   })
 
   afterEach(() => {
-    if (originalRequestInsights === undefined) {
-      delete process.env.__NEXT_REQUEST_INSIGHTS
-    } else {
-      process.env.__NEXT_REQUEST_INSIGHTS = originalRequestInsights
-    }
     if (originalDevServer === undefined) {
       delete process.env.__NEXT_DEV_SERVER
     } else {
@@ -313,6 +312,31 @@ describe('local span recording', () => {
     spanRecords.length = 0
   })
 
+  it.each([
+    ['without', false],
+    ['with', true],
+  ])(
+    'propagates root span attributes from nested spans %s a context manager',
+    (_, withContextManager) => {
+      if (withContextManager) {
+        context.setGlobalContextManager(new TestContextManager())
+      }
+      let root: Map<string, unknown> | undefined
+      getTracer().trace(NextServerSpan.getRequestHandler, () => {
+        getTracer().trace(BaseServerSpan.handleRequest, () => {
+          getTracer().trace(NodeSpan.runHandler, () => {
+            getTracer().trace(AppRenderSpan.getBodyResult, () => {
+              getTracer().setRootSpanAttribute('next.route', '/nested')
+            })
+          })
+          root = getTracer().getRootSpanAttributes()
+        })
+      })
+      expect(root?.get('next.span_type')).toBe(BaseServerSpan.handleRequest)
+      expect(root?.get('next.route')).toBe('/nested')
+    }
+  )
+
   it('does not mirror spans by default', () => {
     setSpanRecorderForTest(undefined)
 
@@ -322,8 +346,46 @@ describe('local span recording', () => {
     expect(getSpanRecords()).toEqual([])
   })
 
+  it('records a local-only trace only while a worker sink is active', async () => {
+    setSpanRecorderForTest(undefined)
+    const workerRecords: SpanStoreRecord[] = []
+    registerLocalSpanRecorder({ sinkOnly: true })
+
+    getTracer().trace(NodeSpan.runHandler, () => undefined)
+    expect(workerRecords).toEqual([])
+
+    await runWithLocalSpanSink(
+      (span) => workerRecords.push(span),
+      () => {
+        expect(isLocalSpanRecordingEnabled()).toBe(true)
+        return getTracer().trace(
+          LoadComponentsSpan.loadRouteModule,
+          { spanName: 'load route module' },
+          () => getTracer().trace(NodeSpan.runHandler, () => Promise.resolve())
+        )
+      }
+    )
+
+    const loadSpan = workerRecords.find(
+      (span) => span.name === 'load route module'
+    )!
+    const handlerSpan = workerRecords.find(
+      (span) => span.name === NodeSpan.runHandler
+    )!
+    expect(loadSpan.parentSpanId).toBeUndefined()
+    expect(handlerSpan).toEqual(
+      expect.objectContaining({
+        traceId: loadSpan.traceId,
+        parentSpanId: loadSpan.spanId,
+      })
+    )
+    getTracer().trace(NodeSpan.runHandler, () => undefined)
+    expect(workerRecords).toHaveLength(2)
+    registerLocalSpanRecorder()
+  })
+
   it('records non-vanilla trace and wrapped spans for request insights', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+    process.env.__NEXT_DEV_SERVER = 'true'
 
     getTracer().trace(BaseServerSpan.render, () => undefined)
     const wrappedLoadComponents = getTracer().wrap(
@@ -349,7 +411,7 @@ describe('local span recording', () => {
   })
 
   it('only exports non-vanilla spans when verbose tracing is enabled', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+    process.env.__NEXT_DEV_SERVER = 'true'
     const exportedSpans: string[] = []
     const delegateSpan = trace.wrapSpanContext({
       traceId: '0123456789abcdef0123456789abcdef',
@@ -418,7 +480,7 @@ describe('local span recording', () => {
   })
 
   it('does not record or export hidden spans', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+    process.env.__NEXT_DEV_SERVER = 'true'
     let receivedSpan: unknown = 'not-called'
     const startSpan = jest.fn()
     const startActiveSpan = jest.fn()
@@ -534,7 +596,7 @@ describe('local span recording', () => {
   })
 
   it('keeps OTel-isolated spans out of the active OTel context', async () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+    process.env.__NEXT_DEV_SERVER = 'true'
     process.env.NEXT_OTEL_VERBOSE = '1'
     context.disable()
     context.setGlobalContextManager(new TestContextManager())
@@ -631,6 +693,162 @@ describe('local span recording', () => {
         parentSpanId: childRecord.spanId,
       })
     )
+  })
+
+  it('keeps local-only spans out of the public OTel context', () => {
+    context.setGlobalContextManager(new TestContextManager())
+    const publicParent = trace.wrapSpanContext({
+      traceId: '0123456789abcdef0123456789abcdef',
+      spanId: '0123456789abcdef',
+      traceFlags: 1,
+    })
+
+    context.with(trace.setSpan(ROOT_CONTEXT, publicParent), () => {
+      getTracer().trace(AppRenderSpan.renderToReadableStream, (localParent) => {
+        expect(getTracer().getActiveScopeSpan()).toBe(localParent)
+        expect(trace.getSpan(context.active())).toBe(publicParent)
+        getTracer().trace(AppRenderSpan.fetch, () => {
+          expect(trace.getSpan(context.active())).toBe(publicParent)
+        })
+      })
+    })
+
+    const parent = getSpanRecords({
+      name: AppRenderSpan.renderToReadableStream,
+    })[0]
+    const child = getSpanRecords({ name: AppRenderSpan.fetch })[0]
+    expect(child.parentSpanId).toBe(parent.spanId)
+    expect(parent.parentSpanId).toBe(publicParent.spanContext().spanId)
+  })
+
+  it('uses a newer public span as the parent inside a local scope', () => {
+    context.setGlobalContextManager(new TestContextManager())
+    const publicParent = trace.wrapSpanContext({
+      traceId: '0123456789abcdef0123456789abcdef',
+      spanId: '0123456789abcdef',
+      traceFlags: 1,
+    })
+    const publicChild = trace.wrapSpanContext({
+      traceId: publicParent.spanContext().traceId,
+      spanId: '1123456789abcdef',
+      traceFlags: 1,
+    })
+
+    context.with(trace.setSpan(ROOT_CONTEXT, publicParent), () => {
+      getTracer().trace(AppRenderSpan.renderToReadableStream, (localParent) => {
+        context.with(trace.setSpan(context.active(), publicChild), () => {
+          expect(getTracer().getActiveScopeSpan()).toBe(publicChild)
+          getTracer().trace(AppRenderSpan.fetch, () => {
+            expect(trace.getSpan(context.active())).toBe(publicChild)
+          })
+        })
+        expect(getTracer().getActiveScopeSpan()).toBe(localParent)
+      })
+    })
+
+    expect(getSpanRecords({ name: AppRenderSpan.fetch })[0].parentSpanId).toBe(
+      publicChild.spanContext().spanId
+    )
+  })
+
+  it('uses the real public ancestor for an explicit local parent and withSpan', () => {
+    context.setGlobalContextManager(new TestContextManager())
+    const publicParent = trace.wrapSpanContext({
+      traceId: '0123456789abcdef0123456789abcdef',
+      spanId: '0123456789abcdef',
+      traceFlags: 1,
+    })
+
+    context.with(trace.setSpan(ROOT_CONTEXT, publicParent), () => {
+      getTracer().trace(AppRenderSpan.renderToReadableStream, (localParent) => {
+        getTracer().withSpan(localParent!, () => {
+          expect(trace.getSpan(context.active())).toBe(publicParent)
+        })
+        getTracer().trace(
+          AppRenderSpan.fetch,
+          { parentSpan: localParent },
+          () => {
+            expect(trace.getSpan(context.active())).toBe(publicParent)
+          }
+        )
+      })
+    })
+
+    const parent = getSpanRecords({
+      name: AppRenderSpan.renderToReadableStream,
+    })[0]
+    expect(getSpanRecords({ name: AppRenderSpan.fetch })[0].parentSpanId).toBe(
+      parent.spanId
+    )
+  })
+
+  it('does not borrow an unrelated public span for an explicit local root', () => {
+    context.setGlobalContextManager(new TestContextManager())
+    const localRoot = getTracer().startSpan(
+      AppRenderSpan.renderToReadableStream
+    )
+    const unrelated = trace.wrapSpanContext({
+      traceId: '0123456789abcdef0123456789abcdef',
+      spanId: '0123456789abcdef',
+      traceFlags: 1,
+    })
+
+    context.with(trace.setSpan(ROOT_CONTEXT, unrelated), () => {
+      getTracer().withSpan(localRoot, () => {
+        expect(trace.getSpan(context.active())).toBeUndefined()
+        expect(getTracer().getActiveScopeSpan()).toBe(localRoot)
+      })
+      getTracer().trace(AppRenderSpan.fetch, { parentSpan: localRoot }, () => {
+        expect(trace.getSpan(context.active())).toBeUndefined()
+      })
+      expect(trace.getSpan(context.active())).toBe(unrelated)
+    })
+    localRoot.end()
+  })
+
+  it('keeps a local helper under its local scope inside a newer public span', async () => {
+    context.setGlobalContextManager(new TestContextManager())
+    const publicChild = trace.wrapSpanContext({
+      traceId: '0123456789abcdef0123456789abcdef',
+      spanId: '0123456789abcdef',
+      traceFlags: 1,
+    })
+
+    await getTracer().trace(AppRenderSpan.renderToReadableStream, () =>
+      context.with(trace.setSpan(context.active(), publicChild), () =>
+        traceLocalSpan({ name: 'local helper' }, async () => undefined)
+      )
+    )
+
+    const parent = getSpanRecords({
+      name: AppRenderSpan.renderToReadableStream,
+    })[0]
+    expect(getSpanRecords({ name: 'local helper' })[0]).toEqual(
+      expect.objectContaining({
+        traceId: parent.traceId,
+        parentSpanId: parent.spanId,
+      })
+    )
+  })
+
+  it('updates the local scope attributes inside a newer public span', () => {
+    context.setGlobalContextManager(new TestContextManager())
+    const publicChild = trace.wrapSpanContext({
+      traceId: '0123456789abcdef0123456789abcdef',
+      spanId: '0123456789abcdef',
+      traceFlags: 1,
+    })
+
+    getTracer().trace(AppRenderSpan.renderToReadableStream, () => {
+      context.with(trace.setSpan(context.active(), publicChild), () => {
+        getTracer().setRootSpanAttribute('next.route', '/dashboard')
+      })
+    })
+
+    expect(
+      getSpanRecords({ name: AppRenderSpan.renderToReadableStream })[0]
+        .attributes
+    ).toEqual(expect.objectContaining({ 'next.route': '/dashboard' }))
   })
 
   it('mirrors span mutations made through the OTel span API', () => {
@@ -848,6 +1066,8 @@ describe('local span recording', () => {
 
   it('groups local spans by existing async storage without adding extra attributes', () => {
     jest.isolateModules(() => {
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       const previousAsyncLocalStorage = (globalThis as any).AsyncLocalStorage
       let setIsolatedSpanRecorderForTest:
         | typeof setSpanRecorderForTest
@@ -855,6 +1075,8 @@ describe('local span recording', () => {
       try {
         const { AsyncLocalStorage } =
           require('node:async_hooks') as typeof import('node:async_hooks')
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         ;(globalThis as any).AsyncLocalStorage = AsyncLocalStorage
 
         const { workAsyncStorage } =
@@ -937,8 +1159,12 @@ describe('local span recording', () => {
       } finally {
         setIsolatedSpanRecorderForTest?.(undefined)
         if (previousAsyncLocalStorage === undefined) {
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
           delete (globalThis as any).AsyncLocalStorage
         } else {
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
           ;(globalThis as any).AsyncLocalStorage = previousAsyncLocalStorage
         }
       }

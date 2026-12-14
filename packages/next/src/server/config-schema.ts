@@ -21,7 +21,7 @@ import type {
   RouteHas,
   Redirect,
 } from '../lib/load-custom-routes'
-import { SUPPORTED_TEST_RUNNERS_LIST } from '../cli/next-test'
+import { SUPPORTED_TEST_RUNNERS_LIST } from '../shared/lib/constants'
 
 // A custom zod schema for the SizeLimit type
 const zSizeLimit = z.custom<SizeLimit>((val) => {
@@ -213,13 +213,13 @@ export const experimentalSchema = {
       })
     )
     .optional(),
+  turbopackDetectGlobalVirtualStore: z.boolean().optional(),
   outputHashSalt: z.string().optional(),
   useSkewCookie: z.boolean().optional(),
   after: z.boolean().optional(),
   appNavFailHandling: z.boolean().optional(),
   parallelRouteMetadata: z.boolean().optional(),
   coldCacheBadge: z.boolean().optional(),
-  collapseAdapterRoutes: z.boolean().optional(),
   preloadEntriesOnStart: z.boolean().optional(),
   allowedRevalidateHeaderKeys: z.array(z.string()).optional(),
   staleTimes: z
@@ -246,7 +246,6 @@ export const experimentalSchema = {
   craCompat: z.boolean().optional(),
   caseSensitiveRoutes: z.boolean().optional(),
   clientParamParsingOrigins: z.array(z.string()).optional(),
-  cachedNavigations: z.boolean().optional(),
   dynamicOnHover: z.boolean().optional(),
   reactBrowserBailout: z.boolean().optional(),
   useOffline: z.boolean().optional(),
@@ -295,6 +294,14 @@ export const experimentalSchema = {
   imgOptMaxInputPixels: z.number().int().optional(),
   imgOptSequentialRead: z.boolean().optional().nullable(),
   imgOptMozjpeg: z.boolean().optional(),
+  imgOptSafeMode: z
+    .union([
+      z.boolean(),
+      z.strictObject({
+        nextImage: z.boolean().optional(),
+      }),
+    ])
+    .optional(),
   isrFlushToDisk: z.boolean().optional(),
   largePageDataBytes: z.number().optional(),
   linkNoTouchStart: z.boolean().optional(),
@@ -331,6 +338,7 @@ export const experimentalSchema = {
     .optional(),
   taint: z.boolean().optional(),
   blockingSSR: z.boolean().optional(),
+  externalBrowserRuntime: z.boolean().optional(),
   prerenderEarlyExit: z.boolean().optional(),
   proxyTimeout: z.number().gte(0).optional(),
   rootParams: z.boolean().optional(),
@@ -392,6 +400,8 @@ export const experimentalSchema = {
     .optional(),
   transitionIndicator: z.boolean().optional(),
   gestureTransition: z.boolean().optional(),
+  hydrationChangeEvent: z.boolean().optional(),
+  prepareNavigation: z.boolean().optional(),
   typedRoutes: z.boolean().optional(),
   webpackBuildWorker: z.boolean().optional(),
   webpackMemoryOptimizations: z.boolean().optional(),
@@ -408,7 +418,7 @@ export const experimentalSchema = {
     ])
     .optional(),
   turbopackPluginRuntimeStrategy: z
-    .enum(['workerThreads', 'childProcesses', 'forceWorkerThreads'])
+    .enum(['auto', 'workerThreads', 'childProcesses'])
     .optional(),
   turbopackMinify: z
     .union([
@@ -420,12 +430,14 @@ export const experimentalSchema = {
       }),
     ])
     .optional(),
+  goRoutes: z.boolean().optional(),
   turbopackFileSystemCacheForDev: z.boolean().optional(),
   turbopackFileSystemCacheForBuild: z.boolean().optional(),
   turbopackSeedCacheFromWorktree: z.boolean().optional(),
   turbopackStaleOutputMaxAge: z.number().min(0).finite().optional(),
   turbopackSourceMaps: z.boolean().optional(),
   turbopackInputSourceMaps: z.boolean().optional(),
+  turbopackFileTracingForDev: z.boolean().optional(),
   turbopackModuleFragments: z.boolean().optional(),
   turbopackRemoveUnusedImports: z.boolean().optional(),
   turbopackRemoveUnusedExports: z.boolean().optional(),
@@ -441,8 +453,12 @@ export const experimentalSchema = {
       minChunkSize: z.number().min(0).optional(),
       maxChunkCountPerGroup: z.number().min(0).optional(),
       maxMergeChunkSize: z.number().min(0).optional(),
+      maxChunkSize: z.number().min(0).optional(),
+      maxServerChunkSize: z.number().min(0).optional(),
       minComponentChunkSize: z.number().min(0).optional(),
       generateComponentChunks: z.boolean().optional(),
+      minServerChunkSize: z.number().min(0).optional(),
+      maxMergeServerChunkSize: z.number().min(0).optional(),
     })
     .optional(),
   turbopackWorkerAssetPrefix: z.string().optional(),
@@ -498,9 +514,13 @@ export const experimentalSchema = {
   staticGenerationRetryCount: z.number().int().optional(),
   staticGenerationMaxConcurrency: z.number().int().optional(),
   staticGenerationMinPagesPerWorker: z.number().int().optional(),
+  staticGenerationAdaptive: z.boolean().optional(),
   typedEnv: z.boolean().optional(),
   serverComponentsHmrCache: z.boolean().optional(),
   serverComponentsHmrCancellation: z.boolean().optional(),
+  sequentialTaskScheduling: z
+    .enum(['unstable_timer', 'unstable_immediate', 'unstable_message-port'])
+    .optional(),
   authInterrupts: z.boolean().optional(),
   useCache: z.boolean().optional(),
   durableUseCacheEntries: z.boolean().optional(),
@@ -527,7 +547,6 @@ export const experimentalSchema = {
       }),
     ])
     .optional(),
-  lockDistDir: z.boolean().optional(),
   hideLogsAfterAbort: z.boolean().optional(),
   runtimeServerDeploymentId: z.boolean().optional(),
   supportsImmutableAssets: z.boolean().optional(),
@@ -852,6 +871,7 @@ export const configSchema: zod.ZodType<NextConfig> = z.lazy(() =>
       .optional(),
     pageExtensions: z.array(z.string()).min(1).optional(),
     instrumentationClientInject: z.array(z.string()).optional(),
+    instrumentationInject: z.array(z.string()).optional(),
     partialPrefetching: z.boolean().optional(),
     poweredByHeader: z.boolean().optional(),
     productionBrowserSourceMaps: z.boolean().optional(),

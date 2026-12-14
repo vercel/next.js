@@ -75,6 +75,10 @@ module.exports = {
 
 ## Path Matching
 
+Headers match the `source` path case-insensitively, and `next.config.js` has no stable option to make them case-sensitive. For example, headers with the source `/blog/:slug` are also set on `/Blog/first-post` and `/BLOG/first-post`.
+
+To match one exact spelling, check `request.nextUrl.pathname` in [Proxy](/docs/app/api-reference/file-conventions/proxy) and set the header on the response there instead.
+
 Path matches are allowed, for example `/blog/:slug` will match `/blog/first-post` (no nested paths):
 
 ```js filename="next.config.js"

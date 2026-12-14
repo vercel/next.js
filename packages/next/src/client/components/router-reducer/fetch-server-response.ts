@@ -192,11 +192,10 @@ export async function fetchServerResponse(
     const responsePromise = createFetch(url, headers, 'auto', options.signal)
     // With Cached Navigations, the response's bytes are kept as they're
     // decoded, so a shell can be cut from them.
-    const responseChunks: Array<Uint8Array> | null =
-      process.env.__NEXT_CACHE_COMPONENTS &&
-      process.env.__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS
-        ? []
-        : null
+    const responseChunks: Array<Uint8Array> | null = process.env
+      .__NEXT_CACHE_COMPONENTS
+      ? []
+      : null
     // Start decoding before the response arrives, so React DevTools can show
     // the latency from the client to the server. Navigations only ever receive
     // live-render responses (per-segment prefetch responses, which omit some
@@ -558,16 +557,16 @@ function decodeNavigationResponse<T>(
  * response (Flight rows start with a hex digit or ':').
  *
  * If the first byte is not a recognized marker, the stream is returned intact
- * and `isPartial` is determined by the cachedNavigations experimental flag.
+ * and `isPartial` is determined by whether Cache Components is enabled.
  */
 export async function stripIsPartialByte(
   stream: ReadableStream<Uint8Array>
 ): Promise<{ stream: ReadableStream<Uint8Array>; isPartial: boolean }> {
   // When there is no recognized marker byte, the fallback depends on whether
-  // Cached Navigations is enabled. When enabled, dynamic navigation responses
+  // Cache Components is enabled. When enabled, dynamic navigation responses
   // don't have a marker but may contain dynamic holes, so they are treated as
   // partial. When disabled, unmarked responses are treated as non-partial.
-  const defaultIsPartial = !!process.env.__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS
+  const defaultIsPartial = !!process.env.__NEXT_CACHE_COMPONENTS
 
   const reader = stream.getReader()
   const { done, value } = await reader.read()
@@ -706,7 +705,10 @@ export async function createFetch(
       //
       // Append the cache busting search param to the redirected URL and
       // fetch again.
-      // TODO: We should abort the previous request.
+      //
+      // Cancel the body of the response we're discarding, so the browser
+      // aborts the request instead of leaving it open.
+      browserResponse.body?.cancel().catch(() => {})
       fetchUrl = new URL(responseUrl)
       await setCacheBustingSearchParam(fetchUrl, headers)
       browserResponse = await fetch(fetchUrl, fetchOptions)

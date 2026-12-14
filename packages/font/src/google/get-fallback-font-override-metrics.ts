@@ -22,6 +22,10 @@ export function getFallbackFontOverrideMetrics(fontFamily: string) {
       sizeAdjust: `${sizeAdjust}%`,
     }
   } catch {
-    Log.error(`Failed to find font override values for font \`${fontFamily}\``)
+    Log.error(
+      `Failed to find font override values for font \`${fontFamily}\`. Skipping generating a fallback font.\n` +
+        `To silence this warning, set \`adjustFontFallback: false\` (optionally with a \`fallback\` list) in the \`${fontFamily}\` font options.\n` +
+        `Learn more: https://nextjs.org/docs/app/api-reference/components/font#adjustfontfallback`
+    )
   }
 }

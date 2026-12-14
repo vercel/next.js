@@ -19,11 +19,12 @@ import {
   registerUnhandledRejectionListener,
 } from '../node-environment-extensions/process-error-handlers'
 import { DecodeError } from '../../shared/lib/utils'
+import { InvalidGoProxyRequestError } from './native-proxy-matcher'
 import { deobfuscateText } from '../../shared/lib/magic-identifier'
 import { findPagesDir } from '../../lib/find-pages-dir'
 import { setupFsCheck } from './router-utils/filesystem'
 import { proxyRequest } from './router-utils/proxy-request'
-import { isAbortError, pipeToNodeResponse } from '../pipe-readable'
+import { isAbortError, streamToNodeResponse } from '../pipe-readable'
 import { getResolveRoutes } from './router-utils/resolve-routes'
 import { addRequestMeta, getRequestMeta } from '../request-meta'
 import { pathHasPrefix } from '../../shared/lib/router/utils/path-has-prefix'
@@ -70,10 +71,20 @@ import {
 import { getNextConfigRuntime, type NextConfigComplete } from '../config-shared'
 import { isCI } from '../ci-info'
 import {
+  completeRequestInsight,
   getRequestInsightsSnapshot,
   isRequestInsightsEnabled,
+  recordRequestInsightMatchedRoute,
+  recordRequestInsightSource,
 } from './trace/request-insights'
-
+import {
+  NEXT_HTML_REQUEST_ID_HEADER,
+  NEXT_REQUEST_ID_HEADER,
+} from '../../client/components/app-router-headers'
+import { nanoid } from 'next/dist/compiled/nanoid'
+import { filterInvalidDevRequestIdHeaders } from './dev-request-id'
+import { resolveRequestInsightsIdentity } from './trace/request-insights-identity'
+import { waitForResponseToFinish } from '../app-render/wait-for-response'
 const debug = setupDebug('next:router-server:main')
 const isNextFont = (pathname: string | null) =>
   pathname && /\/media\/[^/]+\.(woff|woff2|eot|ttf|otf)$/.test(pathname)
@@ -133,6 +144,7 @@ export async function initialize(opts: {
   port: number
   dev: boolean
   onDevServerCleanup: ((listener: () => Promise<void>) => void) | undefined
+  onDevServerLockAcquired?: () => void
   server?: import('http').Server
   minimalMode?: boolean
   hostname?: string
@@ -328,6 +340,7 @@ export async function initialize(opts: {
         turbo: !!process.env.TURBOPACK,
         port: opts.port,
         onDevServerCleanup: opts.onDevServerCleanup,
+        onDevServerLockAcquired: opts.onDevServerLockAcquired,
         resetFetch,
         serverFastRefresh: effectiveServerFastRefresh,
         hasVulnerabilityInsight,
@@ -356,7 +369,7 @@ export async function initialize(opts: {
   renderServer.instance =
     require('./render-server') as typeof import('./render-server')
 
-  const requestHandlerImpl: WorkerRequestHandler = async (req, res) => {
+  const requestHandlerInner: WorkerRequestHandler = async (req, res) => {
     addRequestMeta(req, 'relativeProjectDir', relativeProjectDir)
     const assetPrefix = getAssetPrefix()
 
@@ -368,6 +381,15 @@ export async function initialize(opts: {
     if (opts.dev && req.url) {
       if (config.experimental.requestInsights) {
         process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+        filterInvalidDevRequestIdHeaders(req.headers)
+        const identity = resolveRequestInsightsIdentity({
+          previousIdentity: getRequestMeta(req, 'requestInsightsIdentity'),
+          requestIdHeader: req.headers[NEXT_REQUEST_ID_HEADER],
+          htmlRequestIdHeader: req.headers[NEXT_HTML_REQUEST_ID_HEADER],
+          url: req.url,
+          createRequestId: nanoid,
+        })
+        addRequestMeta(req, 'requestInsightsIdentity', identity)
       }
 
       const urlParts = req.url.split('?', 1)
@@ -387,6 +409,7 @@ export async function initialize(opts: {
         }
 
         res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        res.setHeader('Cache-Control', 'private, no-store')
         if (
           !config.experimental.requestInsights &&
           !isRequestInsightsEnabled()
@@ -531,14 +554,26 @@ export async function initialize(opts: {
       try {
         const initResult =
           await renderServer?.instance?.initialize(renderServerOpts)
+        let retrying = false
         try {
           await initResult?.requestHandler(req, res)
         } catch (err) {
           if (err instanceof NoFallbackError) {
+            retrying = true
             await handleRequest(handleIndex + 1)
             return
           }
           throw err
+        } finally {
+          // A declined match can be replaced on retry. A 404/500 render, on
+          // the other hand, does not replace the application route we matched.
+          if (!retrying && opts.dev && isRequestInsightsEnabled()) {
+            const route = additionalRequestMeta?.match?.definition.pathname
+            const identity = getRequestMeta(req, 'requestInsightsIdentity')
+            if (route && identity) {
+              recordRequestInsightMatchedRoute(identity.requestId, route)
+            }
+          }
         }
         return
       } catch (e) {
@@ -671,7 +706,7 @@ export async function initialize(opts: {
       // handle middleware body response
       if (bodyStream) {
         res.statusCode = statusCode || 200
-        return await pipeToNodeResponse(bodyStream, res)
+        return await streamToNodeResponse(bodyStream, res)
       }
 
       if (finished && parsedUrl.protocol) {
@@ -730,6 +765,15 @@ export async function initialize(opts: {
         }
 
         try {
+          if (config.experimental.requestInsights) {
+            const requestInsightsIdentity = getRequestMeta(
+              req,
+              'requestInsightsIdentity'
+            )
+            if (requestInsightsIdentity) {
+              recordRequestInsightSource(requestInsightsIdentity, 'asset')
+            }
+          }
           return await serveStatic(req, res, matchedOutput.itemPath, {
             root: matchedOutput.itemsRoot,
             // Ensures that etags are not generated for static files when disabled.
@@ -816,6 +860,9 @@ export async function initialize(opts: {
           handleIndex,
           {
             invokeOutput: matchedOutput.itemPath,
+            ...(matchedOutput.didMatchLocalePrefixedPath
+              ? { didMatchLocalePrefixedPath: true }
+              : undefined),
             ...(matchedOutput.error
               ? {
                   invokeStatus: 500,
@@ -922,6 +969,11 @@ export async function initialize(opts: {
     try {
       await handleRequest(0)
     } catch (err) {
+      if (err instanceof InvalidGoProxyRequestError) {
+        res.statusCode = 400
+        res.end('Bad Request')
+        return
+      }
       try {
         let invokePath = '/500'
         let invokeStatus = '500'
@@ -945,6 +997,21 @@ export async function initialize(opts: {
       }
       res.statusCode = 500
       res.end('Internal Server Error')
+    }
+  }
+
+  const requestHandlerImpl: WorkerRequestHandler = async (req, res) => {
+    try {
+      return await requestHandlerInner(req, res)
+    } finally {
+      if (opts.dev && config.experimental.requestInsights) {
+        const identity = getRequestMeta(req, 'requestInsightsIdentity')
+        if (identity) {
+          void waitForResponseToFinish(res).then(() => {
+            completeRequestInsight(identity)
+          })
+        }
+      }
     }
   }
 
@@ -1163,11 +1230,21 @@ export async function initialize(opts: {
     experimentalFeatures,
     cacheComponents: config.cacheComponents,
     partialPrefetching: config.partialPrefetching,
+    mcpServer: development?.config.experimental.mcpServer,
     agentRules: config.agentRules,
     agentFeedback: config.experimental.agentFeedback,
     agentUpgrade: development
       ? development.config.experimental.agentUpgrade !== false
       : undefined,
     devMemoryThresholdRestart,
+    getSwitchyardRouteTable: () => {
+      const { collectSwitchyardRouteTable } =
+        require('./switchyard-route-table') as typeof import('./switchyard-route-table')
+      return collectSwitchyardRouteTable({
+        dir: opts.dir,
+        config,
+        fsChecker,
+      })
+    },
   }
 }

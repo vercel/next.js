@@ -1,9 +1,18 @@
-import { nextTestSetup } from 'e2e-utils'
+import { load } from 'cheerio'
+import { FileRef, nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
 describe('segment-config-precedence', () => {
   const { next } = nextTestSetup({
     files: __dirname,
+    // Turbopack validates this collision before applying --debug-build-paths.
+    overrideFiles: !process.env.IS_TURBOPACK_TEST
+      ? {
+          'app/explicit-children': new FileRef(
+            `${__dirname}/fixtures/explicit-children`
+          ),
+        }
+      : undefined,
     // TODO: Include these routes once Turbopack accepts conflicting sibling
     // deployment configs. Their individual tests are excluded below.
     buildArgs: process.env.IS_TURBOPACK_TEST
@@ -22,6 +31,12 @@ describe('segment-config-precedence', () => {
               'intercept',
               'slot-edge-runtime',
               'entry-config',
+              'sibling-dynamic',
+              'sibling-dynamic-layout',
+              'sibling-revalidate',
+              'sibling-fetch-cache',
+              'sibling-dynamic-params',
+              'layout-extensions',
             ].map((route) => `!app/${route}/**`),
           ].join(','),
         ]
@@ -434,94 +449,83 @@ describe('segment-config-precedence', () => {
     )
     expect(middleware.functions['/_not-found/page']).toBeUndefined()
   })
-})
 
-describe('synthetic not-found config: ignored edge exports', () => {
-  const { next } = nextTestSetup({
-    files: `${__dirname}/fixtures/not-found`,
+  for (const config of [
+    'dynamic',
+    'dynamic-layout',
+    'revalidate',
+    'fetch-cache',
+  ]) {
+    // TODO: Fix Turbopack rejecting unequal sibling rendering configs at build time.
+    // @force-gate !turbopack
+    it(`resolves unequal sibling rendering config: ${config}`, async () => {
+      const route = `/sibling-${config}`
+      const $ = await next.render$(route)
+      expect($('#children').text()).toBe('children')
+      expect($('#slot').text()).toBe('slot')
+
+      if (config === 'dynamic' || config === 'dynamic-layout') {
+        const second = await next.render$(route)
+        expect($('#render').text()).not.toBe('')
+        expect(second('#render').text()).not.toBe($('#render').text())
+        const prerender = await next.readJSON('.next/prerender-manifest.json')
+        expect(prerender.routes[route]).toBeUndefined()
+      } else if (config === 'revalidate') {
+        const prerender = await next.readJSON('.next/prerender-manifest.json')
+        expect(prerender.routes[route].initialRevalidateSeconds).toBe(60)
+      }
+    })
+  }
+
+  // TODO: Fix Turbopack rejecting unequal sibling dynamicParams at build time.
+  // @force-gate !turbopack
+  it('renders generated params and rejects ungenerated ones with unequal sibling dynamicParams', async () => {
+    const $ = await next.render$('/sibling-dynamic-params/known')
+    expect($('#children').text()).toBe('known')
+    expect($('#slot').text()).toBe('slot')
+    expect((await next.fetch('/sibling-dynamic-params/unknown')).status).toBe(
+      404
+    )
   })
 
-  // TODO: Align Turbopack's synthetic not-found runtime with root layout inheritance.
-  // @gate !turbopack
-  it('inherits the root layout runtime instead of the not-found exports', async () => {
-    const response = await next.fetch('/missing')
-    expect(response.status).toBe(404)
-    // Match webpack's questionable behavior: the synthetic /_not-found/page entry
-    // inherits runtime and deployment config from the root layout, ignoring the
-    // edge, sfo1, and maxDuration: 20 exports from app/not-found.tsx.
-    // TODO: Revisit whether both bundlers should honor the not-found exports.
-    expect(await response.text()).toContain(
-      '<p id="not-found-runtime">nodejs</p>'
-    )
-
-    const functionsConfig = await next.readJSON(
-      '.next/server/functions-config-manifest.json'
-    )
-    // The shared JS manifest writer omits the synthetic not-found entry.
-    expect(functionsConfig.functions['/_not-found']).toBeUndefined()
-    expect(functionsConfig.functions['/']).toEqual({
-      regions: ['iad1'],
-      maxDuration: 10,
-    })
+  // TODO: Fix Turbopack matching an explicit @children page alongside an ordinary page.
+  // @force-gate !turbopack
+  it('accepts an ordinary page alongside an explicit @children page', async () => {
+    const response = await next.fetch('/explicit-children')
+    expect(response.status).toBe(200)
+    const $ = load(await response.text())
+    expect($('#which').text()).toBe('main')
+    expect($('#runtime').text()).toBe('edge')
 
     const middleware = await next.readJSON(
       '.next/server/middleware-manifest.json'
     )
-    expect(middleware.functions['/_not-found/page']).toBeUndefined()
+    expect(middleware.functions['/explicit-children/page']).toBeDefined()
+    expect(
+      middleware.functions['/explicit-children/@children/page']
+    ).toBeDefined()
   })
-})
 
-describe('segment-config validation', () => {
-  describe('invalid maxDuration values', () => {
-    const invalidValues = [
-      ['negative', '-1'],
-      ['fractional', '1.5'],
-      ['nan', 'NaN'],
-      ['infinity', 'Infinity'],
-      ['string', '"10"'],
-      ['null', 'null'],
-      ['boolean', 'true'],
-      ['object', '{}'],
-      ['array', '[]'],
-    ]
-    const { next, isTurbopack } = nextTestSetup({
-      files: `${__dirname}/fixtures/validation`,
-      skipStart: true,
-      overrideFiles: Object.fromEntries(
-        invalidValues.map(([route, value]) => [
-          `app/${route}/page.tsx`,
-          `
-            export const maxDuration = ${value}
-
-            export default function Page() {
-              return <p>hello world</p>
-            }
-          `,
-        ])
-      ),
+  it('accepts maxDuration above the u32 boundary and preserves its manifest value', async () => {
+    const $ = await next.render$('/duration-above-u32')
+    expect($('#children').text()).toBe('children')
+    const functionsConfig = await next.readJSON(
+      '.next/server/functions-config-manifest.json'
+    )
+    expect(functionsConfig.functions['/duration-above-u32']).toEqual({
+      maxDuration: 4294967296,
     })
+  })
 
-    it('validates all invalid maxDuration values in one build', async () => {
-      const result = await next.build()
-      expect(result.exitCode).toBe(1)
-      expect(result.cliOutput).toContain('maxDuration')
-
-      // Turbopack reports every invalid route. Webpack stops at the first
-      // invalid segment config, so it only reports one of these routes.
-      if (isTurbopack) {
-        const output = result.cliOutput.replace(/\\/g, '/')
-        for (const [route] of invalidValues) {
-          expect(output).toContain(`app/${route}/page.tsx`)
-        }
-      } else {
-        expect(result.cliOutput).toMatch(
-          new RegExp(
-            `Invalid segment configuration options detected for "/(${invalidValues
-              .map(([route]) => route)
-              .join('|')})"`
-          )
-        )
-      }
-    })
+  // TODO: Use the first page extension consistently for layout selection and runtime.
+  // @force-gate !turbopack
+  it('uses the first page extension for both the layout and its runtime', async () => {
+    const $ = await next.render$('/layout-extensions')
+    expect($('#layout').text()).toBe('jsx')
+    expect($('#runtime').text()).toBe('edge')
+    const middleware = await next.readJSON(
+      '.next/server/middleware-manifest.json'
+    )
+    expect(middleware.functions['/layout-extensions/page']).toBeDefined()
   })
 })

@@ -175,7 +175,6 @@ export interface RenderOptsPartial {
     serverComponentsHmrCancellation?: boolean
     useCacheTimeout: number
     durableUseCacheEntries: boolean
-    cachedNavigations: boolean
 
     /**
      * The maximum size (in bytes) of the postponed state body for PPR resume
@@ -195,6 +194,12 @@ export interface RenderOptsPartial {
      * drives instant navigation tests.
      */
     exposeTestingApi: boolean
+
+    /**
+     * Whether React should stream its instruction set as data, applied by the
+     * standalone browser runtime asset, instead of as inline `<script>` tags.
+     */
+    externalBrowserRuntime: boolean
   }
   postponed?: string
 

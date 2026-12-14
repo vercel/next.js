@@ -92,8 +92,15 @@ impl TurboKeyValueDatabase {
         self.db.get(key_space as usize, &key)
     }
 
-    pub fn batch_get(&self, key_space: KeySpace, keys: &[&[u8]]) -> Result<Vec<Option<ArcBytes>>> {
-        self.db.batch_get(key_space as usize, keys)
+    /// Looks up many keys at once. See [`TurboPersistence::batch_get`] for how `on_result` is
+    /// called.
+    pub fn batch_get(
+        &self,
+        key_space: KeySpace,
+        keys: &[&[u8]],
+        on_result: impl Fn(usize, Option<ArcBytes>) -> Result<()> + Sync,
+    ) -> Result<()> {
+        self.db.batch_get(key_space as usize, keys, on_result)
     }
 
     /// Looks up a key and returns all matching values.
@@ -264,9 +271,12 @@ impl KeyBase for WriteBuffer<'_> {
     }
 
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        for item in &**self {
-            state.write_u8(*item);
-        }
+        state.write(self);
+    }
+
+    #[inline]
+    fn as_u32_le(&self) -> Option<u32> {
+        <[u8; 4]>::try_from(&**self).ok().map(u32::from_le_bytes)
     }
 }
 
@@ -300,8 +310,7 @@ impl<'l> From<WriteBuffer<'l>> for ValueBuffer<'l> {
     fn from(val: WriteBuffer<'l>) -> Self {
         match val {
             WriteBuffer::Borrowed(b) => ValueBuffer::Borrowed(b),
-            WriteBuffer::Vec(v) => ValueBuffer::Vec(v),
-            WriteBuffer::SmallVec(sv) => ValueBuffer::SmallVec(sv),
+            WriteBuffer::Owned(b) => ValueBuffer::Owned(b),
         }
     }
 }

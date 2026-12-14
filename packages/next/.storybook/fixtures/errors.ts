@@ -1,6 +1,7 @@
 import type { SupportedErrorEvent } from '../../src/next-devtools/dev-overlay/container/runtime-error/render-error'
 import type { ReadyRuntimeError } from '../../src/next-devtools/dev-overlay/utils/get-error-by-type'
 import { lorem } from '../../src/next-devtools/dev-overlay/utils/lorem'
+import { createUnrenderedSegmentError } from '../../src/shared/lib/instant-messages'
 
 const originalCodeFrame = (message: string) => {
   return `\u001b[0m \u001b[90m 1 \u001b[39m \u001b[36mexport\u001b[39m \u001b[36mdefault\u001b[39m \u001b[36mfunction\u001b[39m \u001b[33mHome\u001b[39m() {\u001b[0m
@@ -617,8 +618,9 @@ export const instantUnrenderedSegmentErrors: ReadyRuntimeError[] = [
   {
     id: 130,
     runtime: true,
-    error: new Error(
-      'Route "/81-instant-wrapper-unrendered-segment/trigger": Could not validate that a segment in your UI has instant navigation.\n\nThis segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.\n\nDropped segment:\n  test-app/app/81-instant-wrapper-unrendered-segment/trigger/page.tsx\n\nWays to fix this:\n  - [render] Render the dropped segment\n  - [ignore] Set `export const instant = false` on the dropped segment to skip validation\n\nLearn more: https://nextjs.org/docs/messages/instant-unrendered-segment'
+    error: createUnrenderedSegmentError(
+      '/81-instant-wrapper-unrendered-segment/trigger',
+      ['test-app/app/81-instant-wrapper-unrendered-segment/trigger/page.tsx']
     ),
     frames: () => Promise.resolve([]),
     type: 'runtime',
