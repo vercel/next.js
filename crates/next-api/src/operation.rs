@@ -1,5 +1,6 @@
 use anyhow::Result;
 use bincode::{Decode, Encode};
+use next_core::app_structure::NativeLanguage;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
     NonLocalValue, OperationValue, OperationVc, OrderedAutoMap, ResolvedVc, Vc,
@@ -112,8 +113,13 @@ fn pick_route(entrypoints: OperationVc<Entrypoints>, key: RcStr, route: &Route) 
                 })
                 .collect(),
         ),
-        Route::AppGoRoute { original_name, .. } => RouteOperation::AppGoRoute {
+        Route::AppNativeRoute {
+            original_name,
+            language,
+            ..
+        } => RouteOperation::AppNativeRoute {
             original_name: original_name.clone(),
+            language: *language,
             endpoint: pick_endpoint(entrypoints, EndpointSelector::RouteAppRoute(key)),
         },
         Route::AppRoute {
@@ -203,7 +209,7 @@ async fn pick_endpoint(
             }
         }
         EndpointSelector::RouteAppRoute(name) => {
-            if let Some(Route::AppRoute { endpoint, .. } | Route::AppGoRoute { endpoint, .. }) =
+            if let Some(Route::AppRoute { endpoint, .. } | Route::AppNativeRoute { endpoint, .. }) =
                 endpoints.routes.get(&name)
             {
                 Some(*endpoint)
@@ -238,8 +244,9 @@ pub enum RouteOperation {
         endpoint: OperationVc<OptionEndpoint>,
     },
     AppPage(Vec<AppPageRouteOperation>),
-    AppGoRoute {
+    AppNativeRoute {
         original_name: RcStr,
+        language: NativeLanguage,
         endpoint: OperationVc<OptionEndpoint>,
     },
     AppRoute {

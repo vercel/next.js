@@ -1,0 +1,362 @@
+---
+title: route.rs
+description: API reference for building experimental Rust API endpoints with the route.rs file convention.
+version: experimental
+---
+
+`route.rs` defines a Rust Route Handler (API endpoint) in the App Router. Each HTTP method is a public function that takes a `Request` and returns a `Response`.
+
+```rust filename="app/api/hello/route.rs" highlight={3}
+use nextjs::{Request, Response};
+
+pub fn GET(_req: &Request) -> Response {
+    Response::new(200)
+        .header("content-type", "application/json")
+        .body(r#"{"message":"Hello from Rust!"}"#)
+}
+```
+
+> **Good to know**:
+>
+> - Rust Route Handlers require `experimental.rustRoutes` and Turbopack. Webpack is unsupported.
+> - Rust Route Handlers always execute dynamically. JavaScript route segment configuration, ISR, and `generateStaticParams` do not apply.
+> - Rust handlers run as a compiled executable. JavaScript and TypeScript handlers, React rendering, and Pages Router pages continue to use Node.js.
+> - Route files can use the Rust standard library and the `nextjs` crate. Third-party crates are not supported in this version.
+
+## Setup
+
+Enable the experiment in your Next.js configuration:
+
+```ts filename="next.config.ts" switcher
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  experimental: { rustRoutes: true },
+}
+
+export default nextConfig
+```
+
+```js filename="next.config.js" switcher
+module.exports = {
+  experimental: { rustRoutes: true },
+}
+```
+
+Install Rust 1.70 or newer with `cargo` on `PATH`, or set `TURBOPACK_CARGO` to the path of the `cargo` executable. Rust is required for `next dev` and `next build`. `next start` runs the compiled executable without a Rust toolchain.
+
+Your project does not need a `Cargo.toml`. Next.js generates the crate that builds your routes and imports the `nextjs` SDK crate from your installed `next` package. Builds run offline.
+
+## Reference
+
+### HTTP Methods
+
+Define top-level functions named `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, or `OPTIONS` in `route.rs`. Each function handles the corresponding HTTP method, following the same method conventions as [`route.ts`](/docs/app/api-reference/file-conventions/route#http-methods).
+
+Each function must be `pub`, take `&Request`, and return `Response`. The Rust compiler validates the signatures when compiling the route. A `route.rs` that declares no public handler fails the build.
+
+| Method                                    | Behavior                                                                                                                                                |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A method with a matching function         | Invoke that function.                                                                                                                                   |
+| `HEAD` without a `HEAD` function          | Invoke `GET` if defined, with `req.method() == "HEAD"`. The response has no body. Otherwise, return `405`.                                              |
+| `OPTIONS` without an `OPTIONS` function   | Return `204` with an alphabetically sorted `Allow` header listing supported methods, including `OPTIONS` and the `HEAD` fallback when `GET` is defined. |
+| Other methods without a matching function | Return `405` with an `Allow` header.                                                                                                                    |
+
+For example, a route defining `GET` and `POST` automatically responds to `OPTIONS` with `Allow: GET, HEAD, OPTIONS, POST`. Define `HEAD` or `OPTIONS` to override their automatic implementations.
+
+### Parameters
+
+#### `req: &Request`
+
+Use `req` to read the incoming request:
+
+| Method                   | Behavior                                                                                      |
+| ------------------------ | --------------------------------------------------------------------------------------------- |
+| `req.method()`           | Read the HTTP method. A `HEAD` request served by `GET` reports `"HEAD"`.                      |
+| `req.path()`             | Read the path as sent, percent-encoded and without the query. It includes any `basePath`.     |
+| `req.query(name)`        | Read the first value of a query parameter, percent-decoded, as an `Option<&str>`.             |
+| `req.query_all(name)`    | Read every value of a query parameter, in order, as a `Vec<&str>`.                            |
+| `req.header(name)`       | Read the first value of a header as an `Option<&str>`. The name is matched ignoring case.     |
+| `req.headers()`          | Read every header as `(name, value)` pairs, in the order received, with lowercase names.      |
+| `req.param(name)`        | Read a decoded dynamic parameter. Catch-all segments are joined with `/`. `None` when absent. |
+| `req.param_values(name)` | Read the individual decoded segments of a dynamic parameter. `None` when absent.              |
+| `req.body()`             | Read the request body bytes. The whole body is read before the handler runs.                  |
+
+In development and self-hosted deployments, Next.js selects the handler after routing, rewrites, and [`proxy.ts`](/docs/app/api-reference/file-conventions/proxy) processing. The handler receives the final destination URL, including its query and any `basePath`. For example, a rewrite from `/alias/7` to `/items/7?q=rewritten` reaches Rust as `/items/7?q=rewritten`. `req.path()`, `req.query(name)`, and dynamic parameters reflect that destination. The private headers Next.js uses to route the request are removed before the handler runs.
+
+Query strings decode like `application/x-www-form-urlencoded`: `+` is a space, and a pair with an invalid escape or a `;` is ignored. Bytes that are not valid UTF-8 in a query value or a header value become `U+FFFD`.
+
+### `Response`
+
+Return a `Response` built with `Response::new` and its chained methods:
+
+| Method                  | Behavior                                                                                                         |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `Response::new(status)` | Create a response with no headers and an empty body. A status outside `200` to `599` is sent as `500`.           |
+| `.header(name, value)`  | Append a header. Call it again with the same name to send several fields, such as multiple `Set-Cookie` headers. |
+| `.body(bytes)`          | Set the body from a `&str`, `String`, `&[u8]`, or `Vec<u8>`.                                                     |
+
+The SDK sets `content-length`, `transfer-encoding`, and `connection`. Values a handler sets for them are ignored, except that a `HEAD` response can set `content-length`. A `204` or `304` response carries no body. Header names and values are sanitized, so a handler cannot split a response.
+
+### `param_values`
+
+`req.param(name)` returns the decoded value of a dynamic segment. `req.param_values(name)` returns each decoded segment. Every path segment is percent-decoded once.
+
+```rust filename="app/blog/[...slug]/route.rs" highlight={4}
+use nextjs::{Request, Response};
+
+pub fn GET(req: &Request) -> Response {
+    let segments = req.param_values("slug").unwrap_or_default();
+    Response::new(200).body(segments.join(", "))
+}
+```
+
+| Route                           | URL             | `param("slug")` | `param_values("slug")` |
+| ------------------------------- | --------------- | --------------- | ---------------------- |
+| `app/items/[slug]/route.rs`     | `/items/a`      | `Some("a")`     | `Some(["a"])`          |
+| `app/blog/[...slug]/route.rs`   | `/blog/a/b`     | `Some("a/b")`   | `Some(["a", "b"])`     |
+| `app/blog/[...slug]/route.rs`   | `/blog/a%2Fb/c` | `Some("a/b/c")` | `Some(["a/b", "c"])`   |
+| `app/blog/[[...slug]]/route.rs` | `/blog`         | `None`          | `None`                 |
+
+Use `param_values` when you need to distinguish an encoded slash within a segment from the separator between catch-all segments. A path that does not fit the route returns `404`. A segment with an invalid percent-escape, or that is not valid UTF-8, returns `400`.
+
+### Handler Convention
+
+Next.js reads `route.rs` to find its handler functions, and never runs your code to do so. Only top-level `pub fn` items named after an HTTP method count as handlers. Functions declared in nested modules or in other files are not registered.
+
+Each `route.rs` compiles as a module of a program that Next.js generates, so you do not write a `main` function. Declare helper modules next to it with `mod helper;`, which loads `helper.rs` from the same directory.
+
+Rust routes support `app`, `src/app`, [route groups](/docs/app/api-reference/file-conventions/route-groups), and [dynamic segments](/docs/app/api-reference/file-conventions/dynamic-routes). A Rust handler cannot share its URL with another Route Handler or page. A `route.rs` beside a `route.ts` or `route.go` in the same segment is a conflict error. Rust and Go routes can exist in the same app when both experiments are enabled.
+
+`next dev` and `next build` compile every `route.rs` into one executable, and `next start` runs it as one process that serves every Rust Route Handler. Production builds compile with cargo's release profile and are optimised, while `next dev` uses the unoptimised dev profile so that edits recompile quickly. A compile error in any route fails the build for all of them. Because every route shares one process, state kept in a `static` is shared by every request until the process restarts. Handlers run on one thread per connection, so state shared between requests must be `Sync`.
+
+### Development and Errors
+
+In `next dev`, editing a `route.rs`, adding one, or removing one recompiles the executable. Because every route lives in it, an edit replaces the process that serves all Rust routes. A compile error returns a `500` response with the compiler diagnostics instead of serving the previous executable for that route. Fixing the source recovers on a later request.
+
+A handler panic is caught and logged to stderr as `native route panic:`. The request gets a `500` response, and the process keeps serving later requests.
+
+## Examples
+
+### Cookies
+
+Read cookies from the `cookie` header and set them with `set-cookie`:
+
+```rust filename="app/api/cookies/route.rs" highlight={5,17}
+use nextjs::{Request, Response};
+
+pub fn GET(req: &Request) -> Response {
+    let theme = req
+        .header("cookie")
+        .and_then(|cookies| {
+            cookies.split(';').find_map(|pair| {
+                let (name, value) = pair.trim().split_once('=')?;
+                (name == "theme").then_some(value)
+            })
+        })
+        .unwrap_or("light");
+    Response::new(200).body(theme)
+}
+
+pub fn POST(_req: &Request) -> Response {
+    Response::new(204).header("set-cookie", "theme=dark; Path=/; HttpOnly; SameSite=Lax")
+}
+```
+
+To delete a cookie, set a cookie with the same name and path and `Max-Age=0`.
+
+### Headers
+
+Read request headers with `req.header` and set response headers with `.header`:
+
+```rust filename="app/api/headers/route.rs" highlight={4,7}
+use nextjs::{Request, Response};
+
+pub fn GET(req: &Request) -> Response {
+    let language = req.header("accept-language").unwrap_or("en");
+    Response::new(200)
+        .header("content-type", "text/plain; charset=utf-8")
+        .header("vary", "accept-language")
+        .body(language)
+}
+```
+
+Call `.header` more than once with the same name to send multiple values, including multiple `Set-Cookie` headers.
+
+### Redirects
+
+Return a redirect status with a `location` header:
+
+```rust filename="app/api/redirect/route.rs" highlight={4}
+use nextjs::{Request, Response};
+
+pub fn GET(_req: &Request) -> Response {
+    Response::new(307).header("location", "/login")
+}
+```
+
+### Dynamic Route Segments
+
+Use `req.param` to read a [dynamic segment](/docs/app/api-reference/file-conventions/dynamic-routes):
+
+```rust filename="app/items/[slug]/route.rs" highlight={4}
+use nextjs::{Request, Response};
+
+pub fn GET(req: &Request) -> Response {
+    let slug = req.param("slug").unwrap_or_default();
+    Response::new(200).body(format!("Item {slug}"))
+}
+```
+
+For `/items/a`, `req.param("slug")` returns `Some("a")`. For catch-all and optional catch-all routes, see [`param_values`](#param_values).
+
+### URL Query Parameters
+
+Use `req.query` to read the first value of a query parameter and `req.query_all` to read every value:
+
+```rust filename="app/api/search/route.rs" highlight={4,5}
+use nextjs::{Request, Response};
+
+pub fn GET(req: &Request) -> Response {
+    let query = req.query("query").unwrap_or("");
+    let tags = req.query_all("tag").join(",");
+    Response::new(200).body(format!("query={query} tags={tags}"))
+}
+```
+
+For `/api/search?query=hello&tag=rust&tag=next`, the response body is `query=hello tags=rust,next`.
+
+### Request Body
+
+Read the request body with `req.body()`, which returns the bytes:
+
+```rust filename="app/api/items/route.rs" highlight={4}
+use nextjs::{Request, Response};
+
+pub fn POST(req: &Request) -> Response {
+    match std::str::from_utf8(req.body()) {
+        Ok(text) => Response::new(201)
+            .header("content-type", "text/plain; charset=utf-8")
+            .body(format!("Received {} bytes: {text}", req.body().len())),
+        Err(_) => Response::new(400).body("Request body must be UTF-8 text"),
+    }
+}
+```
+
+The SDK reads the whole body before the handler runs. A body larger than 32 MiB is rejected with `413`. See [limits](#limits).
+
+### CORS
+
+Set CORS headers on the response. Define `OPTIONS` explicitly when a preflight response needs these headers. The automatic `OPTIONS` response only supplies `Allow`.
+
+```rust filename="app/api/cors/route.rs" highlight={3,10,14}
+use nextjs::{Request, Response};
+
+fn with_cors(response: Response) -> Response {
+    response
+        .header("access-control-allow-origin", "*")
+        .header("access-control-allow-methods", "GET, OPTIONS")
+        .header("access-control-allow-headers", "content-type")
+}
+
+pub fn GET(_req: &Request) -> Response {
+    with_cors(Response::new(200).body("Hello from Rust!"))
+}
+
+pub fn OPTIONS(_req: &Request) -> Response {
+    with_cors(Response::new(204))
+}
+```
+
+To set CORS headers for multiple routes, use [Proxy](/docs/app/api-reference/file-conventions/proxy#cors) or [`next.config` headers](/docs/app/api-reference/config/next-config-js/headers#cors).
+
+### Webhooks
+
+Read the raw request body before verifying a webhook signature. Parsing the body can change the representation a provider signed.
+
+```rust filename="app/api/webhook/route.rs" highlight={4,7}
+use nextjs::{Request, Response};
+
+pub fn POST(req: &Request) -> Response {
+    let Some(signature) = req.header("x-signature") else {
+        return Response::new(400).body("Missing signature");
+    };
+    let body = req.body();
+    // Verify the signature against the body before processing the event.
+    let _ = (signature, body);
+    Response::new(204)
+}
+```
+
+Rust handlers read `req.body()` directly and do not use the Pages Router `bodyParser` configuration.
+
+### Non-UI Responses
+
+Set the content type and the response body to return XML or other non-UI content:
+
+```rust filename="app/rss.xml/route.rs" highlight={5}
+use nextjs::{Request, Response};
+
+pub fn GET(_req: &Request) -> Response {
+    Response::new(200)
+        .header("content-type", "application/rss+xml; charset=utf-8")
+        .body(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <title>My Blog</title>
+  <link>https://example.com</link>
+  <description>Latest posts</description>
+</channel></rss>"#,
+        )
+}
+```
+
+### Sharing Response Logic
+
+Method functions can call a private helper while setting different response statuses:
+
+```rust filename="app/users/[id]/route.rs" highlight={4,8}
+use nextjs::{Request, Response};
+
+pub fn GET(req: &Request) -> Response {
+    user(req, 200)
+}
+
+pub fn POST(req: &Request) -> Response {
+    user(req, 201)
+}
+
+fn user(req: &Request, status: u16) -> Response {
+    Response::new(status).body(format!("User {}", req.param("id").unwrap_or_default()))
+}
+```
+
+## Deployment
+
+For self-hosting, use Turbopack `next build` and `next start`. Copy the complete `.next` output when relocating a build on the same operating system and architecture, preserving executable permissions under `.next/server`. Each route has a `.native.json` descriptor with a `.native.json.nft.json` trace listing the shared executable.
+
+[`output: 'standalone'`](/docs/app/api-reference/config/next-config-js/output) copies the shared Rust executable into `.next/standalone` with its permissions, so `node .next/standalone/server.js` serves Rust routes without a Rust toolchain. The standalone output targets the operating system and architecture of the build machine.
+
+Rust Route Handlers have no build-time prerendering mode, so `next build` rejects them with [`output: 'export'`](/docs/app/guides/static-exports#route-handlers).
+
+Deployment adapters are not supported in this version. A build with an adapter configured and a `route.rs` fails with an error.
+
+## Limits
+
+- The request line and headers can be at most 64 KiB. A larger request head returns `431`.
+- The request body can be at most 32 MiB. A larger body returns `413`.
+- Request and response bodies are buffered. The SDK reads the whole request body before the handler runs and sends the response after the handler returns, so streaming, server-sent events, and flushing partial responses are not supported.
+- Handlers cannot observe that a client disconnected, because there is no request cancellation signal.
+
+## Build and Runtime Limitations
+
+- `proxy.rs`, `page.rs`, `layout.rs`, and Rust Pages API routes are unsupported.
+- Third-party crates are unsupported. Route files can use only the Rust standard library and the `nextjs` crate.
+- Streaming request and response bodies are unsupported. See [Limits](#limits).
+- Deployment adapters are unsupported.
+- Route segment configuration such as [`maxDuration`](/docs/app/api-reference/file-conventions/route-segment-config/maxDuration) is unsupported.
+- WebSocket upgrades are unsupported.
+- Windows is unsupported. Linux is the only platform tested.
+- Rust builds target the build host operating system and architecture. Cross-compilation is unsupported, and the build environment must match the deployment runtime.
+- Handlers read the process environment. `next.config` environment inlining does not apply.
+- Runtime file reads are not traced. Use `include_str!` or `include_bytes!` for assets shipped with Rust handlers.

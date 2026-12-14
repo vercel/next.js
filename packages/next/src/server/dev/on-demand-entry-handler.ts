@@ -12,7 +12,11 @@ import type { RouteDefinition } from '../route-definitions/route-definition'
 import createDebug from 'next/dist/compiled/debug'
 import { INSTRUMENTATION_INJECT_STUB_PATH } from '../../build/next-dir-paths'
 import { EventEmitter } from 'events'
-import { findPageFile } from '../lib/find-page-file'
+import {
+  findPageFile,
+  isNativeRoute,
+  NATIVE_ROUTE_EXTENSIONS,
+} from '../lib/find-page-file'
 import { runDependingOnPageType, isDeferredEntry } from '../../build/entries'
 import { getStaticInfoIncludingLayouts } from '../../build/get-static-info-including-layouts'
 import { join, posix } from 'path'
@@ -508,7 +512,9 @@ export async function findPagePathData(
       const pageUrl = ensureLeadingSlash(
         removePagePathTail(normalizePathSep(pagePath), {
           keepIndex: true,
-          extensions: pagePath.endsWith('route.go') ? ['go'] : extensions,
+          extensions: isNativeRoute(pagePath)
+            ? NATIVE_ROUTE_EXTENSIONS
+            : extensions,
         })
       )
 

@@ -2,6 +2,7 @@ import fs from 'fs'
 import http from 'http'
 import path from 'path'
 import type { NextConfigComplete, NextConfigRuntime } from '../config-shared'
+import type { NativeRouteLanguage } from '../../build/swc/types'
 import type { setupFsCheck } from './router-utils/filesystem'
 import { INSTRUMENTATION_HOOK_FILENAME } from '../../lib/constants'
 import { INTERNAL_HEADERS } from './server-ipc/utils'
@@ -72,8 +73,15 @@ export type SwitchyardRouteTableInput = Readonly<{
   pageFiles: Iterable<string>
   /** Dynamic routes in the router's order. */
   dynamicRoutes: ReadonlyArray<{ page: string; dataRouteRegex?: string }>
-  /** The app route registered for a pathname, as the router knows it. */
-  appRoute: (pathname: string) => { kind: RouteKind; page: string } | undefined
+  /**
+   * The app route registered for a pathname, as the router knows it. A native
+   * route without a `language` is a Go route.
+   */
+  appRoute: (
+    pathname: string
+  ) =>
+    | { kind: RouteKind; page: string; language?: NativeRouteLanguage }
+    | undefined
   internalHeaders: readonly string[]
   maxHeaderBytes: number
 }>
@@ -106,7 +114,7 @@ export function buildSwitchyardRouteTable(
   const goExact: Record<string, string> = {}
   for (const pathname of input.appFiles) {
     const route = input.appRoute(pathname)
-    if (route?.kind === RouteKind.APP_ROUTE_GO) goExact[pathname] = route.page
+    if (isDirectRoute(route)) goExact[pathname] = route.page
     else nodeExact.add(pathname)
   }
 
@@ -126,9 +134,7 @@ export function buildSwitchyardRouteTable(
     }
     const app = input.appRoute(route.page)
     dynamic.push(
-      app?.kind === RouteKind.APP_ROUTE_GO
-        ? { path: pattern, go: app.page }
-        : { path: pattern }
+      isDirectRoute(app) ? { path: pattern, go: app.page } : { path: pattern }
     )
   }
 
@@ -152,6 +158,19 @@ export function buildSwitchyardRouteTable(
       stripRequestHeaderPrefixes: ['x-next-internal-'],
     },
   }
+}
+
+/**
+ * Whether Switchyard may send requests to the route's worker itself. Only Go
+ * routes qualify: Rust routes always go through Node in this version.
+ */
+function isDirectRoute(
+  route: ReturnType<SwitchyardRouteTableInput['appRoute']>
+): route is { kind: RouteKind; page: string; language?: NativeRouteLanguage } {
+  return (
+    route?.kind === RouteKind.APP_ROUTE_NATIVE &&
+    (route.language ?? 'go') === 'go'
+  )
 }
 
 function ineligibleReason(
@@ -246,6 +265,24 @@ export type SwitchyardFsChecker = Pick<
 >
 
 /** What collectSwitchyardRouteTable reads from the app's config. */
+/**
+ * The language a native route's descriptor declares. Go descriptors predate
+ * the field, so a descriptor without one (or an unreadable one) is Go's.
+ */
+function readNativeRouteLanguage(
+  dir: string,
+  descriptorPath: string
+): NativeRouteLanguage {
+  try {
+    const descriptor = JSON.parse(
+      fs.readFileSync(path.resolve(dir, descriptorPath), 'utf8')
+    )
+    return descriptor?.language === 'rust' ? 'rust' : 'go'
+  } catch {
+    return 'go'
+  }
+}
+
 export type SwitchyardConfig = Pick<
   NextConfigComplete | NextConfigRuntime,
   | 'distDir'
@@ -296,8 +333,15 @@ export function collectSwitchyardRouteTable(
     appFiles: fsChecker.appFiles,
     pageFiles: fsChecker.pageFiles,
     dynamicRoutes: fsChecker.getDynamicRoutes(),
-    appRoute: (pathname) =>
-      fsChecker.getRouteDefinition('appFile', pathname, undefined),
+    appRoute: (pathname) => {
+      const route = fsChecker.getRouteDefinition('appFile', pathname, undefined)
+      if (route?.kind !== RouteKind.APP_ROUTE_NATIVE) return route
+      return {
+        kind: route.kind,
+        page: route.page,
+        language: readNativeRouteLanguage(opts.dir, route.filename),
+      }
+    },
     internalHeaders: INTERNAL_HEADERS,
     maxHeaderBytes: http.maxHeaderSize,
   })

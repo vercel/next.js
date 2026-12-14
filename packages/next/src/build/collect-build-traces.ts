@@ -137,7 +137,7 @@ export async function collectBuildTraces({
       )
       const root = outputFileTracingRoot
       let hasNativeRoutes = false
-      if (config.experimental.goRoutes) {
+      if (config.experimental.goRoutes || config.experimental.rustRoutes) {
         const functionsConfig: FunctionsConfigManifest = JSON.parse(
           await fs
             .readFile(

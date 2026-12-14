@@ -172,7 +172,7 @@ impl Asset for RouteBundleStatsAsset {
                 Route::AppPage(pages) => pages.iter().map(|page| page.html_endpoint).collect(),
                 // Route handlers and API routes ship no client JS.
                 Route::AppRoute { .. }
-                | Route::AppGoRoute { .. }
+                | Route::AppNativeRoute { .. }
                 | Route::PageApi { .. }
                 | Route::Conflict => continue,
             };

@@ -1,5 +1,9 @@
 import { join } from 'path'
-import { createValidFileMatcher } from '../server/lib/find-page-file'
+import {
+  createValidFileMatcher,
+  isNativeRoute,
+  NATIVE_ROUTE_EXTENSIONS,
+} from '../server/lib/find-page-file'
 import { recursiveReadDir } from '../lib/recursive-readdir'
 import {
   APP_DIR_ALIAS,
@@ -285,8 +289,8 @@ export async function createPagesMapping({
 
       let pageKey = getPageFromPath(
         pagePath,
-        pagesType === PAGE_TYPES.APP && pagePath.endsWith('route.go')
-          ? ['go']
+        pagesType === PAGE_TYPES.APP && isNativeRoute(pagePath)
+          ? [...NATIVE_ROUTE_EXTENSIONS]
           : pageExtensions
       )
       if (isAppRoute) {
