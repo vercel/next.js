@@ -25,8 +25,10 @@ use crate::{
     AnalyzeMode, EcmascriptParsable, SpecifiedModuleType,
     analyzer::{
         Bump, BumpVec, ConstantValue, JsValue, Modified, ModuleValue, ObjectMutability, ObjectPart,
-        builtin::replace_builtin, graph::create_graph, linker::link,
-        well_known::replace_well_known,
+        builtin::replace_builtin,
+        graph::create_graph,
+        linker::link,
+        well_known::{WellKnownEnvironment, replace_well_known},
     },
     directive::parse_module_turbopack_directives,
     parse::ParseResult,
@@ -262,6 +264,7 @@ pub async fn get_constants(
     let var_cache = Mutex::new(FxHashMap::default());
 
     let compile_time_info_ref = compile_time_info.await?;
+    let environment = WellKnownEnvironment::read(compile_time_info).await?;
 
     let exports = eval_context
         .imports
@@ -309,8 +312,7 @@ pub async fn get_constants(
                     //     }
                     // }
 
-                    let (mut v, mut modified) =
-                        replace_well_known(&arena, v, compile_time_info, false).await?;
+                    let (mut v, mut modified) = replace_well_known(&arena, v, &environment, false)?;
                     if replace_builtin(arena.get_or_default(), &mut v).is_modified() {
                         modified = Modified::Yes;
                     }
