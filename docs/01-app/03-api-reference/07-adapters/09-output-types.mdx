@@ -133,7 +133,7 @@ With the experimental [`route.go`](/docs/app/api-reference/file-conventions/rout
 
 An adapter build compiles every Go route handler into one executable. Each Go handler still has its own output with its own `id`, `pathname`, `sourcePage`, and `config`, but all Go `APP_ROUTE` outputs share the same `filePath`, and their `assets` and `assetsHashes` are identical. An adapter can deploy that executable as one function for every Go output, reuse it across output-specific processes, or package it for each output. Each output's `config.maxDuration` and `config.preferredRegion` still apply to that output only: an adapter that deploys a function per output, even when the functions share one executable or image, configures each function from its own output. An adapter that serves several outputs from one function must choose settings that satisfy all of them, such as the largest `maxDuration` and regions every output allows, or group outputs with different settings into separate functions that run the same executable.
 
-An adapter that supports Go must package the executable and declared assets for a compatible operating system and architecture, then start the server with `PORT` set. The server selects each request's output from the `x-matched-path` header, including when a process serves only one output. The platform must set that header from its routing decision and remove any value the client sent; otherwise a client could select any Go output in the executable. Go pages, middleware, and prerender parents are not part of this experiment. See [Invoking Entrypoints](/docs/app/api-reference/adapters/invoking-entrypoints#go-runtime-runtime-go).
+An adapter that supports Go must package the executable and declared assets for a compatible operating system and architecture, then start the server with `PORT` set. The server selects each request's output from the `x-matched-path` header, including when a process serves only one output. The platform must set that header from its routing decision and remove any value the client sent; otherwise a client could select any Go output in the executable. Go pages and prerender parents are not part of this experiment. See [Invoking Entrypoints](/docs/app/api-reference/adapters/invoking-entrypoints#go-runtime-runtime-go).
 
 ## Prerenders (`outputs.prerenders`)
 
@@ -166,13 +166,15 @@ ISR-enabled routes and static prerenders:
   config: {
     allowQuery?: string[]     // Allowed query parameters considered for the cache key
     allowHeader?: string[]    // Allowed headers for ISR
-    bypassFor?: RouteHas[]    // Cache bypass conditions
+    bypassFor?: Array<RouteHas | { type: 'method'; value: string }>  // Cache bypass conditions
     renderingMode?: 'STATIC' | 'PARTIALLY_STATIC'  // STATIC: fully static, PARTIALLY_STATIC: PPR-enabled
     partialFallback?: boolean  // Serves a partial fallback shell that should be upgraded to a full route in the background
     bypassToken?: string      // Generated token that signals the prerender cache should be bypassed
   }
 }
 ```
+
+The `config.bypassFor` list contains `RouteHas` conditions by default. A `method` condition is emitted only when the adapter declares `supportsPrerenderMethodBypass` in [`getCapabilities`](/docs/app/api-reference/adapters/api-reference#getcapabilitiescontext).
 
 ### Prerender classification
 
@@ -240,8 +242,8 @@ See [Supporting immutable static assets](/docs/app/api-reference/adapters/immuta
   id: string           // Route identifier
   filePath: string     // Path to the built file
   pathname: string      // Always '/_middleware'
-  sourcePage: string    // Always 'middleware'
-  runtime: 'nodejs' | 'edge' // Runtime the route is built for
+  sourcePage: string    // 'middleware', or the proxy source for a Go proxy
+  runtime: 'nodejs' | 'edge' | 'go' // Runtime the route is built for
   assets: Record<string, string>  // Traced dependencies (key: relative path from repo root, value: absolute path)
   assetsHashes: Record<string, string>  // Content hashes of each `assets` entry (key: same as `assets`, value: content hash)
   wasmAssets?: Record<string, string>  // Bundled wasm files (key: name, value: absolute path)
@@ -263,3 +265,5 @@ See [Supporting immutable static assets](/docs/app/api-reference/adapters/immuta
   }
 }
 ```
+
+With the experimental [`proxy.go`](/docs/app/api-reference/file-conventions/proxy-go) convention, the middleware output uses `runtime: 'go'`. The `filePath` points to a compiled executable, and `sourcePage` is `/proxy` or `/src/proxy`.

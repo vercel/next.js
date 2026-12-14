@@ -175,7 +175,6 @@ export interface RenderOptsPartial {
     serverComponentsHmrCancellation?: boolean
     useCacheTimeout: number
     durableUseCacheEntries: boolean
-    cachedNavigations: boolean
 
     /**
      * The maximum size (in bytes) of the postponed state body for PPR resume

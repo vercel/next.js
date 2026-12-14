@@ -45,6 +45,18 @@ const CHANGE_ITEM_GROUPS = {
     'packages/next-env/README.md',
     'packages/next/src/client/components/react-dev-overlay/README.md',
   ],
+  'bundled-docs': [
+    'docs/',
+    'errors/',
+    'packages/next/taskfile',
+    'packages/next/package.json',
+    'packages/next/turbo.json',
+    'test/unit/bundled-docs-',
+    'package.json',
+    'pnpm-lock.yaml',
+    '.github/workflows/build_and_test.yml',
+    'scripts/run-for-change.mjs',
+  ],
   cna: [
     'packages/create-next-app',
     'test/production/create-next-app',

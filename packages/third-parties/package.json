@@ -1,6 +1,6 @@
 {
   "name": "@next/third-parties",
-  "version": "16.5.0-canary.76",
+  "version": "16.6.0-canary.18",
   "repository": {
     "url": "vercel/next.js",
     "directory": "packages/third-parties"
@@ -28,7 +28,6 @@
   "devDependencies": {
     "next": "workspace:*",
     "outdent": "0.8.0",
-    "prettier": "2.5.1",
     "typescript": "6.0.2"
   },
   "peerDependencies": {

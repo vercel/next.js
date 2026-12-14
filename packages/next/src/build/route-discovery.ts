@@ -350,14 +350,12 @@ export async function createPagesMapping({
       const hasAppGlobalError = !isDev && appDirOnly
       return {
         ...(hasAppPages && {
-          [UNDERSCORE_NOT_FOUND_ROUTE_ENTRY]: require.resolve(
-            'next/dist/client/components/builtin/global-not-found'
-          ),
+          [UNDERSCORE_NOT_FOUND_ROUTE_ENTRY]:
+            require.resolve('next/dist/client/components/builtin/global-not-found'),
         }),
         ...(hasAppGlobalError && {
-          [UNDERSCORE_GLOBAL_ERROR_ROUTE_ENTRY]: require.resolve(
-            'next/dist/client/components/builtin/app-error'
-          ),
+          [UNDERSCORE_GLOBAL_ERROR_ROUTE_ENTRY]:
+            require.resolve('next/dist/client/components/builtin/app-error'),
         }),
         ...pages,
       }

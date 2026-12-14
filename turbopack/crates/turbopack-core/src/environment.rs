@@ -5,7 +5,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use browserslist::Distrib;
-use swc_core::ecma::preset_env::{Version, Versions};
+use preset_env_base::{Versions, version::Version};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, Vc};
 use turbo_tasks_env::ProcessEnv;
