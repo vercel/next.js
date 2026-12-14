@@ -421,9 +421,14 @@ impl Request {
                 let mut pat = module.clone();
                 pat.push_front(rcstr!("./").into());
                 pat.push(path.clone());
-                Self::parse(pat)
-                    .with_query(query.clone())
-                    .with_fragment(fragment.clone())
+                let mut req = Self::parse(pat);
+                if !query.is_empty() {
+                    req = req.with_query(query.clone());
+                }
+                if !fragment.is_empty() {
+                    req = req.with_fragment(fragment.clone());
+                }
+                req
             }
             Request::PackageInternal { path } => {
                 let mut pat = Pattern::Constant(rcstr!("./"));
@@ -1067,5 +1072,51 @@ mod tests {
             ),
             split_off_query_fragment("foo?bar=baz#stuff")
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_as_relative_preserves_query_and_fragment() {
+        use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
+
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+
+        #[turbo_tasks::value(transparent)]
+        struct RelativeQueryFragment((RcStr, RcStr));
+
+        #[turbo_tasks::function(operation, root)]
+        async fn as_relative_query_fragment(pat: Pattern) -> Result<Vc<RelativeQueryFragment>> {
+            let relative = Request::parse(pat).as_relative().await?;
+            let Request::Relative {
+                query, fragment, ..
+            } = &*relative
+            else {
+                panic!("expected Request::Relative, got {relative:?}");
+            };
+            Ok(Vc::cell((query.clone(), fragment.clone())))
+        }
+
+        tt.run_once(async move {
+            let constant = as_relative_query_fragment(rcstr!("pkg/sub?q=1#h").into())
+                .read_strongly_consistent()
+                .await?;
+            assert_eq!(&*constant, &(rcstr!("?q=1"), rcstr!("#h")));
+
+            // Dynamic concatenated module requests keep their trailing suffix inside `path`,
+            // which `Request::parse` recovers when converting to `Request::Relative`.
+            let dynamic = as_relative_query_fragment(Pattern::Concatenation(vec![
+                Pattern::Constant(rcstr!("assets/")),
+                Pattern::Dynamic,
+                Pattern::Constant(rcstr!(".svg?variant=dark#icon")),
+            ]))
+            .read_strongly_consistent()
+            .await?;
+            assert_eq!(&*dynamic, &(rcstr!("?variant=dark"), rcstr!("#icon")));
+            anyhow::Ok(())
+        })
+        .await
+        .unwrap();
     }
 }

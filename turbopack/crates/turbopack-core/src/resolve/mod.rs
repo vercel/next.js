@@ -2793,8 +2793,19 @@ async fn resolve_relative_request(
     // Directory matches must be resolved AFTER file matches
     for m in matches.iter() {
         if let PatternMatch::Directory(matched_pattern, path) = m {
+            // If `AddedFragment` matched a literal directory name containing `#` (e.g. `dir#a`),
+            // the fragment has already been consumed by the directory path.
+            let dir_fragment = if !fragment.is_empty()
+                && matched_pattern
+                    .strip_suffix(fragment.as_str())
+                    .is_some_and(|stripped| path_pattern.is_match(stripped))
+            {
+                RcStr::default()
+            } else {
+                fragment.clone()
+            };
             results.push(
-                resolve_into_folder(path.clone(), options, query.clone(), fragment.clone())
+                resolve_into_folder(path.clone(), options, query.clone(), dir_fragment)
                     .with_request(matched_pattern.clone()),
             );
         }
@@ -4391,6 +4402,10 @@ mod tests {
         create_dir_all(&dir_path).unwrap();
         std::fs::write(dir_path.join("index.js"), "").unwrap();
 
+        let hash_dir_path = scratch.path().join("literal#dir");
+        create_dir_all(&hash_dir_path).unwrap();
+        std::fs::write(hash_dir_path.join("index.js"), "").unwrap();
+
         let pkg_path = scratch.path().join("node_modules/pkg");
         create_dir_all(&pkg_path).unwrap();
         std::fs::write(pkg_path.join("package.json"), r#"{"main":"./main.js"}"#).unwrap();
@@ -4450,6 +4465,7 @@ mod tests {
                 path,
                 vec![
                     rcstr!("./dir?q=1#frag"),
+                    rcstr!("./literal#dir"),
                     rcstr!("pkg?q=2#h"),
                     rcstr!("pkg-main-query"),
                     rcstr!("pkg-main-query?override"),
@@ -4464,6 +4480,11 @@ mod tests {
                         "dir/index.js".to_string(),
                         "?q=1".to_string(),
                         "#frag".to_string()
+                    ),
+                    (
+                        "literal#dir/index.js".to_string(),
+                        String::new(),
+                        String::new()
                     ),
                     (
                         "node_modules/pkg/main.js".to_string(),
