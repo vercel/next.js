@@ -367,6 +367,16 @@ export default function ProductsPage() {
 
 You can also declare the helper's return type explicitly, for example as `` `/products?${string}` ``.
 
+For a static pathname, you can also annotate the variable with `Route`. Use `satisfies Route` to check the URL while keeping the template literal's inferred type.
+
+```ts
+import type { Route } from 'next'
+
+const params = new URLSearchParams({ page: '2' })
+const href: Route = `/products?${params.toString()}`
+const checkedHref = `/products?${params.toString()}` satisfies Route
+```
+
 To update search params on the current route, use a query-only URL such as `` `?${params.toString()}` ``. See [Updating `searchParams`](/docs/app/api-reference/functions/use-search-params#updating-searchparams) for examples with `Link` and `router.push`.
 
 `Link` also accepts a [URL object](/docs/app/api-reference/components/link#href-required). Its `pathname` is typed as a plain `string`, so `typedRoutes` skips pathname validation for that form.
