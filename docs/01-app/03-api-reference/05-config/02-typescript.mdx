@@ -215,8 +215,7 @@ Next.js will generate a link definition in `.next/types` that contains informati
 
 > **Good to know**: If you set up your project without `create-next-app`, ensure the generated Next.js types are included by adding `.next/types/**/*.ts` to the `include` array in your `tsconfig.json`:
 
-{/* prettier-ignore-start */}
-
+{/* prettier-ignore */}
 ```json filename="tsconfig.json" highlight={4}
 {
   "include": [
@@ -228,7 +227,6 @@ Next.js will generate a link definition in `.next/types` that contains informati
   "exclude": ["node_modules"]
 }
 ```
-{/* prettier-ignore-end */}
 
 Next.js validates route literals, including template literals with dynamic segments. If TypeScript only knows the href as a `string`, you can assert its type with `as Route`.
 

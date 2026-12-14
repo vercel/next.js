@@ -55,7 +55,7 @@ describe('require-disable-reason ESLint rule', () => {
         options,
       },
       {
-        // Prettier puts comments on a ternary branch after the \`?\` or \`:\`.
+        // A ternary branch can have a comment after the \`?\` or \`:\`.
         code: `
           const log = verbose
             ? // Prints the build summary.
@@ -237,6 +237,15 @@ describe('require-disable-reason ESLint rule', () => {
         options,
         errors: [{ messageId: 'missingReason' }],
       },
+      ...['oxfmt-ignore', 'prettier-ignore'].map((directive) => ({
+        code: `
+          // ${directive}
+          // eslint-disable-next-line no-console
+          console.log(summary)
+        `,
+        options,
+        errors: [{ messageId: 'missingReason' }],
+      })),
       {
         // A trailing disable comment takes its reason after \` -- \`; a
         // comment above the code line doesn't count.

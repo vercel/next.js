@@ -27,7 +27,8 @@ const DIRECTIVE_PATTERN = /^\s*(eslint-disable(?:-next-line|-line)?)(?:\s|$)/u
 const REASON_SEPARATOR = /\s-{2,}\s/u
 // Comments that are instructions to a tool rather than prose, so they can't
 // be the reason for a disable comment below them.
-const TOOL_COMMENT_PATTERN = /^\s*(?:eslint|@ts-|prettier-ignore|istanbul|c8)/u
+const TOOL_COMMENT_PATTERN =
+  /^\s*(?:eslint|@ts-|oxfmt-ignore|prettier-ignore|istanbul|c8)/u
 // Words that say nothing about why a rule is disabled. A reason made up only
 // of these (e.g. "TODO fix this") is rejected.
 const FILLER_WORDS = new Set([
@@ -90,8 +91,8 @@ function parseDisableDirective(comment) {
 
 /**
  * Whether a comment is the only thing on its lines, apart from the `{` and
- * `}` that wrap a comment in JSX, or the `?` or `:` that prettier puts before
- * a comment on a ternary branch.
+ * `}` that wrap a comment in JSX, or the `?` or `:` before a comment on
+ * a ternary branch.
  */
 function isOnOwnLine(comment, lines) {
   const before = lines[comment.loc.start.line - 1].slice(
