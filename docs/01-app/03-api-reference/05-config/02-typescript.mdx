@@ -369,7 +369,7 @@ You can also declare the helper's return type explicitly, for example as `` `/pr
 
 To update search params on the current route, use a query-only URL such as `` `?${params.toString()}` ``. See [Updating `searchParams`](/docs/app/api-reference/functions/use-search-params#updating-searchparams) for examples with `Link` and `router.push`.
 
-`Link` also accepts a [URL object](/docs/app/api-reference/components/link#passing-a-url-object). Its `pathname` is typed as a plain `string`, so `typedRoutes` skips pathname validation for that form.
+`Link` also accepts a [URL object](/docs/app/api-reference/components/link#href-required). Its `pathname` is typed as a plain `string`, so `typedRoutes` skips pathname validation for that form.
 
 > **How does it work?**
 >
