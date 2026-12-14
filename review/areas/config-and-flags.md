@@ -14,7 +14,8 @@
 
 ## Escalate when
 
-- Any default change in `config-shared.ts` (strong, public); a new experimental key missing in any of type/schema/define-env (strong, flags-wired-end-to-end).
+- Any default change in `config-shared.ts` (strong, public). A value that only changes when a new `experimental` flag is on isn't a default change.
+- A new experimental key missing in any of type/schema/define-env (strong, flags-wired-end-to-end).
 - TODO
 
 ## Rules

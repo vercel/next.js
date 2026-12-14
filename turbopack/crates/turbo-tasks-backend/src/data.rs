@@ -113,8 +113,10 @@ pub struct ActivenessState {
     /// This happens primarily when a dirty subgraph wants to be scheduled. It will set this flag
     /// to "cache" the activeness.
     ///
-    /// It also happens when a task is strongly consistently read. We need the `all_clean_event` in
-    /// that case and want to keep the task active to not stale the task.
+    /// It also happens when a task is strongly consistently read, or when an aggregating task with
+    /// a dirty subgraph is read eventually consistently (which also waits until the subgraph is
+    /// clean). We need the `all_clean_event` in that case and want to keep the task active to not
+    /// stale the task.
     pub active_until_clean: bool,
     /// The active count while it doesn't fit the inline `active_count`, which then holds
     /// `ACTIVE_COUNT_SPILLED`.

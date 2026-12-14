@@ -15,7 +15,7 @@ use hashbrown::hash_table;
 use thread_local::ThreadLocal;
 use tracing::span::Id;
 use turbo_bincode::{TurboBincodeBuffer, new_turbo_bincode_decoder, new_turbo_bincode_encoder};
-use turbo_tasks::{FxDashMap, TaskId, backend::CachedTaskTypeArc, event::Event, parallel};
+use turbo_tasks::{FxDashMap, TaskId, cached_task_type::CachedTaskTypeArc, event::Event, parallel};
 
 use crate::{
     backend::{

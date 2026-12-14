@@ -1,4 +1,8 @@
-use std::{path::PathBuf, sync::Weak};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use anyhow::Result;
 use bytes::Bytes;
@@ -11,8 +15,9 @@ use turbo_tasks_testing::{Registration, register, run_once_without_cache_check};
 
 use crate::{
     AssetsForSourceMapping,
+    backend::NodePoolOptions,
     evaluate::{EvaluatePool, Operation},
-    process_pool::{ChildProcessPool, HeapQueue, NodeJsPoolProcess},
+    process_pool::{ChildProcessPool, IdleProcessQueue},
 };
 
 static REGISTRATION: Registration = register!();
@@ -31,7 +36,7 @@ async fn create_pool(worker: &str, concurrency: usize) -> Result<EvaluatePool> {
 async fn create_pool_with_queue(
     worker: &str,
     concurrency: usize,
-) -> Result<(EvaluatePool, Weak<HeapQueue<NodeJsPoolProcess>>)> {
+) -> Result<(EvaluatePool, Weak<IdleProcessQueue>)> {
     let vfs = VirtualFileSystem::new();
     let fs: Vc<Box<dyn turbo_tasks_fs::FileSystem>> = Vc::upcast(vfs);
     let fs = fs.to_resolved().await?;
@@ -52,8 +57,13 @@ async fn create_pool_with_queue(
         root_path,
         concurrency,
         false,
+        // No idle process expires within a test.
+        NodePoolOptions {
+            idle_timeout: Duration::from_secs(3600),
+            min_idle: 0,
+        },
     );
-    let idle_processes = pool.idle_processes.downgrade();
+    let idle_processes = Arc::downgrade(&pool.idle_processes);
     Ok((pool.into_evaluate_pool(), idle_processes))
 }
 
@@ -95,6 +105,52 @@ async fn test_pool_single_operation() {
         assert_eq!(stats.bootup_count, 1);
         assert_eq!(stats.cold_operation_count, 1);
         assert_eq!(stats.warm_operation_count, 0);
+    })
+    .await;
+}
+
+/// A process that the worker spawns with inherited stdin (like a loader running a tool) must not
+/// get the channel: reading its stdin would steal messages, and never reach EOF.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_pool_child_of_worker_inherits_empty_stdin() {
+    run_once_without_cache_check(&REGISTRATION, async {
+        let pool = create_test_pool(1).await.unwrap();
+        let mut op = pool.operation().await.unwrap();
+
+        let resp = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            send_recv(&mut op, serde_json::json!({"readInheritedStdin": true})),
+        )
+        .await
+        .expect("reading the inherited stdin should reach EOF right away");
+        assert_eq!(resp.echo, serde_json::json!(0));
+    })
+    .await;
+}
+
+/// When the worker exits, `recv` fails right away, even if a process the worker spawned keeps the
+/// channel open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_pool_recv_fails_when_worker_exits_with_channel_held_open() {
+    run_once_without_cache_check(&REGISTRATION, async {
+        let pool = create_test_pool(1).await.unwrap();
+        let mut op = pool.operation().await.unwrap();
+
+        op.send(Bytes::from(
+            serde_json::to_vec(&serde_json::json!({"exitKeepingChannelOpen": true})).unwrap(),
+        ))
+        .await
+        .unwrap();
+        // The process keeping the channel open lives for 15s, and without detecting the exit,
+        // `recv` would wait for its 5 minute timeout.
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), op.recv())
+            .await
+            .expect("recv should fail soon after the worker exits");
+        let err = result.expect_err("the worker exited without replying");
+        assert!(
+            format!("{err:?}").contains("without sending a message"),
+            "unexpected error: {err:?}"
+        );
     })
     .await;
 }
@@ -311,9 +367,9 @@ async fn test_pool_drop_during_pre_warm() {
         pool.pre_warm();
         drop(pool);
 
-        // Pre-warming keeps the queue alive until the process has booted. It then pushes the
-        // process into the queue, which was closed when the pool was dropped, so the process is
-        // dropped (killing it) and nothing references the queue anymore.
+        // Dropping the pool drops its idle queue: pre-warming and the idle reaper only hold weak
+        // references to it. The pre-warmed process is killed once it has booted, because it can't
+        // be returned to the queue anymore.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
         while idle_processes.strong_count() > 0 {
             assert!(

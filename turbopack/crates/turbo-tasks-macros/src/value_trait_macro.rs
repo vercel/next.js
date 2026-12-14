@@ -7,8 +7,8 @@ use syn::{
 
 use crate::{
     func::{
-        DefinitionContext, FunctionArguments, NativeFn, TurboFn, filter_inline_attributes,
-        get_receiver_style, split_function_attributes,
+        DefinitionContext, NativeFn, TurboFn, filter_inline_attributes, get_receiver_style,
+        split_function_attributes,
     },
     global_name::{global_name_for_trait_method, global_name_for_type},
     ident::{
@@ -185,7 +185,7 @@ pub fn value_trait(args: TokenStream, input: TokenStream) -> TokenStream {
         let Some(turbo_fn) = TurboFn::new(
             sig,
             DefinitionContext::ValueTrait,
-            FunctionArguments::default(),
+            func_args.for_trait_item(),
             is_self_used,
         ) else {
             return quote! {
