@@ -434,8 +434,14 @@ export type InitialRSCPayload = {
   t: FullTransportData
   /** missingSlots */
   m: Set<string> | undefined
-  /** GlobalError */
-  G: [React.ComponentType<any>, React.ReactNode | undefined]
+  /**
+   * `GlobalError` — a client reference to the global-error component, plus its styles.
+   * wrapped in a promise so that resolving the client reference doesn't block decoding the root.
+   */
+  G: Promise<{
+    c: React.ComponentType<any>
+    s: React.ReactNode | undefined
+  }>
   /** supportsPerSegmentPrefetching */
   S: boolean
   /**

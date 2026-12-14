@@ -33,7 +33,7 @@ import reportHmrLatency from '../../report-hmr-latency'
 import { TurbopackHmr } from '../turbopack-hot-reloader-common'
 import {
   publicAppRouterInstance,
-  type GlobalErrorState,
+  type GlobalErrorData,
 } from '../../../components/app-router-instance'
 import { InvariantError } from '../../../../shared/lib/invariant-error'
 import { markErrorAsAlreadyLoggedOnServer } from '../../../../next-devtools/shared/forward-logs-shared'
@@ -650,7 +650,7 @@ export default function HotReload({
   staticIndicatorState,
 }: {
   children: ReactNode
-  globalError: GlobalErrorState
+  globalError: GlobalErrorData
   webSocket: WebSocket | undefined
   staticIndicatorState: StaticIndicatorState | undefined
 }) {

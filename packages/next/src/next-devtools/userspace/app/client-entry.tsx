@@ -10,7 +10,9 @@ export function RootLevelDevOverlayElement({
   children: React.ReactNode
 }) {
   return (
-    <AppDevOverlayErrorBoundary globalError={[DefaultGlobalError, null]}>
+    <AppDevOverlayErrorBoundary
+      globalError={{ c: DefaultGlobalError, s: null }}
+    >
       {children}
     </AppDevOverlayErrorBoundary>
   )

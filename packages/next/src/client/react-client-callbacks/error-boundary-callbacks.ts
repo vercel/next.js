@@ -44,7 +44,7 @@ export function onCaughtError(
           errorInfo.errorBoundary as InstanceType<
             typeof AppDevOverlayErrorBoundary
           >
-        ).props.globalError[0]
+        ).props.globalError.c
         kind =
           component === DefaultErrorBoundary
             ? 'default-global'

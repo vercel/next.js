@@ -1340,9 +1340,14 @@ async function generateDynamicFlightRenderResultWithStagesInDev(
         route: workStore.route,
       })
     } else if (shouldValidate) {
-      // If this payload will be used for validation, it needs to contain the
-      // canonical URL. Without it we'd get an error.
+      // Validation renders the navigation payload as an initial payload, so it
+      // needs the canonical URL and global error data.
       payload.c = prepareInitialCanonicalUrl(url)
+      const { GlobalError, styles } = await getGlobalErrorStyles(
+        loaderTree,
+        ctx
+      )
+      payload.G = Promise.resolve({ c: GlobalError, s: styles })
     }
 
     return payload
@@ -2180,7 +2185,7 @@ async function getRSCPayload(
       },
     },
     m: missingSlots,
-    G: [GlobalError, globalErrorStyles],
+    G: Promise.resolve({ c: GlobalError, s: globalErrorStyles }),
     // Tells the client whether this route supports per-segment prefetching.
     // With Cache Components, all routes support it. Without it, only fully
     // static pages do, because their per-segment prefetch responses are
@@ -2332,7 +2337,7 @@ async function getErrorRSCPayload(
         v: getMetadataVaryParamsAccumulator(),
       },
     },
-    G: [GlobalError, globalErrorStyles],
+    G: Promise.resolve({ c: GlobalError, s: globalErrorStyles }),
     // Tells the client whether this route supports per-segment prefetching.
     // With Cache Components, all routes support it. Without it, only fully
     // static pages do, because their per-segment prefetch responses are
@@ -2399,7 +2404,10 @@ function App<T>({
     >
       <ImageConfigContext.Provider value={images ?? imageConfigDefault}>
         <ServerInsertedHTMLProvider>
-          <AppRouter actionQueue={actionQueue} globalErrorState={response.G} />
+          <AppRouter
+            actionQueue={actionQueue}
+            globalErrorPromise={response.G}
+          />
         </ServerInsertedHTMLProvider>
       </ImageConfigContext.Provider>
     </HeadManagerContext.Provider>
@@ -2453,7 +2461,7 @@ function ErrorApp<T>({
   return (
     <ImageConfigContext.Provider value={images ?? imageConfigDefault}>
       <ServerInsertedHTMLProvider>
-        <AppRouter actionQueue={actionQueue} globalErrorState={response.G} />
+        <AppRouter actionQueue={actionQueue} globalErrorPromise={response.G} />
       </ServerInsertedHTMLProvider>
     </ImageConfigContext.Provider>
   )
@@ -3538,6 +3546,7 @@ type RSCPayloadDevProperties = {
 
 type RSCInitialPayloadPartialDev = {
   c?: InitialRSCPayload['c']
+  G?: InitialRSCPayload['G']
 }
 
 async function renderToStream(
