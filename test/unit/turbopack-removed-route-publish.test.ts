@@ -1,3 +1,9 @@
+// Regression tests for routes deleted while an in-flight Turbopack dev compile
+// is awaiting writeToDisk(), subscribeToClientHmrChanges(), or manifest loads.
+// Triggering this race deterministically in a full e2e dev-server test requires
+// holding server compilation mid-writeToDisk() with uncommitted pause points,
+// so this suite drives createHotReloaderTurbopack and handleRouteType directly
+// with deferred writes instead.
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
