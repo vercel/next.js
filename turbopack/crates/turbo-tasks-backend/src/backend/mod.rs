@@ -1,3 +1,13 @@
+//! Core backend engine for turbo-tasks.
+//!
+//! This module contains [`TurboTasksBackend`], the `Backend` trait implementation. It manages the
+//! full lifecycle of tasks: scheduling, execution, dependency tracking, invalidation, and
+//! snapshot-based persistence.
+//!
+//! Graph updates and snapshots are coordinated by the [`SnapshotCoordinator`]: a snapshot waits
+//! for a moment with no active operations, then briefly closes admission while it captures the
+//! modified tasks. The captured tasks are encoded and written after operations have resumed.
+
 mod activity;
 mod cell_data;
 mod counter_map;
@@ -118,6 +128,7 @@ fn compute_stale_priority(task: &TaskGuard<'_>) -> TaskPriority {
     .in_parent(task.is_dirty().unwrap_or(TaskPriority::leaf()))
 }
 
+/// Controls how the backend interacts with the persistent backing storage.
 #[derive(PartialEq, Eq)]
 pub enum StorageMode {
     /// Queries the storage for cache entries that don't exist locally.
@@ -130,6 +141,7 @@ pub enum StorageMode {
     ReadWriteOnShutdown,
 }
 
+/// Configuration options for [`TurboTasksBackend`].
 pub struct BackendOptions {
     /// Enables dependency tracking.
     ///
@@ -186,7 +198,9 @@ impl Default for BackendOptions {
     }
 }
 
+/// Background jobs scheduled by the backend.
 pub enum TurboTasksBackendJob {
+    /// The background loop that periodically snapshots modified tasks to the backing storage.
     Snapshot,
 }
 
@@ -243,6 +257,10 @@ enum LastPersistenceStatus {
     Failed,
 }
 
+/// The backend implementation for turbo-tasks.
+///
+/// Create one with [`TurboTasksBackend::new`], passing [`BackendOptions`] and a backing storage
+/// from [`crate::turbo_backing_storage`] or [`crate::noop_backing_storage`].
 pub struct TurboTasksBackend {
     options: BackendOptions,
 

@@ -231,6 +231,8 @@ jobs:
       id-token: write
     uses: ./.github/workflows/build_reusable.yml
     with:
+      # oxfmt requires Node.js ^20.19.0 or >=22.12.0.
+      nodeVersion: 20.19.x
       needsPlaywright: 'no'
       skipNativeBuild: 'yes'
       skipNativeInstall: 'yes'
@@ -1305,7 +1307,7 @@ jobs:
     with:
       needsGo: 'yes'
       afterBuild: |
-        # `next` ships no switchyard binary yet; build one and pass it in.
+        # These tests run against a source build, not the published npm packages.
         go build -C packages/next/src/server/switchyard -trimpath -o "$RUNNER_TEMP/switchyard" .
         export __NEXT_EXPERIMENTAL_SWITCHYARD_BINARY="$RUNNER_TEMP/switchyard"
         export __NEXT_EXPERIMENTAL_SWITCHYARD=1
@@ -1322,7 +1324,11 @@ jobs:
           NEXT_TEST_MODE=start IS_TURBOPACK_TEST=1 TURBOPACK_BUILD=1 \
             node run-tests.js \
               test/production/app-dir/switchyard/switchyard.test.ts \
-              test/production/app-dir/switchyard/switchyard-process.test.ts
+              test/production/app-dir/switchyard/switchyard-process.test.ts \
+              test/production/app-dir/switchyard/switchyard-standalone.test.ts
+          NEXT_TEST_MODE=start IS_WEBPACK_TEST=1 IS_TURBOPACK_TEST= TURBOPACK_BUILD= \
+            node run-tests.js \
+              test/production/app-dir/switchyard/switchyard-standalone.test.ts
         else
           # route.go requests Switchyard sends to Go workers directly, and the
           # route.go suite, whose proxy.ts and rewrites keep it on Node.
