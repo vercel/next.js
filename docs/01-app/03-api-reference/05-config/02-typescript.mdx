@@ -377,7 +377,11 @@ const href: Route = `/products?${params.toString()}`
 const checkedHref = `/products?${params.toString()}` satisfies Route
 ```
 
-To update search params on the current route, use a query-only URL such as `` `?${params.toString()}` ``. See [Updating `searchParams`](/docs/app/api-reference/functions/use-search-params#updating-searchparams) for examples with `Link` and `router.push`.
+<AppOnly>
+
+In the App Router, you can update search params on the current route with a query-only URL such as `` `?${params.toString()}` ``. See [Updating `searchParams`](/docs/app/api-reference/functions/use-search-params#updating-searchparams) for examples with `Link` and `router.push`.
+
+</AppOnly>
 
 `Link` also accepts a [URL object](/docs/app/api-reference/components/link#href-required). Its `pathname` is typed as a plain `string`, so `typedRoutes` skips pathname validation for that form.
 
