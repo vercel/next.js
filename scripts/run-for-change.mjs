@@ -52,6 +52,7 @@ const CHANGE_ITEM_GROUPS = {
     'packages/next/package.json',
     'packages/next/turbo.json',
     'test/unit/bundled-docs-',
+    'scripts/sync-agent-notes.mjs',
     'package.json',
     'pnpm-lock.yaml',
     '.github/workflows/build_and_test.yml',
