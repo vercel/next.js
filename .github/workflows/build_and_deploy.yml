@@ -576,7 +576,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.24.x'
+          go-version-file: packages/next/src/server/switchyard/go.mod
 
       - name: Build Switchyard binaries
         run: node scripts/build-switchyard.js

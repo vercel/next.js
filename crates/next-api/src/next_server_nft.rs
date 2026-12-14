@@ -292,6 +292,7 @@ fn next_owned_ignores(
 ) -> Vec<RcStr> {
     let mut globs = vec![
         rcstr!("**/node_modules/react{,-dom,-server-dom-turbopack}/**/*.development.js"),
+        rcstr!("**/node_modules/@next/swc-*/**/*.node"),
         rcstr!("**/*.d.ts"),
         rcstr!("**/*.map"),
         rcstr!("**/next/dist/pages/**/*"),
@@ -430,6 +431,7 @@ impl ServerNftJsonAsset {
                     Either::Left(
                         [
                             "next/dist/server/lib/start-server",
+                            "next/dist/server/lib/switchyard",
                             "next/dist/server/next",
                             "next/dist/server/require-hook",
                         ]
@@ -445,6 +447,43 @@ impl ServerNftJsonAsset {
             )),
         };
 
+        // If Switchyard was built locally into dist/server/switchyard/ (via
+        // NEXT_BUILD_SWITCHYARD=1), include it in the standalone trace too.
+        // Published binaries in @next/swc-* are traced statically by
+        // switchyard-binary.ts.
+        let bundled_switchyard = if is_standalone && matches!(self.ty, ServerNftType::Full) {
+            let go_os = match std::env::consts::OS {
+                "linux" => Some("linux"),
+                "macos" => Some("darwin"),
+                _ => None,
+            };
+            let go_arch = match std::env::consts::ARCH {
+                "x86_64" => Some("amd64"),
+                "aarch64" => Some("arm64"),
+                _ => None,
+            };
+            if let (Some(os), Some(arch)) = (go_os, go_arch) {
+                cjs_resolve(
+                    next_resolve_origin,
+                    Request::parse_string(
+                        format!("next/dist/server/switchyard/switchyard-{os}-{arch}").into(),
+                    ),
+                    CommonJsReferenceSubType::Undefined,
+                    None,
+                    ResolveErrorMode::Ignore,
+                )
+                .await?
+                .primary_modules()
+                .await?
+                .into_iter()
+                .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+
         // The modules the require hook needs are part of every endpoint's trace (see
         // `Project::additional_traced_modules`), but `next-server.js` / `next-minimal-server.js`
         // are traced on their own for `output: 'standalone'`, so they have to be added here too.
@@ -455,6 +494,7 @@ impl ServerNftJsonAsset {
         Ok(Vc::cell(
             hook_modules
                 .into_iter()
+                .chain(bundled_switchyard)
                 .chain(
                     entries
                         .map(async |path| {

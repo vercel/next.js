@@ -1322,7 +1322,8 @@ jobs:
           NEXT_TEST_MODE=start IS_TURBOPACK_TEST=1 TURBOPACK_BUILD=1 \
             node run-tests.js \
               test/production/app-dir/switchyard/switchyard.test.ts \
-              test/production/app-dir/switchyard/switchyard-process.test.ts
+              test/production/app-dir/switchyard/switchyard-process.test.ts \
+              test/production/app-dir/switchyard/switchyard-standalone.test.ts
         else
           # route.go requests Switchyard sends to Go workers directly, and the
           # route.go suite, whose proxy.ts and rewrites keep it on Node.

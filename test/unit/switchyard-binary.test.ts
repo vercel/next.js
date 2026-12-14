@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -138,6 +139,80 @@ describe('findSwitchyardBinary', () => {
       expect(files).not.toContain(
         'node_modules/@next/swc-linux-x64-gnu/next-swc.linux-x64-gnu.node'
       )
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('resolves Switchyard via the default require.resolve path without mocking resolvePackage', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'switchyard-resolve-'))
+    try {
+      const nextLibDir = path.join(dir, 'node_modules/next/dist/server/lib')
+      const nextSwitchyardDir = path.join(
+        dir,
+        'node_modules/next/dist/server/switchyard'
+      )
+      const linuxSwcDir = path.join(dir, 'node_modules/@next/swc-linux-x64-gnu')
+      const darwinSwcDir = path.join(dir, 'node_modules/@next/swc-darwin-arm64')
+      fs.mkdirSync(nextLibDir, { recursive: true })
+      fs.mkdirSync(nextSwitchyardDir, { recursive: true })
+      fs.mkdirSync(linuxSwcDir, { recursive: true })
+      fs.mkdirSync(darwinSwcDir, { recursive: true })
+
+      const repoNextDist = path.join(__dirname, '../../packages/next/dist')
+      fs.copyFileSync(
+        path.join(repoNextDist, 'server/lib/switchyard-binary.js'),
+        path.join(nextLibDir, 'switchyard-binary.js')
+      )
+      fs.copyFileSync(
+        path.join(repoNextDist, 'server/lib/switchyard-env.js'),
+        path.join(nextLibDir, 'switchyard-env.js')
+      )
+      fs.copyFileSync(
+        path.join(repoNextDist, 'server/switchyard/targets.json'),
+        path.join(nextSwitchyardDir, 'targets.json')
+      )
+      fs.writeFileSync(
+        path.join(linuxSwcDir, 'package.json'),
+        JSON.stringify({ name: '@next/swc-linux-x64-gnu', version: '1.0.0' })
+      )
+      fs.writeFileSync(
+        path.join(linuxSwcDir, 'switchyard-linux-amd64'),
+        'binary'
+      )
+      fs.writeFileSync(
+        path.join(darwinSwcDir, 'package.json'),
+        JSON.stringify({ name: '@next/swc-darwin-arm64', version: '1.0.0' })
+      )
+      fs.writeFileSync(
+        path.join(darwinSwcDir, 'switchyard-darwin-arm64'),
+        'binary'
+      )
+
+      const modPath = path.join(nextLibDir, 'switchyard-binary.js')
+      const script = `
+        const fs = require('fs');
+        const { findSwitchyardBinary } = require(${JSON.stringify(modPath)});
+        console.log(JSON.stringify({
+          linux: findSwitchyardBinary({ env: {}, platform: 'linux', arch: 'x64', exists: fs.existsSync }),
+          darwin: findSwitchyardBinary({ env: {}, platform: 'darwin', arch: 'arm64', exists: fs.existsSync }),
+        }));
+      `
+      const stdout = execFileSync(process.execPath, ['-e', script], {
+        cwd: dir,
+        encoding: 'utf8',
+      })
+      const parsed = JSON.parse(stdout)
+      expect(parsed.linux).toEqual({
+        source: 'package',
+        path: fs.realpathSync(path.join(linuxSwcDir, 'switchyard-linux-amd64')),
+      })
+      expect(parsed.darwin).toEqual({
+        source: 'package',
+        path: fs.realpathSync(
+          path.join(darwinSwcDir, 'switchyard-darwin-arm64')
+        ),
+      })
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }

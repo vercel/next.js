@@ -66,31 +66,43 @@ function resolveFromSwcPackage(
 
   if (platform === 'darwin' && arch === 'arm64') {
     return tryResolve(() =>
-      require.resolve('@next/swc-darwin-arm64/switchyard-darwin-arm64')
+      require.resolve(
+        /* turbopackOptional: true */ '@next/swc-darwin-arm64/switchyard-darwin-arm64'
+      )
     )
   }
   if (platform === 'darwin' && arch === 'x64') {
     return tryResolve(() =>
-      require.resolve('@next/swc-darwin-x64/switchyard-darwin-amd64')
+      require.resolve(
+        /* turbopackOptional: true */ '@next/swc-darwin-x64/switchyard-darwin-amd64'
+      )
     )
   }
   if (platform === 'linux' && arch === 'arm64') {
     return (
       tryResolve(() =>
-        require.resolve('@next/swc-linux-arm64-gnu/switchyard-linux-arm64')
+        require.resolve(
+          /* turbopackOptional: true */ '@next/swc-linux-arm64-gnu/switchyard-linux-arm64'
+        )
       ) ??
       tryResolve(() =>
-        require.resolve('@next/swc-linux-arm64-musl/switchyard-linux-arm64')
+        require.resolve(
+          /* turbopackOptional: true */ '@next/swc-linux-arm64-musl/switchyard-linux-arm64'
+        )
       )
     )
   }
   if (platform === 'linux' && arch === 'x64') {
     return (
       tryResolve(() =>
-        require.resolve('@next/swc-linux-x64-gnu/switchyard-linux-amd64')
+        require.resolve(
+          /* turbopackOptional: true */ '@next/swc-linux-x64-gnu/switchyard-linux-amd64'
+        )
       ) ??
       tryResolve(() =>
-        require.resolve('@next/swc-linux-x64-musl/switchyard-linux-amd64')
+        require.resolve(
+          /* turbopackOptional: true */ '@next/swc-linux-x64-musl/switchyard-linux-amd64'
+        )
       )
     )
   }
