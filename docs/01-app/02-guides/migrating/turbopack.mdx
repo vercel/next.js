@@ -31,7 +31,7 @@ Turbopack can run most webpack loaders through [`turbopack.rules`](/docs/app/api
 | `postcss-loader`, Tailwind, Autoprefixer                 | Processes CSS with PostCSS                        | Keep plugins in `postcss.config.*` and remove the webpack loader rule.                                                                                                                                                                                                      | Check any options previously passed inline to the loader.                                                        |
 | `sass-loader`                                            | Compiles Sass or SCSS                             | Use built-in Sass support with the Sass package installed. Move supported options to `sassOptions`.                                                                                                                                                                         | Remove legacy `~` prefixes in imports. Custom JavaScript functions in `sassOptions.functions` are not supported. |
 | `babel-loader`                                           | Transforms JavaScript or TypeScript               | Use the built-in compiler for standard transforms. On Next.js 16+ Turbopack detects a Babel config automatically. Keep a scoped loader rule if you need to transform files outside the detected Babel setup.                                                                | Confirm custom plugins still run where needed. The automatic Babel configuration excludes `node_modules`.        |
-| `@svgr/webpack`                                          | Turns SVG imports into React components           | Reuse the loader in `turbopack.rules` with `as: '*.js'`. See the example below.                                                                                                                                                                                             | Keep URL imports and component imports distinct. Verify their types and runtime values.                          |
+| `@svgr/webpack`                                          | Turns SVG imports into React components           | Reuse the loader in `turbopack.rules` with `as: '*.js'`. See the example below.                                                                                                                                                                                             | Keep URL imports and component imports distinct. Verify their types and runtime values. If you pass a custom `template` function, move it into a local loader wrapper or SVGR config file. |
 | `raw-loader`, `asset/source`                             | Imports file contents as a string                 | Set `type: 'text'` on a Turbopack rule (16.4+) or import with `with { type: 'text' }` (16.3+). On earlier 16.x releases, use a compatible `raw-loader` rule with `as: '*.js'`.                                                                                                                                                                     | Confirm the value matches the expected raw content. `type: 'text'` is rejected by the config schema before 16.4.                                                               |
 | `file-loader`, `asset/resource`                          | Emits a file and imports its URL                  | Set `type: 'asset'` on a Turbopack rule (16.2+). When callers already expect a Next.js static image object, keep the built-in image import.                                                                                                                                 | Verify URL strings and asset requests.                                                                           |
 | `url-loader`, `asset/inline`, automatic `asset` inlining | Produces a data URL, sometimes based on file size | Use an explicit data URL or generate a module that exports it when inlining is required. Use `type: 'asset'` when a URL is sufficient.                                                                                                                                      | Check the generated URL and any inline size limit                                                                |
@@ -59,7 +59,7 @@ See the [Turbopack configuration reference](/docs/app/api-reference/config/next-
 | `SourceMapDevToolPlugin` or `devtool` for production browser maps                          | Generates browser source maps                     | Use [`productionBrowserSourceMaps`](/docs/app/api-reference/config/next-config-js/productionBrowserSourceMaps) if the maps should be served publicly. For private uploads, use your provider's integration or the workflow below.                                                   | Check map visibility, coverage, and whether a separate upload is required.                                                      |
 | `ESLintWebpackPlugin`                                                                      | Lints files during compilation                    | Run the [ESLint CLI](/docs/app/api-reference/config/eslint) as a separate CI or package script. Run it in watch mode via your existing lint tooling if you need feedback during development.                                                                                        | Confirm that the same rules are applied to the same sets of files                                                               |
 | `ForkTsCheckerWebpackPlugin`                                                               | Runs TypeScript checks alongside compilation      | Use Next.js's [production type checking](/docs/app/api-reference/config/next-config-js/typescript). If lint or type checks run separately in CI, keep the relevant checks there.                                                                                                    | Check that a deliberate type error fails the intended command.                                                                  |
-| `@next/mdx` with imported remark or rehype plugins                                         | Compiles MDX and applies content transforms       | Keep `@next/mdx` and [configure plugins by package name](/docs/app/guides/mdx#using-plugins-with-turbopack), using serializable options.                                                                                                                                            | Render a page that exercises each plugin. Inline plugin functions may need a different integration.                             |
+| `@next/mdx` with imported remark or rehype plugins                                         | Compiles MDX and applies content transforms       | Keep `@next/mdx` and [configure plugins by package name](/docs/app/guides/mdx#using-plugins-with-turbopack), using serializable options. When plugins require functions or callbacks, replace the `withMDX` rule for those files with a local loader module that runs MDX compilation. | Render a page that exercises each plugin. Inline plugin functions may need a different integration.                             |
 | `CopyWebpackPlugin`                                                                        | Copies standalone files into the output           | Put files served at fixed application URLs in [`public/`](/docs/app/api-reference/file-conventions/public-folder), or copy generated files there before the build.                                                                                                                  | Check the deployed URLs and any versioning or cache behavior the copy step provided.                                            |
 | `webpack-virtual-modules`                                                                  | Makes generated modules available to imports      | Generate modules on disk before `next dev` or `next build` when the inputs are available up front. Regenerate when inputs change in development.                                                                                                                                    | Check imports from a clean checkout and confirm generated changes appear during development.                                    |
 | `optimization.splitChunks`, custom minimizers                                              | Controls chunking or minification                 | Start with Turbopack defaults and measure bundle behavior. For a specific production JavaScript chunking issue, see [experimental chunking options](/docs/app/api-reference/config/next-config-js/turbopackChunking).                                                               | Compare route-level size and loading behavior. Review external consumers that depend on specific filenames or chunk boundaries. |
@@ -189,6 +189,68 @@ module.exports = {
 ```
 
 Use `compiler.defineServer` for constants that should only be replaced in server and edge bundles. Verify both the values and their runtime JavaScript types, such as `typeof __MAX_ITEMS__ === 'number'`, in server and browser consumers.
+
+### Move non-serializable loader options into a local wrapper
+
+Turbopack validates loader options with a strict JSON round-trip check. Functions, regular expressions, class or plugin instances, `Date`, `Map`, `Set`, `BigInt`, and explicit `undefined` property values all fail, including when nested inside plugin option tuples like `['my-plugin', { callback }]`.
+
+If the tool supports an executable config file or module-path string like `.svgrrc.js`, `postcss.config.js`, `babel.config.js`, or `ts-loader`'s `getCustomTransformers` path, move the non-serializable options there. Otherwise, pass only serializable values from `next.config.*` and construct the executable options inside a local `.cjs` loader wrapper that delegates to the published loader using its original option contract.
+
+```js filename="next.config.js (before)"
+module.exports = {
+  webpack(config) {
+    config.module.rules.push({
+      test: /\.custom\.js$/,
+      use: [
+        {
+          loader: 'string-replace-loader',
+          options: {
+            search: /__TOKEN_([a-z]+)__/g,
+            replace: (_match, key) => `app:${key.toUpperCase()}`,
+          },
+        },
+      ],
+    })
+    return config
+  },
+}
+```
+
+```js filename="loaders/token-replace-wrapper.cjs"
+const stringReplaceLoader = require('string-replace-loader')
+
+module.exports = function tokenReplaceWrapper(source, map, meta) {
+  const { prefix } = this.getOptions()
+  const context = Object.create(this, {
+    getOptions: {
+      value: () => ({
+        search: /__TOKEN_([a-z]+)__/g,
+        replace: (_match, key) => `${prefix}:${key.toUpperCase()}`,
+      }),
+    },
+  })
+  return stringReplaceLoader.call(context, source, map, meta)
+}
+```
+
+```js filename="next.config.js (after)"
+module.exports = {
+  turbopack: {
+    rules: {
+      '*.custom.js': {
+        loaders: [
+          {
+            loader: './loaders/token-replace-wrapper.cjs',
+            options: { prefix: 'app' },
+          },
+        ],
+      },
+    },
+  },
+}
+```
+
+Overriding `getOptions` works for loaders that read options via `this.getOptions()`, including `string-replace-loader` 3.x. Older loaders that read `this.query` directly also need `query` overridden on the delegated context. Omit `as: '*.js'` when the input is already JavaScript so filename-sensitive rules stay intact. When delegating to a loader, preserve its full contract: export `module.exports.raw = true` if it expects a binary `Buffer`, forward `source`, `map`, and `meta`, keep async callbacks and pitch functions when present, and register any helper files the wrapper reads with `this.addDependency(...)`.
 
 ### Stub Node.js-only modules in the browser
 
