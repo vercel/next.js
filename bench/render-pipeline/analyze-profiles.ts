@@ -141,12 +141,17 @@ function sortTop(
 // filename so previously captured profiles still analyze correctly.
 const APP_PAGE_RUNTIME_RE =
   /app-page(?:-turbo)?(?:-experimental)?\.runtime\.prod\.js/
+// The App Page runtime loads the React Flight bindings from sidecar files, so
+// count them as part of the runtime as well. Older profiles have Flight inlined
+// into the runtime file.
+const RUNTIME_FILE_RE =
+  /(?:app-page(?:-turbo)?|flight-(?:turbopack|webpack)-(?:server|client))(?:-experimental)?\.runtime\.prod\.js/
 
 function mapModuleFromUrl(url: string): string {
   if (!url || url === '(no-url)') return '(no-url)'
   if (url.startsWith('node:')) return url
-  const appPageMatch = url.match(APP_PAGE_RUNTIME_RE)
-  if (appPageMatch) return appPageMatch[0]
+  const runtimeMatch = url.match(RUNTIME_FILE_RE)
+  if (runtimeMatch) return runtimeMatch[0]
   if (url.includes('/.next/server/chunks/')) return '.next/server/chunks/*'
   if (url.includes('/next/dist/')) return 'next/dist/*'
   if (url.includes('/node_modules/')) return 'node_modules/*'
@@ -212,16 +217,21 @@ async function analyzeProfile(
   let runtimeUs = 0
   const runtimeSources = new Map<string, number>()
   const runtimeSymbols = new Map<string, number>()
-  let sourceMap: SourceMap | null = null
-
-  if (runtimeFile) {
-    const mapPath = resolve(
-      REPO_ROOT,
-      `packages/next/dist/compiled/next-server/${runtimeFile}.map`
-    )
-    if (await exists(mapPath)) {
-      sourceMap = new SourceMap(JSON.parse(await readFile(mapPath, 'utf8')))
+  const sourceMaps = new Map<string, SourceMap | null>()
+  async function getSourceMap(file: string): Promise<SourceMap | null> {
+    if (!sourceMaps.has(file)) {
+      const mapPath = resolve(
+        REPO_ROOT,
+        `packages/next/dist/compiled/next-server/${file}.map`
+      )
+      sourceMaps.set(
+        file,
+        (await exists(mapPath))
+          ? new SourceMap(JSON.parse(await readFile(mapPath, 'utf8')))
+          : null
+      )
     }
+    return sourceMaps.get(file) ?? null
   }
 
   if (runtimeFile) {
@@ -232,8 +242,10 @@ async function analyzeProfile(
       if (!node) continue
 
       const { callFrame } = node
-      if (!callFrame.url.includes(runtimeFile)) continue
+      const fileMatch = callFrame.url.match(RUNTIME_FILE_RE)
+      if (!fileMatch) continue
       runtimeUs += deltaUs
+      const sourceMap = await getSourceMap(fileMatch[0])
 
       const generatedLine = callFrame.lineNumber ?? 0
       const generatedColumn = callFrame.columnNumber ?? 0
