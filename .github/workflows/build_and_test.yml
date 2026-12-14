@@ -524,7 +524,8 @@ jobs:
           --test-pattern '^(test\/(development|e2e))/.*\.test\.(js|jsx|ts|tsx)$' \
           --timings \
           --require-timings \
-          -g ${{ matrix.group }}
+          -g ${{ matrix.group }} \
+          --concurrency 10
       testTimingsArtifact: 'test-timings'
       stepName: 'test-turbopack-dev-react-${{ matrix.react }}-${{ matrix.group }}'
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
@@ -1024,7 +1025,8 @@ jobs:
           --timings \
           --require-timings \
           -g ${{ matrix.group }} \
-          --type development
+          --type development \
+          --concurrency 10
       testTimingsArtifact: 'test-timings'
       stepName: 'test-dev-react-${{ matrix.react }}-${{ matrix.group }}'
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
@@ -1162,7 +1164,7 @@ jobs:
         export NEXT_TEST_REACT_VERSION="${{ matrix.react }}"
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
 
-        exec node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production
+        exec node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production --concurrency 10
       testTimingsArtifact: 'test-timings'
       stepName: 'test-prod-react-${{ matrix.react }}-${{ matrix.group }}'
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
