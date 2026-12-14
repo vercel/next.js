@@ -184,4 +184,50 @@ describe('webpack-loader-file-dependencies', () => {
       expect(output).toContain('missing-build-dependency-module')
     })
   })
+
+  // @force-gate turbopack
+  it('tracks symlinked PostCSS build-dependency files', async () => {
+    async function getServedCss() {
+      const $ = await next.render$('/postcss-symlink')
+      const hrefs = $('link[rel="stylesheet"]')
+        .map((_, el) => $(el).attr('href'))
+        .get()
+      const contents = await Promise.all(
+        hrefs.map(async (href) => (await next.fetch(href)).text())
+      )
+      return contents.join('\n')
+    }
+
+    await next.symlink(
+      'utils/postcss-symlink-target.txt',
+      'utils/postcss-symlink-build-dependency-link.txt'
+    )
+    try {
+      const outputIndex = next.cliOutput.length
+      expect(await getServedCss()).toContain('symlink-one')
+      expect(next.cliOutput.slice(outputIndex)).not.toContain(
+        'postcss-symlink-build-dependency-link.txt'
+      )
+
+      await next.patchFile(
+        'utils/postcss-symlink-target.txt',
+        'symlink-two\n',
+        async () => {
+          await retry(async () => {
+            expect(await getServedCss()).toContain('symlink-two')
+          })
+        }
+      )
+
+      await next.symlink(
+        'utils/postcss-symlink-retarget.txt',
+        'utils/postcss-symlink-build-dependency-link.txt'
+      )
+      await retry(async () => {
+        expect(await getServedCss()).toContain('symlink-retargeted')
+      })
+    } finally {
+      await next.deleteFile('utils/postcss-symlink-build-dependency-link.txt')
+    }
+  })
 })
