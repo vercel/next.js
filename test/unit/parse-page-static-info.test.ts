@@ -43,10 +43,11 @@ describe('parse page static info', () => {
       ).dynamicRouteHandler
     }
 
-    const handler = 'export function GET() {}\n'
-    it('requires positive evidence even for files outside the config parse pattern', async () => {
+    const handler = 'export const maxDuration = 30; export function GET() {}\n'
+    it('only optimizes handlers already parsed for static info', async () => {
+      expect(await analyze('export function GET() {}')).toBeUndefined()
       expect(await analyze(handler)).toBe('default')
-      expect(await analyze('export function GET(')).toBeUndefined()
+      expect(await analyze('export const GET = (')).toBeUndefined()
       expect(await analyze('export const POST = 42')).toBeUndefined()
       expect(await analyze('export function helper() {}')).toBeUndefined()
     })

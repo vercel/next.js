@@ -1,7 +1,3 @@
-import type { Module } from '@swc/core'
-import { isAppRouteRoute } from '../../lib/is-app-route-route'
-import { isMetadataRoute } from '../../lib/metadata/is-metadata-route'
-import { isHTTPMethod } from '../../server/web/http'
 import type { NextConfig } from '../../server/config-shared'
 import type { RouteHas } from '../../lib/load-custom-routes'
 
@@ -20,6 +16,9 @@ import {
   RSC_SEGMENTS_DIR_SUFFIX,
 } from '../../lib/constants'
 import { tryToParsePath } from '../../lib/try-to-parse-path'
+import { isAppRouteRoute } from '../../lib/is-app-route-route'
+import { isMetadataRoute } from '../../lib/metadata/is-metadata-route'
+import { isHTTPMethod } from '../../server/web/http'
 import { isAPIRoute } from '../../lib/is-api-route'
 import { isEdgeRuntime } from '../../lib/is-edge-runtime'
 import {
@@ -178,8 +177,10 @@ export function getRSCModuleInformation(
 function checkExports(
   ast: any,
   expectedExports: string[],
-  page: string
+  page: string,
+  checkHandler = false
 ): {
+  hasKnownHandlerExports?: boolean
   getStaticProps?: boolean
   getServerSideProps?: boolean
   generateImageMetadata?: boolean
@@ -214,6 +215,13 @@ function checkExports(
     let exports = new Set<string>()
     let directives = new Set<string>()
     let hasLeadingNonDirectiveNode = false
+    let hasMethod = false
+    const reserved = (name: string) =>
+      exportsSet.has(name) ||
+      expectedExports.includes(name) ||
+      name === 'config' ||
+      name === 'getStaticPaths' ||
+      isHTTPMethod(name.toUpperCase())
 
     for (const node of ast.body) {
       // There should be no non-string literals nodes before directives
@@ -237,19 +245,30 @@ function checkExports(
         node.type === 'ExportDeclaration' &&
         node.declaration?.type === 'VariableDeclaration'
       ) {
+        if (node.declaration.kind !== 'const') checkHandler = false
         for (const declaration of node.declaration?.declarations) {
-          if (expectedExports.includes(declaration.id.value)) {
-            exports.add(declaration.id.value)
+          const name = declaration.id.value
+          if (expectedExports.includes(name)) {
+            if (
+              name === 'dynamic' &&
+              declaration.init?.type !== 'StringLiteral'
+            )
+              checkHandler = false
+            exports.add(name)
+          } else if (checkHandler && (!name || reserved(name))) {
+            checkHandler = false
           }
         }
-      }
-
-      if (
+      } else if (
         node.type === 'ExportDeclaration' &&
-        node.declaration?.type === 'FunctionDeclaration' &&
-        exportsSet.has(node.declaration.identifier?.value)
+        node.declaration?.type === 'FunctionDeclaration'
       ) {
-        const id = node.declaration.identifier.value
+        const id = node.declaration.identifier?.value
+        if (checkHandler) {
+          if (isHTTPMethod(id) && node.declaration.body) hasMethod = true
+          else if (!id || reserved(id)) checkHandler = false
+        }
+        if (!exportsSet.has(id)) continue
         getServerSideProps = id === 'getServerSideProps'
         getStaticProps = id === 'getStaticProps'
         generateImageMetadata = id === 'generateImageMetadata'
@@ -259,6 +278,15 @@ function checkExports(
           generateParamMatching = true
         }
         generateStaticParams = id === 'generateStaticParams'
+      } else if (
+        checkHandler &&
+        node.type !== 'ExportNamedDeclaration' &&
+        (node.type.startsWith('Export') ||
+          node.type === 'TsExportAssignment' ||
+          node.isExport)
+      ) {
+        // Unknown exports (including export *) may introduce segment config.
+        checkHandler = false
       }
 
       if (
@@ -280,7 +308,14 @@ function checkExports(
       }
 
       if (node.type === 'ExportNamedDeclaration') {
+        if (node.source) checkHandler = false
         for (const specifier of node.specifiers) {
+          // Check the public name, e.g. `export { ttl as revalidate }`.
+          if (
+            checkHandler &&
+            !isHTTPMethod((specifier.exported ?? specifier.orig)?.value)
+          )
+            checkHandler = false
           if (
             specifier.type === 'ExportSpecifier' &&
             specifier.orig?.type === 'Identifier'
@@ -324,6 +359,7 @@ function checkExports(
     }
 
     return {
+      hasKnownHandlerExports: checkHandler && hasMethod && !directives.size,
       getStaticProps,
       getServerSideProps,
       generateImageMetadata,
@@ -649,103 +685,6 @@ type GetPageStaticInfoParams = {
   pageType: PAGE_TYPES
 }
 
-// Match the bailout in exportAppRoute, not just the absence of static config
-// in checkExports: failed extraction and indirect exports are not proof.
-function analyzeDynamicRouteHandler(
-  ast: Module | null,
-  config: AppSegmentConfig
-): AppPageStaticInfo['dynamicRouteHandler'] {
-  if (ast?.type !== 'Module') return
-  let hasMethod = false
-  for (const node of ast.body) {
-    // Local named exports can add helpers or additional methods (e.g.
-    // OPTIONS), but cannot establish eligibility on their own. Check the
-    // public name: `export { seconds as revalidate }` changes rendering.
-    if (node.type === 'ExportNamedDeclaration') {
-      if (node.source) return
-      for (const specifier of node.specifiers) {
-        if (specifier.type !== 'ExportSpecifier') return
-        const name = (specifier.exported ?? specifier.orig).value
-        if (
-          name === 'default' ||
-          (!isHTTPMethod(name) && isReservedRouteExport(name))
-        )
-          return
-      }
-      continue
-    }
-    if (node.type !== 'ExportDeclaration') {
-      if (
-        node.type.startsWith('Export') ||
-        node.type === 'TsExportAssignment' ||
-        (node.type === 'TsImportEqualsDeclaration' && node.isExport)
-      )
-        return
-      continue
-    }
-    const decl = node.declaration
-    if (decl.type === 'FunctionDeclaration') {
-      if (!decl.body || decl.declare) return
-      const name = decl.identifier.value
-      if (isHTTPMethod(name)) hasMethod = true
-      else if (isReservedRouteExport(name)) return
-    } else if (decl.type === 'VariableDeclaration') {
-      for (const { id, init } of decl.declarations) {
-        if (id.type !== 'Identifier' || !init) return
-        const name = id.value
-        if (isHTTPMethod(name)) {
-          if (
-            decl.kind !== 'const' ||
-            (init.type !== 'ArrowFunctionExpression' &&
-              init.type !== 'FunctionExpression')
-          )
-            return
-          hasMethod = true
-        } else if (isReservedRouteExport(name)) {
-          // Only accept values already extracted and validated by the schema.
-          if (decl.kind !== 'const') return
-          if (
-            name === 'dynamic' &&
-            config.dynamic === 'force-dynamic' &&
-            init.type === 'StringLiteral'
-          )
-            continue
-          if (name === 'runtime' && config.runtime === 'nodejs') continue
-          if (name === 'maxDuration' && config.maxDuration !== undefined)
-            continue
-          if (
-            name === 'preferredRegion' &&
-            config.preferredRegion !== undefined
-          )
-            continue
-          return
-        }
-      }
-    } else {
-      return
-    }
-  }
-  if (hasMethod)
-    return config.dynamic === 'force-dynamic' ? 'force-dynamic' : 'default'
-}
-
-const reservedRouteExports = new Set<string>([
-  ...AppSegmentConfigSchemaKeys,
-  'config',
-  'generateStaticParams',
-  'unstable_paramMatching',
-  'unstable_generateParamMatching',
-  'generateImageMetadata',
-  'generateSitemaps',
-  'getStaticProps',
-  'getStaticPaths',
-  'getServerSideProps',
-])
-
-function isReservedRouteExport(name: string) {
-  return reservedRouteExports.has(name) || isHTTPMethod(name.toUpperCase())
-}
-
 export async function getAppPageStaticInfo({
   pageFilePath,
   nextConfig,
@@ -764,15 +703,8 @@ export async function getAppPageStaticInfo({
       hadUnsupportedValue: false,
     }
   }
-  const analyzeHandler =
-    !isDev &&
-    !nextConfig.cacheComponents &&
-    nextConfig.output !== 'export' &&
-    isAppRouteRoute(page) &&
-    !isMetadataRoute(page) &&
-    /(?:^|[\\/])route\.[jt]sx?$/.test(pageFilePath)
   const content = tryToReadFile(pageFilePath, !isDev)
-  if (!content || (!analyzeHandler && !PARSE_PATTERN.test(content))) {
+  if (!content || !PARSE_PATTERN.test(content)) {
     return {
       type: PAGE_TYPES.APP,
       config: undefined,
@@ -799,7 +731,19 @@ export async function getAppPageStaticInfo({
     generateSitemaps,
     exports,
     directives,
-  } = checkExports(ast, AppSegmentConfigSchemaKeys, page)
+    hasKnownHandlerExports,
+  } = checkExports(
+    ast,
+    AppSegmentConfigSchemaKeys,
+    page,
+    !isDev &&
+      !nextConfig.cacheComponents &&
+      nextConfig.output !== 'export' &&
+      isAppRouteRoute(page) &&
+      !isMetadataRoute(page) &&
+      /(?:^|[\\/])route\.[jt]sx?$/.test(pageFilePath) &&
+      !/\b(?:exports|module)\b/.test(content)
+  )
 
   const exportedConfig: Record<string, unknown> = {}
   if (exports) {
@@ -904,15 +848,25 @@ export async function getAppPageStaticInfo({
     warnAboutPreferredRegion()
   }
 
+  // Only allow validated deployment metadata and explicit force-dynamic.
+  const dynamicHandler =
+    hasKnownHandlerExports &&
+    !hadUnsupportedValue &&
+    exports &&
+    [...exports].every(
+      (key) =>
+        (key === 'maxDuration' && config.maxDuration !== undefined) ||
+        (key === 'preferredRegion' && config.preferredRegion !== undefined) ||
+        (key === 'runtime' && config.runtime === 'nodejs') ||
+        (key === 'dynamic' && config.dynamic === 'force-dynamic')
+    )
   return {
     type: PAGE_TYPES.APP,
-    dynamicRouteHandler:
-      analyzeHandler &&
-      !hadUnsupportedValue &&
-      directives?.size === 0 &&
-      !/\b(?:exports|module)\b/.test(content)
-        ? analyzeDynamicRouteHandler(ast, config)
-        : undefined,
+    dynamicRouteHandler: dynamicHandler
+      ? config.dynamic === 'force-dynamic'
+        ? 'force-dynamic'
+        : 'default'
+      : undefined,
     generateImageMetadata,
     generateSitemaps,
     config,

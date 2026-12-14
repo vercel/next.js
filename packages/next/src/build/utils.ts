@@ -927,22 +927,9 @@ export async function isPageStatic({
         httpAgentOptions,
       })
 
-      if (isNativeRoute) {
-        return {
-          isStatic: false,
-          isRoutePPREnabled: false,
-          prerenderedRoutes: undefined,
-          prerenderRouteMatchers: undefined,
-          paramMatching: undefined,
-          prerenderFallbackMode: undefined,
-          rootParamKeys: undefined,
-          appConfig: { dynamic: 'force-dynamic', revalidate: 0 },
-        }
-      }
-      if (dynamicRouteHandler) {
-        // Ordinary handlers otherwise get an export task just to return
-        // revalidate: 0. Keep the explicit dynamic setting only if declared.
-        // Module initialization (including errors) now happens at runtime.
+      // Known dynamic handlers would only export revalidate: 0. Defer their
+      // initialization (including errors) until runtime, preserving defaults.
+      if (isNativeRoute || dynamicRouteHandler) {
         return {
           isStatic: false,
           isRoutePPREnabled: false,
@@ -952,7 +939,7 @@ export async function isPageStatic({
           prerenderFallbackMode: undefined,
           rootParamKeys: undefined,
           appConfig:
-            dynamicRouteHandler === 'force-dynamic'
+            isNativeRoute || dynamicRouteHandler === 'force-dynamic'
               ? { dynamic: 'force-dynamic', revalidate: 0 }
               : { revalidate: 0 },
         }
