@@ -195,7 +195,6 @@ overrides:
   '@types/react-dom': 19.2.4
   '@types/retry': 0.12.0
   jest-snapshot: 30.0.0-alpha.6
-  '@jest/schemas@29.6.3': 30.0.0-alpha.6
   react: 19.3.0-canary-a1612768-20261130
   react-dom: 19.3.0-canary-a1612768-20261130
   react-is: 19.3.0-canary-a1612768-20261130
@@ -5006,6 +5005,14 @@ packages:
       node-notifier:
         optional: true
 
+  '@jest/schemas@29.4.3':
+    resolution: {integrity: sha512-VLYKXQmtmuEz6IxJsrZwzG9NvtkQsWNnWMsKxqWNu3+CnfzJQhp0WDDKWLVV9hLKr0l3SLLFRqcYHjhtyuDVxg==}
+    engines: {node: ^14.15.0 || ^16.10.0 || >=18.0.0}
+
+  '@jest/schemas@29.6.3':
+    resolution: {integrity: sha512-mo5j5X+jIZmJQveBKeS/clAueipV7KgiX1vMgCxam1RNYiqE1w62n0/tJJnHtjW8ZHcQco5gY85jA3mi0L+nSA==}
+    engines: {node: ^14.15.0 || ^16.10.0 || >=18.0.0}
+
   '@jest/schemas@30.0.0-alpha.6':
     resolution: {integrity: sha512-Ukr3kR/VsBq8+JHU92xArhSJeFQHVHs5T1laPO00GrrNzv3DvoHn3/EVVagGn9CHbLeAyJHXFRHYxq3+520kiA==}
     engines: {node: ^16.10.0 || ^18.12.0 || >=20.0.0}
@@ -7117,6 +7124,12 @@ packages:
     engines: {node: '>= 8.0'}
     peerDependencies:
       ajv: 4.11.8 - 6
+
+  '@sinclair/typebox@0.25.24':
+    resolution: {integrity: sha512-XJfwUVUKDHF5ugKwIcxEgc9k8b7HbznCp6eUfWgu710hMPNIO4aw4/zB5RogDQz8nd6gyCDpU9O/m6qYEWY6yQ==}
+
+  '@sinclair/typebox@0.27.12':
+    resolution: {integrity: sha512-hhyNJ+nbR6ZR7pToHvllEFun9TL0sbL+tk/ON75lo+Xas054uez98qRbsuNt7MBCyZKK4+8Yli/OAGZhmfBZ/g==}
 
   '@sinclair/typebox@0.33.22':
     resolution: {integrity: sha512-auUj4k+f4pyrIVf4GW5UKquSZFHJWri06QgARy9C0t9ZTjJLIuNIrr1yl9bWcJWJ1Gz1vOvYN1D+QPaIlNMVkQ==}
@@ -12026,7 +12039,6 @@ packages:
   glob@13.0.0:
     resolution: {integrity: sha512-tvZgpqk6fz4BaNZ66ZsRaZnbHvP/jG3uKJvAZOwEVUL4RTA5nJeeLYfyN9/VA8NX/V3IBG+hkeuGpKjvELkVhA==}
     engines: {node: 20 || >=22}
-    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   glob@7.1.6:
     resolution: {integrity: sha512-LwaxwyZ72Lk7vZINtNNrywX0ZuLyStrdDtabefZKAY5ZGJhVtgdznluResxNmPitE0SAO+O26sWTHeKSI2wMBA==}
@@ -22267,6 +22279,14 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  '@jest/schemas@29.4.3':
+    dependencies:
+      '@sinclair/typebox': 0.25.24
+
+  '@jest/schemas@29.6.3':
+    dependencies:
+      '@sinclair/typebox': 0.27.12
+
   '@jest/schemas@30.0.0-alpha.6':
     dependencies:
       '@sinclair/typebox': 0.33.22
@@ -22400,7 +22420,7 @@ snapshots:
 
   '@jest/types@29.5.0':
     dependencies:
-      '@jest/schemas': 30.0.0-alpha.6
+      '@jest/schemas': 29.4.3
       '@types/istanbul-lib-coverage': 2.0.3
       '@types/istanbul-reports': 3.0.0
       '@types/node': 20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab)
@@ -22409,7 +22429,7 @@ snapshots:
 
   '@jest/types@29.6.3':
     dependencies:
-      '@jest/schemas': 30.0.0-alpha.6
+      '@jest/schemas': 29.6.3
       '@types/istanbul-lib-coverage': 2.0.4
       '@types/istanbul-reports': 3.0.1
       '@types/node': 20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab)
@@ -24369,6 +24389,10 @@ snapshots:
       json-to-ast: 2.1.0
       jsonpointer: 4.1.0
       leven: 3.1.0
+
+  '@sinclair/typebox@0.25.24': {}
+
+  '@sinclair/typebox@0.27.12': {}
 
   '@sinclair/typebox@0.33.22': {}
 
@@ -36190,13 +36214,13 @@ snapshots:
 
   pretty-format@29.5.0:
     dependencies:
-      '@jest/schemas': 30.0.0-alpha.6
+      '@jest/schemas': 29.4.3
       ansi-styles: 5.2.0
       react-is: 19.3.0-canary-a1612768-20261130
 
   pretty-format@29.7.0:
     dependencies:
-      '@jest/schemas': 30.0.0-alpha.6
+      '@jest/schemas': 29.6.3
       ansi-styles: 5.2.0
       react-is: 19.3.0-canary-a1612768-20261130
 

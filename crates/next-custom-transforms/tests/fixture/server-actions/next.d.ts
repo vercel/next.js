@@ -11,19 +11,12 @@ declare module 'private-next-rsc-action-encryption' {
 }
 
 declare module 'private-next-rsc-server-reference' {
-  // Generated cache wrappers have no formal parameters, but forward
-  // `arguments` (including the encrypted closure) to the cache helper.
-  import type { BoundCacheResult } from 'private-next-rsc-cache-wrapper'
-  export function registerServerReference<Result>(
-    reference: () => BoundCacheResult<Result>,
-    id: string,
-    exportName: string | null
-  ): (closure: Promise<string>, ...args: unknown[]) => Promise<Result>
+  // Generated cache wrappers forward `arguments` without declaring parameters.
   export function registerServerReference<T extends (...args: any[]) => any>(
     reference: T,
     id: string,
     exportName: string | null
-  ): T
+  ): Parameters<T> extends [] ? (...args: unknown[]) => ReturnType<T> : T
 }
 
 declare module 'private-next-rsc-action-client-wrapper' {
@@ -48,18 +41,11 @@ declare module 'private-next-rsc-action-validate' {
 }
 
 declare module 'private-next-rsc-cache-wrapper' {
-  const bound: unique symbol
-  export type BoundCacheResult<Result> = Promise<Result> & {
-    readonly [bound]: true
-  }
-  export function cache<
-    N extends number,
-    TFn extends (...args: any[]) => Promise<any>,
-  >(
+  export function cache<TFn extends (...args: any[]) => Promise<any>>(
     kind: string,
     id: string,
-    boundArgsLength: N,
+    boundArgsLength: number,
     fn: TFn,
     args: unknown[]
-  ): N extends 0 ? ReturnType<TFn> : BoundCacheResult<Awaited<ReturnType<TFn>>>
+  ): Promise<any>
 }
