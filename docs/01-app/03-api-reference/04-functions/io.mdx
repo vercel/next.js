@@ -135,9 +135,9 @@ If you can reuse the timestamp, move `Date.now()` into a function with `"use cac
 
 ## How `io()` differs from `connection()`
 
-With Cache Components, both `io()` and [`connection()`](/docs/app/api-reference/functions/connection) suspend during prerendering outside a cache scope.
+`io()` works inside a [`"use cache"`](/docs/app/api-reference/directives/use-cache) scope, where it resolves immediately, so a function that calls it can run in cached and uncached code alike. Calling [`connection()`](/docs/app/api-reference/functions/connection) inside a cache scope throws an error.
 
-Prefer `io()` for synchronous reads. It resolves immediately inside a [`"use cache"`](/docs/app/api-reference/directives/use-cache) scope, so the same function can run in cached and uncached code. Use `connection()` when the code must wait for an incoming request. Calling it inside a cache scope throws.
+With Cache Components enabled, if you await either function outside a cache scope, the code that follows is excluded from every prerender, whether the prerender runs at build time or for a [prefetch](/docs/app/guides/prefetching). Prefer `io()` for synchronous reads, and reach for `connection()` only when you need to wait for a real user request.
 
 Without Cache Components, `io()` resolves immediately. Use `connection()` to defer rendering to request time.
 
