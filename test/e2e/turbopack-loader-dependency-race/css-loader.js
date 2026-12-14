@@ -5,12 +5,16 @@
 //
 // The test coordinates with the loader through a directory next to the project
 // (not an env var, since env reads are tracked as loader dependencies):
-// - `active`: after reading, write `read-<name>` and wait for `edited`
+// - `active`: after reading, write `read-<name>` and wait for `edited-<name>`.
+//   Each loader is released on its own, so this works even when the loader
+//   pool runs one loader at a time.
 // - `runs.log`: one line per loader run
 const fs = require('fs')
 const path = require('path')
 
-const SYNC_TIMEOUT_MS = 60_000
+// Longer than the test's own wait, so a stuck test fails with its message
+// first and releases the loader.
+const SYNC_TIMEOUT_MS = 120_000
 
 module.exports = function (source) {
   const callback = this.async()
@@ -42,7 +46,7 @@ module.exports = function (source) {
   fs.writeFileSync(path.join(syncDir, `read-${name}`), '')
   const deadline = Date.now() + SYNC_TIMEOUT_MS
   const interval = setInterval(() => {
-    if (fs.existsSync(path.join(syncDir, 'edited'))) {
+    if (fs.existsSync(path.join(syncDir, `edited-${name}`))) {
       clearInterval(interval)
       done()
     } else if (Date.now() > deadline) {

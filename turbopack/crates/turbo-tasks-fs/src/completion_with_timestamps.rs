@@ -16,12 +16,29 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[turbo_tasks::value(shared, cell = "new", eq = "manual")]
 #[derive(Debug)]
 pub struct CompletionWithTimestamps {
-    /// Modification time of the file when the tracking started, or `None` if it's not available
-    /// (e.g. the file doesn't exist).
-    pub mtime: Option<u64>,
+    /// Modification time of the file when the tracking started.
+    pub mtime: Mtime,
     /// When the tracking started, i.e. events before this point are not reported to readers.
     pub listen_timestamp: u64,
 }
+
+/// The modification time of a tracked file. See [`CompletionWithTimestamps::mtime`].
+#[turbo_tasks::value(shared)]
+#[derive(Hash, Clone, Copy, Debug)]
+pub enum Mtime {
+    /// The modification time, in nanoseconds since the Unix epoch.
+    Known(u64),
+    /// The file doesn't exist (or is denied), so there is nothing that could have changed.
+    NotFound,
+    /// The modification time couldn't be determined (e.g. a permission or I/O error), so the file
+    /// might have changed at any point.
+    Unknown,
+}
+
+/// Slack for the comparison of a loader's start time with modification times: the kernel can take
+/// file timestamps from a coarse clock that lags behind [`SystemTime::now`] by a few milliseconds,
+/// so a file written right after a reader started could look like it was modified before.
+const MTIME_CLOCK_SLACK_NS: u64 = 10_000_000;
 
 /// File systems store modification times with different accuracies, from nanoseconds (e.g. ext4,
 /// APFS) over 100ns (NTFS) to whole seconds (e.g. HFS+, ext3) or even two seconds (FAT). They
@@ -49,14 +66,25 @@ impl CompletionWithTimestamps {
     /// The latest point in time at which a change of the file might have gone unnoticed by readers:
     /// a change is only unnoticed if it happened before the tracking started, and it can't have
     /// happened after the (rounded up) modification time.
+    ///
+    /// The modification time is extended by [`MTIME_CLOCK_SLACK_NS`] to account for coarse file
+    /// system clocks. The tracking start isn't, so a reader that started after the tracking (e.g.
+    /// a re-run) is never affected.
     pub fn latest_untracked_change(&self) -> Option<u64> {
-        self.mtime
-            .map(|mtime| self.listen_timestamp.min(round_to_accuracy(mtime)))
+        match self.mtime {
+            Mtime::Known(mtime) => Some(
+                self.listen_timestamp
+                    .min(round_to_accuracy(mtime).saturating_add(MTIME_CLOCK_SLACK_NS)),
+            ),
+            Mtime::NotFound => None,
+            Mtime::Unknown => Some(self.listen_timestamp),
+        }
     }
 
     /// Whether the file might have been changed at or after `started` without the reader having
     /// been subscribed to that change. That is the case if the tracking only started after
-    /// `started` and the file was (possibly) modified after `started`.
+    /// `started` and the file was (possibly) modified after `started`, or its modification time is
+    /// unknown.
     ///
     /// This is a heuristic based on modification times: tools that set modification times to the
     /// past or clocks that are out of sync aren't detected.
@@ -104,7 +132,7 @@ mod tests {
 
     fn completion(mtime: Option<u64>, listen_timestamp: u64) -> CompletionWithTimestamps {
         CompletionWithTimestamps {
-            mtime,
+            mtime: mtime.map_or(Mtime::NotFound, Mtime::Known),
             listen_timestamp,
         }
     }
@@ -132,8 +160,25 @@ mod tests {
     fn old_file_did_not_change() {
         let started = 1_000 * S + 500 * MS + 3;
         assert!(!completion(Some(10 * S + 1), started + 1).may_have_changed_since(started));
-        // Just before the start, with nanosecond accuracy.
-        assert!(!completion(Some(started - 1), started + 1).may_have_changed_since(started));
+        // Before the start (and the clock slack), with nanosecond accuracy.
+        assert!(!completion(Some(started - 20 * MS), started + 1).may_have_changed_since(started));
+    }
+
+    #[test]
+    fn mtime_within_the_clock_slack_changed() {
+        // A coarse kernel clock can report a write right after the start as slightly before it.
+        let started = 1_000 * S + 500 * MS + 3;
+        assert!(completion(Some(started - 5 * MS), started + 1).may_have_changed_since(started));
+        assert!(!completion(Some(started - 11 * MS), started + 1).may_have_changed_since(started));
+    }
+
+    #[test]
+    fn clock_slack_does_not_apply_to_the_tracking_start() {
+        // The slack must not affect readers that started after the tracking, otherwise a re-run
+        // could be invalidated again.
+        let started = 1_000 * S + 500 * MS + 3;
+        assert!(!completion(Some(started + 1), started - 1).may_have_changed_since(started));
+        assert!(!completion(Some(started - 5 * MS), started - 1).may_have_changed_since(started));
     }
 
     #[test]
@@ -164,8 +209,19 @@ mod tests {
     }
 
     #[test]
-    fn missing_mtime_did_not_change() {
+    fn missing_file_did_not_change() {
         assert!(!completion(None, 2_000 * S).may_have_changed_since(1_000 * S));
+    }
+
+    #[test]
+    fn unknown_mtime_might_have_changed() {
+        let unknown = |listen_timestamp| CompletionWithTimestamps {
+            mtime: Mtime::Unknown,
+            listen_timestamp,
+        };
+        assert!(unknown(2_000 * S).may_have_changed_since(1_000 * S));
+        // Still converges: a reader that started after the tracking isn't affected.
+        assert!(!unknown(1_000 * S).may_have_changed_since(2_000 * S));
     }
 
     #[test]

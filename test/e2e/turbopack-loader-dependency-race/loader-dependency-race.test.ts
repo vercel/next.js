@@ -13,6 +13,8 @@ import path from 'path'
 // @force-gate turbopack
 // @force-gate start
 describe('turbopack-loader-dependency-race', () => {
+  // Each test runs two builds, which takes longer than the default timeout on
+  // slow machines.
   const { next } = nextTestSetup({
     files: __dirname,
     skipStart: true,
@@ -86,24 +88,42 @@ describe('turbopack-loader-dependency-race', () => {
     const racingBuild = build()
     let coordinationError: unknown
     try {
-      // Both loaders have read their sidecar and wait before reporting it.
-      await retry(
-        async () => {
-          await fs.access(path.join(syncDir(), 'read-dep'))
-          await fs.access(path.join(syncDir(), 'read-ctx'))
-        },
-        60_000,
-        100
-      )
-      for (const [name, file] of Object.entries(sidecars)) {
-        await fs.writeFile(file(), `.${name}-edited { color: green; }\n`)
+      // Each loader has read its sidecar and waits before reporting it. Handle
+      // them one at a time, in the order they get there, since the loader pool
+      // might only run one of them at a time.
+      const pending = new Set<keyof typeof sidecars>(['dep', 'ctx'])
+      while (pending.size > 0) {
+        const name = await retry(
+          async () => {
+            for (const candidate of pending) {
+              const read = await fs
+                .access(path.join(syncDir(), `read-${candidate}`))
+                .then(() => true)
+                .catch(() => false)
+              if (read) return candidate
+            }
+            throw new Error(
+              `Expected the loaders for ${[...pending].join(', ')} to pause after reading their sidecar`
+            )
+          },
+          60_000,
+          100
+        )
+        await fs.writeFile(
+          sidecars[name](),
+          `.${name}-edited { color: green; }\n`
+        )
+        await fs.writeFile(path.join(syncDir(), `edited-${name}`), '')
+        pending.delete(name)
       }
     } catch (error) {
       coordinationError = error
     }
-    // Never leave the build paused, even if waiting or editing failed.
-    await fs.writeFile(path.join(syncDir(), 'edited'), '')
     if (coordinationError) {
+      // Never leave the build paused.
+      for (const name of Object.keys(sidecars)) {
+        await fs.writeFile(path.join(syncDir(), `edited-${name}`), '')
+      }
       await racingBuild.catch(() => {})
       throw coordinationError
     }
@@ -131,7 +151,7 @@ describe('turbopack-loader-dependency-race', () => {
       racingBuild: { dep: ['.dep-edited'], ctx: ['.ctx-edited'] },
       warmBuild: { dep: ['.dep-edited'], ctx: ['.ctx-edited'] },
     })
-  })
+  }, 180_000)
 
   it('runs a loader with unchanged dependencies once and caches it', async () => {
     await reset()
@@ -147,5 +167,23 @@ describe('turbopack-loader-dependency-race', () => {
     css = await emittedCss()
     expect(css).toContain('.dep-initial')
     expect(css).toContain('.ctx-initial')
-  })
+  }, 180_000)
+
+  it('does not re-run a loader when only the mtimes of its dependencies changed', async () => {
+    await reset()
+
+    await build()
+    expect(await loaderRuns()).toEqual({ dep: 1, ctx: 1 })
+    const coldCss = await emittedCss()
+
+    // Like a fresh clone: same content, new mtimes.
+    const now = new Date()
+    for (const file of Object.values(sidecars)) {
+      await fs.utimes(file(), now, now)
+    }
+
+    await build()
+    expect(await loaderRuns()).toEqual({ dep: 0, ctx: 0 })
+    expect(await emittedCss()).toBe(coldCss)
+  }, 180_000)
 })
