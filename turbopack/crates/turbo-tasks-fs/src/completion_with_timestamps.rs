@@ -15,10 +15,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// a fresh git clone) doesn't invalidate readers.
 ///
 /// Cells are never considered equal (`cell = "new"`, like [`Completion`][turbo_tasks::Completion]):
-/// every execution of the tracking task invalidates its readers. That task only executes again when
-/// the content changed, and the aggregated timestamp can stay the same in that case (e.g. when a
-/// tool like `cp -p` restored the previous modification time), so comparing values could hide a
-/// content change.
+/// every execution of the tracking task invalidates its readers. A content change re-executes the
+/// tracking task, but the aggregated timestamp can stay the same (e.g. when a tool like `cp -p`
+/// restored the previous modification time), so comparing values could hide that change. A changed
+/// modification time alone doesn't invalidate the tracking task through its content subscription.
 ///
 /// All timestamps are nanoseconds since the Unix epoch.
 #[turbo_tasks::value(shared, cell = "new")]
