@@ -312,7 +312,8 @@ impl InProgressCellState {
 /// higher of the current and the requested base. If that base is below `LEAF_NUMBER` but the sum
 /// reaches it, `base` is raised to `LEAF_NUMBER` and the target becomes `LEAF_NUMBER + distance`
 /// (saturating). `effective` is raised to the target when that is higher, and is never lowered.
-/// `effective` determines whether the task is a leaf, an aggregating node, or a root node.
+/// `effective` determines whether the task is a leaf, an aggregating node, or a root node. The rule
+/// is implemented by `update_aggregation_number` in `backend::operation::aggregation_update`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Encode, Decode)]
 pub struct AggregationNumber {
     pub base: u32,
