@@ -17,7 +17,8 @@
   ],
   "main": "next-swc.linux-arm64-musl.node",
   "files": [
-    "next-swc.linux-arm64-musl.node"
+    "next-swc.linux-arm64-musl.node",
+    "switchyard-linux-arm64"
   ],
   "license": "MIT",
   "engines": {

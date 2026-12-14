@@ -1,7 +1,7 @@
 use std::cmp::max;
 
 use turbo_tasks::{
-    DynTaskInputs, RawVc, TaskId, backend::CachedTaskType, macro_helpers::NativeFunction,
+    DynTaskInputs, RawVc, TaskId, cached_task_type::CachedTaskType, macro_helpers::NativeFunction,
 };
 use turbo_tasks_hash::Xxh3Hash64Hasher;
 

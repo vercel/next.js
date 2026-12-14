@@ -11,6 +11,7 @@ import type {
   DevValidationWorkerResult,
 } from '../app-render/dev-validation-worker-globals'
 
+import { realpathSync } from 'fs'
 import { Worker } from '../../lib/worker/index'
 import { setDevValidationWorker } from '../app-render/dev-validation-worker-globals'
 import { onCacheInvalidation } from './require-cache'
@@ -81,6 +82,14 @@ export function dropDevValidationWorker(): void {
  */
 export function installDevValidationWorker(options: InstallOptions): void {
   const { distDir, buildId, deploymentId, nextConfig } = options
+
+  // Stack frames carry resolved paths, so the worker's source-map lookups
+  // compare against the resolved `distDir` (the project may sit behind a
+  // symlink).
+  let canonicalDistDir = distDir
+  try {
+    canonicalDistDir = realpathSync(distDir)
+  } catch {}
 
   // A single worker, not a pool. Validation for one navigation runs its depth
   // loop sequentially, and a newer navigation supersedes the previous one
@@ -216,6 +225,7 @@ export function installDevValidationWorker(options: InstallOptions): void {
       ...snapshot,
       captureLocalSpans: captureOptions?.captureLocalSpans ?? false,
       distDir,
+      canonicalDistDir,
       buildId,
       deploymentId,
       nextConfigSerializable: {

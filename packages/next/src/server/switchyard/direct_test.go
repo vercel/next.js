@@ -70,7 +70,7 @@ func startDirect(t *testing.T, worker http.HandlerFunc) *directFixture {
 	public := ln.Addr().(*net.TCPAddr)
 	fx.switchyard = newSwitchyard(newProxy(node.Listener.Addr().String(), public, 4*time.Second, testToken), public, 4*time.Second)
 	srv := newServer(fx.switchyard, 4*time.Second, time.Minute, time.Minute, 16<<10)
-	go srv.Serve(ln)
+	go srv.Serve(clientSocketListener{ln})
 	t.Cleanup(func() { srv.Close() })
 	fx.addr = ln.Addr().String()
 
