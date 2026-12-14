@@ -1,10 +1,32 @@
 import { nextTestSetup } from 'e2e-utils'
-import { retry } from 'next-test-utils'
+import { gate, retry } from 'next-test-utils'
+import {
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
 
 describe('webpack-loader-file-dependencies', () => {
+  const externalDependencyDirectory = mkdtempSync(
+    join(realpathSync(tmpdir()), 'loader-build-dependency-')
+  )
+  const externalLoader = join(externalDependencyDirectory, 'loader.js')
+  const externalLoaderSource = readFileSync(
+    join(__dirname, 'leaf-loader.js'),
+    'utf8'
+  )
+  writeFileSync(externalLoader, externalLoaderSource)
+
   const { next } = nextTestSetup({
     files: __dirname,
     env: {
+      // Do not let optional loader dependencies resolve from the repository's pnpm installation.
+      NODE_PATH: '',
+      EXTERNAL_LOADER: externalLoader,
       TURBO_ENGINE_IGNORE_DIRTY: '1',
       TURBO_ENGINE_SNAPSHOT_IDLE_TIMEOUT_MILLIS: '0',
       TURBO_ENGINE_SNAPSHOT_MIN_ACTIVE_TIME_MILLIS: '0',
@@ -15,6 +37,7 @@ describe('webpack-loader-file-dependencies', () => {
       'build-dependency-esm-package': 'file:./build-dependency-esm-package',
       'build-dependency-package': 'file:./build-dependency-package',
       'directory-only-package': 'file:./directory-only-package',
+      'test-resolution-loader': 'file:./resolution-loader',
       postcss: '8.5.28',
       'postcss-loader': '8.2.1',
       stylus: '0.64.0',
@@ -22,9 +45,52 @@ describe('webpack-loader-file-dependencies', () => {
     },
   })
 
+  afterAll(() => {
+    rmSync(externalDependencyDirectory, { recursive: true, force: true })
+  })
+
   // The harness stops with SIGKILL by default, which can exit before the persistent cache is
   // written, so a restart would recompile instead of restoring cached results.
   const stop = () => next.stop('SIGTERM')
+
+  it('preserves persistent caching for loaders without cached CommonJS children', async () => {
+    const $ = await next.render$('/cache')
+    const initial = $('p').text()
+    expect(initial).toMatch(/^cacheable-\d+$/)
+    await stop()
+    await next.start()
+    const $2 = await next.render$('/cache')
+    if (await gate('turbopack')) {
+      expect($2('p').text()).toBe(initial)
+    } else {
+      // This fixture only enables persistent caching for Turbopack.
+      expect($2('p').text()).not.toBe(initial)
+    }
+  })
+
+  it('resolves loader packages with active Node export conditions', async () => {
+    const $ = await next.render$('/')
+    expect($('p').text()).toContain('build dependency: build-one')
+  })
+
+  it('loads an absolute loader outside configured roots without reusing stale results across restarts', async () => {
+    const $ = await next.render$('/external-loader')
+    expect($('p').text()).toMatch(/^external-loader-\d+$/)
+    await stop()
+    writeFileSync(
+      externalLoader,
+      externalLoaderSource.replace('Date.now()', "'updated'")
+    )
+    try {
+      await next.start()
+      const $ = await next.render$('/external-loader')
+      expect($('p').text()).toBe('external-loader-updated')
+    } finally {
+      await stop()
+      writeFileSync(externalLoader, externalLoaderSource)
+      await next.start()
+    }
+  })
 
   it('should update when the dependency file changes', async () => {
     const $ = await next.render$('/')

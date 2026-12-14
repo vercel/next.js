@@ -1,4 +1,7 @@
-use std::{mem::take, path::Path};
+use std::{
+    mem::take,
+    path::{Component, Path},
+};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -25,6 +28,7 @@ use turbo_tasks_fs::{
     rope::Rope,
     to_sys_path,
 };
+use turbo_unix_path::sys_to_unix;
 use turbopack_core::{
     asset::{Asset, AssetContent},
     changed::any_source_content_changed_of_module,
@@ -265,11 +269,28 @@ async fn webpack_loaders_executor(
     ))
 }
 
-async fn loader_path(cwd: &FileSystemPath, path: &str) -> Result<FileSystemPath> {
+fn is_absolute_path(path: &str) -> bool {
+    let path = Path::new(path);
+    path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_)))
+}
+
+async fn try_loader_path(cwd: &FileSystemPath, path: &str) -> Result<Option<FileSystemPath>> {
+    // Join relative paths lexically. Reading the filesystem would make the calling task depend on
+    // the project's location, which breaks reusing the persistent cache after moving the project.
+    if !is_absolute_path(path)
+        && let Some(path) = cwd.try_join(&sys_to_unix(path))
+    {
+        return Ok(Some(path));
+    }
     let fs = ResolvedVc::try_downcast_type::<DiskFileSystem>(cwd.fs)
         .context("webpack loader working directory must be on a disk filesystem")?;
     fs.await?
         .try_from_sys_path_across_roots(fs, Path::new(path), cwd)
+        .await
+}
+
+async fn loader_path(cwd: &FileSystemPath, path: &str) -> Result<FileSystemPath> {
+    try_loader_path(cwd, path)
         .await?
         .with_context(|| format!("webpack loader path {path:?} is outside configured roots"))
 }
@@ -326,6 +347,31 @@ async fn track_loader_directory_read(path: FileSystemPath, recursive: bool) -> R
     Ok(())
 }
 
+async fn build_dependency_path(
+    cwd: &FileSystemPath,
+    path: &RcStr,
+) -> Result<Option<FileSystemPath>> {
+    let path = try_loader_path(cwd, path).await?;
+    if path.is_none() {
+        Completion::session_dependent().await?;
+    }
+    Ok(path)
+}
+
+async fn build_dependency_paths(
+    cwd: &FileSystemPath,
+    paths: &[RcStr],
+) -> Result<Vec<FileSystemPath>> {
+    Ok(paths
+        .iter()
+        .map(|path| build_dependency_path(cwd, path))
+        .try_join()
+        .await?
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
 /// Resolves `path`'s realpath while tracking every followed symlink. Marks the task
 /// session-dependent if a symlink leaves the configured roots so its target can't be watched.
 async fn resolve_tracked_realpath(path: &FileSystemPath) -> Result<Option<FileSystemPath>> {
@@ -342,6 +388,19 @@ async fn resolve_tracked_realpath(path: &FileSystemPath) -> Result<Option<FileSy
             Ok(None)
         }
     }
+}
+
+#[turbo_tasks::function]
+async fn build_file_changed(path: FileSystemPath) -> Result<Vc<Completion>> {
+    if let Some(path) = resolve_tracked_realpath(&path).await?
+        && matches!(
+            &*path.get_type().await?,
+            FileSystemEntryType::File | FileSystemEntryType::NotFound
+        )
+    {
+        path.read().await?;
+    }
+    Ok(Completion::new())
 }
 
 // TODO: This creates a task that's keyed on the list of file paths, which might churn through tasks
@@ -422,6 +481,107 @@ async fn loaders_changed(
         .await?;
 
     Ok(Vc::<Completions>::cell(completions).completed())
+}
+
+async fn resolve_matches_expected(
+    lookup_path: FileSystemPath,
+    request: Vc<Request>,
+    options: Vc<ResolveOptions>,
+    expected_path: &FileSystemPath,
+) -> Result<bool> {
+    let result = resolve(lookup_path, ReferenceType::Undefined, request, options).await?;
+    for source in result.primary_sources() {
+        if source.ident().await?.path == *expected_path {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+async fn track_loader_resolution(
+    cwd: &FileSystemPath,
+    lookup_paths: &[RcStr],
+    request: &RcStr,
+    resolved_path: &RcStr,
+) -> Result<()> {
+    let Some(expected_path) = build_dependency_path(cwd, resolved_path).await? else {
+        return Ok(());
+    };
+    let Some(expected_realpath) = resolve_tracked_realpath(&expected_path).await? else {
+        return Ok(());
+    };
+
+    let (paths, parsed_request) = if is_absolute_path(request) {
+        let Some(path) = build_dependency_path(cwd, request).await? else {
+            return Ok(());
+        };
+        let parent = path.parent();
+        let relative = parent
+            .get_relative_request_to(&path)
+            .context("loader path must be on its parent's filesystem")?;
+        (
+            vec![parent],
+            Request::relative(
+                Pattern::Constant(relative),
+                RcStr::default(),
+                RcStr::default(),
+                false,
+            ),
+        )
+    } else {
+        let paths = build_dependency_paths(cwd, lookup_paths).await?;
+        (
+            paths,
+            Request::parse(Pattern::Constant(RcStr::from(sys_to_unix(request)))),
+        )
+    };
+
+    let options = loader_resolve_options();
+    for path in paths {
+        if resolve_matches_expected(path, parsed_request, options, &expected_realpath).await? {
+            return Ok(());
+        }
+    }
+    // Node resolved the loader outside the modeled lookup paths (e.g. via `NODE_PATH`).
+    Completion::session_dependent().await?;
+    Ok(())
+}
+
+/// Tracks the build dependencies a loader evaluation reported. Paths are relative to `cwd` or
+/// absolute; webpack loaders report them relative so they stay valid task inputs across machines.
+#[turbo_tasks::function]
+async fn build_dependencies_changed(
+    cwd: FileSystemPath,
+    tracing_context: Vc<Box<dyn AssetContext>>,
+    file_paths: Vec<RcStr>,
+    module_paths: Vec<RcStr>,
+) -> Result<Vc<Completion>> {
+    let files = async {
+        build_dependency_paths(&cwd, &file_paths)
+            .await?
+            .into_iter()
+            .map(async |path| {
+                build_file_changed(path).await?;
+                Ok::<_, anyhow::Error>(())
+            })
+            .try_join()
+            .await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let modules = async {
+        build_dependency_paths(&cwd, &module_paths)
+            .await?
+            .into_iter()
+            .map(async |path| {
+                build_module_changed(tracing_context, path).await?;
+                Ok::<_, anyhow::Error>(())
+            })
+            .try_join()
+            .await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    try_join!(files, modules)?;
+    Ok(Completion::new())
 }
 
 #[turbo_tasks::function]
@@ -780,7 +940,11 @@ pub(super) enum InfoMessage {
         #[serde(default)]
         build_dependency_requests: Vec<(RcStr, bool)>,
         #[serde(default)]
+        loaded_build_file_paths: Vec<RcStr>,
+        #[serde(default)]
         build_module_paths: Vec<RcStr>,
+        #[serde(default)]
+        loader_resolutions: Vec<(Vec<RcStr>, RcStr, RcStr)>,
     },
     EmittedError {
         severity: IssueSeverity,
@@ -966,11 +1130,22 @@ impl EvaluateContext for WebpackLoaderContext {
                 directories,
                 build_file_paths,
                 build_dependency_requests,
+                loaded_build_file_paths,
                 build_module_paths,
+                loader_resolutions,
             } => {
                 // We only process these dependencies to help with tracking, so if it is disabled
                 // dont bother.
                 if turbo_tasks::turbo_tasks().is_tracking_dependencies() {
+                    // Canonicalize dependency sets so their ordering does not create new task keys.
+                    let normalize = |mut paths: Vec<RcStr>| {
+                        paths.sort_unstable();
+                        paths.dedup();
+                        paths
+                    };
+                    let loaded_build_file_paths = normalize(loaded_build_file_paths);
+                    let build_module_paths = normalize(build_module_paths);
+
                     // Track dependencies of the loader task
                     // TODO: Because these are reported _after_ the loader actually read the
                     // dependency there is a race condition where we may miss
@@ -988,30 +1163,30 @@ impl EvaluateContext for WebpackLoaderContext {
                         .try_join();
                     let build_file_subscriptions = async {
                         if !build_file_paths.is_empty() {
-                            // Resolve to `FileSystemPath`s before calling the task: system paths
-                            // aren't valid task inputs, as they aren't portable across machines.
-                            let build_file_paths = build_file_paths
-                                .iter()
-                                .map(|p| loader_path(&self.cwd, p))
-                                .try_join()
-                                .await?;
+                            let build_file_paths =
+                                build_dependency_paths(&self.cwd, &build_file_paths).await?;
                             build_files_changed(build_file_paths, *self.context_source_for_issue)
                                 .await?;
                         }
                         Ok::<_, anyhow::Error>(())
                     };
-                    let build_module_subscriptions = async {
-                        if !build_module_paths.is_empty() {
-                            build_module_paths
-                                .iter()
-                                .map(async |p| {
-                                    let path = loader_path(&self.cwd, p).await?;
-                                    build_module_changed(*self.build_dependency_context, path)
-                                        .await?;
-                                    Ok::<_, anyhow::Error>(())
-                                })
-                                .try_join()
-                                .await?;
+                    let loader_resolution_subscriptions = loader_resolutions
+                        .iter()
+                        .map(|(lookup_paths, request, resolved_path)| {
+                            track_loader_resolution(&self.cwd, lookup_paths, request, resolved_path)
+                        })
+                        .try_join();
+                    // Transforms by the same loaders report the same build dependencies, so they
+                    // share one task instead of each converting every path.
+                    let build_dependency_subscriptions = async {
+                        if !loaded_build_file_paths.is_empty() || !build_module_paths.is_empty() {
+                            build_dependencies_changed(
+                                self.cwd.clone(),
+                                *self.build_dependency_context,
+                                loaded_build_file_paths,
+                                build_module_paths,
+                            )
+                            .await?;
                         }
                         Ok::<_, anyhow::Error>(())
                     };
@@ -1040,7 +1215,8 @@ impl EvaluateContext for WebpackLoaderContext {
                         env_subscriptions,
                         file_subscriptions,
                         build_file_subscriptions,
-                        build_module_subscriptions,
+                        loader_resolution_subscriptions,
+                        build_dependency_subscriptions,
                         build_dependency_request_subscriptions,
                         directory_subscriptions
                     )?;
@@ -1300,6 +1476,36 @@ impl EvaluateContext for WebpackLoaderContext {
         }
         Ok(())
     }
+}
+
+/// Resolve options for tracking webpack loader resolution. Node chooses the file using its active
+/// conditions and runtime flags; clearing conditions to `Unknown` tracks all conditional branches
+/// so changing exports invalidates the evaluation without reproducing Node's version-dependent
+/// condition set.
+#[turbo_tasks::function]
+async fn loader_resolve_options() -> Result<Vc<ResolveOptions>> {
+    let mut options = node_cjs_resolve_options().owned().await?;
+    for field in &mut options.into_package {
+        if let ResolveIntoPackage::ExportsField {
+            conditions,
+            unspecified_conditions,
+        } = field
+        {
+            conditions.clear();
+            *unspecified_conditions = ConditionValue::Unknown;
+        }
+    }
+    for field in &mut options.in_package {
+        if let ResolveInPackage::ImportsField {
+            conditions,
+            unspecified_conditions,
+        } = field
+        {
+            conditions.clear();
+            *unspecified_conditions = ConditionValue::Unknown;
+        }
+    }
+    Ok(options.cell())
 }
 
 #[turbo_tasks::function]
