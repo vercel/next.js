@@ -354,4 +354,69 @@ describe('instant-navigation-testing-api', () => {
     )
     expect(new URL(page.url()).pathname).toBe('/target-page')
   })
+
+  it('fully renders the page a Server Action redirects to inside instant()', async () => {
+    const page = await openPage(next, '/server-action-page')
+    await page
+      .locator('[data-testid="server-action-title"]')
+      .waitFor({ state: 'visible' })
+
+    const redirectTargetContent = page.locator(
+      '[data-testid="redirect-target-content"]'
+    )
+
+    await instant(page, async () => {
+      const actionResponse = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'POST' &&
+          response.request().headers()['next-action'] !== undefined
+      )
+      await page.click('#submit-redirect-action')
+
+      const response = await actionResponse
+      expect((await response.request().allHeaders())['cookie']).toContain(
+        'next-instant-navigation-testing='
+      )
+      expect(response.headers()['x-action-redirect']).toContain(
+        '/server-action-page/redirect-target'
+      )
+      expect(response.headers()['content-type']).toContain('text/x-component')
+
+      // The action handler renders the redirect target with a server-side
+      // request that forwards the action request's cookies, the instant
+      // testing cookie included. That inner request must not be treated as a
+      // test render: the action response holds the fully rendered page, with
+      // the content that reads the cookie, not only its static shell.
+      expect(await response.text()).toContain(
+        'Redirect target content (instant cookie: forwarded)'
+      )
+
+      // The client navigates with the page from the action response instead
+      // of fetching it again, so the redirect target is shown in full while
+      // the lock is still held, not stuck on its fallback.
+      await page
+        .locator('[data-testid="redirect-target-title"]')
+        .waitFor({ state: 'visible' })
+      await redirectTargetContent.waitFor({ state: 'visible' })
+      expect(await redirectTargetContent.textContent()).toBe(
+        'Redirect target content (instant cookie: forwarded)'
+      )
+      expect(
+        await page.locator('[data-testid="redirect-target-fallback"]').count()
+      ).toBe(0)
+      expect(new URL(page.url()).pathname).toBe(
+        '/server-action-page/redirect-target'
+      )
+    })
+
+    // Releasing the lock keeps the page as it is, without a hard reload.
+    await redirectTargetContent.waitFor({ state: 'visible' })
+    expect(
+      await page.locator('[data-testid="redirect-target-fallback"]').count()
+    ).toBe(0)
+    expect(navigationRequests).toEqual(['/server-action-page'])
+    expect(new URL(page.url()).pathname).toBe(
+      '/server-action-page/redirect-target'
+    )
+  })
 })
