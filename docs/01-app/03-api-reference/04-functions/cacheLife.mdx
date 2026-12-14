@@ -261,6 +261,8 @@ Calling a revalidation function from a Server Action can clear client cache entr
 - [`refresh`](/docs/app/api-reference/functions/refresh) clears the pages kept for back/forward navigation, and keeps other prefetched routes.
 - `revalidateTag` with a cache profile that resolves to a nonzero `expire` value, such as `'max'`, leaves the client cache unchanged.
 
+None of these functions clear the browser's HTTP cache. The `revalidate` and `expire` values of a prerendered route set the `Cache-Control` header of its document, navigation, and prefetch responses to `s-maxage=<revalidate>, stale-while-revalidate=<expire - revalidate>`. Browsers that support `stale-while-revalidate`, such as Chrome and Firefox, can answer the next prefetch of that route with the response they stored before the invalidation. See [Browser HTTP cache](/docs/app/api-reference/functions/updateTag#browser-http-cache).
+
 > **Good to know**: The `stale` property in `cacheLife` differs from [`staleTimes`](/docs/app/api-reference/config/next-config-js/staleTimes). While `staleTimes` is a global setting affecting all routes, `cacheLife` allows per-function or per-route configuration. Updating `staleTimes.static` also updates the `stale` value of the `default` cache profile.
 
 ### Prerendering behavior

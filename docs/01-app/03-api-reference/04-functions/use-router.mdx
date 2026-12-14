@@ -131,6 +131,7 @@ An opaque string identifier scoped to the current route segment. It changes when
 > - You must not send untrusted or unsanitized URLs to `router.push` or `router.replace`, as this can open your site to cross-site scripting (XSS) vulnerabilities. For example, `javascript:` URLs sent to `router.push` or `router.replace` will be executed in the context of your page.
 > - The `<Link>` component automatically prefetch routes as they become visible in the viewport.
 > - `refresh()` could re-produce the same result if fetch requests are cached. Other Request-time APIs like `cookies` and `headers` could also change the response.
+> - `refresh()` requests the route with the browser's default HTTP cache mode, and repeated refreshes of a route use the same URL. For a prerendered route whose cached data has a `revalidate` time, a browser that supports `stale-while-revalidate`, such as Chrome or Firefox, can answer a refresh with the response it stored on an earlier refresh and update that copy in the background. A change made since then shows on the following refresh. Links that `refresh()` prefetches again can be answered from the HTTP cache the same way. See [Browser HTTP cache](/docs/app/api-reference/functions/updateTag#browser-http-cache).
 > - The `onInvalidate` callback is called at most once per prefetch request. It signals when you may want to trigger a new prefetch for updated route data.
 
 ### Migrating from `next/router`

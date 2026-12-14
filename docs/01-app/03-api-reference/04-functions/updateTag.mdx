@@ -13,7 +13,7 @@ This function is designed for **read-your-own-writes** scenarios, where a user m
 
 If you need to invalidate cache tags in Route Handlers or other contexts, use [`revalidateTag`](/docs/app/api-reference/functions/revalidateTag) instead.
 
-> **Good to know**: `updateTag` immediately expires the cached data for the specified tag. The next request will wait to fetch fresh data rather than serving stale content from the cache, ensuring users see their changes immediately.
+> **Good to know**: `updateTag` immediately expires the cached data for the specified tag. The next request that reaches the server waits to fetch fresh data rather than serving stale content from the server cache. Responses the browser stored before the change are a separate cache, see [Browser HTTP cache](#browser-http-cache).
 
 ## Client cache behavior
 
@@ -22,6 +22,14 @@ When a Server Action calls `updateTag`, Next.js re-renders the current route and
 The client uses the action's response to re-render the current route and clears every prefetched route and the route data kept for back/forward navigation, not only routes that use the tag. Eligible visible links may prefetch again as a result. Pages preserved by [Activity](/docs/app/api-reference/config/next-config-js/cacheComponents#navigation-with-activity) stay mounted and keep their React state. Their server data refreshes when you navigate back to them.
 
 [`revalidateTag`](/docs/app/api-reference/functions/revalidateTag) has the same effects in a Server Action when its profile resolves to `expire: 0`. That covers `{ expire: 0 }`, a named profile with `expire: 0`, and the deprecated single-argument form. With a nonzero `expire`, such as `'max'`, it marks tagged data as stale and skips the re-render and the client cache clearing. Other calls in the action, such as [`refresh`](/docs/app/api-reference/functions/refresh), can still trigger a re-render.
+
+### Browser HTTP cache
+
+Clearing prefetched routes does not clear the browser's HTTP cache. A route whose cached data is prerendered with a `revalidate` time, such as `cacheLife('max')`, sends its prefetch and navigation responses with `Cache-Control: s-maxage=<revalidate>, stale-while-revalidate=<expire - revalidate>` and no `max-age`. Browsers that support `stale-while-revalidate` in their own cache, such as Chrome and Firefox, treat a stored copy of such a response as stale right away and serve it while they revalidate in the background.
+
+When a link prefetches that route again after the Server Action, the browser can answer the prefetch with the response it stored before the change. A navigation through that link then shows the earlier content, and the next prefetch of the route shows the change.
+
+The current route is not affected, because it re-renders from the action's response. Cached data that is left out of the prerender is not affected either, such as data with a `stale` time under 30 seconds (see [`cacheLife` prerendering behavior](/docs/app/api-reference/functions/cacheLife#prerendering-behavior)).
 
 ## Parameters
 
@@ -61,7 +69,7 @@ While both `updateTag` and `revalidateTag` invalidate cached data, they serve di
 
 - **`updateTag`**:
   - Can only be used in Server Actions
-  - Next request waits for fresh data (no stale content served)
+  - Next request that reaches the server waits for fresh data (no stale content served from the server cache)
   - Designed for read-your-own-writes scenarios
 
 - **`revalidateTag`**:
