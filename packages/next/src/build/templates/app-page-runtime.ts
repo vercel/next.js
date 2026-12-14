@@ -608,10 +608,10 @@ export function createAppPageEntrypoint({
     const isDebugStaticShell: boolean =
       (hasDebugStaticShellQuery || isInstantNavigationTest) && isPPREnabled
 
-    // We should enable debugging dynamic accesses when the static shell
-    // debugging has been enabled and we're also in development mode.
+    // The instant navigation cookie requests the static shell. Only the
+    // explicit debug query should also collect and print dynamic API stacks.
     const isDebugDynamicAccesses =
-      isDebugStaticShell && routeModule.isDev === true
+      hasDebugStaticShellQuery && routeModule.isDev === true
 
     const isDebugFallbackShell = hasDebugFallbackShellQuery && isPPREnabled
     const isDebugPrerender =
