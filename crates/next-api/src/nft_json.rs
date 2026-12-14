@@ -39,9 +39,10 @@ pub struct NftJsonAsset {
     additional_assets: Vec<ResolvedVc<Box<dyn OutputAsset>>>,
     // The page name, e.g. `pages/index` or `app/route1`
     page_name: Option<RcStr>,
-    /// The path of the per-route prerender manifest the route module loads at runtime, relative to
-    /// `.next/server`. See [`app_prerender_manifest_path`].
-    prerender_manifest_path: Option<RcStr>,
+    /// The path of a manifest the entry loads at runtime, relative to `.next/server`, that is
+    /// written after the NFT file: the per-route prerender manifest for a route module (see
+    /// [`app_prerender_manifest_path`]), or `preview-props.json` for the Node.js proxy.
+    unhashed_manifest_path: Option<RcStr>,
 
     traced_files: ResolvedVc<EndpointTraceResult>,
 }
@@ -52,7 +53,7 @@ impl NftJsonAsset {
     pub fn new(
         project: ResolvedVc<Project>,
         page_name: Option<RcStr>,
-        prerender_manifest_path: Option<RcStr>,
+        unhashed_manifest_path: Option<RcStr>,
         chunk: ResolvedVc<Box<dyn OutputAsset>>,
         additional_assets: Vec<ResolvedVc<Box<dyn OutputAsset>>>,
         traced_files: ResolvedVc<EndpointTraceResult>,
@@ -62,7 +63,7 @@ impl NftJsonAsset {
             project,
             additional_assets,
             page_name,
-            prerender_manifest_path,
+            unhashed_manifest_path,
             traced_files,
         }
         .cell()
@@ -197,11 +198,11 @@ impl Asset for NftJsonAsset {
                 nft_json.add(file_path.clone(), hash, &content)?;
             }
 
-            // The prerender manifests are written after Turbopack runs, so they are not part of
-            // the module graph and can't be discovered by tracing. They are also written after the
-            // build has finished tracing, so there is no content to hash yet, the adapter hashes
-            // them instead.
-            if let Some(manifest_path) = &this.prerender_manifest_path {
+            // These manifests are written after Turbopack runs, so they are not part of the module
+            // graph and can't be discovered by tracing. They are also written after the build has
+            // finished tracing, so there is no content to hash yet, the adapter hashes them
+            // instead.
+            if let Some(manifest_path) = &this.unhashed_manifest_path {
                 let server_dir = this.project.node_root().await?.join("server")?;
                 nft_json.add_unhashed(server_dir.join(manifest_path)?)?;
             }

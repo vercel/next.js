@@ -182,7 +182,10 @@ impl MiddlewareEndpoint {
                     NftJsonAsset::new(
                         *this.project,
                         None,
-                        None,
+                        // The proxy loads its preview props from this manifest when its
+                        // caller doesn't pass them in. This must match
+                        // `PREVIEW_PROPS_MANIFEST` (`packages/next/src/shared/lib/constants.ts`).
+                        Some(rcstr!("preview-props.json")),
                         *chunk,
                         vec![],
                         self.trace_result(),

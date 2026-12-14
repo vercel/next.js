@@ -48,4 +48,14 @@ describe('draft mode in proxy (Node.js runtime)', () => {
     const followUp = await next.fetch('/', { headers: { cookie: cookie! } })
     expect(followUp.headers.get('x-draft-mode')).toBe('enabled')
   })
+
+  // A proxy function packaged from its trace has no server to pass preview
+  // props, so it reads them from this file. Only a local build has the trace.
+  // @force-gate start
+  it('traces preview-props.json for the proxy', async () => {
+    const trace = JSON.parse(
+      await next.readFile('.next/server/middleware.js.nft.json')
+    )
+    expect(trace.files).toContain('preview-props.json')
+  })
 })
