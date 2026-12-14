@@ -24,11 +24,9 @@ kind: error
 
 During [prerendering](/docs/app/glossary#prerendering), a Server Component called [`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random). With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) enabled, a random value captured in the prerendered HTML would be shared across requests.
 
-`next dev` shows this error as **Blocking Route**. If `next build` reaches the read during static prerendering, the build fails even inside [`<Suspense>`](https://react.dev/reference/react/Suspense). Build-time instant validation can also fail the build if it reaches the read.
+In `next dev`, this error appears as **Blocking Route**. During `next build`, reaching the read during static prerendering or build-time instant validation fails the build, even inside [`<Suspense>`](https://react.dev/reference/react/Suspense).
 
-Request APIs such as [`cookies()`](/docs/app/api-reference/functions/cookies) and [`headers()`](/docs/app/api-reference/functions/headers) suspend during static prerendering, so a build can succeed without reaching a read that follows them.
-
-With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), these APIs can resolve while Next.js renders an [App Shell](/docs/app/glossary#app-shell) or during a [per-link prefetch](/docs/app/guides/optimizing-prefetching), including [`prefetch="navigation"`](/docs/app/api-reference/components/link#prefetch). A synchronous read at that point forces Next.js to abort the render, which can leave unfinished parts of the route out of the prefetched content. See the [example with `cookies()`](/docs/app/api-reference/functions/io#synchronous-io-after-request-data).
+Request APIs such as [`cookies()`](/docs/app/api-reference/functions/cookies) and [`headers()`](/docs/app/api-reference/functions/headers) suspend during static prerendering, so `next build` can succeed without reaching a read that follows them. With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), those APIs can resolve while Next.js renders an [App Shell](/docs/app/glossary#app-shell) or during a [per-link prefetch](/docs/app/guides/optimizing-prefetching), including [`prefetch="navigation"`](/docs/app/api-reference/components/link#prefetch). Calling a synchronous read there forces Next.js to abort the render, which can leave unfinished parts of the route out of the prefetched content. See the [example with `cookies()`](/docs/app/api-reference/functions/io#synchronous-io-after-request-data).
 
 Other unpredictable APIs ([`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now), [`crypto.randomUUID()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/randomUUID)) have parallel error pages: see [`Date.now()`](/docs/messages/blocking-prerender-current-time) and [crypto APIs](/docs/messages/blocking-prerender-crypto). The Client Component case is handled at [`Math.random()` in a Client Component](/docs/messages/blocking-prerender-random-client).
 
@@ -262,7 +260,7 @@ In [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), the error ov
 
 ## Why `instant = false` doesn't clear this error
 
-This error fires from prerendering, not from instant-navigation validation. `Math.random()` returns a different value on every render, so Next.js cannot bake them into a prerendered shell (at build time or during a Partial Prefetching runtime prerender) regardless of the segment's `instant` config or [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults).
+This error fires from prerendering, not from instant-navigation validation. `Math.random()` returns a different value on every render, so Next.js cannot bake it into a prerendered shell (at build time or during a Partial Prefetching runtime prerender) regardless of the segment's `instant` config or [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults).
 
 Setting `instant = false` only opts a segment out of instant-navigation validation. It does not disable prerendering, so `next dev` and `next build` still report this error whenever prerendering reaches the read. Use one of the [fixes above](#ways-to-fix-this).
 

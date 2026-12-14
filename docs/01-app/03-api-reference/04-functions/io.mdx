@@ -87,7 +87,7 @@ If an operation already suspends prerendering, such as an uncached `fetch` or as
 
 ## Synchronous IO after request data
 
-During build-time prerendering, awaiting [`cookies()`](/docs/app/api-reference/functions/cookies) or [`headers()`](/docs/app/api-reference/functions/headers) suspends before the following code executes. With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), these APIs can resolve during runtime prerendering. An uncached read of time or randomness after these APIs can still trigger a prerender error, even inside `<Suspense>`.
+During build-time prerendering, awaiting request APIs such as [`cookies()`](/docs/app/api-reference/functions/cookies) or [`headers()`](/docs/app/api-reference/functions/headers) suspends before the following code executes. With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), these APIs can resolve during runtime prerendering. An uncached read of time or randomness after these APIs can still trigger a prerender error, even inside `<Suspense>`.
 
 For a fresh value on every request, call `await io()` before the synchronous read or the helper that performs it. In this example, `await io()` suspends `CurrentTime` during prerendering so the rest of the route can finish rendering.
 
