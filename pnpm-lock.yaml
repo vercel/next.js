@@ -215,6 +215,7 @@ patchedDependencies:
   postcss-scss: 88893e632b3e099730dc0ffcc93cf3654b31c277da9e2796e822f6b5aeedc093
   stacktrace-parser@0.1.10: ff70befa8ec032ce77713d8cf9b1cef70ccb047d635eddb4072bc72a6c744522
   taskr@1.1.0: 1d0f571943b5d4761d4f2f39723796e402dd317f14a7c714e2021d3f12cc481c
+  typescript@7.0.2: f788e0fa58d15c86e14cc5c77eabd9a004126275dbfde2662a5b22c4f82bd44c
   webpack-sources@3.2.3: 26afc15966a3fc37a3d1d366312a95ce66723513f6a3a720e4166a37147da8bd
 
 importers:
@@ -802,7 +803,7 @@ importers:
         version: 8.46.0(@typescript/typescript6@6.0.2)(eslint@9.37.0(jiti@2.6.1)(supports-color@8.1.1))(supports-color@8.1.1)
       typescript7:
         specifier: npm:typescript@7.0.2
-        version: typescript@7.0.2
+        version: typescript@7.0.2(patch_hash=f788e0fa58d15c86e14cc5c77eabd9a004126275dbfde2662a5b22c4f82bd44c)
       unfetch:
         specifier: 4.2.0
         version: 4.2.0
@@ -932,7 +933,7 @@ importers:
         version: 1.3.3
       typescript:
         specifier: 7.0.2
-        version: 7.0.2
+        version: 7.0.2(patch_hash=f788e0fa58d15c86e14cc5c77eabd9a004126275dbfde2662a5b22c4f82bd44c)
 
   bench/app-router-server:
     dependencies:
@@ -1292,7 +1293,7 @@ importers:
         version: '@typescript/typescript6@6.0.2'
       typescript7:
         specifier: npm:typescript@7.0.2
-        version: typescript@7.0.2
+        version: typescript@7.0.2(patch_hash=f788e0fa58d15c86e14cc5c77eabd9a004126275dbfde2662a5b22c4f82bd44c)
 
   packages/eslint-plugin-internal:
     devDependencies:
@@ -1332,7 +1333,7 @@ importers:
         version: 2.0.2
       typescript:
         specifier: 7.0.2
-        version: 7.0.2
+        version: 7.0.2(patch_hash=f788e0fa58d15c86e14cc5c77eabd9a004126275dbfde2662a5b22c4f82bd44c)
 
   packages/next:
     dependencies:
@@ -2014,7 +2015,7 @@ importers:
         version: '@typescript/typescript6@6.0.2'
       typescript7:
         specifier: npm:typescript@7.0.2
-        version: typescript@7.0.2
+        version: typescript@7.0.2(patch_hash=f788e0fa58d15c86e14cc5c77eabd9a004126275dbfde2662a5b22c4f82bd44c)
       ua-parser-js:
         specifier: 1.0.35
         version: 1.0.35
@@ -2124,7 +2125,7 @@ importers:
         version: 7.3.1
       typescript:
         specifier: 7.0.2
-        version: 7.0.2
+        version: 7.0.2(patch_hash=f788e0fa58d15c86e14cc5c77eabd9a004126275dbfde2662a5b22c4f82bd44c)
 
   packages/next-env:
     devDependencies:
@@ -2152,7 +2153,7 @@ importers:
         version: link:../next
       typescript:
         specifier: 7.0.2
-        version: 7.0.2
+        version: 7.0.2(patch_hash=f788e0fa58d15c86e14cc5c77eabd9a004126275dbfde2662a5b22c4f82bd44c)
 
   packages/next-mdx:
     dependencies:
@@ -2173,7 +2174,7 @@ importers:
         version: 1.61.0
       typescript:
         specifier: 7.0.2
-        version: 7.0.2
+        version: 7.0.2(patch_hash=f788e0fa58d15c86e14cc5c77eabd9a004126275dbfde2662a5b22c4f82bd44c)
 
   packages/next-plugin-storybook: {}
 
@@ -2260,7 +2261,7 @@ importers:
         version: 2.5.1
       typescript:
         specifier: 7.0.2
-        version: 7.0.2
+        version: 7.0.2(patch_hash=f788e0fa58d15c86e14cc5c77eabd9a004126275dbfde2662a5b22c4f82bd44c)
 
   packages/tracing-napi:
     devDependencies:
@@ -2272,7 +2273,7 @@ importers:
         version: 20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab)
       typescript:
         specifier: 7.0.2
-        version: 7.0.2
+        version: 7.0.2(patch_hash=f788e0fa58d15c86e14cc5c77eabd9a004126275dbfde2662a5b22c4f82bd44c)
 
   turbopack/crates/turbopack-cli/js:
     dependencies:
@@ -38933,7 +38934,7 @@ snapshots:
 
   typescript@6.0.2: {}
 
-  typescript@7.0.2:
+  typescript@7.0.2(patch_hash=f788e0fa58d15c86e14cc5c77eabd9a004126275dbfde2662a5b22c4f82bd44c):
     optionalDependencies:
       '@typescript/typescript-aix-ppc64': 7.0.2
       '@typescript/typescript-darwin-arm64': 7.0.2
