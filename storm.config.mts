@@ -166,6 +166,7 @@ const NATIVE: RunnerStep = {
 
 // Persistent temp/cache paths baked into the snapshot under `$HOME/.cache/storm-next/`.
 const STORM_TEST_TMP_DIR = '/vercel/.cache/storm-next/test-tmp'
+const STORM_JEST_CACHE_DIR = '/vercel/.cache/storm-next/jest'
 const STORM_STARTER_MANIFEST = '$HOME/.cache/storm-next/starter.json'
 
 // Build JS packages (excluding `@turbopack/nft`, a separate cargo build not needed by e2e tests).
@@ -178,6 +179,43 @@ const BUILD: RunnerStep = {
   label: 'Building Next.js (pnpm build)',
   script: script`
     ${NEXT_BUILD}
+  `,
+}
+
+const PREWARM_JEST: RunnerStep = {
+  label: 'Pre-warming the Jest Haste index',
+  script: script`
+    cache="${STORM_JEST_CACHE_DIR}"
+    mkdir -p "$cache"
+    prewarm="$(mktemp -d "$cache/prewarm.XXXXXX")"
+    trap 'rm -rf "$prewarm"' EXIT
+    pnpm exec jest --runInBand --listTests --cacheDirectory="$prewarm" > /dev/null
+    node - "$prewarm" "$cache" <<'STORM_JEST_SNAPSHOT'
+    const fs = require('node:fs')
+    const path = require('node:path')
+    const { deserialize, serialize } = require('node:v8')
+    const [prewarm, cache] = process.argv.slice(2)
+    const rootDir = path.resolve('test')
+    for (const name of fs.readdirSync(prewarm)) {
+      if (!name.startsWith('haste-map-')) continue
+      const bytes = fs.readFileSync(path.join(prewarm, name))
+      const hasteMap = deserialize(bytes)
+      const ctimes = new Map()
+      for (const [file, metadata] of hasteMap.files) {
+        const info = fs.lstatSync(path.resolve(rootDir, file), {
+          bigint: true,
+          throwIfNoEntry: false,
+        })
+        if (info?.isFile() && info.mtime.getTime() === metadata[1] &&
+            info.size === BigInt(metadata[2])) {
+          ctimes.set(file, info.ctimeNs)
+        }
+      }
+      fs.writeFileSync(path.join(cache, name), bytes)
+      fs.writeFileSync(path.join(cache, name + '.storm-snapshot-v1'),
+        serialize({ rootDir, hasteMap, ctimes }))
+    }
+    STORM_JEST_SNAPSHOT
   `,
 }
 
@@ -266,11 +304,18 @@ export default defineConfig({
       // The native build from scratch dominates snapshot creation, and cargo scales across all vCPUs.
       vcpus: 32,
       summary:
-        'VCR toolchains check, frozen install, native bindings, Next.js build, pre-warmed e2e starter/cache, and Chromium check',
+        'VCR toolchains check, frozen install, native bindings, Next.js build, pre-warmed Jest index and e2e starter/cache, and Chromium check',
       // Use the default local git archive upload (~53 MB) rather than `git-fetch` so developers
       // can build local branch snapshots (`storm snapshots build --base HEAD`) on unpushed commits.
       toolchains: [VERIFY_TOOLCHAINS],
-      prebuild: [SNAPSHOT_INSTALL, NATIVE, BUILD, PREWARM_E2E, VERIFY_CHROMIUM],
+      prebuild: [
+        SNAPSHOT_INSTALL,
+        NATIVE,
+        BUILD,
+        PREWARM_E2E,
+        VERIFY_CHROMIUM,
+        PREWARM_JEST,
+      ],
     },
     run: { install: RUN_INSTALL, build: RUN_BUILD },
     // Use 32-vCPU sandboxes (64 GiB RAM) so incremental core Turbopack Rust rebuilds scale across parallel crate waves.
@@ -285,6 +330,7 @@ export default defineConfig({
       RUST_BACKTRACE: '1',
       NEXT_TELEMETRY_DISABLED: '1',
       NEXT_TEST_DIR: STORM_TEST_TMP_DIR,
+      NEXT_TEST_JEST_CACHE_DIR: STORM_JEST_CACHE_DIR,
       NEXT_TEST_PREFER_OFFLINE: '1',
       BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA: '1',
       TEST_CONCURRENCY: '8',

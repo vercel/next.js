@@ -679,6 +679,12 @@ impl EsmAssetReference {
         .await
     }
 
+    pub fn has_internal_binding(&self) -> bool {
+        self.extras
+            .as_deref()
+            .is_some_and(|e| e.internal_binding.is_some())
+    }
+
     /// Builds a copy of this reference for a single resolved namespace export
     /// (`import * as ns from 'foo'; ns.bar` → behave like `import { bar } from 'foo'`).
     ///

@@ -282,12 +282,7 @@ pub async fn make_chunk_group(
     let worker_loader_chunk_items = worker_loaders
         .iter()
         .map(async |&chunk_item| {
-            let chunk_type = chunk_item
-                .into_trait_ref()
-                .await?
-                .ty()
-                .to_resolved()
-                .await?;
+            let chunk_type = chunk_item.ty().await?.to_resolved().await?;
             Ok(ChunkItemOrBatchWithAsyncModuleInfo::ChunkItem(
                 ChunkItemWithAsyncModuleInfo {
                     chunk_item,

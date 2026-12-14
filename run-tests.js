@@ -1342,17 +1342,22 @@ ${ENDGROUP}`)
     new Promise((resolve, reject) => {
       const start = new Date().getTime()
       const outputChunks = []
+      const exactPath = fs
+        .statSync(testRun.file, { throwIfNoEntry: false })
+        ?.isFile()
 
       const args = [
         ...(process.env.CI ? ['--ci'] : []),
         '--runInBand',
         '--forceExit',
-        '--no-cache',
+        ...(process.env.NEXT_TEST_JEST_CACHE_DIR ? [] : ['--no-cache']),
         '--verbose',
         ...(isTestJob
           ? ['--json', `--outputFile=${getTestRunId(testRun)}${RESULTS_EXT}`]
           : []),
-        testRun.file,
+        ...(exactPath
+          ? ['--runTestsByPath', path.resolve(testRun.file)]
+          : [testRun.file]),
         ...(testRun.excludedCases.length === 0
           ? []
           : [

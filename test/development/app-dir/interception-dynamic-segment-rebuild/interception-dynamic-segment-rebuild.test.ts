@@ -11,9 +11,17 @@ describe('interception-dynamic-segment-rebuild', () => {
   // The `x-nextjs-rewritten-path` header of every client router (RSC) response
   // the browser itself receives for `/list/1`.
   const rewrittenPaths: string[] = []
+  // Only the page opened for the current assertion records. A page that is
+  // still being closed can receive more `/list/1` responses, e.g. after a
+  // rebuild.
+  let recordingPage: Page | undefined
 
   function recordRewrittenPaths(page: Page) {
+    recordingPage = page
     page.on('response', (response: Response) => {
+      if (page !== recordingPage) {
+        return
+      }
       const url = new URL(response.url())
       if (
         url.pathname === '/list/1' &&
@@ -45,6 +53,7 @@ describe('interception-dynamic-segment-rebuild', () => {
     rewrittenPaths: string[]
   ) {
     rewrittenPaths.length = 0
+    recordingPage = undefined
     await clickFromList(browser, 'link-1')
     await retry(async () => {
       expect(await browser.elementByCss('#modal').text()).toBe('Modal item: 1')
