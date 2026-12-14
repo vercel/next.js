@@ -257,6 +257,31 @@ describe('webpack-loader-file-dependencies', () => {
   })
 
   // @force-gate turbopack
+  it('updates when a transitive import of a PostCSS build-dependency changes', async () => {
+    async function getServedCss() {
+      const $ = await next.render$('/postcss-transitive')
+      const hrefs = $('link[rel="stylesheet"]')
+        .map((_, el) => $(el).attr('href'))
+        .get()
+      const contents = await Promise.all(
+        hrefs.map(async (href) => (await next.fetch(href)).text())
+      )
+      return contents.join('\n')
+    }
+
+    expect(await getServedCss()).toContain('postcss-transitive-one')
+    await next.patchFile(
+      'tracking/postcss-transitive-value.js',
+      "module.exports = 'postcss-transitive-two'",
+      async () => {
+        await retry(async () => {
+          expect(await getServedCss()).toContain('postcss-transitive-two')
+        })
+      }
+    )
+  })
+
+  // @force-gate turbopack
   it('warns without failing for unresolved module and package-directory dependencies', async () => {
     const outputIndex = next.cliOutput.length
     const $ = await next.render$('/unresolved')
