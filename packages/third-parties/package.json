@@ -28,7 +28,7 @@
   "devDependencies": {
     "next": "workspace:*",
     "outdent": "0.8.0",
-    "typescript": "6.0.2"
+    "typescript": "7.0.2"
   },
   "peerDependencies": {
     "next": "^13.0.0 || ^14.0.0 || ^15.0.0 || ^16.0.0",

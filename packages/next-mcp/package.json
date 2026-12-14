@@ -53,7 +53,7 @@
   },
   "devDependencies": {
     "next": "workspace:*",
-    "typescript": "6.0.2"
+    "typescript": "7.0.2"
   },
   "peerDependencies": {
     "next": "^16.0.0"

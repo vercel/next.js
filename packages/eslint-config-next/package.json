@@ -35,7 +35,8 @@
     "@types/eslint": "9.6.1",
     "@types/eslint-plugin-jsx-a11y": "6.10.1",
     "@types/node": "20.17.7",
-    "typescript": "6.0.2"
+    "typescript": "npm:@typescript/typescript6@6.0.2",
+    "typescript7": "npm:typescript@7.0.2"
   },
   "scripts": {
     "dev": "pnpm build",
