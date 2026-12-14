@@ -71,7 +71,7 @@ export async function POST(request) {
 
 ## Connect a model and test your endpoint
 
-To run the Route Handler, the AI SDK needs credentials to call a model. The AI SDK supports first-party, OpenAI-compatible, and community providers—see [AI SDK Providers](https://ai-sdk.dev/providers/ai-sdk-providers) or [Choosing a Provider](https://ai-sdk.dev/docs/getting-started/choosing-a-provider) if you want to connect directly to a dedicated provider package or a self-hosted model.
+To run the Route Handler, the AI SDK needs credentials to call a model. The AI SDK supports first-party, OpenAI-compatible, and community providers. See [AI SDK Providers](https://ai-sdk.dev/providers/ai-sdk-providers) or [Choosing a Provider](https://ai-sdk.dev/docs/getting-started/choosing-a-provider) if you want to connect directly to a dedicated provider package or a self-hosted model.
 
 When you pass a `'provider/model'` string as shown above, the AI SDK uses [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) by default. AI Gateway is built into the `ai` package and lets you call models across providers through one endpoint without installing separate provider SDKs or managing multiple API keys.
 
@@ -109,7 +109,7 @@ In the Vercel dashboard, you can check which model and provider served each requ
 
 ## Try another model
 
-With AI Gateway, you can compare responses for the same prompt by changing `model` to `'google/gemini-3.5-flash'` and repeating the request—the endpoint, SDK, and credentials stay the same. You can also use different model IDs for different tasks in the same app. Check which features each model supports in the [model catalog](https://vercel.com/ai-gateway/models).
+With AI Gateway, you can compare responses for the same prompt by changing `model` to `'google/gemini-3.5-flash'` and repeating the request. The endpoint, SDK, and credentials stay the same. You can also use different model IDs for different tasks in the same app. Check which features each model supports in the [model catalog](https://vercel.com/ai-gateway/models).
 
 ## Add a fallback model
 
