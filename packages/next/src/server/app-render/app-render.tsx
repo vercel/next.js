@@ -2928,17 +2928,7 @@ async function renderAppPage(
     !isPrefetchRequest &&
     runtimePrefetchStage === null &&
     !isRouteTreePrefetchRequest
-      ? (pathname: string, isStatic: boolean | undefined) => {
-          setIsrStatus(pathname, isStatic)
-          // The MCP `get_route_info` tool reads the same classification.
-          if (isStatic !== undefined) {
-            recordRouteRendering(
-              pathname,
-              workStore.route,
-              isStatic ? 'static' : 'dynamic'
-            )
-          }
-        }
+      ? setIsrStatus
       : undefined
 
   if (setDevIsrStatus) {
@@ -5022,6 +5012,15 @@ function runDevValidationInBackground(
                     )
                   }
 
+                  // Nothing of the page is in the static shell.
+                  if (workerResult.staticShellIsEmpty && !devRenderDidError) {
+                    recordRouteRendering(
+                      ctx.url.pathname,
+                      ctx.workStore.route,
+                      'dynamic'
+                    )
+                  }
+
                   const chunks = workerResult.chunks
                   if (!chunks) {
                     return
@@ -5049,15 +5048,27 @@ function runDevValidationInBackground(
                   ctx,
                   validationAbortSignal,
                   async () => {
+                    const validationCtx = toValidationRenderContext(ctx)
                     const validationErrors = await runValidationInDev(
                       prefetchMode,
                       instantInputs,
                       staticInputs,
-                      toValidationRenderContext(ctx),
+                      validationCtx,
                       fallbackRouteParams,
                       devRenderDidError,
                       validationAbortSignal
                     )
+                    if (
+                      validationCtx.facts.staticShellIsEmpty &&
+                      !devRenderDidError &&
+                      !validationAbortSignal.aborted
+                    ) {
+                      recordRouteRendering(
+                        ctx.url.pathname,
+                        ctx.workStore.route,
+                        'dynamic'
+                      )
+                    }
 
                     if (
                       validationErrors !== undefined &&
@@ -6870,6 +6881,21 @@ export type ValidationRenderContext = Pick<
   >
   reactBrowserBailout: boolean
   isDebugChannelEnabled: boolean
+  /** What validation learned about the page besides its errors. */
+  facts: DevValidationFacts
+}
+
+/**
+ * What dev validation learns about a page that is not an error. The MCP
+ * `get_route_info` tool reports it.
+ */
+export type DevValidationFacts = {
+  /**
+   * The static prerender produced no shell: the whole page waits for request
+   * time. A page may allow that with `export const instant = false`, and the
+   * route table of `next build` then calls it dynamic.
+   */
+  staticShellIsEmpty: boolean
 }
 
 /**
@@ -6882,6 +6908,7 @@ export function toValidationRenderContext(
   ctx: AppRenderContext
 ): ValidationRenderContext {
   return {
+    facts: { staticShellIsEmpty: false },
     componentMod: ctx.componentMod,
     getDynamicParamFromSegment: ctx.getDynamicParamFromSegment,
     query: ctx.query,
@@ -6979,7 +7006,9 @@ function toDevValidationInputs(
 export async function runValidationInDevFromSnapshot(
   message: DevValidationWorkerMessage,
   componentMod: AppPageModule,
-  abortSignal: AbortSignal
+  abortSignal: AbortSignal,
+  /** Filled in with what validation learned besides errors. */
+  facts: DevValidationFacts = { staticShellIsEmpty: false }
 ): Promise<Array<unknown> | undefined> {
   // Expose the reloaded route's bundler `require` / `loadChunk` on `globalThis`
   // so `react-server-dom-*` can resolve client references during the validation
@@ -7012,6 +7041,7 @@ export async function runValidationInDevFromSnapshot(
   const workStore = buildDevValidationWorkStore(message)
 
   const ctx: ValidationRenderContext = {
+    facts,
     componentMod,
     getDynamicParamFromSegment,
     query: message.query,
@@ -7679,6 +7709,12 @@ async function validateStaticShellAtStage(
 
     const { preludeIsEmpty } = await processPreludeOp(unprocessedPrelude)
     const preludeState = preludeIsEmpty ? PreludeState.Empty : PreludeState.Full
+    debug?.(
+      `Static shell at ${RenderStage[stage]}: ${preludeIsEmpty ? 'empty' : 'not empty'}`
+    )
+    if (preludeIsEmpty && stage === RenderStage.NavigationStatic) {
+      ctx.facts.staticShellIsEmpty = true
+    }
     if (ensureStaticLevel === EnsureStaticLevel.Navigation) {
       return getDisallowedReasonsInStaticRoute(
         workStore,

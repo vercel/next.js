@@ -1,17 +1,22 @@
 /**
  * How the dev server last rendered each path, as the route table of
- * `next build` would name it. Recorded while rendering, and exposed through
- * the MCP server's `get_route_info` tool.
+ * `next build` would name it. Recorded by dev validation, so only with Cache
+ * Components, and exposed through the MCP server's `get_route_info` tool.
  *
  * - `static`: the whole page is in the static shell.
  * - `partial-prerender`: a static shell with content that streams in at
- *   request time. Only with Cache Components.
- * - `dynamic`: rendered on demand. Only without Cache Components.
+ *   request time.
+ * - `dynamic`: no static shell at all, on a page that allows it with
+ *   `export const instant = false`.
  *
- * A path has an entry once a render of it could be classified. With Cache
- * Components that is when dev validation had a render to work from: there is
- * none after a request that bypassed caches, was superseded or was interrupted
- * by sync IO.
+ * A path has an entry once dev validation had a render of it to work from:
+ * there is none after a request that bypassed caches, was superseded, errored
+ * or was interrupted by sync IO.
+ *
+ * Without Cache Components nothing is recorded. The dev tools' route
+ * indicator (`setIsrStatus`) calls a page static when it reads `searchParams`,
+ * fetches with `no-store` or has a dynamic segment without
+ * `generateStaticParams`, where `next build` calls it dynamic.
  */
 export type RouteRendering = 'static' | 'partial-prerender' | 'dynamic'
 

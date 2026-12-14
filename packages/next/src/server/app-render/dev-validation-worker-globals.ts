@@ -162,6 +162,11 @@ export type DevValidationWorkerResult = {
    * browser to decode `chunks` in (the MCP `get_errors` tool).
    */
   errors?: DevValidationWorkerError[]
+  /**
+   * The static prerender produced no shell, so the whole page waits for
+   * request time (the MCP `get_route_info` tool reports the page as dynamic).
+   */
+  staticShellIsEmpty?: boolean
   localSpans: LocalSpanBatch | null
 }
 

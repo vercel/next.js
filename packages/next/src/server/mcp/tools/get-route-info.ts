@@ -14,7 +14,7 @@ export function registerGetRouteInfoTool(server: McpServer) {
     'get_route_info',
     {
       description:
-        'Get how the dev server last rendered each path it has served, in the terms of the `next build` route table: "static" (the whole page is prerendered), "partial-prerender" (a static shell with content that streams in at request time, with Cache Components) or "dynamic" (rendered on demand, without Cache Components). Request a path first: a path that was never requested, or whose render could not be classified, has no entry.',
+        'With Cache Components: get how the dev server last rendered each path it has served, in the terms of the `next build` route table: "static" (the whole page is prerendered), "partial-prerender" (a static shell with content that streams in at request time) or "dynamic" (no static shell, on a page that allows it with `instant = false`). Request a path first: a path that was never requested, or whose render could not be classified, has no entry. Without Cache Components there are no entries.',
       inputSchema: {},
     },
     async () => {

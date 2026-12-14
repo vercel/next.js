@@ -398,6 +398,7 @@ export async function runDevValidation(
     return {
       chunks: result?.chunks ?? null,
       errors: result?.errors,
+      staticShellIsEmpty: result?.staticShellIsEmpty,
       // Superseded validation is stale as a whole. Do not import a partial
       // worker trace for a page the user has already left.
       localSpans: signal.aborted ? null : (collector?.finish() ?? null),
@@ -425,6 +426,7 @@ async function runDevValidationOperation(
 ): Promise<{
   chunks: Uint8Array[] | null
   errors: DevValidationWorkerError[]
+  staticShellIsEmpty: boolean
 } | null> {
   // Load the native SWC bindings and wire the code-frame renderer so the errors
   // logged below render with a source-mapped code frame, matching the
@@ -480,14 +482,22 @@ async function runDevValidationOperation(
   // Crossing into the app-page bundle: the entire validation runs there, so
   // the client prerenders use the same React the user's client components
   // resolve through `ComponentMod`.
+  const facts = { staticShellIsEmpty: false }
   const validationErrors = await ComponentMod.routeModule.runValidationInDev(
     ComponentMod,
     message,
-    signal
+    signal,
+    facts
   )
 
-  if (validationErrors === undefined || signal.aborted) {
+  if (signal.aborted) {
     return null
+  }
+
+  // Validation that found nothing to report still learned about the page.
+  const { staticShellIsEmpty } = facts
+  if (validationErrors === undefined) {
+    return { chunks: null, errors: [], staticShellIsEmpty }
   }
 
   const errors: Error[] = []
@@ -502,10 +512,11 @@ async function runDevValidationOperation(
   }
 
   if (errors.length === 0) {
-    return null
+    return { chunks: null, errors: [], staticShellIsEmpty }
   }
 
   return {
+    staticShellIsEmpty,
     chunks: await serializeValidationErrorsToFlight(ComponentMod, errors),
     errors: errors.map((error) => ({
       name: error.name,

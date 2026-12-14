@@ -257,6 +257,7 @@ describe('next check', () => {
       '/',
       '/streaming',
       '/throws',
+      '/blocking-allowed',
       '--no-browser',
     ])
 
@@ -266,6 +267,8 @@ describe('next check', () => {
     expect(result.cliOutput).toMatch(
       /✓ \/streaming {2}200 {2}◐ Partial Prerender/
     )
+    // No static shell at all, which the page allows with `instant = false`.
+    expect(result.cliOutput).toMatch(/✓ \/blocking-allowed {2}200 {2}ƒ Dynamic/)
     // A page that threw did not render: nothing is said about it.
     expect(result.cliOutput).toMatch(/✗ \/throws {2}500\n/)
   })
