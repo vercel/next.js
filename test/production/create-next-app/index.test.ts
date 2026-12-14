@@ -177,6 +177,36 @@ describe('create-next-app', () => {
       }
     })
   })
+
+  it('should exit with a non-zero code when dependency installation fails', async () => {
+    await useTempDir(async (cwd) => {
+      const projectName = 'install-fails'
+      const res = await run(
+        [
+          projectName,
+          '--ts',
+          '--app',
+          '--no-linter',
+          '--no-tailwind',
+          '--no-src-dir',
+          '--no-import-alias',
+          '--no-react-compiler',
+          '--no-agents-md',
+        ],
+        // A missing local tarball makes `npm install` fail without network.
+        join(cwd, 'does-not-exist', 'next.tgz'),
+        {
+          cwd,
+          reject: false,
+          // Install `next` from the missing tarball instead of the packed one.
+          env: { NEXT_TEST_PKG_PATHS: '' },
+        }
+      )
+      expect(res.stdout).toContain('Aborting installation.')
+      expect(res.exitCode).toBe(1)
+    })
+  })
+
   it('should create AGENTS.md with --agents-md flag', async () => {
     await useTempDir(async (cwd) => {
       const projectName = 'with-agents-md'
@@ -359,7 +389,7 @@ describe('create-next-app', () => {
       )
       expect(defaultsMatch).not.toBeNull()
       expect(defaultsMatch[1]).toMatchInlineSnapshot(`
-        "  --eslint                ESLint (use --biome for Biome, --no-eslint for None)
+        "  --eslint                ESLint (use --biome for Biome, --no-linter for None)
           --no-react-compiler     No React Compiler (use --react-compiler for React Compiler)
           --no-src-dir            No src/ directory (use --src-dir for src/ directory)
           --cache-components      Cache Components (use --no-cache-components for No Cache Components)
@@ -369,6 +399,35 @@ describe('create-next-app', () => {
       `)
     })
   })
+
+  it.each(['--no-linter', '--no-eslint'])(
+    'should not print an assumed linter default when %s is provided',
+    async (flag) => {
+      await useTempDir(async (cwd) => {
+        const projectName = 'no-linter-flag'
+
+        const res = await run(
+          [
+            projectName,
+            '--ts',
+            '--tailwind',
+            '--app',
+            flag,
+            '--skip-install',
+            ...(process.env.NEXT_RSPACK ? ['--rspack'] : []),
+          ],
+          nextTgzFilename,
+          {
+            cwd,
+            stdio: 'pipe',
+          }
+        )
+        expect(res.exitCode).toBe(0)
+        expect(res.stdout).toContain('Using defaults for unprovided options')
+        expect(res.stdout).not.toContain('--eslint')
+      })
+    }
+  )
 
   it('should not print assumed defaults when all flags are provided', async () => {
     await useTempDir(async (cwd) => {
@@ -451,6 +510,40 @@ describe('create-next-app', () => {
         files: ['.gitignore', 'package.json'],
       })
       projectFilesShouldNotExist({ cwd, projectName, files: ['node_modules'] })
+    })
+  })
+
+  it('should print success and next steps commands when creating an app from template', async () => {
+    await useTempDir(async (cwd) => {
+      const projectName = 'success-message'
+
+      const res = await run(
+        [
+          projectName,
+          '--ts',
+          '--app',
+          '--no-linter',
+          '--no-tailwind',
+          '--no-src-dir',
+          '--no-import-alias',
+          '--skip-install',
+          '--no-react-compiler',
+          '--no-agents-md',
+          ...(process.env.NEXT_RSPACK ? ['--rspack'] : []),
+        ],
+        nextTgzFilename,
+        {
+          cwd,
+          stdio: 'pipe',
+        }
+      )
+      expect(res.exitCode).toBe(0)
+      expect(res.stdout).toContain('Created success-message')
+      expect(res.stdout).toContain(
+        'Inside that directory, you can run several commands:'
+      )
+      expect(res.stdout).toContain('Starts the development server.')
+      expect(res.stdout).toContain('We suggest that you begin by typing:')
     })
   })
 })

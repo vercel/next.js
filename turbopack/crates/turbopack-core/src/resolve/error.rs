@@ -9,10 +9,10 @@ use crate::{
         Issue, IssueExt, IssueSeverity, IssueSource, IssueStage, StyledString,
         resolve::ResolvingIssue,
     },
-    reference_type::ReferenceType,
+    reference_type::{EcmaScriptModulesReferenceSubType, ReferenceType, UrlReferenceSubType},
     resolve::{
         ModuleResolveResult, ModuleResolveResultItem, ResolveErrorMode, ResolveResult,
-        options::ResolveOptions, parse::Request,
+        options::ResolveOptions, parse::Request, pattern::Pattern,
     },
 };
 
@@ -26,8 +26,36 @@ pub async fn handle_resolve_error(
 
     source: Option<IssueSource>,
 ) -> Result<Vc<ModuleResolveResult>> {
-    Ok(match result.await {
-        Ok(result_ref) => {
+    handle_resolve_result(
+        Ok(result),
+        reference_type,
+        origin_path,
+        request,
+        resolve_options,
+        error_mode,
+        source,
+    )
+    .await
+}
+
+/// Like [`handle_resolve_error`], for a resolution that ran inline (such as
+/// [`crate::context::AssetContext::resolve_asset`]) and so can fail before it produces a result.
+/// That error is reported the same way as a failed result.
+pub async fn handle_resolve_result(
+    result: Result<Vc<ModuleResolveResult>>,
+    reference_type: ReferenceType,
+    origin_path: FileSystemPath,
+    request: Vc<Request>,
+    resolve_options: Vc<ResolveOptions>,
+    error_mode: ResolveErrorMode,
+    source: Option<IssueSource>,
+) -> Result<Vc<ModuleResolveResult>> {
+    let result = match result {
+        Ok(result) => result.await.map(|result_ref| (result, result_ref)),
+        Err(err) => Err(err),
+    };
+    Ok(match result {
+        Ok((result, result_ref)) => {
             if result_ref.is_unresolvable() {
                 emit_unresolvable_issue(
                     error_mode,
@@ -186,6 +214,7 @@ async fn emit_resolve_error_issue(
         resolve_options: resolve_options.to_resolved().await?,
         error_message: Some(format!("{}", PrettyPrintError(&err))),
         source,
+        hint: resolve_hint(&reference_type, request).await?,
     }
     .resolved_cell()
     .emit();
@@ -216,10 +245,52 @@ async fn emit_unresolvable_issue(
         resolve_options: resolve_options.to_resolved().await?,
         error_message: None,
         source,
+        hint: resolve_hint(&reference_type, request).await?,
     }
     .resolved_cell()
     .emit();
     Ok(())
+}
+
+/// Suggests a fix for a request that failed because part of it is only known at runtime. Only
+/// covers requests that accept a `turbopackIgnore` comment.
+async fn resolve_hint(
+    reference_type: &ReferenceType,
+    request: Vc<Request>,
+) -> Result<Option<RcStr>> {
+    let example = match reference_type {
+        ReferenceType::Url(UrlReferenceSubType::EcmaScriptNewUrl) => {
+            "new URL(/* turbopackIgnore: true */ url, import.meta.url)"
+        }
+        ReferenceType::EcmaScriptModules(
+            EcmaScriptModulesReferenceSubType::DynamicImport
+            | EcmaScriptModulesReferenceSubType::LazyDynamicImport,
+        ) => "import(/* turbopackIgnore: true */ path)",
+        ReferenceType::CommonJs(_) => "require(/* turbopackIgnore: true */ path)",
+        _ => return Ok(None),
+    };
+    let pattern = request.request_pattern().await?;
+    if !pattern.has_dynamic_parts() {
+        return Ok(None);
+    }
+    // The request failed as a whole, so none of its static alternatives resolved. They are
+    // usually values the analyzer couldn't rule out, e.g. `'undefined'` for an unset option.
+    let unresolved = match pattern.filter_static() {
+        Some(Pattern::Alternatives(list)) => list
+            .iter()
+            .map(|p| p.describe_as_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+        Some(p) => p.describe_as_string(),
+        None => return Ok(None),
+    };
+    Ok(Some(
+        format!(
+            "Turbopack couldn't resolve {unresolved}, which this request may evaluate to. If the \
+             request is only known at runtime, opt out of bundling with `{example}`."
+        )
+        .into(),
+    ))
 }
 
 pub async fn resolve_error_severity(resolve_options: Vc<ResolveOptions>) -> Result<IssueSeverity> {

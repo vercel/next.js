@@ -1,6 +1,9 @@
 import { getRouteCacheKey, isRouteCacheOwner } from '../route-cache-key'
 import type { CacheFs } from '../../../shared/lib/utils'
-import type { PrerenderManifest } from '../../../build'
+import type {
+  PrerenderManifest,
+  PrerenderManifestRuntime,
+} from '../../../build'
 import {
   type IncrementalCacheValue,
   type IncrementalCacheEntry,
@@ -98,21 +101,27 @@ function isBodyByteSequence(
 }
 
 function isBodyReadableStream(body: Body): body is ReadableStream {
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   return typeof (body as any).getReader === 'function'
 }
 
 function isBodyFormDataOrURLSearchParams(
   body: Body
 ): body is FormData | URLSearchParams {
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   return typeof (body as any).keys === 'function'
 }
 
 function isBodyBlob(body: Body): body is Blob {
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   return typeof (body as any).arrayBuffer === 'function'
 }
 
 export class CacheHandler {
-  // eslint-disable-next-line
+  // eslint-disable-next-line @typescript-eslint/no-useless-constructor
   constructor(_ctx: CacheHandlerContext) {}
 
   public async get(
@@ -122,6 +131,8 @@ export class CacheHandler {
       | GetIncrementalResponseCacheHandlerContext
       | GetIncrementalImageCacheContext
   ): Promise<CacheHandlerValue | null> {
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     return {} as any
   }
 
@@ -163,7 +174,7 @@ export class IncrementalCache implements IncrementalCacheType {
   readonly cacheHandler?: CacheHandler
   readonly hasCustomCacheHandler: boolean
   readonly previewProps: DeepReadonly<__ApiPreviewProps>
-  readonly prerenderManifest: DeepReadonly<PrerenderManifest>
+  readonly prerenderManifest: DeepReadonly<PrerenderManifestRuntime>
   readonly requestHeaders: Record<string, undefined | string | string[]>
   readonly allowedRevalidateHeaderKeys?: string[]
   readonly minimalMode?: boolean
@@ -207,7 +218,7 @@ export class IncrementalCache implements IncrementalCacheType {
     requestHeaders: IncrementalCache['requestHeaders']
     maxMemoryCacheSize?: number
     previewProps: DeepReadonly<__ApiPreviewProps>
-    prerenderManifest: DeepReadonly<PrerenderManifest>
+    prerenderManifest: DeepReadonly<PrerenderManifestRuntime>
     fetchCacheKeyPrefix?: string
     CurCacheHandler?: typeof CacheHandler
   }) {
@@ -395,6 +406,8 @@ export class IncrementalCache implements IncrementalCacheType {
     if (body) {
       if (isBodyByteSequence(body)) {
         bodyChunks.push(`bytes:${toHex(body)}`)
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         ;(init as any)._ogBody = body
       } else if (isBodyReadableStream(body)) {
         const readableBody = body
@@ -424,6 +437,8 @@ export class IncrementalCache implements IncrementalCacheType {
           }
 
           bodyChunks.push(`bytes:${toHex(arrayBuffer)}`)
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
           ;(init as any)._ogBody = arrayBuffer
         } catch (err) {
           console.error('Problem reading body', err)
@@ -435,6 +450,8 @@ export class IncrementalCache implements IncrementalCacheType {
               'multipart/form-data; boundary='
             : 'application/x-www-form-urlencoded;charset=UTF-8'
         const iterable = body
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         ;(init as any)._ogBody = body
         // Separate, tagged chunks so `["a","b"]` can't collide with `["a,b"]`.
         for (const [key, val] of iterable.entries()) {
@@ -455,10 +472,14 @@ export class IncrementalCache implements IncrementalCacheType {
         const blob = body
         const arrayBuffer = await blob.arrayBuffer()
         bodyChunks.push('blob', blob.type, `bytes:${toHex(arrayBuffer)}`)
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         ;(init as any)._ogBody = new Blob([arrayBuffer], { type: blob.type })
         bodyType = blob.type
       } else if (typeof body === 'string') {
         bodyChunks.push(`str:${body}`)
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         ;(init as any)._ogBody = body
         bodyType = 'text/plain;charset=UTF-8'
       } else {

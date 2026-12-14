@@ -26,7 +26,7 @@
  * (set by the `--experimental` shard in `scripts/run-jest.sh`) is only applied
  * when the fixture has not set `cacheComponents` itself, and resolution implies
  * flags a fixture never mentions — `cacheComponents: true` alone turns on
- * `experimental.ppr` and `experimental.cachedNavigations`.
+ * `experimental.ppr`.
  *
  * ## Adding a condition
  *
@@ -45,6 +45,10 @@
 
 import type { ResolvedNextConfig } from './resolved-config'
 import { getGateTestContext } from './test-context'
+import {
+  SWITCHYARD_BINARY_ENV,
+  SWITCHYARD_ENV,
+} from 'next/dist/server/lib/switchyard-env'
 
 export type ConditionValue = unknown
 
@@ -183,6 +187,14 @@ export const conditions: Record<string, Condition> = {
     'the test run uses the Turbopack production build (`TURBOPACK_BUILD`)',
     () => Boolean(process.env.TURBOPACK_BUILD)
   ),
+  switchyardBinary: staticCondition(
+    'a switchyard build is available through `__NEXT_EXPERIMENTAL_SWITCHYARD_BINARY` (the test-switchyard-prod CI job builds one)',
+    () => Boolean(process.env[SWITCHYARD_BINARY_ENV])
+  ),
+  switchyard: staticCondition(
+    '`next start` runs behind the experimental Switchyard (`__NEXT_EXPERIMENTAL_SWITCHYARD=1`)',
+    () => process.env[SWITCHYARD_ENV] === '1'
+  ),
 
   // Always false, so `// @gate FIXME` marks a test as a known failure without
   // inventing a condition for it. Mirrors the same convention in React's
@@ -205,13 +217,13 @@ export const conditions: Record<string, Condition> = {
     'Partial Prefetching is enabled globally for the fixture (does not check `export const prefetch = "partial"`)',
     (config) => config.partialPrefetching
   ),
+  sequentialTaskScheduling: lazyCondition(
+    'the sequential task scheduler selected for the fixture',
+    (config) => config.experimental?.sequentialTaskScheduling
+  ),
   ppr: lazyCondition(
     'partial prerendering is enabled (implied by `cacheComponents`)',
     (config) => config.experimental?.ppr
-  ),
-  cachedNavigations: lazyCondition(
-    'client navigations are cached (implied by `cacheComponents`)',
-    (config) => config.experimental?.cachedNavigations
   ),
   optimisticRouting: lazyCondition(
     'optimistic routing is enabled',

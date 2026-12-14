@@ -6,6 +6,9 @@ module.exports = {
         type: 'asset',
       },
       '*.data': {
+        as: '*.bytes',
+      },
+      '*.bytes': {
         type: 'bytes',
       },
     },

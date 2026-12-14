@@ -139,7 +139,7 @@ module.exports = ({ dev, turbo, bundleType, experimental, ...rest }) => {
     ;(async () => {
       if (
         request.match(
-          /next[/\\]dist[/\\]compiled[/\\](babel|webpack|source-map|semver|jest-worker|stacktrace-parser|@ampproject\/toolbox-optimizer)/
+          /next[/\\]dist[/\\]compiled[/\\](babel|webpack|source-map|semver|stacktrace-parser|@ampproject\/toolbox-optimizer)/
         )
       ) {
         callback(null, 'commonjs ' + request)
@@ -250,7 +250,16 @@ module.exports = ({ dev, turbo, bundleType, experimental, ...rest }) => {
         type: 'commonjs2',
       },
     },
-    devtool: 'source-map',
+    // Every source in these bundles is ignore-listed (see `shouldIgnorePath`),
+    // and Next.js never renders code frames for ignore-listed frames. Omitting
+    // `sourcesContent` keeps source-mapped stack traces intact while cutting
+    // tens of MB from the published package. Debuggers stepping into Next.js
+    // internals won't have the original source embedded unless
+    // `NEXT_DEBUG_INTERNALS=true` is set when building.
+    devtool:
+      process.env.NEXT_DEBUG_INTERNALS === 'true'
+        ? 'source-map'
+        : 'nosources-source-map',
     optimization:
       process.env.NEXT_DEBUG_INTERNALS === 'true'
         ? undefined
