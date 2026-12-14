@@ -3,11 +3,9 @@ title: connection
 description: API Reference for the connection function.
 ---
 
-Call `await connection()` to exclude the code that follows from prerendering and run it at request time.
+Call `await connection()` to defer the code that follows until an incoming request.
 
-With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), use [`io()`](/docs/app/api-reference/functions/io) when callers can choose to cache the value. Use `connection()` when a call inside a [`"use cache"`](/docs/app/api-reference/directives/use-cache) or [`"use cache: private"`](/docs/app/api-reference/directives/use-cache-private) scope should throw.
-
-The following example generates a random value for each request in an app without Cache Components.
+This example generates a random value for each request.
 
 ```tsx filename="app/page.tsx" switcher
 import { connection } from 'next/server'
@@ -41,7 +39,7 @@ async function getRandomValue() {
 
 ### Synchronous database drivers
 
-This example uses `connection()` to defer a synchronous `better-sqlite3` query to request time in an app without Cache Components.
+Call `await connection()` before a synchronous `better-sqlite3` query to run it at request time.
 
 ```ts filename="app/lib/data.ts" switcher
 import { connection } from 'next/server'
@@ -86,8 +84,8 @@ function connection(): Promise<void>
 ## Good to know
 
 - `connection` replaces [`unstable_noStore`](/docs/app/api-reference/functions/unstable_noStore) to better align with the future of Next.js.
-- Read [Synchronous IO after request data](/docs/app/api-reference/functions/io#synchronous-io-after-request-data) for an example of deferring a read that follows `cookies()`.
 - With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), place the component that calls `connection()` inside a [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary, either directly or through an ancestor such as a [`loading.js`](/docs/app/api-reference/file-conventions/loading) file. The nearest boundary's fallback is prerendered into the [static shell](/docs/app/glossary#static-shell), and the code after `connection()` runs at request time. Without a boundary, navigations to the route [block instead of being instant](/docs/messages/blocking-prerender-dynamic).
+- With Cache Components, `connection()` throws inside a cache scope. Use [`io()`](/docs/app/api-reference/functions/io#how-io-differs-from-connection) for synchronous reads that can run in cached code.
 
 ### Version History
 
