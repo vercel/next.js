@@ -89,8 +89,8 @@
   "scripts": {
     "dev": "cross-env NEXT_SERVER_NO_MANGLE=1 taskr",
     "build": "taskr release",
-    "types": "tsc --project tsconfig.build.json --declaration --emitDeclarationOnly --stripInternal --declarationDir dist",
-    "typescript": "tsc --noEmit",
+    "types": "node node_modules/declaration-compiler/bin/tsc --project tsconfig.build.json --noCheck --declaration --emitDeclarationOnly --stripInternal --declarationDir dist",
+    "typescript": "node node_modules/typescript/bin/tsc --noEmit",
     "ncc-compiled": "taskr ncc",
     "storybook": "BROWSER=none storybook dev -p 6006",
     "build-storybook": "storybook build",
@@ -265,6 +265,7 @@
     "cssnano-preset-default": "7.0.6",
     "data-uri-to-buffer": "3.0.1",
     "debug": "4.1.1",
+    "declaration-compiler": "npm:typescript@7.0.2",
     "devalue": "2.0.1",
     "domain-browser": "4.19.0",
     "edge-runtime": "4.0.1",
