@@ -1,5 +1,8 @@
 import type { IncomingMessage } from 'http'
-import type { DevBundler } from './router-utils/setup-dev-bundler'
+import type {
+  DevBundler,
+  DynamicPageEnsureEvent,
+} from './router-utils/setup-dev-bundler'
 import type { WorkerRequestHandler } from './types'
 
 import { LRUCache } from './lru-cache'
@@ -99,6 +102,16 @@ export class DevBundlerService {
     return (
       this.bundler.hotReloader.onNativeRoutesChanged?.(listener) ?? (() => {})
     )
+  }
+
+  /**
+   * Subscribe to dynamic page routes that are about to be compiled for a
+   * request. Returns an unsubscribe function.
+   */
+  public onBeforeEnsureDynamicPage(
+    listener: (event: DynamicPageEnsureEvent) => void
+  ): () => void {
+    return this.bundler.onBeforeEnsureDynamicPage(listener)
   }
 
   public getClientHmrVersion(): string | undefined {
