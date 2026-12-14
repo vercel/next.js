@@ -49,21 +49,29 @@
         "runtime prefetching should not cache runtime prefetch responses in the browser cache or server-side private caches should return new results on each request"
       ]
     },
-    "test/e2e/app-dir/actions/app-action.test.ts": {
+    "test/e2e/app-dir/actions/app-action-fetch.test.ts": {
       "failed": [
         "app-dir action handling fetch actions should invalidate client cache when path is revalidated",
         "app-dir action handling fetch actions should invalidate client cache when tag is revalidated",
         "app-dir action handling fetch actions should handle revalidateTag",
-        "app-dir action handling fetch actions should store revalidation data in the prefetch cache",
+        "app-dir action handling fetch actions should store revalidation data in the prefetch cache"
+      ]
+    },
+    "test/e2e/app-dir/actions/app-action-navigation.test.ts": {
+      "failed": [
         "app-dir action handling should invalidate the client router cache if the redirect action triggers a revalidation"
       ]
     },
-    "test/e2e/app-dir/actions/app-action-node-middleware.test.ts": {
+    "test/e2e/app-dir/actions/app-action-fetch-node-middleware.test.ts": {
       "failed": [
         "app-dir action handling fetch actions should invalidate client cache when path is revalidated",
         "app-dir action handling fetch actions should invalidate client cache when tag is revalidated",
         "app-dir action handling fetch actions should handle revalidateTag",
-        "app-dir action handling fetch actions should store revalidation data in the prefetch cache",
+        "app-dir action handling fetch actions should store revalidation data in the prefetch cache"
+      ]
+    },
+    "test/e2e/app-dir/actions/app-action-navigation-node-middleware.test.ts": {
+      "failed": [
         "app-dir action handling should invalidate the client router cache if the redirect action triggers a revalidation"
       ]
     },
@@ -102,6 +110,11 @@
       "test/e2e/app-dir/mdx/mdx.test.ts",
       "test/e2e/app-dir/modularizeimports/modularizeimports.test.ts",
       "test/e2e/app-dir/app-static/app-static-custom-handler.test.ts",
+      "test/e2e/app-dir/app-static/app-static-cache-apis.test.ts",
+      "test/e2e/app-dir/app-static/app-static-custom-handler-cache-apis.test.ts",
+      "test/e2e/app-dir/app-static/app-static-custom-handler-fetch-cache.test.ts",
+      "test/e2e/app-dir/app-static/app-static-custom-handler-streaming.test.ts",
+      "test/e2e/app-dir/app-static/app-static-custom-handler-routing.test.ts",
       "test/e2e/app-dir/revalidate-dynamic/revalidate-dynamic.test.ts",
       "test/e2e/app-dir/syntax-highlighter-crash/syntax-highlighter-crash.test.ts",
       "test/e2e/new-link-behavior/stitches.test.ts",
@@ -114,6 +127,8 @@
       "test/e2e/postcss-config-cjs/index.test.ts",
       "test/e2e/socket-io/index.test.ts",
       "test/e2e/middleware-matcher/index.test.ts",
+      "test/e2e/middleware-matcher/i18n-non-root.test.ts",
+      "test/e2e/middleware-matcher/i18n-root.test.ts",
       "test/e2e/next-script/index.test.ts"
     ]
   }

@@ -15,6 +15,7 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use bincode::{Decode, Encode};
+use futures::FutureExt;
 #[cfg(windows)]
 use omnipath::WinPathExt;
 use rustc_hash::FxHashSet;
@@ -157,19 +158,35 @@ pub fn canonicalize_to_rcstr(path: &Path) -> io::Result<RcStr> {
         })
 }
 
-trait ConcurrencyLimitedExt {
-    type Output;
-    async fn concurrency_limited(self, semaphore: &tokio::sync::Semaphore) -> Self::Output;
+trait ConcurrencyLimitedExt: Future + Sized {
+    /// Waits for a permit from `semaphore`, then polls `self` to completion while holding it.
+    fn concurrency_limited<'a>(
+        self,
+        semaphore: &'a tokio::sync::Semaphore,
+    ) -> impl Future<Output = Self::Output> + 'a
+    where
+        Self: 'a;
 }
 
-impl<F, R> ConcurrencyLimitedExt for F
-where
-    F: Future<Output = R>,
-{
-    type Output = R;
-    async fn concurrency_limited(self, semaphore: &tokio::sync::Semaphore) -> Self::Output {
-        let _permit = semaphore.acquire().await;
-        self.await
+impl<F: Future> ConcurrencyLimitedExt for F {
+    fn concurrency_limited<'a>(
+        self,
+        semaphore: &'a tokio::sync::Semaphore,
+    ) -> impl Future<Output = Self::Output> + 'a
+    where
+        Self: 'a,
+    {
+        // Combinators instead of an `async fn`: an `async fn` stores `self` twice, once as the
+        // captured argument and once as the awaited value, which inflates callers' futures.
+        // `then` stores the waiting and running states in one enum, and `map` drops the
+        // completed future before the closure releases the permit. `acquire()` isn't polled until
+        // the returned future is, and a closed semaphore still runs `self`, as before.
+        semaphore.acquire().then(move |permit| {
+            self.map(move |output| {
+                drop(permit);
+                output
+            })
+        })
     }
 }
 
@@ -2008,6 +2025,94 @@ mod tests {
     use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
 
     use super::*;
+
+    #[test]
+    fn concurrency_limited_holds_permit_while_polling() {
+        use std::{
+            cell::Cell,
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+
+        /// Records the available permits at the time the wrapped future is dropped.
+        struct DropProbe<'a> {
+            semaphore: &'a tokio::sync::Semaphore,
+            available_on_drop: &'a Cell<Option<usize>>,
+        }
+        impl Drop for DropProbe<'_> {
+            fn drop(&mut self) {
+                self.available_on_drop
+                    .set(Some(self.semaphore.available_permits()));
+            }
+        }
+
+        let mut cx = Context::from_waker(Waker::noop());
+        let semaphore = tokio::sync::Semaphore::new(0);
+        let polls = Cell::new(0);
+        let done = Cell::new(false);
+        let available_on_drop = Cell::new(None);
+        let (polls_ref, done_ref) = (&polls, &done);
+        let inner = || {
+            let probe = DropProbe {
+                semaphore: &semaphore,
+                available_on_drop: &available_on_drop,
+            };
+            std::future::poll_fn(move |_| {
+                let _probe = &probe;
+                polls_ref.set(polls_ref.get() + 1);
+                if done_ref.get() {
+                    Poll::Ready(42)
+                } else {
+                    Poll::Pending
+                }
+            })
+        };
+
+        // The wrapped future is not polled before a permit is available.
+        let mut fut = pin!(inner().concurrency_limited(&semaphore));
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(polls.get(), 0);
+
+        // Once a permit is available, it is held while the wrapped future is pending.
+        semaphore.add_permits(1);
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(polls.get(), 1);
+        assert_eq!(semaphore.available_permits(), 0);
+
+        // The wrapped future is dropped on completion, before the permit is released.
+        done.set(true);
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(42));
+        assert_eq!(available_on_drop.get(), Some(0));
+        assert_eq!(semaphore.available_permits(), 1);
+
+        // Dropping the wrapper while the wrapped future runs drops the wrapped future before
+        // releasing the permit.
+        done.set(false);
+        available_on_drop.set(None);
+        {
+            let mut fut = pin!(inner().concurrency_limited(&semaphore));
+            assert!(fut.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(semaphore.available_permits(), 0);
+        }
+        assert_eq!(available_on_drop.get(), Some(0));
+        assert_eq!(semaphore.available_permits(), 1);
+
+        // Dropping the wrapper while waiting for a permit never polls the wrapped future.
+        polls.set(0);
+        {
+            let _held = semaphore.try_acquire().unwrap();
+            let mut fut = pin!(inner().concurrency_limited(&semaphore));
+            assert!(fut.as_mut().poll(&mut cx).is_pending());
+        }
+        assert_eq!(polls.get(), 0);
+        assert_eq!(semaphore.available_permits(), 1);
+
+        // A closed semaphore still runs the wrapped future.
+        semaphore.close();
+        done.set(true);
+        let mut fut = pin!(inner().concurrency_limited(&semaphore));
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(42));
+    }
 
     #[turbo_tasks::function(operation, root)]
     async fn extract_effects_operation(op: OperationVc<()>) -> anyhow::Result<Vc<Effects>> {

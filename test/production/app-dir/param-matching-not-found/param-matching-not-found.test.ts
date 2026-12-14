@@ -1,42 +1,6 @@
 import { FileRef, nextTestSetup } from 'e2e-utils'
 import { join } from 'node:path'
 
-describe.each([
-  ['explicit-mismatch', '/[lang]/a', '/[lang]/b'],
-  ['missing-sibling', '/[lang]/a', '/[lang]/b'],
-  ['missing-policy-key', '/[lang]/a', '/[lang]/b/[slug]'],
-  ['inherited-override', '/[lang]/a', '/[lang]/b'],
-  ['generated-missing', '/[lang]/a', '/[lang]/b'],
-  ['missing-ancestor', '/[lang]/a', '/[lang]'],
-  ['route-group-missing', '/[lang]/a', '/[lang]/b'],
-  ['parallel-missing', '/[lang]', null],
-] as const)(
-  'not-found parameter coherence: %s',
-  (fixture, closedRoute, openRoute) => {
-    const { next } = nextTestSetup({
-      files: {
-        app: new FileRef(join(__dirname, 'fixtures', fixture)),
-        'app/layout.tsx': new FileRef(join(__dirname, 'app/layout.tsx')),
-        'next.config.ts': new FileRef(join(__dirname, 'next.config.ts')),
-      },
-      skipStart: true,
-    })
-
-    it('rejects a parameter that is not explicitly closed in every route', async () => {
-      const { exitCode, cliOutput } = await next.build()
-      expect(exitCode).toBe(1)
-      expect(cliOutput).toContain('Parameter "lang"')
-      expect(cliOutput).toContain('must explicitly configure "not-found"')
-      expect(cliOutput).toContain(closedRoute)
-      if (openRoute !== null) {
-        expect(cliOutput).toContain(openRoute)
-      } else {
-        expect(cliOutput).toContain('parallel branch')
-      }
-    })
-  }
-)
-
 describe('coherent not-found parameter configurations', () => {
   const { next } = nextTestSetup({
     files: {

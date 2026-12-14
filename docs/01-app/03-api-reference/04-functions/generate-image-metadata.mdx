@@ -72,22 +72,20 @@ export function generateImageMetadata() {
 export default async function Icon({ id }: { id: Promise<string | number> }) {
   const iconId = await id
   return new ImageResponse(
-    (
-      <div
-        style={{
-          width: '100%',
-          height: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          fontSize: 88,
-          background: '#000',
-          color: '#fafafa',
-        }}
-      >
-        Icon {iconId}
-      </div>
-    )
+    <div
+      style={{
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontSize: 88,
+        background: '#000',
+        color: '#fafafa',
+      }}
+    >
+      Icon {iconId}
+    </div>
   )
 }
 ```
@@ -113,22 +111,20 @@ export function generateImageMetadata() {
 export default async function Icon({ id }) {
   const iconId = await id
   return new ImageResponse(
-    (
-      <div
-        style={{
-          width: '100%',
-          height: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          fontSize: 88,
-          background: '#000',
-          color: '#fafafa',
-        }}
-      >
-        Icon {iconId}
-      </div>
-    )
+    <div
+      style={{
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontSize: 88,
+        background: '#000',
+        color: '#fafafa',
+      }}
+    >
+      Icon {iconId}
+    </div>
   )
 }
 ```
@@ -214,17 +210,15 @@ export default async function Image({
   const text = await getCaptionForImage(productId, imageId)
 
   return new ImageResponse(
-    (
-      <div
-        style={
-          {
-            // ...
-          }
+    <div
+      style={
+        {
+          // ...
         }
-      >
-        {text}
-      </div>
-    )
+      }
+    >
+      {text}
+    </div>
   )
 }
 ```
@@ -250,17 +244,15 @@ export default async function Image({ params, id }) {
   const text = await getCaptionForImage(productId, imageId)
 
   return new ImageResponse(
-    (
-      <div
-        style={
-          {
-            // ...
-          }
+    <div
+      style={
+        {
+          // ...
         }
-      >
-        {text}
-      </div>
-    )
+      }
+    >
+      {text}
+    </div>
   )
 }
 ```

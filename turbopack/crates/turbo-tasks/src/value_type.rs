@@ -312,9 +312,16 @@ pub struct TraitMethod {
     /// method must agree on this attribute (enforced at registration time).
     pub is_root: bool,
 }
+
+// Identity is `(trait_type, index)`, not the address of the `TraitMethod` itself: the `methods`
+// slice is not a named static, so a `&TRAIT_TYPE.methods[i]` evaluated in a `static` of another
+// crate (e.g. the `TRAIT_METHOD` emitted for trait calls) can point to a different copy of the
+// slice than the one reachable from the registry. `TraitType` is a named static, so its address is
+// unique.
 impl Hash for TraitMethod {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        (self as *const TraitMethod).hash(state);
+        std::ptr::hash(self.trait_type, state);
+        self.index.hash(state);
     }
 }
 
@@ -322,7 +329,7 @@ impl Eq for TraitMethod {}
 
 impl PartialEq for TraitMethod {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self, other)
+        std::ptr::eq(self.trait_type, other.trait_type) && self.index == other.index
     }
 }
 impl Debug for TraitMethod {
@@ -330,6 +337,7 @@ impl Debug for TraitMethod {
         f.debug_struct("TraitMethod")
             .field("trait_name", &self.trait_name)
             .field("name", &self.method_name)
+            .field("index", &self.index)
             .field("default_method", &self.default_method)
             .finish()
     }

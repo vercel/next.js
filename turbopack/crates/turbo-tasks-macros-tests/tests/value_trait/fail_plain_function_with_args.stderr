@@ -1,0 +1,13 @@
+error: #[turbo_tasks::plain_function] doesn't take arguments
+ --> tests/value_trait/fail_plain_function_with_args.rs:9:7
+  |
+9 |     #[turbo_tasks::plain_function(root)]
+  |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `turbo_tasks::Vc`
+ --> tests/value_trait/fail_plain_function_with_args.rs:5:5
+  |
+5 | use turbo_tasks::Vc;
+  |     ^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default

@@ -11,7 +11,7 @@
  *     `process.env`** from the fixture's `.env*` files. Doing that inside a Jest
  *     worker would leak fixture env into every other test in the file.
  *  2. Resolution reads env vars from the *calling* process
- *     (`__NEXT_CACHE_COMPONENTS`, `__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS`, ...),
+ *     (`__NEXT_CACHE_COMPONENTS`, `__NEXT_PARTIAL_PREFETCHING`, ...),
  *     and the fixture runs with an env that is not the Jest worker's whenever a
  *     suite passes `nextTestSetup({ env })`.
  *

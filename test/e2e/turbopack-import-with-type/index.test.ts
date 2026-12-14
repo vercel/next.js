@@ -43,6 +43,7 @@ describe('turbopack-import-with-type', () => {
         typeofObject: true,
         content: { hello: 'world' },
       },
+      jsonWithoutAttribute: { hello: 'world' },
       jsonAsText: {
         typeofString: true,
         content: '{ "hello": "world" }\n',
