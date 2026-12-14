@@ -1,0 +1,5 @@
+error: #[turbo_tasks::plain_function] is only supported on trait methods, use a plain `async fn` outside of the `#[turbo_tasks::value_impl]` block instead
+  --> tests/function/fail_plain_function_inherent_impl.rs:12:5
+   |
+12 |     #[turbo_tasks::plain_function]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

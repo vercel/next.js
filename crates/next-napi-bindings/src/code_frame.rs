@@ -72,13 +72,14 @@ pub struct NapiCodeFrameOptions {
     pub highlight_code: Option<bool>,
     /// Optional message to display with the code frame
     pub message: Option<String>,
-    /// Language hint for keyword highlighting: "javascript" (default) or "css"
+    /// Language hint for keyword highlighting: "javascript" (default), "css", or "go"
     pub language: Option<String>,
 }
 
 fn parse_language(s: &Option<String>) -> Language {
     match s.as_deref() {
         Some("css") => Language::Css,
+        Some("go") => Language::Go,
         _ => Language::JavaScript,
     }
 }

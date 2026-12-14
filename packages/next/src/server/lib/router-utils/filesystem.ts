@@ -205,22 +205,22 @@ export async function setupFsCheck(opts: {
   config: NextConfigRuntime
 }) {
   const getItemsLru = !opts.dev
-    ? new LRUCache<FsOutput | typeof notFound>(FS_LRU_MAX_SIZE, function length(
-        value,
-        key
-      ) {
-        const size = FS_LRU_ENTRY_OVERHEAD + key.length
-        if (value === notFound) {
-          // Negative cache entries only retain their key.
-          return size
+    ? new LRUCache<FsOutput | typeof notFound>(
+        FS_LRU_MAX_SIZE,
+        function length(value, key) {
+          const size = FS_LRU_ENTRY_OVERHEAD + key.length
+          if (value === notFound) {
+            // Negative cache entries only retain their key.
+            return size
+          }
+          return (
+            size +
+            (value.fsPath || '').length +
+            value.itemPath.length +
+            value.type.length
+          )
         }
-        return (
-          size +
-          (value.fsPath || '').length +
-          value.itemPath.length +
-          value.type.length
-        )
-      })
+      )
     : undefined
 
   // routes that have _next/data endpoints (SSG/SSP)

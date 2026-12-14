@@ -16,18 +16,11 @@ if (!process.env.TEST_FILE_PATH) {
 // eslint-disable-next-line @next/internal/no-as-any
 ;(global as any).browserName = process.env.BROWSER_NAME || 'chrome'
 
-let browserTeardown: (() => Promise<void>)[] = []
 let browserQuit: (() => Promise<void>) | undefined
 
 if (typeof afterAll === 'function') {
   afterAll(async () => {
-    await Promise.all(browserTeardown.map((f) => f())).catch((e) =>
-      console.error('browser teardown', e)
-    )
-
-    if (browserQuit) {
-      await browserQuit()
-    }
+    await browserQuit?.()
   })
 }
 
@@ -162,8 +155,6 @@ export default async function webdriver(
     waitUntil,
   })
   debugPrint(`Loaded browser with ${fullUrl}`)
-
-  browserTeardown.push(browser.close.bind(browser))
 
   // Wait for application to hydrate
   if (!disableJavaScript && waitHydration) {

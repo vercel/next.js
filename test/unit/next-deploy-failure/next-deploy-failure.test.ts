@@ -317,6 +317,183 @@ describe('deployment lifecycle', () => {
     })
   })
 
+  describe('polling failed build logs until the build failure is reported', () => {
+    const buildFailure = 'Command "pnpm run build" exited with 1'
+    const truncated = `${cliHeader}2026-09-18T19:00:00.000Z  Creating an optimized production build ...\n`
+    const complete = `${truncated}2026-09-18T19:00:00.001Z  ${diagnostic}\n2026-09-18T19:00:00.002Z  Error: [BUILD_UTILS_SPAWN_1] ${buildFailure}\n`
+    const failed = (stderr: string): Result => ({
+      exitCode: 1,
+      stdout: '',
+      stderr,
+    })
+
+    beforeEach(() => {
+      process.env.NEXT_E2E_TEST_TIMEOUT = '120000'
+      deployResult.stderr = `Creating an optimized production build ...\nError: ${buildFailure}\n`
+    })
+
+    it('fetches once when the end of the build is already in the logs', async () => {
+      const clock = installClock()
+      logs = failed(complete)
+      const next = await instance()
+      await expect(next.start()).rejects.toThrow('Failed to deploy project')
+      expect(next.cliOutput).toContain(diagnostic)
+      expect(inspectCalls).toHaveLength(1)
+      expect(clock.waits).toEqual([])
+    })
+
+    it('keeps polling with backoff until the remote build reports the failure', async () => {
+      const clock = installClock()
+      inspectResults = [failed(truncated), failed(truncated)]
+      logs = failed(complete)
+      const next = await instance()
+      await expect(next.start()).rejects.toThrow('Failed to deploy project')
+      expect(next.cliOutput).toContain(diagnostic)
+      expect(next.cliOutput).not.toMatch(/^\d{4}-\d{2}-\d{2}T/m)
+      expect(inspectCalls).toHaveLength(3)
+      expect(clock.waits).toEqual([2_000, 4_000])
+      expect(require('console').log).toHaveBeenCalledWith(
+        `Found the end of the failed build logs for ${deploymentUrl}/ on attempt 3 after 6000ms`
+      )
+    })
+
+    it.each([
+      ['the CLI error line', `Error: ${buildFailure}`],
+      ['a wrapped CLI error', `Error: Deploy failed: ${buildFailure}`],
+      ['a log prefix', `> ${buildFailure}`],
+      [
+        'a build-utils line for another command',
+        `Error: [BUILD_UTILS_SPAWN_1] ${buildFailure.replace('1', '2')}`,
+      ],
+      [
+        'a build-utils line with trailing text',
+        `Error: [BUILD_UTILS_SPAWN_1] ${buildFailure} (retrying)`,
+      ],
+    ])('does not count %s as the end of the logs', async (_, line) => {
+      const clock = installClock()
+      inspectResults = [failed(`${truncated}${line}\n`)]
+      logs = failed(complete)
+      const next = await instance()
+      await expect(next.start()).rejects.toThrow('Failed to deploy project')
+      expect(inspectCalls).toHaveLength(2)
+      expect(clock.waits).toEqual([2_000])
+    })
+
+    it('keeps the latest successful transcript when later inspect calls fail', async () => {
+      process.env.NEXT_E2E_TEST_TIMEOUT = '60000'
+      const clock = installClock()
+      const partial = `${truncated}2026-09-18T19:00:00.001Z  ${diagnostic}\n`
+      inspectResults = [
+        failed(partial),
+        { exitCode: 2, stdout: '', stderr: 'Invalid arguments' },
+        hungInspect(clock),
+      ]
+      logs = failed(cliHeader)
+      const next = await instance()
+      await expect(next.start()).rejects.toThrow('Failed to deploy project')
+      expect(next.cliOutput).toBe(
+        partial.replace(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z {2}/gm, '')
+      )
+    })
+
+    it('makes one bounded attempt when the deploy used up the setup budget', async () => {
+      process.env.NEXT_E2E_TEST_TIMEOUT = '60000'
+      installClock(50_000)
+      logs = failed(truncated)
+      const next = await instance()
+      await expect(next.start()).rejects.toThrow('Failed to deploy project')
+      expect(inspectCalls).toHaveLength(1)
+      expect(inspectCalls[0].timeout).toBe(30_000)
+      expect(next.cliOutput).toContain('Creating an optimized production build')
+    })
+
+    it('bounds the single fetch for other failures with a timeout', async () => {
+      const clock = installClock()
+      deployResult.stderr = 'Error: Deployment canceled\n'
+      inspectResults = [hungInspect(clock)]
+      const next = await instance()
+      await expect(next.start()).rejects.toMatchObject({
+        message: expect.stringContaining('Failed to deploy project'),
+        cause: expect.objectContaining({
+          message: expect.stringContaining('timed out after 30000ms'),
+        }),
+      })
+      expect(inspectCalls).toEqual([
+        expect.objectContaining({ timeout: 30_000 }),
+      ])
+    })
+
+    it('keeps the best transcript and says the logs are incomplete at the deadline', async () => {
+      process.env.NEXT_E2E_TEST_TIMEOUT = '60000'
+      const clock = installClock(10_000)
+      // The deadline is 60s - 20s of headroom after the deploy started.
+      const deadline = clock.now + 40_000
+      logs = failed(truncated)
+      const next = await instance()
+      await expect(next.start()).rejects.toThrow('Failed to deploy project')
+      expect(next.cliOutput).toContain('Creating an optimized production build')
+      expect(clock.now).toBeLessThanOrEqual(deadline)
+      for (const call of inspectCalls) {
+        expect(call.at! + call.timeout!).toBeLessThanOrEqual(deadline)
+      }
+      expect(require('console').log).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `The failed build logs for ${deploymentUrl}/ were still incomplete after 5 attempt(s)`
+        )
+      )
+    })
+
+    it('caps polling at 60s even when the setup budget allows more', async () => {
+      process.env.NEXT_E2E_TEST_TIMEOUT = '240000'
+      const clock = installClock()
+      const pollStartedAt = clock.now
+      logs = failed(truncated)
+      const next = await instance()
+      await expect(next.start()).rejects.toThrow('Failed to deploy project')
+      expect(clock.now - pollStartedAt).toBeLessThanOrEqual(60_000)
+      for (const call of inspectCalls) {
+        expect(call.at! + call.timeout! - pollStartedAt).toBeLessThanOrEqual(
+          60_000
+        )
+      }
+    })
+
+    it('retries an inspect call that hangs or fails with an unexpected exit code', async () => {
+      const clock = installClock()
+      inspectResults = [
+        hungInspect(clock),
+        { exitCode: 2, stdout: '', stderr: 'Error: Internal server error' },
+      ]
+      logs = failed(complete)
+      const next = await instance()
+      await expect(next.start()).rejects.toThrow('Failed to deploy project')
+      expect(next.cliOutput).toContain(diagnostic)
+      expect(inspectCalls).toHaveLength(3)
+    })
+
+    it('attaches the last inspect failure when no logs could be fetched', async () => {
+      process.env.NEXT_E2E_TEST_TIMEOUT = '60000'
+      installClock()
+      logs = { exitCode: 2, stdout: '', stderr: 'Invalid arguments' }
+      const next = await instance()
+      await expect(next.start()).rejects.toMatchObject({
+        message: expect.stringContaining('Failed to deploy project'),
+        cause: expect.objectContaining({
+          message: expect.stringContaining('Invalid arguments'),
+        }),
+      })
+    })
+
+    it('fetches once when the deploy failed for another reason', async () => {
+      installClock()
+      deployResult.stderr = 'Error: Deployment canceled\n'
+      logs = failed(truncated)
+      const next = await instance()
+      await expect(next.start()).rejects.toThrow('Failed to deploy project')
+      expect(inspectCalls).toHaveLength(1)
+    })
+  })
+
   it('loads successful deployment IDs during start', async () => {
     successfulDeployment()
     const next = await instance()
