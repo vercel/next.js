@@ -2928,7 +2928,21 @@ async function renderAppPage(
     !isPrefetchRequest &&
     runtimePrefetchStage === null &&
     !isRouteTreePrefetchRequest
-      ? setIsrStatus
+      ? (pathname: string, isStatic: boolean | undefined) => {
+          setIsrStatus(pathname, isStatic)
+          // The MCP `get_route_info` tool names the rendering the way the
+          // route table of `next build` does, where a dynamic segment without
+          // `generateStaticParams` is rendered on demand.
+          if (isStatic !== undefined) {
+            recordRouteRendering(
+              pathname,
+              workStore.route,
+              isStatic && !renderOpts.devHasNoStaticParams
+                ? 'static'
+                : 'dynamic'
+            )
+          }
+        }
       : undefined
 
   if (setDevIsrStatus) {

@@ -1001,6 +1001,7 @@ export function createAppPageEntrypoint({
             subresourceIntegrityManifest,
             setCacheStatus: routerServerContext?.setCacheStatus,
             setIsrStatus: routerServerContext?.setIsrStatus,
+            devHasNoStaticParams: routeModule.isDev && pageIsDynamic && !isSSG,
             setReactDebugChannel: routerServerContext?.setReactDebugChannel,
             sendErrorsToBrowser: routerServerContext?.sendErrorsToBrowser,
 
