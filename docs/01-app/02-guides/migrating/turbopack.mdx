@@ -326,7 +326,7 @@ Verify the deployed worker script and scope using the browser's service worker t
 
 Some third-party monitoring services already provide Turbopack integrations. Check your provider's docs before you continue.
 
-For a custom uploader, use [`compiler.runAfterProductionCompile`](/docs/architecture/nextjs-compiler#runafterproductioncompile) if you only need compilation outputs. Run your uploader after `next build` if it should run only after a successful build or depends on later outputs. The upload workflow needs both the maps and the build or debug identifiers your provider uses to match them to deployed code.
+For a custom uploader, use [`compiler.runAfterProductionCompile`](/docs/architecture/nextjs-compiler#runafterproductioncompile) if you only need compilation outputs. Run your uploader after `next build` if it should run only after a successful build or depends on later outputs. The upload workflow needs both the maps and the build or debug identifiers, enabled via `turbopack.debugIds: true`, that your provider uses to match them to deployed code.
 
 Verify that a test error from the deployed build resolves to the expected source file and line in your provider. If the maps are intended for private upload, also check that they are absent from the deployed public assets. `productionBrowserSourceMaps` enables public serving of production browser maps.
 
@@ -347,5 +347,6 @@ Although Turbopack does not support the webpack plugin API, most plugin use case
 
 - **Per-file transformation.** Use a supported loader when the transformation can run independently for each source file.
 - **Generated modules or static files.** Generate them before `next dev` and `next build` if the inputs are available up front. If inputs can change in development, run a watcher or regenerate on change.
+- **Auxiliary entry points or outputs.** For independent browser scripts, Module Federation remotes, or other build artifacts that do not mutate Next.js's own module graph, keep a separate build and watch step wired into your `dev`, `build`, and CI scripts. Be explicit when an auxiliary step retains webpack: moving Next.js itself to Turbopack while keeping a separate webpack build for auxiliary artifacts is a hybrid toolchain workflow, not native Turbopack plugin support.
 - **Reporting or output processing.** For work that only needs compiled artifacts, consider [`compiler.runAfterProductionCompile`](/docs/architecture/nextjs-compiler#runafterproductioncompile) or a script after `next build`. The compiler hook runs before type checking and static page generation finish. Use a post-build script when the task must wait for a successful build or needs those later outputs.
 - **Changes to the module graph or chunks.** Look for a supported integration or a Next.js feature that supplies the needed behavior. If that's not possible, consider a different approach that works with standard ES Modules or Turbopack's supported extensions.
