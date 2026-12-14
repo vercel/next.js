@@ -258,6 +258,8 @@ describe('turbopack-portable-build-cache', () => {
          "turbopack_node::evaluate::create_evaluate_pool_assets_operation",
          "turbopack_node::evaluate::evaluated_args_operation",
          "turbopack_node::evaluate::get_evaluate_pool",
+         "turbopack_node::transforms::webpack::build_dependencies_changed",
+         "turbopack_node::transforms::webpack::build_file_changed",
          "turbopack_node::transforms::webpack::evaluate_webpack_loader",
        ]
       `)
