@@ -1,1 +1,1 @@
-{"name":"util","main":"util.js","author":{"name":"Joyent","url":"http://www.joyent.com"},"license":"MIT"}
+{"name":"util","version":"0.12.4","main":"util.js","author":{"name":"Joyent","url":"http://www.joyent.com"},"license":"MIT"}
