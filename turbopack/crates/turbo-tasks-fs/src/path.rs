@@ -318,8 +318,9 @@ impl FileSystemPath {
         track_glob(self.clone(), glob, include_dot_files)
     }
 
-    /// Like [`FileSystemPath::track_glob`], but also reports when the tracking of the matching
-    /// files started and their modification times. See [`GlobCompletionWithTimestamps`].
+    /// Like [`FileSystemPath::track_glob`], but also reports until when a change of a matching
+    /// file might have gone unnoticed, based on when its content subscription was observed and its
+    /// modification time. See [`GlobCompletionWithTimestamps`].
     pub fn track_glob_with_timestamps(
         &self,
         glob: Vc<Glob>,
