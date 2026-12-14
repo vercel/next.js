@@ -2,6 +2,8 @@
 // Tailwind CSS reads its own `@import`s, and reports it to Turbopack only once
 // it is done. `dep.css` reports the sidecar with `addDependency`, `ctx.css`
 // reports the root of its nested directory with `addContextDependency`.
+// `gone.css` reports its sidecar with `addDependency` too, but the sidecar
+// might not exist (or get deleted while the loader runs).
 //
 // The test coordinates with the loader through a directory next to the project
 // (not an env var, since env reads are tracked as loader dependencies):
@@ -24,11 +26,16 @@ module.exports = function (source) {
   const sidecar =
     name === 'ctx'
       ? path.join(appDir, 'ctx', 'nested', 'inner.txt')
-      : path.join(appDir, 'sidecar.txt')
+      : name === 'gone'
+        ? path.join(appDir, 'gone', 'sidecar.txt')
+        : path.join(appDir, 'sidecar.txt')
 
   fs.mkdirSync(syncDir, { recursive: true })
   fs.appendFileSync(path.join(syncDir, 'runs.log'), `${name}\n`)
-  const content = fs.readFileSync(sidecar, 'utf8')
+  const content =
+    name === 'gone' && !fs.existsSync(sidecar)
+      ? '.gone-missing { color: green; }\n'
+      : fs.readFileSync(sidecar, 'utf8')
 
   const done = () => {
     if (name === 'ctx') {

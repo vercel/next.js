@@ -1042,7 +1042,9 @@ impl DiskFileSystem {
     ) -> Result<Vc<CompletionWithTimestamps>> {
         if self.inner.is_path_denied(&fs_path) {
             return Ok(CompletionWithTimestamps {
-                mtime: Mtime::NotFound,
+                mtime: Mtime::NotFound {
+                    ancestor_mtime: None,
+                },
                 listen_timestamp: system_time_to_nanos(SystemTime::now()),
             }
             .cell());
@@ -1051,23 +1053,54 @@ impl DiskFileSystem {
         self.inner.register_read_invalidator(&full_path).await?;
         // Events from this point on invalidate this task.
         let listen_timestamp = system_time_to_nanos(SystemTime::now());
-        let metadata = retry_blocking(|| std::fs::metadata(&*full_path))
-            .instrument(tracing::info_span!("stat file", name = ?full_path))
-            .concurrency_limited(&self.inner.read_semaphore)
-            .await;
-        // Errors other than "not found" mean the file might have changed at any point.
-        let mtime = match metadata {
-            Ok(metadata) => metadata.modified().map_or(Mtime::Unknown, |mtime| {
-                Mtime::Known(system_time_to_nanos(mtime))
-            }),
-            Err(err) if err.kind() == ErrorKind::NotFound => Mtime::NotFound,
-            Err(_) => Mtime::Unknown,
-        };
+        let mut mtime = stat_mtime(&self.inner, &full_path).await;
+        if matches!(mtime, Mtime::NotFound { .. }) {
+            // The file might have been deleted after it was read. That changed the modification
+            // time of its directory, or of a further ancestor if the directory was deleted as well.
+            let root = self.inner.root_path();
+            let mut dir = full_path.parent();
+            while let Some(current) = dir
+                && current.starts_with(root)
+            {
+                match stat_mtime(&self.inner, current).await {
+                    Mtime::Known(ancestor_mtime) => {
+                        mtime = Mtime::NotFound {
+                            ancestor_mtime: Some(ancestor_mtime),
+                        };
+                        break;
+                    }
+                    Mtime::NotFound { .. } => dir = current.parent(),
+                    Mtime::Unknown => {
+                        mtime = Mtime::Unknown;
+                        break;
+                    }
+                }
+            }
+        }
         Ok(CompletionWithTimestamps {
             mtime,
             listen_timestamp,
         }
         .cell())
+    }
+}
+
+/// Reads the modification time of `path`. A missing file is reported as `NotFound` without an
+/// ancestor modification time. Errors other than "not found" mean the file might have changed at
+/// any point.
+async fn stat_mtime(inner: &DiskFileSystemInner, path: &Path) -> Mtime {
+    let metadata = retry_blocking(|| std::fs::metadata(path))
+        .instrument(tracing::info_span!("stat file", name = ?path))
+        .concurrency_limited(&inner.read_semaphore)
+        .await;
+    match metadata {
+        Ok(metadata) => metadata.modified().map_or(Mtime::Unknown, |mtime| {
+            Mtime::Known(system_time_to_nanos(mtime))
+        }),
+        Err(err) if err.kind() == ErrorKind::NotFound => Mtime::NotFound {
+            ancestor_mtime: None,
+        },
+        Err(_) => Mtime::Unknown,
     }
 }
 

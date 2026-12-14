@@ -28,8 +28,13 @@ pub struct CompletionWithTimestamps {
 pub enum Mtime {
     /// The modification time, in nanoseconds since the Unix epoch.
     Known(u64),
-    /// The file doesn't exist (or is denied), so there is nothing that could have changed.
-    NotFound,
+    /// The file doesn't exist (or is denied).
+    ///
+    /// Creating or deleting a file changes the modification time of its directory, so this carries
+    /// the modification time of the nearest existing ancestor directory. That detects a file that
+    /// was deleted after it was read. `None` if no ancestor within the file system root exists (or
+    /// the path is denied), so there is nothing that could have changed.
+    NotFound { ancestor_mtime: Option<u64> },
     /// The modification time couldn't be determined (e.g. a permission or I/O error), so the file
     /// might have changed at any point.
     Unknown,
@@ -71,14 +76,20 @@ impl CompletionWithTimestamps {
     /// system clocks. The tracking start isn't, so a reader that started after the tracking (e.g.
     /// a re-run) is never affected.
     pub fn latest_untracked_change(&self) -> Option<u64> {
-        match self.mtime {
-            Mtime::Known(mtime) => Some(
-                self.listen_timestamp
-                    .min(round_to_accuracy(mtime).saturating_add(MTIME_CLOCK_SLACK_NS)),
-            ),
-            Mtime::NotFound => None,
-            Mtime::Unknown => Some(self.listen_timestamp),
-        }
+        let mtime = match self.mtime {
+            Mtime::Known(mtime)
+            | Mtime::NotFound {
+                ancestor_mtime: Some(mtime),
+            } => mtime,
+            Mtime::NotFound {
+                ancestor_mtime: None,
+            } => return None,
+            Mtime::Unknown => return Some(self.listen_timestamp),
+        };
+        Some(
+            self.listen_timestamp
+                .min(round_to_accuracy(mtime).saturating_add(MTIME_CLOCK_SLACK_NS)),
+        )
     }
 
     /// Whether the file might have been changed at or after `started` without the reader having
@@ -132,7 +143,21 @@ mod tests {
 
     fn completion(mtime: Option<u64>, listen_timestamp: u64) -> CompletionWithTimestamps {
         CompletionWithTimestamps {
-            mtime: mtime.map_or(Mtime::NotFound, Mtime::Known),
+            mtime: mtime.map_or(
+                Mtime::NotFound {
+                    ancestor_mtime: None,
+                },
+                Mtime::Known,
+            ),
+            listen_timestamp,
+        }
+    }
+
+    fn not_found(ancestor_mtime: u64, listen_timestamp: u64) -> CompletionWithTimestamps {
+        CompletionWithTimestamps {
+            mtime: Mtime::NotFound {
+                ancestor_mtime: Some(ancestor_mtime),
+            },
             listen_timestamp,
         }
     }
@@ -209,8 +234,19 @@ mod tests {
     }
 
     #[test]
-    fn missing_file_did_not_change() {
+    fn missing_file_without_ancestor_did_not_change() {
         assert!(!completion(None, 2_000 * S).may_have_changed_since(1_000 * S));
+    }
+
+    #[test]
+    fn missing_file_uses_the_ancestor_mtime() {
+        let started = 1_000 * S + 500 * MS + 3;
+        // The directory changed after the start, e.g. the file was deleted after it was read.
+        assert!(not_found(started + 7, started + 9).may_have_changed_since(started));
+        // The directory didn't change since long before the start.
+        assert!(!not_found(10 * S + 1, started + 1).may_have_changed_since(started));
+        // Still converges: a reader that started after the tracking isn't affected.
+        assert!(!not_found(started + 7, started - 1).may_have_changed_since(started));
     }
 
     #[test]

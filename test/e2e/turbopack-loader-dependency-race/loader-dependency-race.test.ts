@@ -31,7 +31,10 @@ describe('turbopack-loader-dependency-race', () => {
   const sidecars = {
     dep: () => path.join(next.testDir, 'app', 'sidecar.txt'),
     ctx: () => path.join(next.testDir, 'app', 'ctx', 'nested', 'inner.txt'),
+    gone: () => path.join(next.testDir, 'app', 'gone', 'sidecar.txt'),
   }
+  // Make it look like the files were last edited long ago.
+  const past = () => new Date(Date.now() - 24 * 60 * 60 * 1000)
 
   afterAll(async () => {
     await fs.rm(syncDir(), { recursive: true, force: true })
@@ -46,10 +49,14 @@ describe('turbopack-loader-dependency-race', () => {
     await fs.mkdir(syncDir(), { recursive: true })
     for (const [name, file] of Object.entries(sidecars)) {
       await fs.writeFile(file(), `.${name}-initial { color: blue; }\n`)
-      // Make it look like the files were last edited long ago.
-      const past = new Date(Date.now() - 24 * 60 * 60 * 1000)
-      await fs.utimes(file(), past, past)
+      await fs.utimes(file(), past(), past())
     }
+    // Creating or deleting a file changes the mtime of its directory.
+    await fs.utimes(path.dirname(sidecars.gone()), past(), past())
+  }
+
+  async function deleteGoneSidecar() {
+    await fs.rm(sidecars.gone())
   }
 
   async function loaderRuns() {
@@ -61,6 +68,7 @@ describe('turbopack-loader-dependency-race', () => {
     return {
       dep: lines.filter((l) => l === 'dep').length,
       ctx: lines.filter((l) => l === 'ctx').length,
+      gone: lines.filter((l) => l === 'gone').length,
     }
   }
 
@@ -74,6 +82,14 @@ describe('turbopack-loader-dependency-race', () => {
     }
     expect(css).not.toBe('')
     return css
+  }
+
+  function versions(css: string) {
+    return {
+      dep: css.match(/\.dep-(initial|edited)/g),
+      ctx: css.match(/\.ctx-(initial|edited)/g),
+      gone: css.match(/\.gone-(initial|missing)/g),
+    }
   }
 
   async function build() {
@@ -91,7 +107,7 @@ describe('turbopack-loader-dependency-race', () => {
       // Each loader has read its sidecar and waits before reporting it. Handle
       // them one at a time, in the order they get there, since the loader pool
       // might only run one of them at a time.
-      const pending = new Set<keyof typeof sidecars>(['dep', 'ctx'])
+      const pending = new Set<keyof typeof sidecars>(['dep', 'ctx', 'gone'])
       while (pending.size > 0) {
         const name = await retry(
           async () => {
@@ -109,10 +125,14 @@ describe('turbopack-loader-dependency-race', () => {
           60_000,
           100
         )
-        await fs.writeFile(
-          sidecars[name](),
-          `.${name}-edited { color: green; }\n`
-        )
+        if (name === 'gone') {
+          await deleteGoneSidecar()
+        } else {
+          await fs.writeFile(
+            sidecars[name](),
+            `.${name}-edited { color: green; }\n`
+          )
+        }
         await fs.writeFile(path.join(syncDir(), `edited-${name}`), '')
         pending.delete(name)
       }
@@ -137,19 +157,28 @@ describe('turbopack-loader-dependency-race', () => {
     await build()
     const warmCss = await emittedCss()
 
-    const versions = (css: string) => ({
-      dep: css.match(/\.dep-(initial|edited)/g),
-      ctx: css.match(/\.ctx-(initial|edited)/g),
-    })
     expect({
-      // The loaders ran again in the same build and saw the edited files.
-      reran: { dep: runs.dep > 1, ctx: runs.ctx > 1 },
+      // The loaders ran again in the same build and saw the edited (or
+      // deleted) files.
+      reran: {
+        dep: runs.dep > 1,
+        ctx: runs.ctx > 1,
+        gone: runs.gone > 1,
+      },
       racingBuild: versions(racingCss),
       warmBuild: versions(warmCss),
     }).toEqual({
-      reran: { dep: true, ctx: true },
-      racingBuild: { dep: ['.dep-edited'], ctx: ['.ctx-edited'] },
-      warmBuild: { dep: ['.dep-edited'], ctx: ['.ctx-edited'] },
+      reran: { dep: true, ctx: true, gone: true },
+      racingBuild: {
+        dep: ['.dep-edited'],
+        ctx: ['.ctx-edited'],
+        gone: ['.gone-missing'],
+      },
+      warmBuild: {
+        dep: ['.dep-edited'],
+        ctx: ['.ctx-edited'],
+        gone: ['.gone-missing'],
+      },
     })
   }, 180_000)
 
@@ -157,23 +186,41 @@ describe('turbopack-loader-dependency-race', () => {
     await reset()
 
     await build()
-    expect(await loaderRuns()).toEqual({ dep: 1, ctx: 1 })
-    let css = await emittedCss()
-    expect(css).toContain('.dep-initial')
-    expect(css).toContain('.ctx-initial')
+    expect(await loaderRuns()).toEqual({ dep: 1, ctx: 1, gone: 1 })
+    const coldCss = await emittedCss()
+    expect(versions(coldCss)).toEqual({
+      dep: ['.dep-initial'],
+      ctx: ['.ctx-initial'],
+      gone: ['.gone-initial'],
+    })
+
+    // A warm build doesn't run any loader.
+    await build()
+    expect(await loaderRuns()).toEqual({ dep: 0, ctx: 0, gone: 0 })
+    expect(await emittedCss()).toBe(coldCss)
+  }, 180_000)
+
+  it('runs a loader with a missing dependency once and caches it', async () => {
+    await reset()
+    await deleteGoneSidecar()
+    await fs.utimes(path.dirname(sidecars.gone()), past(), past())
 
     await build()
-    expect(await loaderRuns()).toEqual({ dep: 0, ctx: 0 })
-    css = await emittedCss()
-    expect(css).toContain('.dep-initial')
-    expect(css).toContain('.ctx-initial')
+    expect(await loaderRuns()).toEqual({ dep: 1, ctx: 1, gone: 1 })
+    const coldCss = await emittedCss()
+    expect(versions(coldCss).gone).toEqual(['.gone-missing'])
+
+    // A warm build doesn't run any loader.
+    await build()
+    expect(await loaderRuns()).toEqual({ dep: 0, ctx: 0, gone: 0 })
+    expect(await emittedCss()).toBe(coldCss)
   }, 180_000)
 
   it('does not re-run a loader when only the mtimes of its dependencies changed', async () => {
     await reset()
 
     await build()
-    expect(await loaderRuns()).toEqual({ dep: 1, ctx: 1 })
+    expect(await loaderRuns()).toEqual({ dep: 1, ctx: 1, gone: 1 })
     const coldCss = await emittedCss()
 
     // Like a fresh clone: same content, new mtimes.
@@ -181,9 +228,10 @@ describe('turbopack-loader-dependency-race', () => {
     for (const file of Object.values(sidecars)) {
       await fs.utimes(file(), now, now)
     }
+    await fs.utimes(path.dirname(sidecars.gone()), now, now)
 
     await build()
-    expect(await loaderRuns()).toEqual({ dep: 0, ctx: 0 })
+    expect(await loaderRuns()).toEqual({ dep: 0, ctx: 0, gone: 0 })
     expect(await emittedCss()).toBe(coldCss)
   }, 180_000)
 })
