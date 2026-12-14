@@ -1194,7 +1194,8 @@ export default class NextNodeServer extends BaseServer<
           })
           if (handled) return true
         } catch (apiError) {
-          const silenceLog = false
+          // The outer handler logs this error in dev.
+          const silenceLog = this.dev
           await this.instrumentationOnRequestError(
             apiError,
             req,
@@ -1237,7 +1238,11 @@ export default class NextNodeServer extends BaseServer<
           const { formatServerError } =
             require('../lib/format-server-error') as typeof import('../lib/format-server-error')
           formatServerError(err)
-          this.logErrorWithOriginalStack(err)
+          this.logErrorWithOriginalStack(
+            err,
+            undefined,
+            getRequestMeta(req, 'match')?.definition.pathname
+          )
         } else {
           this.logError(err)
         }
@@ -1253,7 +1258,8 @@ export default class NextNodeServer extends BaseServer<
   // Used in development only, overloaded in next-dev-server
   protected logErrorWithOriginalStack(
     _err?: unknown,
-    _type?: 'unhandledRejection' | 'uncaughtException' | 'warning' | 'app-dir'
+    _type?: 'unhandledRejection' | 'uncaughtException' | 'warning' | 'app-dir',
+    _route?: string
   ): void {
     throw new Error(
       'Invariant: logErrorWithOriginalStack can only be called on the development server'

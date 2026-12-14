@@ -1,3 +1,9 @@
+//! Cell content updates and dependent invalidation.
+//!
+//! [`update_cell`] writes new content to a task's cell and invalidates the tasks that depend on the
+//! cell. When the updated keys are known, dependents that read a hashed key of the cell are only
+//! invalidated if one of their keys was updated.
+
 use std::cell::LazyCell;
 
 use rustc_hash::FxHashSet;
@@ -22,6 +28,7 @@ use crate::{
     data::CellRef,
 };
 
+/// Updates the content of `cell` of `task_id` and invalidates the dependents of the cell.
 pub fn update_cell(
     task_id: TaskId,
     cell: CellId,
