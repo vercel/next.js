@@ -24,8 +24,9 @@ import { denormalizePagePath } from '../shared/lib/page-path/denormalize-page-pa
 import { normalizeAppPath } from '../shared/lib/router/utils/app-paths'
 import isError from '../lib/is-error'
 import type { NodeFileTraceReasons } from '@vercel/nft'
-import type { RoutesUsingEdgeRuntime } from './utils'
+import { isMiddlewareFilename, type RoutesUsingEdgeRuntime } from './utils'
 import { getPrerenderManifestRoutePath } from '../shared/lib/page-path/prerender-manifest-route-path'
+import { PREVIEW_PROPS_MANIFEST } from '../shared/lib/constants'
 
 const debug = debugOriginal('next:build:build-traces')
 
@@ -594,6 +595,12 @@ export async function collectBuildTraces({
 
             if (routePrerenderManifest) {
               curTracedFiles.add(routePrerenderManifest)
+            }
+
+            // The Node.js proxy loads its preview props from this manifest at
+            // runtime via a computed path, so the tracer can't discover it.
+            if (isMiddlewareFilename(entryName)) {
+              curTracedFiles.add(PREVIEW_PROPS_MANIFEST)
             }
 
             await fs.writeFile(
