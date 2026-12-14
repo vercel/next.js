@@ -89,7 +89,7 @@ If an operation already suspends prerendering, such as an uncached `fetch` or as
 
 During build-time prerendering, awaiting [`cookies()`](/docs/app/api-reference/functions/cookies) or [`headers()`](/docs/app/api-reference/functions/headers) suspends before the following code executes. With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), these APIs can resolve during runtime prerendering. An uncached read of time or randomness after these APIs can still trigger a prerender error, even inside `<Suspense>`.
 
-Call `await io()` before the synchronous read, or before calling a helper that performs it. In this example, `await io()` suspends `CurrentTime` during prerendering so the rest of the route can finish rendering.
+For a fresh value on every request, call `await io()` before the synchronous read or the helper that performs it. In this example, `await io()` suspends `CurrentTime` during prerendering so the rest of the route can finish rendering.
 
 ```tsx filename="app/page.tsx" highlight={15} switcher
 import { Suspense } from 'react'
@@ -131,7 +131,7 @@ async function CurrentTime() {
 }
 ```
 
-To keep the helper eligible for runtime prefetching, [read the required request values outside a `use cache` scope and pass them as arguments](/docs/app/getting-started/caching#passing-runtime-values-to-cached-functions). Include the synchronous read in the cached scope.
+If you can reuse the timestamp, move `Date.now()` into a function with `"use cache"`. Read the `theme` cookie outside the cached function and pass its value as an argument. The result can then be included in a runtime prefetch. See [Passing runtime values to cached functions](/docs/app/getting-started/caching#passing-runtime-values-to-cached-functions).
 
 ## How `io()` differs from `connection()`
 
