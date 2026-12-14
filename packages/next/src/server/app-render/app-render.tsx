@@ -5047,7 +5047,7 @@ function runDevValidationInBackground(
 
                     if (!validationAbortSignal.aborted) {
                       validationStatus = validationErrors?.some(
-                        (error) => error instanceof Error
+                        (finding) => finding instanceof Error
                       )
                         ? 'failed'
                         : 'passed'
