@@ -27,6 +27,8 @@ The client uses the action's response to re-render the current route and clears 
 
 Clearing prefetched routes does not clear the browser's HTTP cache. A route whose cached data is prerendered with a `revalidate` time, such as `cacheLife('max')`, sends its prefetch and navigation responses with `Cache-Control: s-maxage=<revalidate>, stale-while-revalidate=<expire - revalidate>` and no `max-age`. Browsers that support `stale-while-revalidate` in their own cache, such as Chrome and Firefox, treat a stored copy of such a response as stale right away and serve it while they revalidate in the background.
 
+This applies when the browser receives the header Next.js sets: when it reaches `next start` directly, or through a proxy or CDN that forwards `Cache-Control` unchanged. A platform or CDN that consumes `s-maxage` and `stale-while-revalidate` and sends the browser a header of its own is not affected. Vercel, for example, [sends the browser `max-age=0, must-revalidate`](https://vercel.com/docs/caching/cache-control-headers#stale-while-revalidate).
+
 When a link prefetches that route again after the Server Action, the browser can answer the prefetch with the response it stored before the change. A navigation through that link then shows the earlier content, and the next prefetch of the route shows the change.
 
 The current route is not affected, because it re-renders from the action's response. Cached data that is left out of the prerender is not affected either, such as data with a `stale` time under 30 seconds (see [`cacheLife` prerendering behavior](/docs/app/api-reference/functions/cacheLife#prerendering-behavior)).
