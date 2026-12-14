@@ -17,7 +17,9 @@ runs:
         cache: false
 
     - name: 'Install cargo-binstall'
-      uses: cargo-bins/cargo-binstall@dc19f1e48450eefe5a29b8da6c6b00a87d730b37 # v1.18.1
+      uses: cargo-bins/cargo-binstall@4d49f1d1ac88532b821c23d8f99c7ead3753d536 # v1.29.0
+      with:
+        version: 1.29.0
 
     - name: 'Add cargo problem matchers'
       shell: bash

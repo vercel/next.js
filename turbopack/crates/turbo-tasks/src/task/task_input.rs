@@ -112,6 +112,19 @@ impl<'a, T> Unpin for CloneReady<'a, T> {}
 pub trait TaskInput:
     Send + Sync + Clone + Debug + PartialEq + Eq + Hash + Encode + Decode<()>
 {
+    /// `false` if this type can never contain unresolved [`Vc`]s: [`TaskInput::is_resolved`]
+    /// always returns `true` and [`TaskInput::resolve_input`] is equivalent to a clone. In that
+    /// case the argument resolution functor of a task function is a plain clone instead of the
+    /// [`TaskInput::resolve_input`] future, which saves code size.
+    ///
+    /// Must be `true` whenever a value may be unresolved or resolving it does more than cloning.
+    /// Setting it to `false` incorrectly skips argument resolution; debug builds assert that such
+    /// arguments are resolved.
+    ///
+    /// There is intentionally no default. `#[turbo_tasks::task_input]` and
+    /// `#[turbo_tasks::value(task_input)]` set it for you.
+    const MAY_NEED_RESOLVE: bool;
+
     /// This method should resolve any [`Vc`]s nested inside of this object, cloning the object in
     /// the process. If the input is unresolved ([`TaskInput::is_resolved`] returns `false`), a
     /// "local" resolution task is created that runs this method.
@@ -154,6 +167,8 @@ macro_rules! impl_task_input {
     ($($t:ty),*) => {
         $(
             impl TaskInput for $t {
+                const MAY_NEED_RESOLVE: bool = false;
+
                 fn is_transient(&self) -> bool {
                     false
                 }
@@ -185,6 +200,8 @@ impl<T> TaskInput for Vec<T>
 where
     T: TaskInput,
 {
+    const MAY_NEED_RESOLVE: bool = T::MAY_NEED_RESOLVE;
+
     fn is_resolved(&self) -> bool {
         self.iter().all(TaskInput::is_resolved)
     }
@@ -208,6 +225,8 @@ impl<T> TaskInput for Box<[T]>
 where
     T: TaskInput + 'static,
 {
+    const MAY_NEED_RESOLVE: bool = T::MAY_NEED_RESOLVE;
+
     fn is_resolved(&self) -> bool {
         self.iter().all(TaskInput::is_resolved)
     }
@@ -231,6 +250,8 @@ where
     A::Item: TaskInput,
     SmallVec<A>: Encode + Decode<()>,
 {
+    const MAY_NEED_RESOLVE: bool = A::Item::MAY_NEED_RESOLVE;
+
     fn is_resolved(&self) -> bool {
         self.iter().all(TaskInput::is_resolved)
     }
@@ -252,6 +273,8 @@ impl<T> TaskInput for Box<T>
 where
     T: TaskInput,
 {
+    const MAY_NEED_RESOLVE: bool = T::MAY_NEED_RESOLVE;
+
     fn is_resolved(&self) -> bool {
         self.as_ref().is_resolved()
     }
@@ -269,6 +292,8 @@ impl<T> TaskInput for Arc<T>
 where
     T: TaskInput,
 {
+    const MAY_NEED_RESOLVE: bool = T::MAY_NEED_RESOLVE;
+
     fn is_resolved(&self) -> bool {
         self.as_ref().is_resolved()
     }
@@ -286,6 +311,8 @@ impl<T> TaskInput for ReadRef<T>
 where
     T: TaskInput,
 {
+    const MAY_NEED_RESOLVE: bool = T::MAY_NEED_RESOLVE;
+
     fn is_resolved(&self) -> bool {
         Self::as_raw_ref(self).is_resolved()
     }
@@ -305,6 +332,8 @@ impl<T> TaskInput for Option<T>
 where
     T: TaskInput,
 {
+    const MAY_NEED_RESOLVE: bool = T::MAY_NEED_RESOLVE;
+
     fn is_resolved(&self) -> bool {
         match self {
             Some(value) => value.is_resolved(),
@@ -331,6 +360,8 @@ impl<T> TaskInput for Vc<T>
 where
     T: Send + Sync + ?Sized,
 {
+    const MAY_NEED_RESOLVE: bool = true;
+
     fn is_resolved(&self) -> bool {
         Vc::is_resolved(*self)
     }
@@ -352,6 +383,8 @@ impl<T> TaskInput for ResolvedVc<T>
 where
     T: Send + Sync + ?Sized,
 {
+    const MAY_NEED_RESOLVE: bool = false;
+
     fn is_resolved(&self) -> bool {
         true
     }
@@ -365,6 +398,8 @@ impl<T> TaskInput for OrdResolvedVc<T>
 where
     T: Send + Sync + ?Sized,
 {
+    const MAY_NEED_RESOLVE: bool = false;
+
     fn is_resolved(&self) -> bool {
         true
     }
@@ -378,6 +413,8 @@ impl<T> TaskInput for TransientValue<T>
 where
     T: DynTaskInputs + Clone + Debug + Hash + Eq + 'static,
 {
+    const MAY_NEED_RESOLVE: bool = false;
+
     fn is_transient(&self) -> bool {
         true
     }
@@ -399,6 +436,8 @@ impl<T> TaskInput for TransientInstance<T>
 where
     T: Sync + Send + 'static,
 {
+    const MAY_NEED_RESOLVE: bool = false;
+
     fn is_transient(&self) -> bool {
         true
     }
@@ -421,6 +460,8 @@ where
     K: TaskInput + Ord,
     V: TaskInput,
 {
+    const MAY_NEED_RESOLVE: bool = K::MAY_NEED_RESOLVE || V::MAY_NEED_RESOLVE;
+
     async fn resolve_input(&self) -> Result<Self> {
         let mut new_map = BTreeMap::new();
         for (k, v) in self {
@@ -447,6 +488,8 @@ impl<T> TaskInput for BTreeSet<T>
 where
     T: TaskInput + Ord,
 {
+    const MAY_NEED_RESOLVE: bool = T::MAY_NEED_RESOLVE;
+
     async fn resolve_input(&self) -> Result<Self> {
         let mut new_set = BTreeSet::new();
         for value in self {
@@ -469,6 +512,8 @@ where
     K: TaskInput + Ord + 'static,
     V: TaskInput + 'static,
 {
+    const MAY_NEED_RESOLVE: bool = K::MAY_NEED_RESOLVE || V::MAY_NEED_RESOLVE;
+
     async fn resolve_input(&self) -> Result<Self> {
         let mut new_entries = Vec::with_capacity(self.len());
         for (k, v) in self {
@@ -496,6 +541,8 @@ impl<T> TaskInput for FrozenSet<T>
 where
     T: TaskInput + Ord + 'static,
 {
+    const MAY_NEED_RESOLVE: bool = T::MAY_NEED_RESOLVE;
+
     async fn resolve_input(&self) -> Result<Self> {
         let mut new_set = Vec::with_capacity(self.len());
         for value in self {
@@ -557,6 +604,8 @@ where
     L: TaskInput,
     R: TaskInput,
 {
+    const MAY_NEED_RESOLVE: bool = L::MAY_NEED_RESOLVE || R::MAY_NEED_RESOLVE;
+
     fn resolve_input(&self) -> impl Future<Output = Result<Self>> + Send + '_ {
         self.as_ref().map_either(
             async |l| anyhow::Ok(Self(Either::Left(l.resolve_input().await?))),
@@ -580,6 +629,8 @@ macro_rules! tuple_impls {
         impl<$($name: TaskInput),+> TaskInput for ($($name,)+)
         where $($name: TaskInput),+
         {
+            const MAY_NEED_RESOLVE: bool = $($name::MAY_NEED_RESOLVE ||)+ false;
+
             #[allow(non_snake_case)]
             fn is_resolved(&self) -> bool {
                 let ($($name,)+) = self;
@@ -662,6 +713,8 @@ mod tests {
     }
 
     impl TaskInput for ResolvableInput {
+        const MAY_NEED_RESOLVE: bool = true;
+
         async fn resolve_input(&self) -> Result<Self> {
             Ok(match *self {
                 Self::Unresolved(value) => Self::Resolved(value),
@@ -834,5 +887,61 @@ mod tests {
             },
         ));
         Ok(())
+    }
+
+    #[test]
+    fn test_may_need_resolve() {
+        type Unresolved = Vc<()>;
+        type Resolved = ResolvedVc<()>;
+        type Alias = (Option<Unresolved>,);
+
+        #[turbo_tasks::task_input]
+        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
+        struct Wrapper<T>(T);
+
+        #[turbo_tasks::task_input(contains_unresolved_vcs)]
+        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
+        struct VcCarrier(Unresolved);
+
+        // Types that can never hold an unresolved `Vc`.
+        const { assert!(!<()>::MAY_NEED_RESOLVE) };
+        const { assert!(!<(RcStr, u32)>::MAY_NEED_RESOLVE) };
+        const { assert!(!<(Vec<Resolved>, Option<Box<[RcStr]>>)>::MAY_NEED_RESOLVE) };
+        const { assert!(!<Wrapper<Wrapper<RcStr>>>::MAY_NEED_RESOLVE) };
+        const { assert!(!<(NestedOuter,)>::MAY_NEED_RESOLVE) };
+        const { assert!(!<BTreeMap<RcStr, Resolved>>::MAY_NEED_RESOLVE) };
+
+        // Anything that may hold one, including nested and aliased carriers.
+        const { assert!(<Unresolved>::MAY_NEED_RESOLVE) };
+        const { assert!(<(RcStr, Unresolved)>::MAY_NEED_RESOLVE) };
+        const { assert!(<(RcStr, Vec<Option<Unresolved>>)>::MAY_NEED_RESOLVE) };
+        const { assert!(<(Alias,)>::MAY_NEED_RESOLVE) };
+        const { assert!(<(VcCarrier,)>::MAY_NEED_RESOLVE) };
+        const { assert!(<Option<Box<VcCarrier>>>::MAY_NEED_RESOLVE) };
+        const { assert!(<BTreeMap<RcStr, Unresolved>>::MAY_NEED_RESOLVE) };
+        const { assert!(<EitherTaskInput<RcStr, Unresolved>>::MAY_NEED_RESOLVE) };
+
+        // Hand-written impls whose values may be unresolved must opt in.
+        const { assert!(ResolvableInput::MAY_NEED_RESOLVE) };
+    }
+
+    #[turbo_tasks::task_input]
+    #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
+    struct NestedOuter(OneVariant, NestedInner);
+
+    #[turbo_tasks::task_input]
+    #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
+    struct NestedInner(Vec<RcStr>);
+
+    #[test]
+    fn test_may_need_resolve_recursive() {
+        #[turbo_tasks::task_input]
+        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
+        enum Tree {
+            Leaf(RcStr),
+            Node(Vec<Tree>),
+        }
+
+        const { assert!(!<(Tree,)>::MAY_NEED_RESOLVE) };
     }
 }

@@ -34,7 +34,7 @@ pub const THREAD_LOCAL_SIZE_SHIFT: usize = 7;
 /// The minimum bytes that should accumulate before emitting a small value block.
 /// Blocks are emitted once they reach this size, so actual block sizes range from
 /// MIN_SMALL_VALUE_BLOCK_SIZE to MIN_SMALL_VALUE_BLOCK_SIZE + MAX_SMALL_VALUE_SIZE.
-pub const MIN_SMALL_VALUE_BLOCK_SIZE: usize = 8 * 1024;
+pub const MIN_SMALL_VALUE_BLOCK_SIZE: usize = 16 * 1024;
 
 /// Maximum number of value blocks per SST file.
 /// Must leave room for key blocks + index block within u16::MAX total blocks.

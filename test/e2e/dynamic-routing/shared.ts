@@ -7,12 +7,26 @@ import {
   retry,
 } from 'next-test-utils'
 
-export function runTests(ctx: {
+type TestContext = {
   next: any
   isNextDev: boolean
   isTurbopack: boolean
   middlewareEnabled: boolean
-}) {
+}
+
+export function runTests(
+  ctx: TestContext,
+  group?: 'navigation' | 'catch-all-and-assets'
+) {
+  if (group !== 'catch-all-and-assets') {
+    runNavigationTests(ctx)
+  }
+  if (group !== 'navigation') {
+    runCatchAllAndAssetsTests(ctx)
+  }
+}
+
+function runNavigationTests(ctx: TestContext) {
   const { next, isNextDev, middlewareEnabled } = ctx
 
   if (isNextStart) {
@@ -613,6 +627,10 @@ export function runTests(ctx: {
     const text = await browser.elementByCss('#asdf').text()
     expect(text).toMatch(/i am.*comment-1.*on.*post-1/i)
   })
+}
+
+function runCatchAllAndAssetsTests(ctx: TestContext) {
+  const { next, isNextDev, middlewareEnabled } = ctx
 
   it('should pass params in getInitialProps during SSR', async () => {
     const html = await next.render('/post-1/cmnt-1')

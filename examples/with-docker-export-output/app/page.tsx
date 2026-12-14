@@ -191,18 +191,18 @@ export default function Home() {
             </Link>
 
             <Link
-              href="https://docs.docker.com/language/nodejs/"
+              href="https://docs.docker.com/build/building/best-practices/"
               target="_blank"
               rel="noopener noreferrer"
               className="bg-white rounded-lg p-6 shadow-md border border-zinc-200 hover:shadow-lg transition-shadow group focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
-              aria-label="Read React.js Docker guide"
+              aria-label="Read Docker building best practices"
             >
               <h3 className="text-lg font-semibold mb-2 text-black group-hover:text-blue-600">
-                React.js Guide →
+                Best Practices →
               </h3>
               <p className="text-zinc-600 text-sm">
-                Official Docker guide for React.js applications following best
-                practices for containerization.
+                Docker best practices for writing Dockerfiles and building
+                images.
               </p>
             </Link>
           </nav>

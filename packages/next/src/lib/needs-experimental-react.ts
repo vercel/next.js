@@ -12,10 +12,10 @@ export function needsExperimentalReact(config: NextConfig) {
   } = config.experimental || {}
   return Boolean(
     blockingSSR ||
-      taint ||
-      transitionIndicator ||
-      gestureTransition ||
-      hydrationChangeEvent ||
-      externalBrowserRuntime
+    taint ||
+    transitionIndicator ||
+    gestureTransition ||
+    hydrationChangeEvent ||
+    externalBrowserRuntime
   )
 }
