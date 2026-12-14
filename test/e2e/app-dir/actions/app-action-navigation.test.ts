@@ -46,6 +46,46 @@ describe('app-dir action handling', () => {
     expect(historyLen).toBe(2)
   })
 
+  it('should push new route when permanently redirecting', async () => {
+    const browser = await next.browser('/header')
+
+    await browser.elementByCss('#setCookieAndPermanentRedirect').click()
+    await retry(async () => {
+      expect(await browser.elementByCss('#redirected').text()).toBe(
+        'redirected'
+      )
+    })
+
+    // Ensure we can navigate back
+    await browser.back()
+
+    await retry(async () => {
+      expect(
+        await browser.elementByCss('#setCookieAndPermanentRedirect').text()
+      ).toBe('setCookieAndPermanentRedirect')
+    })
+  })
+
+  it('should replace current route when permanently redirecting with type set to replace', async () => {
+    const browser = await next.browser('/header')
+
+    let historyLen = await browser.eval('window.history.length')
+    // chromium's about:blank page is the first item in history
+    expect(historyLen).toBe(2)
+
+    await browser.elementByCss('#setCookieAndPermanentRedirectReplace').click()
+    await retry(async () => {
+      expect(await browser.elementByCss('#redirected').text()).toBe(
+        'redirected'
+      )
+    })
+
+    // Ensure we cannot navigate back
+    historyLen = await browser.eval('window.history.length')
+    // chromium's about:blank page is the first item in history
+    expect(historyLen).toBe(2)
+  })
+
   it('should not block navigation events while a server action is in flight', async () => {
     let browser = await next.browser('/client')
 

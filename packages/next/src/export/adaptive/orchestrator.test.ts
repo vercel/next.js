@@ -73,20 +73,13 @@ class FakeWorker {
             results: [],
             refused: input.submit.map((task) => task.id),
             status: {
-              workerId: this.workerId,
               running: 0,
               queued: 0,
               capacity: 0,
-              concurrency: 0,
               saturated: false,
-              eventLoopUtilization: 0,
               rss: 0,
               rawRss: 0,
-              heapUsed: 0,
-              heapLimit: 0,
               memoryUsage: 0,
-              memoryPerPage: undefined,
-              postGcFloor: undefined,
             },
           })
           return
@@ -106,7 +99,6 @@ class FakeWorker {
             liveRss: 200 * MB,
             heapLimit: 1000 * MB,
             postGcHeap: 100 * MB,
-            postGcFloor: 100 * MB,
             ...this.behavior.memory?.(),
           }),
           exportPage: async (task: AdaptiveTaskInput) => {
@@ -199,6 +191,74 @@ describe('runAdaptiveStaticGeneration', () => {
     expect(logs).toEqual([])
     const rendered = workers.flatMap((w) => w.rendered.map((r) => r.path))
     expect(rendered.sort()).toEqual(paths.map((p) => p.path).sort())
+  })
+
+  it('packs short routes without losing placement or overfilling the tail', async () => {
+    const workers = [new FakeWorker(0), new FakeWorker(1)]
+    const paths = exportPaths(30).map(({ path }) => ({ path, page: path }))
+    const batches: AdaptiveTaskInput[][] = []
+    const { promise } = run(workers, paths, {
+      callStep(slot, input) {
+        if (input.submit.length) batches.push(input.submit)
+        return workers[slot].step(input)
+      },
+    })
+    expect((await promise).map((r) => r.path)).toEqual(paths.map((p) => p.path))
+    expect(batches[0]).toHaveLength(5)
+    expect(batches.at(-1)).toHaveLength(1)
+    for (const task of batches.flat()) {
+      expect(task.placement).toBe(`claim:${task.exportPath.page}`)
+    }
+  })
+
+  it('reclaims refused packed routes in order without stealing the last route', async () => {
+    jest.useFakeTimers()
+    const paths = exportPaths(30).map(({ path }) => ({ path, page: path }))
+    const workers = [
+      new FakeWorker(0, {
+        memory: () => ({ heapUsed: 800 * MB }),
+        renderMs: () => 100,
+      }),
+      new FakeWorker(1),
+    ]
+    const { promise } = run(workers, paths)
+    await jest.runAllTimersAsync()
+    expect((await promise).map((r) => r.path)).toEqual(paths.map((p) => p.path))
+
+    // Worker 0 accepts only /p/0. Routes 1–3 are unowned, but 4 is
+    // still owned by worker 0 until worker 1 helps at the tail.
+    const refused = workers[1].rendered.filter((r) =>
+      r.placement?.startsWith('refused-by-')
+    )
+    expect(refused.map((r) => r.placement)).toEqual([
+      'refused-by-fake-0-0;claim:/p/1',
+      'refused-by-fake-0-0;claim:/p/2',
+      'refused-by-fake-0-0;claim:/p/3',
+      'refused-by-fake-0-0;help:/p/4',
+    ])
+  })
+
+  it('retries every route from a crashed packed chunk in isolation', async () => {
+    const paths = exportPaths(20).map(({ path }) => ({ path, page: path }))
+    const worker = new FakeWorker(0)
+    const batches: AdaptiveTaskInput[][] = []
+    const { promise } = run([worker], paths, {
+      callStep(_slot, input) {
+        if (input.submit.length) batches.push(input.submit)
+        if (batches.length === 1) {
+          return Promise.reject(new WorkerExitError(null, 'SIGKILL'))
+        }
+        return worker.step(input)
+      },
+    })
+    expect((await promise).map((r) => r.path)).toEqual(paths.map((p) => p.path))
+    const [lost, ...rest] = batches
+    expect(lost).toHaveLength(5)
+    const retries = rest.filter((batch) => batch.some((task) => task.isolate))
+    for (const batch of retries) expect(batch).toHaveLength(1)
+    expect(retries.map(([task]) => task.id).sort((a, b) => a - b)).toEqual(
+      lost.map((task) => task.id)
+    )
   })
 
   it('spreads a run of slow pages across workers', async () => {
@@ -407,6 +467,21 @@ describe('runAdaptiveStaticGeneration', () => {
       .flatMap((w) => w.rendered)
       .filter((r) => r.placement === 'retry-after-crashed')
     expect(retried.map((r) => r.path)).toContain('/p/7')
+  })
+
+  it('advertises no capacity while an isolated retry is running', async () => {
+    const worker = new FakeWorker(0)
+    const step = worker.step({
+      sessionId: 'retry',
+      session: {} as AdaptiveSessionInput,
+      phase: 'initial',
+      slot: 0,
+      submit: [{ id: 0, exportPath: exportPaths(1)[0], isolate: true }],
+      wait: 'capacity',
+      limits: { maxConcurrency: 8, rssLimit: undefined },
+    })
+    expect(worker.session!.status().capacity).toBe(0)
+    expect((await step).status.capacity).toBeGreaterThan(0)
   })
 
   it('fails the build when a page keeps crashing workers', async () => {

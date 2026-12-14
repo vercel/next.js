@@ -18,9 +18,11 @@ export interface NftFileList {
   /**
    * Turbopack extension: A parallel array to `files` with the same indices and
    * length containing file content hashes. For symlinks, this stores the hash
-   * of the target path.
+   * of the target path. `null` for files that are written after the NFT file
+   * (e.g. per-route prerender manifests), which the consumer has to hash
+   * itself.
    */
-  fileHashes?: string[]
+  fileHashes?: (string | null)[]
   /**
    * Turbopack extension: Explicit symlink mapping information.
    *
@@ -308,7 +310,7 @@ export function mapNftFileEntries(
       result.push({
         source: mapped.source,
         destination: mapped.destination,
-        hash: fileHashes?.[fileIndex],
+        hash: fileHashes?.[fileIndex] ?? undefined,
         symlinkTarget,
         symlinkCrossesRoot,
       })

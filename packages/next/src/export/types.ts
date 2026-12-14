@@ -49,11 +49,6 @@ export interface ExportPagesInput {
   profileStaticGeneration: boolean
   /** Which static generation phase these pages belong to. */
   phase?: StaticGenerationPhase
-  /**
-   * Identifies one `exportApp` run. With `staticGenerationAdaptive`, workers
-   * keep their incremental cache across calls that share a session and phase.
-   */
-  sessionId?: string
   /** Why these pages were sent to this worker (for profiling). */
   placement?: string
 }

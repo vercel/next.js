@@ -901,9 +901,11 @@ export interface ExperimentalConfig {
    * Selects the backend used by Turbopack for Node.js evaluation, e.g. webpack
    * loaders, Babel, or PostCSS.
    *
-   * This defaults to `'auto'`, which uses worker threads on unaffected Node.js
-   * versions (and on Bun/Deno) and silently falls back to `'childProcesses'`
-   * on affected Node.js versions where a teardown bug can abort the process
+   * Defaults to `'childProcesses'`.
+   *
+   * `'auto'` uses worker threads on unaffected Node.js versions (and on
+   * Bun/Deno) and silently falls back to `'childProcesses'` on affected
+   * Node.js versions where a teardown bug can abort the process
    * when a native addon has a live Node-API threadsafe function as a worker
    * exits. See <https://github.com/nodejs/node/issues/65100>.
    *
@@ -2658,7 +2660,7 @@ export const defaultConfig = Object.freeze({
     turbopackFileSystemCacheForBuild: true,
     turbopackStaleOutputMaxAge: 7 * 24 * 60 * 60 * 1000, // One week
     turbopackInferModuleSideEffects: true,
-    turbopackPluginRuntimeStrategy: 'auto',
+    turbopackPluginRuntimeStrategy: 'childProcesses',
     turbopackSharedRuntime: true,
     // Left unset so the Turbopack side picks the default from the build mode (on for production
     // builds, off in development) — see `NextConfig::turbopack_mangle_export_names`. An explicit

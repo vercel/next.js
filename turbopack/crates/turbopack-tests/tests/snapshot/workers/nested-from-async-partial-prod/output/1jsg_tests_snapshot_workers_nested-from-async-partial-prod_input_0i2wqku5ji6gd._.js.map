@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 3, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/nested-from-async-partial-prod/input/a.js"],"sourcesContent":["import { shared } from './shared.js'\n\nconsole.log(shared)\nnew Worker(new URL('./n.js', import.meta.url))\n"],"names":["console","log","Worker"],"mappings":";AAAA;;AAEAA,QAAQC,GAAG,CAAC,8OAAM;AAClB,2RAAIC"}}]
+}

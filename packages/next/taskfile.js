@@ -2285,11 +2285,14 @@ export async function ncc_safe_stable_stringify(task, opts) {
     .target('src/compiled/safe-stable-stringify')
 }
 
+const precompileTasks = [
+  'browser_polyfills',
+  'copy_ncced',
+  'copy_styled_jsx_assets',
+]
+
 export async function precompile(task, opts) {
-  await task.parallel(
-    ['browser_polyfills', 'copy_ncced', 'copy_styled_jsx_assets', 'copy_docs'],
-    opts
-  )
+  await task.parallel([...precompileTasks, 'copy_docs'], opts)
 }
 
 export async function copy_ncced(task) {
@@ -2493,18 +2496,15 @@ export async function next_compile(task, opts) {
   )
 }
 
-// Switchyard, the Go server `next start` runs in front of Node with __NEXT_EXPERIMENTAL_SWITCHYARD=1
-// (src/server/switchyard, launched by src/server/lib/switchyard.ts). While it is
-// experimental, the binaries are built into dist/server/switchyard only with
+// Switchyard, the Go server `next start` runs in front of Node with
+// `--experimental-new-server` or `__NEXT_EXPERIMENTAL_SWITCHYARD=1`
+// (src/server/switchyard, launched by src/server/lib/switchyard.ts). Local
+// `next` builds only compile it into dist/server/switchyard with
 // NEXT_BUILD_SWITCHYARD=1 (named in src/server/lib/switchyard-env.ts), so
-// `next` doesn't grow and its build doesn't need Go. The launcher finds them
-// there, or wherever __NEXT_EXPERIMENTAL_SWITCHYARD_BINARY points
-// (src/server/lib/switchyard-binary.ts). Only this machine's binary is built: the
-// opt-in is for trying Switchyard locally, and nothing ships these files yet.
-// Shipping them would mean a release build that makes every target in
-// src/server/switchyard/targets.json (for example one npm package per platform,
-// as @next/swc-* does). The file names come from targets.json; the minimum
-// Go version from its go.mod.
+// local development doesn't need Go. Release builds cross-compile every target
+// in src/server/switchyard/targets.json via scripts/build-switchyard.js and
+// ship each binary inside the matching @next/swc-* platform package. The file
+// names come from targets.json; the minimum Go version from its go.mod.
 export async function switchyard(task, opts) {
   // switchyard-binary.ts reads this at runtime, with or without the binaries.
   await task
@@ -2565,14 +2565,15 @@ export async function switchyard(task, opts) {
   )
 }
 
+const compiledAssets = [
+  'ncc_react_refresh_utils',
+  'ncc_next_font',
+  'capsize_metrics',
+]
+
 export async function compile(task, opts) {
   await task.serial(['next_compile', 'next_bundle'], opts)
-
-  await task.serial([
-    'ncc_react_refresh_utils',
-    'ncc_next_font',
-    'capsize_metrics',
-  ])
+  await task.serial(compiledAssets)
 }
 
 export async function bin(task, opts) {
@@ -2999,7 +3000,22 @@ export async function experimental_testmode(task, opts) {
 }
 
 export async function release(task) {
-  await task.clear('dist').start('build')
+  await task.clear('dist')
+  // MDX conversion is CPU-bound and writes only Markdown and the docs index.
+  // Run it off the Taskr event loop while we prepare the JS and type inputs.
+  await Promise.all([
+    execa(nodeProcess.execPath, [require.resolve('taskr/cli'), 'copy_docs'], {
+      stdio: 'inherit',
+    }),
+    task.start('release_code'),
+  ])
+}
+
+export async function release_code(task) {
+  await task.parallel(precompileTasks)
+  await task.serial(['next_compile', ...compiledAssets])
+  // Both consume the compiled tree, but neither consumes the other's output.
+  await task.parallel(['generate_types', 'next_bundle'])
 }
 
 export async function next_bundle_app_prod_turbo(task, opts) {

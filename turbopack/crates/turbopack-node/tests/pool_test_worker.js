@@ -9,6 +9,12 @@
 //   - The ready signal is a 0-length message
 //   - After each send, write "TURBOPACK_OUTPUT_D\n" to both stdout and stderr
 //     to signal the Rust side that console output for this operation is done.
+//
+// Messages with a `type` are evaluated like js/src/child_process/evaluate.ts:
+// `{type: 'evaluate', args: [mode, tag]}` starts an evaluation, which sends an
+// `info` message first if mode is 'info-then-request', then a request, and ends
+// with `{tag, pid}` once the request has a `result`. Further evaluations are
+// queued until the running one ends. Other messages are echoed.
 
 const childProcess = require('node:child_process')
 const fs = require('node:fs')
@@ -70,6 +76,10 @@ function drainMessages() {
 }
 
 function handleMessage(msg) {
+  if (msg && msg.type) {
+    handleEvaluationMessage(msg)
+    return
+  }
   if (msg && msg.readInheritedStdin) {
     // Like a loader running a tool with inherited stdin. Reading to EOF only
     // finishes if that stdin isn't the channel.
@@ -97,4 +107,40 @@ function handleMessage(msg) {
   // Echo the message back along with this worker's PID so tests can verify
   // whether the same process was reused across operations.
   sendMessage({ echo: msg, pid: process.pid })
+}
+
+let nextRequestId = 1
+const requests = new Map()
+let isEvaluating = false
+const evaluationQueue = []
+
+async function evaluate([mode, tag]) {
+  if (mode === 'info-then-request') {
+    sendMessage({ type: 'info', data: { tag } })
+  }
+  const id = nextRequestId++
+  const result = new Promise((resolve) => requests.set(id, resolve))
+  sendMessage({ type: 'request', id, data: { tag } })
+  await result
+  sendMessage({ type: 'end', data: JSON.stringify({ tag, pid: process.pid }) })
+  if (evaluationQueue.length > 0) {
+    evaluate(evaluationQueue.shift())
+  } else {
+    isEvaluating = false
+  }
+}
+
+function handleEvaluationMessage(msg) {
+  if (msg.type === 'evaluate') {
+    if (isEvaluating) {
+      evaluationQueue.push(msg.args)
+    } else {
+      isEvaluating = true
+      evaluate(msg.args)
+    }
+  } else if (msg.type === 'result') {
+    const resolve = requests.get(msg.id)
+    requests.delete(msg.id)
+    resolve?.()
+  }
 }

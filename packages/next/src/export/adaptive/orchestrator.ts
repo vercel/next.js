@@ -158,7 +158,6 @@ export function runAdaptiveStaticGeneration(
     placement: 'queue',
     fromRouteQueue: false,
   }))
-  const tasks = new Map<number, Task>(allTasks.map((task) => [task.id, task]))
   const routeQueue = new RouteQueue<Task>(allTasks)
   /** Pages retried after a crash; each runs alone. */
   const retryQueue: Task[] = []
@@ -288,7 +287,7 @@ export function runAdaptiveStaticGeneration(
       if (!lost || lost.size === 0) return
       const pages: string[] = []
       for (const id of lost) {
-        const task = tasks.get(id)!
+        const task = allTasks[id]
         task.crashes++
         task.isolate = true
         pages.push(task.exportPath.path)
@@ -321,14 +320,23 @@ export function runAdaptiveStaticGeneration(
           ? slot.status.capacity
           : chunkSize
       const count = Math.max(1, Math.min(chunkSize, capacity))
-      const { tasks: chunk, placement } = routeQueue.take(slot.index, count)
-      for (const task of chunk) {
-        task.fromRouteQueue = true
-        // Keep why a page came back, for the profile.
-        task.placement = task.placement.startsWith('refused-by-')
-          ? `${task.placement};${placement}`
-          : placement
-      }
+      // Pack short routes into one call while there's ample work. Near the
+      // tail, leave the next route for whichever worker frees up first.
+      const chunk: Task[] = []
+      do {
+        const { tasks, placement } = routeQueue.take(
+          slot.index,
+          count - chunk.length
+        )
+        for (const task of tasks) {
+          task.fromRouteQueue = true
+          // Keep both the refusal and the new placement in the profile.
+          task.placement = task.placement.startsWith('refused-by-')
+            ? `${task.placement};${placement}`
+            : placement
+          chunk.push(task)
+        }
+      } while (chunk.length < count && routeQueue.size > numSlots * chunkSize)
       return chunk
     }
 
@@ -417,10 +425,10 @@ export function runAdaptiveStaticGeneration(
           }
         }
         for (const { id, ...pageResult } of result.results) {
-          for (const set of outstanding.values()) set.delete(id)
+          workerOutstanding.delete(id)
           if (results[id] !== undefined) continue
           results[id] = pageResult
-          const task = tasks.get(id)
+          const task = allTasks[id]
           if (task?.fromRouteQueue) {
             task.fromRouteQueue = false
             routeQueue.complete(task, pageResult.result?.duration)
