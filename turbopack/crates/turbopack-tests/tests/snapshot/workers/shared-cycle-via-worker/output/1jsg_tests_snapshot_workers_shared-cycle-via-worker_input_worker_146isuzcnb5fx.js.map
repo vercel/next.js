@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 2, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/shared-cycle-via-worker/input/worker.js"],"sourcesContent":["new SharedWorker(new URL('./shared-worker.js', import.meta.url)).port.start()\n"],"names":["SharedWorker","port","start"],"mappings":"AAAA,gSAAIA,cAA6DC,IAAI,CAACC,KAAK"}}]
+}

@@ -5,7 +5,6 @@ const nextConfig = {
   cacheComponents: false,
   experimental: {
     prefetchInlining: true,
-    cachedNavigations: false,
   },
 }
 

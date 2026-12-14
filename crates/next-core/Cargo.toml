@@ -39,6 +39,7 @@ smallvec = { workspace = true }
 swc_sourcemap = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+urlencoding = { workspace = true }
 
 swc_core = { workspace = true, features = [
   "base",
@@ -88,6 +89,7 @@ turbopack-trace-utils = { workspace = true }
 turbopack-wasm = { workspace = true }
 
 [dev-dependencies]
+tempfile = { workspace = true }
 tokio = { workspace = true }
 turbo-tasks-backend = { workspace = true }
 

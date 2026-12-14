@@ -340,6 +340,37 @@ describe('next/font', () => {
         )
       ).toMatch(/^.*Open Sans.*, .*Open Sans Fallback.*, .*system-ui.*, Arial$/)
     })
+
+    test('generates a size-adjusted fallback font for Google Sans', async () => {
+      const browser = await next.browser('/with-google-sans')
+
+      expect(
+        await browser.eval(
+          'getComputedStyle(document.querySelector("#with-google-sans")).fontFamily'
+        )
+      ).toMatch(/^"Google Sans", "Google Sans Fallback"$/)
+
+      const fallbackFontFaces: string[] = await browser.eval(`
+        [...document.styleSheets]
+          .flatMap((sheet) => [...sheet.cssRules])
+          .filter(
+            (rule) =>
+              rule instanceof CSSFontFaceRule &&
+              rule.style.getPropertyValue('font-family').includes('Google Sans Fallback')
+          )
+          .map((rule) => rule.cssText)
+      `)
+      expect(fallbackFontFaces).toHaveLength(1)
+      expect(fallbackFontFaces[0]).toContain('local("Arial")')
+      expect(fallbackFontFaces[0]).toMatch(/size-adjust: \d/)
+      expect(fallbackFontFaces[0]).toMatch(/ascent-override: \d/)
+      expect(fallbackFontFaces[0]).toMatch(/descent-override: \d/)
+      expect(fallbackFontFaces[0]).toMatch(/line-gap-override: \d/)
+
+      expect(next.cliOutput).not.toContain(
+        'Failed to find font override values for font `Google Sans`'
+      )
+    })
   })
 
   describe('preload', () => {

@@ -191,6 +191,18 @@ This content is shared between App and Pages.
 
 You'll likely use these components for examples and code blocks.
 
+To add a note for coding agents, wrap it in an `<AgentsOnly>` component. The note ships in the Markdown that agents read (the bundled docs and each page's `.md` version) and is not rendered on the website:
+
+```mdx filename="app/.../streaming.mdx"
+<AgentsOnly>
+
+> **For coding agents**: To check a loading state, use `instant()` from `@next/playwright`. See the [Instant navigation guide](/docs/app/guides/instant-navigation).
+
+</AgentsOnly>
+```
+
+Keep it to one short note that states a fact or links to a page, and don't put headings inside it.
+
 ## Code Blocks
 
 Code blocks should contain a minimum working example that can be copied and pasted. This means that the code should be able to run without any additional configuration.
@@ -381,7 +393,7 @@ The diagrams currently live in the `/public` folder in our private Next.js site.
 
 ## Custom Components and HTML
 
-These are the React Components available for the docs: `<Image />` (next/image), `<PagesOnly />`, `<AppOnly />`, `<Cross />`, and `<Check />`. We do not allow raw HTML in the docs besides the `<details>` tag.
+These are the React Components available for the docs: `<Image />` (next/image), `<PagesOnly />`, `<AppOnly />`, `<AgentsOnly />`, `<Cross />`, and `<Check />`. We do not allow raw HTML in the docs besides the `<details>` tag.
 
 If you have ideas for new components, please open a [GitHub issue](https://github.com/vercel/next.js/issues/new/choose).
 

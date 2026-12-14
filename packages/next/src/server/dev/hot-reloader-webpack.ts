@@ -687,7 +687,14 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
       client.on('close', () => {
         this.webpackHotMiddleware?.deleteClient(client, htmlRequestId)
 
-        if (htmlRequestId) {
+        // Unless a different socket is currently registered for the document,
+        // because it reconnected. No registered socket is expected here: the
+        // hot middleware's own close listener has already removed this one.
+        if (
+          htmlRequestId &&
+          (this.webpackHotMiddleware?.getClient(htmlRequestId) ?? client) ===
+            client
+        ) {
           deleteReactDebugChannelForHtmlRequest(htmlRequestId)
         }
       })

@@ -1,22 +1,8 @@
 /* eslint-disable jest/no-standalone-expect */
 import { nextTestSetup } from 'e2e-utils'
-
-const WARNING_MESSAGE = `ERROR: This build is using Turbopack, with a \`webpack\` config and no \`turbopack\` config.`
+import { page, WARNING_MESSAGE } from './test-utils'
 
 const itif = (condition: boolean) => (condition ? it : it.skip)
-
-const page = {
-  'app/layout.js': `
-export default function RootLayout({ children }) {
-  return <html><body>{children}</body></html>
-}
-`,
-  'app/page.js': `
-export default function Page() {
-  return <p>hello world</p>
-}
-`,
-}
 
 ;(process.env.IS_TURBOPACK_TEST ? describe : describe.skip)(
   'config-turbopack',
@@ -57,8 +43,6 @@ export default function Page() {
           expect(cliOutput).toContain(WARNING_MESSAGE)
         })
       })
-      // no warn cases work when auto selected too
-      noWarnCases()
     })
 
     describe('when turbopack is explicitly configured', () => {
@@ -81,62 +65,6 @@ export default function Page() {
           expect(next.cliOutput).not.toContain(WARNING_MESSAGE)
         })
       })
-      noWarnCases()
     })
-    /// These other cases don't warn because --turbopack is explicitly selected
-    function noWarnCases(env?: Record<string, string>) {
-      describe('when webpack is configured and config.turbopack is set', () => {
-        const { next } = nextTestSetup({
-          env,
-          files: {
-            ...page,
-            'next.config.js': `
-            module.exports = {
-              turbopack: {
-               
-              },
-              webpack: (config) => {
-                return config
-              },
-            }
-          `,
-          },
-        })
-
-        it('does not warn', async () => {
-          if (next) await next.render('/')
-          expect(next.cliOutput).not.toContain(WARNING_MESSAGE)
-        })
-      })
-
-      describe('when webpack is configured and config.experimental.turbo is set', () => {
-        const { next } = nextTestSetup({
-          files: {
-            ...page,
-            'next.config.js': `
-            module.exports = {
-              experimental: {
-                turbo: {
-                  rules: {
-                    '*.foo': {
-                      loaders: ['foo-loader']
-                    }
-                  }
-                }
-              },
-              webpack: (config) => {
-                return config
-              },
-            }
-          `,
-          },
-        })
-
-        it('does not warn', async () => {
-          if (next) await next.render('/')
-          expect(next.cliOutput).not.toContain(WARNING_MESSAGE)
-        })
-      })
-    }
   }
 )

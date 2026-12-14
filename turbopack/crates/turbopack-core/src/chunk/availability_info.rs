@@ -20,6 +20,7 @@ bitfield! {
     pub struct AvailabilityFlags(u8);
     impl Debug;
     pub is_in_async_module, set_is_in_async_module: 0;
+    pub is_in_web_worker, set_is_in_web_worker: 1;
 }
 
 #[turbo_tasks::task_input]
@@ -117,6 +118,20 @@ impl AvailabilityInfo {
         self.flags.is_in_async_module()
     }
 
+    pub fn in_web_worker(self) -> Self {
+        let mut flags = self.flags;
+        flags.set_is_in_web_worker(true);
+        Self {
+            flags,
+            available_chunk_groups: self.available_chunk_groups,
+            entry_group: self.entry_group,
+        }
+    }
+
+    pub fn is_in_web_worker(&self) -> bool {
+        self.flags.is_in_web_worker()
+    }
+
     pub fn with_entry_group(self, entry_group: ResolvedVc<Modules>) -> Self {
         Self {
             flags: self.flags,
@@ -199,6 +214,24 @@ impl AvailabilityInfo {
                 None
             },
         })
+    }
+
+    /// Like [`AvailabilityInfo::ident`], but identifies the available modules instead of the
+    /// available chunk groups. See [`AvailableChunkGroups::modules_hash`].
+    pub async fn modules_ident(&self) -> Result<Option<RcStr>> {
+        Ok(
+            if let Some(available_chunk_groups) = self.available_chunk_groups {
+                Some(
+                    available_chunk_groups
+                        .modules_hash()
+                        .await?
+                        .to_string()
+                        .into(),
+                )
+            } else {
+                None
+            },
+        )
     }
 
     pub async fn ident(&self) -> Result<Option<RcStr>> {

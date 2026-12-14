@@ -25,7 +25,8 @@ jobs:
     name: Run upgrade evals
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # A missing npm release can add up to 30 minutes of waiting for the build.
+    timeout-minutes: 90
     permissions:
       contents: read
       id-token: write
@@ -76,14 +77,20 @@ jobs:
         with:
           team: ${{ vars.TURBO_TEAM }}
 
-      # Only the package dependency closure is needed. Published SWC bindings
-      # installed by pnpm execute in Linux Sandboxes; no Rust build is required.
+      # Pack the candidate CLI, codemod and @next/env from the same checkout.
       - name: Build eval packages
         id: setup
         run: |
           set -euo pipefail
           pnpm exec turbo run build --filter=next... --filter=@next/codemod... --env-mode=loose --remote-cache-timeout=60
           echo "key=$(node evals/next-upgrade/run.js --cache-key)" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare Linux compiler for upgrade fixtures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT_TEST_PREVIEW_BUILDS_BASE_URL: ${{ vars.PREVIEW_BUILDS_BASE_URL }}
+          PREVIEW_BUILDS_ACCESS: ${{ vars.PREVIEW_BUILDS_ACCESS }}
+        run: node evals/next-upgrade/prepare-ci-binding.mjs
 
       # Cache only a small manifest of credential-free, one-day remote snapshots.
       # Daily keys avoid repeatedly restoring IDs after their remote TTL expires.

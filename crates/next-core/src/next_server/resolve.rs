@@ -71,6 +71,7 @@ impl ExternalCjsModulesResolvePlugin {
 
 #[turbo_tasks::value_impl]
 impl AfterResolvePlugin for ExternalCjsModulesResolvePlugin {
+    #[turbo_tasks::plain_function]
     fn after_resolve_condition(&self) -> Vc<AfterResolvePluginCondition> {
         *self.condition
     }
