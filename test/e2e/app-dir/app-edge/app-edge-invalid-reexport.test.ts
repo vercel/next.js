@@ -18,7 +18,7 @@ describe('app-dir edge SSR invalid reexport', () => {
 
       const browser = await next.browser('/export/inherit')
       // Turbopack is stricter and disallows reexports completely
-      // webpack merely warns in the CLI and still serves the page wuthout a redbox
+      // webpack merely warns in the CLI and still serves the page without a redbox
       if (process.env.IS_TURBOPACK_TEST) {
         await expect(browser).toDisplayRedbox(`
          {

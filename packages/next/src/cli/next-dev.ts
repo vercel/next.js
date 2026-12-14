@@ -286,9 +286,8 @@ const nextDev = async (
   dir = getProjectDir(process.env.NEXT_PRIVATE_DEV_DIR || directory)
   warnMissingReactDependencies(dir)
 
-  const { shouldPromptForUpgrade, runUpgrade } = await import(
-    '../lib/upgrade/nudge.js'
-  )
+  const { shouldPromptForUpgrade, runUpgrade } =
+    await import('../lib/upgrade/nudge.js')
   const humanUpgrade = await shouldPromptForUpgrade()
   if (humanUpgrade) {
     // The server's output is piped, so it only knows the terminal width it

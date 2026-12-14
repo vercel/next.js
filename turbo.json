@@ -24,12 +24,7 @@
       "outputs": ["packed.tgz"]
     },
     "typescript": {},
-    "//#typescript": {},
-    "//#get-test-timings": {
-      "inputs": ["run-tests.js"],
-      "outputs": ["test-timings.json"],
-      "env": ["KV_REST_API_URL", "KV_REST_API_TOKEN"]
-    }
+    "//#typescript": {}
   },
   "ui": "tui"
 }

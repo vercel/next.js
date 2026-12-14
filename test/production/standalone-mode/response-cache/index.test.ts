@@ -47,7 +47,7 @@ describe('minimal-mode-response-cache', () => {
     })
 
     for (const file of files) {
-      if (file.match(/(pages|app)[/\\]/) && !file.endsWith('.js')) {
+      if (file.match(/^(pages|app)[/\\]/) && !file.endsWith('.js')) {
         await fs.remove(join(next.testDir, 'standalone/.next/server', file))
         console.log(
           'removing',
