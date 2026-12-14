@@ -125,7 +125,6 @@ export async function nextCheck(
   for (
     const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS;
     !devServerUrl && Date.now() < deadline;
-
   ) {
     await new Promise((resolve) => setTimeout(resolve, 50))
     devServerUrl = await findDevServer(projectDir)
