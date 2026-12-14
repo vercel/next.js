@@ -46,7 +46,7 @@ See the [Turbopack configuration reference](/docs/app/api-reference/config/next-
 
 | Webpack plugin                                                                             | What it does                                      | Turbopack replacement                                                                                                                                                                                                                                                               | How to verify                                                                                                                   |
 | ------------------------------------------------------------------------------------------ | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `DefinePlugin`                                                                             | Replaces constants at compile time                | Use [`compiler.define`](/docs/architecture/nextjs-compiler#define-replacing-variables-during-build) for literal values or `compiler.defineServer` for server-only literals. For environment variables, use [Next.js environment variables](/docs/app/guides/environment-variables). | Check the literal values in compiled output. Confirm that server-only values are not substituted on the client                  |
+| `DefinePlugin`                                                                             | Replaces constants at compile time                | Use [`compiler.define`](/docs/architecture/nextjs-compiler#define-replacing-variables-during-build) for literal values or `compiler.defineServer` for server-only literals. For environment variables, use [Next.js environment variables](/docs/app/guides/environment-variables). | Remove `JSON.stringify(...)` wrappers from `DefinePlugin` strings because `compiler.define` takes literal values and pre-stringified values become double-quoted at runtime. Check the literal values in compiled output. Confirm that server-only values are not substituted on the client |
 | `EnvironmentPlugin`, `dotenv-webpack`                                                      | Loads or inlines environment variables            | Use [Next.js environment variables](/docs/app/guides/environment-variables). Set defaults explicitly and use `NEXT_PUBLIC_` for values intended for the browser.                                                                                                                    | Check defaults, required variables, and whether values are read at build time or runtime.                                       |
 | `ProvidePlugin`                                                                            | Injects imports for free identifiers              | Add explicit imports where the identifiers are used.                                                                                                                                                                                                                                | Check whether the dependency is injected in browser code.                                                                       |
 | `NormalModuleReplacementPlugin`                                                            | Redirects module requests                         | Use `turbopack.resolveAlias` for simple request substitutions. Move context-dependent replacements into explicit imports or package entry points where possible.                                                                                                                    | Check which requests are replaced, including any browser-specific behavior.                                                     |
@@ -156,6 +156,39 @@ After these changes, you can remove any remaining `--webpack` flags from your `p
 - Cache Components enabled
 - Partial Prefetching enabled
 ```
+
+### Replace `DefinePlugin` constants with `compiler.define`
+
+Webpack's `DefinePlugin` expects strings containing raw JavaScript expressions, so string values are usually wrapped in `JSON.stringify(...)`. Next.js's `compiler.define` and `compiler.defineServer` expect literal values directly, so keeping `JSON.stringify(...)` will silently double-quote strings at runtime. Number and boolean values are supported starting in Next.js 16.2.4, while earlier 16.x config schemas accept strings only.
+
+```js filename="next.config.js (before)"
+module.exports = {
+  webpack(config, { webpack }) {
+    config.plugins.push(
+      new webpack.DefinePlugin({
+        __APP_VERSION__: JSON.stringify('1.4.0'),
+        'process.env.RELEASE_CHANNEL': JSON.stringify('stable'),
+        __MAX_ITEMS__: 25,
+      })
+    )
+    return config
+  },
+}
+```
+
+```js filename="next.config.js (after)"
+module.exports = {
+  compiler: {
+    define: {
+      __APP_VERSION__: '1.4.0',
+      'process.env.RELEASE_CHANNEL': 'stable',
+      __MAX_ITEMS__: 25,
+    },
+  },
+}
+```
+
+Use `compiler.defineServer` for constants that should only be replaced in server and edge bundles. Verify both the values and their runtime JavaScript types, such as `typeof __MAX_ITEMS__ === 'number'`, in server and browser consumers.
 
 ### Stub Node.js-only modules in the browser
 
