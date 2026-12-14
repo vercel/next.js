@@ -11,8 +11,8 @@ use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use next_core::get_next_package;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{FxIndexMap, ReadRef, ResolvedVc, Vc, fxindexmap};
-use turbo_tasks_fs::{File, FileContent, FileSystemPath};
+use turbo_tasks::{FxIndexMap, FxIndexSet, ReadRef, ResolvedVc, Vc, fxindexmap};
+use turbo_tasks_fs::{File, FileContent, FileSystemPath, to_sys_path};
 use turbo_tasks_hash::HashAlgorithm;
 use turbopack::{ModuleAssetContext, module_options::CustomModuleType};
 use turbopack_core::{
@@ -40,8 +40,9 @@ use turbopack_ecmascript::{
     utils::StringifyJs,
 };
 use turbopack_go::{
-    GoBuildOutcome, GoExportedFunction, GoExports, GoSourcePosition, GoSourceSelection, go_exports,
-    go_module_path, go_shared_library_from_sources, go_source_set,
+    GoBuildOutcome, GoBuildSession, GoBundleResult, GoExportedFunction, GoExports,
+    GoSourcePosition, GoSourceSelection, GoSourceSet, go_exports, go_module_path,
+    go_shared_library_from_sources, go_source_failure, go_source_set,
 };
 
 use crate::{
@@ -126,7 +127,7 @@ async fn go_import_module(
         }
         .resolved_cell()
         .emit();
-        return failed_module(directory, module_asset_context).await;
+        return failed_module(directory, module_asset_context, None).await;
     }
     Ok(go_package_module(
         *project,
@@ -158,6 +159,7 @@ async fn go_package_module(
     let GoPackage {
         exports,
         root,
+        build,
         library,
     } = package;
     let library = match library {
@@ -201,7 +203,7 @@ async fn go_package_module(
                 .resolved_cell()
                 .emit();
             }
-            return failed_module(directory, module_asset_context).await;
+            return failed_module(directory, module_asset_context, Some(build)).await;
         }
         GoLibrary::SyncFunctions => {
             let sync = exports
@@ -235,7 +237,7 @@ async fn go_package_module(
             }
             .resolved_cell()
             .emit();
-            return failed_module(directory, module_asset_context).await;
+            return failed_module(directory, module_asset_context, Some(build)).await;
         }
         GoLibrary::Failed(message) => {
             if let Some(remaining) = emit_go_compiler_issues(&source_root, &root, &message).await? {
@@ -248,7 +250,10 @@ async fn go_package_module(
                 .resolved_cell()
                 .emit();
             }
-            return failed_module(directory, module_asset_context).await;
+            return failed_module(directory, module_asset_context, Some(build)).await;
+        }
+        GoLibrary::Retry => {
+            return failed_module(directory, module_asset_context, Some(build)).await;
         }
     };
 
@@ -274,6 +279,7 @@ async fn go_package_module(
         package: exports.package.clone(),
         file,
         library,
+        build,
     }
     .resolved_cell();
     let next_package = get_next_package(project.project_path().owned().await?).await?;
@@ -364,30 +370,36 @@ fn main_code(import_path: &str, functions: &[GoExportedFunction]) -> Result<Stri
         .replace("\t// __NEXT_GO_DISPATCH__", &dispatch))
 }
 
-/// The module of a package that can't be imported. The build fails with the package's issues,
-/// so the module only has to exist.
+/// The module of a package that can't be imported (or needs a watch-mode retry). Carries the
+/// Go build validation token when one exists so publication-boundary validation can detect edits
+/// and retry before watcher delivery.
 async fn failed_module(
     directory: FileSystemPath,
     module_asset_context: ResolvedVc<ModuleAssetContext>,
+    build: Option<ResolvedVc<GoBundleResult>>,
 ) -> Result<Vc<Box<dyn Module>>> {
-    // Not ESM, so the importer's named imports aren't checked against it.
-    let code = "throw new Error(\"The Go package couldn't be compiled\")\n";
-    let placeholder = VirtualSource::new(
-        directory.join("[go package].js")?,
-        AssetContent::file(FileContent::Content(File::from(code)).cell()),
-    );
-    Ok(module_asset_context
-        .process(
-            Vc::upcast(placeholder),
-            ReferenceType::Internal(ResolvedVc::cell(Default::default())),
-        )
-        .module())
+    let layer = Vc::upcast::<Box<dyn AssetContext>>(*module_asset_context)
+        .into_trait_ref()
+        .await?
+        .layer();
+    Ok(Vc::upcast(
+        GoFailedModule {
+            ident: AssetIdent::from_path(directory.join("[go package].js")?)
+                .with_layer(layer)
+                .into_vc()
+                .to_resolved()
+                .await?,
+            build,
+        }
+        .cell(),
+    ))
 }
 
 struct GoPackage {
     exports: ReadRef<GoExports>,
     /// The root that the scan's file names are relative to.
     root: FileSystemPath,
+    build: ResolvedVc<GoBundleResult>,
     library: GoLibrary,
 }
 
@@ -400,6 +412,40 @@ enum GoLibrary {
     SyncFunctions,
     /// Why the package couldn't be compiled: the compiler's message, or a missing go.mod.
     Failed(RcStr),
+    /// Inputs changed during analysis or compilation in watch mode; leave the retry to
+    /// publication-boundary validation instead of failing the dev subscription.
+    Retry,
+}
+
+async fn source_failure(
+    project: ResolvedVc<Project>,
+    sources: ResolvedVc<GoSourceSet>,
+    session: ResolvedVc<GoBuildSession>,
+    exports: ReadRef<GoExports>,
+    root: FileSystemPath,
+    library: GoLibrary,
+) -> Result<GoPackage> {
+    let build = go_source_failure(*sources, *session, rcstr!("Go package can't be imported"))
+        .to_resolved()
+        .await?;
+    if matches!(build.await?.outcome, GoBuildOutcome::Retry) {
+        ensure!(
+            *project.is_watch_enabled().await?,
+            "Go inputs changed during analysis; retry the build"
+        );
+        return Ok(GoPackage {
+            exports,
+            root,
+            build,
+            library: GoLibrary::Retry,
+        });
+    }
+    Ok(GoPackage {
+        exports,
+        root,
+        build,
+        library,
+    })
 }
 
 /// Scans the package in `directory` and, when it can be imported, compiles it, through the
@@ -422,26 +468,37 @@ async fn go_package(
     let root = sources.await?.root.clone();
     let exports = go_exports(*sources, *session).await?;
     if !exports.problems.is_empty() {
-        return Ok(GoPackage {
+        return source_failure(
+            project,
+            sources,
+            session,
             exports,
             root,
-            library: GoLibrary::Problems,
-        });
+            GoLibrary::Problems,
+        )
+        .await;
     }
     if async_only && exports.functions.iter().any(|function| !function.r#async) {
-        return Ok(GoPackage {
+        return source_failure(
+            project,
+            sources,
+            session,
             exports,
             root,
-            library: GoLibrary::SyncFunctions,
-        });
+            GoLibrary::SyncFunctions,
+        )
+        .await;
     }
     // The generated `main` package imports the package by its import path, so the package has
     // to be in a module.
     let Some(module) = go_module_path(root.clone(), *session).owned().await? else {
-        return Ok(GoPackage {
+        return source_failure(
+            project,
+            sources,
+            session,
             exports,
             root,
-            library: GoLibrary::Failed(
+            GoLibrary::Failed(
                 format!(
                     "Go imports need a go.mod file in the package's directory or one of its \
                      parents within the project, but {} has none.",
@@ -449,7 +506,8 @@ async fn go_package(
                 )
                 .into(),
             ),
-        });
+        )
+        .await;
     };
     let relative = if directory == root {
         ""
@@ -460,10 +518,13 @@ async fn go_package(
     if !relative.is_empty() {
         for segment in relative.split('/') {
             if segment == "internal" {
-                return Ok(GoPackage {
+                return source_failure(
+                    project,
+                    sources,
+                    session,
                     exports,
                     root,
-                    library: GoLibrary::Failed(
+                    GoLibrary::Failed(
                         format!(
                             "Go packages under `internal/` ({relative}) can't be imported from \
                              JavaScript or TypeScript. Move the package out of `internal/`, or \
@@ -471,13 +532,17 @@ async fn go_package(
                         )
                         .into(),
                     ),
-                });
+                )
+                .await;
             }
             if segment == "vendor" || !is_go_import_path_element(segment) {
-                return Ok(GoPackage {
+                return source_failure(
+                    project,
+                    sources,
+                    session,
                     exports,
                     root,
-                    library: GoLibrary::Failed(
+                    GoLibrary::Failed(
                         format!(
                             "The directory `{relative}` isn't a valid Go import path (invalid \
                              segment `{segment}`). Move the Go package out of directories with \
@@ -486,7 +551,8 @@ async fn go_package(
                         )
                         .into(),
                     ),
-                });
+                )
+                .await;
             }
         }
     }
@@ -496,29 +562,104 @@ async fn go_package(
         format!("{module}/{relative}").into()
     };
     let main = main_code(&import_path, &exports.functions)?;
-    let result = go_shared_library_from_sources(
+    let build = go_shared_library_from_sources(
         *sources,
         *session,
         import_path,
         rcstr!(MAIN_MODULE),
         main.into(),
     )
+    .to_resolved()
     .await?;
-    ensure!(
-        result.is_current().await?,
-        "Go inputs changed during compilation; retry the build"
-    );
+    let result = build.await?;
+    // A stale compile invalidates this task. In watch mode, leave the retry to request-side
+    // validation instead of failing the development change subscription.
+    if matches!(result.outcome, GoBuildOutcome::Retry) || !result.is_current().await? {
+        ensure!(
+            *project.is_watch_enabled().await?,
+            "Go inputs changed during compilation; retry the build"
+        );
+        return Ok(GoPackage {
+            exports,
+            root,
+            build,
+            library: GoLibrary::Retry,
+        });
+    }
     let library = match &result.outcome {
         GoBuildOutcome::Success(content) => GoLibrary::Built(*content),
         GoBuildOutcome::Failed(message) => GoLibrary::Failed(message.clone()),
-        GoBuildOutcome::Retry => bail!("Go inputs changed during compilation; retry the build"),
+        GoBuildOutcome::Retry => unreachable!(),
         GoBuildOutcome::Cancelled => bail!("Go compilation cancelled"),
     };
     Ok(GoPackage {
         exports,
         root,
+        build,
         library,
     })
+}
+
+/// Placeholder module for a Go package that failed to compile or needs a watch-mode retry.
+/// Uses `EcmascriptExports::Unknown` so the importer's named imports aren't checked against it.
+#[turbo_tasks::value]
+struct GoFailedModule {
+    /// `<package directory>/[go package].js`.
+    ident: ResolvedVc<AssetIdent>,
+    build: Option<ResolvedVc<GoBundleResult>>,
+}
+
+#[turbo_tasks::value_impl]
+impl Module for GoFailedModule {
+    #[turbo_tasks::function]
+    fn ident(&self) -> Vc<AssetIdent> {
+        *self.ident
+    }
+
+    #[turbo_tasks::function]
+    fn source(&self) -> Vc<OptionSource> {
+        Vc::cell(None)
+    }
+
+    #[turbo_tasks::function]
+    fn side_effects(self: Vc<Self>) -> Vc<ModuleSideEffects> {
+        ModuleSideEffects::SideEffectful.cell()
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl ChunkableModule for GoFailedModule {
+    #[turbo_tasks::function]
+    fn as_chunk_item(
+        self: ResolvedVc<Self>,
+        module_graph: ResolvedVc<ModuleGraph>,
+        chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
+    ) -> Vc<Box<dyn ChunkItem>> {
+        ecmascript_chunk_item(ResolvedVc::upcast(self), module_graph, chunking_context)
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl EcmascriptChunkPlaceable for GoFailedModule {
+    #[turbo_tasks::function]
+    fn get_exports(self: Vc<Self>) -> Vc<EcmascriptExports> {
+        EcmascriptExports::Unknown.cell()
+    }
+
+    #[turbo_tasks::function]
+    fn chunk_item_content(
+        self: Vc<Self>,
+        _chunking_context: Vc<Box<dyn ChunkingContext>>,
+        _module_graph: Vc<ModuleGraph>,
+        _async_module_info: Option<Vc<AsyncModuleInfo>>,
+        _estimated: bool,
+    ) -> Vc<EcmascriptChunkItemContent> {
+        EcmascriptChunkItemContent {
+            inner_code: "throw new Error(\"The Go package couldn't be compiled\");".into(),
+            ..Default::default()
+        }
+        .cell()
+    }
 }
 
 /// Exports the path of the package's compiled `.node` addon at runtime, relative to the output
@@ -532,17 +673,19 @@ struct GoLibraryModule {
     /// A source file of the package.
     file: FileSystemPath,
     library: ResolvedVc<FileContent>,
+    build: ResolvedVc<GoBundleResult>,
 }
 
 #[turbo_tasks::value_impl]
 impl GoLibraryModule {
     #[turbo_tasks::function]
     fn library_asset(
-        self: ResolvedVc<Self>,
+        &self,
         chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
     ) -> Vc<GoLibraryAsset> {
         GoLibraryAsset {
-            module: self,
+            package: self.package.clone(),
+            library: self.library,
             chunking_context,
         }
         .cell()
@@ -614,6 +757,12 @@ impl EcmascriptChunkPlaceable for GoLibraryModule {
         _module_graph: Vc<ModuleGraph>,
     ) -> Result<Vc<OutputAssetsWithReferenced>> {
         let asset = self.library_asset(chunking_context).to_resolved().await?;
+        if let Some(sys_path) = to_sys_path(asset.path().owned().await?).await? {
+            ensure!(
+                !self.await?.build.await?.is_input(&sys_path)?,
+                "native output would overwrite a Go input"
+            );
+        }
         Ok(OutputAssetsWithReferenced::from_assets(Vc::cell(vec![
             ResolvedVc::upcast(asset),
         ])))
@@ -629,7 +778,8 @@ impl EcmascriptChunkPlaceable for GoLibraryModule {
 /// copy in each would load a second Go runtime into the process.
 #[turbo_tasks::value]
 struct GoLibraryAsset {
-    module: ResolvedVc<GoLibraryModule>,
+    package: RcStr,
+    library: ResolvedVc<FileContent>,
     chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
 }
 
@@ -640,11 +790,10 @@ impl OutputAssetsReference for GoLibraryAsset {}
 impl OutputAsset for GoLibraryAsset {
     #[turbo_tasks::function]
     async fn path(&self) -> Result<Vc<FileSystemPath>> {
-        let module = self.module.await?;
-        let hash = AssetContent::file(*module.library)
+        let hash = AssetContent::file(*self.library)
             .hash(no_hash_salt(), HashAlgorithm::Xxh3Hash128Hex)
             .await?;
-        let name = format!("go-{}-{hash}.node", module.package);
+        let name = format!("go-{}-{hash}.node", self.package);
         Ok(self
             .chunking_context
             .output_root()
@@ -659,17 +808,26 @@ impl OutputAsset for GoLibraryAsset {
 impl Asset for GoLibraryAsset {
     #[turbo_tasks::function]
     async fn content(&self) -> Result<Vc<AssetContent>> {
-        Ok(AssetContent::file(*self.module.await?.library))
+        Ok(AssetContent::file(*self.library))
     }
 }
 
+#[turbo_tasks::value(transparent)]
+pub(crate) struct GoImportBuilds(pub Vec<ResolvedVc<GoBundleResult>>);
+
+/// Collects the Go build validation tokens for all imported Go packages reachable from
+/// `module_graph`, and enforces the current one-Go-package-per-app limit.
+///
 /// Only one Go package per app is supported so far. Each package's library carries its own Go
 /// runtime, and Go doesn't support two in one process; under `next start`, every route shares
 /// one. So when `module_graph` imports more than one package, every package is a build error,
 /// naming them all: none of them is the one that's allowed.
 #[turbo_tasks::function]
-pub(crate) async fn report_multiple_go_packages(module_graph: Vc<ModuleGraph>) -> Result<Vc<()>> {
+pub(crate) async fn collect_go_import_builds(
+    module_graph: Vc<ModuleGraph>,
+) -> Result<Vc<GoImportBuilds>> {
     let mut packages = FxIndexMap::default();
+    let mut builds = FxIndexSet::default();
     for layer in module_graph.iter_graphs().await?.iter() {
         let layer = layer.connect();
         for module in layer.await?.iter_reachable_modules()? {
@@ -679,35 +837,39 @@ pub(crate) async fn report_multiple_go_packages(module_graph: Vc<ModuleGraph>) -
                 packages
                     .entry(directory)
                     .or_insert_with(|| (library.package.clone(), library.file.clone()));
+                builds.insert(library.build);
+            } else if let Some(failed) = ResolvedVc::try_downcast_type::<GoFailedModule>(module)
+                && let Some(build) = failed.await?.build
+            {
+                builds.insert(build);
             }
         }
     }
-    if packages.len() < 2 {
-        return Ok(Vc::cell(()));
-    }
-    packages.sort_by(|a, _, b, _| a.path.cmp(&b.path));
-    let mut list = packages
-        .iter()
-        .map(|(directory, (package, _))| format!("`{package}` in {}", directory.path))
-        .collect::<Vec<_>>();
-    let last = list.pop().context("no Go packages")?;
-    let list = format!("{} and {last}", list.join(", "));
-    for (_, file) in packages.into_values() {
-        GoImportIssue {
-            path: file,
-            source: None,
-            title: rcstr!("Only one Go package per app is supported so far"),
-            description: format!(
-                "The app imports the Go packages {list}. Each package becomes a library with its \
-                 own Go runtime, and one process can't load two. Move the functions into one \
-                 package."
-            )
-            .into(),
+    if packages.len() >= 2 {
+        packages.sort_by(|a, _, b, _| a.path.cmp(&b.path));
+        let mut list = packages
+            .iter()
+            .map(|(directory, (package, _))| format!("`{package}` in {}", directory.path))
+            .collect::<Vec<_>>();
+        let last = list.pop().context("no Go packages")?;
+        let list = format!("{} and {last}", list.join(", "));
+        for (_, file) in packages.into_values() {
+            GoImportIssue {
+                path: file,
+                source: None,
+                title: rcstr!("Only one Go package per app is supported so far"),
+                description: format!(
+                    "The app imports the Go packages {list}. Each package becomes a library with \
+                     its own Go runtime, and one process can't load two. Move the functions into \
+                     one package."
+                )
+                .into(),
+            }
+            .resolved_cell()
+            .emit();
         }
-        .resolved_cell()
-        .emit();
     }
-    Ok(Vc::cell(()))
+    Ok(Vc::cell(builds.into_iter().collect()))
 }
 
 /// Where an issue about a Go declaration at `position` in `file` points.

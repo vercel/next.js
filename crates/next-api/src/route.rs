@@ -325,13 +325,13 @@ pub async fn endpoint_write_to_disk_operation(
         let output = endpoint_write_to_disk_output(*endpoint).await?;
         WrittenEndpoint {
             output_paths: (*output.output_paths.await?).clone(),
-            native_build: output.native_build.clone(),
+            native_builds: output.native_builds.clone(),
         }
         .cell()
     } else {
         WrittenEndpoint {
             output_paths: EndpointOutputPaths::NotFound,
-            native_build: None,
+            native_builds: Vec::new(),
         }
         .cell()
     })
@@ -383,7 +383,7 @@ pub struct EndpointOutput {
     pub output_paths: ResolvedVc<EndpointOutputPaths>,
     pub project: ResolvedVc<Project>,
     /// Live Go input validation is independent of stable endpoint path metadata.
-    pub native_build: Option<turbopack_go::GoBundleResult>,
+    pub native_builds: Vec<turbopack_go::GoBundleResult>,
     /// The chunks the endpoint's page loads on first load, for the route bundle stats of
     /// production builds. `None` for endpoints that don't render a page, and outside of production
     /// builds.
@@ -430,14 +430,16 @@ pub enum EndpointOutputPaths {
 #[derive(Debug, Clone)]
 pub struct WrittenEndpoint {
     pub output_paths: EndpointOutputPaths,
-    pub native_build: Option<turbopack_go::GoBundleResult>,
+    pub native_builds: Vec<turbopack_go::GoBundleResult>,
 }
 
 impl WrittenEndpoint {
     pub fn native_build_succeeded(&self) -> bool {
-        self.native_build
-            .as_ref()
-            .is_some_and(|build| matches!(build.outcome, turbopack_go::GoBuildOutcome::Success(_)))
+        !self.native_builds.is_empty()
+            && self
+                .native_builds
+                .iter()
+                .all(|build| matches!(build.outcome, turbopack_go::GoBuildOutcome::Success(_)))
     }
 }
 
@@ -447,13 +449,13 @@ impl WrittenEndpoint {
 pub struct Routes(OrderedAutoMap<RcStr, Route>);
 
 /// Accept endpoint output using the native compiler's live-input validation contract.
-/// JavaScript and edge output require no additional validation.
+/// Endpoints without Go builds require no additional validation.
 pub async fn read_with_validated_endpoint<T, F: Future<Output = Result<T>>>(
     read: impl FnMut() -> F,
     get_output: impl Fn(&T) -> Option<&WrittenEndpoint>,
 ) -> Result<T> {
-    turbopack_go::read_with_validated_inputs(read, |value| {
-        get_output(value).and_then(|output| output.native_build.as_ref())
+    turbopack_go::read_with_validated_builds(read, |value| {
+        get_output(value).map_or(&[], |output| output.native_builds.as_slice())
     })
     .await
 }

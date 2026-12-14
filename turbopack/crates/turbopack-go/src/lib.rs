@@ -1784,23 +1784,44 @@ pub enum GoBuildOutcome {
 /// effects. Keep this call outside memoized tasks when accepting cached output in a new request.
 /// `get_build` returns `None` for results without a Go build, which are accepted immediately.
 pub async fn read_with_validated_inputs<T, F: Future<Output = Result<T>>>(
-    mut read: impl FnMut() -> F,
+    read: impl FnMut() -> F,
     get_build: impl Fn(&T) -> Option<&GoBundleResult>,
+) -> Result<T> {
+    read_with_validated_builds(read, |value| {
+        get_build(value).map_or(&[], std::slice::from_ref)
+    })
+    .await
+}
+
+/// Read a consumer's operation and validate every Go build it produced before accepting the result.
+///
+/// Like [`read_with_validated_inputs`], for results that may carry several Go builds. An empty
+/// slice is accepted immediately.
+pub async fn read_with_validated_builds<T, F: Future<Output = Result<T>>>(
+    mut read: impl FnMut() -> F,
+    get_builds: impl Fn(&T) -> &[GoBundleResult],
 ) -> Result<T> {
     const MAX_INPUT_READS: usize = 8;
     for _ in 0..MAX_INPUT_READS {
         let value = read().await?;
-        let Some(build) = get_build(&value) else {
-            return Ok(value);
-        };
-        if matches!(build.outcome, GoBuildOutcome::Cancelled) {
+        let builds = get_builds(&value);
+        if builds.is_empty() {
             return Ok(value);
         }
-        ensure!(
-            !build.session.await?.go_context.is_cancelled(),
-            "Go build cancelled"
-        );
-        if build.validate().await? && !matches!(build.outcome, GoBuildOutcome::Retry) {
+        let mut all_valid = true;
+        for build in builds {
+            if matches!(build.outcome, GoBuildOutcome::Cancelled) {
+                return Ok(value);
+            }
+            ensure!(
+                !build.session.await?.go_context.is_cancelled(),
+                "Go build cancelled"
+            );
+            if !build.validate().await? || matches!(build.outcome, GoBuildOutcome::Retry) {
+                all_valid = false;
+            }
+        }
+        if all_valid {
             return Ok(value);
         }
     }

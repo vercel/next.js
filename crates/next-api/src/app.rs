@@ -96,7 +96,7 @@ use crate::{
     dynamic_imports::{NextDynamicChunkAvailability, collect_next_dynamic_chunks},
     font::FontManifest,
     go_config::go_entry_config,
-    go_import::{GoImportModuleType, report_multiple_go_packages},
+    go_import::{GoImportModuleType, collect_go_import_builds},
     loadable_manifest::create_react_loadable_manifest,
     module_graph::{ClientReferencesGraphs, NextDynamicGraphs, ServerActionsGraphs},
     nft::{EndpointTraceResult, trace_endpoint},
@@ -2824,7 +2824,7 @@ impl Endpoint for GoEndpoint {
                     project,
                     output_assets: OutputAssets::empty().to_resolved().await?,
                     output_paths: self.output_paths().to_resolved().await?,
-                    native_build: build,
+                    native_builds: build.into_iter().collect(),
                     first_load_chunks: None,
                 }
                 .cell(),
@@ -3103,7 +3103,7 @@ impl Endpoint for GoEndpoint {
             project,
             output_assets: Vc::<OutputAssets>::cell(assets).to_resolved().await?,
             output_paths: self.output_paths().to_resolved().await?,
-            native_build: Some(result),
+            native_builds: vec![result],
             first_load_chunks: None,
         }
         .cell())
@@ -3337,11 +3337,13 @@ impl AppEndpoint {
                 .await?;
 
         // The graph is the whole app's under `next build`, and the route's under `next dev`.
-        if *project.next_config().go_imports().await? {
-            report_multiple_go_packages(*module_graphs.full)
-                .as_side_effect()
-                .await?;
-        }
+        let native_builds = if *project.next_config().go_imports().await? {
+            collect_go_import_builds(*module_graphs.full)
+                .owned()
+                .await?
+        } else {
+            Vec::new()
+        };
 
         // We only need the client runtime entries for pages not for Route Handlers
         let (
@@ -4015,6 +4017,7 @@ impl AppEndpoint {
                     client_assets,
                     server_dynamic_import_hmr_chunk_list,
                     first_load_chunks,
+                    native_builds,
                 }
             }
         }
@@ -4398,21 +4401,46 @@ impl Endpoint for AppEndpoint {
                 },
             };
 
-            let first_load_chunks = match &*output.await? {
+            let (first_load_chunks, native_builds) = match &*output.await? {
                 AppEndpointOutput::NodeJs {
-                    first_load_chunks, ..
+                    first_load_chunks,
+                    native_builds,
+                    ..
+                } => {
+                    let mut builds = Vec::with_capacity(native_builds.len());
+                    for build in native_builds {
+                        builds.push((*build.await?).clone());
+                    }
+                    (first_load_chunks.clone(), builds)
                 }
-                | AppEndpointOutput::Edge {
+                AppEndpointOutput::Edge {
                     first_load_chunks, ..
-                } => first_load_chunks.clone(),
+                } => (first_load_chunks.clone(), Vec::new()),
+            };
+
+            let mut has_stale_native_build = false;
+            for build in &native_builds {
+                if matches!(build.outcome, GoBuildOutcome::Retry) || !build.is_current().await? {
+                    has_stale_native_build = true;
+                    break;
+                }
+            }
+            let output_assets = if has_stale_native_build {
+                ensure!(
+                    *project.is_watch_enabled().await?,
+                    "Go inputs changed before publication; run the build again"
+                );
+                OutputAssets::empty().to_resolved().await?
+            } else {
+                output_assets.to_resolved().await?
             };
 
             anyhow::Ok(
                 EndpointOutput {
-                    output_assets: output_assets.to_resolved().await?,
+                    output_assets,
                     output_paths: written_endpoint.resolved_cell(),
                     project: project.to_resolved().await?,
-                    native_build: None,
+                    native_builds,
                     first_load_chunks,
                 }
                 .cell(),
@@ -4710,6 +4738,8 @@ enum AppEndpointOutput {
         server_dynamic_import_hmr_chunk_list: Option<ResolvedVc<Box<dyn OutputAsset>>>,
         /// Only set for pages in production builds.
         first_load_chunks: Option<FirstLoadChunks>,
+        /// Go import validation tokens carried to endpoint publication.
+        native_builds: Vec<ResolvedVc<turbopack_go::GoBundleResult>>,
     },
     Edge {
         files: ResolvedVc<OutputAssets>,

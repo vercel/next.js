@@ -20,7 +20,8 @@ use turbopack_go::{
     GoExports, GoSessionPool, GoSourcePosition, GoSourceSelection, GoSourceSet, GoTarget,
     GoToolchainOptions, GoValue, filesystem, filesystem_with_poll_interval, go_bundle_from_sources,
     go_bundle_with_generated_files, go_declarations, go_exports, go_package_bundle_from_sources,
-    go_packages_bundle_from_sources, go_source_set, read_with_validated_inputs,
+    go_packages_bundle_from_sources, go_source_failure, go_source_set, read_with_validated_builds,
+    read_with_validated_inputs,
 };
 
 fn copy_tree(source: &Path, target: &Path) -> Result<()> {
@@ -3497,6 +3498,107 @@ async fn exports_scan_handles_embedded_struct_fields_like_encoding_json() -> Res
             .contains("embedded pointer to unexported struct"),
         "{:?}",
         exports.problems
+    );
+    session.stop().await;
+    Ok(())
+}
+
+#[turbo_tasks::value(shared)]
+struct MultiBuildResult {
+    builds: Vec<GoBundleResult>,
+    second_source: RcStr,
+}
+
+#[turbo_tasks::function(operation, root)]
+async fn read_two_source_builds(
+    root: FileSystemPath,
+    options: GoBuildOptions,
+) -> Result<Vc<MultiBuildResult>> {
+    let session = GoBuildSession::persistent(rcstr!("multi-build-validation"), options);
+    let first = go_source_set(
+        root.clone(),
+        root.join("pkg/first")?,
+        GoSourceSelection::Directory,
+        session,
+    )
+    .to_resolved()
+    .await?;
+    let second = go_source_set(
+        root.clone(),
+        root.join("pkg/second")?,
+        GoSourceSelection::Directory,
+        session,
+    )
+    .to_resolved()
+    .await?;
+    let second_source = second
+        .await?
+        .files
+        .get("pkg/second/second.go")
+        .cloned()
+        .unwrap_or_default();
+    let first_build = go_source_failure(*first, session, rcstr!("first")).await?;
+    let second_build = go_source_failure(*second, session, rcstr!("second")).await?;
+    Ok(MultiBuildResult {
+        builds: vec![(*first_build).clone(), (*second_build).clone()],
+        second_source,
+    }
+    .cell())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_with_validated_builds_retries_when_any_build_is_stale() -> Result<()> {
+    let session = Session::new().await?;
+    session
+        .write("pkg/first/first.go", "package first\nconst A = 1\n")
+        .await?;
+    session
+        .write("pkg/second/second.go", "package second\nconst B = 1\n")
+        .await?;
+    let root = FileSystemPath {
+        fs: ResolvedVc::upcast(session.fs),
+        path: rcstr!(""),
+    };
+    let options = session.go_context.options.clone();
+    let initial = session
+        .tt
+        .run_once({
+            let root = root.clone();
+            let options = options.clone();
+            async move {
+                read_with_validated_builds(
+                    || {
+                        read_two_source_builds(root.clone(), options.clone())
+                            .read_strongly_consistent()
+                    },
+                    |value| value.builds.as_slice(),
+                )
+                .await
+            }
+        })
+        .await?;
+    assert!(initial.second_source.contains("const B = 1"));
+
+    // Modify the second package directly on disk without invalidating the DiskFileSystem so
+    // the memoized operation is stale until `read_with_validated_builds` validates every entry.
+    std::fs::write(
+        session.project.join("pkg/second/second.go"),
+        "package second\nconst B = 200\n",
+    )?;
+    let updated = session
+        .tt
+        .run_once(async move {
+            read_with_validated_builds(
+                || read_two_source_builds(root.clone(), options.clone()).read_strongly_consistent(),
+                |value| value.builds.as_slice(),
+            )
+            .await
+        })
+        .await?;
+    assert!(
+        updated.second_source.contains("const B = 200"),
+        "expected retried read to observe updated second package, got: {}",
+        updated.second_source
     );
     session.stop().await;
     Ok(())
