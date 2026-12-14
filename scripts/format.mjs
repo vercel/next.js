@@ -1,60 +1,118 @@
-import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { isAbsolute, relative, sep } from 'node:path'
-import execa from 'execa'
+import { execFileSync, spawn } from 'node:child_process'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join, relative, sep } from 'node:path'
+import JSON5 from 'json5'
 import minimatch from 'minimatch'
 
-const [mode, ...paths] = process.argv.slice(2)
+const require = createRequire(import.meta.url)
+const [mode, ...args] = process.argv.slice(2)
 if (mode !== '--check' && mode !== '--write') {
   throw new Error('Expected --check or --write')
 }
 
-// oxfmt respects nested .gitignore files. Explicitly include tracked fixture
-// tsconfigs ignored by test/.gitignore when a directory or glob selects them.
-// Pass !patterns through: oxfmt applies them even to explicit file arguments.
-const targets = paths.some((path) => !path.startsWith('!'))
-  ? paths
-  : ['.', ...paths]
-const includes = targets
-  .filter((path) => !path.startsWith('!'))
-  .map((path) => {
-    const root = relative(process.cwd(), path).split(sep).join('/')
-    // Existing paths such as [slug] are literal, even with glob characters.
-    if (/[[*?{]/.test(root) && !existsSync(path)) {
-      const matcher = new minimatch.Minimatch(root, {
-        dot: true,
-        matchBase: !isAbsolute(path),
-        nocomment: true,
-        noext: true,
-        nonegate: true,
-      })
-      return (file) => matcher.match(file)
-    }
-    return (file) => !root || file.startsWith(root + '/')
-  })
-const fixtures = execFileSync(
-  'git',
-  [
-    'ls-files',
-    '-z',
-    '-ci',
-    '--exclude-standard',
-    '--',
-    'test/**/tsconfig.json',
-  ],
-  { encoding: 'utf8' }
-)
-  .split('\0')
-  .filter((file) => file && includes.some((matches) => matches(file)))
+const staged = args[0] === '--staged'
+if (staged) args.shift()
+const exclusions = args.filter((arg) => arg.startsWith('!'))
+const paths = args
+  .filter((arg) => !arg.startsWith('!'))
+  .map((file) => relative(process.cwd(), file).split(sep).join('/') || '.')
+if (!staged && !paths.length) paths.push('.')
 
-const flags = [mode]
-if (paths.length && paths.every(existsSync)) {
-  flags.push('--no-error-on-unmatched-pattern')
+// Match only the known fallback and fixture paths; let oxfmt walk the tree.
+// Like oxfmt, treat existing paths such as [slug] as literal and match
+// slashless globs against the basename at any depth.
+function glob(pattern) {
+  const matcher = new minimatch.Minimatch(pattern.replace(/^\/|\/$/g, ''), {
+    dot: true,
+    matchBase: !pattern.startsWith('/'),
+    nocomment: true,
+    noext: true,
+    nonegate: true,
+  })
+  return (file) => matcher.match(file)
 }
-const result = await execa('oxfmt', [...flags, '--', ...targets, ...fixtures], {
-  preferLocal: true,
-  stdio: 'inherit',
-  reject: false,
+
+const includes = paths.map((path) => {
+  if (!staged && /[[*?{]/.test(path) && !existsSync(path)) return glob(path)
+  return (file) => path === '.' || file === path || file.startsWith(path + '/')
 })
-if (result.exitCode == null) throw result
-process.exitCode = result.exitCode
+const excludes = exclusions.map((arg) => glob(arg.slice(1)))
+
+function requested(file) {
+  if (!includes.some((matches) => matches(file))) return false
+  // A !pattern can exclude a file or any of its parent directories.
+  for (let path = file; excludes.length && path !== '.'; path = dirname(path)) {
+    if (excludes.some((matches) => matches(path))) return false
+  }
+  return true
+}
+
+// Keep a single list so the CLI, editor and pre-commit hook agree. The
+// patterns are rooted gitignore paths; Prettier needs literal filenames.
+const { ignorePatterns } = JSON5.parse(readFileSync('.oxfmtrc.jsonc', 'utf8'))
+const prettierFiles = ignorePatterns
+  .map((pattern) => pattern.slice(1).replaceAll('\\', ''))
+  .filter(requested)
+for (const file of prettierFiles) {
+  if (!statSync(file, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(
+      `Remove stale Prettier fallback from .oxfmtrc.jsonc: ${file}`
+    )
+  }
+}
+const oxfmtFiles = paths.filter((file) => !prettierFiles.includes(file))
+
+if (!staged) {
+  // Unlike Prettier, oxfmt reads nested .gitignore files. Pass the checked-in
+  // tsconfigs ignored by test/.gitignore explicitly so they stay covered.
+  const fixtures = execFileSync(
+    'git',
+    [
+      'ls-files',
+      '-z',
+      '-ci',
+      '--exclude-standard',
+      '--',
+      'test/**/tsconfig.json',
+    ],
+    { encoding: 'utf8' }
+  )
+  for (const file of fixtures.split('\0')) {
+    if (file && requested(file) && !paths.includes(file)) oxfmtFiles.push(file)
+  }
+}
+
+function run(name, files) {
+  if (!files.length) return
+  // Run Node directly: the fallback list exceeds the Windows .cmd length limit.
+  const manifest = require.resolve(`${name}/package.json`)
+  const { bin } = require(manifest)
+  const cli = join(dirname(manifest), typeof bin === 'string' ? bin : bin[name])
+  const flags = [mode]
+  if (staged) {
+    flags.push('--with-node-modules', '--ignore-path', '.prettierignore')
+  }
+  if (name === 'prettier') {
+    console.log('Files using the Prettier fallback:', files.length)
+    flags.push('--log-level', 'warn')
+  } else {
+    // A scoped glob can match only files handled by Prettier.
+    if (
+      staged ||
+      (args.length && (prettierFiles.length || paths.every(existsSync)))
+    ) {
+      flags.push('--no-error-on-unmatched-pattern')
+    }
+    files = [...files, ...exclusions]
+  }
+  const child = spawn(process.execPath, [cli, ...flags, '--', ...files], {
+    stdio: 'inherit',
+  })
+  child.on('exit', (code) => {
+    if (code !== 0) process.exitCode = code || 1
+  })
+}
+
+run('oxfmt', oxfmtFiles)
+run('prettier', prettierFiles)

@@ -7,7 +7,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, dirname, join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 const script = join(__dirname, '../../scripts/format.mjs')
 
@@ -22,13 +22,6 @@ describe('formatter path selection', () => {
   function format(mode: '--check' | '--write', ...paths: string[]) {
     return spawnSync(process.execPath, [script, mode, ...paths], {
       cwd,
-      env: {
-        ...process.env,
-        PATH: [
-          join(__dirname, '../../node_modules/.bin'),
-          process.env.PATH,
-        ].join(delimiter),
-      },
       encoding: 'utf8',
     })
   }
@@ -36,12 +29,15 @@ describe('formatter path selection', () => {
   beforeEach(() => {
     cwd = mkdtempSync(join(tmpdir(), 'next-format-'))
     execFileSync('git', ['init', '-q'], { cwd })
-    write('.oxfmtrc.jsonc', '{}')
   })
 
   afterEach(() => rmSync(cwd, { recursive: true, force: true }))
 
-  it('checks and fixes matching files without writing excluded files', () => {
+  it('checks and fixes matching fallback files without writing excluded files', () => {
+    write(
+      '.oxfmtrc.jsonc',
+      JSON.stringify({ ignorePatterns: ['/src/index.ts', '/src/skip.ts'] })
+    )
     write('src/clean.ts', 'const clean = true;\n')
     write('src/index.ts', 'const value=1')
     write('src/skip.ts', 'const skip=2')
@@ -53,10 +49,15 @@ describe('formatter path selection', () => {
       'const value = 1;\n'
     )
     expect(readFileSync(join(cwd, 'src/skip.ts'), 'utf8')).toBe('const skip=2')
+    // A glob that matches only fallback files is still a successful match.
     expect(format('--check', 'src/inde?.ts').status).toBe(0)
   })
 
   it('treats an existing dynamic route as a literal, not a character class', () => {
+    write(
+      '.oxfmtrc.jsonc',
+      JSON.stringify({ ignorePatterns: ['/src/\\[id\\].ts', '/src/i.ts'] })
+    )
     write('src/[id].ts', 'const value=1')
     write('src/i.ts', 'const other=2')
 
@@ -70,6 +71,7 @@ describe('formatter path selection', () => {
   it('includes tracked tsconfigs hidden by a nested gitignore in glob checks and fixes', () => {
     const file = 'test/e2e/app/tsconfig.json'
     const other = 'test/e2e/other/tsconfig.json'
+    write('.oxfmtrc.jsonc', '{"ignorePatterns":[]}')
     write('test/.gitignore', 'e2e/**/tsconfig.json\n')
     write(file, '{"strict":true}')
     write(other, '{}')
