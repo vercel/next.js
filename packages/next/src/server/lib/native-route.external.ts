@@ -14,7 +14,10 @@ import { PassThrough, Readable, pipeline, type Transform } from 'stream'
 import { createBrotliDecompress, createUnzip } from 'zlib'
 import { proxyNativeRequest } from './native-route-proxy'
 import { prepareNativeRequestHeaders } from './native-headers'
-import { SWITCHYARD_ROUTE_GO_MAXPROCS_ENV } from './switchyard-env'
+import {
+  SWITCHYARD_ROUTE_GO_MAXPROCS_ENV,
+  SWITCHYARD_SERVING_ENV,
+} from './switchyard-env'
 
 const noop = () => {}
 
@@ -101,17 +104,6 @@ export type NativeRouteWorkerEvent =
 
 let workerObserver: ((event: NativeRouteWorkerEvent) => void) | undefined
 
-/** Whether this process serves behind Switchyard (see switchyard.ts). */
-let behindSwitchyard = false
-
-/**
- * Called by Switchyard when `next start` starts it, so the Go workers this
- * process starts get Switchyard's thread limit (routeGoMaxProcs).
- */
-export function applySwitchyardWorkerLimits() {
-  behindSwitchyard = true
-}
-
 /**
  * How many threads a Go worker runs Go code on at once, by default, when
  * `next start` runs behind Switchyard.
@@ -130,7 +122,7 @@ export const DEFAULT_ROUTE_GO_MAXPROCS = 4
  * The GOMAXPROCS to start a Go worker (route.go or proxy.go) with, or
  * undefined to leave the worker's environment as it is.
  *
- * In order: without Switchyard (behindSwitchyard false), nothing changes,
+ * In order: without Switchyard (`switchyard` false), nothing changes,
  * whatever the environment says. Otherwise
  * __NEXT_EXPERIMENTAL_SWITCHYARD_ROUTE_GO_MAXPROCS, when Go would accept it,
  * sets it. Otherwise a GOMAXPROCS the user set is kept (the worker inherits
@@ -279,7 +271,7 @@ export class NativeRouteManager {
     const maxProcs = routeGoMaxProcs(
       process.env,
       availableParallelism(),
-      behindSwitchyard
+      process.env[SWITCHYARD_SERVING_ENV] === '1'
     )
     const child = spawn(/* turbopackIgnore: true */ executable, [], {
       stdio: ['pipe', 'pipe', 'inherit'],

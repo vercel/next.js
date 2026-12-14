@@ -17,6 +17,14 @@ export const BUILD_SWITCHYARD_ENV = 'NEXT_BUILD_SWITCHYARD'
 export const SWITCHYARD_TOKEN_ENV = '__NEXT_PRIVATE_SWITCHYARD_TOKEN'
 
 /**
+ * `1` in a process whose Node server runs behind Switchyard: startSwitchyard
+ * sets it before it starts that server. The Go workers this process starts
+ * read it to get Switchyard's thread limit (routeGoMaxProcs in
+ * native-route.external.ts).
+ */
+export const SWITCHYARD_SERVING_ENV = '__NEXT_PRIVATE_SWITCHYARD_SERVING'
+
+/**
  * The most threads each Go worker (the route.go worker, and the proxy.go
  * worker if there is one) runs Go code on at once (the worker's GOMAXPROCS)
  * when `next start` runs behind Switchyard. It limits the workers, which run

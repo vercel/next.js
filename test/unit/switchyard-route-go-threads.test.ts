@@ -7,8 +7,8 @@ describe('switchyard-route-go-threads', () => {
   const on = {}
 
   it('leaves workers alone without Switchyard, whatever the environment says', () => {
-    // next dev, a custom server or a standalone server.js can have the
-    // variable set without running Switchyard.
+    // next dev or a custom server can have the variable set without running
+    // Switchyard.
     expect(
       routeGoMaxProcs({ __NEXT_EXPERIMENTAL_SWITCHYARD: '1' }, 16, false)
     ).toBeUndefined()

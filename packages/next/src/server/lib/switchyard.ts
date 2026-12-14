@@ -13,7 +13,11 @@ import {
 } from './start-server'
 import { findSwitchyardBinary } from './switchyard-binary'
 import type { SwitchyardRouteTable } from './switchyard-route-table'
-import { SWITCHYARD_ENV, SWITCHYARD_TOKEN_ENV } from './switchyard-env'
+import {
+  SWITCHYARD_ENV,
+  SWITCHYARD_SERVING_ENV,
+  SWITCHYARD_TOKEN_ENV,
+} from './switchyard-env'
 import { formatHostname } from './format-hostname'
 import { printAndExit } from './utils'
 
@@ -49,12 +53,12 @@ export async function startSwitchyard(
   if ('error' in binary) {
     return printAndExit(binary.error, 1)
   }
-  // The Go workers this process starts get Switchyard's thread limit. The
-  // variable alone isn't enough: next dev, a custom server or a standalone
-  // server.js can see it without running Switchyard.
-  const { applySwitchyardWorkerLimits } =
-    require('./native-route.external') as typeof import('./native-route.external')
-  applySwitchyardWorkerLimits()
+  // The Go workers this process starts get Switchyard's thread limit.
+  // SWITCHYARD_ENV alone isn't enough: next dev or a custom server can see it
+  // without running Switchyard. This is a variable rather than a call into
+  // native-route.external, which standalone output leaves out for apps
+  // without Go routes.
+  process.env[SWITCHYARD_SERVING_ENV] = '1'
   // Start the Node server, on a private loopback port instead of the public
   // one. Once it listens, startServer calls beforeStartLog below, which starts
   // Switchyard on the public port.
