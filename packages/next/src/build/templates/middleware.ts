@@ -96,7 +96,7 @@ const internalHandler: EdgeHandler = async (opts) => {
     const absoluteDistDir = opts.request.requestMeta?.distDir
     const distDir = absoluteDistDir
       ? relative(absoluteProjectDir, absoluteDistDir)
-      : '.next'
+      : process.env.__NEXT_RELATIVE_DIST_DIR || '.next'
 
     if (!previewProps) {
       const { loadManifestFromRelativePath } =
