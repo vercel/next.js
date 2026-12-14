@@ -449,13 +449,11 @@ Use skills for conditional, deep workflows. Keep baseline iteration/build/test p
 - PR descriptions follow the What?/Why?/How? structure of `.github/pull_request_template.md`, plus a Verification section (see [PR Descriptions](#pr-descriptions))
 - Do NOT mark PRs as "ready for review" (`gh pr ready`) - leave PRs in draft mode and let the user decide when to mark them ready
 
-Use `pnpm format-fix <files>` rather than calling oxfmt directly. Files in the `ignorePatterns` list in `.oxfmtrc.jsonc` still use Prettier to preserve their formatting.
-
 **Pre-validate before committing** to avoid slow lint-staged failures (~2 min each):
 
 ```bash
 # Run exactly what the pre-commit hook runs on your changed files:
-pnpm format-fix --staged <files>
+pnpm exec oxfmt --write --with-node-modules --no-error-on-unmatched-pattern <files>
 npx eslint --config eslint.config.mjs --fix <files>
 ```
 

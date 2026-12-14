@@ -3,9 +3,8 @@
  */
 const nextConfig = {
   cacheHandlers: {
-    custom: require.resolve(
-      'next/dist/server/lib/cache-handlers/default.external'
-    ),
+    custom:
+      require.resolve('next/dist/server/lib/cache-handlers/default.external'),
     'no-store': require.resolve('./no-store-handler.js'),
   },
   experimental: {

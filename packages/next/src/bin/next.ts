@@ -892,9 +892,8 @@ internal
   )
   .action(
     async (directory: string | undefined, options: { logFile?: string }) => {
-      const { browserWarningsCli } = await import(
-        '../cli/internal/browser-warnings.js'
-      )
+      const { browserWarningsCli } =
+        await import('../cli/internal/browser-warnings.js')
       await browserWarningsCli(directory, options.logFile)
     }
   )
