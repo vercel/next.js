@@ -1969,11 +1969,14 @@ export default class NextNodeServer extends BaseServer<
     })
 
     parsedUrl.pathname = pathnameInfo.pathname
-    const normalizedPathname = removeTrailingSlash(parsed.pathname || '')
+    const pathname = parsed.pathname || ''
+    const normalizedPathname = removeTrailingSlash(pathname)
     let maybeDecodedPathname = normalizedPathname
+    let maybeDecodedRawPathname = pathname
 
     try {
       maybeDecodedPathname = decodeURIComponent(normalizedPathname)
+      maybeDecodedRawPathname = decodeURIComponent(pathname)
     } catch {
       /* non-fatal we can't decode so can't match it */
     }
@@ -1982,7 +1985,9 @@ export default class NextNodeServer extends BaseServer<
       if (
         !(
           middleware.match(normalizedPathname, req, parsedUrl.query) ||
-          middleware.match(maybeDecodedPathname, req, parsedUrl.query)
+          middleware.match(maybeDecodedPathname, req, parsedUrl.query) ||
+          middleware.match(pathname, req, parsedUrl.query) ||
+          middleware.match(maybeDecodedRawPathname, req, parsedUrl.query)
         )
       ) {
         return handleFinished()
