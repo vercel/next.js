@@ -595,10 +595,10 @@ Or, run this command with no arguments to use the most recently published versio
   for (const fileName of filesReferencingReactPeerDependencyVersion) {
     const filePath = path.join(cwd, fileName)
     const previousSource = await fsp.readFile(filePath, 'utf-8')
-    const previousHighestVersionMatch = previousSource.match(
-      /const nextjsReactPeerVersion = "([^"]+)";/
-    )
-    if (previousHighestVersionMatch === null) {
+    // The template and test fixture use different quotes and semicolon styles.
+    const versionPattern =
+      /(?<=const nextjsReactPeerVersion = ['"])[^'"]+(?=['"])/
+    if (!versionPattern.test(previousSource)) {
       errors.push(
         new Error(
           `${fileName}: Is this file still referencing the React peer dependency version?`
@@ -606,8 +606,8 @@ Or, run this command with no arguments to use the most recently published versio
       )
     } else {
       const updatedSource = previousSource.replace(
-        previousHighestVersionMatch[0],
-        `const nextjsReactPeerVersion = "${highestPagesRouterReactVersion}";`
+        versionPattern,
+        highestPagesRouterReactVersion
       )
       if (updatedSource !== previousSource) {
         await fsp.writeFile(filePath, updatedSource)

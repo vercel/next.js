@@ -719,8 +719,6 @@ conductor.json
 .claude/**
 .claude-plugin/**
 .oxfmtrc.jsonc
-.prettierrc.json
-.prettierignore
 .typos.toml
 .rustfmt.toml
 .node-version

@@ -76,8 +76,7 @@ pnpm build-all
   `turbopack-ecmascript/src/references/tests.rs`) so Cargo rebuilds it.
 - Execution fixtures enable scope hoisting by default. Add a
   `"scopeHoisting": false` fixture when testing generated cross-module code.
-- Use `// prettier-ignore` when a fixture tests exact syntax. Both oxfmt and
-  Prettier recognize this comment.
+- Use `// oxfmt-ignore` when a JavaScript or TypeScript fixture tests exact syntax.
 - Snapshot tests embed the workspace root at compile time
   (`TURBO_PNPM_WORKSPACE_DIR` in `.cargo/config.toml`). Run them from the
   checkout that built the test binary.

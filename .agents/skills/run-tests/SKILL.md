@@ -107,7 +107,7 @@ needs to resolve the linked `next` package.
 - `pnpm lint-language` runs `alex` on Markdown files. After editing docs, run
   `pnpm exec alex <files> --quiet`.
 - CI checks the PR merged with current canary. If `pnpm format-check` passes locally
-  but fails in CI, compare `.prettierignore` and `.oxfmtrc.jsonc` with canary.
+  but fails in CI, compare `.oxfmtrc.jsonc` with canary.
 - Common test-file ESLint rules include `jest/no-standalone-expect` and
   `@typescript-eslint/prefer-as-const`.
 - Treat unexpected snapshot churn as a possible regression. Find the source of

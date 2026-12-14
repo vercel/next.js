@@ -28,9 +28,7 @@ You can find the enabled rules in the [ESLint config](../../eslint.config.mjs).
 
 Run `pnpm format-check` to check formatting or `pnpm format-fix` to fix it. Pass a file or directory to either command to limit its scope. For VS Code, install the [Oxc extension](https://marketplace.visualstudio.com/items?itemName=oxc.oxc-vscode).
 
-In the [oxfmt config](../../.oxfmtrc.jsonc), `ignorePatterns` lists files that oxfmt would reformat or cannot parse. The [format script](../../scripts/format.mjs) and pre-commit hook use [Prettier](https://prettier.io) for those files. Use [.prettierignore](../../.prettierignore) for files both formatters should skip.
-
-When upgrading oxfmt, remove a file from `ignorePatterns` and run `pnpm exec oxfmt --check <file>`. Keep the entry removed if oxfmt checks the file without changes.
+The [oxfmt config](../../.oxfmtrc.jsonc) defines the formatting rules and the `ignorePatterns` for generated files and syntax-sensitive fixtures. Use Node.js 20.19.x or later in the 20.x line, or Node.js 22.12.0 or later, to run oxfmt.
 
 ## alex
 
