@@ -30,7 +30,12 @@ const pagesExternals = [
 
 const appExternals = []
 
-function makeAppAliases({ experimental, bundler }) {
+// The Flight shims that pick the Turbopack or webpack bindings at runtime (see
+// `flight-select/load-sidecar.js`).
+const flightShim = (entry) =>
+  `next/dist/server/route-modules/app-page/vendored/flight-select/${entry}.node.js`
+
+function makeAppAliases({ experimental }) {
   const reactChannel = experimental ? '-experimental' : ''
 
   return {
@@ -44,15 +49,18 @@ function makeAppAliases({ experimental, bundler }) {
     // optimizations to ignore the legacy APIs in react-dom/server
     'react-dom/server$': `next/dist/build/webpack/alias/react-dom-server${reactChannel}.js`,
     'react-dom/static$': `next/dist/compiled/react-dom${reactChannel}/static.node`,
-    // react-server-dom-webpack alias
-    'react-server-dom-turbopack/client$': `next/dist/compiled/react-server-dom-turbopack${reactChannel}/client.node`,
-    'react-server-dom-turbopack/server$': `next/dist/compiled/react-server-dom-turbopack${reactChannel}/server.node`,
-    'react-server-dom-turbopack/server.node$': `next/dist/compiled/react-server-dom-turbopack${reactChannel}/server.node`,
-    'react-server-dom-turbopack/static$': `next/dist/compiled/react-server-dom-turbopack${reactChannel}/static.node`,
-    'react-server-dom-webpack/client$': `next/dist/compiled/react-server-dom-${bundler}${reactChannel}/client.node`,
-    'react-server-dom-webpack/server$': `next/dist/compiled/react-server-dom-${bundler}${reactChannel}/server.node`,
-    'react-server-dom-webpack/server.node$': `next/dist/compiled/react-server-dom-${bundler}${reactChannel}/server.node`,
-    'react-server-dom-webpack/static$': `next/dist/compiled/react-server-dom-${bundler}${reactChannel}/static.node`,
+    // The same runtime bundle serves Turbopack and webpack builds, so the React
+    // Flight bindings are not bundled. Both packages resolve to shims that load
+    // the matching bindings from a sidecar file at runtime (see
+    // `makeFlightSidecarConfig`).
+    'react-server-dom-turbopack/client$': flightShim('client'),
+    'react-server-dom-turbopack/server$': flightShim('server'),
+    'react-server-dom-turbopack/server.node$': flightShim('server'),
+    'react-server-dom-turbopack/static$': flightShim('static'),
+    'react-server-dom-webpack/client$': flightShim('client'),
+    'react-server-dom-webpack/server$': flightShim('server'),
+    'react-server-dom-webpack/server.node$': flightShim('server'),
+    'react-server-dom-webpack/static$': flightShim('static'),
     '@vercel/turbopack-ecmascript-runtime/browser/dev/hmr-client/hmr-client.ts':
       'next/dist/client/dev/noop-turbopack-hmr',
   }
@@ -126,15 +134,208 @@ const bundleTypes = {
 }
 
 /**
+ * Wraps each entry chunk in a function expression (`header` ... `footer`).
+ *
+ * The wrapper is added after minification (between
+ * `PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE` and `PROCESS_ASSETS_STAGE_DEV_TOOLING`)
+ * so that the minifier can't drop the parentheses around the function, and so
+ * that source maps account for it. Keeping the function parenthesized
+ * measurably reduced the cold `require()` time of these multi-MB bundles
+ * compared to a bare function expression (presumably because V8 compiles
+ * parenthesized functions eagerly instead of pre-parsing them first).
+ */
+function wrapEntryChunks(header, footer, test) {
+  const stage = webpack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE + 50
+  return [
+    new webpack.BannerPlugin({
+      raw: true,
+      entryOnly: true,
+      stage,
+      test,
+      banner: header,
+    }),
+    new webpack.BannerPlugin({
+      raw: true,
+      entryOnly: true,
+      stage,
+      test,
+      footer: true,
+      banner: footer,
+    }),
+  ]
+}
+
+const runtimeBundleTest = /\.runtime\.(dev|prod)\.js$/
+
+// The React Flight bindings (`react-server-dom-{turbopack,webpack}`) are built
+// as sidecar files next to the runtime bundles. A sidecar exports
+// `function (require) {}`: the runtime bundle loads only the sidecar for the
+// active bundler and passes a `require` that provides its own `react` /
+// `react-dom` instances for the calling layer (see
+// `src/server/route-modules/app-page/vendored/flight-select/`).
+const flightSidecarDir = path.join(
+  __dirname,
+  'dist/esm/server/route-modules/app-page/vendored/flight-select/sidecar-entries'
+)
+
+// Every module a Flight sidecar may request from the injected `require`. Keep
+// in sync with `flight-select/load-sidecar.js`.
+const flightSidecarExternals = new Set([
+  'react',
+  'react-dom',
+  'async_hooks',
+  'crypto',
+  'stream',
+  'util',
+])
+
+class FlightSidecarExternalsCheckPlugin {
+  apply(compiler) {
+    compiler.hooks.compilation.tap(
+      'FlightSidecarExternalsCheckPlugin',
+      (compilation) => {
+        compilation.hooks.finishModules.tap(
+          'FlightSidecarExternalsCheckPlugin',
+          (modules) => {
+            for (const module of modules) {
+              if (
+                module instanceof webpack.ExternalModule &&
+                !flightSidecarExternals.has(module.userRequest)
+              ) {
+                compilation.errors.push(
+                  new webpack.WebpackError(
+                    `React Flight sidecars may only require ${[
+                      ...flightSidecarExternals,
+                    ].join(', ')}, but "${module.userRequest}" is external. ` +
+                      'Add it to `flightSidecarExternals` in ' +
+                      'next-runtime.webpack-config.js and to ' +
+                      '`flight-select/load-sidecar.js`.'
+                  )
+                )
+              }
+            }
+          }
+        )
+      }
+    )
+  }
+}
+
+function makeFlightSidecarConfig({ dev, experimental }) {
+  return {
+    entry: {
+      'flight-turbopack-server': path.join(
+        flightSidecarDir,
+        'turbopack-server.js'
+      ),
+      'flight-turbopack-client': path.join(
+        flightSidecarDir,
+        'turbopack-client.js'
+      ),
+      'flight-webpack-server': path.join(flightSidecarDir, 'webpack-server.js'),
+      'flight-webpack-client': path.join(flightSidecarDir, 'webpack-client.js'),
+    },
+    target: 'node',
+    mode:
+      process.env.NEXT_DEBUG_INTERNALS === 'true'
+        ? 'development'
+        : dev
+          ? 'development'
+          : 'production',
+    output: {
+      path: path.join(__dirname, 'dist/compiled/next-server'),
+      filename: `[name]${experimental ? '-experimental' : ''}.runtime.${
+        dev ? 'dev' : 'prod'
+      }.js`,
+      library: { type: 'commonjs2' },
+    },
+    // Same as the runtime bundles (see below).
+    devtool:
+      process.env.NEXT_DEBUG_INTERNALS === 'true'
+        ? 'source-map'
+        : 'nosources-source-map',
+    optimization:
+      process.env.NEXT_DEBUG_INTERNALS === 'true'
+        ? undefined
+        : {
+            moduleIds: 'named',
+            minimize: true,
+            concatenateModules: true,
+            minimizer: [
+              new webpack.SwcJsMinimizerRspackPlugin({
+                minimizerOptions: {
+                  compress: { defaults: true, conditionals: false },
+                  mangle:
+                    dev || process.env.NEXT_SERVER_NO_MANGLE ? false : true,
+                },
+              }),
+            ],
+          },
+    plugins: [
+      new DevToolsIgnoreListPlugin({ shouldIgnorePath }),
+      new FlightSidecarExternalsCheckPlugin(),
+      new webpack.DefinePlugin({
+        'process.env.NODE_ENV': JSON.stringify(
+          dev ? 'development' : 'production'
+        ),
+        'process.env.__NEXT_EXPERIMENTAL_REACT': JSON.stringify(!!experimental),
+      }),
+      // `require` is the function passed by the runtime bundle. The bundled
+      // code's own `module` / `exports` are local to each call.
+      ...wrapEntryChunks(
+        'module.exports=(function(require){var module={exports:{}},exports=module.exports;',
+        ';return module.exports});',
+        runtimeBundleTest
+      ),
+    ],
+    externals: {
+      react: 'commonjs react',
+      'react-dom': 'commonjs react-dom',
+    },
+  }
+}
+
+/**
  * @param {Object} options
  * @param {boolean} options.dev
- * @param {boolean} options.turbo
- * @param {keyof typeof bundleTypes} options.bundleType
+ * @param {keyof typeof bundleTypes | 'flight'} options.bundleType
  * @param {boolean} options.experimental
  * @param {Partial<webpack.Configuration>} options.rest
  * @returns {webpack.Configuration}
  */
-module.exports = ({ dev, turbo, bundleType, experimental, ...rest }) => {
+module.exports = ({ dev, bundleType, experimental, ...rest }) => {
+  if (bundleType === 'flight') {
+    return makeFlightSidecarConfig({ dev, experimental })
+  }
+
+  // The `app` and `pages` bundles serve Turbopack and webpack builds alike.
+  // `module.compiled.js` (compiled by the user's bundler, which inlines
+  // `process.env.TURBOPACK`) passes the bundler to the factory that wraps each
+  // of these bundles, see `wrapEntryChunks` below. `process.env.TURBOPACK`
+  // can't be read at runtime here: `next start` and standalone servers don't
+  // set it.
+  const isRouteModuleBundle = bundleType === 'app' || bundleType === 'pages'
+
+  /** @type {Record<string, string>} */
+  let bundlerDefines
+  if (isRouteModuleBundle) {
+    bundlerDefines = {
+      'process.turbopack': '__NEXT_IS_TURBOPACK__',
+      'process.env.TURBOPACK': '__NEXT_IS_TURBOPACK__',
+    }
+  } else if (bundleType === 'app-worker') {
+    // The dev workers are entry scripts spawned by `next dev`, which sets
+    // `process.env.TURBOPACK`, and the workers inherit the parent env. They
+    // read it at runtime.
+    bundlerDefines = { 'process.turbopack': '!!process.env.TURBOPACK' }
+  } else {
+    // `server.runtime.prod.js` doesn't depend on the bundler.
+    bundlerDefines = {
+      'process.turbopack': 'undefined',
+      'process.env.TURBOPACK': 'undefined',
+    }
+  }
+
   const externalHandler = ({ context, request, getResolve }, callback) => {
     ;(async () => {
       if (
@@ -226,10 +427,7 @@ module.exports = ({ dev, turbo, bundleType, experimental, ...rest }) => {
 
   const alias =
     bundleType === 'app' || bundleType === 'app-worker'
-      ? makeAppAliases({
-          experimental,
-          bundler: turbo ? 'turbopack' : 'webpack',
-        })
+      ? makeAppAliases({ experimental })
       : {}
 
   return {
@@ -243,9 +441,9 @@ module.exports = ({ dev, turbo, bundleType, experimental, ...rest }) => {
           : 'production',
     output: {
       path: path.join(__dirname, 'dist/compiled/next-server'),
-      filename: `[name]${turbo ? '-turbo' : ''}${
-        experimental ? '-experimental' : ''
-      }.runtime.${dev ? 'dev' : 'prod'}.js`,
+      filename: `[name]${experimental ? '-experimental' : ''}.runtime.${
+        dev ? 'dev' : 'prod'
+      }.js`,
       library: {
         type: 'commonjs2',
       },
@@ -304,17 +502,20 @@ module.exports = ({ dev, turbo, bundleType, experimental, ...rest }) => {
           ? { 'process.env.__NEXT_USE_NODE_STREAMS': JSON.stringify(true) }
           : {}),
         'process.env.NEXT_RUNTIME': JSON.stringify('nodejs'),
-        'process.turbopack': JSON.stringify(turbo),
-        'process.env.TURBOPACK': JSON.stringify(turbo),
+        ...bundlerDefines,
       }),
+      // `module.exports = factory(isTurbopack)`, memoized per bundler so each
+      // bundler gets its own module instances, like separate files would.
+      ...(isRouteModuleBundle
+        ? wrapEntryChunks(
+            'var __next_instances__={};module.exports=(function(__NEXT_IS_TURBOPACK__){__NEXT_IS_TURBOPACK__=!!__NEXT_IS_TURBOPACK__;if(__next_instances__[__NEXT_IS_TURBOPACK__])return __next_instances__[__NEXT_IS_TURBOPACK__];var module={exports:{}},exports=module.exports;',
+            ';return __next_instances__[__NEXT_IS_TURBOPACK__]=module.exports});',
+            runtimeBundleTest
+          )
+        : []),
       !!process.env.ANALYZE &&
         new BundleAnalyzerPlugin({
-          analyzerPort: calculateUniquePort(
-            dev,
-            turbo,
-            experimental,
-            bundleType
-          ),
+          analyzerPort: calculateUniquePort(dev, experimental, bundleType),
           openAnalyzer: false,
           ...(process.env.CI
             ? {
@@ -322,8 +523,6 @@ module.exports = ({ dev, turbo, bundleType, experimental, ...rest }) => {
                 reportFilename: path.join(
                   __dirname,
                   `dist/compiled/next-server/report.${dev ? 'dev' : 'prod'}-${
-                    turbo ? 'turbo' : 'webpack'
-                  }-${
                     experimental ? 'experimental' : 'stable'
                   }-${bundleType}.html`
                 ),
@@ -390,9 +589,8 @@ module.exports = ({ dev, turbo, bundleType, experimental, ...rest }) => {
   }
 }
 
-function calculateUniquePort(dev, turbo, experimental, bundleType) {
+function calculateUniquePort(dev, experimental, bundleType) {
   const devOffset = dev ? 1000 : 0
-  const turboOffset = turbo ? 200 : 0
   const experimentalOffset = experimental ? 40 : 0
   let bundleTypeOffset
 
@@ -407,5 +605,5 @@ function calculateUniquePort(dev, turbo, experimental, bundleType) {
       bundleTypeOffset = 3
   }
 
-  return 8888 + devOffset + turboOffset + experimentalOffset + bundleTypeOffset
+  return 8888 + devOffset + experimentalOffset + bundleTypeOffset
 }

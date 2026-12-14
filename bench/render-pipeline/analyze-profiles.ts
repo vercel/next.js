@@ -137,10 +137,15 @@ function sortTop(
     .map(([name, us]) => ({ name, us }))
 }
 
+// Recognize the current shared runtime as well as the older Turbopack-only
+// filename so previously captured profiles still analyze correctly.
+const APP_PAGE_RUNTIME_RE =
+  /app-page(?:-turbo)?(?:-experimental)?\.runtime\.prod\.js/
+
 function mapModuleFromUrl(url: string): string {
   if (!url || url === '(no-url)') return '(no-url)'
   if (url.startsWith('node:')) return url
-  const appPageMatch = url.match(/app-page-turbo[\w-]*\.runtime\.prod\.js/)
+  const appPageMatch = url.match(APP_PAGE_RUNTIME_RE)
   if (appPageMatch) return appPageMatch[0]
   if (url.includes('/.next/server/chunks/')) return '.next/server/chunks/*'
   if (url.includes('/next/dist/')) return 'next/dist/*'
@@ -152,7 +157,7 @@ function detectRuntimeFile(
   urlsByUs: Array<{ url: string; us: number }>
 ): string | null {
   for (const entry of urlsByUs) {
-    const match = entry.url.match(/app-page-turbo[\w-]*\.runtime\.prod\.js/)
+    const match = entry.url.match(APP_PAGE_RUNTIME_RE)
     if (match) return match[0]
   }
   return null
