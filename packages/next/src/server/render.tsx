@@ -1381,7 +1381,7 @@ export async function renderToHTMLImpl(
         throw new Error(message)
       }
 
-      return { docProps, documentCtx }
+      return docProps
     }
 
     const renderContent = (_App: AppType, _Component: NextComponentType) => {
@@ -1421,30 +1421,19 @@ export async function renderToHTMLImpl(
 
     // If it has getInitialProps, we will render the shell in `renderPage`.
     // Otherwise we do it right now.
-    let documentInitialPropsRes:
-      | {}
-      | Awaited<ReturnType<typeof loadDocumentInitialProps>>
-
-    let content: string | null
+    let docProps: DocumentInitialProps | undefined
+    let content: string
     if (hasDocumentGetInitialProps) {
-      documentInitialPropsRes = await loadDocumentInitialProps(renderShell)
-      if (documentInitialPropsRes === null) {
-        content = null
-      } else {
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        const { docProps } = documentInitialPropsRes as any
-        content = docProps.html
-      }
+      const initialProps = await loadDocumentInitialProps(renderShell)
+      if (initialProps === null) return null
+      docProps = initialProps
+      content = docProps.html
     } else {
-      documentInitialPropsRes = {}
       const stream = await renderShell(App, Component)
       await stream.allReady
       content = await streamToString(stream)
     }
 
-    // @ts-ignore: documentInitialPropsRes is set
-    const { docProps } = documentInitialPropsRes || {}
     const documentElement = (htmlProps: any) => {
       if (process.env.NEXT_RUNTIME === 'edge') {
         // TODO(as-any): pre-existing cast, not yet reviewed
@@ -1456,9 +1445,8 @@ export async function renderToHTMLImpl(
     }
 
     let styles
-    if (hasDocumentGetInitialProps) {
+    if (docProps) {
       styles = docProps.styles
-      head = docProps.head
     } else {
       styles = jsxStyleRegistry.styles()
       jsxStyleRegistry.flush()
@@ -1469,16 +1457,12 @@ export async function renderToHTMLImpl(
       styledJsxInsertedHTML()
     )
 
-    if (content === null) {
-      return null
-    }
-
     const contentHTML = rawStyledJsxInsertedHTML + content
 
     return {
       contentHTML,
       documentElement,
-      head,
+      head: docProps ? docProps.head : head,
       headTags: [],
       styles,
     }

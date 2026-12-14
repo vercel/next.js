@@ -26,6 +26,6 @@
   "devDependencies": {
     "@napi-rs/cli": "3.4.1",
     "@types/node": "20.17.7",
-    "typescript": "6.0.2"
+    "typescript": "7.0.2"
   }
 }

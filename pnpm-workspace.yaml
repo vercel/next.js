@@ -80,6 +80,8 @@ overrides:
   '@types/react-dom': 19.2.4
   '@types/retry': 0.12.0
   jest-snapshot: 30.0.0-alpha.6
+  # Jest 29's TypeBox declarations exceed TypeScript 7's recursion limit.
+  '@jest/schemas@29.6.3': 30.0.0-alpha.6
   react: '19.3.0-canary-a1612768-20261130'
   react-dom: '19.3.0-canary-a1612768-20261130'
   react-is: '19.3.0-canary-a1612768-20261130'
