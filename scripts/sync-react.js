@@ -213,7 +213,7 @@ async function sync({ channel, newVersionStr, noInstall }) {
   await fsp.writeFile(
     path.join(cwd, 'package.json'),
     JSON.stringify(pkgJson, null, 2) +
-      // Prettier would add a newline anyway so do it manually to skip the additional `pnpm prettier-write`
+      // Include the final newline so the manifest doesn't need a formatting pass.
       '\n'
   )
 
@@ -628,7 +628,7 @@ Or, run this command with no arguments to use the most recently published versio
     await fsp.writeFile(
       packageJsonPath,
       JSON.stringify(manifest, null, 2) +
-        // Prettier would add a newline anyway so do it manually to skip the additional `pnpm prettier-write`
+        // Include the final newline so the manifest doesn't need a formatting pass.
         '\n'
     )
   }
@@ -651,7 +651,7 @@ Or, run this command with no arguments to use the most recently published versio
     await fsp.writeFile(
       packageJsonPath,
       JSON.stringify(manifest, null, 2) +
-        // Prettier would add a newline anyway so do it manually to skip the additional `pnpm prettier-write`
+        // Include the final newline so the manifest doesn't need a formatting pass.
         '\n'
     )
   }
