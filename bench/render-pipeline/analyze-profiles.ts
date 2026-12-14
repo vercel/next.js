@@ -38,7 +38,7 @@ type BenchmarkJson = {
 type ProfileAnalysis = {
   totalUs: number
   runtimeUs: number
-  runtimeFile: string | null
+  runtimeFiles: string[]
   topModules: Array<{ name: string; us: number }>
   topRuntimeSources: Array<{ name: string; us: number }>
   topRuntimeSymbols: Array<{ name: string; us: number }>
@@ -137,13 +137,9 @@ function sortTop(
     .map(([name, us]) => ({ name, us }))
 }
 
-// Recognize the current shared runtime as well as the older Turbopack-only
-// filename so previously captured profiles still analyze correctly.
-const APP_PAGE_RUNTIME_RE =
-  /app-page(?:-turbo)?(?:-experimental)?\.runtime\.prod\.js/
-// The App Page runtime loads the React Flight bindings from sidecar files, so
-// count them as part of the runtime as well. Older profiles have Flight inlined
-// into the runtime file.
+// The App Page runtime and the React Flight sidecar files it loads. Older
+// profiles have a Turbopack-only App Page runtime with Flight inlined, so that
+// filename is recognized too.
 const RUNTIME_FILE_RE =
   /(?:app-page(?:-turbo)?|flight-(?:turbopack|webpack)-(?:server|client))(?:-experimental)?\.runtime\.prod\.js/
 
@@ -156,16 +152,6 @@ function mapModuleFromUrl(url: string): string {
   if (url.includes('/next/dist/')) return 'next/dist/*'
   if (url.includes('/node_modules/')) return 'node_modules/*'
   return url
-}
-
-function detectRuntimeFile(
-  urlsByUs: Array<{ url: string; us: number }>
-): string | null {
-  for (const entry of urlsByUs) {
-    const match = entry.url.match(APP_PAGE_RUNTIME_RE)
-    if (match) return match[0]
-  }
-  return null
 }
 
 async function analyzeProfile(
@@ -190,7 +176,6 @@ async function analyzeProfile(
   }
 
   const idToNode = new Map(profile.nodes.map((node) => [node.id, node]))
-  const urlTotals = new Map<string, number>()
   const moduleTotals = new Map<string, number>()
   let totalUs = 0
 
@@ -202,19 +187,13 @@ async function analyzeProfile(
     const node = idToNode.get(sampleId)
     if (!node) continue
     const url = node.callFrame.url || '(no-url)'
-    urlTotals.set(url, (urlTotals.get(url) ?? 0) + deltaUs)
 
     const moduleName = mapModuleFromUrl(url)
     moduleTotals.set(moduleName, (moduleTotals.get(moduleName) ?? 0) + deltaUs)
   }
 
-  const topUrls = sortTop(urlTotals.entries(), 30).map((entry) => ({
-    url: entry.name,
-    us: entry.us,
-  }))
-  const runtimeFile = detectRuntimeFile(topUrls)
-
   let runtimeUs = 0
+  const runtimeFileTotals = new Map<string, number>()
   const runtimeSources = new Map<string, number>()
   const runtimeSymbols = new Map<string, number>()
   const sourceMaps = new Map<string, SourceMap | null>()
@@ -234,57 +213,62 @@ async function analyzeProfile(
     return sourceMaps.get(file) ?? null
   }
 
-  if (runtimeFile) {
-    for (let i = 0; i < profile.samples.length; i++) {
-      const sampleId = profile.samples[i]
-      const deltaUs = profile.timeDeltas[i] ?? 0
-      const node = idToNode.get(sampleId)
-      if (!node) continue
+  for (let i = 0; i < profile.samples.length; i++) {
+    const sampleId = profile.samples[i]
+    const deltaUs = profile.timeDeltas[i] ?? 0
+    const node = idToNode.get(sampleId)
+    if (!node) continue
 
-      const { callFrame } = node
-      const fileMatch = callFrame.url.match(RUNTIME_FILE_RE)
-      if (!fileMatch) continue
-      runtimeUs += deltaUs
-      const sourceMap = await getSourceMap(fileMatch[0])
+    const { callFrame } = node
+    const fileMatch = callFrame.url.match(RUNTIME_FILE_RE)
+    if (!fileMatch) continue
+    const runtimeFile = fileMatch[0]
+    runtimeUs += deltaUs
+    runtimeFileTotals.set(
+      runtimeFile,
+      (runtimeFileTotals.get(runtimeFile) ?? 0) + deltaUs
+    )
+    const sourceMap = await getSourceMap(runtimeFile)
 
-      const generatedLine = callFrame.lineNumber ?? 0
-      const generatedColumn = callFrame.columnNumber ?? 0
+    const generatedLine = callFrame.lineNumber ?? 0
+    const generatedColumn = callFrame.columnNumber ?? 0
 
-      let sourceName = callFrame.url
-      let symbolName = callFrame.functionName || '(anonymous)'
-      let sourceLine = generatedLine
-      let sourceColumn = generatedColumn
+    let sourceName = callFrame.url
+    let symbolName = callFrame.functionName || '(anonymous)'
+    let sourceLine = generatedLine
+    let sourceColumn = generatedColumn
 
-      if (sourceMap) {
-        const entry = sourceMap.findEntry(generatedLine, generatedColumn) as {
-          originalSource?: string
-          originalLine?: number
-          originalColumn?: number
-          name?: string
-        }
-        if (entry.originalSource) sourceName = entry.originalSource
-        if (entry.name) symbolName = entry.name
-        if (entry.originalLine !== undefined) sourceLine = entry.originalLine
-        if (entry.originalColumn !== undefined)
-          sourceColumn = entry.originalColumn
+    if (sourceMap) {
+      const entry = sourceMap.findEntry(generatedLine, generatedColumn) as {
+        originalSource?: string
+        originalLine?: number
+        originalColumn?: number
+        name?: string
       }
-
-      runtimeSources.set(
-        sourceName,
-        (runtimeSources.get(sourceName) ?? 0) + deltaUs
-      )
-      const symbolKey = `${symbolName} @ ${sourceName}:${sourceLine}:${sourceColumn}`
-      runtimeSymbols.set(
-        symbolKey,
-        (runtimeSymbols.get(symbolKey) ?? 0) + deltaUs
-      )
+      if (entry.originalSource) sourceName = entry.originalSource
+      if (entry.name) symbolName = entry.name
+      if (entry.originalLine !== undefined) sourceLine = entry.originalLine
+      if (entry.originalColumn !== undefined)
+        sourceColumn = entry.originalColumn
     }
+
+    runtimeSources.set(
+      sourceName,
+      (runtimeSources.get(sourceName) ?? 0) + deltaUs
+    )
+    const symbolKey = `${symbolName} @ ${sourceName}:${sourceLine}:${sourceColumn}`
+    runtimeSymbols.set(
+      symbolKey,
+      (runtimeSymbols.get(symbolKey) ?? 0) + deltaUs
+    )
   }
 
   return {
     totalUs,
     runtimeUs,
-    runtimeFile,
+    runtimeFiles: sortTop(runtimeFileTotals.entries(), Infinity).map(
+      (entry) => entry.name
+    ),
     topModules: sortTop(moduleTotals.entries(), top),
     topRuntimeSources: sortTop(runtimeSources.entries(), top),
     topRuntimeSymbols: sortTop(runtimeSymbols.entries(), top),
@@ -298,9 +282,9 @@ function printProfileAnalysis(
 ) {
   console.log(`\n[${mode}]`)
   console.log(`  sampled: ${toMs(analysis.totalUs)}`)
-  if (analysis.runtimeFile) {
+  if (analysis.runtimeFiles.length > 0) {
     console.log(
-      `  runtime: ${analysis.runtimeFile} (${toMs(analysis.runtimeUs)}, ${toPercent(analysis.runtimeUs, analysis.totalUs)})`
+      `  runtime: ${analysis.runtimeFiles.join(', ')} (${toMs(analysis.runtimeUs)}, ${toPercent(analysis.runtimeUs, analysis.totalUs)})`
     )
   } else {
     console.log('  runtime: not detected')
