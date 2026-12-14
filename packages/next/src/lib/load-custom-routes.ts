@@ -7,6 +7,7 @@ import { tryToParsePath } from './try-to-parse-path'
 import { allowedStatusCodes } from './redirect-status'
 import { isFullStringUrl } from './url'
 import { NEXT_NAV_DEPLOYMENT_ID_HEADER } from './constants'
+import { normalizeMarkdownAgentsConfig } from '../server/lib/markdown-for-agents/config'
 
 export type RouteHas =
   | {
@@ -602,6 +603,26 @@ async function loadRedirects(config: NextConfig): Promise<{
   return { redirects, originalRedirects }
 }
 
+/**
+ * `markdownAgents.suffix` aliases `/about.md` and `/about.txt` to `/about`.
+ * As `afterFiles` rewrites they run after the filesystem check, so public
+ * files and routes such as `/robots.txt` win, and before dynamic routes are
+ * matched. The request URL keeps its suffix, which the server reads to pick
+ * the representation.
+ */
+function getMarkdownSuffixRewrites(config: NextConfig): Rewrite[] {
+  const markdownAgents = normalizeMarkdownAgentsConfig(config.markdownAgents)
+  if (!markdownAgents.enabled || !markdownAgents.suffix) {
+    return []
+  }
+  return [
+    { source: '/index.md', destination: '/' },
+    { source: '/index.txt', destination: '/' },
+    { source: '/:path+.md', destination: '/:path+' },
+    { source: '/:path+.txt', destination: '/:path+' },
+  ]
+}
+
 async function loadRewrites(config: NextConfig) {
   // If assetPrefix is set, add a rewrite for `/${assetPrefix}/_next/*`
   // requests so that they are handled in any of dev, start, or deploy
@@ -631,10 +652,12 @@ async function loadRewrites(config: NextConfig) {
     }
   }
 
+  const markdownSuffixRewrites = getMarkdownSuffixRewrites(config)
+
   if (typeof config.rewrites !== 'function') {
     return {
       beforeFiles: [...maybeAssetPrefixRewrite],
-      afterFiles: [],
+      afterFiles: processRoutes(markdownSuffixRewrites, config, 'rewrite'),
       fallback: [],
     }
   }
@@ -669,7 +692,11 @@ async function loadRewrites(config: NextConfig) {
     ...maybeAssetPrefixRewrite,
     ...processRoutes(beforeFiles, config, 'rewrite'),
   ]
-  afterFiles = processRoutes(afterFiles, config, 'rewrite')
+  afterFiles = processRoutes(
+    [...markdownSuffixRewrites, ...afterFiles],
+    config,
+    'rewrite'
+  )
   fallback = processRoutes(fallback, config, 'rewrite')
 
   checkCustomRoutes(beforeFiles, 'rewrite')

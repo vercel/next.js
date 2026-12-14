@@ -22,6 +22,7 @@ import {
   RSC_SEGMENT_SUFFIX,
   RSC_SEGMENTS_DIR_SUFFIX,
   RSC_SUFFIX,
+  MARKDOWN_CACHE_SUFFIX,
 } from '../../../lib/constants'
 import { areTagsExpired, tagsManifest } from './tags-manifest.external'
 import { MultiFileWriter } from '../../../lib/multi-file-writer'
@@ -337,12 +338,26 @@ export default class FileSystemCache implements CacheHandler {
               )
             }
 
+            let markdown: string | undefined
+            try {
+              markdown = await this.fs.readFile(
+                this.getFilePath(
+                  `${readKey}${MARKDOWN_CACHE_SUFFIX}`,
+                  IncrementalCacheKind.APP_PAGE
+                ),
+                'utf8'
+              )
+            } catch {
+              // Older prerenders have no sibling .md; request path may convert.
+            }
+
             data = {
               lastModified: meta.routeCacheLastModified ?? mtime.getTime(),
               value: {
                 kind: CachedRouteKind.APP_PAGE,
                 html: fileData,
                 rscData,
+                markdown,
                 postponed: meta?.postponed,
                 headers: meta?.headers,
                 status: meta?.status,
@@ -578,6 +593,12 @@ export default class FileSystemCache implements CacheHandler {
             }))
           ))
         )
+        if (typeof value.markdown === 'string') {
+          ancillaryFiles.push({
+            path: this.getFilePath(`${key}${MARKDOWN_CACHE_SUFFIX}`, kind),
+            data: value.markdown,
+          })
+        }
       }
 
       const writer = new MultiFileWriter(this.fs)
@@ -680,6 +701,20 @@ export default class FileSystemCache implements CacheHandler {
       )
 
       writer.append(htmlPath, data.html)
+
+      if (
+        isAppPath &&
+        data.kind === CachedRouteKind.APP_PAGE &&
+        typeof data.markdown === 'string'
+      ) {
+        writer.append(
+          this.getFilePath(
+            `${key}${MARKDOWN_CACHE_SUFFIX}`,
+            IncrementalCacheKind.APP_PAGE
+          ),
+          data.markdown
+        )
+      }
 
       // Complete PPR pages also need an RSC payload for disk-cache reads.
       // Fallbacks and postponed PPR pages don't generate a complete data file.
