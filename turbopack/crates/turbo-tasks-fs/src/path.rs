@@ -16,10 +16,10 @@ use turbo_unix_path::{
 
 use crate::{
     ComposedFile, DirectoryContent, DirectoryEntry, FileContent, FileJsonContent, FileMeta,
-    FileSystem, FileSystemEntryType, LinkContent, RawDirectoryContent, RawDirectoryEntry,
-    ReadGlobResult, WriteLinkContent,
+    FileSystem, FileSystemEntryType, GlobCompletionWithTimestamps, LinkContent,
+    RawDirectoryContent, RawDirectoryEntry, ReadGlobResult, WriteLinkContent,
     glob::Glob,
-    read_glob::{read_glob, track_glob},
+    read_glob::{read_glob, track_glob, track_glob_with_timestamps},
 };
 
 #[derive(Debug, Clone, Hash)]
@@ -316,6 +316,16 @@ impl FileSystemPath {
     // invalidated if a file or directory changes.
     pub fn track_glob(&self, glob: Vc<Glob>, include_dot_files: bool) -> Vc<Completion> {
         track_glob(self.clone(), glob, include_dot_files)
+    }
+
+    /// Like [`FileSystemPath::track_glob`], but also reports when the tracking of the matching
+    /// files started and their modification times. See [`GlobCompletionWithTimestamps`].
+    pub fn track_glob_with_timestamps(
+        &self,
+        glob: Vc<Glob>,
+        include_dot_files: bool,
+    ) -> Vc<GlobCompletionWithTimestamps> {
+        track_glob_with_timestamps(self.clone(), glob, include_dot_files)
     }
 
     pub fn root(&self) -> Vc<Self> {

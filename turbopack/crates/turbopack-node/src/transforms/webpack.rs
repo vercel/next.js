@@ -1,6 +1,7 @@
 use std::{
     mem::take,
     path::{Component, Path},
+    time::SystemTime,
 };
 
 use anyhow::{Context, Result, bail};
@@ -26,7 +27,7 @@ use turbo_tasks_fs::{
     glob::{Glob, GlobOptions},
     json::parse_json_with_source_context,
     rope::Rope,
-    to_sys_path,
+    system_time_to_nanos, to_sys_path,
 };
 use turbo_unix_path::sys_to_unix;
 use turbopack_core::{
@@ -910,6 +911,13 @@ enum LogType {
     Status,
 }
 
+#[derive(Default)]
+pub(super) struct WebpackLoaderState {
+    logs: Vec<LogInfo>,
+    /// When the loader execution started, in nanoseconds since the Unix epoch.
+    evaluation_started: Option<u64>,
+}
+
 #[derive(Deserialize, Debug, PartialEq, Eq, Encode, Decode)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct LogInfo {
@@ -1068,7 +1076,7 @@ impl EvaluateContext for WebpackLoaderContext {
     type InfoMessage = InfoMessage;
     type RequestMessage = RequestMessage;
     type ResponseMessage = ResponseMessage;
-    type State = Vec<LogInfo>;
+    type State = WebpackLoaderState;
 
     fn pool(&self) -> OperationVc<EvaluatePool> {
         get_evaluate_pool(
@@ -1093,6 +1101,10 @@ impl EvaluateContext for WebpackLoaderContext {
 
     fn cwd(&self) -> Vc<turbo_tasks_fs::FileSystemPath> {
         self.cwd.clone().cell()
+    }
+
+    fn evaluation_started(&self, state: &mut Self::State) {
+        state.evaluation_started = Some(system_time_to_nanos(SystemTime::now()));
     }
 
     fn keep_alive(&self) -> bool {
@@ -1147,9 +1159,12 @@ impl EvaluateContext for WebpackLoaderContext {
                     let build_module_paths = normalize(build_module_paths);
 
                     // Track dependencies of the loader task
-                    // TODO: Because these are reported _after_ the loader actually read the
-                    // dependency there is a race condition where we may miss
-                    // updates that race with the loader execution.
+                    //
+                    // These are reported _after_ the loader actually read the dependency, so a
+                    // change that races with the loader execution could be missed: the
+                    // subscriptions below would only see the new content, while the loader result
+                    // was computed from the old content. The timestamp checks below detect that
+                    // case and invalidate the loader execution.
 
                     // Track all the subscriptions in parallel, since certain loaders like tailwind
                     // might add thousands of subscriptions.
@@ -1160,6 +1175,29 @@ impl EvaluateContext for WebpackLoaderContext {
                     let file_subscriptions = file_paths
                         .iter()
                         .map(async |p| loader_path(&self.cwd, p).await?.read().await)
+                        .try_join();
+                    // Detects files that might have changed after the loader execution started,
+                    // but before they were tracked here.
+                    let file_timestamps = file_paths
+                        .iter()
+                        .chain(build_file_paths.iter())
+                        .map(async |p| {
+                            let Some(started) = state.evaluation_started else {
+                                return Ok(false);
+                            };
+                            let Some(path) = resolve_loader_path(&self.cwd, p).await? else {
+                                return Ok(false);
+                            };
+                            let Some(fs) = ResolvedVc::try_downcast_type::<DiskFileSystem>(path.fs)
+                            else {
+                                return Ok(false);
+                            };
+                            anyhow::Ok(
+                                fs.track_file_with_timestamps(path)
+                                    .await?
+                                    .may_have_changed_since(started),
+                            )
+                        })
                         .try_join();
                     let build_file_subscriptions = async {
                         if !build_file_paths.is_empty() {
@@ -1211,15 +1249,45 @@ impl EvaluateContext for WebpackLoaderContext {
                                 .await
                         })
                         .try_join();
-                    try_join!(
+                    let directory_timestamps = directories
+                        .iter()
+                        .map(async |(dir, glob)| {
+                            let Some(started) = state.evaluation_started else {
+                                return Ok(false);
+                            };
+                            anyhow::Ok(
+                                loader_path(&self.cwd, dir)
+                                    .await?
+                                    .track_glob_with_timestamps(
+                                        Glob::new(glob.clone(), GlobOptions::default()),
+                                        false,
+                                    )
+                                    .await?
+                                    .may_have_changed_since(started),
+                            )
+                        })
+                        .try_join();
+                    let (_, _, file_timestamps, _, _, _, directory_timestamps) = try_join!(
                         env_subscriptions,
                         file_subscriptions,
+                        file_timestamps,
                         build_file_subscriptions,
                         loader_resolution_subscriptions,
                         build_dependency_subscriptions,
                         build_dependency_request_subscriptions,
-                        directory_subscriptions
+                        directory_subscriptions,
+                        directory_timestamps
                     )?;
+                    if file_timestamps
+                        .into_iter()
+                        .chain(directory_timestamps)
+                        .any(|c| c)
+                        && let Some(invalidator) = turbo_tasks::get_invalidator()
+                    {
+                        // The loader might have read an outdated version of a dependency. Run it
+                        // again, the dependencies are tracked now.
+                        invalidator.invalidate(&*turbo_tasks::turbo_tasks());
+                    }
                 }
             }
             InfoMessage::EmittedError { error, severity } => {
@@ -1235,7 +1303,7 @@ impl EvaluateContext for WebpackLoaderContext {
                 .emit();
             }
             InfoMessage::Log { logs } => {
-                state.extend(logs);
+                state.logs.extend(logs);
             }
         }
         Ok(())
@@ -1442,6 +1510,7 @@ impl EvaluateContext for WebpackLoaderContext {
     }
 
     async fn finish(&self, state: Self::State, pool: &EvaluatePool) -> Result<()> {
+        let state = state.logs;
         let has_errors = state.iter().any(|log| log.log_type == LogType::Error);
         let has_warnings = state.iter().any(|log| log.log_type == LogType::Warn);
         if has_errors || has_warnings {
