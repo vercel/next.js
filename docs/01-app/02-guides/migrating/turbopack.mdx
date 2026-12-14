@@ -36,7 +36,7 @@ Turbopack can run most webpack loaders through [`turbopack.rules`](/docs/app/api
 | `file-loader`, `asset/resource`                          | Emits a file and imports its URL                  | Set `type: 'asset'` on a Turbopack rule (16.2+). When callers already expect a Next.js static image object, keep the built-in image import.                                                                                                                                 | Verify URL strings and asset requests.                                                                           |
 | `url-loader`, `asset/inline`, automatic `asset` inlining | Produces a data URL, sometimes based on file size | Use an explicit data URL or generate a module that exports it when inlining is required. Use `type: 'asset'` when a URL is sufficient.                                                                                                                                      | Check the generated URL and any inline size limit                                                                |
 | `yaml-loader`, `graphql-tag/loader`                      | Compiles documents into JS modules                | Reuse the loader in `turbopack.rules` with `as: '*.js'`.                                                                                                                                                                                                                    | Check exports and any secondary imports.                                                                         |
-| `resourceQuery`, `oneOf`, `include`, `exclude`           | Scopes or selects a loader rule                   | Use path globs and rule conditions. Use `condition.query` for resource queries (16.2+). Make conditions mutually exclusive to preserve first-match behavior. Note that Turbopack differes from webpack's `oneOf`: matching rules run in order until the type is determined. | Check that Turbopack runs all expected rules. Preserve scope, order, and fallback behavior.                      |
+| `resourceQuery`, `oneOf`, `include`, `exclude`           | Scopes or selects a loader rule                   | Use path globs and rule conditions. Prefix directory globs with `./` to match relative to the project directory. Use `condition.query` for resource queries (16.2+). Make conditions mutually exclusive to preserve first-match behavior. Note that Turbopack differs from webpack's `oneOf`: matching rules run in order until the type is determined. | Check that Turbopack runs all expected rules. Preserve scope, order, and fallback behavior.                      |
 | `TsConfigPathsPlugin`                                    | Reads TypeScript path aliases                     | Remove the plugin. Next.js reads `paths` and `baseUrl` automatically.                                                                                                                                                                                                       | Check aliased imports in the app.                                                                                |
 
 See the [Turbopack configuration reference](/docs/app/api-reference/config/next-config-js/turbopack) for [rule conditions](/docs/app/api-reference/config/next-config-js/turbopack#advanced-webpack-loader-conditions), [module types](/docs/app/api-reference/config/next-config-js/turbopack#module-types), and [loader API compatibility](/docs/app/api-reference/config/next-config-js/turbopack#missing-webpack-loader-features).
@@ -104,7 +104,7 @@ module.exports = function bannerLoader(source) {
 }
 ```
 
-This loader works as-is in Turbopack, so it doesn't need to change. To update the rest of the config, move the alias to `turbopack.resolveAlias` and register the loader as a rule whose blog matches the same files as the old `test` and `include`. Add `as: '*.js'` to tell Turbopack to treat the loader output as JavaScript. The analyzer wrapper can be fully removed and `@next/bundle-analyzer` can be uninstalled, the CLI should be used instead when you need a report.
+This loader works as-is in Turbopack, so it doesn't need to change. To update the rest of the config, move the alias to `turbopack.resolveAlias` and register the loader as a rule whose glob matches the same files as the old `test` and `include`. Directory globs match relative to the project directory with a leading `./`, so use `'./src/**/*.banner'`. Add `as: '*.js'` to tell Turbopack to treat the loader output as JavaScript. The analyzer wrapper can be fully removed and `@next/bundle-analyzer` can be uninstalled, the CLI should be used instead when you need a report.
 
 ```js filename="next.config.js"
 /** @type {import('next').NextConfig} */
@@ -114,7 +114,7 @@ const nextConfig = {
       'app-title': './src/format-title.js',
     },
     rules: {
-      'src/**/*.banner': {
+      './src/**/*.banner': {
         loaders: [require.resolve('./loaders/banner-loader.cjs')],
         as: '*.js',
       },
@@ -125,9 +125,9 @@ const nextConfig = {
 module.exports = nextConfig
 ```
 
-With a `lib/home.banner` file containing `Hello from Next.js`, the following page should render `HELLO FROM NEXT.JS` under either bundler.
+With a `src/home.banner` file containing `Hello from Next.js`, the following page should render `HELLO FROM NEXT.JS` under either bundler.
 
-```js filename="lib/format-title.js"
+```js filename="src/format-title.js"
 export default function formatTitle(title) {
   return title.toUpperCase()
 }
@@ -135,7 +135,7 @@ export default function formatTitle(title) {
 
 ```jsx filename="app/page.js"
 import formatTitle from 'app-title'
-import banner from '../lib/home.banner'
+import banner from '../src/home.banner'
 
 export default function Page() {
   return <h1>{formatTitle(banner)}</h1>
@@ -151,14 +151,14 @@ After these changes, you can remove any remaining `--webpack` flags from your `p
 - Local:         http://localhost:3000
 - Network:       http://192.168.0.11:3000
 ✓ Ready in 122ms
-✓ Running next.config.ts took 43ms
+✓ Running next.config.js took 43ms
 - Cache Components enabled
 - Partial Prefetching enabled
 ```
 
 ### SVG components and URL imports
 
-If your webpack config used SVGR for ordinary SVG imports and an asset rule for `?url` imports, you can keep both import forms in Next.js 16.2 or later. Keep `@svgr/webpack` installed and match the two import forms with mutually exclusive conditions. This example scopes the rules to SVGs under `src/icons`, relative to the Turbopack root.
+If your webpack config used SVGR for ordinary SVG imports and an asset rule for `?url` imports, you can keep both import forms in Next.js 16.2 or later. Keep `@svgr/webpack` installed and match the two import forms with mutually exclusive conditions. This example scopes the rules to SVGs under `src/icons`, relative to the Next.js project directory, using a leading `./` because the glob contains `/`.
 
 ```ts filename="next.config.ts"
 import type { NextConfig } from 'next'
@@ -166,7 +166,7 @@ import type { NextConfig } from 'next'
 const nextConfig: NextConfig = {
   turbopack: {
     rules: {
-      'src/icons/**/*.svg': [
+      './src/icons/**/*.svg': [
         {
           condition: { query: '?url' },
           type: 'asset',
