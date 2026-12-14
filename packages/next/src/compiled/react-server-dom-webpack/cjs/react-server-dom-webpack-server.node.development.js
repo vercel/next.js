@@ -998,7 +998,11 @@
         descriptor = Object.getOwnPropertyDescriptor(originalMethod, "name");
         var wrapperMethod = function () {
           var request = resolveRequest();
-          if (("assert" !== methodName || !arguments[0]) && null !== request) {
+          if (
+            ("assert" !== methodName || !arguments[0]) &&
+            null !== request &&
+            0 < request.abortableTasks.size
+          ) {
             var stack = filterStackTrace(
               request,
               parseStackTracePrivate(Error("react-stack-top-frame"), 1) || []
@@ -1637,9 +1641,10 @@
       return serializeByValueID(streamTask.id);
     }
     function emitHint(request, code, model) {
-      model = stringify(model);
-      request.completedHintChunks.push(":H" + code + model + "\n");
-      enqueueFlush(request);
+      0 < request.abortableTasks.size &&
+        ((model = stringify(model)),
+        request.completedHintChunks.push(":H" + code + model + "\n"),
+        enqueueFlush(request));
     }
     function readThenable(thenable) {
       if ("fulfilled" === thenable.status) return thenable.value;
@@ -2760,6 +2765,21 @@
     function escapeStringValue(value) {
       return "$" === value[0] ? "$" + value : value;
     }
+    function isWellFormedString(value) {
+      if ("function" === typeof value.isWellFormed) return value.isWellFormed();
+      var start = value.search(surrogateCodeUnit);
+      if (-1 === start) return !0;
+      for (; start < value.length; start++) {
+        var code = value.charCodeAt(start);
+        if (!(55296 > code || 57343 < code)) {
+          if (56319 < code) return !1;
+          code = start + 1 < value.length ? value.charCodeAt(start + 1) : 0;
+          if (56320 > code || 57343 < code) return !1;
+          start++;
+        }
+      }
+      return !0;
+    }
     function serializeImportString(request, value) {
       if (value.length < MIN_DEDUPLICATED_IMPORT_STRING_LENGTH)
         return escapeStringValue(value);
@@ -3109,7 +3129,9 @@
           "Z" === value[value.length - 1] &&
           parent[parentPropertyName] instanceof Date
             ? "$D" + value
-            : 1024 <= value.length && null !== byteLengthOfChunk
+            : 1024 <= value.length &&
+                null !== byteLengthOfChunk &&
+                isWellFormedString(value)
               ? serializeLargeTextString(request, value)
               : escapeStringValue(value)
         );
@@ -3929,10 +3951,13 @@
           if (0 >= counter.objectLimit)
             return serializeDeferredObject(request, value);
           counter.objectLimit--;
-          request.pendingDebugChunks++;
-          counter = request.nextChunkId++;
-          emitTextChunk(request, counter, value, !0);
-          return serializeByValueID(counter);
+          if (isWellFormedString(value))
+            return (
+              request.pendingDebugChunks++,
+              (counter = request.nextChunkId++),
+              emitTextChunk(request, counter, value, !0),
+              serializeByValueID(counter)
+            );
         }
         return escapeStringValue(value);
       }
@@ -4220,7 +4245,9 @@
     }
     function emitChunk(request, task, value) {
       var id = task.id;
-      "string" === typeof value && null !== byteLengthOfChunk
+      "string" === typeof value &&
+      null !== byteLengthOfChunk &&
+      isWellFormedString(value)
         ? emitTextChunk(request, id, value, !1)
         : value instanceof ArrayBuffer
           ? emitTypedArrayChunk(request, id, "A", new Uint8Array(value), !1)
@@ -6880,6 +6907,7 @@
       MAX_ROW_SIZE = 3200,
       MIN_DEDUPLICATED_IMPORT_STRING_LENGTH = 16,
       MAX_DEDUPLICATED_IMPORT_STRINGS_SIZE = 32768,
+      surrogateCodeUnit = /[\uD800-\uDFFF]/,
       modelRoot = !1,
       importStringRequest = null,
       MAX_IMPORT_METADATA_DEPTH = 16,
