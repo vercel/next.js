@@ -202,6 +202,8 @@ pub(super) struct WorkerOperation {
     pub(super) worker_id: u32,
     /// The time the worker spent in operations before this one.
     pub(super) invested: Duration,
+    /// The worker's generation, see [`PoolWorker::generation`].
+    pub(super) generation: u64,
     pub(super) state: Arc<PoolState>,
     pub(super) on_drop: Option<Box<dyn FnOnce(PoolWorker) + Send + Sync>>,
     /// Released after the worker is returned to the pool.
@@ -218,6 +220,7 @@ impl Drop for WorkerOperation {
             on_drop(PoolWorker {
                 invested: self.invested + elapsed,
                 id: self.worker_id,
+                generation: self.generation,
             });
         }
         // TaskChannels handles its own cleanup in its Drop impl

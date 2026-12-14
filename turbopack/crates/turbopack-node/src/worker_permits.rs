@@ -109,19 +109,19 @@ impl WorkerPermits {
         }
     }
 
-    /// Boots a worker ahead of demand, once a bootup permit is available.
+    /// Boots a worker ahead of demand: once a bootup permit is available, calls `boot` to boot it.
     ///
     /// Returns `None` if the bootup semaphore was closed.
     #[cfg_attr(
         not(all(feature = "process_pool", not(target_family = "wasm"))),
         allow(dead_code)
     )]
-    pub(crate) async fn boot_ahead<T>(
-        &self,
-        boot: impl Future<Output = Result<T>>,
-    ) -> Option<Result<T>> {
+    pub(crate) async fn boot_ahead<T, B>(&self, boot: impl FnOnce() -> B) -> Option<Result<T>>
+    where
+        B: Future<Output = Result<T>>,
+    {
         let _bootup_permit = self.bootup_semaphore.clone().acquire_owned().await.ok()?;
-        Some(boot_worker(&self.stats, boot).await)
+        Some(boot_worker(&self.stats, boot()).await)
     }
 
     #[cfg(test)]
@@ -286,7 +286,7 @@ mod tests {
     /// acquiring can only get idle workers.
     async fn block_bootup(worker_permits: &WorkerPermits) {
         let blocker = worker_permits.clone();
-        tokio::spawn(async move { blocker.boot_ahead(pending::<Result<u32>>()).await });
+        tokio::spawn(async move { blocker.boot_ahead(pending::<Result<u32>>).await });
         while worker_permits.available_bootup_permits() > 0 {
             tokio::task::yield_now().await;
         }
@@ -495,7 +495,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn boot_ahead_records_the_boot_without_adding_a_permit() {
         let (worker_permits, stats) = worker_permits(2);
-        let worker = worker_permits.boot_ahead(boot_after(20 * MS, 1)).await;
+        let worker = worker_permits.boot_ahead(|| boot_after(20 * MS, 1)).await;
         assert_eq!(worker.unwrap().unwrap(), 1);
         let after = snapshot(&stats);
         assert_eq!(after.bootup_count, 1);
@@ -506,7 +506,7 @@ mod tests {
         assert_eq!(worker_permits.available_bootup_permits(), 1);
 
         let failed = worker_permits
-            .boot_ahead(async { Err::<u32, _>(anyhow!("boot failed")) })
+            .boot_ahead(|| async { Err::<u32, _>(anyhow!("boot failed")) })
             .await;
         assert!(failed.unwrap().is_err());
         let after = snapshot(&stats);

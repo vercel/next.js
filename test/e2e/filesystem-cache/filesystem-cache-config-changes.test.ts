@@ -6,9 +6,6 @@ import { setupFilesystemCacheTest } from './filesystem-cache-helpers'
 describe('filesystem-caching with cache enabled', () => {
   const { testChangesWhileStopped } = setupFilesystemCacheTest(true)
 
-  if (!process.env.IS_TURBOPACK_TEST) {
-    // TODO enable again
-    testChangesWhileStopped(['loader change'])
-  }
+  testChangesWhileStopped(['loader change'])
   testChangesWhileStopped(['next config change'])
 })
