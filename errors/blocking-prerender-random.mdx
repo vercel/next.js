@@ -262,11 +262,12 @@ In [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), the error ov
 
 ## Why `instant = false` doesn't clear this error
 
-The [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) setting controls whether Next.js validates that a navigation can show UI immediately. Next.js checks for synchronous reads during prerendering because their values can change between requests.
+Instant-navigation validation runs by default in [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) apps in `next dev`. It checks whether a navigation can show UI immediately.
 
-`next build` fails if static prerendering reaches the read, even with `instant = false`. If a call such as `cookies()` suspends first, the build can succeed without running the read. A production prerender that reaches the read can still abort.
+- For **one segment**, add [`export const instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to the page or layout file. This opts out the segment itself. Child segments are still validated during client navigations.
+- For the **entire app**, set [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'` in `next.config`. This limits validation to segments that opt in with `instant`.
 
-In `next dev`, `instant = false` opts the segment out of instant-navigation validation. This can hide the report on client navigations. A direct page load can still report the error if prerendering reaches the read.
+These settings can hide reports on client navigations in `next dev`. Next.js still checks for synchronous reads during prerendering. A direct page load can still report the error, and `next build` fails if static prerendering reaches the read. Use one of the [fixes above](#ways-to-fix-this).
 
 ## Related validation errors
 
