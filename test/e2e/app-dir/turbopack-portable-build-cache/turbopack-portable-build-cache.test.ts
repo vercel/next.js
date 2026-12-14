@@ -244,6 +244,7 @@ describe('turbopack-portable-build-cache', () => {
          "next_napi_bindings::next_api::project::write_dist_dir_files_operation",
          "turbo_tasks_env::uppercase_env_map",
          "turbo_tasks_fs::disk::DiskFileSystem::new_internal",
+         "turbo_tasks_fs::disk::DiskFileSystem::track_file_with_timestamps",
          "turbopack_node::evaluate::common_node_env",
          "turbopack_node::evaluate::create_evaluate_pool_assets_operation",
          "turbopack_node::evaluate::evaluated_args_operation",
