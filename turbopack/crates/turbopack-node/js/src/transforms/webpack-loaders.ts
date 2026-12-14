@@ -161,6 +161,9 @@ const LogType = Object.freeze({
   status: 'status',
 })
 
+// webpack's PATH_QUERY_REGEXP, which parses loaders without a fragment.
+const LOADER_PATH_AND_OPTIONS = /^((?:\0.|[^?\0])*)(\?.*)?$/s
+
 const loaderFlag = 'LOADER_EXECUTION'
 
 const cutOffByFlag = (stack: string, flag: string): string => {
@@ -254,17 +257,31 @@ const transform = (
       relativeResourceDir === '.' ? ['.'] : ['.', relativeResourceDir]
     const loaderResolutions: Array<[string[], string, string]> = []
     const resolvedLoaders = loaders.map((config) => {
-      const { loader, options } =
+      const { loader, options = {} } =
         typeof config === 'string' ? { loader: config, options: {} } : config
-      const resolvedPath = nodeRequire.resolve(loader, {
+      // Like webpack's loader parsing, only an unescaped `?` starts options: a `#` may be part
+      // of the path. Requests generated from remainingRequest escape characters with NUL.
+      const match = LOADER_PATH_AND_OPTIONS.exec(loader)
+      const loaderPath = (match ? match[1] : loader).replace(/\0(.)/gs, '$1')
+      const suffix = match?.[2] ?? ''
+      const resolvedPath = nodeRequire.resolve(loaderPath, {
         paths: loaderLookupPaths,
       })
       loaderResolutions.push([
         loaderLookupRelativePaths,
-        loader,
+        loaderPath,
         contextRelative(resolvedPath),
       ])
-      return { loader: resolvedPath, options }
+      return {
+        loader: resolvedPath,
+        // Preserve string options: this.query and generated requests depend on their spelling,
+        // not just getOptions(). Without any, keep `{}` so that this.query stays an object.
+        options:
+          Object.keys(options).length || !suffix
+            ? options
+            : suffix.slice(1).replace(/\0(.)/gs, '$1'),
+        type: resolvedPath.endsWith('.mjs') ? 'module' : undefined,
+      }
     })
     const buildDependencies = new Set(
       resolvedLoaders.map((loader) => loader.loader)
@@ -294,13 +311,19 @@ const transform = (
     let loaderContext: any
     runLoaders(
       {
-        resource: resource + query,
+        // Escape `#` and `?` in the path, like loader-runner does, so they aren't parsed as
+        // query or fragment delimiters.
+        resource: resource.replace(/[?#]/g, '\0$&') + query,
         context: (loaderContext = {
           version: 2,
           _module: {
             // For debugging purpose, if someone find context is not full compatible to
             // webpack they can guess this comes from turbopack
             __reserved: 'TurbopackContext',
+            userRequest: contextify(
+              contextDir,
+              resource + query.replace(/\0(.)/gs, '$1')
+            ),
           },
           currentTraceSpan: new DummySpan(),
           rootContext: contextDir,
