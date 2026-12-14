@@ -1,3 +1,6 @@
+# Shared by oxfmt and Prettier. Keep TOML outside the existing formatting scope.
+*.toml
+
 # Build artifacts
 .next/
 .turbo/
@@ -9,7 +12,7 @@ dist/
 /test/e2e/swc-plugins-env/plugin/target/
 compiled/
 
-# ast-grep snapshots (managed by ast-grep, not prettier)
+# Snapshots managed by ast-grep
 .config/ast-grep/rule-tests/__snapshots__/
 
 test-timings.json

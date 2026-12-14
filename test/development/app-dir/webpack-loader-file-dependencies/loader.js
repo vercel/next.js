@@ -15,9 +15,33 @@ const loader = async function (content) {
     )
   }
 
-  const directoryBuildDependency = this.resourcePath.endsWith(
-    'directory-build-dependency.ts'
-  )
+  const resourceName = path.basename(this.resourcePath)
+  if (resourceName === 'tracking-build-dependency.ts') {
+    this.addBuildDependency(path.join(__dirname, 'tracking', 'uncached.mjs'))
+    const uncached = fs
+      .readFileSync(
+        path.join(__dirname, 'tracking', 'uncached-value.js'),
+        'utf8'
+      )
+      .match(/'([^']+)'/)[1]
+    return this.callback(
+      null,
+      `export const utilFn = () => ${JSON.stringify(`uncached: ${uncached}`)};`
+    )
+  }
+  if (resourceName === 'unresolved-build-dependency.ts') {
+    this.addBuildDependency('missing-build-dependency-package/')
+    this.addBuildDependency('missing-build-dependency-module')
+    return this.callback(
+      null,
+      "export const utilFn = () => 'unresolved dependency warning';"
+    )
+  }
+
+  const directoryBuildDependency =
+    resourceName === 'directory-build-dependency.ts'
+  const packageDirectoryBuildDependency =
+    resourceName === 'package-directory-build-dependency.ts'
   if (directoryBuildDependency) {
     const packageDirectory = path.join(__dirname, 'build-dependency-package')
     const nestedEntry = path.join(packageDirectory, 'nested', 'value.js')
@@ -58,6 +82,25 @@ const loader = async function (content) {
     return this.callback(
       null,
       `export const utilFn = () => 'ESM build dependency: ${packageValue}, generated at ${new Date().toISOString()}';`
+    )
+  }
+
+  if (packageDirectoryBuildDependency) {
+    this.addBuildDependency('directory-only-package/')
+    const value = fs
+      .readFileSync(
+        path.join(
+          __dirname,
+          'node_modules',
+          'directory-only-package',
+          'data.txt'
+        ),
+        'utf8'
+      )
+      .trim()
+    return this.callback(
+      null,
+      `export const utilFn = () => 'package directory build dependency: ${value}';`
     )
   }
 
