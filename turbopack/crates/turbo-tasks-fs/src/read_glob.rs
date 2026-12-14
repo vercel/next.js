@@ -6,8 +6,8 @@ use turbo_rcstr::RcStr;
 use turbo_tasks::{Completion, ResolvedVc, TryJoinIterExt, Vc, turbobail};
 
 use crate::{
-    DirectoryContent, DirectoryEntry, DiskFileSystem, FileSystem, FileSystemEntryType,
-    FileSystemPath, GlobCompletionWithTimestamps, LinkContent, glob::Glob,
+    DirectoryContent, DirectoryEntry, FileSystem, FileSystemEntryType, FileSystemPath,
+    GlobCompletionWithTimestamps, LinkContent, glob::Glob,
 };
 
 #[turbo_tasks::value]
@@ -316,12 +316,9 @@ async fn track_glob_entries(
 }
 
 /// Like [`track_glob`], but tracks the matching files with
-/// [`DiskFileSystem::track_file_with_timestamps`], so that callers can detect whether a matching
-/// file might have changed before its content subscription was observed. See
+/// [`FileSystem::track_file_with_timestamps`], so that callers can detect whether a matching file
+/// might have changed before its content subscription was observed. See
 /// [`GlobCompletionWithTimestamps::may_have_changed_since`].
-///
-/// Files on file systems other than [`DiskFileSystem`] are only tracked by reading them, since
-/// they can't change behind Turbopack's back.
 #[turbo_tasks::function(fs)]
 pub async fn track_glob_with_timestamps(
     directory: FileSystemPath,
@@ -349,7 +346,6 @@ async fn track_glob_with_timestamps_internal(
     include_dot_files: bool,
 ) -> Result<Vc<GlobCompletionWithTimestamps>> {
     let mut files = Vec::new();
-    let mut reads = Vec::new();
     let mut inner = Vec::new();
     let mut types = Vec::new();
     for entry in track_glob_entries(prefix, directory, glob, include_dot_files).await? {
@@ -363,19 +359,13 @@ async fn track_glob_with_timestamps_internal(
                 glob,
                 include_dot_files,
             )),
-            TrackGlobEntry::File(path) => {
-                match ResolvedVc::try_downcast_type::<DiskFileSystem>(path.fs) {
-                    Some(fs) => files.push(fs.track_file_with_timestamps(path)),
-                    None => reads.push(path.read()),
-                }
-            }
+            TrackGlobEntry::File(path) => files.push(path.track_file_with_timestamps()),
             TrackGlobEntry::Other(path) => types.push(path.get_type()),
         }
     }
-    let (files, inner, _, _) = try_join!(
+    let (files, inner, _) = try_join!(
         files.iter().try_join(),
         inner.iter().try_join(),
-        reads.iter().try_join(),
         types.iter().try_join(),
     )?;
     Ok(GlobCompletionWithTimestamps::new(

@@ -30,7 +30,7 @@ describe('turbopack-loader-dependency-race', () => {
   const sidecars = {
     dep: () => path.join(next.testDir, 'app', 'sidecar.txt'),
     ctx: () => path.join(next.testDir, 'app', 'ctx', 'nested', 'inner.txt'),
-    gone: () => path.join(next.testDir, 'app', 'gone', 'sidecar.txt'),
+    gone: () => path.join(next.testDir, 'gone', 'sidecar.txt'),
   }
   // Make it look like the files were last edited long ago.
   const past = () => new Date(Date.now() - 24 * 60 * 60 * 1000)

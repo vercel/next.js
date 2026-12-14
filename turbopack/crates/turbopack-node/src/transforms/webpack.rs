@@ -314,16 +314,15 @@ async fn resolve_loader_path(cwd: &FileSystemPath, path: &str) -> Result<Option<
 /// file might have changed at or after `started` (when the loader execution started) without the
 /// loader task having been subscribed to that change yet.
 async fn track_loader_file(cwd: &FileSystemPath, file: &str, started: Option<u64>) -> Result<bool> {
-    if let Ok(Some(path)) = resolve_loader_path(cwd, file).await
-        && let Some(fs) = ResolvedVc::try_downcast_type::<DiskFileSystem>(path.fs)
-    {
-        let tracked = fs.track_file_with_timestamps(path).await?;
-        return Ok(started.is_some_and(|started| tracked.may_have_changed_since(started)));
-    }
-    // The real path can't be resolved, so there is no timestamp signal. Still subscribe to the
-    // content, which reports real errors.
-    loader_path(cwd, file).await?.read().await?;
-    Ok(false)
+    // Prefer the real path, so that changes behind symlinks are tracked. The real path can't be
+    // resolved for a missing file (e.g. deleted after the loader read it) or a broken symlink, so
+    // track the path as reported then.
+    let path = match resolve_loader_path(cwd, file).await {
+        Ok(Some(path)) => path,
+        Ok(None) | Err(_) => loader_path(cwd, file).await?,
+    };
+    let tracked = path.track_file_with_timestamps().await?;
+    Ok(started.is_some_and(|started| tracked.may_have_changed_since(started)))
 }
 
 async fn register_loader_stat_dependencies(cwd: &FileSystemPath, file: &str) -> Result<()> {

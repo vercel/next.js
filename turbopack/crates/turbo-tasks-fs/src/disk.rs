@@ -1021,71 +1021,6 @@ impl DiskFileSystem {
         }
         Ok(Completion::new())
     }
-
-    /// Tracks a file consumed by an external reader that reports the file only after reading it
-    /// (for example a webpack loader). It depends on the content of the file
-    /// ([`FileSystem::read`]), so it invalidates the calling task when the content changes.
-    ///
-    /// The result also reports until when a change of the file might have gone unnoticed, based on
-    /// when the tracking observed the content subscription and the file's modification time, so
-    /// that the reader can detect whether the file might have changed between its own read and the
-    /// tracking. See [`CompletionWithTimestamps::may_have_changed_since`].
-    ///
-    /// This is intentionally not `session_dependent`, and doesn't register its own watcher. File
-    /// changes reach it through [`FileSystem::read`], either from a file watcher event or when
-    /// [`FileSystem::read`] reads different content after restoring from a persistent cache. A
-    /// changed modification time alone (e.g. after a fresh git clone) doesn't invalidate it through
-    /// that subscription, and the result doesn't store the modification time.
-    ///
-    /// Returns the error of [`FileSystem::read`] when the file can't be read.
-    #[turbo_tasks::function(fs)]
-    pub async fn track_file_with_timestamps(
-        &self,
-        fs_path: FileSystemPath,
-    ) -> Result<Vc<CompletionWithTimestamps>> {
-        if self.inner.is_path_denied(&fs_path) {
-            return Ok(CompletionWithTimestamps::new(
-                Mtime::NotFound {
-                    ancestor_mtime: None,
-                },
-                system_time_to_nanos(SystemTime::now()),
-            )
-            .cell());
-        }
-        // Subscribe to the content. A read error is returned to the caller, like a plain content
-        // subscription would. It's not treated as a possible change: a file that can't be read at
-        // all would otherwise invalidate its readers again after every re-read.
-        fs_path.read().await?;
-        // Content changes from this point on invalidate this task. Since `read()` may have been
-        // cached, this is an upper bound on when the subscription started.
-        let read_timestamp = system_time_to_nanos(SystemTime::now());
-        let full_path = self.to_sys_path_raw(&fs_path);
-        let mut mtime = stat_mtime(&self.inner, &full_path).await;
-        if matches!(mtime, Mtime::NotFound { .. }) {
-            // The file might have been deleted after it was read. That changed the modification
-            // time of its directory, or of a further ancestor if the directory was deleted as well.
-            let root = self.inner.root_path();
-            let mut dir = full_path.parent();
-            while let Some(current) = dir
-                && current.starts_with(root)
-            {
-                match stat_mtime(&self.inner, current).await {
-                    Mtime::Known(ancestor_mtime) => {
-                        mtime = Mtime::NotFound {
-                            ancestor_mtime: Some(ancestor_mtime),
-                        };
-                        break;
-                    }
-                    Mtime::NotFound { .. } => dir = current.parent(),
-                    Mtime::Unknown => {
-                        mtime = Mtime::Unknown;
-                        break;
-                    }
-                }
-            }
-        }
-        Ok(CompletionWithTimestamps::new(mtime, read_timestamp).cell())
-    }
 }
 
 /// Reads the modification time of `path`. A missing file is reported as `NotFound` without an
@@ -1702,6 +1637,64 @@ impl FileSystem for DiskFileSystem {
             .with_context(|| format!("reading metadata for {:?}", full_path))?;
 
         Ok(FileMeta::cell(meta.into()))
+    }
+
+    /// Reports until when a change might have gone unnoticed based on when the tracking observed
+    /// the content subscription and the file's modification time (or, for a missing file, the
+    /// modification time of its nearest existing ancestor directory).
+    ///
+    /// This is intentionally not `session_dependent`, and doesn't register its own watcher. File
+    /// changes reach it through [`FileSystem::read`], either from a file watcher event or when
+    /// [`FileSystem::read`] reads different content after restoring from a persistent cache. A
+    /// changed modification time alone (e.g. after a fresh git clone) doesn't invalidate it through
+    /// that subscription, and the result doesn't store the modification time.
+    #[turbo_tasks::function(fs)]
+    async fn track_file_with_timestamps(
+        &self,
+        fs_path: FileSystemPath,
+    ) -> Result<Vc<CompletionWithTimestamps>> {
+        if self.inner.is_path_denied(&fs_path) {
+            return Ok(CompletionWithTimestamps::new(
+                Mtime::NotFound {
+                    ancestor_mtime: None,
+                },
+                system_time_to_nanos(SystemTime::now()),
+            )
+            .cell());
+        }
+        // Subscribe to the content. A read error is returned to the caller, like a plain content
+        // subscription would. It's not treated as a possible change: a file that can't be read at
+        // all would otherwise invalidate its readers again after every re-read.
+        fs_path.read().await?;
+        // Content changes from this point on invalidate this task. Since `read()` may have been
+        // cached, this is an upper bound on when the subscription started.
+        let read_timestamp = system_time_to_nanos(SystemTime::now());
+        let full_path = self.to_sys_path_raw(&fs_path);
+        let mut mtime = stat_mtime(&self.inner, &full_path).await;
+        if matches!(mtime, Mtime::NotFound { .. }) {
+            // The file might have been deleted after it was read. That changed the modification
+            // time of its directory, or of a further ancestor if the directory was deleted as well.
+            let root = self.inner.root_path();
+            let mut dir = full_path.parent();
+            while let Some(current) = dir
+                && current.starts_with(root)
+            {
+                match stat_mtime(&self.inner, current).await {
+                    Mtime::Known(ancestor_mtime) => {
+                        mtime = Mtime::NotFound {
+                            ancestor_mtime: Some(ancestor_mtime),
+                        };
+                        break;
+                    }
+                    Mtime::NotFound { .. } => dir = current.parent(),
+                    Mtime::Unknown => {
+                        mtime = Mtime::Unknown;
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(CompletionWithTimestamps::new(mtime, read_timestamp).cell())
     }
 }
 

@@ -1,6 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Returned by [`DiskFileSystem::track_file_with_timestamps`][crate::DiskFileSystem]: a
+/// Returned by [`FileSystem::track_file_with_timestamps`][crate::FileSystem]: a
 /// subscription to the content of a file that also reports until when a change of the file might
 /// have gone unnoticed by readers.
 ///

@@ -3,8 +3,10 @@
 // it is done. `dep.css` reports the sidecar with `addDependency`, `ctx.css`
 // reports the root of its nested directory with `addContextDependency`.
 // `gone.css` reports its sidecar with `addDependency` too, but the sidecar
-// might not exist (or get deleted while the loader runs). `early.css` and
-// `late.css` both report the shared `shared.txt` with `addDependency`.
+// might not exist (or get deleted while the loader runs). It lives outside of
+// `app/`, so that Turbopack doesn't list its directory before the loader
+// reports it. `early.css` and `late.css` both report the shared `shared.txt`
+// with `addDependency`.
 //
 // The test coordinates with the loader through a directory next to the project
 // (not an env var, since env reads are tracked as loader dependencies):
@@ -29,7 +31,7 @@ module.exports = function (source) {
     name === 'ctx'
       ? path.join(appDir, 'ctx', 'nested', 'inner.txt')
       : name === 'gone'
-        ? path.join(appDir, 'gone', 'sidecar.txt')
+        ? path.join(this.rootContext, 'gone', 'sidecar.txt')
         : name === 'early' || name === 'late'
           ? path.join(appDir, 'shared.txt')
           : path.join(appDir, 'sidecar.txt')

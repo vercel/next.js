@@ -15,9 +15,9 @@ use turbo_unix_path::{
 };
 
 use crate::{
-    ComposedFile, DirectoryContent, DirectoryEntry, FileContent, FileJsonContent, FileMeta,
-    FileSystem, FileSystemEntryType, GlobCompletionWithTimestamps, LinkContent,
-    RawDirectoryContent, RawDirectoryEntry, ReadGlobResult, WriteLinkContent,
+    CompletionWithTimestamps, ComposedFile, DirectoryContent, DirectoryEntry, FileContent,
+    FileJsonContent, FileMeta, FileSystem, FileSystemEntryType, GlobCompletionWithTimestamps,
+    LinkContent, RawDirectoryContent, RawDirectoryEntry, ReadGlobResult, WriteLinkContent,
     glob::Glob,
     read_glob::{read_glob, track_glob, track_glob_with_timestamps},
 };
@@ -476,6 +476,12 @@ impl FileSystemPath {
 
     pub fn metadata(&self) -> Vc<FileMeta> {
         self.fs().metadata(self.clone())
+    }
+
+    /// Tracks a file consumed by an external reader that reports the file only after reading it.
+    /// See [`FileSystem::track_file_with_timestamps`].
+    pub fn track_file_with_timestamps(&self) -> Vc<CompletionWithTimestamps> {
+        self.fs().track_file_with_timestamps(self.clone())
     }
 
     /// Returns the realpath to the file, resolving all symlinks.
