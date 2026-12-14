@@ -7,24 +7,21 @@ import { retry } from 'next-test-utils'
 describe('app route evaluation alongside App and Pages Router pages', () => {
   const { next } = nextTestSetup({ files: `${__dirname}/mixed` })
 
-  let buildOutput: string
-  beforeAll(() => {
-    // Snapshot before any requests can trigger module evaluation.
-    buildOutput = next.cliOutput
-  })
-
-  it.each([
+  // The describe gate applies to individual tests, but not it.each.
+  for (const [route, method] of [
     ['ordinary', 'GET'],
     ['post', 'POST'],
     ['dynamic', 'GET'],
-  ])('defers evaluation of /%s until a %s request', async (route, method) => {
-    const marker = `evaluated handler: ${route}`
-    expect(buildOutput).not.toContain(marker)
-    const response = await next.fetch(`/${route}`, { method })
-    expect(response.status).toBe(200)
-    expect(await response.text()).toBe(route)
-    await retry(() => expect(next.cliOutput).toContain(marker))
-  })
+  ]) {
+    it(`defers evaluation of /${route} until a ${method} request`, async () => {
+      const marker = `evaluated handler: ${route}`
+      expect(next.cliOutput).not.toContain(marker)
+      const response = await next.fetch(`/${route}`, { method })
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe(route)
+      await retry(() => expect(next.cliOutput).toContain(marker))
+    })
+  }
 
   it('still prerenders ISR, force-static and generated paths', async () => {
     const { routes } = await next.readJSON('.next/prerender-manifest.json')
