@@ -20,7 +20,7 @@
   - Run `cargo fmt -- --check`
   - Fix with `cargo fmt`
 - `lint / build`:
-  - Run `pnpm format-fix <file>`
+  - Run `pnpm prettier --write <file>`
   - Run the repo lint command if needed
 - test failures:
   - Run the exact failing test file locally

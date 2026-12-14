@@ -245,6 +245,6 @@ Typical page structure:
 
 ```bash
 pnpm lint              # Full lint check
-pnpm format-fix        # Fix formatting
+pnpm prettier-fix      # Fix formatting
 pnpm types             # TypeScript check
 ```

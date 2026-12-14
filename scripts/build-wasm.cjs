@@ -43,9 +43,9 @@ function writeTypes() {
 
   fs.writeFileSync(vendoredTypesPath, vendoredTypes)
 
-  exec('Format generated types', [
+  exec('Prettify generated types', [
     'pnpm',
-    'oxfmt',
+    'prettier',
     '--write',
     vendoredTypesPath,
   ])

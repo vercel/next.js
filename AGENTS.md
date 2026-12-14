@@ -240,10 +240,9 @@ pnpm new-test --args false my-util unit
 ## Linting and Types
 
 ```bash
-pnpm lint              # Full lint (types, formatting, eslint, ast-grep)
+pnpm lint              # Full lint (types, prettier, eslint, ast-grep)
 pnpm lint-fix          # Auto-fix lint issues
-pnpm format-check      # Check formatting only
-pnpm format-fix        # Fix formatting only
+pnpm prettier-fix      # Fix formatting only
 pnpm types             # TypeScript type checking
 ```
 
@@ -453,7 +452,7 @@ Use skills for conditional, deep workflows. Keep baseline iteration/build/test p
 
 ```bash
 # Run exactly what the pre-commit hook runs on your changed files:
-pnpm exec oxfmt --write --with-node-modules --no-error-on-unmatched-pattern <files>
+pnpm prettier --with-node-modules --ignore-path .prettierignore --write <files>
 npx eslint --config eslint.config.mjs --fix <files>
 ```
 

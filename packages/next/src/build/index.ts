@@ -284,7 +284,8 @@ interface PrerenderManifestClassification {
   htmlSize?: number
 }
 
-export interface PrerenderManifestRoute extends PrerenderManifestClassification {
+export interface PrerenderManifestRoute
+  extends PrerenderManifestClassification {
   dataRoute: string | null
   experimentalBypassFor?: RouteHas[]
 
@@ -350,7 +351,8 @@ export interface PrerenderManifestRoute extends PrerenderManifestClassification 
   allowHeader: string[]
 }
 
-export interface DynamicPrerenderManifestRoute extends PrerenderManifestClassification {
+export interface DynamicPrerenderManifestRoute
+  extends PrerenderManifestClassification {
   dataRoute: string | null
   dataRouteRegex: string | null
   experimentalBypassFor?: RouteHas[]

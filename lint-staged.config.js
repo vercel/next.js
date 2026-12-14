@@ -1,11 +1,10 @@
-const format =
-  'oxfmt --write --with-node-modules --no-error-on-unmatched-pattern'
-
 module.exports = {
   '*.{js,jsx,mjs,ts,tsx,mts,mdx}': [
-    format,
+    'prettier --with-node-modules --ignore-path .prettierignore --write',
     'eslint --config eslint.config.mjs --fix',
   ],
-  '*.{json,md,css,html,yml,yaml,scss}': [format],
+  '*.{json,md,css,html,yml,yaml,scss}': [
+    'prettier --with-node-modules --ignore-path .prettierignore --write',
+  ],
   '*.rs': ['rustfmt --edition 2024 --'],
 }

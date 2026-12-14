@@ -28,6 +28,7 @@
   "devDependencies": {
     "next": "workspace:*",
     "outdent": "0.8.0",
+    "prettier": "2.5.1",
     "typescript": "6.0.2"
   },
   "peerDependencies": {

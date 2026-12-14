@@ -254,7 +254,7 @@ const mergePublishSummary = async (publishedPackages, output) => {
     // reported.
     await fs.rm(publishSummaryPath, { force: true })
 
-    for (let attempt = 1; ;) {
+    for (let attempt = 1; ; ) {
       const { error, output } = await runPnpm([
         '--filter',
         './packages/**',

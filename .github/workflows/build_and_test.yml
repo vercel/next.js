@@ -231,8 +231,6 @@ jobs:
       id-token: write
     uses: ./.github/workflows/build_reusable.yml
     with:
-      # oxfmt requires Node.js ^20.19.0 or >=22.12.0.
-      nodeVersion: 20.19.x
       needsPlaywright: 'no'
       skipNativeBuild: 'yes'
       skipNativeInstall: 'yes'

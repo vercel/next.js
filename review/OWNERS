@@ -703,7 +703,6 @@ pnpm-lock.yaml
 turbo.json
 turbo/**
 lint-staged.config.js
-scripts/format.mjs
 eslint.config.mjs
 eslint.cli.config.mjs
 sgconfig.yml
@@ -718,7 +717,8 @@ conductor.json
 .cursor/**
 .claude/**
 .claude-plugin/**
-.oxfmtrc.jsonc
+.prettierrc.json
+.prettierignore
 .typos.toml
 .rustfmt.toml
 .node-version
