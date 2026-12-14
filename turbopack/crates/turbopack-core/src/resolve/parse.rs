@@ -96,7 +96,7 @@ static URI_PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([^/\\:]+:)(.+
 static DATA_URI_REMAINDER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([^;,]*)(?:;([^,]+))?,(.*)$").unwrap());
 static MODULE_PATH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^((?:@[^/]+/)?[^/]+)(.*)$").unwrap());
+    LazyLock::new(|| Regex::new(r"^((?:@[^/?#]+/)?[^/?#]+)(.*)$").unwrap());
 
 impl Request {
     /// Turns the request into a string.
@@ -415,14 +415,15 @@ impl Request {
             Request::Module {
                 module,
                 path,
-                query: _,
-                fragment: _,
+                query,
+                fragment,
             } => {
                 let mut pat = module.clone();
                 pat.push_front(rcstr!("./").into());
                 pat.push(path.clone());
-                // TODO add query
                 Self::parse(pat)
+                    .with_query(query.clone())
+                    .with_fragment(fragment.clone())
             }
             Request::PackageInternal { path } => {
                 let mut pat = Pattern::Constant(rcstr!("./"));
@@ -896,6 +897,24 @@ mod tests {
                 fragment: rcstr!(""),
             },
             Request::parse_ref(rcstr!("@org/foo").into())
+        );
+        assert_eq!(
+            Request::Module {
+                module: rcstr!("foo").into(),
+                path: rcstr!("").into(),
+                query: rcstr!("?q=1"),
+                fragment: rcstr!("#h"),
+            },
+            Request::parse_ref(rcstr!("foo?q=1#h").into())
+        );
+        assert_eq!(
+            Request::Module {
+                module: rcstr!("@org/foo").into(),
+                path: rcstr!("").into(),
+                query: rcstr!(""),
+                fragment: rcstr!("#h"),
+            },
+            Request::parse_ref(rcstr!("@org/foo#h").into())
         );
 
         assert_eq!(
