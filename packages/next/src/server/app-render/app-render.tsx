@@ -1074,14 +1074,14 @@ async function generateStagedDynamicFlightRenderResultNode(
 
   const runRenderTasks =
     immediateTracker === null
-      ? runInSequentialTasks<Readable>
+      ? runInSequentialTasks<Promise<Readable>>
       : (runWithNativeImmediateTracking.bind(
           null,
           immediateTracker,
-          runInSequentialTasks<Readable>
-        ) as typeof runInSequentialTasks<Readable>)
+          runInSequentialTasks<Promise<Readable>>
+        ) as typeof runInSequentialTasks<Promise<Readable>>)
   const flightStream = await runRenderTasks(
-    () => {
+    async () => {
       stageController.advanceStage(RenderStage.PayloadRoot)
 
       const sourceStream = workUnitAsyncStorage.run(
@@ -1097,9 +1097,25 @@ async function generateStagedDynamicFlightRenderResultNode(
       const dynamicStream = replayable.createReplayStream()
       const shellStream = replayable.createReplayStream()
 
-      void countShellBytes(shellStream, stageController).then(
-        (shellByteLength) => stageByteLengthsDeferred.resolve([shellByteLength])
+      const { shellByteLength, rootReady } = trackStreamingRenderStageLengths(
+        shellStream,
+        stageController
       )
+
+      void shellByteLength.then(
+        (shellByteLengthValue) =>
+          stageByteLengthsDeferred.resolve([shellByteLengthValue]),
+        console.error
+      )
+
+      try {
+        await rootReady
+      } catch (err) {
+        dynamicStream.destroy()
+        replayable.dispose()
+        sourceStream.destroy()
+        throw err
+      }
 
       return dynamicStream
     },
@@ -2018,6 +2034,8 @@ async function finalRuntimeServerPrerender(
       )
     }
   )
+
+  assertPayloadRootEmitted(stageByteLengths[RenderStage.PayloadRoot])
 
   const result = {
     prelude: new ReactServerPrerenderResult(
@@ -4001,17 +4019,17 @@ async function renderToStream(
 
         const runRenderTasks =
           immediateTracker === null
-            ? runInSequentialTasks<Readable>
+            ? runInSequentialTasks<Promise<Readable>>
             : (runWithNativeImmediateTracking.bind(
                 null,
                 immediateTracker,
-                runInSequentialTasks<Readable>
-              ) as typeof runInSequentialTasks<Readable>)
+                runInSequentialTasks<Promise<Readable>>
+              ) as typeof runInSequentialTasks<Promise<Readable>>)
         const flightStream = await runRenderTasks(
-          () => {
+          async () => {
             stageController.advanceStage(RenderStage.PayloadRoot)
 
-            const stream = workUnitAsyncStorage.run(
+            const sourceStream = workUnitAsyncStorage.run(
               requestStore,
               renderToNodeFlightStream,
               ctx.componentMod,
@@ -4023,14 +4041,27 @@ async function renderToStream(
               }
             ) as Readable
 
-            const replayable = new ReplayableNodeStream(stream)
+            const replayable = new ReplayableNodeStream(sourceStream)
             const dynamicStream = replayable.createReplayStream()
             const shellStream = replayable.createReplayStream()
 
-            void countShellBytes(shellStream, stageController).then(
-              (shellByteLength) =>
-                stageByteLengthsDeferred.resolve([shellByteLength])
+            const { shellByteLength, rootReady } =
+              trackStreamingRenderStageLengths(shellStream, stageController)
+
+            void shellByteLength.then(
+              (shellByteLengthValue) =>
+                stageByteLengthsDeferred.resolve([shellByteLengthValue]),
+              console.error
             )
+
+            try {
+              await rootReady
+            } catch (err) {
+              dynamicStream.destroy()
+              replayable.dispose()
+              sourceStream.destroy()
+              throw err
+            }
 
             return dynamicStream
           },
@@ -6213,6 +6244,10 @@ async function prerenderWithWarmCachesForStaticValidationInDev(
     }
   )
 
+  assertPayloadRootEmitted(
+    getTotalByteLength(collectedChunksByStage[RenderStage.PayloadRoot])
+  )
+
   const syncInterruptReason = stageController.getSyncInterruptReason()
   if (syncInterruptReason) {
     // Sync IO interrupted the render, so it won't be validated. Drop the debug
@@ -6419,6 +6454,14 @@ function getTotalByteLength(chunks: Array<Uint8Array>): number {
   return byteLength
 }
 
+function assertPayloadRootEmitted(byteLength: number): void {
+  if (byteLength === 0) {
+    throw new InvariantError(
+      'No data was emitted during the PayloadRoot render stage.'
+    )
+  }
+}
+
 async function accumulateStreamChunks(
   stream: AnyStream,
   stageController: StagedRenderingController,
@@ -6426,6 +6469,9 @@ async function accumulateStreamChunks(
 ): Promise<AccumulatedStreamChunks> {
   const accumulator = createStageChunksAccumulator()
   await accumulateStreamChunksInto(accumulator, stream, stageController, signal)
+  assertPayloadRootEmitted(
+    getTotalByteLength(accumulator[RenderStage.PayloadRoot])
+  )
   return accumulator
 }
 
@@ -6518,24 +6564,61 @@ function collectStageChunk(
   }
 }
 
-async function countShellBytes(
+function trackStreamingRenderStageLengths(
   stream: Readable,
   stageController: StagedRenderingController
-): Promise<number> {
+) {
+  // TODO: this feels kinda ugly, it dedupes the code i guess but isn't a very nice abstraction
+  // feels like we should move the lengths out and then we can just waitForStage to check the root, or something
   const byteLengths = createStageByteLengths()
+
+  const rootReady = createPromiseWithResolvers<void>()
+  onStageEnd(stageController, RenderStage.PayloadRoot, () => {
+    try {
+      assertPayloadRootEmitted(byteLengths[RenderStage.PayloadRoot])
+      rootReady.resolve()
+    } catch (err) {
+      rootReady.reject(err)
+    }
+  })
+
+  const shellByteLength = createPromiseWithResolvers<number>()
 
   // Abort the signal whenever we advance to the stage after the shell.
   const abortController = new AbortController()
-  const endStage = getNextStage(RenderStage.ShellStatic)
-  stageController.onStage(endStage, abortController.abort.bind(abortController))
+  onStageEnd(stageController, RenderStage.ShellStatic, () => {
+    abortController.abort()
+    shellByteLength.resolve(byteLengths[RenderStage.ShellStatic])
+  })
 
-  await countStageBytesUntilAbortNode(
-    byteLengths,
+  void iterateStreamChunksUntilAbortNode(
     stream,
-    stageController,
-    abortController.signal
-  )
-  return byteLengths[RenderStage.ShellStatic]
+    abortController.signal,
+    (chunk) => {
+      const { currentStage } = stageController
+      increaseChunkByteLengths(
+        byteLengths,
+        currentStage,
+        typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.byteLength
+      )
+    }
+  ).catch((err) => {
+    rootReady.reject(err)
+    shellByteLength.reject(err)
+  })
+
+  return {
+    rootReady: rootReady.promise,
+    shellByteLength: shellByteLength.promise,
+  }
+}
+
+function onStageEnd(
+  stageController: StagedRenderingController,
+  stage: Exclude<AdvanceableRenderStage, RenderStage.Dynamic>,
+  callback: () => void
+) {
+  stageController.onStage(getNextStage(stage), callback)
 }
 
 type StageByteLengths = Record<AdvanceableRenderStage, number>
@@ -6546,38 +6629,6 @@ function createStageByteLengths(): StageByteLengths {
     result[stage] = 0
   }
   return result as StageByteLengths
-}
-
-async function countStageBytesUntilAbortNode(
-  byteLengths: StageByteLengths,
-  stream: Readable,
-  stageController: StagedRenderingController,
-  abortSignal: AbortSignal
-): Promise<void> {
-  let cancelled = false
-  abortSignal.addEventListener(
-    'abort',
-    () => {
-      cancelled = true
-      stream.destroy()
-    },
-    { once: true }
-  )
-
-  try {
-    for await (const value of stream) {
-      if (cancelled) break
-      increaseChunkByteLengths(
-        byteLengths,
-        stageController.currentStage,
-        typeof value === 'string' ? Buffer.byteLength(value) : value.byteLength
-      )
-    }
-  } catch (err) {
-    if (!cancelled) {
-      throw err
-    }
-  }
 }
 
 function increaseChunkByteLengths(
@@ -6597,6 +6648,33 @@ function increaseChunkByteLengths(
       break
     }
     byteLengths[stage] += length
+  }
+}
+
+async function iterateStreamChunksUntilAbortNode(
+  stream: Readable,
+  abortSignal: AbortSignal,
+  onChunk: (chunk: string | Buffer) => void
+): Promise<void> {
+  let cancelled = false
+  abortSignal.addEventListener(
+    'abort',
+    () => {
+      cancelled = true
+      stream.destroy()
+    },
+    { once: true }
+  )
+
+  try {
+    for await (const value of stream) {
+      if (cancelled) break
+      onChunk(value)
+    }
+  } catch (err) {
+    if (!cancelled) {
+      throw err
+    }
   }
 }
 
@@ -9994,6 +10072,10 @@ async function prerenderToStream(
             finalServerReactController.abort.bind(finalServerReactController)
           )
         }
+      )
+
+      assertPayloadRootEmitted(
+        getTotalByteLength(collectedChunksByStage[RenderStage.PayloadRoot])
       )
 
       // If a sync IO error occurred, there's no point continuing.
