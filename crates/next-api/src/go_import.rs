@@ -451,9 +451,12 @@ async fn go_package(
             ),
         });
     };
-    let relative = root
-        .get_path_to(&directory)
-        .context("Go package outside its module")?;
+    let relative = if directory == root {
+        ""
+    } else {
+        root.get_path_to(&directory)
+            .context("Go package outside its module")?
+    };
     if !relative.is_empty() {
         for segment in relative.split('/') {
             if segment == "internal" {

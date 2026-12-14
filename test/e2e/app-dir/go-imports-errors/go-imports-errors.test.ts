@@ -347,6 +347,22 @@ describe('go-imports build errors', () => {
     )
   })
 
+  it('builds a Go package at a nested module root', async () => {
+    const { exitCode, cliOutput } = await build({
+      'greet/go.mod': 'module example.com/nested-greet\n\ngo 1.24\n',
+      'greet/greet.go': asyncGoPackage['greet/greet.go'],
+      'app/page.tsx': [
+        "import { Greet } from '../greet/greet.go'",
+        '',
+        'export default async function Page() {',
+        "  return <p>{await Greet('Andrew')}</p>",
+        '}',
+      ].join('\n'),
+    })
+    expect(exitCode).toBe(0)
+    expect(cliOutput).not.toContain(unableToCompile)
+  })
+
   it('leaves .go files untouched when experimental.goImports is off', async () => {
     const { exitCode, cliOutput } = await build({
       ...asyncGoPackage,
