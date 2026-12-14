@@ -301,8 +301,8 @@ async function flushMicrotasks(turns = 15) {
   }
 }
 
-async function waitForDebounce() {
-  await new Promise((resolve) => setTimeout(resolve, 25))
+async function flushDebouncedMessages() {
+  await jest.advanceTimersByTimeAsync(10)
 }
 
 function makeAppPageRoute(
@@ -460,12 +460,17 @@ describe('Turbopack replaced change subscriptions', () => {
     }
   }
 
+  beforeEach(() => {
+    jest.useFakeTimers()
+  })
+
   afterEach(async () => {
     hotReloader?.close()
     entrypointsStream?.finish()
     for (const fn of cleanupFns ?? []) {
       await fn().catch(() => {})
     }
+    jest.useRealTimers()
     if (tempDir) {
       rmSync(tempDir, { recursive: true, force: true })
     }
@@ -564,7 +569,7 @@ describe('Turbopack replaced change subscriptions', () => {
         middleware: { endpoint: mwEndpoint2, isProxy: false },
       })
     )
-    await waitForDebounce()
+    await flushDebouncedMessages()
 
     // Clear messages from the legitimate remove/re-add.
     client.sent.length = 0
@@ -572,7 +577,7 @@ describe('Turbopack replaced change subscriptions', () => {
     // Resume middleware 1's held writeToDisk().
     heldChangeWrite.resolve(createWrittenEndpoint())
     await flushMicrotasks(20)
-    await waitForDebounce()
+    await flushDebouncedMessages()
 
     const middlewareMessages = client.sent.filter(
       (msg) => msg.type === HMR_MESSAGE_SENT_TO_BROWSER.MIDDLEWARE_CHANGES
@@ -629,13 +634,13 @@ describe('Turbopack replaced change subscriptions', () => {
     await ensurePageP()
     expect(page3.endpoint.serverChanged).toHaveBeenCalledTimes(1)
     expect(page3.endpoint.clientChanged).toHaveBeenCalledTimes(1)
-    await waitForDebounce()
+    await flushDebouncedMessages()
     client.sent.length = 0
 
     sub2.rejectPreservedWait(new Error('old server watch failed'))
     clientSub2.rejectPreservedWait(new Error('old client watch failed'))
     await flushMicrotasks(20)
-    await waitForDebounce()
+    await flushDebouncedMessages()
 
     expect(
       client.sent.filter(
