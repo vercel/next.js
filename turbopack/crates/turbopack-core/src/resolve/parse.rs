@@ -266,18 +266,40 @@ impl Request {
                 Request::Relative { path, .. } => {
                     path.push(item);
                 }
-                Request::Module { module, path, .. } => {
-                    if path.is_empty() && matches!(item, Pattern::Dynamic) {
-                        // TODO ideally this would be more general (i.e. support also
-                        // `module-part<dynamic>more-module/subpath`) and not just handle
-                        // Pattern::Dynamic, but this covers the common case of
-                        // `require('@img/sharp-' + arch + '/sharp.node')`
+                Request::Module {
+                    module,
+                    path,
+                    query,
+                    fragment,
+                } => {
+                    if !query.is_empty() || !fragment.is_empty() {
+                        match item {
+                            Pattern::Constant(s) => {
+                                if !fragment.is_empty() {
+                                    *fragment = format!("{fragment}{s}").into();
+                                } else {
+                                    let combined = format!("{query}{s}");
+                                    let (_, new_query, new_fragment) =
+                                        split_off_query_fragment(&combined);
+                                    *query = new_query;
+                                    *fragment = new_fragment;
+                                }
+                            }
+                            _ => return Request::Dynamic,
+                        }
+                    } else {
+                        if path.is_empty() && matches!(item, Pattern::Dynamic) {
+                            // TODO ideally this would be more general (i.e. support also
+                            // `module-part<dynamic>more-module/subpath`) and not just handle
+                            // Pattern::Dynamic, but this covers the common case of
+                            // `require('@img/sharp-' + arch + '/sharp.node')`
 
-                        // Insert dynamic between module and path (by adding it to both of them,
-                        // because both could happen).
-                        module.push(Pattern::DynamicNoSlash);
+                            // Insert dynamic between module and path (by adding it to both of them,
+                            // because both could happen).
+                            module.push(Pattern::DynamicNoSlash);
+                        }
+                        path.push(item);
                     }
-                    path.push(item);
                 }
                 Request::ServerRelative { path, .. } => {
                     path.push(item);
@@ -920,6 +942,39 @@ mod tests {
                 fragment: rcstr!("#h"),
             },
             Request::parse_ref(rcstr!("@org/foo#h").into())
+        );
+        assert_eq!(
+            Request::Dynamic,
+            Request::parse_ref(Pattern::Concatenation(vec![
+                Pattern::Constant(rcstr!("pkg?")),
+                Pattern::Dynamic,
+            ]))
+        );
+        assert_eq!(
+            Request::Dynamic,
+            Request::parse_ref(Pattern::Concatenation(vec![
+                Pattern::Constant(rcstr!("pkg#")),
+                Pattern::Dynamic,
+            ]))
+        );
+        assert_eq!(
+            Request::Dynamic,
+            Request::parse_ref(Pattern::Concatenation(vec![
+                Pattern::Constant(rcstr!("@org/pkg?q=")),
+                Pattern::Dynamic,
+            ]))
+        );
+        assert_eq!(
+            Request::Module {
+                module: rcstr!("pkg").into(),
+                path: rcstr!("").into(),
+                query: rcstr!("?a=1"),
+                fragment: rcstr!("#h"),
+            },
+            Request::parse_ref(Pattern::Concatenation(vec![
+                Pattern::Constant(rcstr!("pkg?a=")),
+                Pattern::Constant(rcstr!("1#h")),
+            ]))
         );
 
         assert_eq!(

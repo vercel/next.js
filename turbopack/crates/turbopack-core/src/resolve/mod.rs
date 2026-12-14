@@ -2793,16 +2793,17 @@ async fn resolve_relative_request(
     // Directory matches must be resolved AFTER file matches
     for m in matches.iter() {
         if let PatternMatch::Directory(matched_pattern, path) = m {
-            // If `AddedFragment` matched a literal directory name containing `#` (e.g. `dir#a`),
-            // the fragment has already been consumed by the directory path.
-            let dir_fragment = if !fragment.is_empty()
-                && matched_pattern
-                    .strip_suffix(fragment.as_str())
-                    .is_some_and(|stripped| path_pattern.is_match(stripped))
-            {
+            // If `AddedFragment` (potentially composed with `AddedExtension` / `ReplacedExtension`)
+            // matched a literal directory name containing `#` (e.g. `dir#a` or `dir#a.js`), the
+            // fragment has already been consumed by the directory path.
+            let dir_fragment = if fragment.is_empty() {
                 RcStr::default()
             } else {
-                fragment.clone()
+                modifications
+                    .iter()
+                    .flat_map(|t| t.undo(matched_pattern, &fragment, path_pattern))
+                    .next()
+                    .map_or_else(|| fragment.clone(), |(_, frag)| frag)
             };
             results.push(
                 resolve_into_folder(path.clone(), options, query.clone(), dir_fragment)
@@ -4406,6 +4407,10 @@ mod tests {
         create_dir_all(&hash_dir_path).unwrap();
         std::fs::write(hash_dir_path.join("index.js"), "").unwrap();
 
+        let hash_ext_dir_path = scratch.path().join("literal#ext.js");
+        create_dir_all(&hash_ext_dir_path).unwrap();
+        std::fs::write(hash_ext_dir_path.join("index.js"), "").unwrap();
+
         let pkg_path = scratch.path().join("node_modules/pkg");
         create_dir_all(&pkg_path).unwrap();
         std::fs::write(pkg_path.join("package.json"), r#"{"main":"./main.js"}"#).unwrap();
@@ -4466,6 +4471,7 @@ mod tests {
                 vec![
                     rcstr!("./dir?q=1#frag"),
                     rcstr!("./literal#dir"),
+                    rcstr!("./literal#ext"),
                     rcstr!("pkg?q=2#h"),
                     rcstr!("pkg-main-query"),
                     rcstr!("pkg-main-query?override"),
@@ -4483,6 +4489,11 @@ mod tests {
                     ),
                     (
                         "literal#dir/index.js".to_string(),
+                        String::new(),
+                        String::new()
+                    ),
+                    (
+                        "literal#ext.js/index.js".to_string(),
                         String::new(),
                         String::new()
                     ),
