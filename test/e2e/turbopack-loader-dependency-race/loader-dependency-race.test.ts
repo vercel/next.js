@@ -14,8 +14,6 @@ import { resetMtimes } from '../../lib/reset-mtimes'
 // @force-gate turbopack
 // @force-gate start
 describe('turbopack-loader-dependency-race', () => {
-  // Each test runs two builds, which takes longer than the default timeout on
-  // slow machines.
   const { next } = nextTestSetup({
     files: __dirname,
     skipStart: true,
@@ -126,6 +124,8 @@ describe('turbopack-loader-dependency-race', () => {
     expect({ exitCode, cliOutput }).toMatchObject({ exitCode: 0 })
   }
 
+  // Each test runs several builds, which takes longer than the default timeout
+  // on slow machines, so the tests pass their own timeouts.
   it('re-runs a loader whose dependencies changed while it was running', async () => {
     await reset()
     await fs.writeFile(path.join(syncDir(), 'active'), '')

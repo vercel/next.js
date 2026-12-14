@@ -214,58 +214,24 @@ async fn track_glob_internal(
     glob: Vc<Glob>,
     include_dot_files: bool,
 ) -> Result<Vc<Completion>> {
-    let dir = read_dir_for_track_glob(directory.clone(), include_dot_files).await?;
-    let glob_value = glob.await?;
     let fs = directory.fs().to_resolved().await?;
     let mut reads = Vec::new();
     let mut completions = Vec::new();
     let mut types = Vec::new();
-    match &*dir {
-        DirectoryContent::Entries(entries) => {
-            for (segment, entry) in entries.iter() {
-                // This is redundant with logic inside of `read_dir` but here we track it separately
-                // so we don't follow symlinks.
-                let entry_path = if prefix.is_empty() {
-                    segment.clone()
-                } else {
-                    format!("{prefix}/{segment}").into()
-                };
-
-                match resolve_symlink_safely(entry.clone()).await? {
-                    DirectoryEntry::Directory(path) => {
-                        if glob_value.can_match_in_directory(&entry_path) {
-                            completions.push(track_glob_inner(
-                                entry_path,
-                                path.clone(),
-                                glob,
-                                include_dot_files,
-                            ));
-                        }
-                    }
-                    DirectoryEntry::File(path) => {
-                        if glob_value.matches(&entry_path) {
-                            reads.push(fs.read(path.clone()))
-                        }
-                    }
-                    DirectoryEntry::Symlink(symlink_path) => turbobail!(
-                        "resolve_symlink_safely() should have resolved all symlinks or returned \
-                         an error, but found unresolved symlink at path: '{entry_path}'. Found \
-                         path: '{symlink_path}'. Please report this as a bug.",
-                    ),
-                    DirectoryEntry::Other(path) => {
-                        if glob_value.matches(&entry_path) {
-                            types.push(path.get_type())
-                        }
-                    }
-                    // The most likely case of this is actually a symlink resolution error, it is
-                    // fine to ignore since the mere act of attempting to resolve it has triggered
-                    // the ncecessary dependencies.  If this file is actually a dependency we should
-                    // get an error in the actual webpack loader when it reads it.
-                    DirectoryEntry::Error(_) => {}
-                }
-            }
+    for entry in track_glob_entries(prefix, directory, glob, include_dot_files).await? {
+        match entry {
+            TrackGlobEntry::Directory {
+                relative_path,
+                path,
+            } => completions.push(track_glob_inner(
+                relative_path,
+                path,
+                glob,
+                include_dot_files,
+            )),
+            TrackGlobEntry::File(path) => reads.push(fs.read(path)),
+            TrackGlobEntry::Other(path) => types.push(path.get_type()),
         }
-        DirectoryContent::NotFound => {}
     }
     try_join!(
         reads.iter().try_join(),
@@ -273,6 +239,80 @@ async fn track_glob_internal(
         completions.iter().try_join()
     )?;
     Ok(Completion::new())
+}
+
+/// An entry of a directory that a glob traversal (`track_glob` or `track_glob_with_timestamps`)
+/// needs to track. See [`track_glob_entries`].
+enum TrackGlobEntry {
+    /// A directory in which the glob can match, with its path relative to the glob root.
+    Directory {
+        relative_path: RcStr,
+        path: FileSystemPath,
+    },
+    /// A file that matches the glob.
+    File(FileSystemPath),
+    /// An entry that is neither a file nor a directory and matches the glob.
+    Other(FileSystemPath),
+}
+
+/// Reads `directory` (subscribing to its entries) and returns the entries that a glob traversal
+/// needs to track, with symlinks resolved. `prefix` is the path of `directory` relative to the glob
+/// root.
+async fn track_glob_entries(
+    prefix: &str,
+    directory: FileSystemPath,
+    glob: Vc<Glob>,
+    include_dot_files: bool,
+) -> Result<Vec<TrackGlobEntry>> {
+    let dir = read_dir_for_track_glob(directory, include_dot_files).await?;
+    let glob_value = glob.await?;
+    let mut result = Vec::new();
+    let DirectoryContent::Entries(entries) = &*dir else {
+        return Ok(result);
+    };
+    // DETERMINISM: The entries come from an unordered map. Callers only wait for all of them or
+    // aggregate order-independently.
+    for (segment, entry) in entries.iter() {
+        // This is redundant with logic inside of `read_dir` but here we track it separately so we
+        // don't follow symlinks.
+        let entry_path: RcStr = if prefix.is_empty() {
+            segment.clone()
+        } else {
+            format!("{prefix}/{segment}").into()
+        };
+
+        match resolve_symlink_safely(entry.clone()).await? {
+            DirectoryEntry::Directory(path) => {
+                if glob_value.can_match_in_directory(&entry_path) {
+                    result.push(TrackGlobEntry::Directory {
+                        relative_path: entry_path,
+                        path,
+                    });
+                }
+            }
+            DirectoryEntry::File(path) => {
+                if glob_value.matches(&entry_path) {
+                    result.push(TrackGlobEntry::File(path));
+                }
+            }
+            DirectoryEntry::Symlink(symlink_path) => turbobail!(
+                "resolve_symlink_safely() should have resolved all symlinks or returned an error, \
+                 but found unresolved symlink at path: '{entry_path}'. Found path: \
+                 '{symlink_path}'. Please report this as a bug.",
+            ),
+            DirectoryEntry::Other(path) => {
+                if glob_value.matches(&entry_path) {
+                    result.push(TrackGlobEntry::Other(path));
+                }
+            }
+            // The most likely case of this is actually a symlink resolution error, it is fine to
+            // ignore since the mere act of attempting to resolve it has triggered the ncecessary
+            // dependencies.  If this file is actually a dependency we should get an error in the
+            // actual webpack loader when it reads it.
+            DirectoryEntry::Error(_) => {}
+        }
+    }
+    Ok(result)
 }
 
 /// Like [`track_glob`], but tracks the matching files with
@@ -308,57 +348,29 @@ async fn track_glob_with_timestamps_internal(
     glob: Vc<Glob>,
     include_dot_files: bool,
 ) -> Result<Vc<GlobCompletionWithTimestamps>> {
-    let dir = read_dir_for_track_glob(directory.clone(), include_dot_files).await?;
-    let glob_value = glob.await?;
     let mut files = Vec::new();
     let mut reads = Vec::new();
     let mut inner = Vec::new();
     let mut types = Vec::new();
-    match &*dir {
-        DirectoryContent::Entries(entries) => {
-            for (segment, entry) in entries.iter() {
-                // Same traversal as `track_glob_internal`.
-                let entry_path = if prefix.is_empty() {
-                    segment.clone()
-                } else {
-                    format!("{prefix}/{segment}").into()
-                };
-
-                match resolve_symlink_safely(entry.clone()).await? {
-                    DirectoryEntry::Directory(path) => {
-                        if glob_value.can_match_in_directory(&entry_path) {
-                            inner.push(track_glob_with_timestamps_inner(
-                                entry_path,
-                                path.clone(),
-                                glob,
-                                include_dot_files,
-                            ));
-                        }
-                    }
-                    DirectoryEntry::File(path) => {
-                        if glob_value.matches(&entry_path) {
-                            match ResolvedVc::try_downcast_type::<DiskFileSystem>(path.fs) {
-                                Some(fs) => files.push(fs.track_file_with_timestamps(path.clone())),
-                                None => reads.push(path.read()),
-                            }
-                        }
-                    }
-                    DirectoryEntry::Symlink(symlink_path) => turbobail!(
-                        "resolve_symlink_safely() should have resolved all symlinks or returned \
-                         an error, but found unresolved symlink at path: '{entry_path}'. Found \
-                         path: '{symlink_path}'. Please report this as a bug.",
-                    ),
-                    DirectoryEntry::Other(path) => {
-                        if glob_value.matches(&entry_path) {
-                            types.push(path.get_type())
-                        }
-                    }
-                    // See `track_glob_internal`.
-                    DirectoryEntry::Error(_) => {}
+    for entry in track_glob_entries(prefix, directory, glob, include_dot_files).await? {
+        match entry {
+            TrackGlobEntry::Directory {
+                relative_path,
+                path,
+            } => inner.push(track_glob_with_timestamps_inner(
+                relative_path,
+                path,
+                glob,
+                include_dot_files,
+            )),
+            TrackGlobEntry::File(path) => {
+                match ResolvedVc::try_downcast_type::<DiskFileSystem>(path.fs) {
+                    Some(fs) => files.push(fs.track_file_with_timestamps(path)),
+                    None => reads.push(path.read()),
                 }
             }
+            TrackGlobEntry::Other(path) => types.push(path.get_type()),
         }
-        DirectoryContent::NotFound => {}
     }
     let (files, inner, _, _) = try_join!(
         files.iter().try_join(),
