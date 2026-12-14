@@ -2326,14 +2326,11 @@ async function fetchAndWritePerSegmentPrefetchResponse(
   // against the shell.
   //
   // If `a` is missing, the page wasn't staged (see renderSegmentPrefetch), so
-  // there's no shell. An unresolved `a` would be a bug, but we treat it the
-  // same. The scheduler then skips these segments instead of sending a
+  // there's no shell. We treat an `a` that yields nothing the same way.
+  // The scheduler then skips these segments instead of sending a
   // runtime request. That costs a shell prefetch, but never puts content
   // from after the shell where a shell belongs.
-  const stageByteLengths =
-    serverResponse.a !== undefined
-      ? readFulfilledValue(serverResponse.a, undefined)
-      : undefined
+  const stageByteLengths = await resolveStageByteLengths(serverResponse.a)
   let shellResponse: PrefetchFlightResponse | null
   if (stageByteLengths === undefined) {
     shellResponse = null
@@ -2435,15 +2432,8 @@ async function fetchAndWritePerSegmentPrefetchResponse(
 
 /**
  * Reads a stale-at time from the staleTime async iterable of a fully-buffered
- * response — stage decodes, which go through
- * `bufferPrefetchResponseBody`. Drains synchronously via
- * `readFulfilledStaleTimeSeconds` (see decode-server-response). A missing
- * iterable, or a truncated shell decode whose value landed past the
- * boundary, reads as absent and falls back to the static stale time.
- *
- * For the one response kind that isn't buffered when read — a legacy full
- * response — use `resolveStaleAt` instead, since its values aren't
- * materialized synchronously.
+ * response. A truncated stage decode can only see values up to its boundary.
+ * If no value is available, fall back to the static stale time.
  */
 function readFulfilledStaleAt(
   now: number,
@@ -2718,10 +2708,10 @@ export async function fetchSegmentPrefetchesUsingRuntimeRequest(
     let fulfilledEntries: Array<FulfilledSegmentCacheEntry> | null = null
     let bufferedResponseSize: number | null = null
     let serverDataPromise: Promise<DynamicNavigationFlightResponse>
-    if (
+    const isLegacyFullPrefetch =
       completeness === Completeness.FullyComplete &&
       stage === AppStage.Navigation
-    ) {
+    if (isLegacyFullPrefetch) {
       // Legacy full prefetches are dynamic responses stored in the prefetch cache.
       // They don't carry vary params or other cache metadata, so there's no
       // need to buffer them. Use the incremental version to allow data to be
@@ -2771,7 +2761,11 @@ export async function fetchSegmentPrefetchesUsingRuntimeRequest(
     const serverData = await serverDataPromise
 
     const now = Date.now()
-    const staleAt = await resolveStaleAt(now, serverData.s, response)
+    const staleAt = await resolveStaleAt(
+      now,
+      serverData.s,
+      isLegacyFullPrefetch ? response : undefined
+    )
     const buildId =
       response.headers.get(NEXT_NAV_DEPLOYMENT_ID_HEADER) ?? serverData.b
 
@@ -2782,15 +2776,18 @@ export async function fetchSegmentPrefetchesUsingRuntimeRequest(
     let shellResponse: DynamicNavigationFlightResponse | null = null
     let prefetchStageResponse: DynamicNavigationFlightResponse | null = null
     if (responseChunks !== null) {
+      const stageByteLengths = await resolveStageByteLengths(serverData.a)
       shellResponse = await resolveStageResponse(
         responseChunks,
         serverData,
+        stageByteLengths,
         AppStage.Shell,
         headers
       )
       prefetchStageResponse = await resolveStageResponse(
         responseChunks,
         serverData,
+        stageByteLengths,
         AppStage.Prefetch,
         headers
       )
@@ -3842,16 +3839,8 @@ function getStaleAtFromHeader(now: number, response: RSCResponse): number {
  * yielded value wins) and, if a `response` is given and the iterable yields
  * nothing, falling back to the `Next-Router-Stale-Time` header.
  *
- * The async form is required for the two things `readFulfilledStaleAt` can't
- * do: the header fallback, and reading a legacy full prefetch response — the
- * one response kind that isn't buffered before it's read, so its iterable
- * values must be awaited rather than drained synchronously off their thenable
- * status.
- *
- * Buffered responses (static PPR, runtime prefetch, stage decodes) don't need
- * the async form: segment bundles and the shell-stage decode already read
- * staleTime synchronously via `readFulfilledStaleAt`, and the remaining
- * buffered callers here could be moved to it too.
+ * Only legacy full prefetches use the header. It doesn't reliably reflect
+ * a runtime prerender's stale time.
  */
 export async function resolveStaleAt(
   now: number,
@@ -3925,35 +3914,24 @@ export async function bufferAndWriteNavigationResponse(
       undefined
     )
     isPartial = stripped.isPartial
-    // The stream is fully buffered, so we can read its stale time and stage
-    // byte lengths synchronously. If we can't read the stage byte lengths (an
-    // aborted render errors them, and a cut-off stream leaves them pending),
-    // we treat it as having no shell, and still write the full payload.
     staleAt = readFulfilledStaleAt(now, prefetchResponse.s)
-    const stageByteLengths =
-      prefetchResponse.a !== undefined
-        ? readFulfilledValue(prefetchResponse.a, undefined)
-        : undefined
-    if (stageByteLengths === undefined) {
-      shellResponse = null
-    } else if (stageByteLengths.length === 0) {
-      // The shell is the full response.
-      shellResponse = prefetchResponse
-    } else {
-      shellResponse = await decodeResponsePrefix<NavigationFlightResponse>(
-        [buffer],
-        stageByteLengths[AppStage.Shell],
-        undefined
-      )
-    }
+    shellResponse = await resolveStageResponse(
+      [buffer],
+      prefetchResponse,
+      await resolveStageByteLengths(prefetchResponse.a),
+      AppStage.Shell,
+      undefined
+    )
   } else if (process.env.__NEXT_CACHE_COMPONENTS && !isResponsePartial) {
     prefetchResponse = response
     isPartial = false
     staleAt = await resolveStaleAt(now, response.s)
     if (responseChunks !== null) {
+      const stageByteLengths = await resolveStageByteLengths(response.a)
       shellResponse = await resolveStageResponse(
         responseChunks,
         response,
+        stageByteLengths,
         AppStage.Shell,
         undefined
       )
@@ -3962,6 +3940,7 @@ export async function bufferAndWriteNavigationResponse(
       const prefetchStageResponse = await resolveStageResponse(
         responseChunks,
         response,
+        stageByteLengths,
         AppStage.Prefetch,
         undefined
       )
@@ -4003,11 +3982,25 @@ export async function bufferAndWriteNavigationResponse(
   )
 }
 
+async function resolveStageByteLengths(
+  lengths: NavigationFlightResponse['a']
+): Promise<Array<number> | undefined> {
+  if (lengths === undefined) {
+    return undefined
+  }
+  try {
+    const result = await lengths[Symbol.asyncIterator]().next()
+    return result.done ? undefined : result.value
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Returns a prerender response as it was at the end of the given stage.
  *
- * - If the response has no `a`, it wasn't staged, so we can't cut out the
- *   stage. Returns null.
+ * - If the response wasn't staged or ended before yielding its offsets,
+ *   we can't cut out the stage. Returns null.
  * - If `a` doesn't list the stage, the stage ends at the end of the response.
  *   Returns `flightResponse` itself (callers compare by reference).
  * - Otherwise, decodes the response's bytes up to the stage's offset (see
@@ -4018,15 +4011,13 @@ async function resolveStageResponse<
 >(
   chunks: Array<Uint8Array>,
   flightResponse: T,
+  stageByteLengths: Array<number> | undefined,
   stage: AppStage.Shell | AppStage.Prefetch,
   headers: RequestHeaders | undefined
 ): Promise<T | null> {
-  if (flightResponse.a === undefined) {
-    // The render wasn't staged.
+  if (stageByteLengths === undefined) {
     return null
   }
-
-  const stageByteLengths = await flightResponse.a
   const stageByteLength: number | undefined = stageByteLengths[stage]
   if (stageByteLength === undefined) {
     // The stage is the whole response. Return the response itself instead of

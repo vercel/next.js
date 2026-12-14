@@ -480,7 +480,7 @@ export type InitialRSCPayload = {
    * stageByteLengths - Where each stage ends; see
    * NavigationFlightResponse['a'].
    */
-  a?: Promise<Array<number>>
+  a?: AsyncIterable<Array<number>>
   /** runtimePrefetchStream — Embedded runtime prefetch Flight stream. */
   p?: ReadableStream<Uint8Array>
   /**
@@ -556,10 +556,12 @@ type NavigationFlightResponseBase = {
    * as the shell for every segment. We only decode the prefetch stage's
    * prefix to read its `u`, to find out whether anything up to that point
    * read runtime data. A per-segment prefetch response lists its own
-   * offsets. The row that resolves this list always comes after every
-   * offset, so a prefix reads it as pending, which is fine.
+   * offsets. The iterable yields the list once, after every offset.
+   * If the stream ends before that yield, the offsets are unknown. This
+   * differs from yielding an empty list, which means the shell is the full
+   * response.
    */
-  a?: Promise<Array<number>>
+  a?: AsyncIterable<Array<number>>
   /**
    * Whether rendering this response read runtime data, like cookies or
    * headers. Per-segment prefetch responses always send it, and so do pages

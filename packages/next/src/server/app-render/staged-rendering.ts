@@ -53,6 +53,16 @@ export function isAdvanceableRenderStage(
   return RenderStage.Before < stage && stage <= RenderStage.Dynamic
 }
 
+export function createStageByteLengthsIterable(
+  lengths: Promise<Array<number>>
+): AsyncIterable<Array<number>> {
+  return {
+    async *[Symbol.asyncIterator]() {
+      yield await lengths
+    },
+  }
+}
+
 export enum SyncIOMode {
   /** Sync IO does not error in any stage. */
   Untracked = 1,
