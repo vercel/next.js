@@ -522,6 +522,38 @@ impl TurboTasksBackend {
         task.iter_cell_dependents_keyed().count()
     }
 
+    /// The representation of the hashed keyed dependents (`cell_dependents_keyed`) of a task:
+    /// `"flat"`, `"hashed"` or `"ordered"` (`None` if the task doesn't exist), restoring it if
+    /// needed. Test-only hook.
+    #[doc(hidden)]
+    pub fn keyed_cell_dependents_repr_for_testing(
+        &self,
+        task: TaskId,
+        turbo_tasks: &TurboTasks<TurboTasksBackend>,
+    ) -> Option<&'static str> {
+        let mut ctx = self.execute_context(turbo_tasks);
+        let task = ctx.try_task(task, TaskDataCategory::Data)?;
+        Some(match task.cell_dependents_keyed() {
+            Some(set) if set.is_ordered() => "ordered",
+            Some(set) if set.is_hash_table() => "hashed",
+            _ => "flat",
+        })
+    }
+
+    /// Flattens a task's edge sets (`TaskStorage::shrink_edge_sets`), like the eviction pass does
+    /// for the tasks it keeps in memory. Test-only hook.
+    #[doc(hidden)]
+    pub fn shrink_task_for_testing(
+        &self,
+        task: TaskId,
+        turbo_tasks: &TurboTasks<TurboTasksBackend>,
+    ) {
+        let mut ctx = self.execute_context(turbo_tasks);
+        if let Some(mut task) = ctx.try_task(task, TaskDataCategory::All) {
+            task.typed_mut().shrink_edge_sets();
+        }
+    }
+
     /// The effective aggregation number of a task (`None` if it doesn't exist). `u32::MAX` means
     /// the task is an aggregation root. Test-only hook.
     #[doc(hidden)]
