@@ -34,7 +34,10 @@ use turbo_tasks::{
 };
 
 use crate::{
-    backend::{cell_data::CellData, counter_map::CounterMap},
+    backend::{
+        cell_data::CellData, counter_map::CounterMap,
+        keyed_dependents_lookup::KeyedDependentsLookup,
+    },
     data::{
         ActivenessState, AggregationNumber, CellRef, CollectibleRef, CollectiblesRef, Dirtyness,
         InProgressCellState, InProgressState, LeafDistance, OutputValue, RootType, TransientTask,
@@ -403,6 +406,17 @@ struct TaskStorageSchema {
         drop_on_completion_if_immutable
     )]
     cell_dependents_provisional: AutoSet<(CellRef, CellKey), 1>,
+
+    /// A lookup of `cell_dependents_keyed` by cell and key, built by `update_cell` for a large
+    /// set that didn't change between two sparse keyed updates (transient). Dropped whenever
+    /// `cell_dependents_keyed` changes or the task's data is evicted, see
+    /// [`KeyedDependentsLookup`].
+    #[field(
+        storage = "direct",
+        category = "transient",
+        drop_on_completion_if_immutable
+    )]
+    pub cell_dependents_keyed_lookup: KeyedDependentsLookup,
 
     /// Tasks that depend on collectibles of a specific type from this task: the reverse of
     /// `collectibles_dependencies`. Only added when the reader's forward edge is new, so entries

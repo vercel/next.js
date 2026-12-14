@@ -1581,7 +1581,7 @@ impl<'a> TaskGuard<'a> {
     /// Adds a keyed cell dependent, to `cell_dependents_provisional` for a
     /// [`CellKeyKind::Provisional`] key and to `cell_dependents_keyed` otherwise. The caller
     /// guarantees it is new (a reverse edge is only added when its forward edge is new), so it is
-    /// pushed.
+    /// pushed. Adding to `cell_dependents_keyed` drops its lookup (`cell_dependents_keyed_lookup`).
     ///
     /// [`CellKeyKind::Provisional`]: turbo_tasks::CellKeyKind::Provisional
     pub fn add_keyed_cell_dependent(&mut self, dependent: (CellRef, CellKey)) {
@@ -1589,6 +1589,7 @@ impl<'a> TaskGuard<'a> {
             let _ = self.add_cell_dependents_provisional(dependent);
         } else {
             self.push_cell_dependents_keyed(dependent);
+            self.take_cell_dependents_keyed_lookup();
         }
     }
 
@@ -1597,7 +1598,11 @@ impl<'a> TaskGuard<'a> {
         if dependent.1.is_provisional() {
             self.remove_cell_dependents_provisional(dependent)
         } else {
-            self.remove_cell_dependents_keyed(dependent)
+            let removed = self.remove_cell_dependents_keyed(dependent);
+            if removed {
+                self.take_cell_dependents_keyed_lookup();
+            }
+            removed
         }
     }
 

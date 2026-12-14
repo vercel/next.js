@@ -811,6 +811,12 @@ impl Storage {
                 }
                 match value_evictability {
                     ValueEvictability::Evictable { meta, data } => {
+                        if data {
+                            // The transient lookup of `cell_dependents_keyed` isn't touched by
+                            // `drop_partial`, but the set is dropped (or reduced to its transient
+                            // entries) and later restored, so the lookup would be stale.
+                            task.take_cell_dependents_keyed_lookup();
+                        }
                         match task.drop_partial(data, meta) {
                             DropPartialOutcome::Empty => {
                                 evicted.full += 1;
