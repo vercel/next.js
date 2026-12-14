@@ -271,9 +271,12 @@ impl KeyBase for WriteBuffer<'_> {
     }
 
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        for item in &**self {
-            state.write_u8(*item);
-        }
+        state.write(self);
+    }
+
+    #[inline]
+    fn as_u32_le(&self) -> Option<u32> {
+        <[u8; 4]>::try_from(&**self).ok().map(u32::from_le_bytes)
     }
 }
 

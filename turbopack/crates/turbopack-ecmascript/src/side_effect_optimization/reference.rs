@@ -149,6 +149,7 @@ impl ModuleReference for EcmascriptModulePartReference {
                 _ => ImportUsage::TopLevel,
             },
             export: self.export_usage.clone(),
+            required: false,
         }
     }
 }
@@ -199,7 +200,7 @@ impl EcmascriptModulePartReference {
         }
 
         let export_usage = &this.export_usage;
-        if merged_index.is_some() && matches!(export_usage, ExportUsage::Evaluation) {
+        if merged_index.is_some() && this.is_evaluation_only() {
             // No need to import, the module was already executed and is available in the same scope
             // hoisting group (unless it's a namespace import)
         } else {

@@ -1,12 +1,12 @@
 import path from 'path'
 import targets from '../switchyard/targets.json'
-import { SWITCHYARD_BINARY_ENV, SWITCHYARD_ENV } from './switchyard-env'
+import { SWITCHYARD_BINARY_ENV } from './switchyard-env'
 
 /**
- * Where `next start` gets the switchyard executable when
- * __NEXT_EXPERIMENTAL_SWITCHYARD=1. The launcher only needs a path to a
- * program that speaks the CLI contract in src/server/switchyard/main.go; how that
- * program is produced can change by adding a source here.
+ * Where `next start --experimental-new-server` gets the Switchyard executable.
+ * The launcher only needs a path to a program that speaks the CLI contract in
+ * src/server/switchyard/main.go; how that program is produced can change by
+ * adding a source here.
  *
  *   override  __NEXT_EXPERIMENTAL_SWITCHYARD_BINARY=<path>
  *             (tests, CI, local builds)
@@ -28,7 +28,7 @@ export function findSwitchyardBinary(
   }>
 ): SwitchyardBinary | { error: string } {
   if (input.platform === 'win32') {
-    return { error: `${SWITCHYARD_ENV}=1 is not supported on Windows yet.` }
+    return { error: `Switchyard is not supported on Windows yet.` }
   }
 
   const override = input.env[SWITCHYARD_BINARY_ENV]
@@ -36,7 +36,7 @@ export function findSwitchyardBinary(
     return input.exists(override)
       ? { source: 'override', path: override }
       : {
-          error: `${SWITCHYARD_ENV}=1: ${SWITCHYARD_BINARY_ENV} points at ${override}, which doesn't exist. ${HOW_TO_GET_ONE}`,
+          error: `Switchyard: ${SWITCHYARD_BINARY_ENV} points at ${override}, which doesn't exist. ${HOW_TO_GET_ONE}`,
         }
   }
 
@@ -47,7 +47,7 @@ export function findSwitchyardBinary(
   )
   if (!goarch || !isTarget) {
     return {
-      error: `${SWITCHYARD_ENV}=1 has no switchyard binary for ${input.platform}/${input.arch}. ${HOW_TO_GET_ONE}`,
+      error: `No Switchyard binary is available for ${input.platform}/${input.arch}. ${HOW_TO_GET_ONE}`,
     }
   }
   const bundled = path.join(
@@ -59,6 +59,6 @@ export function findSwitchyardBinary(
   return input.exists(bundled)
     ? { source: 'bundled', path: bundled }
     : {
-        error: `${SWITCHYARD_ENV}=1 needs the switchyard binary for ${input.platform}/${input.arch}, which isn't in this build of next (expected ${bundled}). ${HOW_TO_GET_ONE}`,
+        error: `This build of Next.js is missing the Switchyard binary for ${input.platform}/${input.arch} (expected ${bundled}). ${HOW_TO_GET_ONE}`,
       }
 }

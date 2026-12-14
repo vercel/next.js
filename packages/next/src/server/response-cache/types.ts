@@ -295,6 +295,11 @@ export interface SetIncrementalImageCacheContext {
   route?: never
   fetchCache?: false
   cacheControl?: CacheControl
+  /**
+   * The value is the previous entry kept after a failed revalidation, so its
+   * short retry window must not be raised to `images.minimumCacheTTL`.
+   */
+  isRetainedAfterFailure?: boolean
 }
 
 export interface IncrementalResponseCache {

@@ -220,7 +220,7 @@ To decide whether a component's code should load separately, see [Choosing what 
 
 React 19.3 includes the [`browser`](https://react.dev/reference/react-dom/browser) API. Use `use(browser())` only when a Client Component's first browser render cannot match server-rendered HTML. A `<Suspense>` boundary alone does not disable server rendering; `use(browser())` makes the component suspend on the server.
 
-During prerendering, `use(browser())` suspends to the closest `<Suspense>` boundary. The fallback becomes the component's initial HTML, so crawlers that don't execute JavaScript see the fallback instead of the component. Keep content that should be indexed outside the browser-only boundary. If the client-specific value needs to be visible before React loads, see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration).
+If a Client Component must read a browser API like `window` or `localStorage` during render, call `use(browser())` before that read. On the server, the component suspends at that call, and the closest `<Suspense>` boundary renders its fallback. During prerendering, the fallback becomes the component's initial HTML, so crawlers that don't execute JavaScript see the fallback instead of the component. Keep content that should be indexed outside the browser-only boundary. If the client-specific value needs to be visible before React loads, see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration).
 
 For example, this editor reads a saved draft from `localStorage`:
 
@@ -245,22 +245,29 @@ export default function BrowserOnlyEditor() {
 }
 ```
 
-Then wrap it in a Suspense boundary:
+Then wrap the editor in a Suspense boundary. In a layout, render `{children}` outside that boundary so the child routes can still render on the server:
 
-```jsx filename="app/page.jsx"
+```jsx filename="app/editor/layout.jsx"
 import { Suspense } from 'react'
-import BrowserOnlyEditor from './browser-only-editor'
+import BrowserOnlyEditor from '../browser-only-editor'
 
-export default function Page() {
+export default function EditorLayout({ children }) {
   return (
-    <Suspense fallback={<p>Loading editor…</p>}>
-      <BrowserOnlyEditor />
-    </Suspense>
+    <>
+      <Suspense fallback={<p>Loading editor…</p>}>
+        <BrowserOnlyEditor />
+      </Suspense>
+      {children}
+    </>
   )
 }
 ```
 
 In the browser, `browser()` returns `undefined`, and the editor renders with the saved draft in place of the fallback.
+
+[Instant navigation validation](/docs/app/guides/instant-navigation) runs on the server. If a shared layout wraps `{children}` in a component that calls `use(browser())`, the server renders the fallback and never reaches the child segments. Next.js reports an [unrendered segment](/docs/messages/instant-unrendered-segment).
+
+If you intentionally render the entire subtree only in the browser, [opt each affected segment out of validation](/docs/messages/instant-unrendered-segment#skip-validation-on-the-segment). Setting `instant = false` on the layout alone still allows Next.js to validate navigations between its child pages.
 
 Calling `use(browser())` guards the component's render. The component's module is still imported during prerendering, so code that reads `window` or `document` at the top level of a module, as some third-party libraries do, throws before the component renders.
 

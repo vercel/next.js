@@ -137,8 +137,49 @@ describe('ResponseCache', () => {
           cacheControl: { revalidate: 30, expire: undefined },
         })
       )
+      expect(incrementalCache.set.mock.calls[0][2]).not.toHaveProperty(
+        'isRetainedAfterFailure'
+      )
     }
   )
+
+  it('marks an image retained after a failed revalidation', async () => {
+    const cache = new ResponseCache({ minimalMode: false, route: 'image' })
+    const incrementalCache = mockIncrementalCache()
+    const previous = {
+      value: {
+        kind: CachedRouteKind.IMAGE,
+        buffer: Buffer.from('image'),
+        etag: 'etag',
+        upstreamEtag: 'upstream-etag',
+        extension: 'png',
+      },
+      cacheControl: { revalidate: 14400, expire: undefined },
+      isStale: true,
+    }
+    incrementalCache.get.mockResolvedValue(previous)
+
+    const result = await cache.get(
+      'image-key',
+      async () => {
+        throw new Error('upstream responded 403')
+      },
+      { routeKind: RouteKind.IMAGE, incrementalCache }
+    )
+    expect(result).toMatchObject({ isStale: true, value: previous.value })
+
+    await new Promise((r) => setTimeout(r, 0))
+    expect(incrementalCache.set).toHaveBeenCalledWith(
+      'image-key',
+      previous.value,
+      {
+        kind: IncrementalCacheKind.IMAGE,
+        isFallback: false,
+        cacheControl: { revalidate: 30, expire: undefined },
+        isRetainedAfterFailure: true,
+      }
+    )
+  })
 
   describe('minimal mode LRU population for batched invocations', () => {
     it('should populate LRU for all batched invocationIDs, not just the winner', async () => {

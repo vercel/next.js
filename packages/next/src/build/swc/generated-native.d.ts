@@ -81,6 +81,13 @@ export declare function endpointClientChangedSubscribe(
   func: (err: Error, value: TurbopackResult<undefined>) => void
 ): { __napiType: 'RootTask' }
 
+export declare function endpointLazyChangedSubscribe(
+  endpoint: { __napiType: 'Endpoint' },
+  server: boolean,
+  key: RcStr,
+  func: (err: Error, value: TurbopackResult<undefined>) => void
+): { __napiType: 'RootTask' }
+
 export declare function endpointServerChangedSubscribe(
   endpoint: { __napiType: 'Endpoint' },
   issues: boolean,
@@ -255,7 +262,7 @@ export interface NapiCodeFrameOptions {
   highlightCode?: boolean
   /** Optional message to display with the code frame */
   message?: string
-  /** Language hint for keyword highlighting: "javascript" (default) or "css" */
+  /** Language hint for keyword highlighting: "javascript" (default), "css", or "go" */
   language?: string
 }
 

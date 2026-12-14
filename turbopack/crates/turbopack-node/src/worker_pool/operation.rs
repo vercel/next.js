@@ -1,6 +1,7 @@
 use std::{
     process::ExitStatus,
     sync::{Arc, LazyLock},
+    time::Duration,
 };
 
 use anyhow::{Context, Result};
@@ -15,9 +16,9 @@ use turbo_rcstr::RcStr;
 
 use crate::{
     evaluate::Operation,
-    pool_stats::AcquiredPermits,
+    worker_permits::OperationPermits,
     worker_pool::worker_thread,
-    worker_pool_state::{PoolRegistry, PoolState},
+    worker_pool_state::{PoolState, PoolWorker},
 };
 
 /// A bidirectional message channel using unbounded mpsc.
@@ -80,27 +81,7 @@ pub(super) struct WorkerPoolOperation {
     task_routed_channel: Mutex<FxHashMap<u32, Arc<MessageChannel<Bytes>>>>,
 }
 
-/// The states of all live worker-thread pools. Each `WorkerThreadPool` registers its own state
-/// when it is created and unregisters it when it is dropped.
-pub(super) static WORKER_POOLS: PoolRegistry<Arc<WorkerOptions>> = PoolRegistry::new();
-
 impl WorkerPoolOperation {
-    pub(super) fn scale_down(&self) -> Result<()> {
-        self.terminate_workers(WORKER_POOLS.reduce_to(1))
-    }
-
-    pub(super) fn scale_zero(&self) -> Result<()> {
-        self.terminate_workers(WORKER_POOLS.reduce_to(0))
-    }
-
-    fn terminate_workers(&self, workers: Vec<(Arc<WorkerOptions>, u32)>) -> Result<()> {
-        workers
-            .into_iter()
-            .map(|(worker_options, worker_id)| self.terminate_worker(worker_options, worker_id))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(())
-    }
-
     fn terminate_worker(&self, worker_options: Arc<WorkerOptions>, worker_id: u32) -> Result<()> {
         self.remove_worker_channel(worker_id);
         worker_thread::terminate_worker(worker_options, worker_id);
@@ -125,11 +106,15 @@ impl WorkerPoolOperation {
     }
 
     pub(super) fn send_task_message(&self, message: TaskMessage) -> Result<()> {
-        let channel = {
-            let mut map = self.task_routed_channel.lock();
-            map.entry(message.task_id)
-                .or_insert_with(|| Arc::new(MessageChannel::unbounded()))
-                .clone()
+        let Some(channel) = self
+            .task_routed_channel
+            .lock()
+            .get(&message.task_id)
+            .cloned()
+        else {
+            // The task already completed or was cancelled and its channel was dropped.
+            // Drop late messages rather than recreating an unread channel entry.
+            return Ok(());
         };
         channel
             .send_sync(message.data)
@@ -144,7 +129,7 @@ pub(super) fn terminate_worker(worker_options: Arc<WorkerOptions>, worker_id: u3
     WORKER_POOL_OPERATION.terminate_worker(worker_options, worker_id)
 }
 
-/// [`TerminateWorker`](crate::worker_pool_state::TerminateWorker) for [`WORKER_POOLS`].
+/// [`TerminateWorker`](crate::worker_pool_state::TerminateWorker) for pool states.
 pub(super) fn terminate_pool_worker(worker_options: &Arc<WorkerOptions>, worker_id: u32) {
     // Terminating a worker never fails.
     let _ = terminate_worker(worker_options.clone(), worker_id);
@@ -215,17 +200,25 @@ impl Drop for TaskChannels {
 pub(super) struct WorkerOperation {
     pub(super) worker_options: Arc<WorkerOptions>,
     pub(super) worker_id: u32,
+    /// The time the worker spent in operations before this one.
+    pub(super) invested: Duration,
     pub(super) state: Arc<PoolState>,
-    pub(super) on_drop: Option<Box<dyn FnOnce(u32) + Send + Sync>>,
-    pub(super) _permits: AcquiredPermits,
+    pub(super) on_drop: Option<Box<dyn FnOnce(PoolWorker) + Send + Sync>>,
+    /// Released after the worker is returned to the pool.
+    pub(super) permits: OperationPermits,
     /// Pre-allocated channels for this task
     pub(super) channels: TaskChannels,
 }
 
 impl Drop for WorkerOperation {
     fn drop(&mut self) {
+        // Records the operation in the pool's stats, even if the worker isn't reused.
+        let elapsed = self.permits.finish();
         if let Some(on_drop) = self.on_drop.take() {
-            on_drop(self.worker_id);
+            on_drop(PoolWorker {
+                invested: self.invested + elapsed,
+                id: self.worker_id,
+            });
         }
         // TaskChannels handles its own cleanup in its Drop impl
     }
