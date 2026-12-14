@@ -67,7 +67,7 @@ impl CompletionWithTimestamps {
     /// a change is only unnoticed if it happened before the tracking started, and it can't have
     /// happened after the (rounded up) modification time.
     ///
-    /// The modification time is extended by [`MTIME_CLOCK_SLACK_NS`] to account for coarse file
+    /// The modification time is extended by a small slack (10ms) to account for coarse file
     /// system clocks. The tracking start isn't, so a reader that started after the tracking (e.g.
     /// a re-run) is never affected.
     pub fn latest_untracked_change(&self) -> Option<u64> {
