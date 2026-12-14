@@ -15,7 +15,7 @@ it('imports a huge JSON file', () => {
 
 it('parses a huge JSON file with `JSON.parse`', () => {
   // Parsing a string is faster than evaluating a large object literal.
-  expect(moduleCode('huge.json.[json].cjs')).toContain('JSON.parse(')
+  expect(moduleCode('huge.json')).toContain('JSON.parse(')
 })
 
 it('throws when importing an invalid JSON file', async () => {

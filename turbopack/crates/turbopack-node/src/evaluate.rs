@@ -23,7 +23,7 @@ use turbopack_core::{
     context::AssetContext,
     file_source::FileSource,
     ident::AssetIdent,
-    issue::{Issue, IssueExt, IssueSeverity, IssueSource, IssueStage, StyledString},
+    issue::{Issue, IssueExt, IssueSource, IssueStage, StyledString},
     module::Module,
     module_graph::{
         GraphEntries, ModuleGraph,
@@ -32,6 +32,7 @@ use turbopack_core::{
     output::{OutputAsset, OutputAssets},
     reference_type::{InnerAssets, ReferenceType},
     source::Source,
+    source_map::{GenerateSourceMap, SourceMapType},
     virtual_source::VirtualSource,
 };
 
@@ -77,6 +78,9 @@ pub enum EvaluateArg {
         source: ResolvedVc<Box<dyn Source>>,
         encoding: SourceContentEncoding,
     },
+    /// The full source map of `source`, parsed as JSON, or `null` when it has none. Read together
+    /// with [`EvaluateArg::SourceContent`] so that the map matches the content.
+    SourceMap(ResolvedVc<Box<dyn Source>>),
 }
 
 impl EvaluateArg {
@@ -104,6 +108,17 @@ impl EvaluateArg {
                             ),
                         ))))
                     }
+                }
+            }
+            Self::SourceMap(source) => {
+                let Some(generator) =
+                    ResolvedVc::try_sidecast::<Box<dyn GenerateSourceMap>>(*source)
+                else {
+                    return Ok(Some(JsonValue::Null));
+                };
+                match &*generator.generate_source_map(SourceMapType::Full).await? {
+                    FileContent::Content(file) => serde_json::from_str(&file.content().to_str()?)?,
+                    FileContent::NotFound => JsonValue::Null,
                 }
             }
             Self::Path(path) => {
@@ -177,10 +192,23 @@ enum EvalJavaScriptOutgoingMessage<'a> {
 #[derive(Deserialize, Debug)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum EvalJavaScriptIncomingMessage {
-    Info { data: JsonValue },
-    Request { id: u64, data: JsonValue },
-    End { data: Option<String> },
+    Info {
+        data: JsonValue,
+    },
+    Request {
+        id: u64,
+        data: JsonValue,
+    },
+    End {
+        data: Option<String>,
+    },
     Error(StructuredError),
+    /// Sent by a worker thread that is about to exit (e.g. a loader called
+    /// `process.exit()`). Child processes report this by closing the IPC
+    /// connection instead.
+    Crash {
+        message: String,
+    },
 }
 
 #[cfg(all(test, feature = "process_pool", not(target_family = "wasm")))]
@@ -425,34 +453,30 @@ async fn common_node_env(env: Vc<Box<dyn ProcessEnv>>) -> Result<Vc<EnvMap>> {
     Ok(Vc::cell(filtered.into()))
 }
 
-/// A Node.js process could not connect back to us over the loopback interface.
+/// The worker an operation was running on exited, or was terminated, before the operation
+/// finished.
 ///
-/// Backends return this when acquiring a worker operation so that it can be
-/// reported as an actionable issue. This is not a bug in the evaluated code and
-/// retrying will not help, it usually means a sandbox blocks local networking.
+/// Before the evaluate message was sent to the worker, nothing reached it, so [`custom_evaluate`]
+/// retries the operation on another worker. Afterwards the evaluated code may already have run
+/// partly, so the operation is not replayed: it fails with an issue instead.
 #[derive(Debug)]
-pub(crate) struct NodeJsConnectError {
-    /// The error output of the child process, which contains the reason the
-    /// connection failed.
-    pub(crate) stderr: String,
-}
+pub(crate) struct WorkerExitedError;
 
-impl std::fmt::Display for NodeJsConnectError {
+impl std::fmt::Display for WorkerExitedError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "The Node.js child process could not connect to the parent process\n{}",
-            self.stderr
+            "The worker thread exited, or was terminated, before the task finished"
         )
     }
 }
 
-impl std::error::Error for NodeJsConnectError {}
+impl std::error::Error for WorkerExitedError {}
 
-impl NodeJsConnectError {
-    /// Finds a [`NodeJsConnectError`] anywhere in the cause chain of `err`.
-    fn find(err: &anyhow::Error) -> Option<&Self> {
-        err.chain().find_map(|cause| cause.downcast_ref::<Self>())
+impl WorkerExitedError {
+    /// Whether there is a [`WorkerExitedError`] anywhere in the cause chain of `err`.
+    fn is_in(err: &anyhow::Error) -> bool {
+        err.chain().any(|cause| cause.is::<Self>())
     }
 }
 
@@ -467,8 +491,9 @@ impl futures_retry::ErrorHandler<anyhow::Error> for PoolErrorHandler {
     type OutError = anyhow::Error;
 
     fn handle(&mut self, attempt: usize, err: anyhow::Error) -> RetryPolicy<Self::OutError> {
-        // A process that cannot connect to us will not be able to on a retry either.
-        if attempt >= MAX_ATTEMPTS || NodeJsConnectError::find(&err).is_some() {
+        // A worker that exited is retried too: this only handles errors from before the evaluate
+        // message was sent, so nothing reached that worker.
+        if attempt >= MAX_ATTEMPTS {
             RetryPolicy::ForwardError(err)
         } else if attempt >= MAX_FAST_ATTEMPTS {
             RetryPolicy::WaitRetry(Duration::from_secs(1))
@@ -490,8 +515,6 @@ pub(crate) trait EvaluateContext {
     }
     fn args(&self) -> &[EvaluateArg];
     fn cwd(&self) -> Vc<FileSystemPath>;
-    /// The source that issues about this evaluation are attributed to.
-    fn context_source_for_issue(&self) -> ResolvedVc<Box<dyn Source>>;
     fn emit_error(
         &self,
         error: StructuredError,
@@ -551,49 +574,34 @@ pub(crate) async fn custom_evaluate(
     // worker. So we retry picking workers from the pools until we succeed
     // sending the job.
 
-    let operation = FutureRetry::new(
-        async || {
-            let mut operation = pool.operation().await?;
-            operation
-                .send(Bytes::from(serde_json::to_vec(
-                    &EvalJavaScriptOutgoingMessage::Evaluate { args },
-                )?))
-                .await?;
-            Ok(operation)
-        },
+    let evaluate_message = Bytes::from(serde_json::to_vec(
+        &EvalJavaScriptOutgoingMessage::Evaluate { args },
+    )?);
+    let evaluation = FutureRetry::new(
+        async || start_evaluation(pool.operation().await?, evaluate_message.clone()).await,
         PoolErrorHandler,
     )
     .await;
-    let mut operation = match operation {
-        Ok((operation, _)) => operation,
+    let mut evaluation = match evaluation {
+        Ok((evaluation, _)) => evaluation,
         Err((err, _)) => {
-            if let Some(connect_error) = NodeJsConnectError::find(&err) {
-                NodeJsConnectIssue {
-                    source: IssueSource::from_source_only(
-                        evaluate_context.context_source_for_issue(),
-                    ),
-                    crash_context: evaluate_context.crash_context_prefix(),
-                    // Connection errors happen first thing on startup, so we shouldn't be too
-                    // worried about this being overly long.
-                    stderr: connect_error.stderr.as_str().trim().into(),
-                }
-                .resolved_cell()
-                .emit();
+            if WorkerExitedError::is_in(&err) {
+                // The attempts ran out, and the last one got a worker that exited before the
+                // evaluate message reached it. Fail like an operation whose worker exits while it
+                // runs.
+                emit_operation_failure(&evaluate_context, &err, &pool).await?;
                 return Ok(Vc::cell(None));
             }
             return Err(err);
         }
     };
 
-    // The evaluation sent an initial intermediate value without completing. We'll
-    // need to spawn a new thread to continually pull data out of the process,
-    // and ferry that along.
-    let result = pull_operation(&mut operation, &pool, &evaluate_context, &mut state).await?;
+    let result = pull_operation(&mut evaluation, &pool, &evaluate_context, &mut state).await?;
 
     evaluate_context.finish(state, &pool).await?;
 
     if kill {
-        operation.wait_or_kill().await?;
+        evaluation.operation.wait_or_kill().await?;
     }
 
     Ok(Vc::cell(result.map(RcStr::from)))
@@ -739,10 +747,120 @@ pub async fn evaluate(
     .await
 }
 
+/// Emits an issue for a Node.js process or worker thread that stopped before
+/// sending a response, with whatever diagnostic context is available.
+async fn emit_crash<T: EvaluateContext>(
+    evaluate_context: &T,
+    pool: &EvaluatePool,
+    reason: &str,
+) -> Result<()> {
+    emit_stopped(evaluate_context, pool, "Node.js subprocess crashed", reason).await
+}
+
+/// Reports an operation whose Node.js subprocess crashed or whose worker thread exited (or that
+/// failed with some other IPC error) before it sent a response. Converts it into a synthesized
+/// issue with whatever diagnostic context the pool managed to capture, so the user sees a real
+/// error message instead of an internal turbo-tasks execution-failed cascade.
+async fn emit_operation_failure<T: EvaluateContext>(
+    evaluate_context: &T,
+    err: &anyhow::Error,
+    pool: &EvaluatePool,
+) -> Result<()> {
+    let runtime = if WorkerExitedError::is_in(err) {
+        "Node.js worker thread exited"
+    } else {
+        "Node.js subprocess crashed"
+    };
+    emit_stopped(
+        evaluate_context,
+        pool,
+        runtime,
+        &PrettyPrintError(err).to_string(),
+    )
+    .await
+}
+
+/// Emits the issue for [`emit_crash`] and [`emit_operation_failure`]: `{runtime} while evaluating
+/// …: {reason}`.
+async fn emit_stopped<T: EvaluateContext>(
+    evaluate_context: &T,
+    pool: &EvaluatePool,
+    runtime: &str,
+    reason: &str,
+) -> Result<()> {
+    let message = match evaluate_context.crash_context_prefix() {
+        Some(prefix) => format!("{runtime} while evaluating {prefix}: {reason}"),
+        None => format!("{runtime} while evaluating: {reason}"),
+    };
+    let synthetic = StructuredError::from_message("Error".to_string(), message);
+    evaluate_context.emit_error(synthetic, pool).await
+}
+
+/// The outcome of [`send_reply`].
+#[derive(Debug)]
+enum ReplySent {
+    Sent,
+    /// The worker exited, so the reply couldn't be sent.
+    WorkerExited(anyhow::Error),
+}
+
+/// Sends the reply to a request from the evaluated code. Other send errors than a
+/// [`WorkerExitedError`] are returned as errors.
+async fn send_reply(operation: &mut dyn Operation, reply: Bytes) -> Result<ReplySent> {
+    match operation.send(reply).await {
+        Ok(()) => Ok(ReplySent::Sent),
+        Err(err) if WorkerExitedError::is_in(&err) => Ok(ReplySent::WorkerExited(err)),
+        Err(err) => Err(err),
+    }
+}
+
+/// An evaluation that is being sent to a worker, or that runs in it. Unless the worker's evaluation
+/// ended, the worker isn't reused once this is dropped: it could have received part of the evaluate
+/// message, still be running the evaluation, or wait for the reply to a request, and later
+/// evaluations sent to it would wait behind it or receive its messages.
+pub(crate) struct EvaluationInFlight {
+    operation: Box<dyn Operation>,
+    /// Whether the worker's reuse was decided: its evaluation ended, or its reuse was disallowed.
+    settled: bool,
+}
+
+impl EvaluationInFlight {
+    /// Disallows the reuse of the worker.
+    fn discard(&mut self) {
+        self.operation.disallow_reuse();
+        self.settled = true;
+    }
+}
+
+impl Drop for EvaluationInFlight {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.operation.disallow_reuse();
+        }
+    }
+}
+
+/// Sends the evaluate message to the operation's worker.
+pub(crate) async fn start_evaluation(
+    operation: Box<dyn Operation>,
+    evaluate_message: Bytes,
+) -> Result<EvaluationInFlight> {
+    let mut evaluation = EvaluationInFlight {
+        operation,
+        settled: false,
+    };
+    evaluation.operation.send(evaluate_message).await?;
+    Ok(evaluation)
+}
+
 /// Repeatedly pulls from the Operation until we receive a
 /// value/error/end.
-async fn pull_operation<T: EvaluateContext>(
-    operation: &mut Box<dyn Operation>,
+///
+/// The worker is reused when it sent the end of its evaluation. After an error or a crash, its
+/// reuse is disallowed. When this returns an error or is canceled, the worker isn't reused once the
+/// evaluation is dropped.
+pub(crate) async fn pull_operation<T: EvaluateContext>(
+    evaluation: &mut EvaluationInFlight,
     pool: &EvaluatePool,
     evaluate_context: &T,
     state: &mut T::State,
@@ -750,30 +868,12 @@ async fn pull_operation<T: EvaluateContext>(
     let _guard = duration_span!("Node.js evaluation", blocking = false);
 
     loop {
-        let recv_result = operation.recv().await;
+        let recv_result = evaluation.operation.recv().await;
         let bytes = match recv_result {
             Ok(bytes) => bytes,
             Err(err) => {
-                // The Node.js subprocess crashed (or some other IPC failure
-                // closed the connection) before sending a response. Convert
-                // this into a synthesized issue with whatever diagnostic
-                // context the pool managed to capture, so the user sees a
-                // real error message instead of an internal turbo-tasks
-                // execution-failed cascade.
-                let message = match evaluate_context.crash_context_prefix() {
-                    Some(prefix) => format!(
-                        "Node.js subprocess crashed while evaluating {}: {}",
-                        prefix,
-                        PrettyPrintError(&err)
-                    ),
-                    None => format!(
-                        "Node.js subprocess crashed while evaluating: {}",
-                        PrettyPrintError(&err)
-                    ),
-                };
-                let synthetic = StructuredError::from_message("Error".to_string(), message);
-                evaluate_context.emit_error(synthetic, pool).await?;
-                operation.disallow_reuse();
+                emit_operation_failure(evaluate_context, &err, pool).await?;
+                evaluation.discard();
                 return Ok(None);
             }
         };
@@ -783,43 +883,48 @@ async fn pull_operation<T: EvaluateContext>(
             EvalJavaScriptIncomingMessage::Error(error) => {
                 evaluate_context.emit_error(error, pool).await?;
                 // Do not reuse the process in case of error
-                operation.disallow_reuse();
+                evaluation.discard();
                 // Issue emitted, we want to break but don't want to return an error
                 return Ok(None);
             }
-            EvalJavaScriptIncomingMessage::End { data } => return Ok(data),
+            EvalJavaScriptIncomingMessage::Crash { message } => {
+                emit_crash(evaluate_context, pool, &message).await?;
+                evaluation.discard();
+                return Ok(None);
+            }
+            EvalJavaScriptIncomingMessage::End { data } => {
+                evaluation.settled = true;
+                return Ok(data);
+            }
             EvalJavaScriptIncomingMessage::Info { data } => {
                 evaluate_context
                     .info(state, serde_json::from_value(data)?, pool)
                     .await?;
             }
             EvalJavaScriptIncomingMessage::Request { id, data } => {
-                match evaluate_context
+                let reply = match evaluate_context
                     .request(state, serde_json::from_value(data)?, pool)
                     .await
                 {
-                    Ok(response) => {
-                        operation
-                            .send(Bytes::from(serde_json::to_vec(
-                                &EvalJavaScriptOutgoingMessage::Result {
-                                    id,
-                                    error: None,
-                                    data: Some(serde_json::to_value(response)?),
-                                },
-                            )?))
-                            .await?;
-                    }
-                    Err(e) => {
-                        operation
-                            .send(Bytes::from(serde_json::to_vec(
-                                &EvalJavaScriptOutgoingMessage::Result {
-                                    id,
-                                    error: Some(PrettyPrintError(&e).to_string()),
-                                    data: None,
-                                },
-                            )?))
-                            .await?;
-                    }
+                    Ok(response) => EvalJavaScriptOutgoingMessage::Result {
+                        id,
+                        error: None,
+                        data: Some(serde_json::to_value(response)?),
+                    },
+                    Err(e) => EvalJavaScriptOutgoingMessage::Result {
+                        id,
+                        error: Some(PrettyPrintError(&e).to_string()),
+                        data: None,
+                    },
+                };
+                let reply = Bytes::from(serde_json::to_vec(&reply)?);
+                if let ReplySent::WorkerExited(err) =
+                    send_reply(&mut *evaluation.operation, reply).await?
+                {
+                    // The worker exited while we answered its request: fail like a receive.
+                    emit_operation_failure(evaluate_context, &err, pool).await?;
+                    evaluation.discard();
+                    return Ok(None);
                 }
             }
         }
@@ -865,10 +970,6 @@ impl EvaluateContext for BasicEvaluateContext {
 
     fn cwd(&self) -> Vc<turbo_tasks_fs::FileSystemPath> {
         self.cwd.clone().cell()
-    }
-
-    fn context_source_for_issue(&self) -> ResolvedVc<Box<dyn Source>> {
-        self.context_source_for_issue
     }
 
     fn keep_alive(&self) -> bool {
@@ -964,75 +1065,169 @@ impl Issue for EvaluationIssue {
     }
 }
 
-/// Node.js child processes could not connect back to the parent process, which
-/// makes it impossible to run any Node.js code (webpack loaders, PostCSS, ...).
-#[turbo_tasks::value(shared)]
-struct NodeJsConnectIssue {
-    /// The source being transformed when the connection failed. The failure is
-    /// unrelated to its contents, but this tells the user which transform hit it.
-    source: IssueSource,
-    /// What was being evaluated, e.g. the loader chain.
-    crash_context: Option<RcStr>,
-    /// Error output of the child process, describing why the connection failed.
-    stderr: RcStr,
-}
+#[cfg(test)]
+mod tests {
+    use std::{
+        process::ExitStatus,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
 
-#[async_trait]
-#[turbo_tasks::value_impl]
-impl Issue for NodeJsConnectIssue {
-    fn severity(&self) -> IssueSeverity {
-        IssueSeverity::Error
+    use anyhow::{Result, anyhow};
+    use bytes::Bytes;
+    use futures_retry::{ErrorHandler, RetryPolicy};
+
+    use super::{
+        EvalJavaScriptOutgoingMessage, MAX_ATTEMPTS, Operation, PoolErrorHandler, ReplySent,
+        WorkerExitedError, send_reply, start_evaluation,
+    };
+
+    fn worker_exited() -> anyhow::Error {
+        anyhow::Error::new(WorkerExitedError).context("failed to send message to worker")
     }
 
-    async fn title(&self) -> Result<StyledString> {
-        Ok(StyledString::Text(rcstr!(
-            "Node.js worker processes could not connect to Turbopack"
-        )))
+    #[test]
+    fn a_worker_that_exited_before_the_evaluate_message_is_retried() {
+        assert!(matches!(
+            PoolErrorHandler.handle(1, worker_exited()),
+            RetryPolicy::Repeat
+        ));
+        // Like other errors, e.g. a worker that was already broken before it was used.
+        assert!(matches!(
+            PoolErrorHandler.handle(1, anyhow!("the process died before it was used")),
+            RetryPolicy::Repeat
+        ));
     }
 
-    fn stage(&self) -> IssueStage {
-        IssueStage::Transform
-    }
-
-    async fn file_path(&self) -> Result<FileSystemPath> {
-        self.source.file_path().await
-    }
-
-    fn source(&self) -> Option<IssueSource> {
-        Some(self.source)
-    }
-
-    async fn description(&self) -> Result<Option<StyledString>> {
-        let mut first_line = vec![StyledString::Text(rcstr!(
-            "Turbopack is configured to run webpack loaders and PostCSS transforms in child \
-             processes that communicate with it over a loopback TCP connection, but the child \
-             process was unable to connect"
-        ))];
-
-        if let Some(crash_context) = &self.crash_context {
-            first_line.push(StyledString::Text(rcstr!(" while evaluating ")));
-            first_line.push(StyledString::Code(crash_context.clone()));
+    #[test]
+    fn retrying_a_worker_that_exited_is_bounded() {
+        let RetryPolicy::ForwardError(err) = PoolErrorHandler.handle(MAX_ATTEMPTS, worker_exited())
+        else {
+            panic!("the last attempt should forward the error");
         };
-        first_line.push(StyledString::Text(rcstr!(":")));
-        Ok(Some(StyledString::Stack(vec![
-            StyledString::Line(first_line),
-            StyledString::Code(self.stderr.clone()),
-            StyledString::Line(vec![
-                StyledString::Text(rcstr!(
-                    "This is likely caused by a sandbox or firewall that blocks connections. \
-                     Allow local connections, or run this code using worker threads by setting "
-                )),
-                StyledString::Code(rcstr!(
-                    "experimental.turbopackPluginRuntimeStrategy: 'workerThreads'"
-                )),
-                StyledString::Text(rcstr!(" in your Next.js config.")),
-            ]),
-        ])))
+        assert!(WorkerExitedError::is_in(&err));
     }
 
-    fn documentation_link(&self) -> RcStr {
-        rcstr!(
-            "https://nextjs.org/docs/app/api-reference/config/next-config-js/turbopackPluginRuntimeStrategy"
+    /// An operation whose sends fail with the given error, recording the sent messages.
+    struct FailingSend {
+        error: Option<fn() -> anyhow::Error>,
+        sent: Vec<Bytes>,
+    }
+
+    #[async_trait::async_trait]
+    impl Operation for FailingSend {
+        async fn recv(&mut self) -> Result<Bytes> {
+            unreachable!()
+        }
+
+        async fn send(&mut self, data: Bytes) -> Result<()> {
+            match self.error {
+                Some(error) => Err(error()),
+                None => {
+                    self.sent.push(data);
+                    Ok(())
+                }
+            }
+        }
+
+        async fn wait_or_kill(&mut self) -> Result<ExitStatus> {
+            unreachable!()
+        }
+
+        fn disallow_reuse(&mut self) {
+            unreachable!()
+        }
+    }
+
+    fn reply(error: Option<&str>) -> Bytes {
+        Bytes::from(
+            serde_json::to_vec(&EvalJavaScriptOutgoingMessage::Result {
+                id: 1,
+                data: error.is_none().then(|| serde_json::json!("resolved")),
+                error: error.map(str::to_string),
+            })
+            .unwrap(),
         )
+    }
+
+    #[tokio::test]
+    async fn a_reply_to_a_worker_that_exited_reports_the_exit() {
+        // Both the response to a request and its error response.
+        for reply in [reply(None), reply(Some("cannot resolve"))] {
+            let mut operation = FailingSend {
+                error: Some(worker_exited),
+                sent: Vec::new(),
+            };
+            let ReplySent::WorkerExited(err) = send_reply(&mut operation, reply).await.unwrap()
+            else {
+                panic!("the exit should be reported");
+            };
+            assert!(WorkerExitedError::is_in(&err));
+        }
+    }
+
+    #[tokio::test]
+    async fn other_reply_errors_are_returned() {
+        let mut operation = FailingSend {
+            error: Some(|| anyhow!("the process crashed")),
+            sent: Vec::new(),
+        };
+        let err = send_reply(&mut operation, reply(None)).await.unwrap_err();
+        assert!(!WorkerExitedError::is_in(&err));
+    }
+
+    /// An operation whose send never completes, recording whether its worker's reuse was
+    /// disallowed.
+    struct PendingSend {
+        reuse_disallowed: Arc<AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl Operation for PendingSend {
+        async fn recv(&mut self) -> Result<Bytes> {
+            unreachable!()
+        }
+
+        async fn send(&mut self, _data: Bytes) -> Result<()> {
+            std::future::pending().await
+        }
+
+        async fn wait_or_kill(&mut self) -> Result<ExitStatus> {
+            unreachable!()
+        }
+
+        fn disallow_reuse(&mut self) {
+            self.reuse_disallowed.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// When the evaluation is dropped while the evaluate message is sent, the worker could have
+    /// received part of it, so it isn't reused.
+    #[tokio::test]
+    async fn an_evaluation_dropped_while_it_is_sent_disallows_reuse() {
+        let reuse_disallowed = Arc::default();
+        let operation = Box::new(PendingSend {
+            reuse_disallowed: Arc::clone(&reuse_disallowed),
+        });
+        let mut start = Box::pin(start_evaluation(operation, Bytes::new()));
+        assert!(futures::poll!(start.as_mut()).is_pending());
+        assert!(!reuse_disallowed.load(Ordering::SeqCst));
+        drop(start);
+        assert!(reuse_disallowed.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_reply_is_sent() {
+        let mut operation = FailingSend {
+            error: None,
+            sent: Vec::new(),
+        };
+        assert!(matches!(
+            send_reply(&mut operation, reply(None)).await.unwrap(),
+            ReplySent::Sent
+        ));
+        assert_eq!(operation.sent, [reply(None)]);
     }
 }

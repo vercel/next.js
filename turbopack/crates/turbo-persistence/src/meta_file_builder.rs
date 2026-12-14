@@ -10,7 +10,7 @@ use qfilter::Filter;
 use zerocopy::IntoBytes;
 
 use crate::{
-    Compression,
+    Compression, KeyHash,
     meta_file::{EntryHeader, META_FILE_MAGIC},
     shard::ShardBits,
     static_sorted_file_builder::StaticSortedFileBuilderMeta,
@@ -19,6 +19,7 @@ use crate::{
 pub struct MetaFileBuilder<'a> {
     family: u32,
     compression: Compression,
+    key_hash: KeyHash,
     /// The shards the SST files of this meta file were split with.
     shard_bits: ShardBits,
     /// Entries in the meta file, tuples of (sequence_number, StaticSortedFileBuilderMetaResult)
@@ -30,10 +31,16 @@ pub struct MetaFileBuilder<'a> {
 }
 
 impl<'a> MetaFileBuilder<'a> {
-    pub fn new(family: u32, compression: Compression, shard_bits: ShardBits) -> Self {
+    pub fn new(
+        family: u32,
+        compression: Compression,
+        key_hash: KeyHash,
+        shard_bits: ShardBits,
+    ) -> Self {
         Self {
             family,
             compression,
+            key_hash,
             shard_bits,
             entries: Vec::new(),
             obsolete_sst_files: Vec::new(),
@@ -67,6 +74,7 @@ impl<'a> MetaFileBuilder<'a> {
         file.write_u32::<BE>(META_FILE_MAGIC)?; // Magic number
         file.write_u32::<BE>(self.family)?;
         file.write_u8(self.compression as u8)?;
+        file.write_u8(self.key_hash as u8)?;
         file.write_u8(self.shard_bits.get())?;
 
         self.obsolete_sst_files.sort();

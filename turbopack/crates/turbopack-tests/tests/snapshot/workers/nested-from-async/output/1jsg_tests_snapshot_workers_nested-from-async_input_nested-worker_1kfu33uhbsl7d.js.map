@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 3, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/nested-from-async/input/nested-worker.js"],"sourcesContent":["import { asyncOnly } from './async-only.js'\n\nself.postMessage(asyncOnly)\n"],"names":["self","postMessage"],"mappings":";AAAA;;AAEAA,KAAKC,WAAW,CAAC,qOAAS"}}]
+}

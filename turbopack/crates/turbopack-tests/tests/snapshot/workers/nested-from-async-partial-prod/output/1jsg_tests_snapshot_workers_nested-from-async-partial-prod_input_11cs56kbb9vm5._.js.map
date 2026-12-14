@@ -1,0 +1,8 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 3, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/nested-from-async-partial-prod/input/shared.js"],"sourcesContent":["export const shared = 'shared'\n"],"names":["shared"],"mappings":";;;;AAAO,MAAMA,SAAS"}},
+    {"offset": {"line": 11, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/nested-from-async-partial-prod/input/w2.js"],"sourcesContent":["import { shared } from './shared.js'\nimport { w2only } from './w2only.js'\n\nconsole.log(shared, w2only)\nimport('./a.js')\n"],"names":["console","log"],"mappings":";AAAA;AACA;;;AAEAA,QAAQC,GAAG,CAAC,8OAAM,EAAE,8OAAM"}},
+    {"offset": {"line": 21, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/nested-from-async-partial-prod/input/w2only.js"],"sourcesContent":["export const w2only = 'w2only'\n"],"names":["w2only"],"mappings":";;;;AAAO,MAAMA,SAAS"}}]
+}

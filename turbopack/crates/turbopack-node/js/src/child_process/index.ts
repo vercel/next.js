@@ -1,5 +1,6 @@
-import { writeSync } from 'node:fs'
-import { createConnection } from 'node:net'
+import { closeSync, openSync } from 'node:fs'
+import { Socket } from 'node:net'
+import { devNull } from 'node:os'
 import { Writable } from 'node:stream'
 import { structuredError } from '../error'
 import { PacketReader } from './packet-reader'
@@ -12,31 +13,45 @@ export type Ipc<TIncoming, TOutgoing> = {
 }
 
 /**
- * Exit code used when we cannot connect to the parent process, so that it can
- * report an actionable error. Node.js reserves most small exit codes, so this
- * uses `EX_UNAVAILABLE` from sysexits.h.
+ * Names the file descriptor of the channel to the parent.
  *
- * Keep in sync with `CONNECT_FAILED_EXIT_CODE` in `process_pool/mod.rs`.
+ * Keep in sync with `IPC_FD_ENV` in `process_pool/child_channel.rs`.
  */
-const CONNECT_FAILED_EXIT_CODE = 69
+const IPC_FD_ENV = 'TURBOPACK_IPC_FD'
 
-function createIpc<TIncoming, TOutgoing>(
-  port: number
-): Ipc<TIncoming, TOutgoing> {
-  const socket = createConnection({
-    port,
-    host: '127.0.0.1',
-  })
-
-  // If we never connect there is nobody to report errors to, so exit right
-  // away with a dedicated exit code. This must be synchronous: other handlers
-  // (the 'close' handler below, or `sendError` after failed writes) would
-  // otherwise race us and exit with a different code.
-  const onConnectError = (err: Error) => {
-    writeSync(process.stderr.fd, `${err.message}\n`)
-    process.exit(CONNECT_FAILED_EXIT_CODE)
+/**
+ * Opens the bidirectional channel that the parent passes us: a socket pair on
+ * Unix, and a duplex named pipe on Windows (see `process_pool/child_channel.rs`).
+ * Unlike a loopback TCP connection, this works in sandboxes that block local
+ * networking, and is private to this process.
+ */
+function openChannel(): Socket {
+  const fd = Number(process.env[IPC_FD_ENV])
+  // Processes we spawn don't get the channel, so they shouldn't see this.
+  delete process.env[IPC_FD_ENV]
+  if (!Number.isInteger(fd) || fd < 0) {
+    throw new Error(
+      `${IPC_FD_ENV} must be set to the file descriptor of the channel to the parent process`
+    )
   }
-  socket.once('error', onConnectError)
+
+  const socket = new Socket({ fd, readable: true, writable: true })
+
+  if (fd === 0) {
+    // On Windows the channel is our stdin, the only handle we can inherit
+    // besides stdout and stderr. libuv now reads from a private, non-inheritable
+    // duplicate of it, so replace fd 0 with the null device. Processes that
+    // code we run (e.g. a loader) spawns with inherited stdin then get the null
+    // device as well, rather than the channel.
+    closeSync(0)
+    openSync(devNull, 'r')
+  }
+
+  return socket
+}
+
+function createIpc<TIncoming, TOutgoing>(): Ipc<TIncoming, TOutgoing> {
+  const socket = openChannel()
 
   /**
    * A writable stream that writes to the socket.
@@ -58,12 +73,7 @@ function createIpc<TIncoming, TOutgoing>(
   })
 
   const reader = new PacketReader<TIncoming>()
-
-  socket.once('connect', () => {
-    socket.off('error', onConnectError)
-    socket.setNoDelay(true)
-    socket.on('data', (chunk) => reader.push(chunk))
-  })
+  socket.on('data', (chunk) => reader.push(chunk))
   // When the socket is closed, this process is no longer needed.
   // This might happen e. g. when parent process is killed or
   // node.js pool is garbage collected.
@@ -127,9 +137,7 @@ function createIpc<TIncoming, TOutgoing>(
   }
 }
 
-const PORT = process.argv[2]
-
-export const IPC = createIpc<unknown, unknown>(parseInt(PORT, 10))
+export const IPC = createIpc<unknown, unknown>()
 
 process.on('uncaughtException', (err) => {
   IPC.sendError(err)

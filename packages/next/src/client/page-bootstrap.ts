@@ -10,13 +10,31 @@ import {
   assign,
   urlQueryToSearchParams,
 } from '../shared/lib/router/utils/querystring'
-import { HMR_MESSAGE_SENT_TO_BROWSER } from '../server/dev/hot-reloader-types'
+import {
+  HMR_MESSAGE_SENT_TO_BROWSER,
+  type HmrMessageSentToBrowser,
+} from '../server/dev/hot-reloader-types'
 import { RuntimeErrorHandler } from './dev/runtime-error-handler'
 import { REACT_REFRESH_FULL_RELOAD_FROM_ERROR } from './dev/hot-reloader/shared'
 import { performFullReload } from './dev/hot-reloader/pages/hot-reloader-pages'
 import { dispatcher } from 'next/dist/compiled/next-devtools'
 
 export function pageBootstrap(assetPrefix: string) {
+  // Changes announced while the page's scripts are still loading before
+  // hydration finishes would otherwise be dropped. Buffer them until the
+  // router is ready.
+  const earlyMessages: Array<HmrMessageSentToBrowser> = []
+  let handleMessage = (message: HmrMessageSentToBrowser) => {
+    if (
+      message.type === HMR_MESSAGE_SENT_TO_BROWSER.DEV_PAGES_MANIFEST_UPDATE ||
+      message.type === HMR_MESSAGE_SENT_TO_BROWSER.MIDDLEWARE_CHANGES ||
+      message.type === HMR_MESSAGE_SENT_TO_BROWSER.CLIENT_CHANGES ||
+      message.type === HMR_MESSAGE_SENT_TO_BROWSER.SERVER_ONLY_CHANGES
+    ) {
+      earlyMessages.push(message)
+    }
+  }
+  addMessageListener((message) => handleMessage(message))
   connectHMR({ assetPrefix, path: '/_next/hmr' })
 
   return hydrate({ beforeRender: displayContent }).then(() => {
@@ -24,7 +42,95 @@ export function pageBootstrap(assetPrefix: string) {
 
     let reloading = false
 
-    addMessageListener((message) => {
+    // A navigation can fetch a page's data before a change to it, and finish
+    // after the change was announced. A change to the current page is also
+    // deferred while a navigation is in flight. Track the latest change per
+    // page against the change count when the shown data was fetched.
+    let serverChanges = 0
+    const lastServerChangeByPage = new Map<string, number>()
+    const shownServerChangesByPage = new Map<string, number>()
+    let serverChangesAtNavigationStart = 0
+    let routeAtNavigationStart = router.route
+    let activeRefresh: Promise<unknown> | null = null
+
+    function refreshPageData() {
+      console.log('Refreshing page data due to server-side change')
+      dispatcher.buildingIndicatorShow()
+      const clearIndicator = dispatcher.buildingIndicatorHide
+
+      const refresh = router
+        .replace(
+          router.pathname +
+            '?' +
+            String(
+              assign(
+                urlQueryToSearchParams(router.query),
+                new URLSearchParams(location.search)
+              )
+            ),
+          router.asPath,
+          { scroll: false }
+        )
+        .catch(() => {
+          // trigger hard reload when failing to refresh data
+          // to show error overlay properly
+          reloading = true
+          location.reload()
+        })
+        .finally(() => {
+          if (activeRefresh === refresh) activeRefresh = null
+          clearIndicator()
+        })
+      activeRefresh = refresh
+    }
+
+    function refreshIfChangedDuringNavigation() {
+      if (reloading) return
+      if (
+        (lastServerChangeByPage.get(router.pathname) ?? 0) >
+        (shownServerChangesByPage.get(router.pathname) ?? 0)
+      ) {
+        refreshPageData()
+      }
+    }
+
+    router.events.on('routeChangeStart', () => {
+      serverChangesAtNavigationStart = serverChanges
+      routeAtNavigationStart = router.route
+    })
+
+    router.events.on(
+      'routeChangeComplete',
+      (_url: string, { shallow }: { shallow: boolean }) => {
+        activeRefresh = null
+        // Only a same-route shallow navigation skips fetching the page's data;
+        // cross-route navigations ignore `shallow` and fetch fresh data.
+        const isShallow = shallow && router.route === routeAtNavigationStart
+        if (!isShallow) {
+          shownServerChangesByPage.set(
+            router.pathname,
+            serverChangesAtNavigationStart
+          )
+        }
+      }
+    )
+
+    router.events.on('routeChangeError', (err: { cancelled?: boolean }) => {
+      // Clear `activeRefresh` on cancellation so recovery isn't blocked while
+      // the canceled fetch settles. Keep it set on real errors so the refresh's
+      // `.catch` triggers `location.reload()` instead of starting another one.
+      if (err?.cancelled) {
+        activeRefresh = null
+      }
+    })
+
+    router._onNavigationIdle = () => {
+      if (!activeRefresh) {
+        refreshIfChangedDuringNavigation()
+      }
+    }
+
+    handleMessage = (message) => {
       if (reloading) return
 
       switch (message.type) {
@@ -52,6 +158,7 @@ export function pageBootstrap(assetPrefix: string) {
           break
         }
         case HMR_MESSAGE_SENT_TO_BROWSER.MIDDLEWARE_CHANGES: {
+          reloading = true
           return window.location.reload()
         }
         case HMR_MESSAGE_SENT_TO_BROWSER.CLIENT_CHANGES: {
@@ -70,42 +177,35 @@ export function pageBootstrap(assetPrefix: string) {
         case HMR_MESSAGE_SENT_TO_BROWSER.SERVER_ONLY_CHANGES: {
           if (RuntimeErrorHandler.hadRuntimeError) {
             console.warn(REACT_REFRESH_FULL_RELOAD_FROM_ERROR)
+            reloading = true
             performFullReload(null)
+            return
           }
 
           const { pages } = message
+          serverChanges++
+          for (const page of pages) {
+            lastServerChangeByPage.set(page, serverChanges)
+          }
+          // Drop cached and in-flight data promises so navigations starting
+          // after this change fetch fresh data instead of reusing a pre-edit
+          // `sdc` entry and marking it up to date.
+          router.sdc = {}
 
           // Make sure to reload when the dev-overlay is showing for an
           // API route
           // TODO: Fix `__NEXT_PAGE` type
           if (pages.includes(router.query.__NEXT_PAGE as string)) {
+            reloading = true
             return window.location.reload()
           }
 
-          if (!router.clc && pages.includes(router.pathname)) {
-            console.log('Refreshing page data due to server-side change')
-            dispatcher.buildingIndicatorShow()
-            const clearIndicator = dispatcher.buildingIndicatorHide
-
-            router
-              .replace(
-                router.pathname +
-                  '?' +
-                  String(
-                    assign(
-                      urlQueryToSearchParams(router.query),
-                      new URLSearchParams(location.search)
-                    )
-                  ),
-                router.asPath,
-                { scroll: false }
-              )
-              .catch(() => {
-                // trigger hard reload when failing to refresh data
-                // to show error overlay properly
-                location.reload()
-              })
-              .finally(clearIndicator)
+          if (
+            !router._activeNavigations?.size &&
+            !router.clc &&
+            !activeRefresh
+          ) {
+            refreshIfChangedDuringNavigation()
           }
           break
         }
@@ -136,6 +236,25 @@ export function pageBootstrap(assetPrefix: string) {
         default:
           message satisfies never
       }
-    })
+    }
+
+    // Coalesce multiple SERVER_ONLY_CHANGES received before hydration so the
+    // page only refreshes once.
+    const earlyServerOnlyPages = new Set<string>()
+    for (const message of earlyMessages.splice(0)) {
+      if (message.type === HMR_MESSAGE_SENT_TO_BROWSER.SERVER_ONLY_CHANGES) {
+        for (const page of message.pages) {
+          earlyServerOnlyPages.add(page)
+        }
+      } else {
+        handleMessage(message)
+      }
+    }
+    if (earlyServerOnlyPages.size > 0) {
+      handleMessage({
+        type: HMR_MESSAGE_SENT_TO_BROWSER.SERVER_ONLY_CHANGES,
+        pages: Array.from(earlyServerOnlyPages),
+      })
+    }
   })
 }

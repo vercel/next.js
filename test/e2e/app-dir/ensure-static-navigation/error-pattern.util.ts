@@ -25,14 +25,12 @@ export function isErrorPattern(
 ): object is ErrorPattern {
   const keys = ['dev', 'build'] satisfies (keyof ErrorPattern)[]
   for (const key of keys) {
-    if (
-      !(
-        key in object &&
-        object[key] &&
-        typeof object[key] === 'object' &&
-        object[key] instanceof RegExp
-      )
-    ) {
+    if (!(
+      key in object &&
+      object[key] &&
+      typeof object[key] === 'object' &&
+      object[key] instanceof RegExp
+    )) {
       return false
     }
   }
