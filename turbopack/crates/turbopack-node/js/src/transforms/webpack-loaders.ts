@@ -88,24 +88,27 @@ function moduleChildEdges(
   loadedModule: NodeJS.Module,
   filename: string
 ): ModuleChildEdges {
+  const children = loadedModule.children ?? []
   const cached = moduleChildEdgesCache.get(loadedModule)
-  if (cached?.childCount === loadedModule.children.length) return cached
+  if (cached?.childCount === children.length) return cached
   const edges: ModuleChildEdges = {
-    childCount: loadedModule.children.length,
+    childCount: children.length,
     packageManifests: [],
     requests: [],
   }
   const lookupPath = path.dirname(filename)
   const relativeLookupPath = contextRelative(lookupPath)
   const parentPackage = nodeModulesPackage(filename)
-  for (const child of loadedModule.children) {
+  for (const child of children) {
     if (!child.filename) continue
     const childPackage = nodeModulesPackage(child.filename)
     const isPackageChild =
       childPackage !== null &&
       childPackage.root !== parentPackage?.root &&
-      loadedModule.paths.some((modulePath) =>
-        child.filename.startsWith(`${modulePath}${path.sep}`)
+      Boolean(
+        loadedModule.paths?.some((modulePath) =>
+          child.filename.startsWith(`${modulePath}${path.sep}`)
+        )
       )
     let request: string
     if (isPackageChild) {
@@ -259,12 +262,11 @@ const transform = (
     const addBuildDependency = (dependency: string) => {
       if (buildDependencyRequests.has(dependency)) return
       let resolved: string | null = null
-      if (!/[\\/]$/.test(dependency)) {
+      if (!/[\\/]$/.test(dependency) && !dependency.endsWith('.mjs')) {
         try {
           // Node resolution is only used to inspect the runtime cache. Rust tracks the request,
           // classifies filesystem inputs, and reports unresolved dependencies.
           resolved = nodeRequire.resolve(dependency)
-          buildDependencies.add(resolved)
         } catch {}
       }
       buildDependencyRequests.set(dependency, resolved)
@@ -744,6 +746,11 @@ const transform = (
           ipc.sendInfo({ type: 'log', logs: logs })
           logs.length = 0
         }
+        for (const resolved of buildDependencyRequests.values()) {
+          if (resolved && nodeRequire.cache[resolved]) {
+            buildDependencies.add(resolved)
+          }
+        }
         const pendingBuildDependencies = [...buildDependencies]
         const loadedBuildFiles = new Set(buildDependencies)
         const buildModuleRequests = new Map<
@@ -760,7 +767,7 @@ const transform = (
           for (const [key, request] of edges.requests) {
             buildModuleRequests.set(key, request)
           }
-          for (const child of loadedModule.children) {
+          for (const child of loadedModule.children ?? []) {
             if (!child.filename) continue
             if (!buildDependencies.has(child.filename)) {
               buildDependencies.add(child.filename)
