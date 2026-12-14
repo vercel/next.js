@@ -51,6 +51,18 @@ type ErrorsOutput = {
   }[]
 }
 
+type RouteRendering = 'static' | 'partial-prerender' | 'dynamic'
+
+type RouteInfoOutput = {
+  routes?: {
+    pathname: string
+    route: string | null
+    rendering: RouteRendering
+    /** When the dev server recorded it, as an ISO date. */
+    timestamp: string
+  }[]
+}
+
 type RouteResult = {
   route: string
   /** The path requested for a dynamic route. */
@@ -62,6 +74,11 @@ type RouteResult = {
   /** Where the route redirected to. The destination is not checked. */
   redirect?: string
   errors: { name: string; message: string }[]
+  /**
+   * How the page rendered, in the terms of the `next build` route table.
+   * Absent when the dev server could not classify the render.
+   */
+  rendering?: RouteRendering
   /** With `--browser`: what the page warned about in the browser console. */
   warnings?: string[]
 }
@@ -281,6 +298,28 @@ async function checkRoutes(
             ?.result
         : undefined)
     add(owner ? owner.errors : otherErrors, entry)
+  }
+
+  // How each page rendered. It is recorded when validation starts, before the
+  // errors above settle, and only a render of this check counts: an entry from
+  // before the request says nothing about the code as it is now.
+  const { routes: renderings = [] } = await callTool<RouteInfoOutput>(
+    devServerUrl,
+    'get_route_info'
+  )
+  for (const { result, started } of requests) {
+    // A response that failed is not a rendering of the page.
+    if (
+      result.redirect !== undefined ||
+      result.status === null ||
+      result.status >= 500
+    )
+      continue
+    const pathname = (result.path ?? result.route).split(/[?#]/)[0]
+    const entry = renderings.find(
+      (r) => r.pathname === pathname && Date.parse(r.timestamp) >= started
+    )
+    if (entry) result.rendering = entry.rendering
   }
 
   const buildErrors = (errors.buildErrors ?? []).map((e) => e.message)
@@ -719,6 +758,16 @@ function parseUrl(value: string): URL {
 const label = (r: RouteResult) =>
   r.path === undefined ? r.route : `${r.route} (${r.path})`
 
+// The symbols and names of the `next build` route table.
+const RENDERINGS: Record<RouteRendering, string> = {
+  static: '○ Static',
+  'partial-prerender': '◐ Partial Prerender',
+  dynamic: 'ƒ Dynamic',
+}
+
+const rendering = (r: RouteResult) =>
+  r.rendering ? `  ${RENDERINGS[r.rendering]}` : ''
+
 function printResult(result: CheckResult) {
   const line = (mark: string, text: string) => console.log(`${mark} ${text}`)
   console.log(bold('\nnext check'))
@@ -731,10 +780,13 @@ function printResult(result: CheckResult) {
     } else if (r.skipped !== undefined) {
       line(yellow('-'), `${r.route}  skipped, ${r.skipped}`)
     } else if (r.errors.length === 0 && r.status !== null && r.status < 500) {
-      line(green('✓'), `${label(r)}  ${r.status}`)
+      line(green('✓'), `${label(r)}  ${r.status}${rendering(r)}`)
       for (const w of r.warnings ?? []) console.log(`    Warning: ${w}`)
     } else {
-      line(red('✗'), `${label(r)}  ${r.status ?? 'request failed'}`)
+      line(
+        red('✗'),
+        `${label(r)}  ${r.status ?? 'request failed'}${rendering(r)}`
+      )
       for (const e of r.errors) console.log(`    ${e.name}: ${e.message}`)
       for (const w of r.warnings ?? []) console.log(`    Warning: ${w}`)
     }

@@ -1,5 +1,6 @@
 import type { ComponentType, ErrorInfo, JSX, ReactNode } from 'react'
 import { recordServerRuntimeError } from '../mcp/tools/next-instance-error-state'
+import { recordRouteRendering } from '../mcp/tools/route-rendering-state'
 import type { PartialTransportData } from '../../shared/lib/rsc-transport'
 import type { RenderOpts, PreloadCallbacks } from './types'
 import type {
@@ -2927,7 +2928,17 @@ async function renderAppPage(
     !isPrefetchRequest &&
     runtimePrefetchStage === null &&
     !isRouteTreePrefetchRequest
-      ? setIsrStatus
+      ? (pathname: string, isStatic: boolean | undefined) => {
+          setIsrStatus(pathname, isStatic)
+          // The MCP `get_route_info` tool reads the same classification.
+          if (isStatic !== undefined) {
+            recordRouteRendering(
+              pathname,
+              workStore.route,
+              isStatic ? 'static' : 'dynamic'
+            )
+          }
+        }
       : undefined
 
   if (setDevIsrStatus) {
@@ -4923,6 +4934,23 @@ function runDevValidationInBackground(
           if (validationAbortSignal.aborted) {
             logValidationAborted(ctx)
             return
+          }
+
+          // The render validation works from is representative of a
+          // production prerender. When its static stage produced the same
+          // output as the whole render, nothing is left to stream at request
+          // time: the route table of `next build` would call the page static.
+          // The MCP `get_route_info` tool reads this. A render that errored says nothing about how the page renders.
+          if (!devRenderDidError) {
+            recordRouteRendering(
+              ctx.url.pathname,
+              ctx.workStore.route,
+              staticInputs.accumulatedChunks[RenderStage.NavigationStatic]
+                .length <
+                staticInputs.accumulatedChunks[RenderStage.Dynamic].length
+                ? 'partial-prerender'
+                : 'static'
+            )
           }
 
           return runSpan(

@@ -66,13 +66,18 @@ describe('next check', () => {
 
     expect(result.code).toBe(1)
     expect(JSON.parse(result.cliOutput).routes).toEqual([
-      { route: '/streaming', status: 200, errors: [] },
+      {
+        route: '/streaming',
+        status: 200,
+        errors: [],
+        rendering: 'partial-prerender',
+      },
       {
         route: '/throws',
         status: 500,
         errors: [{ name: 'Error', message: 'Thrown while rendering' }],
       },
-      { route: '/blog/hello', status: 200, errors: [] },
+      { route: '/blog/hello', status: 200, errors: [], rendering: 'static' },
     ])
   })
 
@@ -88,7 +93,14 @@ describe('next check', () => {
     expect(JSON.parse(result.cliOutput)).toEqual({
       ok: true,
       devServer: 'running',
-      routes: [{ route: '/streaming', status: 200, errors: [] }],
+      routes: [
+        {
+          route: '/streaming',
+          status: 200,
+          errors: [],
+          rendering: 'partial-prerender',
+        },
+      ],
       buildErrors: [],
       configErrors: [
         expect.objectContaining({
@@ -122,7 +134,12 @@ describe('next check', () => {
 
     expect(result.code).toBe(0)
     expect(JSON.parse(result.cliOutput).routes).toEqual([
-      { route: '/users/1', status: 200, errors: [] },
+      {
+        route: '/users/1',
+        status: 200,
+        errors: [],
+        rendering: 'partial-prerender',
+      },
     ])
   })
 
@@ -208,7 +225,12 @@ describe('next check', () => {
     )
     expect(output.otherErrors).toEqual([])
     expect(output.routes).toEqual([
-      { route: '/streaming', status: 200, errors: [] },
+      {
+        route: '/streaming',
+        status: 200,
+        errors: [],
+        rendering: 'partial-prerender',
+      },
       {
         route: '/rewritten',
         status: 500,
@@ -227,5 +249,24 @@ describe('next check', () => {
       /- \/moved {2}307 redirects to \/streaming, not checked/
     )
     expect(result.cliOutput).not.toMatch(/✓ \/moved/)
+  })
+
+  it('says how each page rendered, as the route table of next build would', async () => {
+    const result = await next.runCommand([
+      'check',
+      '/',
+      '/streaming',
+      '/throws',
+      '--no-browser',
+    ])
+
+    // The whole page is in the static shell.
+    expect(result.cliOutput).toMatch(/✓ \/ {2}200 {2}○ Static/)
+    // A static shell, and content behind Suspense that streams in.
+    expect(result.cliOutput).toMatch(
+      /✓ \/streaming {2}200 {2}◐ Partial Prerender/
+    )
+    // A page that threw did not render: nothing is said about it.
+    expect(result.cliOutput).toMatch(/✗ \/throws {2}500\n/)
   })
 })
