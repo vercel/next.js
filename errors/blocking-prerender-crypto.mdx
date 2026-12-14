@@ -24,11 +24,11 @@ kind: error
 
 During [prerendering](/docs/app/glossary#prerendering), a Server Component called a synchronous [Web Crypto](https://developer.mozilla.org/en-US/docs/Web/API/Crypto) or Node [`crypto`](https://nodejs.org/api/crypto.html) API that produces a random value ([`crypto.randomUUID()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/randomUUID), [`crypto.getRandomValues()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/getRandomValues), [`crypto.randomBytes()`](https://nodejs.org/api/crypto.html#cryptorandombytessize-callback), [`crypto.generateKeyPairSync()`](https://nodejs.org/api/crypto.html#cryptogeneratekeypairsynctype-options)). With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) enabled, a random value captured in the prerendered HTML would be shared across requests.
 
-In development, the overlay reports this as **Blocking Route**. If static prerendering reaches the read during `next build`, the build fails even inside [`<Suspense>`](https://react.dev/reference/react/Suspense).
+`next dev` shows this error as **Blocking Route**. If `next build` reaches the read during static prerendering, the build fails even inside [`<Suspense>`](https://react.dev/reference/react/Suspense). Build-time instant validation can also fail the build if it reaches the read.
 
-With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), the same error can occur even when the build succeeds. [`cookies()`](/docs/app/api-reference/functions/cookies) and [`headers()`](/docs/app/api-reference/functions/headers) suspend during static prerendering, so the build may never reach the read. They can resolve when Next.js prerenders an App Shell or a prefetch, including [`prefetch="navigation"`](/docs/app/api-reference/components/link#prefetch). If the read runs there, it aborts the render and leaves unfinished parts of the route out of the result. Build-time instant validation can also fail the build if it reaches the read.
+[`cookies()`](/docs/app/api-reference/functions/cookies) and [`headers()`](/docs/app/api-reference/functions/headers) suspend during static prerendering, so a build can succeed without reaching a read that follows them.
 
-To compute the value at request time, wrap the component in [`<Suspense>`](https://react.dev/reference/react/Suspense) and [call `await io()` before the read](#generate-on-every-request). This lets the rest of the tree finish prerendering.
+With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), these APIs can resolve while Next.js renders an [App Shell](/docs/app/glossary#app-shell) or during a [per-link prefetch](/docs/app/guides/optimizing-prefetching), including [`prefetch="navigation"`](/docs/app/api-reference/components/link#prefetch). A synchronous read at that point forces Next.js to abort the render, which can leave unfinished parts of the route out of the prefetched content. See the [example with `cookies()`](/docs/app/api-reference/functions/io#synchronous-io-after-request-data).
 
 Other unpredictable APIs ([`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random), [`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now)) have parallel error pages: see [`Math.random()`](/docs/messages/blocking-prerender-random) and [`Date.now()`](/docs/messages/blocking-prerender-current-time). The Client Component case is handled at [Crypto APIs in a Client Component](/docs/messages/blocking-prerender-crypto-client).
 
@@ -108,7 +108,7 @@ export async function RequestId() {
 
 #### Alternative: `await connection()`
 
-Use [`await connection()`](/docs/app/api-reference/functions/connection) to wait for an incoming request under the same parent `<Suspense>` boundary.
+Use [`await connection()`](/docs/app/api-reference/functions/connection) under the same parent `<Suspense>` boundary when calling the function from a cache scope should throw.
 
 ```jsx filename="app/dashboard/request-id.js"
 import { connection } from 'next/server'
@@ -277,7 +277,9 @@ In [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), the error ov
 
 ## Why `instant = false` doesn't clear this error
 
-Setting [`instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) opts the segment out of instant-navigation validation. This can suppress the validation report on client navigations in `next dev`. A direct page load can still report the error. The read can still fail the build during static prerendering or abort a runtime prerender in production.
+Setting [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to `false` opts the segment out of instant-navigation validation. This can hide the report on client navigations in `next dev`. A direct page load can still report the error.
+
+Next.js still checks for synchronous reads during prerendering. A static prerender can fail the build, and a runtime prerender can end early.
 
 ## Related validation errors
 

@@ -3,11 +3,11 @@ title: connection
 description: API Reference for the connection function.
 ---
 
-The `connection()` function defers the code that follows until an incoming request. It throws if called inside a cache scope.
+Call `await connection()` to exclude the code that follows from prerendering and run it at request time.
 
-With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), use [`io()`](/docs/app/api-reference/functions/io) for synchronous reads that a caller may cache. Use `connection()` when calling the code from a cache scope should be an error.
+With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), use [`io()`](/docs/app/api-reference/functions/io) when callers can choose to cache the value. Use `connection()` when a call inside a [`"use cache"`](/docs/app/api-reference/directives/use-cache) or [`"use cache: private"`](/docs/app/api-reference/directives/use-cache-private) scope should throw.
 
-Without Cache Components, use `connection()` to defer code to request time. This example generates a random value for each request:
+The following example generates a random value for each request in an app without Cache Components.
 
 ```tsx filename="app/page.tsx" switcher
 import { connection } from 'next/server'
@@ -41,7 +41,7 @@ async function getRandomValue() {
 
 ### Synchronous database drivers
 
-Synchronous database drivers such as `better-sqlite3` can run queries during prerendering. This example uses `connection()` to defer the query to request time without Cache Components. With Cache Components, use [`io()`](/docs/app/api-reference/functions/io#usage) if the query can run in a cache scope:
+This example uses `connection()` to defer a synchronous `better-sqlite3` query to request time in an app without Cache Components.
 
 ```ts filename="app/lib/data.ts" switcher
 import { connection } from 'next/server'
@@ -86,9 +86,8 @@ function connection(): Promise<void>
 ## Good to know
 
 - `connection` replaces [`unstable_noStore`](/docs/app/api-reference/functions/unstable_noStore) to better align with the future of Next.js.
-- With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), [`cookies()`](/docs/app/api-reference/functions/cookies) and [`headers()`](/docs/app/api-reference/functions/headers) can resolve during runtime prerendering. Use [`io()`](/docs/app/api-reference/functions/io#synchronous-io-after-request-data) before a synchronous read that needs a fresh value at request time.
+- Read [Synchronous IO after request data](/docs/app/api-reference/functions/io#synchronous-io-after-request-data) for an example of deferring a read that follows `cookies()`.
 - With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), place the component that calls `connection()` inside a [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary, either directly or through an ancestor such as a [`loading.js`](/docs/app/api-reference/file-conventions/loading) file. The nearest boundary's fallback is prerendered into the [static shell](/docs/app/glossary#static-shell), and the code after `connection()` runs at request time. Without a boundary, navigations to the route [block instead of being instant](/docs/messages/blocking-prerender-dynamic).
-- Call `connection()` outside [`"use cache"`](/docs/app/api-reference/directives/use-cache) and [`"use cache: private"`](/docs/app/api-reference/directives/use-cache-private) scopes.
 
 ### Version History
 
