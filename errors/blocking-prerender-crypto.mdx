@@ -277,9 +277,9 @@ In [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), the error ov
 
 ## Why `instant = false` doesn't clear this error
 
-Setting [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to `false` opts the segment out of instant-navigation validation. This can hide the report on client navigations in `next dev`. A direct page load can still report the error.
+`next build` still fails if static prerendering reaches the read, regardless of [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant). If a call such as `cookies()` suspends first, the build can succeed without running the read. A production prerender that reaches the read can still abort.
 
-Next.js still checks for synchronous reads during prerendering. A static prerender can fail the build, and a runtime prerender can end early.
+In `next dev`, `instant = false` opts the segment out of instant-navigation validation. This can hide the report on client navigations. A direct page load can still report the error if prerendering reaches the read.
 
 ## Related validation errors
 
