@@ -2,7 +2,7 @@
   "recommendations": [
     // Linting / Formatting
     "rust-lang.rust-analyzer",
-    "esbenp.prettier-vscode",
+    "oxc.oxc-vscode",
     "dbaeumer.vscode-eslint",
     "usernamehw.errorlens",
     "ast-grep.ast-grep-vscode",

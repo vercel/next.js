@@ -177,7 +177,7 @@ async function main() {
     await fs.writeFile(
       packageJsonPath,
       JSON.stringify(manifest, null, 2) +
-        // newline will be added by Prettier
+        // Match the formatter's final newline.
         '\n'
     )
 
