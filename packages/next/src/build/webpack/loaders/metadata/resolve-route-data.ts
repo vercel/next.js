@@ -106,10 +106,11 @@ export function resolveSitemap(data: MetadataRoute.Sitemap): string {
             `<video:player_loc>${video.player_loc}</video:player_loc>`,
           video.duration &&
             `<video:duration>${video.duration}</video:duration>`,
-          video.view_count &&
+          (video.view_count || video.view_count === 0) &&
             `<video:view_count>${video.view_count}</video:view_count>`,
           video.tag && `<video:tag>${video.tag}</video:tag>`,
-          video.rating && `<video:rating>${video.rating}</video:rating>`,
+          (video.rating || video.rating === 0) &&
+            `<video:rating>${video.rating}</video:rating>`,
           video.expiration_date &&
             `<video:expiration_date>${video.expiration_date}</video:expiration_date>`,
           video.publication_date &&
