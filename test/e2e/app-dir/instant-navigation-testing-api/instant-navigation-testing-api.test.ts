@@ -365,29 +365,58 @@ describe('instant-navigation-testing-api', () => {
       '[data-testid="redirect-target-content"]'
     )
 
+    // Read the action response while it passes through the test, before the
+    // browser receives it. The browser discards the body of a response once
+    // the redirect navigates away, so reading it from the page afterwards is
+    // not reliable.
+    const actionResponse = new Promise<{
+      requestCookie: string | undefined
+      headers: Record<string, string>
+      body: string
+    }>((resolve, reject) => {
+      page
+        .route('**/server-action-page', async (route) => {
+          const request = route.request()
+          if (
+            request.method() !== 'POST' ||
+            request.headers()['next-action'] === undefined
+          ) {
+            return route.fallback()
+          }
+          try {
+            const response = await route.fetch()
+            const body = await response.text()
+            resolve({
+              requestCookie: (await request.allHeaders())['cookie'],
+              headers: response.headers(),
+              body,
+            })
+            await route.fulfill({ response, body })
+          } catch (error) {
+            reject(error)
+          }
+        })
+        .catch(reject)
+    })
+
     await instant(page, async () => {
-      const actionResponse = page.waitForResponse(
-        (response) =>
-          response.request().method() === 'POST' &&
-          response.request().headers()['next-action'] !== undefined
-      )
       await page.click('#submit-redirect-action')
 
       const response = await actionResponse
-      expect((await response.request().allHeaders())['cookie']).toContain(
+      expect(response.requestCookie).toContain(
         'next-instant-navigation-testing='
       )
-      expect(response.headers()['x-action-redirect']).toContain(
+      expect(response.headers['x-action-redirect']).toContain(
         '/server-action-page/redirect-target'
       )
-      expect(response.headers()['content-type']).toContain('text/x-component')
+      expect(response.headers['content-type']).toContain('text/x-component')
 
       // The action handler renders the redirect target with a server-side
       // request that forwards the action request's cookies, the instant
       // testing cookie included. That inner request must not be treated as a
       // test render: the action response holds the fully rendered page, with
       // the content that reads the cookie, not only its static shell.
-      expect(await response.text()).toContain(
+      expect(response.body).toContain(
         'Redirect target content (instant cookie: forwarded)'
       )
 
