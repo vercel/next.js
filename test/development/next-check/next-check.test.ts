@@ -32,6 +32,8 @@ describe('next check', () => {
     expect(result.cliOutput).toContain(
       'Next.js encountered uncached data during prerendering'
     )
+    expect(result.cliOutput).toMatch(/app[\\/]blocking[\\/]page\.tsx:\d+:\d+/)
+    expect(result.cliOutput).toContain('Cache Components validation: failed')
     expect(result.cliOutput).toMatch(/✗ \/throws {2}500/)
     expect(result.cliOutput).toContain('Thrown while rendering')
     // A dynamic route is requested with a path from generateStaticParams.
@@ -66,13 +68,21 @@ describe('next check', () => {
 
     expect(result.code).toBe(1)
     expect(JSON.parse(result.cliOutput).routes).toEqual([
-      { route: '/streaming', status: 200, errors: [] },
+      { route: '/streaming', status: 200, errors: [], validation: 'passed' },
       {
         route: '/throws',
         status: 500,
-        errors: [{ name: 'Error', message: 'Thrown while rendering' }],
+        errors: [
+          {
+            name: 'Error',
+            message: 'Thrown while rendering',
+            stack: expect.stringMatching(
+              /app[\\/]throws[\\/]page\.tsx:\d+:\d+/
+            ),
+          },
+        ],
       },
-      { route: '/blog/hello', status: 200, errors: [] },
+      { route: '/blog/hello', status: 200, errors: [], validation: 'passed' },
     ])
   })
 
@@ -88,7 +98,9 @@ describe('next check', () => {
     expect(JSON.parse(result.cliOutput)).toEqual({
       ok: true,
       devServer: 'running',
-      routes: [{ route: '/streaming', status: 200, errors: [] }],
+      routes: [
+        { route: '/streaming', status: 200, errors: [], validation: 'passed' },
+      ],
       buildErrors: [],
       configErrors: [
         expect.objectContaining({
@@ -122,7 +134,7 @@ describe('next check', () => {
 
     expect(result.code).toBe(0)
     expect(JSON.parse(result.cliOutput).routes).toEqual([
-      { route: '/users/1', status: 200, errors: [] },
+      { route: '/users/1', status: 200, errors: [], validation: 'passed' },
     ])
   })
 
@@ -148,7 +160,11 @@ describe('next check', () => {
 
     expect(result.code).toBe(1)
     expect(route('/client-error').errors).toEqual([
-      { name: 'Error', message: 'Thrown in the browser' },
+      expect.objectContaining({
+        name: 'Error',
+        message: 'Thrown in the browser',
+        stack: expect.any(String),
+      }),
     ])
     expect(route('/hydration').errors).toEqual([
       expect.objectContaining({
@@ -162,7 +178,11 @@ describe('next check', () => {
     expect(route('/streaming')).toMatchObject({ errors: [], warnings: [] })
     // A server error is reported once, not again from the browser.
     expect(route('/throws').errors).toEqual([
-      { name: 'Error', message: 'Thrown while rendering' },
+      expect.objectContaining({
+        name: 'Error',
+        message: 'Thrown while rendering',
+        stack: expect.any(String),
+      }),
     ])
     // One browser start per route.
   }, 240_000)
@@ -208,12 +228,52 @@ describe('next check', () => {
     )
     expect(output.otherErrors).toEqual([])
     expect(output.routes).toEqual([
-      { route: '/streaming', status: 200, errors: [] },
+      { route: '/streaming', status: 200, errors: [], validation: 'passed' },
       {
         route: '/rewritten',
         status: 500,
         errors: [
-          expect.objectContaining({ message: 'Thrown while rendering' }),
+          expect.objectContaining({
+            message: 'Thrown while rendering',
+            stack: expect.stringMatching(
+              /app[\\/]throws[\\/]page\.tsx:\d+:\d+/
+            ),
+          }),
+        ],
+      },
+    ])
+  })
+
+  it('reports validation separately for requests to the same path', async () => {
+    const result = await next.runCommand([
+      'check',
+      '/streaming',
+      '/streaming?bypass=1',
+      '/blocking',
+      '--no-browser',
+      '--json',
+    ])
+
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout).routes).toEqual([
+      { route: '/streaming', status: 200, errors: [], validation: 'passed' },
+      {
+        route: '/streaming?bypass=1',
+        status: 200,
+        errors: [],
+        validation: 'skipped',
+      },
+      {
+        route: '/blocking',
+        status: 200,
+        validation: 'failed',
+        errors: [
+          expect.objectContaining({
+            message: expect.stringContaining('encountered uncached data'),
+            stack: expect.stringMatching(
+              /app[\\/]blocking[\\/]page\.tsx:\d+:\d+/
+            ),
+          }),
         ],
       },
     ])
