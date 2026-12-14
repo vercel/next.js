@@ -2285,11 +2285,14 @@ export async function ncc_safe_stable_stringify(task, opts) {
     .target('src/compiled/safe-stable-stringify')
 }
 
+const precompileTasks = [
+  'browser_polyfills',
+  'copy_ncced',
+  'copy_styled_jsx_assets',
+]
+
 export async function precompile(task, opts) {
-  await task.parallel(
-    ['browser_polyfills', 'copy_ncced', 'copy_styled_jsx_assets', 'copy_docs'],
-    opts
-  )
+  await task.parallel([...precompileTasks, 'copy_docs'], opts)
 }
 
 export async function copy_ncced(task) {
@@ -2565,14 +2568,15 @@ export async function switchyard(task, opts) {
   )
 }
 
+const compiledAssets = [
+  'ncc_react_refresh_utils',
+  'ncc_next_font',
+  'capsize_metrics',
+]
+
 export async function compile(task, opts) {
   await task.serial(['next_compile', 'next_bundle'], opts)
-
-  await task.serial([
-    'ncc_react_refresh_utils',
-    'ncc_next_font',
-    'capsize_metrics',
-  ])
+  await task.serial(compiledAssets)
 }
 
 export async function bin(task, opts) {
@@ -2999,7 +3003,22 @@ export async function experimental_testmode(task, opts) {
 }
 
 export async function release(task) {
-  await task.clear('dist').start('build')
+  await task.clear('dist')
+  // MDX conversion is CPU-bound and writes only Markdown and the docs index.
+  // Run it off the Taskr event loop while we prepare the JS and type inputs.
+  await Promise.all([
+    execa(nodeProcess.execPath, [require.resolve('taskr/cli'), 'copy_docs'], {
+      stdio: 'inherit',
+    }),
+    task.start('release_code'),
+  ])
+}
+
+export async function release_code(task) {
+  await task.parallel(precompileTasks)
+  await task.serial(['next_compile', ...compiledAssets])
+  // Both consume the compiled tree, but neither consumes the other's output.
+  await task.parallel(['generate_types', 'next_bundle'])
 }
 
 export async function next_bundle_app_prod_turbo(task, opts) {
