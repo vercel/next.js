@@ -653,6 +653,9 @@ jobs:
         # workflow_dispatch, github.sha is the head commit.
         run: node scripts/create-preview-tarballs.js "${{ github.event.pull_request.head.sha || github.event.after || github.sha }}" "${{ runner.temp }}/preview-tarballs" "${{ vars.PREVIEW_BUILDS_BASE_URL }}"
 
+      - name: Verify Switchyard in preview tarballs
+        run: bash scripts/check-switchyard-tarballs.sh "${{ runner.temp }}/preview-tarballs"
+
       - name: Persist tarballs
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

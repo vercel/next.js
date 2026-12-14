@@ -20,6 +20,8 @@ describe('switchyard standalone', () => {
   const { next } = nextTestSetup({
     // Do not copy the sibling suites' config for their external rewrites.
     files: { app: new FileRef(path.join(__dirname, 'app')) },
+    // Request a fresh install instead of copying links from NEXT_TEST_STARTER.
+    packageJson: { private: true },
     nextConfig: { output: 'standalone', distDir: 'build-output' },
     skipStart: true,
     skipDeployment: true,
@@ -31,12 +33,15 @@ describe('switchyard standalone', () => {
       const name = getSwitchyardBinaryName(platform, arch)!
       const swcPlatform = `${platform}-${arch}${platform === 'linux' ? '-gnu' : ''}`
       const packageDir = path.join(next.testDir, 'node_modules', '@next')
-      const installedBinary = path.join(
-        source === 'bundled'
-          ? path.join(next.testDir, 'node_modules/next/dist/server/switchyard')
-          : path.join(packageDir, `swc-${swcPlatform}`),
+      const bundledBinary = path.join(
+        next.testDir,
+        'node_modules/next/dist/server/switchyard',
         name
       )
+      const installedBinary =
+        source === 'bundled'
+          ? bundledBinary
+          : path.join(packageDir, `swc-${swcPlatform}`, name)
       // Simulate a workspace with an extra platform package installed.
       const otherBinary = path.join(
         packageDir,
@@ -47,10 +52,31 @@ describe('switchyard standalone', () => {
       const isolatedDir = await fs.mkdtemp(
         path.join(os.tmpdir(), 'switchyard-standalone-')
       )
+      const restore: Array<() => Promise<void>> = []
       try {
-        await fs.mkdir(path.dirname(installedBinary), { recursive: true })
+        const root = await fs.realpath(next.testDir)
+        // Move existing files aside rather than writing through hard links.
+        // Hide the bundled binary in the package case so it can't take priority.
+        const files = new Set([bundledBinary, installedBinary, otherBinary])
+        for (const file of files) {
+          let dir = root
+          const relative = path.relative(next.testDir, path.dirname(file))
+          for (const part of relative.split(path.sep)) {
+            dir = path.join(dir, part)
+            await fs.mkdir(dir, { recursive: true })
+            const resolved = await fs.realpath(dir)
+            expect(resolved.startsWith(root + path.sep)).toBe(true)
+          }
+          const backup = path.join(root, `.original-${restore.length}`)
+          try {
+            await fs.rename(file, backup)
+            restore.push(() => fs.rename(backup, file))
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+            restore.push(() => fs.rm(file, { force: true }))
+          }
+        }
         await fs.copyFile(process.env[SWITCHYARD_BINARY_ENV]!, installedBinary)
-        await fs.mkdir(path.dirname(otherBinary), { recursive: true })
         await fs.writeFile(otherBinary, 'not the build platform')
 
         const { exitCode, cliOutput } = await next.build()
@@ -140,9 +166,10 @@ describe('switchyard standalone', () => {
           await killApp(child, 'SIGTERM')
         }
       } finally {
-        await fs.rm(installedBinary, { force: true })
-        await fs.rm(otherBinary, { force: true })
-        await fs.rm(isolatedDir, { force: true, recursive: true })
+        await Promise.all([
+          ...restore.map((reset) => reset()),
+          fs.rm(isolatedDir, { force: true, recursive: true }),
+        ])
       }
     })
   }
