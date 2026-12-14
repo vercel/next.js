@@ -234,7 +234,7 @@ Next.js will generate a link definition in `.next/types` that contains informati
 ```
 {/* prettier-ignore-end */}
 
-Currently, support includes any string literal, including dynamic segments. For non-literal strings, you need to manually cast with `as Route`. The example below shows both `next/link` and `next/navigation` usage:
+Next.js validates route literals, including template literals with dynamic segments. If TypeScript only knows the href as a `string`, you can assert its type with `as Route`.
 
 ```tsx filename="app/example-client.tsx"
 'use client'
@@ -350,106 +350,26 @@ export function Nav() {
 
 #### Query strings with `typedRoutes`
 
-When `typedRoutes` is enabled, query strings (`?key=value`) and hash fragments (`#section`) are supported on typed links and router methods as long as TypeScript can still see the route literal at the call site.
+Typed routes support query strings and hash fragments. If `/foo` is a valid route, the literal `/foo?q=hi#there` is valid too. String concatenation widens the result to `string`, and TypeScript can also widen a template literal returned from a helper. Use `as const` on the returned template literal so `typedRoutes` can still check the pathname.
 
-If a URL is built in a variable or returned from a helper function (for example, using `URLSearchParams` for pagination or encoding a `redirect_url`), TypeScript widens the result to `string`, which `Link` and `router.push` reject under `typedRoutes`.
-
-You can handle runtime-built query strings with `typedRoutes` in a few ways:
-
-**Preserve the template-literal type** with an inline template literal, `as const`, or an explicit template-literal return type. This keeps static route validation on the pathname:
-
-```tsx filename="app/products/pagination.tsx"
-'use client'
-
+```tsx filename="app/products/page.tsx"
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
 
-function buildPageHref(page: number) {
+function pageHref(page: number) {
   const params = new URLSearchParams({ page: String(page) })
-  // Without `as const`, the return type widens to `string` and fails type-checking
   return `/products?${params.toString()}` as const
 }
 
-export function Pagination({
-  page,
-  redirectTo,
-}: {
-  page: number
-  redirectTo: string
-}) {
-  const router = useRouter()
-  const signInHref =
-    `/sign-in?redirect_url=${encodeURIComponent(redirectTo)}` as const
-
-  return (
-    <>
-      <Link href={buildPageHref(page + 1)}>Next page</Link>
-      <button onClick={() => router.push(signInHref)}>Sign in</button>
-    </>
-  )
+export default function ProductsPage() {
+  return <Link href={pageHref(2)}>Next page</Link>
 }
 ```
 
-**Use a query-only string** when updating search params on the current route. Strings starting with `?` or `#` are valid typed routes without needing `usePathname()` or a cast:
+You can also declare the helper's return type explicitly, for example as `` `/products?${string}` ``.
 
-```tsx filename="app/products/sort.tsx"
-'use client'
+To update search params on the current route, use a query-only URL such as `` `?${params.toString()}` ``. See [Updating `searchParams`](/docs/app/api-reference/functions/use-search-params#updating-searchparams) for examples with `Link` and `router.push`.
 
-import Link from 'next/link'
-import { useRouter, useSearchParams } from 'next/navigation'
-
-export function SortControls() {
-  const router = useRouter()
-  const searchParams = useSearchParams()
-
-  function createQuery(sort: string) {
-    const params = new URLSearchParams(searchParams.toString())
-    params.set('sort', sort)
-    return `?${params.toString()}` as const
-  }
-
-  return (
-    <>
-      <button onClick={() => router.push(createQuery('asc'))}>ASC</button>
-      <Link href={createQuery('desc')}>DESC</Link>
-    </>
-  )
-}
-```
-
-**Pass a URL object to `Link`** instead of building a string (supported on `next/link`, not `router.push` or `router.replace`):
-
-```tsx filename="app/products/pagination-link.tsx"
-import Link from 'next/link'
-
-export function NextPageLink({ page }: { page: number }) {
-  return (
-    <Link href={{ pathname: '/products', query: { page: String(page) } }}>
-      Next page
-    </Link>
-  )
-}
-```
-
-**Cast with `as Route`** when the pathname itself is only known as a `string` at runtime (for example, when combining `usePathname()` with a query string):
-
-```tsx filename="app/components/filter-link.tsx"
-'use client'
-
-import type { Route } from 'next'
-import { usePathname, useRouter } from 'next/navigation'
-
-export function FilterButton({ query }: { query: string }) {
-  const pathname = usePathname()
-  const router = useRouter()
-
-  return (
-    <button onClick={() => router.push(`${pathname}?${query}` as Route)}>
-      Apply
-    </button>
-  )
-}
-```
+`Link` also accepts a [URL object](/docs/app/api-reference/components/link#passing-a-url-object). Its `pathname` is typed as a plain `string`, so `typedRoutes` skips pathname validation for that form.
 
 > **How does it work?**
 >
