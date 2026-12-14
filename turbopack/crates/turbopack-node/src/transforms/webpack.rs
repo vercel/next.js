@@ -321,6 +321,24 @@ async fn track_loader_directory_read(path: FileSystemPath, recursive: bool) -> R
     Ok(())
 }
 
+/// Resolves `path`'s realpath while tracking every followed symlink. Marks the task
+/// session-dependent if a symlink leaves the configured roots so its target can't be watched.
+async fn resolve_tracked_realpath(path: &FileSystemPath) -> Result<Option<FileSystemPath>> {
+    let realpath = path.realpath_with_links().await?;
+    for symlink in realpath.symlinks.iter() {
+        symlink.read_link().await?;
+    }
+    match &realpath.path_result {
+        Ok(path) => Ok(Some(path.clone())),
+        Err(error) => {
+            if matches!(error.kind(), RealPathErrorType::Invalid { .. }) {
+                Completion::session_dependent().await?;
+            }
+            Ok(None)
+        }
+    }
+}
+
 // TODO: This creates a task that's keyed on the list of file paths, which might churn through tasks
 // (creating more pressure for task GC).
 #[turbo_tasks::function]
@@ -329,20 +347,22 @@ async fn build_files_changed(
     source: ResolvedVc<Box<dyn Source>>,
 ) -> Result<Vc<Completion>> {
     for path in paths {
-        let entry_type = path.get_type().await?;
-        let supported = match &*entry_type {
-            FileSystemEntryType::File => {
-                path.read().await?;
-                true
-            }
-            FileSystemEntryType::NotFound => {
-                path.read().await?;
-                false
-            }
-            FileSystemEntryType::Directory
-            | FileSystemEntryType::Symlink
-            | FileSystemEntryType::Other
-            | FileSystemEntryType::Error => false,
+        let supported = match resolve_tracked_realpath(&path).await? {
+            Some(path) => match &*path.get_type().await? {
+                FileSystemEntryType::File => {
+                    path.read().await?;
+                    true
+                }
+                FileSystemEntryType::NotFound => {
+                    path.read().await?;
+                    false
+                }
+                FileSystemEntryType::Directory
+                | FileSystemEntryType::Symlink
+                | FileSystemEntryType::Other
+                | FileSystemEntryType::Error => false,
+            },
+            None => false,
         };
         if !supported {
             BuildDependencyIssue {
@@ -420,7 +440,42 @@ async fn build_dependency_requests_changed(
             continue;
         }
         let path = if is_directory {
-            request_path.clone()
+            match &*Request::parse(Pattern::Constant(request.clone())).await? {
+                Request::Module {
+                    module: Pattern::Constant(module),
+                    path: Pattern::Constant(subpath),
+                    ..
+                } => {
+                    // Webpack's directory resolver ignores exports and does not require a module
+                    // entry. Track each candidate so a nearer package invalidates this lookup.
+                    let mut directory = cwd.clone();
+                    let path = loop {
+                        let candidate =
+                            directory.join(&format!("node_modules/{module}{subpath}"))?;
+                        if let Some(path) = resolve_tracked_realpath(&candidate).await?
+                            && matches!(&*path.get_type().await?, FileSystemEntryType::Directory)
+                        {
+                            break Some(path);
+                        }
+                        if directory.is_root() {
+                            break None;
+                        }
+                        directory = directory.parent();
+                    };
+                    let Some(path) = path else {
+                        UnresolvedBuildDependencyIssue {
+                            source: IssueSource::from_source_only(source),
+                            request,
+                            error: None,
+                        }
+                        .resolved_cell()
+                        .emit();
+                        continue;
+                    };
+                    path
+                }
+                _ => request_path.clone(),
+            }
         } else {
             let parsed_request = Request::parse(Pattern::Constant(request.clone()));
             let options = if request.ends_with(".mjs") {
@@ -435,10 +490,7 @@ async fn build_dependency_requests_changed(
                 options,
             );
             let (resolved_source, error) = match resolved.await {
-                Ok(result) => {
-                    assert!(result.primary_sources().count() <= 1);
-                    (result.first_source(), None)
-                }
+                Ok(result) => (result.first_source(), None),
                 Err(error) => (None, Some(format!("{error:#}").into())),
             };
             let Some(resolved_source) = resolved_source else {
