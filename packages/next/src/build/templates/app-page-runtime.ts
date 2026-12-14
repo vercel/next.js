@@ -547,29 +547,23 @@ export function createAppPageEntrypoint({
     // An empty string requests a dynamic render without cached postponed state.
     const hasPostponedState = typeof minimalPostponed === 'string'
 
-    const staticPrefetchDataRoute = prerenderedRoute?.prefetchDataRoute
     const prerenderManifestEntry =
       prerenderedRoute ?? prerenderInfo ?? undefined
     const isEnsureStaticPage =
       prerenderManifestEntry?._isEnsureStaticPage === true
-    const rscPrerenderCompleteness = getRscPrerenderCompleteness(
-      prerenderManifestEntry
-    )
-    const shouldBlockOnPrerender =
-      rscPrerenderCompleteness === 'complete' ||
-      isEnsureStaticPage ||
-      prerenderManifestEntry?.compute === 'blocking'
 
     const isDynamicRSCRequest =
       isPPREnabled &&
       isRSCRequest &&
       !isStaticPrefetchRequest &&
       // In minimal mode, supplied postponed state takes precedence over
-      // `staticPrefetchDataRoute`. The build sets that value when it emits a
+      // `prerenderedRoute?.prefetchDataRoute`. The build sets that value when it emits a
       // complete RSC file. Revalidation can produce a partial result for the
       // same route. The supplied postponed state then requires a dynamic RSC
       // render despite the complete build-time output.
-      (isMinimalMode ? hasPostponedState : !staticPrefetchDataRoute) &&
+      (isMinimalMode
+        ? hasPostponedState
+        : !Boolean(prerenderedRoute?.prefetchDataRoute)) &&
       // Do not serve `ensureStatic = "navigation"` with a dynamic response,
       // (we want to do a blocking prerender instead)
       // TODO(ensure-static): express this in a cleaner way
@@ -1105,8 +1099,6 @@ export function createAppPageEntrypoint({
               durableUseCacheEntries: Boolean(
                 nextConfig.experimental.durableUseCacheEntries
               ),
-              cachedNavigations:
-                nextConfig.experimental.cachedNavigations ?? false,
               clientTraceMetadata:
                 nextConfig.experimental.clientTraceMetadata || [],
               clientParamParsingOrigins:
@@ -1482,7 +1474,7 @@ export function createAppPageEntrypoint({
                         // We don't have a prior entry for this param-specific shell.
                         null,
                         hasResolved,
-                        ctx.waitUntil
+                        { waitUntil: ctx.waitUntil }
                       )
                       if (result !== null && 'error' in result) {
                         throw result.error
@@ -1547,6 +1539,14 @@ export function createAppPageEntrypoint({
               }
             )
 
+            const rscPrerenderCompleteness = getRscPrerenderCompleteness(
+              prerenderManifestEntry
+            )
+            const shouldBlockOnPrerender =
+              rscPrerenderCompleteness === 'complete' ||
+              isEnsureStaticPage ||
+              prerenderManifestEntry?.compute === 'blocking'
+
             // The blocking policy applies when cached output is missing or
             // expired. The response cache coalesces concurrent prerenders for
             // this key.
@@ -1566,7 +1566,7 @@ export function createAppPageEntrypoint({
                   (c) => responseGenerator({ ...c, forceStaticRender: true }),
                   null,
                   hasResolved,
-                  ctx.waitUntil
+                  { waitUntil: ctx.waitUntil }
                 )
               if (result !== null && 'error' in result) {
                 return result
@@ -1651,7 +1651,7 @@ export function createAppPageEntrypoint({
                     // change this request's revalidation mode.
                     null,
                     hasResolved,
-                    ctx.waitUntil
+                    { waitUntil: ctx.waitUntil }
                   )
                   if (result !== null && 'error' in result) {
                     throw result.error
@@ -2170,14 +2170,24 @@ export function createAppPageEntrypoint({
           if (bootstrapScript) result.push(bootstrapScript)
         }
 
-        // Set the build ID header for RSC navigation requests when deploymentId is configured. This
-        // corresponds with maybeAppendBuildIdToRSCPayload in app-render.tsx which omits the build ID
-        // from the RSC payload when deploymentId is set (relying on this header instead). Server
-        // actions are excluded here because action redirect responses get the deployment ID header
-        // from the pre-fetched redirect target (via createRedirectRenderResult in action-handler.ts
-        // which copies headers from the internal RSC fetch).
+        // Set the build ID header for RSC navigation and Server Action responses when deploymentId
+        // is configured. This corresponds with maybeAppendBuildIdToRSCPayload in app-render.tsx which
+        // omits the build ID from the RSC payload when deploymentId is set (relying on this header
+        // instead), so without it the client can't detect that the response came from a different
+        // deployment.
+        // Don't set it on Server Action redirect responses. Their RSC payload is the pre-fetched
+        // redirect target, which may be served by a different deployment (e.g. another zone), and
+        // createRedirectRenderResult in action-handler.ts already copied the target's own header.
+        // A target without deploymentId sends no header and carries its build ID in the payload
+        // instead, which the client falls back to, so stamping this deployment's ID would hide the
+        // mismatch.
         // For static prerenders served from CDN, routes-manifest.json adds a header.
-        if (isRSCRequest && !isPossibleServerAction && deploymentId) {
+        if (
+          deploymentId &&
+          (isPossibleServerAction
+            ? !res.getHeader('x-action-redirect')
+            : isRSCRequest)
+        ) {
           res.setHeader(NEXT_NAV_DEPLOYMENT_ID_HEADER, deploymentId)
         }
 
@@ -2470,17 +2480,18 @@ export function createAppPageEntrypoint({
             // Server Error" page.
             if (routeModule.isDev === true) {
               throw new Error(
-                `The Navigation Inspector was active, but you attempted to load a blocking route. Reload the page to reset the inspector.\n\n` +
-                  `To identify why this route is blocking, refer to the Instant Navigation docs: https://preview.nextjs.org/docs/app/guides/instant-navigation`
+                `This route has no static shell to display while navigations are paused. Next.js has released the pause.\n\n` +
+                  `Reload the page without pausing navigations in the Navigation Inspector. In a Playwright test, open the route outside \`instant()\` from @next/playwright. Check the terminal or browser for details about what blocked the route.\n\n` +
+                  `Learn more: https://nextjs.org/docs/app/guides/instant-navigation#fixing-a-navigation-that-blocks`
               )
             }
 
             const recoveryHtml =
               `<!DOCTYPE html><html><head><meta charSet="utf-8"/></head><body>` +
               `<script>document.cookie="${NEXT_INSTANT_TEST_COOKIE}=; Path=/; Max-Age=0"</script>` +
-              `<p>The Navigation Inspector was active, but you attempted to load a blocking route. Reload the page to reset the inspector.</p>` +
-              `<p>To identify why this route is blocking, refer to the ` +
-              `<a href="https://preview.nextjs.org/docs/app/guides/instant-navigation">Instant Navigation docs</a>.</p>` +
+              `<p>This route has no static shell to display while navigations are paused. Next.js has released the pause. Reload the page to continue.</p>` +
+              `<p>For help finding what blocks the route, see ` +
+              `<a href="https://nextjs.org/docs/app/guides/instant-navigation#fixing-a-navigation-that-blocks">Fixing a navigation that blocks</a>.</p>` +
               `</body></html>`
 
             return sendRenderResult({

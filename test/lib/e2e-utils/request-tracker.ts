@@ -61,10 +61,16 @@ export function createRequestTracker(browser: Playwright) {
     const cleanups: (() => void)[] = []
 
     // Make sure we clean up all event listeners and timers after we're done.
-    responseCtrl.promise.finally(() => {
-      isSettled = true
-      cleanups.forEach((cb) => cb())
-    })
+    // `.finally()` returns a new promise that rejects whenever `responseCtrl`
+    // rejects. Callers observe that rejection through `resultPromise` below, so
+    // swallow it here. Otherwise it is reported as an unhandled rejection,
+    // which Jest attributes to whichever test is running at the time.
+    responseCtrl.promise
+      .finally(() => {
+        isSettled = true
+        cleanups.forEach((cb) => cb())
+      })
+      .catch(() => {})
 
     // Listen for requests that match the criteria.
     const onRequest = async (request: PlaywrightRequest) => {

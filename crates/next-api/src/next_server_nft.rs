@@ -199,6 +199,7 @@ impl Asset for ServerNftJsonAsset {
                     include_mergeable: false,
                     include_traced: true,
                     include_binding_usage: false,
+                    force_activated: false,
                 },
             )],
             None,
@@ -249,6 +250,7 @@ impl Asset for ServerNftJsonAsset {
             nft_json.add(module_path, hash, &content)?;
 
             let contexts_dir = dir.join("vendored/contexts")?;
+            // DETERMINISM: NftJsonBuilder sorts and deduplicates asset locations.
             let DirectoryContent::Entries(contexts_files) = &*contexts_dir.read_dir().await? else {
                 bail!(
                     "Expected contexts directory to be a directory, found: {:?}",
@@ -428,6 +430,7 @@ impl ServerNftJsonAsset {
                     Either::Left(
                         [
                             "next/dist/server/lib/start-server",
+                            "next/dist/server/lib/switchyard",
                             "next/dist/server/next",
                             "next/dist/server/require-hook",
                         ]

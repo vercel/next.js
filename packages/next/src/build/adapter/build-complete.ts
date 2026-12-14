@@ -19,6 +19,7 @@ import {
 import {
   APP_PATHS_MANIFEST,
   AdapterOutputType,
+  PRERENDER_MANIFEST,
   type PHASE_TYPE,
 } from '../../shared/lib/constants'
 import { normalizePagePath } from '../../shared/lib/page-path/normalize-page-path'
@@ -890,7 +891,7 @@ export async function handleBuildComplete({
 
       async function handleTraceFiles(
         entryFilePath: string,
-        type: 'pages' | 'app' | 'proxy'
+        type: 'pages' | 'app' | 'proxy' | 'go-proxy'
       ) {
         const assets: Record<string, string> = {}
         const assetsHashes: Record<string, string> = {}
@@ -900,22 +901,27 @@ export async function handleBuildComplete({
           repoRoot,
           `${entryFilePath}.nft.json`,
           syntheticSymlinks,
-          config.outputHashSalt || ''
+          config.outputHashSalt || '',
+          bundler
         )
-        Object.assign(
-          assets,
-          sharedNodeAssets,
-          type !== 'proxy' ? routeSharedNodeAssets : {},
-          type === 'pages' ? pagesSharedNodeAssets : {},
-          type === 'app' ? appPagesSharedNodeAssets : {}
-        )
-        Object.assign(
-          assetsHashes,
-          sharedNodeAssetsHashes,
-          type !== 'proxy' ? routeSharedNodeAssetsHashes : {},
-          type === 'pages' ? pagesSharedNodeAssetsHashes : {},
-          type === 'app' ? appPagesSharedNodeAssetsHashes : {}
-        )
+        // Go proxies only need their native trace, not Node.js bootstrap or
+        // instrumentation files.
+        if (type !== 'go-proxy') {
+          Object.assign(
+            assets,
+            sharedNodeAssets,
+            type !== 'proxy' ? routeSharedNodeAssets : {},
+            type === 'pages' ? pagesSharedNodeAssets : {},
+            type === 'app' ? appPagesSharedNodeAssets : {}
+          )
+          Object.assign(
+            assetsHashes,
+            sharedNodeAssetsHashes,
+            type !== 'proxy' ? routeSharedNodeAssetsHashes : {},
+            type === 'pages' ? pagesSharedNodeAssetsHashes : {},
+            type === 'app' ? appPagesSharedNodeAssetsHashes : {}
+          )
+        }
         if (entryHash) {
           assetsHashes[path.relative(repoRoot, entryFilePath)] = entryHash
         }
@@ -1263,7 +1269,7 @@ export async function handleBuildComplete({
         )
         const { assets, assetsHashes } = await handleTraceFiles(
           middlewareFile,
-          'proxy'
+          isGoProxy ? 'go-proxy' : 'proxy'
         )
         let filePath = middlewareFile
         let sourcePage = 'middleware'
@@ -1354,6 +1360,18 @@ export async function handleBuildComplete({
       )
 
       if (appPageKeys) {
+        // Adapter builds compile every Go route into one executable that the
+        // adapter invokes with the selected output id on each request, never by
+        // path. Every Go APP_ROUTE output shares its filePath,
+        // and its traced assets are merged so each output lists the same ones.
+        const goRouteOutputs: AdapterOutput['APP_ROUTE'][] = []
+        let goRouteExecutable:
+          | {
+              filePath: string
+              assets: Record<string, string>
+              assetsHashes: Record<string, string>
+            }
+          | undefined
         for (const page of orderAppPageKeysByEntry(appPageKeys)) {
           if (middlewareManifest.functions.hasOwnProperty(page)) {
             continue
@@ -1400,13 +1418,21 @@ export async function handleBuildComplete({
             }
             const descriptor = JSON.parse(
               await fs.readFile(descriptorPath, 'utf8')
-            ) as { executable: string }
+            ) as { executable: string; route: string }
             if (
               typeof descriptor?.executable !== 'string' ||
               path.isAbsolute(descriptor.executable)
             ) {
               throw new InvariantError(
                 `Invalid native route descriptor for ${page}`
+              )
+            }
+            // The shared executable selects a handler by the route ID that
+            // the compiler wrote into the descriptor. It must be the output ID
+            // that adapters send, or the route could never be selected.
+            if (descriptor.route !== normalizedPage) {
+              throw new InvariantError(
+                `Native route ${page} has route ID ${JSON.stringify(descriptor.route)}, expected ${JSON.stringify(normalizedPage)}`
               )
             }
             const executablePath = path.resolve(
@@ -1427,33 +1453,45 @@ export async function handleBuildComplete({
                 'Native route executable is outside server output'
               )
             }
+            const salt = config.outputHashSalt || ''
+            if (!goRouteExecutable) {
+              goRouteExecutable = {
+                filePath: executablePath,
+                assets: {},
+                assetsHashes: {
+                  // Like a Node trace's entryHash, expose the entrypoint content
+                  // hash without copying that same executable into assets.
+                  [normalizePathSep(path.relative(repoRoot, executablePath))]:
+                    await hashFile(salt, executablePath),
+                },
+              }
+            } else if (goRouteExecutable.filePath !== executablePath) {
+              throw new InvariantError(
+                `Go routes must share one executable, but ${page} uses ${executableRelativePath}`
+              )
+            }
             const tracedAssets: Record<string, string> = {}
             const tracedHashes: Record<string, string> = {}
-            const salt = config.outputHashSalt || ''
             await loadNFT(
               tracedAssets,
               tracedHashes,
               repoRoot,
               `${descriptorPath}.nft.json`,
               syntheticSymlinks,
-              salt
+              salt,
+              bundler
             )
-            const assets: Record<string, string> = {}
-            const assetsHashes: Record<string, string> = {}
+            const { assets, assetsHashes } = goRouteExecutable
             for (const [destination, source] of Object.entries(tracedAssets)) {
               // The binary is the entrypoint, not an additional dependency.
               // Adapters package filePath separately from assets.
               if (source === executablePath) continue
               const outputPath = normalizePathSep(destination)
+              if (assets[outputPath] !== undefined) continue
               assets[outputPath] = source
               assetsHashes[outputPath] =
                 tracedHashes[destination] ?? (await hashFile(salt, source))
             }
-            // Like a Node trace's entryHash, expose the entrypoint content hash
-            // without copying that same executable into assets a second time.
-            assetsHashes[
-              normalizePathSep(path.relative(repoRoot, executablePath))
-            ] = await hashFile(salt, executablePath)
             const functionConfig =
               functionsConfigManifest.functions[normalizedPage] || {}
             const output: AdapterOutput['APP_ROUTE'] = {
@@ -1472,6 +1510,7 @@ export async function handleBuildComplete({
             }
             appOutputMap[normalizedPage] = output
             outputs.appRoutes.push(output)
+            goRouteOutputs.push(output)
             continue
           }
           const pageFile = path.join(appDistDir, `${page}.js`)
@@ -1536,6 +1575,14 @@ export async function handleBuildComplete({
               pathname: normalizePagePath(output.pathname) + '.rsc',
               id: normalizePagePath(output.pathname) + '.rsc',
             })
+          }
+        }
+        // Give each output its own copy of the complete shared asset list.
+        const sharedGoRoute = goRouteExecutable
+        if (sharedGoRoute) {
+          for (const output of goRouteOutputs) {
+            output.assets = { ...sharedGoRoute.assets }
+            output.assetsHashes = { ...sharedGoRoute.assetsHashes }
           }
         }
       }
@@ -2486,7 +2533,6 @@ export async function handleBuildComplete({
 
     const dynamicRoutes: DynamicRouteItem[] = []
     const dynamicDataRoutes: DynamicRouteItem[] = []
-    const dynamicSegmentRoutes: DynamicRouteItem[] = []
 
     const getDestinationQuery = (routeKeys: Record<string, string>) => {
       const items = Object.entries(routeKeys ?? {})
@@ -2505,13 +2551,12 @@ export async function handleBuildComplete({
       },
     ]
 
-    // Without this collapse the loop below emits one entry per shell.
-    const fallbackShellRuns = config.experimental.collapseAdapterRoutes
-      ? collectFallbackShellRuns(
-          routesManifest.dynamicRoutes,
-          (page) => prerenderManifest.dynamicRoutes[page]?.fallback === false
-        )
-      : undefined
+    // Collapse runs of fallback shells so the loop below emits one entry per
+    // run instead of one entry per shell.
+    const fallbackShellRuns = collectFallbackShellRuns(
+      routesManifest.dynamicRoutes,
+      (page) => prerenderManifest.dynamicRoutes[page]?.fallback === false
+    )
     const escapedBasePath =
       config.basePath && config.basePath !== '/'
         ? escapeStringRegexp(path.posix.join('/', config.basePath))
@@ -2519,11 +2564,11 @@ export async function handleBuildComplete({
 
     for (const route of routesManifest.dynamicRoutes) {
       // An earlier entry in this loop serves this shell.
-      if (fallbackShellRuns?.replacedPages.has(route.page)) {
+      if (fallbackShellRuns.replacedPages.has(route.page)) {
         continue
       }
 
-      const fallbackShellRun = fallbackShellRuns?.byRepresentativePage.get(
+      const fallbackShellRun = fallbackShellRuns.byRepresentativePage.get(
         route.page
       )
 
@@ -2600,10 +2645,7 @@ export async function handleBuildComplete({
       // one case where they differ: it requires the bypass cookie on the
       // plain form, and not on the suffixed form. An entry holds one set of
       // conditions, so that case keeps a separate entry per form.
-      const canMergeSuffixedAndPlain =
-        config.experimental.collapseAdapterRoutes &&
-        hasAppPages &&
-        suffixedHas === plainHas
+      const canMergeSuffixedAndPlain = hasAppPages && suffixedHas === plainHas
 
       if (canMergeSuffixedAndPlain) {
         // One entry serves every form of a request for this page:
@@ -2665,29 +2707,9 @@ export async function handleBuildComplete({
         })
       }
 
-      // The entry above resolves a per-segment request on its own, because its
-      // suffix group accepts a segment path. A build that turns the collapse
-      // off emits a dedicated route for each segment, and the table lists those
-      // before that entry.
-      if (!config.experimental.collapseAdapterRoutes) {
-        for (const segmentRoute of route.prefetchSegmentDataRoutes || []) {
-          dynamicSegmentRoutes.push({
-            source: route.page,
-            sourceRegex: segmentRoute.source.replace(
-              '^',
-              () => `^${escapedBasePath}[/]?`
-            ),
-            destination: path.posix.join(
-              '/',
-              config.basePath,
-              segmentRoute.destination +
-                getDestinationQuery(segmentRoute.routeKeys)
-            ),
-            has: undefined,
-            missing: undefined,
-          })
-        }
-      }
+      // The entries above resolve a per-segment request on their own, because
+      // their suffix group accepts a segment path, so no dedicated route per
+      // segment is emitted.
     }
 
     const needsMiddlewareResolveRoutes =
@@ -2791,7 +2813,6 @@ export async function handleBuildComplete({
 
       const combinedDynamicRoutes = [
         ...dynamicDataRoutes,
-        ...dynamicSegmentRoutes,
         ...dynamicRoutes,
       ] satisfies Route[]
 
@@ -3108,7 +3129,8 @@ async function getSharedNodeAssets({
       repoRoot,
       path.join(distDir, 'server', 'instrumentation.js.nft.json'),
       syntheticSymlinks,
-      salt
+      salt,
+      bundler
     )
 
     const fileOutputPath = path.relative(
@@ -3141,6 +3163,10 @@ async function getSharedNodeAssets({
   // Run after hasInstrumentationHook, which inserts the NFT-provided file hash for .next/server/instrumentation.js
   for (const file of requiredServerFiles) {
     const filePath = path.join(dir, file)
+    if (filePath === path.join(distDir, PRERENDER_MANIFEST)) {
+      // Ignore, instead per-route prerender manifests are used at runtime.
+      continue
+    }
     const fileOutputPath = path.relative(repoRoot, filePath)
     // Already a shared asset (e.g. instrumentation, distDir package.json).
     if (fileOutputPath in sharedNodeAssets) continue
@@ -3190,7 +3216,8 @@ async function loadNFT(
   repoRoot: string,
   traceFilePath: string,
   syntheticSymlinks: SyntheticSymlinkManager,
-  salt: string
+  salt: string,
+  bundler: Bundler
 ): Promise<{ entryHash?: string }> {
   const nft = JSON.parse(await fs.readFile(traceFilePath, 'utf8')) as NftJson
 
@@ -3209,6 +3236,10 @@ async function loadNFT(
         '.'
       hash = hashLinkTarget(salt, linkTarget)
       source = syntheticSymlinks.createLink(entry.source, linkTarget, hash)
+    } else if (hash === undefined && bundler === Bundler.Turbopack) {
+      // Turbopack hashes the files it traces, but not the ones written after
+      // it (e.g. the per-route prerender manifests).
+      hash = await hashFile(salt, source)
     }
 
     assets[entry.destination] = source

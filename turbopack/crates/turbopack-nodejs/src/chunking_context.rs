@@ -17,6 +17,7 @@ use turbopack_core::{
         availability_info::AvailabilityInfo,
         chunk_group::{MakeChunkGroupResult, make_chunk_group},
         chunk_id_strategy::ModuleIdStrategy,
+        worker_type::WorkerType,
     },
     environment::Environment,
     ident::AssetIdent,
@@ -33,6 +34,7 @@ use turbopack_ecmascript::{
     async_chunk::module::AsyncLoaderModule,
     chunk::{EcmascriptChunk, EcmascriptChunkPlaceable},
     manifest::{chunk_asset::ManifestAsyncModule, loader_module::ManifestLoaderModule},
+    worker_chunk::module::{WorkerLoaderModule, worker_loader_asset_ident_for},
 };
 use turbopack_ecmascript_runtime::RuntimeType;
 
@@ -87,12 +89,6 @@ impl NodeJsChunkingContextBuilder {
         opts: impl IntoIterator<Item = ResolvedVc<Box<dyn EmitOption>>>,
     ) -> Self {
         self.chunking_context.emit_options.extend(opts);
-        self
-    }
-
-    /// EXPERIMENTAL. See [`ChunkingContext::minify_before_chunking`].
-    pub fn minify_before_chunking(mut self, minify_before_chunking: bool) -> Self {
-        self.chunking_context.minify_before_chunking = minify_before_chunking;
         self
     }
 
@@ -249,9 +245,6 @@ pub struct NodeJsChunkingContext {
     enable_dynamic_chunk_content_loading: bool,
     /// Crate-specific emit options (e.g. JS/CSS minification settings).
     emit_options: Vec<ResolvedVc<Box<dyn EmitOption>>>,
-    /// EXPERIMENTAL: minify each chunk item before the chunk is assembled, rather than minifying
-    /// the finished chunk. See [`ChunkingContext::minify_before_chunking`].
-    minify_before_chunking: bool,
     /// Whether to generate source maps
     emitted_source_map_type: Option<SourceMapType>,
     source_map_generation_options: Option<SourceMapGenerationOptions>,
@@ -312,7 +305,6 @@ impl NodeJsChunkingContext {
                 environment,
                 runtime_type,
                 emit_options: vec![],
-                minify_before_chunking: false,
                 emitted_source_map_type: Some(SourceMapType::Full),
                 source_map_generation_options: None,
                 manifest_chunks: false,
@@ -469,11 +461,6 @@ impl ChunkingContext for NodeJsChunkingContext {
     #[turbo_tasks::function]
     fn emit_options(&self) -> Vc<EmitOptions> {
         Vc::cell(self.emit_options.clone())
-    }
-
-    #[turbo_tasks::function]
-    fn minify_before_chunking(&self) -> Vc<bool> {
-        Vc::cell(self.minify_before_chunking)
     }
 
     #[turbo_tasks::function]
@@ -746,6 +733,29 @@ impl ChunkingContext for NodeJsChunkingContext {
     }
 
     #[turbo_tasks::function]
+    async fn worker_loader_chunk_item(
+        self: ResolvedVc<Self>,
+        module: ResolvedVc<Box<dyn ChunkableModule>>,
+        worker_type: WorkerType,
+        module_graph: ResolvedVc<ModuleGraph>,
+        availability_info: AvailabilityInfo,
+    ) -> Result<Vc<Box<dyn ChunkItem>>> {
+        Ok(
+            WorkerLoaderModule::new(*module, worker_type, availability_info)
+                .as_chunk_item(*module_graph, Vc::upcast(*self)),
+        )
+    }
+
+    #[turbo_tasks::function]
+    fn worker_loader_chunk_item_ident(
+        &self,
+        module: Vc<Box<dyn ChunkableModule>>,
+        worker_type: WorkerType,
+    ) -> Vc<AssetIdent> {
+        worker_loader_asset_ident_for(module, worker_type)
+    }
+
+    #[turbo_tasks::function]
     async fn async_loader_chunk_item(
         self: Vc<Self>,
         module: Vc<Box<dyn ChunkableModule>>,
@@ -785,25 +795,20 @@ impl ChunkingContext for NodeJsChunkingContext {
         self: Vc<Self>,
         chunk_item: ResolvedVc<Box<dyn ChunkItem>>,
     ) -> Result<Vc<Box<dyn OutputAsset>>> {
-        let chunk_type = chunk_item
-            .into_trait_ref()
-            .await?
-            .ty()
-            .to_resolved()
-            .await?;
+        let chunk_type = chunk_item.ty().await?.to_resolved().await?;
         let chunk = chunk_type
             .chunk(
                 Vc::upcast(self),
-                vec![ChunkItemOrBatchWithAsyncModuleInfo::ChunkItem(
+                Box::new([ChunkItemOrBatchWithAsyncModuleInfo::ChunkItem(
                     ChunkItemWithAsyncModuleInfo {
                         chunk_item,
                         chunk_type,
                         module: None,
                         async_info: None,
                     },
-                )],
-                Vec::new(),
-                Vec::new(),
+                )]),
+                Box::default(),
+                Box::default(),
             )
             .to_resolved()
             .await?;

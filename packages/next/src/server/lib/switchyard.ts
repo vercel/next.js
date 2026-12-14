@@ -36,13 +36,15 @@ export function isSwitchyardEnabled(): boolean {
 }
 
 export async function startSwitchyard(
-  options: StartServerOptions
+  options: StartServerOptions,
+  standaloneDir?: string
 ): Promise<StartServerResult> {
   const binary = findSwitchyardBinary({
     env: process.env,
     platform: process.platform,
     arch: process.arch,
     exists: fs.existsSync,
+    standaloneDir,
   })
   if ('error' in binary) {
     return printAndExit(binary.error, 1)
@@ -152,7 +154,7 @@ function spawnSwitchyard(
       'route table: %s',
       'reason' in table
         ? `every request goes to Node (${table.reason})`
-        : `${Object.keys(table.goExact).length} route.go routes`
+        : `${Object.keys(table.goExact).length + table.dynamic.filter((route) => route.go).length} route.go routes`
     )
     send({ event: 'table', table })
     // An app without direct routes has no use for its workers' addresses.

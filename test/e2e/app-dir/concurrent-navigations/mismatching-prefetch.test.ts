@@ -44,7 +44,7 @@ describe('mismatching prefetch', () => {
             'a[href="/mismatching-prefetch/dynamic-page/a?mismatch-rewrite=./b"]'
           )
           await link.click()
-          // Immeidately after the click, the app navigates to the loading state
+          // Immediately after the click, the app navigates to the loading state
           // that was prefetched, which is for page A.
           const pageALoading = await browser.elementById(
             'dynamic-page-loading-a'

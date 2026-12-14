@@ -18,9 +18,11 @@ export interface NftFileList {
   /**
    * Turbopack extension: A parallel array to `files` with the same indices and
    * length containing file content hashes. For symlinks, this stores the hash
-   * of the target path.
+   * of the target path. `null` for files that are written after the NFT file
+   * (e.g. per-route prerender manifests), which the consumer has to hash
+   * itself.
    */
-  fileHashes?: string[]
+  fileHashes?: (string | null)[]
   /**
    * Turbopack extension: Explicit symlink mapping information.
    *
@@ -142,12 +144,38 @@ function relativePathIfInside(
   return isRelativePathInside(relative) ? relative : undefined
 }
 
+function resolveBasePath(
+  traceFileDirectory: string,
+  relativePath: string,
+  resolvedDirectoriesCache: Map<string, string>
+): string {
+  const { dir, base } = path.parse(relativePath)
+  // Root-only paths and dot segments do not name a file that can be appended
+  // to its resolved parent. In particular, UNC share roots must stay intact.
+  if (base === '' || base === '.' || base === '..') {
+    return path.resolve(traceFileDirectory, relativePath)
+  }
+
+  let directory = resolvedDirectoriesCache.get(dir)
+  if (directory === undefined) {
+    directory = path.resolve(traceFileDirectory, dir)
+    if (!directory.endsWith(path.sep)) directory += path.sep
+    resolvedDirectoriesCache.set(dir, directory)
+  }
+  return directory + base
+}
+
 function mapBasePath(
   traceFileDirectory: string,
   baseRoot: string,
-  relativePath: string
+  relativePath: string,
+  resolvedDirectoriesCache: Map<string, string>
 ): { source: string; destination: string } {
-  const source = path.resolve(traceFileDirectory, relativePath)
+  const source = resolveBasePath(
+    traceFileDirectory,
+    relativePath,
+    resolvedDirectoriesCache
+  )
   // Both paths are resolved. Avoid resolving them again in path.relative for
   // the common case, checking the separator so sibling prefixes do not match.
   const destination =
@@ -160,9 +188,15 @@ function mapBasePath(
 function mapBasePathInsideRoot(
   traceFileDirectory: string,
   baseRoot: string,
-  relativePath: string
+  relativePath: string,
+  resolvedDirectoriesCache: Map<string, string>
 ): { source: string; destination: string } {
-  const mapped = mapBasePath(traceFileDirectory, baseRoot, relativePath)
+  const mapped = mapBasePath(
+    traceFileDirectory,
+    baseRoot,
+    relativePath,
+    resolvedDirectoriesCache
+  )
   if (!isRelativePathInside(mapped.destination)) {
     invalid(`path ${JSON.stringify(relativePath)} escapes the base root`)
   }
@@ -198,6 +232,9 @@ export function mapNftFileEntries(
 ): MappedNftFileEntry[] {
   const traceFileDirectory = path.dirname(traceFilePath)
   baseRoot = path.resolve(baseRoot)
+  // Traces commonly contain many files in each directory. Reuse normalization
+  // within this invocation only: relative parents depend on the trace location.
+  const resolvedDirectoriesCache = new Map<string, string>()
   const roots = nft.additionalRoots ?? []
   const result: MappedNftFileEntry[] = []
 
@@ -221,7 +258,12 @@ export function mapNftFileEntries(
       // (i.e. not an additional root)
       const mapped =
         currentRootIndex === -1
-          ? mapBasePath(traceFileDirectory, baseRoot, file)
+          ? mapBasePath(
+              traceFileDirectory,
+              baseRoot,
+              file,
+              resolvedDirectoriesCache
+            )
           : mapAdditionalRootPath(
               traceFileDirectory,
               roots[currentRootIndex],
@@ -245,8 +287,18 @@ export function mapNftFileEntries(
         symlinkTarget =
           targetRootIndex === -1
             ? (options?.skipBaseRootEscapes
-                ? mapBasePathInsideRoot(traceFileDirectory, baseRoot, target)
-                : mapBasePath(traceFileDirectory, baseRoot, target)
+                ? mapBasePathInsideRoot(
+                    traceFileDirectory,
+                    baseRoot,
+                    target,
+                    resolvedDirectoriesCache
+                  )
+                : mapBasePath(
+                    traceFileDirectory,
+                    baseRoot,
+                    target,
+                    resolvedDirectoriesCache
+                  )
               ).destination
             : mapAdditionalRootPath(
                 traceFileDirectory,
@@ -258,7 +310,7 @@ export function mapNftFileEntries(
       result.push({
         source: mapped.source,
         destination: mapped.destination,
-        hash: fileHashes?.[fileIndex],
+        hash: fileHashes?.[fileIndex] ?? undefined,
         symlinkTarget,
         symlinkCrossesRoot,
       })
