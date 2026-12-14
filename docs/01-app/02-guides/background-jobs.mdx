@@ -3,12 +3,11 @@ title: How to run background jobs and long-running tasks
 nav_title: Background Jobs
 description: Learn when to use `after` for best-effort work, and how to use Workflow SDK for durable background jobs and long-running tasks in Next.js.
 related:
-  title: Next Steps
+  title: API Reference
   description: Learn more about the APIs used in this guide.
   links:
     - app/api-reference/functions/after
     - app/api-reference/file-conventions/route-segment-config/maxDuration
-    - app/guides/self-hosting
 ---
 
 Some work should not make the user wait: recording analytics, sending emails, processing uploads, calling AI models, or syncing data with another service. Next.js gives you two ways to run that work outside the request:
@@ -422,7 +421,7 @@ When you deploy to Vercel, runs appear in your project's dashboard. Your hosting
 Workflow SDK stores runs and queues jobs in a pluggable backend called a World. A World is separate from your [deployment adapter](/docs/app/getting-started/deploying#adapters): the adapter deploys the workflow routes like any other Route Handler, and the World stores runs and calls those routes when work is queued.
 
 - **Vercel**: No configuration needed. Workflows run on [Vercel Workflow](https://vercel.com/docs/workflows).
-- **Node.js server or Docker container**: Use the [Postgres World](https://workflow-sdk.dev/worlds/postgres). Its worker needs a long-running process, which you start from [`instrumentation.ts`](/docs/app/guides/instrumentation). Its workflow execution route is unauthenticated by default, so [restrict access at your ingress or reverse proxy](https://workflow-sdk.dev/worlds/postgres#security) before exposing the app publicly.
+- **Node.js server or Docker container**: When [self-hosting](/docs/app/guides/self-hosting), use the [Postgres World](https://workflow-sdk.dev/worlds/postgres). Its worker needs a long-running process, which you start from [`instrumentation.ts`](/docs/app/guides/instrumentation). Its workflow execution route is unauthenticated by default, so [restrict access at your ingress or reverse proxy](https://workflow-sdk.dev/worlds/postgres#security) before exposing the app publicly.
 - **Serverless platforms**: Use a World whose queue calls your app over HTTP. See [Worlds](https://workflow-sdk.dev/worlds).
 
 Choose a World with the `WORKFLOW_TARGET_WORLD` environment variable. Outside Vercel, Workflow SDK uses the local World unless you set one. The local World keeps runs on the server's filesystem and is meant for development.

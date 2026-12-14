@@ -717,6 +717,32 @@ function handleHardNavigation({
   window.location.href = url
 }
 
+function untrackDevNavigation(router: Router, navId: number | undefined) {
+  if (navId !== undefined) {
+    if (router._inFlightNavigationId === navId) {
+      router._inFlightNavigationId = undefined
+    }
+    if (
+      router._activeNavigations?.delete(navId) &&
+      router._activeNavigations.size === 0
+    ) {
+      router._onNavigationIdle?.()
+    }
+  }
+}
+
+function trackDevNavigation(
+  router: Router,
+  run: (navId: number) => Promise<boolean>
+): Promise<boolean> {
+  const activeNavigations = (router._activeNavigations ??= new Set())
+  const navId = (router._nextNavigationId = (router._nextNavigationId ?? 0) + 1)
+  activeNavigations.add(navId)
+  return run(navId).finally(() => {
+    untrackDevNavigation(router, navId)
+  })
+}
+
 const getCancelledHandler = ({
   route,
   router,
@@ -765,6 +791,11 @@ export default class Router implements BaseRouter {
   _wrapApp: (App: AppComponent) => any
   isSsr: boolean
   _inFlightRoute?: string | undefined
+  // Dev-only navigation tracking for HMR data refreshes.
+  _activeNavigations?: Set<number>
+  _nextNavigationId?: number
+  _inFlightNavigationId?: number
+  _onNavigationIdle?: () => void
   _shallow?: boolean | undefined
   locales?: readonly string[] | undefined
   defaultLocale?: string | undefined
@@ -1036,18 +1067,23 @@ export default class Router implements BaseRouter {
       return
     }
 
-    this.change(
-      'replaceState',
-      url,
-      as,
-      Object.assign<{}, TransitionOptions, TransitionOptions>({}, options, {
+    const popOptions = Object.assign<{}, TransitionOptions, TransitionOptions>(
+      {},
+      options,
+      {
         shallow: options.shallow && this._shallow,
         locale: options.locale || this.defaultLocale,
         // @ts-ignore internal value not exposed on types
         _h: 0,
-      }),
-      forcedScroll
+      }
     )
+    if (process.env.NODE_ENV !== 'production') {
+      trackDevNavigation(this, (navId) =>
+        this.change('replaceState', url, as, popOptions, forcedScroll, navId)
+      )
+    } else {
+      this.change('replaceState', url, as, popOptions, forcedScroll)
+    }
   }
 
   reload(): void {
@@ -1097,6 +1133,11 @@ export default class Router implements BaseRouter {
       }
     }
     ;({ url, as } = prepareUrlAs(this, url, as))
+    if (process.env.NODE_ENV !== 'production') {
+      return trackDevNavigation(this, (navId) =>
+        this.change('pushState', url, as, options, undefined, navId)
+      )
+    }
     return this.change('pushState', url, as, options)
   }
 
@@ -1116,6 +1157,11 @@ export default class Router implements BaseRouter {
       )
     }
     ;({ url, as } = prepareUrlAs(this, url, as))
+    if (process.env.NODE_ENV !== 'production') {
+      return trackDevNavigation(this, (navId) =>
+        this.change('replaceState', url, as, options, undefined, navId)
+      )
+    }
     return this.change('replaceState', url, as, options)
   }
 
@@ -1123,7 +1169,8 @@ export default class Router implements BaseRouter {
     as: string,
     resolvedAs?: string,
     locale?: string | false,
-    skipNavigate?: boolean
+    skipNavigate?: boolean,
+    _navId?: number
   ) {
     if (process.env.__NEXT_CLIENT_ROUTER_FILTER_ENABLED) {
       if (!this._bfl_s && !this._bfl_d) {
@@ -1157,6 +1204,9 @@ export default class Router implements BaseRouter {
             ),
             router: this,
           })
+          if (process.env.NODE_ENV !== 'production') {
+            untrackDevNavigation(this, _navId)
+          }
           return new Promise(() => {})
         }
 
@@ -1250,6 +1300,9 @@ export default class Router implements BaseRouter {
                 ),
                 router: this,
               })
+              if (process.env.NODE_ENV !== 'production') {
+                untrackDevNavigation(this, _navId)
+              }
               return new Promise(() => {})
             }
           }
@@ -1264,10 +1317,14 @@ export default class Router implements BaseRouter {
     url: string,
     as: string,
     options: TransitionOptions,
-    forcedScroll?: { x: number; y: number }
+    forcedScroll?: { x: number; y: number },
+    _navId?: number
   ): Promise<boolean> {
     if (!isLocalURL(url)) {
       handleHardNavigation({ url, router: this })
+      if (process.env.NODE_ENV !== 'production') {
+        untrackDevNavigation(this, _navId)
+      }
       return false
     }
     // WARNING: `_h` is an internal option for handing Next.js client-side
@@ -1278,7 +1335,11 @@ export default class Router implements BaseRouter {
     const isQueryUpdating = (options as any)._h === 1
 
     if (!isQueryUpdating && !options.shallow) {
-      await this._bfl(as, undefined, options.locale)
+      if (process.env.NODE_ENV !== 'production') {
+        await this._bfl(as, undefined, options.locale, undefined, _navId)
+      } else {
+        await this._bfl(as, undefined, options.locale)
+      }
     }
 
     let shouldResolveHref =
@@ -1352,6 +1413,9 @@ export default class Router implements BaseRouter {
             url: formatWithValidation(parsedAs),
             router: this,
           })
+          if (process.env.NODE_ENV !== 'production') {
+            untrackDevNavigation(this, _navId)
+          }
           // this was previously a return but was removed in favor
           // of better dead code elimination with regenerator runtime
           didNavigate = true
@@ -1388,6 +1452,9 @@ export default class Router implements BaseRouter {
             )}`,
             router: this,
           })
+          if (process.env.NODE_ENV !== 'production') {
+            untrackDevNavigation(this, _navId)
+          }
           // this was previously a return but was removed in favor
           // of better dead code elimination with regenerator runtime
           didNavigate = true
@@ -1416,6 +1483,12 @@ export default class Router implements BaseRouter {
           routeProps
         )
       }
+      if (process.env.NODE_ENV !== 'production') {
+        if (this._inFlightNavigationId !== undefined) {
+          this._activeNavigations?.delete(this._inFlightNavigationId)
+          this._inFlightNavigationId = undefined
+        }
+      }
       this.clc()
       this.clc = null
     }
@@ -1432,6 +1505,9 @@ export default class Router implements BaseRouter {
       nextState.locale
     )
     this._inFlightRoute = as
+    if (process.env.NODE_ENV !== 'production') {
+      this._inFlightNavigationId = _navId
+    }
 
     const localeChange = prevLocale !== nextState.locale
 
@@ -1478,6 +1554,9 @@ export default class Router implements BaseRouter {
       // If we fail to resolve the page list or client-build manifest, we must
       // do a server-side transition:
       handleHardNavigation({ url: as, router: this })
+      if (process.env.NODE_ENV !== 'production') {
+        untrackDevNavigation(this, _navId)
+      }
       return false
     }
 
@@ -1524,6 +1603,9 @@ export default class Router implements BaseRouter {
       (this.components[route] as any)?.__appRouter
     ) {
       handleHardNavigation({ url: as, router: this })
+      if (process.env.NODE_ENV !== 'production') {
+        untrackDevNavigation(this, _navId)
+      }
       return new Promise(() => {})
     }
 
@@ -1565,6 +1647,9 @@ export default class Router implements BaseRouter {
 
         if (rewritesResult.externalDest) {
           handleHardNavigation({ url: as, router: this })
+          if (process.env.NODE_ENV !== 'production') {
+            untrackDevNavigation(this, _navId)
+          }
           return true
         }
         if (!isMiddlewareMatch) {
@@ -1621,6 +1706,9 @@ export default class Router implements BaseRouter {
 
       if (isShadowedByAppRoute) {
         handleHardNavigation({ url: as, router: this })
+        if (process.env.NODE_ENV !== 'production') {
+          untrackDevNavigation(this, _navId)
+        }
         return new Promise(() => {})
       }
     }
@@ -1647,6 +1735,9 @@ export default class Router implements BaseRouter {
     // eslint-disable-next-line @next/internal/no-as-any
     if ((this.components[route] as any)?.__appRouter) {
       handleHardNavigation({ url: as, router: this })
+      if (process.env.NODE_ENV !== 'production') {
+        untrackDevNavigation(this, _navId)
+      }
       return new Promise(() => {})
     }
 
@@ -1715,7 +1806,7 @@ export default class Router implements BaseRouter {
     const isErrorRoute = this.pathname === '/404' || this.pathname === '/_error'
 
     try {
-      let routeInfo = await this.getRouteInfo({
+      const routeInfoParams = {
         route,
         pathname,
         query,
@@ -1728,14 +1819,29 @@ export default class Router implements BaseRouter {
         unstable_skipClientCache: options.unstable_skipClientCache,
         isQueryUpdating: isQueryUpdating && !this.isFallback,
         isMiddlewareRewrite,
-      })
+      }
+      if (process.env.NODE_ENV !== 'production') {
+        this._inFlightNavigationId = _navId
+      }
+      let routeInfo =
+        process.env.NODE_ENV !== 'production'
+          ? await this.getRouteInfo(routeInfoParams, _navId)
+          : await this.getRouteInfo(routeInfoParams)
 
       if (!isQueryUpdating && !options.shallow) {
-        await this._bfl(
-          as,
-          'resolvedAs' in routeInfo ? routeInfo.resolvedAs : undefined,
-          nextState.locale
-        )
+        const bflResolvedAs =
+          'resolvedAs' in routeInfo ? routeInfo.resolvedAs : undefined
+        if (process.env.NODE_ENV !== 'production') {
+          await this._bfl(
+            as,
+            bflResolvedAs,
+            nextState.locale,
+            undefined,
+            _navId
+          )
+        } else {
+          await this._bfl(as, bflResolvedAs, nextState.locale)
+        }
       }
 
       if ('route' in routeInfo && isMiddlewareMatch) {
@@ -1795,9 +1901,22 @@ export default class Router implements BaseRouter {
       // If the routeInfo brings a redirect we simply apply it.
       if ('type' in routeInfo) {
         if (routeInfo.type === 'redirect-internal') {
+          if (process.env.NODE_ENV !== 'production') {
+            return this.change(
+              method,
+              routeInfo.newUrl,
+              routeInfo.newAs,
+              options,
+              undefined,
+              _navId
+            )
+          }
           return this.change(method, routeInfo.newUrl, routeInfo.newAs, options)
         } else {
           handleHardNavigation({ url: routeInfo.destination, router: this })
+          if (process.env.NODE_ENV !== 'production') {
+            untrackDevNavigation(this, _navId)
+          }
           return new Promise(() => {})
         }
       }
@@ -1840,9 +1959,22 @@ export default class Router implements BaseRouter {
               destination,
               destination
             )
+            if (process.env.NODE_ENV !== 'production') {
+              return this.change(
+                method,
+                newUrl,
+                newAs,
+                options,
+                undefined,
+                _navId
+              )
+            }
             return this.change(method, newUrl, newAs, options)
           }
           handleHardNavigation({ url: destination, router: this })
+          if (process.env.NODE_ENV !== 'production') {
+            untrackDevNavigation(this, _navId)
+          }
           return new Promise(() => {})
         }
 
@@ -1859,7 +1991,7 @@ export default class Router implements BaseRouter {
             notFoundRoute = '/_error'
           }
 
-          routeInfo = await this.getRouteInfo({
+          const notFoundRouteInfoParams = {
             route: notFoundRoute,
             pathname: notFoundRoute,
             query,
@@ -1869,7 +2001,11 @@ export default class Router implements BaseRouter {
             locale: nextState.locale,
             isPreview: nextState.isPreview,
             isNotFound: true,
-          })
+          }
+          routeInfo =
+            process.env.NODE_ENV !== 'production'
+              ? await this.getRouteInfo(notFoundRouteInfoParams, _navId)
+              : await this.getRouteInfo(notFoundRouteInfoParams)
 
           if ('type' in routeInfo) {
             throw new Error(`Unexpected middleware effect on /404`)
@@ -1913,7 +2049,7 @@ export default class Router implements BaseRouter {
       // below `changeState` call which updates the browser's history (changing
       // the URL).
       if (isQueryUpdating && isErrorRoute) {
-        routeInfo = await this.getRouteInfo({
+        const errorRouteInfoParams = {
           route: this.pathname,
           pathname: this.pathname,
           query,
@@ -1923,7 +2059,11 @@ export default class Router implements BaseRouter {
           locale: nextState.locale,
           isPreview: nextState.isPreview,
           isQueryUpdating: isQueryUpdating && !this.isFallback,
-        })
+        }
+        routeInfo =
+          process.env.NODE_ENV !== 'production'
+            ? await this.getRouteInfo(errorRouteInfoParams, _navId)
+            : await this.getRouteInfo(errorRouteInfoParams)
 
         if ('type' in routeInfo) {
           throw new Error(`Unexpected middleware effect on ${this.pathname}`)
@@ -2054,7 +2194,8 @@ export default class Router implements BaseRouter {
     query: ParsedUrlQuery,
     as: string,
     routeProps: RouteProperties,
-    loadErrorFail?: boolean
+    loadErrorFail?: boolean,
+    _navId?: number
   ): Promise<CompletePrivateRouteInfo> {
     if (err.cancelled) {
       // bubble up cancellation errors
@@ -2074,6 +2215,9 @@ export default class Router implements BaseRouter {
         url: as,
         router: this,
       })
+      if (process.env.NODE_ENV !== 'production') {
+        untrackDevNavigation(this, _navId)
+      }
 
       // Changing the URL doesn't block executing the current code path.
       // So let's throw a cancellation error stop the routing logic.
@@ -2112,8 +2256,22 @@ export default class Router implements BaseRouter {
 
       return routeInfo
     } catch (routeInfoErr) {
+      const normalizedErr = isError(routeInfoErr)
+        ? routeInfoErr
+        : new Error(routeInfoErr + '')
+      if (process.env.NODE_ENV !== 'production') {
+        return this.handleRouteInfoError(
+          normalizedErr,
+          pathname,
+          query,
+          as,
+          routeProps,
+          true,
+          _navId
+        )
+      }
       return this.handleRouteInfoError(
-        isError(routeInfoErr) ? routeInfoErr : new Error(routeInfoErr + ''),
+        normalizedErr,
         pathname,
         query,
         as,
@@ -2123,35 +2281,38 @@ export default class Router implements BaseRouter {
     }
   }
 
-  async getRouteInfo({
-    route: requestedRoute,
-    pathname,
-    query,
-    as,
-    resolvedAs,
-    routeProps,
-    locale,
-    hasMiddleware,
-    isPreview,
-    unstable_skipClientCache,
-    isQueryUpdating,
-    isMiddlewareRewrite,
-    isNotFound,
-  }: {
-    route: string
-    pathname: string
-    query: ParsedUrlQuery
-    as: string
-    resolvedAs: string
-    hasMiddleware?: boolean
-    routeProps: RouteProperties
-    locale: string | undefined
-    isPreview: boolean
-    unstable_skipClientCache?: boolean
-    isQueryUpdating?: boolean
-    isMiddlewareRewrite?: boolean
-    isNotFound?: boolean
-  }) {
+  async getRouteInfo(
+    {
+      route: requestedRoute,
+      pathname,
+      query,
+      as,
+      resolvedAs,
+      routeProps,
+      locale,
+      hasMiddleware,
+      isPreview,
+      unstable_skipClientCache,
+      isQueryUpdating,
+      isMiddlewareRewrite,
+      isNotFound,
+    }: {
+      route: string
+      pathname: string
+      query: ParsedUrlQuery
+      as: string
+      resolvedAs: string
+      hasMiddleware?: boolean
+      routeProps: RouteProperties
+      locale: string | undefined
+      isPreview: boolean
+      unstable_skipClientCache?: boolean
+      isQueryUpdating?: boolean
+      isMiddlewareRewrite?: boolean
+      isNotFound?: boolean
+    },
+    _navId?: number
+  ) {
     /**
      * This `route` binding can change if there's a rewrite
      * so we keep a reference to the original requested route
@@ -2295,6 +2456,9 @@ export default class Router implements BaseRouter {
 
       if (isAPIRoute(route)) {
         handleHardNavigation({ url: as, router: this })
+        if (process.env.NODE_ENV !== 'production') {
+          untrackDevNavigation(this, _navId)
+        }
         return new Promise<never>(() => {})
       }
 
@@ -2410,6 +2574,17 @@ export default class Router implements BaseRouter {
 
       return routeInfo
     } catch (err) {
+      if (process.env.NODE_ENV !== 'production') {
+        return this.handleRouteInfoError(
+          getProperError(err),
+          pathname,
+          query,
+          as,
+          routeProps,
+          undefined,
+          _navId
+        )
+      }
       return this.handleRouteInfoError(
         getProperError(err),
         pathname,

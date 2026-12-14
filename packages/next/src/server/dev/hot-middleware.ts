@@ -211,11 +211,7 @@ export class WebpackHotMiddleware {
     }
 
     client.addEventListener('close', () => {
-      if (htmlRequestId) {
-        this.clientsByHtmlRequestId.delete(htmlRequestId)
-      } else {
-        this.clientsWithoutHtmlRequestId.delete(client)
-      }
+      this.deleteClient(client, htmlRequestId)
     })
 
     if (this.runtimeErrorStates) {
@@ -364,7 +360,10 @@ export class WebpackHotMiddleware {
 
   deleteClient = (client: ws, htmlRequestId: string | null) => {
     if (htmlRequestId) {
-      this.clientsByHtmlRequestId.delete(htmlRequestId)
+      // The document can have reconnected with another socket already.
+      if (this.clientsByHtmlRequestId.get(htmlRequestId) === client) {
+        this.clientsByHtmlRequestId.delete(htmlRequestId)
+      }
     } else {
       this.clientsWithoutHtmlRequestId.delete(client)
     }

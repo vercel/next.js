@@ -21,10 +21,8 @@ import {
   parseValidPositiveInteger,
   type DebugAddress,
 } from '../server/lib/utils'
-import {
-  SUPPORTED_TEST_RUNNERS_LIST,
-  type NextTestOptions,
-} from '../cli/next-test.js'
+import type { NextTestOptions } from '../cli/next-test.js'
+import { SUPPORTED_TEST_RUNNERS_LIST } from '../shared/lib/constants'
 import type { NextTelemetryOptions } from '../cli/next-telemetry.js'
 import type { NextStartOptions } from '../cli/next-start.js'
 import type { NextInfoOptions } from '../cli/next-info.js'
@@ -91,9 +89,14 @@ class NextRootCommand extends Command {
   createCommand(name: string) {
     const command = new Command(name)
 
-    command.hook('preAction', (event) => {
+    command.hook('preAction', (event, actionCommand) => {
       const commandName = event.name()
-      const defaultEnv = commandName === 'dev' ? 'development' : 'production'
+      const defaultEnv =
+        commandName === 'dev' ||
+        (commandName === 'internal' &&
+          actionCommand.name() === 'browser-warnings')
+          ? 'development'
+          : 'production'
       const standardEnv = ['production', 'development', 'test']
       // `next build` reruns itself as a child to show the upgrade menu. The
       // parent already warned, and it sets NODE_ENV for --debug-prerender.
@@ -580,6 +583,10 @@ program
     '--experimental-cpu-prof',
     'Enable CPU profiling. Profiles are saved to .next-profiles/ on exit.'
   )
+  .option(
+    '--experimental-new-server',
+    'Use the experimental Switchyard server (requires a Switchyard binary).'
+  )
   .action((directory: string, options: NextStartOptions) => {
     if (options.experimentalNextConfigStripTypes) {
       process.env.__NEXT_NODE_NATIVE_TS_LOADER_ENABLED = 'true'
@@ -760,7 +767,6 @@ const requestInsights = program
   .description(
     'Diagnose slow or intermittent requests in a running Next.js dev server.'
   )
-
 requestInsights
   .command('legacy', { isDefault: true, hidden: true })
   .argument('[directory]')
@@ -780,11 +786,9 @@ requestInsights
 requestInsights.addHelpText(
   'after',
   `
-Workflow:
-  1. Keep the current dev server running so retained request evidence is preserved.
-  2. List completed requests: next experimental-request-insights list --route <route> --json
-  3. Inspect the matching request: next experimental-request-insights get <request-id> --json
-  4. Compare span start times, durations, parents, and attributes.`
+Enable experimental.requestInsights in next.config.js or next.config.ts, then restart next dev.
+List requests: next experimental-request-insights list
+Learn more: ${cyan('https://nextjs.org/docs/app/guides/request-insights')}`
 )
 
 requestInsights
@@ -824,12 +828,6 @@ requestInsights
   )
   .option('--url <url>', 'Override automatic dev server discovery.')
   .option('--json', 'Output the complete request as JSON.')
-  .addOption(
-    new Option(
-      '--kind <kind>',
-      'Select the request or its Instant Insights entry when both share an ID.'
-    ).choices(['request', 'instant-insights'])
-  )
   .action(
     (requestId: string, directory: string, options: GetRequestInsightOptions) =>
       import('../cli/next-request-insights.js').then((mod) =>
@@ -878,6 +876,28 @@ internal
       mod.nextFeedback(report, options)
     )
   })
+
+internal
+  .command('browser-warnings')
+  .description(
+    'Summarize recorded browser warnings and errors after visiting the app in next dev.'
+  )
+  .argument(
+    '[directory]',
+    'Project directory. Defaults to the current directory.'
+  )
+  .option(
+    '--log-file <path>',
+    'Read this log file instead of the project’s development log. Relative paths are resolved from the current directory.'
+  )
+  .action(
+    async (directory: string | undefined, options: { logFile?: string }) => {
+      const { browserWarningsCli } = await import(
+        '../cli/internal/browser-warnings.js'
+      )
+      await browserWarningsCli(directory, options.logFile)
+    }
+  )
 
 internal
   .command('trace')

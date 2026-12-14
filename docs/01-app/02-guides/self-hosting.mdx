@@ -88,7 +88,13 @@ Next.js can cache responses, generated static pages, build outputs, and other st
 
 Caching and revalidating pages (with [Incremental Static Regeneration](/docs/app/guides/incremental-static-regeneration)) use the **same Next.js server cache**. By default, this cache is stored on the local filesystem (on disk) of each Next.js server instance.
 
-This works automatically for a single self-hosted `next start` instance with persistent local disk. If you run multiple instances, use ephemeral compute, or place a CDN/reverse proxy in front of Next.js, also review [Configuring Caching](#configuring-caching), [Multi-Instance Cache Coordination](#multi-instance-cache-coordination), and [Usage with CDNs](#usage-with-cdns).
+This works automatically for a single self-hosted `next start` instance with persistent local disk. If you run multiple instances or use ephemeral compute, see [Configuring Caching](#configuring-caching). If you use a CDN or reverse proxy, check the [cache headers Next.js sets](#automatic-caching).
+
+<AppOnly>
+
+See also [Multi-Instance Cache Coordination](#multi-instance-cache-coordination) and [Usage with CDNs](#usage-with-cdns).
+
+</AppOnly>
 
 You can configure the Next.js cache location if you want to persist cached pages and data to durable storage, or share the cache across multiple containers or instances of your Next.js application.
 

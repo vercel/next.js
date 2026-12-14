@@ -26,7 +26,7 @@
  * (set by the `--experimental` shard in `scripts/run-jest.sh`) is only applied
  * when the fixture has not set `cacheComponents` itself, and resolution implies
  * flags a fixture never mentions — `cacheComponents: true` alone turns on
- * `experimental.ppr` and `experimental.cachedNavigations`.
+ * `experimental.ppr`.
  *
  * ## Adding a condition
  *
@@ -224,10 +224,6 @@ export const conditions: Record<string, Condition> = {
   ppr: lazyCondition(
     'partial prerendering is enabled (implied by `cacheComponents`)',
     (config) => config.experimental?.ppr
-  ),
-  cachedNavigations: lazyCondition(
-    'client navigations are cached (implied by `cacheComponents`)',
-    (config) => config.experimental?.cachedNavigations
   ),
   optimisticRouting: lazyCondition(
     'optimistic routing is enabled',

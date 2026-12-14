@@ -43,9 +43,8 @@ const activePagesRouterReact = '^19.0.0'
 
 const defaultLatestChannel = 'canary'
 const filesReferencingReactPeerDependencyVersion = [
-  'run-tests.js',
   'packages/create-next-app/templates/index.ts',
-  'test/lib/next-modes/base.ts',
+  'test/lib/default-test-deps.js',
 ]
 const libraryManifestsSupportingNextjsReact = [
   'packages/third-parties/package.json',

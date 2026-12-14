@@ -118,9 +118,9 @@ module.exports = nextConfig
 ## Size Thresholds
 
 The following options control how aggressively Turbopack merges client-side chunks and how large
-a chunk is allowed to grow. Sizes are in bytes of uncompressed, minified code, because by
-default Turbopack minifies each module before chunking. Without minify-before-chunking, sizes
-measure unminified code and the defaults are larger, as described below.
+a chunk is allowed to grow. Sizes are in bytes of uncompressed code. When minification is enabled
+(the default), Turbopack minifies each module before chunking, so sizes are measured on minified
+code; otherwise they are measured on unminified code.
 
 - **`minChunkSize`** (default `20000`): Turbopack will avoid creating more
   than one chunk smaller than this size by merging small chunks into larger ones.
@@ -151,15 +151,9 @@ When merging chunks, the trade-off being made is an improvement to performance o
 loads at the cost of navigation performance. This is because each additional network request
 being made is costly, however, smaller chunks are more likely to be re-usable across pages.
 
-> **Good to know**: The default sizes assume the experimental
-> `experimental.turbopackMinifyBeforeChunking` option, which is enabled by default starting in
-> Next.js 16.5. With it, Turbopack minifies each module before chunking and measures sizes in
-> bytes of minified code. If you set it to `false` (or minification is disabled), Turbopack
-> measures unminified code instead, and the default thresholds and `requestCost`, including the
-> server chunk thresholds below, are multiplied by 2.5. In
-> particular, the default `maxChunkSize` becomes `1000000` and the default `maxServerChunkSize`
-> becomes `10000000`. Values you set explicitly (including `0`) are used as-is, so you may need
-> to raise them when the option is disabled.
+> **Good to know**: The default thresholds and `requestCost`, including the server chunk
+> thresholds below, are tuned for minified code. If you disable minification, the same defaults
+> are measured against unminified code, which produces more, smaller chunks.
 
 ## Server Chunks
 
@@ -178,9 +172,8 @@ separate thresholds:
   warning. Set it to `0` to disable the maximum size limit.
 
 `minServerChunkSize` and `maxMergeServerChunkSize` don't apply to the Edge runtime. Edge uses a
-minimum of 8 KB (20 KB without minifying before chunking) and the effective `maxServerChunkSize`
-as its merge limit. If its maximum is enabled but below 3 times that minimum (24 KB or 60 KB,
-respectively), it is increased with a warning.
+minimum of 8 KB and the effective `maxServerChunkSize` as its merge limit. If its maximum is
+enabled but below 3 times that minimum (24 KB), it is increased with a warning.
 
 ```js filename="next.config.js"
 /** @type {import('next').NextConfig} */
@@ -239,5 +232,5 @@ chunks is worth it.
   probability of `priorityRoutes` routes. Higher values merge those routes'
   bundles more aggressively.
 - **`requestCost`** (default `80000`): the estimated cost of an
-  additional request, in bytes of uncompressed, minified code. Larger values
+  additional request, in bytes of uncompressed code. Larger values
   bias toward fewer, larger chunks and fewer requests overall.
