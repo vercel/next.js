@@ -155,7 +155,7 @@ function io(): Promise<void>
 
 ### Returns
 
-A `Promise<void>`. With Cache Components enabled, awaiting this promise outside a cache scope suspends the component during prerendering so the code that follows is excluded from the prerender output. The promise resolves immediately during a request, inside a cache scope, in [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params), in the browser, and in routes without Cache Components.
+A `Promise<void>`. With Cache Components enabled, awaiting this promise stops prerendering so the code that follows is excluded from the prerender output. In every other context (real requests, cache scopes, [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params), the browser, and routes without Cache Components), it resolves immediately.
 
 ## Version History
 
