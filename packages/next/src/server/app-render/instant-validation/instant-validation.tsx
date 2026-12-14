@@ -235,7 +235,6 @@ export async function collectStagedSegmentData(
       targetStage !== RenderStage.Dynamic
         ? stageEndTimes[targetStage]
         : undefined
-    const firstStage = partialStages[0]
     return await collectSegmentDataForStage(
       ComponentMod,
       renderFlightStream,
@@ -244,7 +243,6 @@ export async function collectStagedSegmentData(
       clientReferenceManifest,
       createDebugChannel,
       cache,
-      firstStage,
       targetStage,
       startTime,
       endTime
@@ -267,7 +265,6 @@ async function collectSegmentDataForStage(
   clientReferenceManifest: ClientReferenceManifest,
   createDebugChannel: () => DebugChannelPair | undefined,
   cache: SegmentCache,
-  firstStage: SegmentStage,
   targetStage: SegmentStage,
   startTime: number,
   endTime: number | undefined
@@ -293,6 +290,7 @@ async function collectSegmentDataForStage(
     const currentStage = controller.currentStage
     switch (currentStage) {
       case RenderStage.Before:
+      case RenderStage.PayloadRoot:
       case RenderStage.ShellStatic:
       case RenderStage.PrefetchStatic_prefetchApi:
       case RenderStage.PrefetchStatic:
@@ -337,11 +335,10 @@ async function collectSegmentDataForStage(
     }
   )
 
-  // We expect the outer structure of the payload to be readable in any stage,
-  // even if the segments are incomplete.
+  // The outer structure of the payload must be readable in the `PayloadRoot` stage.
   // NOTE: This must be done after the `createFromNodeStream` call but *before*
   // the result is awaited, otherwise we'll deadlock.
-  controller.advanceStage(firstStage)
+  controller.advanceStage(RenderStage.PayloadRoot)
 
   const payload = await payloadPromise
 
@@ -483,7 +480,7 @@ function onFlightRenderError(error: unknown): string | undefined {
 
 /**
  * Turns accumulated stage chunks into a stream.
- * The stream starts out in Static stage, and can be advanced further
+ * The stream starts out in the `Before` stage, and can be advanced further
  * using the returned controller object.
  * Conceptually, this is similar to how we unblock more content
  * by advancing stages in a regular staged render.

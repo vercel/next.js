@@ -3,6 +3,8 @@ import { createPromiseWithResolvers } from '../../shared/lib/promise-with-resolv
 
 export enum RenderStage {
   Before = 1,
+  /** Flush the payload root before rendering segments and metadata. */
+  PayloadRoot = 2,
   //
   ShellStatic = 10,
   /** Discrimination-only stage: `prefetch()` in validation renders (static) */
@@ -26,6 +28,7 @@ export type AdvanceableRenderStage = Exclude<
 >
 
 export const RENDER_STAGE_ADVANCE_ORDER: AdvanceableRenderStage[] = [
+  RenderStage.PayloadRoot,
   RenderStage.ShellStatic,
   RenderStage.PrefetchStatic_prefetchApi,
   RenderStage.PrefetchStatic,

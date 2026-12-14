@@ -34,6 +34,7 @@ import { NextNodeServerSpan } from '../lib/trace/constants'
 import { StaticGenBailoutError } from '../../client/components/static-generation-bailout'
 import type { Params } from '../request/params'
 import {
+  getStagedRenderingController,
   workUnitAsyncStorage,
   type WorkUnitStore,
 } from './work-unit-async-storage.external'
@@ -55,6 +56,7 @@ import {
   getConventionPathByType,
   isNextjsBuiltinFilePath,
 } from './segment-explorer-path'
+import { waitForRootFlushed } from './wait-for-root-flushed'
 
 type CreateComponentTreeProps = {
   loaderTree: LoaderTree
@@ -1309,6 +1311,16 @@ function createTransportNode(
       children: rsc,
     })
   }
+
+  const workUnitStore = workUnitAsyncStorage.getStore()
+  if (!workUnitStore) {
+    throw new InvariantError('Missing workUnitStore in createTransportNode')
+  }
+  const stageController = getStagedRenderingController(workUnitStore)
+  if (stageController !== null) {
+    rsc = createElement(DelayNodeUntilRootFlushed, { rsc })
+  }
+
   const node: PartialTransportNode = {
     s: segment,
   }
@@ -1326,4 +1338,9 @@ function createTransportNode(
     node.c = children
   }
   return node
+}
+
+async function DelayNodeUntilRootFlushed({ rsc }: { rsc: React.ReactNode }) {
+  await waitForRootFlushed()
+  return rsc
 }

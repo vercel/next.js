@@ -1082,7 +1082,7 @@ async function generateStagedDynamicFlightRenderResultNode(
         ) as typeof runInSequentialTasks<Readable>)
   const flightStream = await runRenderTasks(
     () => {
-      stageController.advanceStage(RenderStage.ShellStatic)
+      stageController.advanceStage(RenderStage.PayloadRoot)
 
       const sourceStream = workUnitAsyncStorage.run(
         requestStore,
@@ -1103,6 +1103,7 @@ async function generateStagedDynamicFlightRenderResultNode(
 
       return dynamicStream
     },
+    () => stageController.advanceStage(RenderStage.ShellStatic),
     // Fold `PrefetchStatic_prefetchApi` into `PrefetchStatic` - no discrimination needed here
     () => stageController.advanceStage(RenderStage.PrefetchStatic),
     () => stageController.advanceStage(RenderStage.NavigationStatic),
@@ -1224,7 +1225,7 @@ async function stagedRenderWithoutCachesInDevNode(
 
   return await runInSequentialTasks(
     () => {
-      stageController.advanceStage(RenderStage.ShellStatic)
+      stageController.advanceStage(RenderStage.PayloadRoot)
 
       return workUnitAsyncStorage.run(
         requestStore,
@@ -1238,6 +1239,7 @@ async function stagedRenderWithoutCachesInDevNode(
         }
       )
     },
+    () => stageController.advanceStage(RenderStage.ShellStatic),
     () => stageController.advanceStage(RenderStage.PrefetchStatic_prefetchApi),
     () => stageController.advanceStage(RenderStage.PrefetchStatic),
     () => stageController.advanceStage(RenderStage.NavigationStatic),
@@ -1248,6 +1250,7 @@ async function stagedRenderWithoutCachesInDevNode(
 function getEnvironmentNameForStageWithoutCaches(stage: RenderStage) {
   switch (stage) {
     case RenderStage.Before:
+    case RenderStage.PayloadRoot:
     case RenderStage.ShellStatic:
     case RenderStage.PrefetchStatic_prefetchApi:
     case RenderStage.PrefetchStatic:
@@ -1902,7 +1905,7 @@ async function finalRuntimeServerPrerender(
 
   await runInSequentialTasks(
     async () => {
-      stageController.advanceStage(RenderStage.ShellStatic)
+      stageController.advanceStage(RenderStage.PayloadRoot)
 
       let stream = workUnitAsyncStorage.run(
         finalServerPrerenderStore,
@@ -1925,6 +1928,10 @@ async function finalRuntimeServerPrerender(
         collectChunk,
         streamState
       )
+    },
+    () => {
+      if (checkUnexpectedAbort()) return
+      stageController.advanceStage(RenderStage.ShellStatic)
     },
     () => {
       if (checkUnexpectedAbort()) return
@@ -4002,7 +4009,7 @@ async function renderToStream(
               ) as typeof runInSequentialTasks<Readable>)
         const flightStream = await runRenderTasks(
           () => {
-            stageController.advanceStage(RenderStage.ShellStatic)
+            stageController.advanceStage(RenderStage.PayloadRoot)
 
             const stream = workUnitAsyncStorage.run(
               requestStore,
@@ -4027,6 +4034,7 @@ async function renderToStream(
 
             return dynamicStream
           },
+          () => stageController.advanceStage(RenderStage.ShellStatic),
           // Fold `PrefetchStatic_prefetchApi` into `PrefetchStatic` - no discrimination needed here
           () => stageController.advanceStage(RenderStage.PrefetchStatic),
           () => stageController.advanceStage(RenderStage.NavigationStatic),
@@ -5618,6 +5626,7 @@ function setUpStagedDevRender(
 function getEnvironmentNameForStage(stage: RenderStage) {
   switch (stage) {
     case RenderStage.Before:
+    case RenderStage.PayloadRoot:
     case RenderStage.ShellStatic:
     case RenderStage.PrefetchStatic_prefetchApi:
     case RenderStage.PrefetchStatic:
@@ -5857,7 +5866,7 @@ async function streamStagedRenderInDev({
 
   const stagesAdvanced = runInSequentialTasks(
     () => {
-      stageController.advanceStage(RenderStage.ShellStatic)
+      stageController.advanceStage(RenderStage.PayloadRoot)
       startTime = performance.now() + performance.timeOrigin
 
       const replayable = new ReplayableNodeStream(
@@ -5889,6 +5898,7 @@ async function streamStagedRenderInDev({
         ),
       })
     },
+    () => stageController.advanceStage(RenderStage.ShellStatic),
     () => checkReveal(RenderStage.ShellStatic),
 
     () => checkCacheMissAndAdvance(RenderStage.PrefetchStatic_prefetchApi),
@@ -6028,7 +6038,7 @@ async function renderWithWarmCachesForValidationInDev(
   let startTime = -Infinity
   const accumulatedChunks = await runInSequentialTasks(
     () => {
-      stageController.advanceStage(RenderStage.ShellStatic)
+      stageController.advanceStage(RenderStage.PayloadRoot)
       startTime = performance.now() + performance.timeOrigin
 
       const sourceStream = workUnitAsyncStorage.run(
@@ -6053,6 +6063,7 @@ async function renderWithWarmCachesForValidationInDev(
         validationAbortSignal
       )
     },
+    () => stageController.advanceStage(RenderStage.ShellStatic),
     () => stageController.advanceStage(RenderStage.PrefetchStatic_prefetchApi),
     () => stageController.advanceStage(RenderStage.PrefetchStatic),
     () => stageController.advanceStage(RenderStage.NavigationStatic),
@@ -6160,7 +6171,7 @@ async function prerenderWithWarmCachesForStaticValidationInDev(
 
   await runInSequentialTasks(
     async () => {
-      stageController.advanceStage(RenderStage.ShellStatic)
+      stageController.advanceStage(RenderStage.PayloadRoot)
       startTime = performance.now() + performance.timeOrigin
 
       const sourceStream = workUnitAsyncStorage.run(
@@ -6188,6 +6199,7 @@ async function prerenderWithWarmCachesForStaticValidationInDev(
         collectChunk
       )
     },
+    () => stageController.advanceStage(RenderStage.ShellStatic),
     () => stageController.advanceStage(RenderStage.PrefetchStatic_prefetchApi),
     () => stageController.advanceStage(RenderStage.PrefetchStatic),
     () => stageController.advanceStage(RenderStage.NavigationStatic),
@@ -8355,7 +8367,7 @@ async function renderWithRestartOnCacheMissInValidation(
       accumulatedChunksPromise: Promise<AccumulatedStreamChunks>
     }>,
     () => {
-      initialStageController.advanceStage(RenderStage.ShellStatic)
+      initialStageController.advanceStage(RenderStage.PayloadRoot)
       startTime = performance.now() + performance.timeOrigin
 
       const stream = workUnitAsyncStorage.run(
@@ -8389,6 +8401,7 @@ async function renderWithRestartOnCacheMissInValidation(
       accumulatedChunksPromise.catch(() => {})
       return { accumulatedChunksPromise }
     },
+    () => advanceStageIfNoCacheMiss(RenderStage.ShellStatic),
     () => advanceStageIfNoCacheMiss(RenderStage.PrefetchStatic_prefetchApi),
     () => advanceStageIfNoCacheMiss(RenderStage.PrefetchStatic),
     () => advanceStageIfNoCacheMiss(RenderStage.NavigationStatic),
@@ -8457,7 +8470,7 @@ async function renderWithRestartOnCacheMissInValidation(
 
   const finalResult = await runInSequentialTasks(
     () => {
-      finalStageController.advanceStage(RenderStage.ShellStatic)
+      finalStageController.advanceStage(RenderStage.PayloadRoot)
       startTime = performance.now() + performance.timeOrigin
 
       const stream = workUnitAsyncStorage.run(
@@ -8493,6 +8506,7 @@ async function renderWithRestartOnCacheMissInValidation(
         accumulatedChunksPromise,
       }
     },
+    () => finalStageController.advanceStage(RenderStage.ShellStatic),
     () =>
       finalStageController.advanceStage(RenderStage.PrefetchStatic_prefetchApi),
     () => finalStageController.advanceStage(RenderStage.PrefetchStatic),
@@ -9870,7 +9884,7 @@ async function prerenderToStream(
             )
           }
 
-          finalStageController.advanceStage(RenderStage.ShellStatic)
+          finalStageController.advanceStage(RenderStage.PayloadRoot)
 
           let stream = workUnitAsyncStorage.run(
             finalServerPrerenderStore,
@@ -9906,6 +9920,10 @@ async function prerenderToStream(
             streamState,
             collectedChunks.allChunks !== null
           )
+        },
+        () => {
+          if (checkUnexpectedAbort()) return
+          finalStageController.advanceStage(RenderStage.ShellStatic)
         },
         () => {
           if (checkUnexpectedAbort()) return

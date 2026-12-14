@@ -387,6 +387,7 @@ function trackRuntimeDataAccessed(
           currentPrerenderStage = currentStage
           break
         case RenderStage.Before:
+        case RenderStage.PayloadRoot:
         case RenderStage.PrefetchStatic_prefetchApi:
         case RenderStage.ShellRuntime:
         case RenderStage.PrefetchRuntime_prefetchApi:

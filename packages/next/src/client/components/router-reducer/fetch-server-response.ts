@@ -368,8 +368,11 @@ export type RSCResponse = {
 
 /**
  * Decodes the first `byteLength` bytes of a response, given the response's
- * bytes as `chunks`. Returns null if the decode fails or its root doesn't
- * resolve before the next task. The caller can still use the full response.
+ * bytes as `chunks`. Returns null if the decode fails.
+ *
+ * NOTE: The root should always be decodable, because it's rendered before any segments/metadata,
+ * but the segments may hang if they didn't produce any data at the stage that the byteLength
+ * corresponds to.
  */
 export async function decodeResponsePrefix<T>(
   chunks: Array<Uint8Array>,
@@ -392,23 +395,7 @@ export async function decodeResponsePrefix<T>(
       headers
     )
 
-    // The caller already has the full response root, but this prefix may omit
-    // rows that the root needs. Bound this optional extraction so it cannot
-    // hold up the full response. This deadline applies to the outer root, not
-    // to Client Components that continue loading through lazy references.
-    return await new Promise<T | null>((resolve) => {
-      const timeout = setTimeout(() => resolve(null), 0)
-      response.then(
-        (root) => {
-          clearTimeout(timeout)
-          resolve(root)
-        },
-        () => {
-          clearTimeout(timeout)
-          resolve(null)
-        }
-      )
-    })
+    return response
   } catch {
     return null
   }

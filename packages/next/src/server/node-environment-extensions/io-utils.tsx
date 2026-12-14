@@ -87,6 +87,7 @@ export function io(expression: string, type: SyncIOApiType) {
         // NOTE: keep stages where we can interrupt in sync with
         // `shouldTrackSyncInterrupt`/`syncInterruptCurrentStageWithReason`
         switch (stageController.currentStage) {
+          case RenderStage.PayloadRoot:
           case RenderStage.ShellStatic:
           case RenderStage.PrefetchStatic_prefetchApi:
           case RenderStage.PrefetchStatic:
