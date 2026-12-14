@@ -8072,12 +8072,12 @@ function getPostponedState(request) {
 }
 function ensureCorrectIsomorphicReactVersion() {
   var isomorphicReactPackageVersion = React.version;
-  if ("19.3.0-experimental-a1612768-20261130" !== isomorphicReactPackageVersion)
+  if ("19.3.0-experimental-b5cdbc46-20261210" !== isomorphicReactPackageVersion)
     throw Error(
       formatProdErrorMessage(
         527,
         isomorphicReactPackageVersion,
-        "19.3.0-experimental-a1612768-20261130"
+        "19.3.0-experimental-b5cdbc46-20261210"
       )
     );
 }
@@ -8281,4 +8281,4 @@ exports.resumeAndPrerender = function (children, postponedState, options) {
     startWork(request);
   });
 };
-exports.version = "19.3.0-experimental-a1612768-20261130";
+exports.version = "19.3.0-experimental-b5cdbc46-20261210";

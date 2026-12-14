@@ -3976,63 +3976,55 @@
     function resolveErrorDev(response, errorInfo) {
       var name = errorInfo.name,
         message = errorInfo.message,
-        stack = errorInfo.stack,
         env = errorInfo.env,
-        errorOptions =
-          "cause" in errorInfo
-            ? {
-                cause: reviveModel(
-                  response,
-                  errorInfo.cause,
-                  errorInfo,
-                  "cause"
-                )
-              }
-            : void 0,
         isAggregateError =
-          "undefined" !== typeof AggregateError && "errors" in errorInfo,
-        revivedErrors = isAggregateError
-          ? reviveModel(response, errorInfo.errors, errorInfo, "errors")
-          : null;
+          "undefined" !== typeof AggregateError && "errors" in errorInfo;
       message = buildFakeCallStack(
         response,
-        stack,
+        errorInfo.stack,
         env,
         !1,
         isAggregateError
           ? AggregateError.bind(
               null,
-              revivedErrors,
+              [],
               message ||
-                "An error occurred in the Server Components render but no message was provided",
-              errorOptions
+                "An error occurred in the Server Components render but no message was provided"
             )
           : Error.bind(
               null,
               message ||
-                "An error occurred in the Server Components render but no message was provided",
-              errorOptions
+                "An error occurred in the Server Components render but no message was provided"
             )
       );
-      stack = null;
-      null != errorInfo.owner &&
-        ((errorInfo = errorInfo.owner.slice(1)),
-        (errorInfo = getOutlinedModel(
+      var ownerTask = null;
+      if (null != errorInfo.owner) {
+        var ownerRef = errorInfo.owner.slice(1);
+        ownerRef = getOutlinedModel(response, ownerRef, {}, "", createModel);
+        null !== ownerRef &&
+          (ownerTask = initializeFakeTask(response, ownerRef));
+      }
+      null === ownerTask
+        ? ((ownerTask = getRootTask(response, env)),
+          (message = null != ownerTask ? ownerTask.run(message) : message()))
+        : (message = ownerTask.run(message));
+      message.name = name;
+      message.environmentName = env;
+      "cause" in errorInfo &&
+        Object.defineProperty(message, "cause", {
+          configurable: !0,
+          enumerable: !1,
+          writable: !0,
+          value: reviveModel(response, errorInfo.cause, message, "cause")
+        });
+      isAggregateError &&
+        (message.errors = reviveModel(
           response,
-          errorInfo,
-          {},
-          "",
-          createModel
-        )),
-        null !== errorInfo &&
-          (stack = initializeFakeTask(response, errorInfo)));
-      null === stack
-        ? ((response = getRootTask(response, env)),
-          (response = null != response ? response.run(message) : message()))
-        : (response = stack.run(message));
-      response.name = name;
-      response.environmentName = env;
-      return response;
+          errorInfo.errors,
+          message,
+          "errors"
+        ));
+      return message;
     }
     function getResponseLedgers(response) {
       var ledgers = response._ledgers;
@@ -5784,7 +5776,7 @@
     function createTee$1(response) {
       var readerTasks = [],
         tee = {
-          _version: "19.3.0-experimental-a1612768-20261130",
+          _version: "19.3.0-experimental-b5cdbc46-20261210",
           _dispatcher: teeDispatcher,
           _elementFields: ELEMENT_FIELDS,
           _response: response,
