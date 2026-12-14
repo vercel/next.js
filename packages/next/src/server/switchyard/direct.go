@@ -251,8 +251,9 @@ func (f *switchyard) serveAttempt(w http.ResponseWriter, r *http.Request, s *dir
 	// Node never guesses a Content-Type (see newProxy).
 	w.Header()["Content-Type"] = nil
 	attempt.before = w.Header().Clone()
-	// As in newProxy: Node's proxy to the worker lets the worker answer while
-	// the client is still uploading; Go's server doesn't unless asked.
+	// Node parity, as in newProxy: Node's proxy to the worker lets the
+	// worker answer while the client is still uploading; Go's server doesn't
+	// unless asked.
 	_ = http.NewResponseController(w).EnableFullDuplex()
 	out, body := withRequestBody(r, ctx)
 	if body != nil {
@@ -376,13 +377,13 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 			if body, ok := r.Context().Value(requestBodyKey{}).(*requestBody); ok {
 				body.sendingDone()
 			}
-			// The client's upload failed: it hit the request timeout, or the
-			// body ended early or had broken chunked framing (reading it then
-			// cancels the request). Node answers these itself, before the
-			// worker: 408 Request Timeout or 400 Bad Request, with the
-			// connection closed and no body. They are Switchyard's answers,
-			// not the worker's, so they aren't logged as worker failures and
-			// get no Vary from the compressor.
+			// Node parity: the client's upload failed. It hit the request
+			// timeout, or the body ended early or had broken chunked framing
+			// (reading it then cancels the request). Node answers these
+			// itself, before the worker: 408 Request Timeout or 400 Bad
+			// Request, with the connection closed and no body. They are
+			// Switchyard's answers, not the worker's, so they aren't logged as
+			// worker failures and get no Vary from the compressor.
 			if body, ok := r.Context().Value(requestBodyKey{}).(*requestBody); ok {
 				status := 0
 				// timedOut waits a moment for the body's read to end, so it
