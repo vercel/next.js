@@ -317,8 +317,7 @@ pub(crate) struct ProgramDeclUsage {
     pub(crate) decl_usages: FxHashMap<Id, DeclUsage>,
     // import -> immediate usage (top level decl)
     pub(crate) import_usages: FxHashMap<usize, DeclUsage>,
-    // import reference -> names it is re-exported as, either directly (`export { x } from '...'`)
-    // or through a local export list (`import { x } from '...'; export { x }`)
+    // import reference -> names it is directly re-exported as (`export { x } from '...'`)
     pub(crate) named_reexports: FxHashMap<usize, AutoSet<RcStr>>,
     // export name -> top level decl
     pub(crate) exports: FxHashMap<RcStr, Id>,
@@ -368,8 +367,7 @@ impl ProgramDeclUsage {
                 );
             }
         }
-        // Fold re-exports (`export { x } from "foo"` and `import { x } from "foo"; export { x }`)
-        // into `import_usage` for tree-shaking.
+        // Fold re-exports (`export { x } from "foo"`) into `import_usage` for tree-shaking.
         for (reference, names) in &self.named_reexports {
             let usage = match import_usage.get(reference) {
                 Some(ImportUsage::TopLevel) => continue,
@@ -1138,6 +1136,22 @@ impl Analyzer<'_> {
             }
         }
     }
+
+    fn mark_namespace_member_write(&mut self, expr: &Expr) {
+        let obj = match expr.unwrap_parens() {
+            Expr::Member(member) => &*member.obj,
+            Expr::OptChain(opt) => match &*opt.base {
+                OptChainBase::Member(member) => &*member.obj,
+                OptChainBase::Call(_) => return,
+            },
+            _ => return,
+        };
+        if let Expr::Ident(ident) = obj
+            && let Some(module_path) = self.namespace_imports_to_specifier.get(&ident.to_id())
+        {
+            self.data.full_star_imports.insert(module_path.clone());
+        }
+    }
 }
 
 impl Visit for Analyzer<'_> {
@@ -1237,7 +1251,6 @@ impl Visit for Analyzer<'_> {
                     .insert(name);
             }
         } else {
-            let export_span = export.span;
             for spec in export.specifiers.iter() {
                 match spec {
                     ExportSpecifier::Namespace(_) => {
@@ -1276,30 +1289,7 @@ impl Visit for Analyzer<'_> {
                             };
                             if let Some((index, export)) = imported_binding {
                                 // This is a export of an imported binding. Rewrite to a true
-                                // reexport, handled like `export { x } from '...'`: it gets its
-                                // own reference (at the span of this export) that is only needed
-                                // when the export is used. The import's reference is only kept
-                                // for the module's own uses of the binding.
-                                let export = export.cloned();
-                                let import = &self.data.references[index];
-                                let (module_path, imported_symbol, annotations) = (
-                                    import.module_path.clone(),
-                                    import.imported_symbol.clone(),
-                                    import.annotations.as_deref().cloned(),
-                                );
-                                let index = self.ensure_reference(
-                                    export_span,
-                                    module_path,
-                                    imported_symbol,
-                                    annotations,
-                                );
-                                self.program_decl_usage
-                                    .named_reexports
-                                    .entry(index)
-                                    .or_default()
-                                    .insert(RcStr::from(
-                                        exported.as_ref().unwrap_or(orig).atom().as_str(),
-                                    ));
+                                // reexport.
                                 if let Some(export) = export {
                                     Export::ImportedBinding(
                                         index,
@@ -1457,11 +1447,7 @@ impl Visit for Analyzer<'_> {
         self.program_decl_usage
             .exports
             .insert(exported, local.to_id());
-        // Don't visit the identifiers: exporting a binding is not a top-level read of it. A local
-        // declaration's usage is tied to the liveness of the export via
-        // `program_decl_usage.exports`; visiting `orig` would mark it as a top-level usage and
-        // keep every import it uses, even when the export is unused. An exported import is
-        // rewritten to a reexport with its own reference in `visit_named_export`.
+        n.visit_children_with(self);
     }
 
     fn visit_export_default_specifier(&mut self, n: &ExportDefaultSpecifier) {
@@ -1608,21 +1594,41 @@ impl Visit for Analyzer<'_> {
     }
 
     fn visit_pat(&mut self, pat: &Pat) {
-        if let Pat::Ident(i) = pat {
-            self.register_assignment_scope(i.to_id());
-            if let Some(module_path) = self.namespace_imports_to_specifier.get(&i.to_id()) {
-                self.data.full_star_imports.insert(module_path.clone());
+        match pat {
+            Pat::Ident(i) => {
+                self.register_assignment_scope(i.to_id());
+                if let Some(module_path) = self.namespace_imports_to_specifier.get(&i.to_id()) {
+                    self.data.full_star_imports.insert(module_path.clone());
+                }
             }
+            Pat::Expr(expr) => {
+                self.mark_namespace_member_write(expr);
+            }
+            _ => {}
         }
         pat.visit_children_with(self);
     }
 
     fn visit_simple_assign_target(&mut self, node: &SimpleAssignTarget) {
-        if let SimpleAssignTarget::Ident(i) = node {
-            self.register_assignment_scope(i.to_id());
-            if let Some(module_path) = self.namespace_imports_to_specifier.get(&i.to_id()) {
-                self.data.full_star_imports.insert(module_path.clone());
+        match node {
+            SimpleAssignTarget::Ident(i) => {
+                self.register_assignment_scope(i.to_id());
+                if let Some(module_path) = self.namespace_imports_to_specifier.get(&i.to_id()) {
+                    self.data.full_star_imports.insert(module_path.clone());
+                }
             }
+            SimpleAssignTarget::Member(member) => {
+                if let Expr::Ident(ident) = &*member.obj
+                    && let Some(module_path) =
+                        self.namespace_imports_to_specifier.get(&ident.to_id())
+                {
+                    self.data.full_star_imports.insert(module_path.clone());
+                }
+            }
+            SimpleAssignTarget::Paren(paren) => {
+                self.mark_namespace_member_write(&paren.expr);
+            }
+            _ => {}
         }
         node.visit_children_with(self);
     }
@@ -1737,6 +1743,14 @@ impl Visit for Analyzer<'_> {
         if let Some(key) = node.arg.as_ident() {
             // node.arg can also be a member expression
             self.register_assignment_scope(key.to_id());
+        }
+        self.mark_namespace_member_write(&node.arg);
+        node.visit_children_with(self);
+    }
+
+    fn visit_unary_expr(&mut self, node: &UnaryExpr) {
+        if node.op == UnaryOp::Delete {
+            self.mark_namespace_member_write(&node.arg);
         }
         node.visit_children_with(self);
     }

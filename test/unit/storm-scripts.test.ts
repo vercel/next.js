@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -96,6 +97,62 @@ describe('storm starter cache invalidation', () => {
     }
   })
 
+  it('reuses the Storm snapshot starter after a runner-only edit', () => {
+    const fixture = createFakeRepoAndStarter()
+    try {
+      const git = (...args: string[]) =>
+        execFileSync('git', args, { cwd: fixture.repoRoot })
+      git('init', '--quiet')
+      git('add', '--all')
+      git(
+        '-c',
+        'user.name=Storm test',
+        '-c',
+        'user.email=storm@example.com',
+        '-c',
+        'commit.gpgsign=false',
+        '-c',
+        `core.hooksPath=${path.join(fixture.root, 'hooks')}`,
+        'commit',
+        '--quiet',
+        '-m',
+        'snapshot source'
+      )
+      writeFile(
+        fixture.repoRoot,
+        'run-tests.js',
+        '// changed file scheduling\n'
+      )
+
+      const env = { STORM_RUN: '{}' }
+      expect(
+        applyPrewarmedStarter(
+          { bundler: 'turbo' },
+          env,
+          fixture.manifestPath,
+          fixture.repoRoot
+        )
+      ).toBe(true)
+      expect(env).toHaveProperty('NEXT_TEST_STARTER', fixture.starterDir)
+
+      writeFile(
+        fixture.repoRoot,
+        'test/lib/create-next-install.js',
+        '// changed install\n'
+      )
+      expect(
+        applyPrewarmedStarter(
+          { bundler: 'turbo' },
+          { STORM_RUN: '{}' },
+          fixture.manifestPath,
+          fixture.repoRoot
+        )
+      ).toBe(false)
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true })
+    }
+  })
+
   it('invalidates the starter when manifest lacks inputsHash or mismatches default/override React version', () => {
     const fixture = createFakeRepoAndStarter()
     try {
@@ -141,6 +198,11 @@ describe('storm starter cache invalidation', () => {
 })
 
 describe('storm host path forwarding', () => {
+  const runnerCommand =
+    process.platform === 'win32'
+      ? ['node', 'scripts/storm/run-tests.mjs']
+      : ['./scripts/storm/run-tests.mjs']
+
   it('normalizes absolute host test paths to repo-relative paths for the sandbox', () => {
     const repoRoot = makeTempDir('storm-paths-')
     try {
@@ -155,8 +217,7 @@ describe('storm host path forwarding', () => {
       expect(regular.finalArgs).toEqual([
         'exec',
         '--',
-        'node',
-        'scripts/storm/run-tests.mjs',
+        ...runnerCommand,
         testRel,
       ])
 
@@ -167,8 +228,7 @@ describe('storm host path forwarding', () => {
       expect(afterDoubleDash.finalArgs).toEqual([
         'exec',
         '--',
-        'node',
-        'scripts/storm/run-tests.mjs',
+        ...runnerCommand,
         '--mode',
         'start',
         '--bundler',
@@ -213,8 +273,7 @@ describe('storm host path forwarding', () => {
         '--show-failures=false',
         '--require-snapshot',
         '--',
-        'node',
-        'scripts/storm/run-tests.mjs',
+        ...runnerCommand,
         '--group',
         '{sandbox+1}/{sandboxes}',
         '--mode',

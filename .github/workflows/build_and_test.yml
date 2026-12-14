@@ -688,6 +688,7 @@ jobs:
         export IS_WEBPACK_TEST=1
         exec node run-tests.js \
           test/production/pages-dir/production/test/index.test.ts \
+          test/production/pages-dir/production/test/navigation.test.ts \
           test/e2e/streaming-ssr/index.test.ts
       stepName: 'test-next-swc-wasm'
     secrets: inherit
@@ -860,6 +861,9 @@ jobs:
           --group ${{ matrix.group }}
       stepName: 'test-new-tests-dev-${{matrix.group}}'
       timeout_minutes: 120 # Increase the default timeout as tests are intentionally run multiple times to detect flakes
+      # Each changed suite runs three times concurrently; share one warm Go build cache.
+      goBuildCacheTestMode: dev
+      goBuildCacheTestGroup: ${{ matrix.group }}
 
     secrets: inherit
 
@@ -886,6 +890,9 @@ jobs:
           --group ${{ matrix.group }}
       stepName: 'test-new-tests-start-${{matrix.group}}'
       timeout_minutes: 120 # Increase the default timeout as tests are intentionally run multiple times to detect flakes
+      # Each changed suite runs three times concurrently; share one warm Go build cache.
+      goBuildCacheTestMode: start
+      goBuildCacheTestGroup: ${{ matrix.group }}
     secrets: inherit
 
   # The deploy tests install Next.js from the preview tarballs for this commit.
@@ -963,7 +970,6 @@ jobs:
       afterBuild: |
         if [ "${{ matrix.cache-components }}" = "true" ]; then
           export __NEXT_CACHE_COMPONENTS=true
-          export __NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS=true
           export NEXT_EXTERNAL_TESTS_FILTERS="test/deploy-tests-manifest.json,test/cache-components-tests-manifest.json"
           # revalidatePath/revalidateTag invalidate at project scope, so this
           # job deploys into its own project, separate from the plain deploy job.
@@ -1042,6 +1048,11 @@ jobs:
 
         exec node run-tests.js \
           test/e2e/app-dir/app/index.test.ts \
+          test/e2e/app-dir/app/app-basic-rendering.test.ts \
+          test/e2e/app-dir/app/app-basic-rendering-data.test.ts \
+          test/e2e/app-dir/app/app-basic-rendering-loading.test.ts \
+          test/e2e/app-dir/app/app-basic-rendering-navigation.test.ts \
+          test/e2e/app-dir/app/app-basic-rendering-scripts.test.ts \
           test/e2e/app-dir/app-edge/app-edge.test.ts \
           test/e2e/app-dir/proxy-runtime-nodejs/proxy-runtime-nodejs.test.ts \
           test/e2e/app-dir/turbopack-additional-roots/turbopack-additional-roots.test.ts \
@@ -1070,6 +1081,7 @@ jobs:
         exec node run-tests.js --type production \
           --concurrency 4 \
           test/production/pages-dir/production/test/index.test.ts \
+          test/production/pages-dir/production/test/navigation.test.ts \
           test/e2e/css-client-nav/css-client-nav.test.ts \
           test/e2e/rewrites-has-condition/rewrites-has-condition.test.ts \
           test/production/create-next-app/index.test.ts \
@@ -1097,6 +1109,11 @@ jobs:
 
         node run-tests.js --type production \
           test/e2e/app-dir/app/index.test.ts \
+          test/e2e/app-dir/app/app-basic-rendering.test.ts \
+          test/e2e/app-dir/app/app-basic-rendering-data.test.ts \
+          test/e2e/app-dir/app/app-basic-rendering-loading.test.ts \
+          test/e2e/app-dir/app/app-basic-rendering-navigation.test.ts \
+          test/e2e/app-dir/app/app-basic-rendering-scripts.test.ts \
           test/e2e/app-dir/app-edge/app-edge.test.ts \
           test/e2e/app-dir/metadata-edge/index.test.ts \
           test/e2e/app-dir/non-root-project-monorepo/non-root-project-monorepo.test.ts \
@@ -1168,6 +1185,7 @@ jobs:
         export IS_TURBOPACK_TEST=1
         TURBOPACK_BUILD=1 NEXT_TEST_MODE=start BROWSER_NAME=firefox node run-tests.js \
           test/production/pages-dir/production/test/index.test.ts \
+          test/production/pages-dir/production/test/navigation.test.ts \
           test/production/chunk-load-failure/chunk-load-failure.test.ts
 
         TURBOPACK_DEV=1 NEXT_TEST_MODE=dev BROWSER_NAME=firefox node run-tests.js \
@@ -1180,6 +1198,7 @@ jobs:
 
         TURBOPACK_BUILD=1 NEXT_TEST_MODE=start BROWSER_NAME=safari node run-tests.js \
           test/production/pages-dir/production/test/index.test.ts \
+          test/production/pages-dir/production/test/navigation.test.ts \
           test/production/chunk-load-failure/chunk-load-failure.test.ts \
           test/e2e/basepath/basepath.test.ts \
           test/e2e/basepath/error-pages.test.ts
@@ -1212,7 +1231,6 @@ jobs:
     with:
       afterBuild: |
         export __NEXT_CACHE_COMPONENTS=true
-        export __NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS=true
         export __NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION=true
         export NEXT_EXTERNAL_TESTS_FILTERS="test/cache-components-tests-manifest.json"
         export NEXT_TEST_MODE=dev
@@ -1251,7 +1269,6 @@ jobs:
     with:
       afterBuild: |
         export __NEXT_CACHE_COMPONENTS=true
-        export __NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS=true
         export __NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION=true
         export NEXT_EXTERNAL_TESTS_FILTERS="test/cache-components-tests-manifest.json"
         export NEXT_TEST_MODE=start
@@ -1313,7 +1330,17 @@ jobs:
             node run-tests.js \
               test/production/app-dir/switchyard-go/switchyard-go.test.ts \
               test/production/app-dir/switchyard-go/switchyard-go-direct.test.ts \
-              test/e2e/app-dir/native-route-go/native-route-go.test.ts
+              test/e2e/app-dir/native-route-go/native-route-go-adapter.test.ts \
+              test/e2e/app-dir/native-route-go/native-route-go-adapter-standalone.test.ts \
+              test/e2e/app-dir/native-route-go/native-route-go-adapter-validation.test.ts \
+              test/e2e/app-dir/native-route-go/native-route-go-adapter-validation-dynamic-segments.test.ts \
+              test/e2e/app-dir/native-route-go/native-route-go-adapter-validation-percent-decoding.test.ts \
+              test/e2e/app-dir/native-route-go/native-route-go-adapter-validation-utf8.test.ts \
+              test/e2e/app-dir/native-route-go/native-route-go-compiler-build.test.ts \
+              test/e2e/app-dir/native-route-go/native-route-go-diagnostics.test.ts \
+              test/e2e/app-dir/native-route-go/native-route-go-lifecycle.test.ts \
+              test/e2e/app-dir/native-route-go/native-route-go.test.ts \
+              test/e2e/app-dir/native-route-go/native-route-go-base-path.test.ts
         fi
       stepName: 'test-switchyard-prod-${{ matrix.group }}'
     secrets: inherit

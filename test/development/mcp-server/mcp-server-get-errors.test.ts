@@ -8,6 +8,11 @@ import type { Browser } from 'playwright'
 describe('mcp-server get_errors tool', () => {
   const { next } = nextTestSetup({
     files: new FileRef(path.join(__dirname, 'fixtures', 'default-template')),
+    // The config-warning test controls both options explicitly.
+    env: {
+      __NEXT_CACHE_COMPONENTS: 'false',
+      __NEXT_PARTIAL_PREFETCHING: 'false',
+    },
   })
 
   async function callGetErrors(id: string) {
@@ -86,6 +91,59 @@ describe('mcp-server get_errors tool', () => {
       error: expect.stringContaining('No browser sessions connected'),
       sessionErrors: [],
     })
+  })
+
+  it('reports compatibility warnings with and without a connected browser', async () => {
+    const originalConfig = await next.readFile('next.config.js')
+    await next.stop()
+
+    try {
+      await next.patchFile(
+        'next.config.js',
+        'module.exports = { cacheComponents: true, experimental: { useCache: true } }'
+      )
+      await next.start()
+
+      const disconnected = JSON.parse(await callGetErrors('config-warnings'))
+      expect(disconnected.configErrors).toEqual(
+        expect.arrayContaining([
+          {
+            name: 'Warning',
+            message: expect.stringContaining(
+              'Set `partialPrefetching` to either `true` or `false`.'
+            ),
+            stack: null,
+          },
+          {
+            name: 'Warning',
+            message: expect.stringContaining(
+              '`experimental.useCache` is no longer needed'
+            ),
+            stack: null,
+          },
+        ])
+      )
+
+      const browser = await next.browser('/')
+      try {
+        await retry(async () => {
+          const connected = JSON.parse(
+            await callGetErrors('config-warnings-browser')
+          )
+          expect(connected.error).toBeUndefined()
+          expect(connected.configErrors).toEqual(disconnected.configErrors)
+        })
+      } finally {
+        await browser.close()
+      }
+    } finally {
+      await next.stop()
+      await next.patchFile('next.config.js', originalConfig)
+      await next.start()
+    }
+
+    const fixed = JSON.parse(await callGetErrors('config-warnings-fixed'))
+    expect(fixed.configErrors).toEqual([])
   })
 
   it('should return no errors for clean page', async () => {

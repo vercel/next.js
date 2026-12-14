@@ -341,6 +341,28 @@ export async function installLocalSkills(
 
   await sandbox.writeFiles(files)
   console.log(`  Installed local skills: ${skillNames.join(', ')}`)
+
+  // next-dev-loop asks before installing the agent-browser CLI globally, and
+  // eval prompts don't grant that. Preinstall it so the skill treatment keeps
+  // exercising the dev loop instead of stopping at the consent check.
+  if (skillNames.includes('next-dev-loop')) {
+    await installAgentBrowser(sandbox)
+  }
+}
+
+async function installAgentBrowser(sandbox: Sandbox): Promise<void> {
+  for (const [command, args] of [
+    ['npm', ['install', '--global', 'agent-browser@0.31.1']],
+    ['agent-browser', ['install']],
+  ] as const) {
+    const { exitCode, stderr } = await sandbox.runCommand(command, [...args])
+    if (exitCode !== 0) {
+      throw new Error(
+        `${command} ${args.join(' ')} failed (exit ${exitCode}):\n${stderr}`
+      )
+    }
+  }
+  console.log('  Installed agent-browser')
 }
 
 function listFiles(dir: string): string[] {

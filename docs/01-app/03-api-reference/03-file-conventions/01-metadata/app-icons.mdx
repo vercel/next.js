@@ -262,6 +262,10 @@ export default function Icon() {}
 
 ## Troubleshooting
 
+### Using `icon.tsx` for a shared component
+
+Next.js treats `app/components/icon.tsx` as an icon route even if `app/components` has no page. If the file is a shared React component, rename it to `icons.tsx` or move it into a [private folder](/docs/app/getting-started/project-structure#private-folders) such as `app/_components/`.
+
 ### Using an icon in a catch-all segment
 
 `icon` and `apple-icon` files can't be placed inside a [catch-all](/docs/app/api-reference/file-conventions/dynamic-routes#catch-all-segments) (`[...slug]`) or [optional catch-all](/docs/app/api-reference/file-conventions/dynamic-routes#optional-catch-all-segments) (`[[...slug]]`) segment. A catch-all segment must be the last segment of a route, so an icon route such as `/docs/[...slug]/icon` can never be matched. Next.js reports an error for these files.

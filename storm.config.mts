@@ -2,7 +2,7 @@
 //
 // Starts from a Storm-managed Dockerfile-backed VCR base image (`scripts/storm/Dockerfile`,
 // content-addressed with `rust-toolchain.toml`) that bakes:
-// - OS packages: git, gcc, gcc-c++, make, and Amazon Linux 2023 Chromium shared libraries
+// - OS packages: git, build-essential (gcc, g++, make), and Ubuntu Chromium shared libraries
 // - Toolchains: Node 20.9.0 (+ Corepack 0.34.7 and @napi-rs/cli 3.4.1), pnpm 12.23.0, Go 1.24.13
 // - Rust: rustup + pinned toolchain/components from `rust-toolchain.toml`, sccache, and cargo-nextest
 // - Browser: Playwright Chromium headless shell
@@ -18,14 +18,14 @@
 // - a Next.js build (`pnpm build --filter='!@turbopack/nft'`) with Turbo's local cache
 //
 // Publish merge-base snapshots to the project's shared snapshot index (for CI / team reuse):
-//   pnpm storm:build-snapshot --publish --base origin/canary
+//   pnpm storm:build-snapshot --shared --base origin/canary
 import {
   defineConfig,
   vercelSandbox,
   type InstallStep,
   type RunnerStep,
   type ToolchainStep,
-} from '@cnc-tools/storm/config'
+} from '@cnc-tools/storm-sdk/config'
 
 /** Dedent a raw template string while preserving indentation of multiline interpolations. */
 const dedent = (
@@ -165,7 +165,8 @@ const NATIVE: RunnerStep = {
 }
 
 // Persistent temp/cache paths baked into the snapshot under `$HOME/.cache/storm-next/`.
-const STORM_TEST_TMP_DIR = '/home/vercel-sandbox/.cache/storm-next/test-tmp'
+const STORM_TEST_TMP_DIR = '/vercel/.cache/storm-next/test-tmp'
+const STORM_JEST_CACHE_DIR = '/vercel/.cache/storm-next/jest'
 const STORM_STARTER_MANIFEST = '$HOME/.cache/storm-next/starter.json'
 
 // Build JS packages (excluding `@turbopack/nft`, a separate cargo build not needed by e2e tests).
@@ -178,6 +179,43 @@ const BUILD: RunnerStep = {
   label: 'Building Next.js (pnpm build)',
   script: script`
     ${NEXT_BUILD}
+  `,
+}
+
+const PREWARM_JEST: RunnerStep = {
+  label: 'Pre-warming the Jest Haste index',
+  script: script`
+    cache="${STORM_JEST_CACHE_DIR}"
+    mkdir -p "$cache"
+    prewarm="$(mktemp -d "$cache/prewarm.XXXXXX")"
+    trap 'rm -rf "$prewarm"' EXIT
+    pnpm exec jest --runInBand --listTests --cacheDirectory="$prewarm" > /dev/null
+    node - "$prewarm" "$cache" <<'STORM_JEST_SNAPSHOT'
+    const fs = require('node:fs')
+    const path = require('node:path')
+    const { deserialize, serialize } = require('node:v8')
+    const [prewarm, cache] = process.argv.slice(2)
+    const rootDir = path.resolve('test')
+    for (const name of fs.readdirSync(prewarm)) {
+      if (!name.startsWith('haste-map-')) continue
+      const bytes = fs.readFileSync(path.join(prewarm, name))
+      const hasteMap = deserialize(bytes)
+      const ctimes = new Map()
+      for (const [file, metadata] of hasteMap.files) {
+        const info = fs.lstatSync(path.resolve(rootDir, file), {
+          bigint: true,
+          throwIfNoEntry: false,
+        })
+        if (info?.isFile() && info.mtime.getTime() === metadata[1] &&
+            info.size === BigInt(metadata[2])) {
+          ctimes.set(file, info.ctimeNs)
+        }
+      }
+      fs.writeFileSync(path.join(cache, name), bytes)
+      fs.writeFileSync(path.join(cache, name + '.storm-snapshot-v1'),
+        serialize({ rootDir, hasteMap, ctimes }))
+    }
+    STORM_JEST_SNAPSHOT
   `,
 }
 
@@ -226,8 +264,9 @@ const RUN_BUILD: RunnerStep = {
       echo '[storm-build] No Rust inputs changed since snapshot base; reusing snapshot native binary'
     fi
     # Rust source edits rebuild the native binary in place; the starter loads it from that directory.
+    # GitHub workflow edits don't change the packages used by the starter.
     # Keep other files under crates/ and turbopack/ eligible to invalidate the starter: they can contain JS inputs.
-    if [ -n "$(git diff --no-renames --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- . ':!test/' ':!scripts/storm/' ':!storm.config.mts' ':!run-tests.js' ':!Cargo.toml' ':!Cargo.lock' ':!rust-toolchain.toml' ':!.cargo/' ':(exclude,glob)crates/**/*.rs' ':(exclude,glob)turbopack/**/*.rs')" ]; then
+    if [ -n "$(git diff --no-renames --name-only "$STORM_SNAPSHOT_ROOT" HEAD -- . ':!test/' ':!.github/workflows/' ':!scripts/storm/' ':!storm.config.mts' ':!run-tests.js' ':!Cargo.toml' ':!Cargo.lock' ':!rust-toolchain.toml' ':!.cargo/' ':(exclude,glob)crates/**/*.rs' ':(exclude,glob)turbopack/**/*.rs')" ]; then
       rm -f "${STORM_STARTER_MANIFEST}"
     fi
     ${NEXT_BUILD}
@@ -240,7 +279,8 @@ const VERIFY_CHROMIUM: RunnerStep = {
   label: 'Verifying Chromium headless shell',
   script: script`
     pnpm playwright install --only-shell chromium
-    shell="$(find "$HOME/.cache/ms-playwright" -type f -name chrome-headless-shell | head -n 1)"
+    shell="$(find "$HOME/.cache/ms-playwright" -type f \( -name chrome-headless-shell -o -name headless_shell \) | head -n 1)"
+    test -n "$shell"
     "$shell" --version
     if ldd "$shell" | grep "not found"; then echo "Chromium lacks the libraries above" >&2; exit 1; fi
   `,
@@ -248,7 +288,7 @@ const VERIFY_CHROMIUM: RunnerStep = {
 
 export default defineConfig({
   scope: 'vercel-internal-playground',
-  project: 'vercel-sandbox-default-project',
+  project: 'nextjs-storm',
   runner: vercelSandbox({
     name: 'nextjs',
     // Storm-managed Dockerfile-backed VCR image: content-addressed with `rust-toolchain.toml`,
@@ -258,30 +298,39 @@ export default defineConfig({
       dockerfile: 'scripts/storm/Dockerfile',
       repository: 'nextjs-runner',
       files: ['rust-toolchain.toml'],
+      platform: 'linux/arm64',
     },
     snapshot: {
       // The native build from scratch dominates snapshot creation, and cargo scales across all vCPUs.
       vcpus: 32,
       summary:
-        'VCR toolchains check, frozen install, native bindings, Next.js build, pre-warmed e2e starter/cache, and Chromium check',
+        'VCR toolchains check, frozen install, native bindings, Next.js build, pre-warmed Jest index and e2e starter/cache, and Chromium check',
       // Use the default local git archive upload (~53 MB) rather than `git-fetch` so developers
       // can build local branch snapshots (`storm snapshots build --base HEAD`) on unpushed commits.
       toolchains: [VERIFY_TOOLCHAINS],
-      prebuild: [SNAPSHOT_INSTALL, NATIVE, BUILD, PREWARM_E2E, VERIFY_CHROMIUM],
+      prebuild: [
+        SNAPSHOT_INSTALL,
+        NATIVE,
+        BUILD,
+        PREWARM_E2E,
+        VERIFY_CHROMIUM,
+        PREWARM_JEST,
+      ],
     },
     run: { install: RUN_INSTALL, build: RUN_BUILD },
     // Use 32-vCPU sandboxes (64 GiB RAM) so incremental core Turbopack Rust rebuilds scale across parallel crate waves.
     vcpus: 32,
     // Allow horizontal fan-out with `storm exec --sandboxes <N>` and `pnpm test-storm --sandboxes <N>`.
     sandboxes: { max: 32 },
-    // Full `test/e2e` fan-out runs can exceed storm's default 60m timeout.
-    timeout: '90m',
+    // Match the default test timeout in .github/workflows/build_reusable.yml.
+    timeout: '30m',
     // Shared test env vars beside mode/bundler (which `scripts/storm/run-tests.mjs` / `pnpm test-dev-turbo` set).
     env: {
       __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES: 'true',
       RUST_BACKTRACE: '1',
       NEXT_TELEMETRY_DISABLED: '1',
       NEXT_TEST_DIR: STORM_TEST_TMP_DIR,
+      NEXT_TEST_JEST_CACHE_DIR: STORM_JEST_CACHE_DIR,
       NEXT_TEST_PREFER_OFFLINE: '1',
       BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA: '1',
       TEST_CONCURRENCY: '8',
