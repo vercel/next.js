@@ -157,6 +157,8 @@ export type DevValidationWorkerError = {
 
 export type DevValidationWorkerResult = {
   chunks: Uint8Array[] | null
+  /** Absent when the pool could not return a validation result. */
+  completed?: boolean
   /**
    * The same errors in plain form, for consumers on the server that have no
    * browser to decode `chunks` in (the MCP `get_errors` tool).

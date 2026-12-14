@@ -8,7 +8,10 @@ import {
   statSync,
 } from 'fs'
 import os from 'os'
+import { randomBytes } from 'node:crypto'
 import { spawn, type ChildProcess } from 'child_process'
+import { NEXT_REQUEST_ID_HEADER } from '../client/components/app-router-headers'
+import type { DevValidationStatus } from '../server/mcp/tools/next-instance-error-state'
 import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
 import { getProjectDir } from '../lib/get-project-dir'
 import {
@@ -35,6 +38,7 @@ type ServerError = {
   /** When the dev server recorded it, as an ISO date. */
   timestamp: string
   route: string | null
+  requestId?: string
 }
 
 type ConfigErrors = FormattedErrorsOutput['configErrors']
@@ -44,11 +48,15 @@ type ErrorsOutput = {
   buildErrors?: { message: string }[]
   serverErrors?: ServerError[]
   browserConnected?: boolean
-  sessionErrors?: {
-    url: string
-    buildError: string | null
-    runtimeErrors: { errorName: string; message: string }[]
-  }[]
+  validation?: Record<string, DevValidationStatus>
+  sessionErrors?: FormattedErrorsOutput['sessionErrors']
+}
+
+type CheckError = {
+  name: string
+  message: string
+  /** Source-mapped stack when the dev server provides it. */
+  stack?: string
 }
 
 type RouteRendering = 'static' | 'partial-prerender' | 'dynamic'
@@ -73,7 +81,8 @@ type RouteResult = {
   skipped?: string
   /** Where the route redirected to. The destination is not checked. */
   redirect?: string
-  errors: { name: string; message: string }[]
+  errors: CheckError[]
+  validation?: DevValidationStatus
   /**
    * How the page rendered, in the terms of the `next build` route table.
    * Absent when the dev server could not classify the render.
@@ -90,7 +99,7 @@ export type CheckResult = {
   buildErrors: string[]
   configErrors: ConfigErrors
   /** Server errors that no checked route was rendering. */
-  otherErrors: { name: string; message: string }[]
+  otherErrors: CheckError[]
   /** `not found`: no browser to load the pages in. */
   browser: 'checked' | 'skipped' | 'not found'
 }
@@ -175,13 +184,16 @@ async function checkRoutes(
   browser: string | null | undefined
 ): Promise<CheckResult> {
   const routes = only ?? (await listRoutes(devServerUrl))
-  const request = async (pathname: string) => {
+  const request = async (pathname: string, requestId?: string) => {
     const url = new URL(pathname, devServerUrl)
     // A path such as `//example.com` resolves to another host: only the dev
     // server is ever requested.
     if (url.origin !== devServerUrl.origin) return null
     return fetch(url, {
-      headers: { Accept: 'text/html' },
+      headers: {
+        Accept: 'text/html',
+        ...(requestId && { [NEXT_REQUEST_ID_HEADER]: requestId }),
+      },
       redirect: 'manual',
       signal: AbortSignal.timeout(ROUTE_TIMEOUT_MS),
     }).then(
@@ -219,7 +231,11 @@ async function checkRoutes(
   )
 
   const results: RouteResult[] = []
-  const requests: { result: RouteResult; started: number }[] = []
+  const requests: {
+    result: RouteResult
+    started: number
+    requestId: string
+  }[] = []
   for (const route of routes) {
     const pathname = route.includes('[') ? staticPaths.get(route) : route
     if (pathname === undefined) {
@@ -233,7 +249,8 @@ async function checkRoutes(
     }
     // One at a time, so the errors of one request are not attributed to another.
     const started = Date.now()
-    const response = await request(pathname)
+    const requestId = randomBytes(4).toString('hex')
+    const response = await request(pathname, requestId)
     const result: RouteResult = {
       route,
       status: response?.status ?? null,
@@ -244,13 +261,14 @@ async function checkRoutes(
     // instead of reporting a page nobody looked at as passed.
     if (response?.location) result.redirect = response.location
     results.push(result)
-    requests.push({ result, started })
+    requests.push({ result, started, requestId })
   }
 
+  const validationRequestIds = requests.map(({ requestId }) => requestId)
   if (browser) {
     // After the server's own findings have settled, so that what a page load
     // adds is the browser's.
-    await settledErrors(devServerUrl)
+    await settledErrors(devServerUrl, validationRequestIds)
     for (const result of results) {
       // A redirect would load another page under this route's name.
       if (
@@ -271,24 +289,44 @@ async function checkRoutes(
     }
   }
 
-  const errors = await settledErrors(devServerUrl)
+  const errors = await settledErrors(
+    devServerUrl,
+    validationRequestIds,
+    !browser
+  )
+  for (const { result, requestId } of requests) {
+    if (
+      result.redirect === undefined &&
+      result.status !== null &&
+      result.status < 500
+    ) {
+      result.validation = errors.validation?.[requestId]
+    }
+  }
   const otherErrors: CheckResult['otherErrors'] = []
   // The browser's request renders the route a second time, and the overlay
   // shows server errors too: one finding is reported once.
   const add = (list: CheckResult['otherErrors'], entry: (typeof list)[0]) => {
-    if (!list.some((e) => e.message === entry.message)) list.push(entry)
+    const existing = list.find((e) => e.message === entry.message)
+    if (!existing) list.push(entry)
+    else if (entry.stack) existing.stack = entry.stack
   }
   for (const result of results) {
     for (const entry of result.errors.splice(0)) add(result.errors, entry)
   }
   for (const error of errors.serverErrors ?? []) {
     if (before.has(errorKey(error))) continue
-    const entry = { name: error.name, message: error.message }
+    const entry = {
+      name: error.name,
+      message: error.message,
+      ...(error.stack && { stack: error.stack }),
+    }
     // A path given for a dynamic route: its errors carry the route's pattern.
     // A rewritten path: its errors carry the route it was rewritten to, which
     // matches nothing that was asked for, so they go to the request that was
     // being served when they were recorded.
     const owner =
+      requests.find((r) => r.requestId === error.requestId)?.result ??
       results.find((r) => r.route === error.route) ??
       results.find(
         (r) => error.route !== null && matchesPattern(error.route, r.route)
@@ -331,7 +369,10 @@ async function checkRoutes(
       results.every(
         (r) =>
           r.skipped !== undefined ||
-          (r.errors.length === 0 && r.status !== null && r.status < 500)
+          (r.errors.length === 0 &&
+            r.validation !== 'failed' &&
+            r.status !== null &&
+            r.status < 500)
       ),
     devServer,
     routes: results,
@@ -360,19 +401,32 @@ function matchesPattern(pattern: string, pathname: string): boolean {
   return new RegExp(`^${source}/?$`).test(pathname.split(/[?#]/)[0])
 }
 
-const errorKey = (error: ServerError) => `${error.timestamp} ${error.message}`
+const errorKey = (error: ServerError) =>
+  `${error.timestamp} ${error.route} ${error.requestId} ${error.message}`
 
 /**
- * Dev validation of a route finishes after its response, and nothing says
- * when: reads until two reads in a row agree.
+ * Dev validation finishes after its response. Wait for the requests still
+ * validating within the settle budget. Also give errors from other requests
+ * time to arrive, including on dev servers without validation status.
  */
-async function settledErrors(devServerUrl: URL): Promise<ErrorsOutput> {
-  let errors = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
+async function settledErrors(
+  devServerUrl: URL,
+  validationRequestIds?: string[],
+  waitForValidation = true
+): Promise<ErrorsOutput> {
+  const args = validationRequestIds?.length ? { validationRequestIds } : {}
+  let errors = await callTool<ErrorsOutput>(devServerUrl, 'get_errors', args)
   for (let i = 0; i < SETTLE_READS; i++) {
     await new Promise((resolve) => setTimeout(resolve, SETTLE_INTERVAL_MS))
-    const next = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
+    const next = await callTool<ErrorsOutput>(devServerUrl, 'get_errors', args)
+    const latest = next.serverErrors?.at(-1)
+    const previous = errors.serverErrors?.at(-1)
     const settled =
-      (next.serverErrors ?? []).length === (errors.serverErrors ?? []).length
+      (!waitForValidation ||
+        !Object.values(next.validation ?? {}).includes('pending')) &&
+      (next.serverErrors ?? []).length === (errors.serverErrors ?? []).length &&
+      (!latest ||
+        (previous !== undefined && errorKey(latest) === errorKey(previous)))
     errors = next
     if (settled && i > 0) break
   }
@@ -448,7 +502,17 @@ async function checkInBrowser(
         if (buildError)
           errors.push({ name: 'Build error', message: buildError })
         for (const e of runtimeErrors) {
-          errors.push({ name: e.errorName, message: e.message })
+          const stack = e.stack
+            ?.map(
+              ({ methodName, file, line, column }) =>
+                `    at ${methodName} (${file}${line == null ? '' : `:${line}`}${column == null ? '' : `:${column}`})`
+            )
+            .join('\n')
+          errors.push({
+            name: e.errorName,
+            message: e.message,
+            ...(stack && { stack }),
+          })
         }
       }
     }
@@ -638,7 +702,11 @@ async function listRoutes(devServerUrl: URL): Promise<string[]> {
 }
 
 /** Calls a tool of the dev server's MCP endpoint and parses its JSON text result. */
-async function callTool<T>(devServerUrl: URL, name: string): Promise<T> {
+async function callTool<T>(
+  devServerUrl: URL,
+  name: string,
+  args: Record<string, unknown> = {}
+): Promise<T> {
   const response = await fetch(new URL('/_next/mcp', devServerUrl), {
     method: 'POST',
     headers: {
@@ -649,7 +717,7 @@ async function callTool<T>(devServerUrl: URL, name: string): Promise<T> {
       jsonrpc: '2.0',
       id: `next-check-${name}`,
       method: 'tools/call',
-      params: { name, arguments: {} },
+      params: { name, arguments: args },
     }),
   }).catch((error) =>
     printAndExit(
@@ -768,6 +836,13 @@ const RENDERINGS: Record<RouteRendering, string> = {
 const rendering = (r: RouteResult) =>
   r.rendering ? `  ${RENDERINGS[r.rendering]}` : ''
 
+function errorText(error: CheckError): string {
+  const message = `${error.name}: ${error.message}`
+  if (!error.stack) return message
+  if (error.stack.startsWith(message)) return error.stack.trimEnd()
+  return `${message}\n${error.stack.trimEnd()}`
+}
+
 function printResult(result: CheckResult) {
   const line = (mark: string, text: string) => console.log(`${mark} ${text}`)
   console.log(bold('\nnext check'))
@@ -779,7 +854,12 @@ function printResult(result: CheckResult) {
       )
     } else if (r.skipped !== undefined) {
       line(yellow('-'), `${r.route}  skipped, ${r.skipped}`)
-    } else if (r.errors.length === 0 && r.status !== null && r.status < 500) {
+    } else if (
+      r.errors.length === 0 &&
+      r.validation !== 'failed' &&
+      r.status !== null &&
+      r.status < 500
+    ) {
       line(green('✓'), `${label(r)}  ${r.status}${rendering(r)}`)
       for (const w of r.warnings ?? []) console.log(`    Warning: ${w}`)
     } else {
@@ -787,13 +867,20 @@ function printResult(result: CheckResult) {
         red('✗'),
         `${label(r)}  ${r.status ?? 'request failed'}${rendering(r)}`
       )
-      for (const e of r.errors) console.log(`    ${e.name}: ${e.message}`)
+      for (const e of r.errors) {
+        console.log(errorText(e).replace(/^/gm, '    '))
+      }
       for (const w of r.warnings ?? []) console.log(`    Warning: ${w}`)
+    }
+    if (r.validation !== undefined) {
+      console.log(
+        `    Cache Components validation: ${r.validation === 'pending' ? 'still running' : r.validation}`
+      )
     }
   }
   for (const message of result.buildErrors)
     line(red('✗'), `build error\n${message}`)
-  for (const e of result.otherErrors) line(red('✗'), `${e.name}: ${e.message}`)
+  for (const e of result.otherErrors) line(red('✗'), errorText(e))
   for (const { message } of result.configErrors) {
     line(yellow('-'), `next.config warning: ${message}`)
   }

@@ -33,6 +33,7 @@ export interface ServerRuntimeErrorEntry {
    * would rebuild the stack from its frames and drop the code frame.
    */
   formattedStack: string | null
+  requestId?: string
 }
 
 export const MAX_SERVER_RUNTIME_ERRORS = 20
@@ -64,7 +65,8 @@ export function clearServerRuntimeErrors(): void {
 export function recordServerRuntimeError(
   error: unknown,
   route: string | null = null,
-  formattedStack: string | null = null
+  formattedStack: string | null = null,
+  requestId?: string
 ): void {
   const entries = getServerRuntimeErrors()
   while (entries.length >= MAX_SERVER_RUNTIME_ERRORS) {
@@ -75,5 +77,33 @@ export function recordServerRuntimeError(
     timestamp: Date.now(),
     route,
     formattedStack,
+    requestId,
   })
+}
+
+export type DevValidationStatus = 'pending' | 'passed' | 'skipped' | 'failed'
+
+const MAX_DEV_VALIDATIONS = 256
+const DEV_VALIDATIONS_KEY = Symbol.for('next.mcp.devValidations')
+const validationGlobal = globalThis as typeof globalThis & {
+  [DEV_VALIDATIONS_KEY]?: Map<string, DevValidationStatus>
+}
+
+export function recordDevValidationStatus(
+  requestId: string,
+  status: DevValidationStatus
+): void {
+  const entries = (validationGlobal[DEV_VALIDATIONS_KEY] ??= new Map())
+  entries.delete(requestId)
+  entries.set(requestId, status)
+  if (entries.size > MAX_DEV_VALIDATIONS) {
+    const oldest = entries.keys().next()
+    if (!oldest.done) entries.delete(oldest.value)
+  }
+}
+
+export function getDevValidationStatus(
+  requestId: string
+): DevValidationStatus | undefined {
+  return validationGlobal[DEV_VALIDATIONS_KEY]?.get(requestId)
 }

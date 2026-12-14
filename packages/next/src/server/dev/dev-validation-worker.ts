@@ -399,6 +399,7 @@ export async function runDevValidation(
       chunks: result?.chunks ?? null,
       errors: result?.errors,
       staticShellIsEmpty: result?.staticShellIsEmpty,
+      completed: !signal.aborted,
       // Superseded validation is stale as a whole. Do not import a partial
       // worker trace for a page the user has already left.
       localSpans: signal.aborted ? null : (collector?.finish() ?? null),

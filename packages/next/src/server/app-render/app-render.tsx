@@ -1,5 +1,10 @@
 import type { ComponentType, ErrorInfo, JSX, ReactNode } from 'react'
-import { recordServerRuntimeError } from '../mcp/tools/next-instance-error-state'
+import {
+  recordServerRuntimeError,
+  recordDevValidationStatus,
+  type DevValidationStatus,
+} from '../mcp/tools/next-instance-error-state'
+import { getValidatedDevRequestId } from '../lib/dev-request-id'
 import { recordRouteRendering } from '../mcp/tools/route-rendering-state'
 import type { PartialTransportData } from '../../shared/lib/rsc-transport'
 import type { RenderOpts, PreloadCallbacks } from './types'
@@ -4862,6 +4867,7 @@ function runDevValidationInBackground(
   validationGeneration: DevValidationGeneration
 ): void {
   const validationAbortSignal = validationGeneration.signal
+  let validationStatus: DevValidationStatus = 'skipped'
   // The render's span, active while the render schedules the validation.
   const renderSpanContext = getTracer().getActiveScopeSpan()?.spanContext()
 
@@ -4930,6 +4936,8 @@ function runDevValidationInBackground(
             instantInputs === VALIDATION_BAILOUT ||
             staticInputs === VALIDATION_BAILOUT
           ) {
+            // Preparing validation inputs already surfaced a validation error.
+            validationStatus = 'failed'
             return
           }
 
@@ -5022,7 +5030,8 @@ function runDevValidationInBackground(
                     recordServerRuntimeError(
                       Object.assign(new Error(found.message), found),
                       ctx.workStore.route,
-                      found.stack ?? null
+                      found.stack ?? null,
+                      ctx.requestId
                     )
                   }
 
@@ -5035,6 +5044,11 @@ function runDevValidationInBackground(
                     )
                   }
 
+                  if (workerResult.completed) {
+                    validationStatus = workerResult.errors?.length
+                      ? 'failed'
+                      : 'passed'
+                  }
                   const chunks = workerResult.chunks
                   if (!chunks) {
                     return
@@ -5084,6 +5098,14 @@ function runDevValidationInBackground(
                       )
                     }
 
+                    if (!validationAbortSignal.aborted) {
+                      validationStatus = validationErrors?.some(
+                        (error) => error instanceof Error
+                      )
+                        ? 'failed'
+                        : 'passed'
+                    }
+
                     if (
                       validationErrors !== undefined &&
                       !validationAbortSignal.aborted
@@ -5115,7 +5137,13 @@ function runDevValidationInBackground(
         })
       )
     })
-    .finally(() => validationGeneration.finish())
+    .finally(() => {
+      reportDevValidationStatus(
+        ctx,
+        validationAbortSignal.aborted ? 'skipped' : validationStatus
+      )
+      validationGeneration.finish()
+    })
 }
 
 type RunInstantInsightsSpan = <T>(
@@ -6346,6 +6374,10 @@ async function stagedRenderWithCachesInDev({
     ? beginDevValidation(ctx.htmlRequestId)
     : undefined
 
+  if (validationGeneration !== undefined) {
+    reportDevValidationStatus(ctx, 'pending')
+  }
+
   try {
     const { setReactDebugChannel } = ctx.renderOpts
 
@@ -6415,6 +6447,7 @@ async function stagedRenderWithCachesInDev({
           if (validationGeneration.signal.aborted) {
             logValidationAborted(ctx)
           }
+          reportDevValidationStatus(ctx, 'skipped')
           validationGeneration.finish()
           return
         }
@@ -6437,12 +6470,14 @@ async function stagedRenderWithCachesInDev({
       },
       () => {
         // The render itself rejected; there's nothing to forward or validate.
+        reportDevValidationStatus(ctx, 'skipped')
         validationGeneration?.finish()
       }
     )
 
     return { stream, debugChannel }
   } catch (err) {
+    reportDevValidationStatus(ctx, 'skipped')
     validationGeneration?.finish()
     throw err
   }
@@ -6736,7 +6771,7 @@ async function logMessagesAndSendErrorsToBrowser(
       if (process.env.__NEXT_DEV_SERVER) {
         // Validation runs after the response, outside of the request's error
         // handling: expose its findings to the MCP `get_errors` tool too.
-        recordServerRuntimeError(message, ctx.workStore.route)
+        recordServerRuntimeError(message, ctx.workStore.route, null, requestId)
       }
     }
   }
@@ -6777,7 +6812,24 @@ async function logMessagesAndSendErrorsToBrowser(
   }
 }
 
+function reportDevValidationStatus(
+  ctx: AppRenderContext,
+  status: DevValidationStatus
+) {
+  // Track the HTML requests that next check tags using the existing dev
+  // request ID. Browser and prefetch requests can validate separately.
+  if (process.env.__NEXT_DEV_SERVER && !ctx.parsedRequestHeaders.isRSCRequest) {
+    const requestId = getValidatedDevRequestId(
+      ctx.parsedRequestHeaders.requestId
+    )
+    if (requestId !== undefined) {
+      recordDevValidationStatus(requestId, status)
+    }
+  }
+}
+
 function logValidationSkipped(ctx: AppRenderContext) {
+  reportDevValidationStatus(ctx, 'skipped')
   if (process.env.__NEXT_TEST_MODE && process.env.NEXT_TEST_LOG_VALIDATION) {
     const requestId = ctx.requestId
     const url = ctx.url.href

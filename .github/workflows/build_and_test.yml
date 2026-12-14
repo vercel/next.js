@@ -286,6 +286,8 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Check shared agent notes
+        run: node scripts/sync-agent-notes.mjs
       - name: Install docs build and test dependencies
         run: |
           set -euo pipefail
