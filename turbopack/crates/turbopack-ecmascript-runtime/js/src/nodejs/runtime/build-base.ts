@@ -10,8 +10,7 @@
 // this is read in runtime-utils.ts so it creates a module with direction for hmr
 createModuleWithDirectionFlag = true
 
-interface TurbopackNodeBuildContext
-  extends TurbopackBaseContext<ModuleWithDirection> {
+interface TurbopackNodeBuildContext extends TurbopackBaseContext<ModuleWithDirection> {
   R: ResolvePathFromModule
   x: ExternalRequire
   y: ExternalImport

@@ -23,8 +23,9 @@ export interface RouteIdentity<K extends RouteKind = RouteKind> {
 /**
  * A route whose source or compiled file is needed by its consumer.
  */
-export interface RouteDefinition<K extends RouteKind = RouteKind>
-  extends RouteIdentity<K> {
+export interface RouteDefinition<
+  K extends RouteKind = RouteKind,
+> extends RouteIdentity<K> {
   readonly filename: string
 }
 

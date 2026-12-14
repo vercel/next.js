@@ -1993,12 +1993,10 @@ export default class NextNodeServer extends BaseServer<
     }
 
     try {
-      if (
-        !(
-          middleware.match(normalizedPathname, req, parsedUrl.query) ||
-          middleware.match(maybeDecodedPathname, req, parsedUrl.query)
-        )
-      ) {
+      if (!(
+        middleware.match(normalizedPathname, req, parsedUrl.query) ||
+        middleware.match(maybeDecodedPathname, req, parsedUrl.query)
+      )) {
         return handleFinished()
       }
     } catch (error) {

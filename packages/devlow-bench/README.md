@@ -51,14 +51,8 @@ import { describe } from 'devlow-bench'
 
 describe(
   'my scenario',
-  {
-    /* property options */
-  },
-  async (
-    {
-      /* property values */
-    }
-  ) => {
+  {/* property options */},
+  async ({/* property values */}) => {
     // run the scenario
   }
 )
@@ -103,9 +97,7 @@ describe(
 import { measureTime, reportMeasurement } from 'devlow-bench'
 
 // Measure a time
-await measureTime('name of the timing', {
-  /* optional options */
-})
+await measureTime('name of the timing', {/* optional options */})
 
 // Report some other measurement
 await reportMeasurement('name of the measurement', value, unit, {

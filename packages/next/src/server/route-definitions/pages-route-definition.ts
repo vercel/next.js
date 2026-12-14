@@ -4,9 +4,7 @@ import type {
 } from './locale-route-definition'
 import type { RouteKind } from '../route-kind'
 
-export interface PagesRouteIdentity
-  extends LocaleRouteIdentity<RouteKind.PAGES> {}
+export interface PagesRouteIdentity extends LocaleRouteIdentity<RouteKind.PAGES> {}
 
 export interface PagesRouteDefinition
-  extends LocaleRouteDefinition<RouteKind.PAGES>,
-    PagesRouteIdentity {}
+  extends LocaleRouteDefinition<RouteKind.PAGES>, PagesRouteIdentity {}

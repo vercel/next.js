@@ -16,6 +16,19 @@ const loader = async function (content) {
   }
 
   const resourceName = path.basename(this.resourcePath)
+  if (resourceName === 'tracking-build-dependency.ts') {
+    this.addBuildDependency(path.join(__dirname, 'tracking', 'uncached.mjs'))
+    const uncached = fs
+      .readFileSync(
+        path.join(__dirname, 'tracking', 'uncached-value.js'),
+        'utf8'
+      )
+      .match(/'([^']+)'/)[1]
+    return this.callback(
+      null,
+      `export const utilFn = () => ${JSON.stringify(`uncached: ${uncached}`)};`
+    )
+  }
   if (resourceName === 'unresolved-build-dependency.ts') {
     this.addBuildDependency('missing-build-dependency-package/')
     this.addBuildDependency('missing-build-dependency-module')

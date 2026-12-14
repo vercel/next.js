@@ -2,7 +2,9 @@
 // text. `turbopackModuleType` is used instead of the rules, even when it is
 // the same type, so the loader doesn't run for that import.
 import replacedText from './notes.replaced.txt'
-import textWithType from './notes.replaced.txt' with { turbopackModuleType: 'text' }
+import textWithType from './notes.replaced.txt' with {
+  turbopackModuleType: 'text',
+}
 
 export default function Page() {
   return (

@@ -240,9 +240,8 @@ export abstract class RouteModule<
         getRequestMeta(req, 'relativeProjectDir') || this.relativeProjectDir
       )
 
-      const { instrumentationOnRequestError } = await import(
-        '../lib/router-utils/instrumentation-globals.external.js'
-      )
+      const { instrumentationOnRequestError } =
+        await import('../lib/router-utils/instrumentation-globals.external.js')
 
       return instrumentationOnRequestError(
         absoluteProjectDir,
@@ -818,9 +817,8 @@ export abstract class RouteModule<
       const {
         ensureInstrumentationRegistered,
         ensureInstrumentationRegisteredWithDeferredSpans,
-      } = await import(
-        '../lib/router-utils/instrumentation-globals.external.js'
-      )
+      } =
+        await import('../lib/router-utils/instrumentation-globals.external.js')
       // ensure instrumentation is registered and pass
       // onRequestError below. Awaited so any caller of `RouteModule.prepare`
       // that bypasses `BaseServer.handleRequest` (where this is also awaited
