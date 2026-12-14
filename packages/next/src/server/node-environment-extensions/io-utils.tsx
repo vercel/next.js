@@ -12,17 +12,6 @@ import {
 import { InvariantError } from '../../shared/lib/invariant-error'
 import { findThirdPartyPackageInStack } from '../patch-error-inspect'
 
-// Build-time instant validation can also reach a runtime stage.
-const createRuntimeStageSyncIOError = process.env.__NEXT_DEV_SERVER
-  ? createSyncIORuntimeError
-  : createSyncIOError
-
-const prerenderErrorFactories = {
-  prerender: createSyncIOError,
-  'prerender-runtime': createRuntimeStageSyncIOError,
-  'prerender-client': createSyncIOClientError,
-}
-
 /**
  * Returns the third-party package that made the sync IO call, so the error can
  * name it even though its frames are ignore-listed.
@@ -46,18 +35,40 @@ export function io(expression: string, type: SyncIOApiType) {
 
   switch (workUnitStore.type) {
     case 'prerender':
-    case 'prerender-runtime':
-    case 'prerender-client': {
-      if (workUnitStore.controller.signal.aborted === false) {
+    case 'prerender-runtime': {
+      const prerenderSignal = workUnitStore.controller.signal
+
+      if (prerenderSignal.aborted === false) {
         // If the prerender signal is already aborted we don't need to construct
         // any stacks because something else actually terminated the prerender.
         // TODO: synchronize this with `stageController`
-        const createError = prerenderErrorFactories[workUnitStore.type]
         abortOnSynchronousPlatformIOAccess(
           workStore.route,
           expression,
           applyOwnerStack(
-            createError(
+            createSyncIOError(
+              workStore.route,
+              expression,
+              type,
+              findThirdPartyCaller()
+            )
+          ),
+          workUnitStore
+        )
+      }
+      break
+    }
+    case 'prerender-client': {
+      const prerenderSignal = workUnitStore.controller.signal
+
+      if (prerenderSignal.aborted === false) {
+        // If the prerender signal is already aborted we don't need to construct
+        // any stacks because something else actually terminated the prerender.
+        abortOnSynchronousPlatformIOAccess(
+          workStore.route,
+          expression,
+          applyOwnerStack(
+            createSyncIOClientError(
               workStore.route,
               expression,
               type,
@@ -94,7 +105,7 @@ export function io(expression: string, type: SyncIOApiType) {
           case RenderStage.NavigationRuntime: {
             // We're in a runtime stage.
             // We only error for Sync IO in runtime stages if the route has partialPrefetching enabled.
-            syncIOError = createRuntimeStageSyncIOError(
+            syncIOError = createSyncIORuntimeError(
               workStore.route,
               expression,
               type,

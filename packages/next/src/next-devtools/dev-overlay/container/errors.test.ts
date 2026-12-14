@@ -66,7 +66,7 @@ describe('getErrorTypeLabel', () => {
   function getLabel(instance: Error) {
     const details = getBlockingRouteErrorDetails(instance)
     if (!details) {
-      throw new Error('Expected diagnostic details')
+      throw new Error('Expected Instant Insight details')
     }
     return getErrorTypeLabel(instance, 'runtime', details)
   }
@@ -79,21 +79,9 @@ describe('getErrorTypeLabel', () => {
     expect(getLabel(createLinkBodyErrorInNavigation(ROUTE))).toBe('Instant')
   })
 
-  it('labels runtime prefetch sync IO as Blocking Route', () => {
-    expect(
-      getLabel(createSyncIORuntimeError(ROUTE, 'Date.now()', 'time'))
-    ).toBe('Blocking Route')
-  })
-
   it('labels prerender failures as Blocking Route', () => {
     expect(getLabel(createRuntimeMetadataError(ROUTE))).toBe('Blocking Route')
     expect(getLabel(createRuntimeViewportError(ROUTE))).toBe('Blocking Route')
-    expect(getLabel(createSyncIOError(ROUTE, 'Date.now()', 'time'))).toBe(
-      'Blocking Route'
-    )
-    expect(getLabel(createSyncIOClientError(ROUTE, 'Date.now()', 'time'))).toBe(
-      'Blocking Route'
-    )
   })
 })
 
@@ -541,7 +529,7 @@ describe('getBlockingRouteErrorDetails', () => {
     }
   )
 
-  it.each<[string, Error, 'sync-io' | 'sync-io-client' | 'sync-io-runtime']>([
+  it.each<[string, Error, string]>([
     [
       'createSyncIOError',
       createSyncIOError(ROUTE, 'new Date()', 'time', 'external-time'),
@@ -550,7 +538,7 @@ describe('getBlockingRouteErrorDetails', () => {
     [
       'createSyncIORuntimeError',
       createSyncIORuntimeError(ROUTE, 'new Date()', 'time', 'external-time'),
-      'sync-io-runtime',
+      'sync-io',
     ],
     [
       'createSyncIOClientError',
@@ -560,15 +548,10 @@ describe('getBlockingRouteErrorDetails', () => {
   ])(
     'extracts the third-party package from %s',
     (_factory, error, expectedType) => {
-      const explanations = {
-        'sync-io-client':
-          'This value would be evaluated during the prerender, instead of recomputed on each visit.',
-        'sync-io-runtime':
-          'This value can change between renders. Next.js stopped the render to keep it out of content the router can reuse, so unfinished components may need to render again.',
-        'sync-io':
-          'This value can change between renders, so it must be either prerendered or computed later.',
-      }
-      const explanation = explanations[expectedType]
+      const explanation =
+        expectedType === 'sync-io-client'
+          ? 'This value would be evaluated during the prerender, instead of recomputed on each visit.'
+          : 'This value can change between renders, so it must be either prerendered or computed later.'
       expect(error.message.split('\n\n')[1]).toBe(
         explanation + ' The call comes from the `external-time` package.'
       )
@@ -1032,19 +1015,6 @@ describe('isInstantNavigationError', () => {
     )
   })
 
-  it.each<[SyncIOApiType, string]>([
-    ['time', 'Date.now()'],
-    ['random', 'Math.random()'],
-    ['crypto', 'crypto.randomUUID()'],
-  ])(
-    'returns false for runtime prefetch sync IO errors for %s',
-    (type, cause) => {
-      expect(
-        isInstantNavigationError(createSyncIORuntimeError(ROUTE, cause, type))
-      ).toBe(false)
-    }
-  )
-
   it('returns false for prerender-phase blocking-route errors', () => {
     expect(isInstantNavigationError(createRuntimeBodyError(ROUTE))).toBe(false)
     expect(isInstantNavigationError(createDynamicBodyError(ROUTE))).toBe(false)
@@ -1060,11 +1030,6 @@ describe('isInstantNavigationError', () => {
     expect(
       isInstantNavigationError(
         createSyncIOError(ROUTE, 'Math.random()', 'random')
-      )
-    ).toBe(false)
-    expect(
-      isInstantNavigationError(
-        createSyncIOClientError(ROUTE, 'Math.random()', 'random')
       )
     ).toBe(false)
   })

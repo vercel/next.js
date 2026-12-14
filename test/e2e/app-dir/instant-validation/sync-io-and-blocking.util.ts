@@ -10,7 +10,6 @@ const partialPrefetching = !!process.env.__NEXT_PARTIAL_PREFETCHING
 export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
   const {
     isNextDev,
-    isClientNav,
     navigateTo,
     expectNoDevValidationErrors,
     getInstantInsight,
@@ -26,7 +25,7 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
         if (partialPrefetching) {
           expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
            {
-             "description": "Next.js encountered the unstable value Date.now() during runtime prerendering.",
+             "description": "Next.js encountered the unstable value Date.now() while prerendering.",
              "environmentLabel": "Server",
              "label": "Blocking Route",
              "source": "app/suspense-in-root/sync-io/sync-io-after-cookies/page.tsx (29:15) @ SyncIOAfterCookies
@@ -84,52 +83,20 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
         const browser = await navigateTo(
           '/suspense-in-root/sync-io/sync-io-after-navigation'
         )
-        const errors = await getInstantInsight(browser)
-        if (partialPrefetching && isClientNav) {
-          expect(errors).toMatchInlineSnapshot(`
-           [
-             {
-               "description": "Next.js encountered the unstable value Date.now() during runtime prerendering.",
-               "environmentLabel": "Server",
-               "label": "Blocking Route",
-               "source": "app/suspense-in-root/sync-io/sync-io-after-navigation/page.tsx (27:15) @ SyncIOAfterNavigation
-           > 27 |   return Date.now()
-                |               ^",
-               "stack": [
-                 "SyncIOAfterNavigation app/suspense-in-root/sync-io/sync-io-after-navigation/page.tsx (27:15)",
-                 "Page app/suspense-in-root/sync-io/sync-io-after-navigation/page.tsx (18:11)",
-               ],
-             },
-             {
-               "description": "Next.js encountered the unstable value Date.now() while prerendering.",
-               "environmentLabel": "Server",
-               "label": "Blocking Route",
-               "source": "app/suspense-in-root/sync-io/sync-io-after-navigation/page.tsx (27:15) @ SyncIOAfterNavigation
-           > 27 |   return Date.now()
-                |               ^",
-               "stack": [
-                 "SyncIOAfterNavigation app/suspense-in-root/sync-io/sync-io-after-navigation/page.tsx (27:15)",
-                 "Page app/suspense-in-root/sync-io/sync-io-after-navigation/page.tsx (18:11)",
-               ],
-             },
-           ]
-          `)
-        } else {
-          expect(errors).toMatchInlineSnapshot(`
-           {
-             "description": "Next.js encountered the unstable value Date.now() while prerendering.",
-             "environmentLabel": "Server",
-             "label": "Blocking Route",
-             "source": "app/suspense-in-root/sync-io/sync-io-after-navigation/page.tsx (27:15) @ SyncIOAfterNavigation
-           > 27 |   return Date.now()
-                |               ^",
-             "stack": [
-               "SyncIOAfterNavigation app/suspense-in-root/sync-io/sync-io-after-navigation/page.tsx (27:15)",
-               "Page app/suspense-in-root/sync-io/sync-io-after-navigation/page.tsx (18:11)",
-             ],
-           }
-          `)
-        }
+        expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
+         {
+           "description": "Next.js encountered the unstable value Date.now() while prerendering.",
+           "environmentLabel": "Server",
+           "label": "Blocking Route",
+           "source": "app/suspense-in-root/sync-io/sync-io-after-navigation/page.tsx (27:15) @ SyncIOAfterNavigation
+         > 27 |   return Date.now()
+              |               ^",
+           "stack": [
+             "SyncIOAfterNavigation app/suspense-in-root/sync-io/sync-io-after-navigation/page.tsx (27:15)",
+             "Page app/suspense-in-root/sync-io/sync-io-after-navigation/page.tsx (18:11)",
+           ],
+         }
+        `)
       } else {
         const result = await prerender(
           '/suspense-in-root/sync-io/sync-io-after-navigation'
@@ -174,52 +141,20 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
         const browser = await navigateTo(
           '/suspense-in-root/sync-io/sync-io-after-prefetch'
         )
-        const errors = await getInstantInsight(browser)
-        if (partialPrefetching && isClientNav) {
-          expect(errors).toMatchInlineSnapshot(`
-           [
-             {
-               "description": "Next.js encountered the unstable value Date.now() during runtime prerendering.",
-               "environmentLabel": "Server",
-               "label": "Blocking Route",
-               "source": "app/suspense-in-root/sync-io/sync-io-after-prefetch/page.tsx (27:15) @ SyncIOAfterPrefetch
-           > 27 |   return Date.now()
-                |               ^",
-               "stack": [
-                 "SyncIOAfterPrefetch app/suspense-in-root/sync-io/sync-io-after-prefetch/page.tsx (27:15)",
-                 "Page app/suspense-in-root/sync-io/sync-io-after-prefetch/page.tsx (18:11)",
-               ],
-             },
-             {
-               "description": "Next.js encountered the unstable value Date.now() while prerendering.",
-               "environmentLabel": "Server",
-               "label": "Blocking Route",
-               "source": "app/suspense-in-root/sync-io/sync-io-after-prefetch/page.tsx (27:15) @ SyncIOAfterPrefetch
-           > 27 |   return Date.now()
-                |               ^",
-               "stack": [
-                 "SyncIOAfterPrefetch app/suspense-in-root/sync-io/sync-io-after-prefetch/page.tsx (27:15)",
-                 "Page app/suspense-in-root/sync-io/sync-io-after-prefetch/page.tsx (18:11)",
-               ],
-             },
-           ]
-          `)
-        } else {
-          expect(errors).toMatchInlineSnapshot(`
-           {
-             "description": "Next.js encountered the unstable value Date.now() while prerendering.",
-             "environmentLabel": "Server",
-             "label": "Blocking Route",
-             "source": "app/suspense-in-root/sync-io/sync-io-after-prefetch/page.tsx (27:15) @ SyncIOAfterPrefetch
-           > 27 |   return Date.now()
-                |               ^",
-             "stack": [
-               "SyncIOAfterPrefetch app/suspense-in-root/sync-io/sync-io-after-prefetch/page.tsx (27:15)",
-               "Page app/suspense-in-root/sync-io/sync-io-after-prefetch/page.tsx (18:11)",
-             ],
-           }
-          `)
-        }
+        expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
+         {
+           "description": "Next.js encountered the unstable value Date.now() while prerendering.",
+           "environmentLabel": "Server",
+           "label": "Blocking Route",
+           "source": "app/suspense-in-root/sync-io/sync-io-after-prefetch/page.tsx (27:15) @ SyncIOAfterPrefetch
+         > 27 |   return Date.now()
+              |               ^",
+           "stack": [
+             "SyncIOAfterPrefetch app/suspense-in-root/sync-io/sync-io-after-prefetch/page.tsx (27:15)",
+             "Page app/suspense-in-root/sync-io/sync-io-after-prefetch/page.tsx (18:11)",
+           ],
+         }
+        `)
       } else {
         const result = await prerender(
           '/suspense-in-root/sync-io/sync-io-after-prefetch'
@@ -267,7 +202,7 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
         if (partialPrefetching) {
           expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
            {
-             "description": "Next.js encountered the unstable value Date.now() during runtime prerendering.",
+             "description": "Next.js encountered the unstable value Date.now() while prerendering.",
              "environmentLabel": "Server",
              "label": "Blocking Route",
              "source": "app/suspense-in-root/sync-io/sync-io-after-cache-with-cookie-input/page.tsx (49:15) @ SyncIOAfterCache
@@ -336,7 +271,7 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
         if (partialPrefetching) {
           expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
            {
-             "description": "Next.js encountered the unstable value Date.now() during runtime prerendering.",
+             "description": "Next.js encountered the unstable value Date.now() while prerendering.",
              "environmentLabel": "Server",
              "label": "Blocking Route",
              "source": "app/suspense-in-root/sync-io/sync-io-after-cookies-in-generate-metadata/page.tsx (8:20) @ Module.generateMetadata

@@ -12,9 +12,11 @@ const SYNC_IO_CLIENT_DOCS: Record<SyncIOApiType, string> = {
   crypto: 'https://nextjs.org/docs/messages/blocking-prerender-crypto-client',
 }
 
-export const SYNC_IO_RUNTIME_CONTEXT = 'during runtime prerendering.'
-export const SYNC_IO_RUNTIME_EXPLANATION =
-  'This value can change between renders. Next.js stopped the render to keep it out of content the router can reuse, so unfinished components may need to render again.'
+const SYNC_IO_RUNTIME_DOCS: Record<SyncIOApiType, string> = {
+  time: 'https://nextjs.org/docs/messages/blocking-prerender-current-time',
+  random: 'https://nextjs.org/docs/messages/blocking-prerender-random',
+  crypto: 'https://nextjs.org/docs/messages/blocking-prerender-crypto',
+}
 
 function elapsedTimeBullet(type: SyncIOApiType): string {
   return type === 'time'
@@ -58,17 +60,12 @@ function createSyncIOErrorImpl(
   route: string,
   expression: string,
   type: SyncIOApiType,
-  thirdPartyPackage: string | null,
-  runtime: boolean
+  docsUrl: string,
+  thirdPartyPackage: string | null
 ): Error {
-  const context = runtime ? SYNC_IO_RUNTIME_CONTEXT : 'while prerendering.'
-  const explanation = runtime
-    ? SYNC_IO_RUNTIME_EXPLANATION
-    : 'This value can change between renders, so it must be either prerendered or computed later.'
-
   return new Error(
-    `Route "${route}": Next.js encountered the unstable value ${expression} ${context}\n\n` +
-      explanation +
+    `Route "${route}": Next.js encountered the unstable value ${expression} while prerendering.\n\n` +
+      `This value can change between renders, so it must be either prerendered or computed later.` +
       thirdPartyPackageSentence(thirdPartyPackage) +
       `\n\n` +
       `Ways to fix this:\n` +
@@ -76,7 +73,7 @@ function createSyncIOErrorImpl(
       `  - [cache] Prerender and cache the value with \`"use cache"\`\n` +
       `  - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary` +
       elapsedTimeBullet(type) +
-      `\n\nLearn more: ${getSyncIODocsUrl(SYNC_IO_DOCS[type], thirdPartyPackage)}`
+      `\n\nLearn more: ${getSyncIODocsUrl(docsUrl, thirdPartyPackage)}`
   )
 }
 
@@ -90,8 +87,8 @@ export function createSyncIOError(
     route,
     expression,
     type,
-    thirdPartyPackage,
-    false
+    SYNC_IO_DOCS[type],
+    thirdPartyPackage
   )
 }
 
@@ -101,7 +98,13 @@ export function createSyncIORuntimeError(
   type: SyncIOApiType,
   thirdPartyPackage: string | null = null
 ): Error {
-  return createSyncIOErrorImpl(route, expression, type, thirdPartyPackage, true)
+  return createSyncIOErrorImpl(
+    route,
+    expression,
+    type,
+    SYNC_IO_RUNTIME_DOCS[type],
+    thirdPartyPackage
+  )
 }
 
 export function createSyncIOClientError(
