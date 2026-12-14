@@ -581,12 +581,21 @@ export interface NextAdapterCapabilities {
    * bypass rules.
    */
   supportsPrerenderMethodBypass?: boolean
+  /**
+   * The deployment target always serves the build in minimal mode. Next.js
+   * then omits from the prerender manifest that each route loads at runtime
+   * the fields that only a server outside of minimal mode (e.g. `next start`)
+   * reads. The complete `.next/prerender-manifest.json` and the prerender
+   * metadata passed to `onBuildComplete` keep those fields.
+   */
+  minimalModeOnly?: boolean
 }
 
 export interface NextAdapter {
   name: string
   /**
-   * Returns deployment capabilities before Next.js creates adapter outputs.
+   * Returns deployment capabilities. Called once per build, before Next.js
+   * writes the server output that depends on them and creates adapter outputs.
    * Omitted capabilities preserve the existing output behavior.
    */
   getCapabilities?: (ctx: {
@@ -713,9 +722,16 @@ function getRscHeaders(
   return headers
 }
 
+export async function loadAdapter(adapterPath: string): Promise<NextAdapter> {
+  return interopDefault(
+    await import(pathToFileURL(require.resolve(adapterPath)).href)
+  ) as NextAdapter
+}
+
 export async function handleBuildComplete({
   dir,
   config,
+  capabilities,
   appType,
   buildId,
   configOutDir,
@@ -724,7 +740,7 @@ export async function handleBuildComplete({
   bundler,
   repoRoot,
   outputFileTracingRoot,
-  adapterPath,
+  adapter: adapterMod,
   appPageKeys,
   staticPages,
   nextVersion,
@@ -746,7 +762,7 @@ export async function handleBuildComplete({
   distDir: string
   buildId: string
   configOutDir: string
-  adapterPath: string
+  adapter: NextAdapter
   /** The repository root. The base for relative output paths. */
   repoRoot: string
   /** A normalized version of config.outputFileTracingRoot  */
@@ -758,6 +774,8 @@ export async function handleBuildComplete({
   bundler: Bundler
   staticPages: Set<string>
   config: NextConfigComplete
+  /** The result of the adapter's `getCapabilities`, called once per build. */
+  capabilities: NextAdapterCapabilities | undefined
   pageKeys: readonly string[]
   serverPropsPages: Set<string>
   requiredServerFiles: string[]
@@ -768,12 +786,7 @@ export async function handleBuildComplete({
   appPageKeys?: readonly string[] | undefined
   functionsConfigManifest: FunctionsConfigManifest
 }) {
-  const adapterMod = interopDefault(
-    await import(pathToFileURL(require.resolve(adapterPath)).href)
-  ) as NextAdapter
-
   if (typeof adapterMod.onBuildComplete === 'function') {
-    const capabilities = adapterMod.getCapabilities?.({ config })
     const htmlLimitedBotsPattern = `.*(?:${
       config.htmlLimitedBots || HTML_LIMITED_BOT_UA_RE_STRING
     }).*`

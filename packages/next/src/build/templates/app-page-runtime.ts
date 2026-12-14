@@ -1540,7 +1540,7 @@ export function createAppPageEntrypoint({
             )
 
             // Only `next start` reads these prerender manifest fields. Builds
-            // with `experimental.minimalMode` omit them.
+            // for an adapter with the `minimalModeOnly` capability omit them.
             const rscPrerenderCompleteness = getRscPrerenderCompleteness(
               prerenderManifestEntry
             )

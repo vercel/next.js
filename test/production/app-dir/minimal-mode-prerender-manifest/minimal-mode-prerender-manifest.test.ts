@@ -3,8 +3,9 @@ import path from 'node:path'
 import { load } from 'cheerio'
 import { nextTestSetup } from 'e2e-utils'
 
-// The fields of the per-route prerender manifest that a build with
-// `experimental.minimalMode` keeps, because minimal mode reads them.
+// The fields of the per-route prerender manifest that a build keeps when the
+// adapter declares the `minimalModeOnly` capability, because minimal mode
+// reads them.
 const MINIMAL_ROUTE_KEYS = [
   'renderingMode',
   'srcRoute',
@@ -45,11 +46,12 @@ function walk(dir: string, files: string[] = []): string[] {
   return files
 }
 
-// This suite inspects the build output and serves the build from a
-// self-hosted server in and out of minimal mode. A deployment can't do either:
-// it always serves in minimal mode and doesn't expose the build output.
-// Minimal mode is simulated with `NEXT_PRIVATE_MINIMAL_MODE`, and requests
-// select the route with `x-matched-path` like a deployment's router does.
+// This suite builds with a test adapter that declares the `minimalModeOnly`
+// capability, inspects the build output, and serves the build from a
+// self-hosted server in minimal mode. A deployment uses its own adapter and
+// doesn't expose the build output. Minimal mode is simulated with
+// `NEXT_PRIVATE_MINIMAL_MODE`, and requests select the route with
+// `x-matched-path` like a deployment's router does.
 describe('minimal-mode-prerender-manifest', () => {
   const { next, skipped } = nextTestSetup({
     files: __dirname,
@@ -115,6 +117,28 @@ describe('minimal-mode-prerender-manifest', () => {
     }
   })
 
+  it('asks the adapter for its capabilities once', async () => {
+    expect(await next.readJSON('capability-calls.json')).toBe(1)
+  })
+
+  it('keeps the prerender metadata passed to the adapter', async () => {
+    const prerenders: Array<{
+      pathname: string
+      compute?: string
+      response?: string
+    }> = await next.readJSON('prerenders.json')
+    const pathnames = ['/', '/gsp', '/posts/first', '/products/known']
+
+    for (const pathname of pathnames) {
+      expect(
+        prerenders.find((output) => output.pathname === pathname)
+      ).toMatchObject({
+        compute: expect.any(String),
+        response: expect.any(String),
+      })
+    }
+  })
+
   it('keeps the complete prerender manifest', async () => {
     const manifest = await next.readJSON('.next/prerender-manifest.json')
     expect(manifest.routes['/gsp']).toMatchObject({
@@ -124,37 +148,6 @@ describe('minimal-mode-prerender-manifest', () => {
       initialRevalidateSeconds: 60,
       srcRoute: '/posts/[id]',
     })
-  })
-
-  it('refuses to serve the build outside of minimal mode', async () => {
-    // `next start` reports that it's ready before it loads the build, and then
-    // exits when the server can't be created.
-    const { exitCode, cliOutput } = await next.runCommand(
-      ['start', '--port', '0'],
-      // A server that keeps running is killed, and fails the exit code check.
-      { signal: AbortSignal.timeout(60_000) }
-    )
-    expect(exitCode).toBe(1)
-    expect(cliOutput).toContain(
-      'This build was created with `experimental.minimalMode` and can only be served in minimal mode.'
-    )
-  })
-
-  it('refuses to serve the build when the config no longer enables minimal mode', async () => {
-    const config = await next.readFile('next.config.ts')
-    await next.patchFile('next.config.ts', `export default {}\n`)
-    try {
-      const { exitCode, cliOutput } = await next.runCommand(
-        ['start', '--port', '0'],
-        { signal: AbortSignal.timeout(60_000) }
-      )
-      expect(exitCode).toBe(1)
-      expect(cliOutput).toContain(
-        'This build was created with `experimental.minimalMode` and can only be served in minimal mode.'
-      )
-    } finally {
-      await next.patchFile('next.config.ts', config)
-    }
   })
 
   describe('in minimal mode', () => {
@@ -179,6 +172,11 @@ describe('minimal-mode-prerender-manifest', () => {
       expect(res.status).toBe(200)
       return load(await res.text())
     }
+
+    it('serves a static App Router page', async () => {
+      const $ = await render('/', '/')
+      expect($('p').text()).toBe('hello world')
+    })
 
     it.each(['known', 'unlisted'])(
       'serves the App Router dynamic route for %s',

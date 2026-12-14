@@ -1,9 +1,7 @@
 import type { NextConfig } from 'next'
 
 const nextConfig: NextConfig = {
-  experimental: {
-    minimalMode: true,
-  },
+  adapterPath: require.resolve('./my-adapter.mjs'),
 }
 
 export default nextConfig

@@ -232,7 +232,7 @@ import { durationToString, hrtimeDurationToString } from './duration-to-string'
 import { traceGlobals } from '../trace/shared'
 import { runAfterProductionCompile } from './after-production-compile'
 import { generatePreviewKeys } from './preview-key-utils'
-import { handleBuildComplete } from './adapter/build-complete'
+import { handleBuildComplete, loadAdapter } from './adapter/build-complete'
 import {
   sortPageObjects,
   sortPages,
@@ -579,7 +579,8 @@ type PrerenderManifestRouteMinimalKey =
   // Collecting page info: the route's ensureStatic: 'navigation' configuration.
   | '_isEnsureStaticPage'
 
-// Only needed in next start mode. Omitted with `experimental.minimalMode`.
+// Only needed in next start mode. Omitted with the `minimalModeOnly` adapter
+// capability.
 type PrerenderManifestRouteNextStartKey =
   // Prerendering: classifies the output as static or requiring dynamic/resume work.
   | 'compute'
@@ -626,7 +627,8 @@ type DynamicPrerenderManifestRouteMinimalKey =
   // Collecting page info: the route's ensureStatic: 'navigation' configuration.
   | '_isEnsureStaticPage'
 
-// Only needed in next start mode. Omitted with `experimental.minimalMode`.
+// Only needed in next start mode. Omitted with the `minimalModeOnly` adapter
+// capability.
 type DynamicPrerenderManifestRouteNextStartKey =
   // Prerendering: shell execution requirements; collecting page info supplies the
   // static/dynamic/blocking policy for matchers without a prerendered shell.
@@ -685,8 +687,8 @@ const PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS = Object.keys({
   keyof PrerenderManifestRouteRuntime
 >
 
-// The subset of the keys above that a build with `experimental.minimalMode`
-// writes.
+// The subset of the keys above that a build writes when the adapter declares
+// the `minimalModeOnly` capability.
 const PRERENDER_MANIFEST_ROUTE_MINIMAL_KEY_SET: Partial<
   Record<keyof PrerenderManifestRouteRuntime, true>
 > = {
@@ -5085,13 +5087,22 @@ export default async function build(
         getPrerenderRoutesEntry('app', originalAppPath)
       }
 
+      // The adapter and its capabilities are resolved once and also passed to
+      // handleBuildComplete.
+      const adapter = config.adapterPath
+        ? await loadAdapter(config.adapterPath)
+        : undefined
+      const adapterCapabilities = adapter?.getCapabilities?.({ config })
+
       // Write the per-route prerender manifests which are used by the Next.js runtime.
-      // With `experimental.minimalMode`, the build is only served in minimal
-      // mode, which never reads the fields that only `next start` needs.
-      const routeRuntimeKeys = config.experimental.minimalMode
+      // With the `minimalModeOnly` adapter capability, the build is only served
+      // in minimal mode, which never reads the fields that only `next start`
+      // needs.
+      const minimalModeOnly = adapterCapabilities?.minimalModeOnly === true
+      const routeRuntimeKeys = minimalModeOnly
         ? PRERENDER_MANIFEST_ROUTE_MINIMAL_KEYS
         : PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS
-      const dynamicRouteRuntimeKeys = config.experimental.minimalMode
+      const dynamicRouteRuntimeKeys = minimalModeOnly
         ? DYNAMIC_PRERENDER_MANIFEST_ROUTE_MINIMAL_KEYS
         : DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS
       for (const [manifestPath, manifest] of prerenderRoutes) {
@@ -5228,8 +5239,7 @@ export default async function build(
       // This should come after output: export handling but before
       // output: standalone, in the future output: standalone might
       // not be allowed if an adapter with onBuildComplete is configured
-      const adapterPath = config.adapterPath
-      if (adapterPath) {
+      if (adapter) {
         await nextBuildSpan
           .traceChild('adapter-handle-build-complete')
           .traceAsyncFn(async () => {
@@ -5237,6 +5247,7 @@ export default async function build(
               dir,
               distDir,
               config,
+              capabilities: adapterCapabilities,
               appType,
               buildId,
               bundler,
@@ -5248,7 +5259,7 @@ export default async function build(
               outputFileTracingRoot,
               hasInstrumentationHook,
               previewProps,
-              adapterPath,
+              adapter,
               pageKeys: pageKeys.pages,
               appPageKeys: emittedAppPageKeys,
               routesManifest,

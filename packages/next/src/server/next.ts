@@ -370,15 +370,7 @@ export class NextServer implements NextWrapperServer {
         ).config
 
         return {
-          // The build trims the per-route prerender manifests based on the
-          // config it was built with, so serve with the same choice even if the
-          // config differs now.
-          config: serializedConfig.experimental.minimalMode
-            ? {
-                ...config,
-                experimental: { ...config.experimental, minimalMode: true },
-              }
-            : config,
+          config,
           compileMode: {
             isExperimentalCompile:
               serializedConfig.experimental.isExperimentalCompile,
