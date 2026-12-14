@@ -76,6 +76,11 @@ use crate::{
     transforms::util::{EmittedAsset, emitted_assets_to_virtual_sources},
 };
 
+// Webpack parses uncached .js and .mjs build dependencies as ESM. Turbopack's config tracer also
+// supports the corresponding explicit CommonJS and TypeScript extensions.
+const TRACEABLE_BUILD_DEPENDENCY_EXTENSIONS: [&str; 6] =
+    [".js", ".cjs", ".mjs", ".ts", ".cts", ".mts"];
+
 #[serde_as]
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Encode, Decode)]
 struct BytesBase64 {
@@ -420,10 +425,46 @@ async fn loaders_changed(
 }
 
 #[turbo_tasks::function]
+async fn build_module_changed(
+    asset_context: Vc<Box<dyn AssetContext>>,
+    path: FileSystemPath,
+) -> Result<Vc<Completion>> {
+    let Some(path) = resolve_tracked_realpath(&path).await? else {
+        return Ok(Completion::new());
+    };
+    if !matches!(
+        &*path.get_type().await?,
+        FileSystemEntryType::File | FileSystemEntryType::NotFound
+    ) {
+        return Ok(Completion::new());
+    }
+    path.read().await?;
+
+    let path_string = path.to_string();
+    let trace_module = TRACEABLE_BUILD_DEPENDENCY_EXTENSIONS
+        .iter()
+        .any(|extension| path_string.ends_with(extension));
+    if trace_module
+        && matches!(&*path.get_type().await?, FileSystemEntryType::File)
+        && let Some(module) = *asset_context
+            .process(
+                Vc::upcast(FileSource::new(path)),
+                ReferenceType::Internal(InnerAssets::empty().to_resolved().await?),
+            )
+            .try_into_module()
+            .await?
+    {
+        any_source_content_changed_of_module(*module).await?;
+    }
+    Ok(Completion::new())
+}
+
+#[turbo_tasks::function]
 async fn build_dependency_requests_changed(
     cwd: FileSystemPath,
     requests: Vec<(RcStr, bool)>,
     source: ResolvedVc<Box<dyn Source>>,
+    tracing_context: Vc<Box<dyn AssetContext>>,
 ) -> Result<Vc<Completion>> {
     for (request, is_directory) in requests {
         let request_path = cwd.join(&request)?;
@@ -509,6 +550,7 @@ async fn build_dependency_requests_changed(
         let supported = match &*entry_type {
             FileSystemEntryType::File if !is_directory => {
                 path.read().await?;
+                build_module_changed(tracing_context, path.clone()).await?;
                 true
             }
             FileSystemEntryType::Directory if is_directory => {
@@ -606,6 +648,7 @@ impl WebpackLoadersProcessedAsset {
                 context_source_for_issue: self.source,
                 chunking_context: *chunking_context,
                 evaluate_context: transform.evaluate_context,
+                build_dependency_context: transform.config_tracing_context,
                 module_graph,
                 resolve_options_context: Some(transform.resolve_options_context),
                 asset_context: self.asset_context,
@@ -736,6 +779,8 @@ pub(super) enum InfoMessage {
         build_file_paths: Vec<RcStr>,
         #[serde(default)]
         build_dependency_requests: Vec<(RcStr, bool)>,
+        #[serde(default)]
+        build_module_paths: Vec<RcStr>,
     },
     EmittedError {
         severity: IssueSeverity,
@@ -820,6 +865,7 @@ pub(super) struct WebpackLoaderContext {
     pub(super) module_graph: ResolvedVc<ModuleGraph>,
     pub(super) chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
     pub(super) evaluate_context: ResolvedVc<Box<dyn AssetContext>>,
+    pub(super) build_dependency_context: ResolvedVc<Box<dyn AssetContext>>,
     pub(super) resolve_options_context: Option<ResolvedVc<ResolveOptionsContext>>,
     pub(super) asset_context: ResolvedVc<Box<dyn AssetContext>>,
     pub(super) args: Vec<EvaluateArg>,
@@ -920,6 +966,7 @@ impl EvaluateContext for WebpackLoaderContext {
                 directories,
                 build_file_paths,
                 build_dependency_requests,
+                build_module_paths,
             } => {
                 // We only process these dependencies to help with tracking, so if it is disabled
                 // dont bother.
@@ -940,24 +987,44 @@ impl EvaluateContext for WebpackLoaderContext {
                         .map(async |p| loader_path(&self.cwd, p).await?.read().await)
                         .try_join();
                     let build_file_subscriptions = async {
-                        // Resolve to `FileSystemPath`s before calling the task: system paths
-                        // aren't valid task inputs, as they aren't portable across machines.
-                        let build_file_paths = build_file_paths
-                            .iter()
-                            .map(|p| loader_path(&self.cwd, p))
-                            .try_join()
-                            .await?;
-                        build_files_changed(build_file_paths, *self.context_source_for_issue)
-                            .await?;
+                        if !build_file_paths.is_empty() {
+                            // Resolve to `FileSystemPath`s before calling the task: system paths
+                            // aren't valid task inputs, as they aren't portable across machines.
+                            let build_file_paths = build_file_paths
+                                .iter()
+                                .map(|p| loader_path(&self.cwd, p))
+                                .try_join()
+                                .await?;
+                            build_files_changed(build_file_paths, *self.context_source_for_issue)
+                                .await?;
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    };
+                    let build_module_subscriptions = async {
+                        if !build_module_paths.is_empty() {
+                            build_module_paths
+                                .iter()
+                                .map(async |p| {
+                                    let path = loader_path(&self.cwd, p).await?;
+                                    build_module_changed(*self.build_dependency_context, path)
+                                        .await?;
+                                    Ok::<_, anyhow::Error>(())
+                                })
+                                .try_join()
+                                .await?;
+                        }
                         Ok::<_, anyhow::Error>(())
                     };
                     let build_dependency_request_subscriptions = async {
-                        build_dependency_requests_changed(
-                            self.cwd.clone(),
-                            build_dependency_requests,
-                            *self.context_source_for_issue,
-                        )
-                        .await?;
+                        if !build_dependency_requests.is_empty() {
+                            build_dependency_requests_changed(
+                                self.cwd.clone(),
+                                build_dependency_requests,
+                                *self.context_source_for_issue,
+                                *self.build_dependency_context,
+                            )
+                            .await?;
+                        }
                         Ok::<_, anyhow::Error>(())
                     };
                     let directory_subscriptions = directories
@@ -973,6 +1040,7 @@ impl EvaluateContext for WebpackLoaderContext {
                         env_subscriptions,
                         file_subscriptions,
                         build_file_subscriptions,
+                        build_module_subscriptions,
                         build_dependency_request_subscriptions,
                         directory_subscriptions
                     )?;

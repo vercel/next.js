@@ -4,12 +4,27 @@ import { retry } from 'next-test-utils'
 describe('webpack-loader-file-dependencies', () => {
   const { next } = nextTestSetup({
     files: __dirname,
+    env: {
+      TURBO_ENGINE_IGNORE_DIRTY: '1',
+      TURBO_ENGINE_SNAPSHOT_IDLE_TIMEOUT_MILLIS: '0',
+      TURBO_ENGINE_SNAPSHOT_MIN_ACTIVE_TIME_MILLIS: '0',
+      // Wait for turbo-tasks to persist the cache before the dev process exits.
+      __NEXT_DEV_WAIT_FOR_TURBOPACK_SHUTDOWN: '1',
+    },
     dependencies: {
       'build-dependency-esm-package': 'file:./build-dependency-esm-package',
       'build-dependency-package': 'file:./build-dependency-package',
       'directory-only-package': 'file:./directory-only-package',
+      postcss: '8.5.28',
+      'postcss-loader': '8.2.1',
+      stylus: '0.64.0',
+      'stylus-loader': '9.0.0',
     },
   })
+
+  // The harness stops with SIGKILL by default, which can exit before the persistent cache is
+  // written, so a restart would recompile instead of restoring cached results.
+  const stop = () => next.stop('SIGTERM')
 
   it('should update when the dependency file changes', async () => {
     const $ = await next.render$('/')
@@ -60,6 +75,61 @@ describe('webpack-loader-file-dependencies', () => {
         }, 10000)
       }
     )
+  })
+
+  it('should support build dependencies from postcss-loader', async () => {
+    const $ = await next.render$('/')
+    expect($('#postcss-output').text()).toContain('postcss-one')
+  })
+
+  // @force-gate turbopack
+  it('updates when a postcss-loader build dependency changes', async () => {
+    await next.render$('/')
+    await next.patchFile(
+      'utils/postcss-build-dependency.txt',
+      'postcss-two',
+      async () => {
+        await retry(async () => {
+          const $ = await next.render$('/')
+          expect($('#postcss-output').text()).toContain('postcss-two')
+        })
+      }
+    )
+  })
+
+  it('should support build dependencies from stylus-loader', async () => {
+    const $ = await next.render$('/')
+    expect($('#stylus-output').text()).toContain('stylus-value')
+  })
+
+  it('loads an edited stylus-loader plugin after restarting the dev server', async () => {
+    const $ = await next.render$('/')
+    expect($('#stylus-output').text()).toContain('stylus-value')
+    // Stylus uses import(), whose Node module cache requires a fresh process.
+    await stop()
+    try {
+      await next.patchFile(
+        'stylus-build-dependency-plugin.js',
+        (content) => content.replace('stylus-value', 'stylus-two'),
+        async () => {
+          await next.start()
+          try {
+            await retry(async () => {
+              const $ = await next.render$('/')
+              expect($('#stylus-output').text()).toContain('stylus-two')
+            })
+          } finally {
+            await stop()
+          }
+        }
+      )
+    } finally {
+      await next.start()
+    }
+    await retry(async () => {
+      const $ = await next.render$('/')
+      expect($('#stylus-output').text()).toContain('stylus-value')
+    })
   })
 
   // @force-gate turbopack
@@ -165,6 +235,47 @@ describe('webpack-loader-file-dependencies', () => {
           expect($('p').text()).toContain(
             'package directory build dependency: directory-two'
           )
+        })
+      }
+    )
+  })
+
+  // @force-gate turbopack
+  it('updates when an uncached build dependency import changes', async () => {
+    const $ = await next.render$('/tracking')
+    expect($('p').text()).toContain('uncached: uncached-one')
+    await next.patchFile(
+      'tracking/uncached-value.js',
+      "module.exports = 'uncached-two'",
+      async () => {
+        await retry(async () => {
+          const $ = await next.render$('/tracking')
+          expect($('p').text()).toContain('uncached: uncached-two')
+        })
+      }
+    )
+  })
+
+  // @force-gate turbopack
+  it('updates when a transitive import of a PostCSS build-dependency changes', async () => {
+    async function getServedCss() {
+      const $ = await next.render$('/postcss-transitive')
+      const hrefs = $('link[rel="stylesheet"]')
+        .map((_, el) => $(el).attr('href'))
+        .get()
+      const contents = await Promise.all(
+        hrefs.map(async (href) => (await next.fetch(href)).text())
+      )
+      return contents.join('\n')
+    }
+
+    expect(await getServedCss()).toContain('postcss-transitive-one')
+    await next.patchFile(
+      'tracking/postcss-transitive-value.js',
+      "module.exports = 'postcss-transitive-two'",
+      async () => {
+        await retry(async () => {
+          expect(await getServedCss()).toContain('postcss-transitive-two')
         })
       }
     )
