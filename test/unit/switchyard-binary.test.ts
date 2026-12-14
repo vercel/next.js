@@ -5,13 +5,6 @@ import path from 'path'
 import { findSwitchyardBinary } from 'next/dist/server/lib/switchyard-binary'
 import { SWITCHYARD_BINARY_ENV } from 'next/dist/server/lib/switchyard-env'
 
-const { nodeFileTrace } = require('next/dist/compiled/@vercel/nft') as {
-  nodeFileTrace: (
-    files: string[],
-    opts?: { base?: string }
-  ) => Promise<{ fileList: Set<string> }>
-}
-
 describe('findSwitchyardBinary', () => {
   it('resolves the Switchyard binary from @next/swc-* on darwin', () => {
     const expected =
@@ -90,58 +83,30 @@ describe('findSwitchyardBinary', () => {
     })
   })
 
-  it('traces the @next/swc-* Switchyard binary with @vercel/nft without tracing next-swc.*.node', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'switchyard-nft-'))
-    try {
-      const nextLibDir = path.join(dir, 'node_modules/next/dist/server/lib')
-      const nextSwitchyardDir = path.join(
-        dir,
-        'node_modules/next/dist/server/switchyard'
-      )
-      const swcDir = path.join(dir, 'node_modules/@next/swc-linux-x64-gnu')
-      fs.mkdirSync(nextLibDir, { recursive: true })
-      fs.mkdirSync(nextSwitchyardDir, { recursive: true })
-      fs.mkdirSync(swcDir, { recursive: true })
+  it('uses the copied standalone binary without resolving a package', () => {
+    const standaloneDir = '/standalone/build-output/switchyard'
+    const binary = path.join(standaloneDir, 'switchyard-linux-amd64')
+    const resolvePackage = jest.fn()
+    const input = {
+      env: { NODE_ENV: 'production' },
+      platform: 'linux',
+      arch: 'x64',
+      standaloneDir,
+      resolvePackage,
+    } as const
 
-      const repoNextDist = path.join(__dirname, '../../packages/next/dist')
-      fs.copyFileSync(
-        path.join(repoNextDist, 'server/lib/switchyard-binary.js'),
-        path.join(nextLibDir, 'switchyard-binary.js')
-      )
-      fs.copyFileSync(
-        path.join(repoNextDist, 'server/lib/switchyard-env.js'),
-        path.join(nextLibDir, 'switchyard-env.js')
-      )
-      fs.copyFileSync(
-        path.join(repoNextDist, 'server/switchyard/targets.json'),
-        path.join(nextSwitchyardDir, 'targets.json')
-      )
-      fs.writeFileSync(
-        path.join(swcDir, 'package.json'),
-        JSON.stringify({
-          name: '@next/swc-linux-x64-gnu',
-          version: '16.6.0-canary.1',
-          main: 'next-swc.linux-x64-gnu.node',
-        })
-      )
-      fs.writeFileSync(path.join(swcDir, 'switchyard-linux-amd64'), 'binary')
-      fs.writeFileSync(path.join(swcDir, 'next-swc.linux-x64-gnu.node'), 'swc')
-
-      const trace = await nodeFileTrace(
-        [path.join(nextLibDir, 'switchyard-binary.js')],
-        { base: dir }
-      )
-      const files = [...trace.fileList].map((f) => f.replace(/\\/g, '/'))
-
-      expect(files).toContain(
-        'node_modules/@next/swc-linux-x64-gnu/switchyard-linux-amd64'
-      )
-      expect(files).not.toContain(
-        'node_modules/@next/swc-linux-x64-gnu/next-swc.linux-x64-gnu.node'
-      )
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true })
-    }
+    expect(
+      findSwitchyardBinary({ ...input, exists: (p) => p === binary })
+    ).toEqual({
+      source: 'standalone',
+      path: binary,
+    })
+    expect(
+      findSwitchyardBinary({ ...input, exists: () => false })
+    ).toMatchObject({
+      error: expect.stringContaining('standalone build of Next.js is missing'),
+    })
+    expect(resolvePackage).not.toHaveBeenCalled()
   })
 
   it('resolves Switchyard via the default require.resolve path without mocking resolvePackage', () => {

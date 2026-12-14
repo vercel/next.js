@@ -12,9 +12,7 @@ import {
 
 import path from 'path'
 import { resolveCacheHandlerPathToFilesystem } from '../lib/format-dynamic-import-path'
-import { existsSync } from 'fs'
 import fs from 'fs/promises'
-import { findSwitchyardBinary } from '../server/lib/switchyard-binary'
 import { nonNullable } from '../lib/non-nullable'
 import * as ciEnvironment from '../server/ci-info'
 import debugOriginal from 'next/dist/compiled/debug'
@@ -296,7 +294,6 @@ export async function collectBuildTraces({
       const serverIgnores = [
         ...sharedIgnores,
         '**/node_modules/react{,-dom,-dom-server-turbopack}/**/*.development.js',
-        '**/node_modules/@next/swc-*/**/*.node',
         '**/*.d.ts',
         '**/*.map',
         '**/next/dist/pages/**/*',
@@ -357,22 +354,6 @@ export async function collectBuildTraces({
           require.resolve('../lib/worker/worker-thread-child'),
           serverTracedFiles
         )
-        // If Switchyard was built locally into dist/server/switchyard/ (via
-        // NEXT_BUILD_SWITCHYARD=1), include it in the standalone trace too.
-        // Published binaries in @next/swc-* are traced statically by
-        // switchyard-binary.ts.
-        const switchyardBinary = findSwitchyardBinary({
-          env: { NODE_ENV: process.env.NODE_ENV },
-          platform: process.platform,
-          arch: process.arch,
-          exists: existsSync,
-        })
-        if (
-          !('error' in switchyardBinary) &&
-          switchyardBinary.source === 'bundled'
-        ) {
-          addToTracedFiles('', switchyardBinary.path, serverTracedFiles)
-        }
       }
 
       {

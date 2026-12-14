@@ -1,152 +1,149 @@
-import { spawn, type ChildProcess } from 'child_process'
+import { execFile, spawn } from 'child_process'
+import { constants } from 'fs'
 import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
-import { nextTestSetup } from 'e2e-utils'
-import { fetchViaHTTP, findPort, retry } from 'next-test-utils'
+import { promisify } from 'util'
+import { FileRef, nextTestSetup } from 'e2e-utils'
+import { fetchViaHTTP, findPort, killApp, retry } from 'next-test-utils'
+import { getSwitchyardBinaryName } from 'next/dist/server/lib/switchyard-binary'
 import {
   SWITCHYARD_BINARY_ENV,
   SWITCHYARD_ENV,
 } from 'next/dist/server/lib/switchyard-env'
 
-const GO_ARCH: Record<string, string> = {
-  x64: 'amd64',
-  arm64: 'arm64',
-}
+const execFileAsync = promisify(execFile)
 
+// This suite needs the Go executable built by test-switchyard-prod.
+// @force-gate switchyardBinary
 describe('switchyard standalone', () => {
-  const { next, skipped } = nextTestSetup({
-    files: __dirname,
-    nextConfig: {
-      output: 'standalone',
-    },
+  const { next } = nextTestSetup({
+    // Do not copy the sibling suites' config for their external rewrites.
+    files: { app: new FileRef(path.join(__dirname, 'app')) },
+    nextConfig: { output: 'standalone', distDir: 'build-output' },
     skipStart: true,
     skipDeployment: true,
   })
-  if (skipped) return
 
-  let isolatedDir: string
-  let standaloneDir: string
-  const running = new Set<ChildProcess>()
-
-  beforeAll(async () => {
-    // When CI provides a locally built Switchyard binary via env, stage it in
-    // `node_modules/next/dist/server/switchyard/` before building so the build
-    // traces it into `.next/standalone` and we can launch standalone without
-    // setting `__NEXT_EXPERIMENTAL_SWITCHYARD_BINARY`.
-    const overrideBinary = process.env[SWITCHYARD_BINARY_ENV]
-    const goArch = GO_ARCH[process.arch]
-    if (
-      overrideBinary &&
-      goArch &&
-      (process.platform === 'linux' || process.platform === 'darwin')
-    ) {
-      const stagedPath = path.join(
-        next.testDir,
-        'node_modules/next/dist/server/switchyard',
-        `switchyard-${process.platform}-${goArch}`
+  for (const source of ['bundled', 'package'] as const) {
+    it(`runs from an isolated standalone directory with the ${source} binary`, async () => {
+      const { platform, arch } = process
+      const name = getSwitchyardBinaryName(platform, arch)!
+      const swcPlatform = `${platform}-${arch}${platform === 'linux' ? '-gnu' : ''}`
+      const packageDir = path.join(next.testDir, 'node_modules', '@next')
+      const installedBinary = path.join(
+        source === 'bundled'
+          ? path.join(next.testDir, 'node_modules/next/dist/server/switchyard')
+          : path.join(packageDir, `swc-${swcPlatform}`),
+        name
       )
-      await fs.mkdir(path.dirname(stagedPath), { recursive: true })
-      await fs.copyFile(overrideBinary, stagedPath)
-      await fs.chmod(stagedPath, 0o755)
-    }
-
-    const { exitCode, cliOutput } = await next.build()
-    if (exitCode !== 0) {
-      throw new Error(`next build failed:\n${cliOutput}`)
-    }
-
-    isolatedDir = await fs.mkdtemp(
-      path.join(os.tmpdir(), 'switchyard-standalone-')
-    )
-    standaloneDir = path.join(isolatedDir, 'standalone')
-    await fs.cp(path.join(next.testDir, '.next/standalone'), standaloneDir, {
-      recursive: true,
-      verbatimSymlinks: true,
-    })
-    await fs.cp(
-      path.join(next.testDir, '.next/static'),
-      path.join(standaloneDir, '.next/static'),
-      { recursive: true }
-    )
-  })
-
-  afterEach(() => {
-    for (const child of running) {
+      // Simulate a workspace with an extra platform package installed.
+      const otherBinary = path.join(
+        packageDir,
+        platform === 'linux'
+          ? 'swc-darwin-arm64/switchyard-darwin-arm64'
+          : 'swc-linux-x64-gnu/switchyard-linux-amd64'
+      )
+      const isolatedDir = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'switchyard-standalone-')
+      )
       try {
-        process.kill(-child.pid!, 'SIGKILL')
-      } catch {
-        // Already gone.
-      }
-    }
-    running.clear()
-  })
+        await fs.mkdir(path.dirname(installedBinary), { recursive: true })
+        await fs.copyFile(process.env[SWITCHYARD_BINARY_ENV]!, installedBinary)
+        await fs.mkdir(path.dirname(otherBinary), { recursive: true })
+        await fs.writeFile(otherBinary, 'not the build platform')
 
-  afterAll(async () => {
-    if (isolatedDir) {
-      await fs.rm(isolatedDir, { recursive: true, force: true })
-    }
-  })
+        const { exitCode, cliOutput } = await next.build()
+        if (exitCode !== 0) throw new Error(`next build failed:\n${cliOutput}`)
 
-  it('traces switchyard server modules without next-swc.*.node in standalone', async () => {
-    const nft = JSON.parse(
-      await fs.readFile(
-        path.join(next.testDir, '.next/next-server.js.nft.json'),
-        'utf8'
-      )
-    ) as { files: string[] }
-    const normalized = nft.files.map((f) => f.replace(/\\/g, '/'))
-
-    expect(
-      normalized.some((f) => f.endsWith('/next/dist/server/lib/switchyard.js'))
-    ).toBe(true)
-    expect(
-      normalized.some((f) =>
-        f.endsWith('/next/dist/server/lib/switchyard-binary.js')
-      )
-    ).toBe(true)
-    expect(
-      normalized.some((f) => f.includes('/@next/swc-') && f.endsWith('.node'))
-    ).toBe(false)
-  })
-
-  // @force-gate switchyardBinary
-  it('runs standalone server.js behind Switchyard from an isolated directory', async () => {
-    const port = await findPort()
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      NODE_ENV: 'production',
-      PORT: String(port),
-      HOSTNAME: '127.0.0.1',
-      NEXT_TELEMETRY_DISABLED: '1',
-      [SWITCHYARD_ENV]: undefined,
-      [SWITCHYARD_BINARY_ENV]: undefined,
-    }
-
-    const child = spawn(
-      process.execPath,
-      [path.join(standaloneDir, 'server.js'), '--experimental-new-server'],
-      {
-        cwd: standaloneDir,
-        env,
-        stdio: 'pipe',
-        detached: true,
-      }
-    )
-    running.add(child)
-
-    let output = ''
-    child.stdout!.on('data', (chunk) => (output += chunk))
-    child.stderr!.on('data', (chunk) => (output += chunk))
-
-    await retry(async () => {
-      if (child.exitCode !== null) {
-        throw new Error(
-          `standalone server exited with ${child.exitCode}:\n${output}`
+        const trace = await next.readJSON(
+          'build-output/next-server.js.nft.json'
         )
+        expect(trace.files).toEqual(
+          expect.arrayContaining([
+            `switchyard/${name}`,
+            expect.stringMatching(/\/next\/dist\/server\/lib\/switchyard\.js$/),
+          ])
+        )
+        expect(trace.files).not.toContainEqual(
+          expect.stringMatching(/@next\/swc-[^/]+\/(switchyard-|next-swc\.)/)
+        )
+        if (trace.fileHashes) {
+          expect(trace.fileHashes).toHaveLength(trace.files.length)
+        }
+
+        await fs.cp(
+          path.join(next.testDir, 'build-output/standalone'),
+          isolatedDir,
+          {
+            recursive: true,
+            verbatimSymlinks: true,
+          }
+        )
+        const stagedBinary = path.join(
+          isolatedDir,
+          'build-output',
+          'switchyard',
+          name
+        )
+        await fs.access(stagedBinary, constants.X_OK)
+
+        const port = await findPort()
+        const child = spawn(
+          process.execPath,
+          [path.join(isolatedDir, 'server.js'), '--experimental-new-server'],
+          {
+            cwd: isolatedDir,
+            env: {
+              ...process.env,
+              NODE_ENV: 'production',
+              NODE_PATH: undefined,
+              PORT: String(port),
+              HOSTNAME: '127.0.0.1',
+              [SWITCHYARD_ENV]: undefined,
+              [SWITCHYARD_BINARY_ENV]: undefined,
+            },
+            stdio: 'pipe',
+          }
+        )
+        let output = ''
+        child.stdout.on('data', (chunk) => (output += chunk))
+        child.stderr.on('data', (chunk) => (output += chunk))
+        try {
+          await retry(async () => {
+            if (child.exitCode !== null) {
+              throw new Error(
+                `standalone server exited with ${child.exitCode}:\n${output}`
+              )
+            }
+            const res = await fetchViaHTTP(`http://127.0.0.1:${port}`, '/')
+            expect(res.status).toBe(200)
+            expect(await res.text()).toContain('hello world')
+          })
+          // A successful response alone could come from plain Node. Confirm
+          // the copied executable was launched as the public-facing child.
+          const { stdout } = await execFileAsync('ps', [
+            '-A',
+            '-o',
+            'ppid=',
+            '-o',
+            'args=',
+          ])
+          expect(stdout.split('\n').map((line) => line.trim())).toContainEqual(
+            expect.stringMatching(
+              new RegExp(
+                `^${child.pid}\\s+.*${name} --listen 127\\.0\\.0\\.1:${port} `
+              )
+            )
+          )
+        } finally {
+          await killApp(child, 'SIGTERM')
+        }
+      } finally {
+        await fs.rm(installedBinary, { force: true })
+        await fs.rm(otherBinary, { force: true })
+        await fs.rm(isolatedDir, { force: true, recursive: true })
       }
-      const res = await fetchViaHTTP(port, '/')
-      expect(res.status).toBe(200)
-    }, 30_000)
-  })
+    })
+  }
 })

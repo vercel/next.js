@@ -1738,7 +1738,7 @@ if (
 
 const startServer =
   process.argv.includes('--experimental-new-server') || isSwitchyardEnabled()
-    ? startSwitchyard
+    ? (options) => startSwitchyard(options, path.join(dir, nextConfig.distDir, 'switchyard'))
     : startNodeServer
 
 startServer({
