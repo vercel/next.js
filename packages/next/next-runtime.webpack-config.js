@@ -311,9 +311,10 @@ module.exports = ({ dev, bundleType, experimental, ...rest }) => {
   // The `app` and `pages` bundles serve Turbopack and webpack builds alike.
   // `module.compiled.js` (compiled by the user's bundler, which inlines
   // `process.env.TURBOPACK`) passes the bundler to the factory that wraps each
-  // of these bundles, see `wrapEntryChunks` below. `process.env.TURBOPACK`
-  // can't be read at runtime here: `next start` and standalone servers don't
-  // set it.
+  // of these bundles, see `wrapEntryChunks` below. These bundles don't read
+  // `process.env.TURBOPACK` at runtime: production servers of webpack builds
+  // don't set it, and in Turbopack builds only the Turbopack runtime sets it
+  // once it has loaded.
   const isRouteModuleBundle = bundleType === 'app' || bundleType === 'pages'
 
   /** @type {Record<string, string>} */
