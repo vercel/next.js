@@ -486,6 +486,8 @@ jobs:
         pnpm run --filter=devlow-bench test
     secrets: inherit
 
+  # The main Turbopack and webpack dev/prod jobs on 16-core ARM use an explicit
+  # concurrency override so jobs on other runners keep the shared default.
   test-turbopack-dev:
     name: test turbopack dev
     needs:
