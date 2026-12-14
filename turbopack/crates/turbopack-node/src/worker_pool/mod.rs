@@ -104,7 +104,12 @@ impl WorkerThreadPool {
                 },
                 || async {
                     let worker_id = create_worker(self.worker_options.clone()).await?;
-                    Ok(PoolWorker::fresh(worker_id))
+                    // The worker hasn't run an evaluation yet, so it belongs to the current
+                    // generation even if the pool discarded all workers while it was booting.
+                    // Unlike child processes, worker threads only import the evaluated module (and
+                    // run its `init`) on their first task (see `js/src/worker_thread/evaluate.ts`),
+                    // so booting doesn't load any code that could be outdated.
+                    Ok(PoolWorker::fresh(worker_id, self.state.generation()))
                 },
             )
             .await
@@ -183,9 +188,10 @@ impl EvaluateOperation for WorkerThreadPool {
                 worker_id,
                 state: state.clone(),
                 invested: worker.invested,
+                generation: worker.generation,
                 on_drop: Some(Box::new(move |worker| {
-                    // If the pool was dropped in the meantime, the worker is terminated instead of
-                    // being kept idle.
+                    // If the pool discarded all workers during this operation, or was dropped in
+                    // the meantime, the worker is terminated instead of being kept idle.
                     if let Some(worker_id) = state.return_worker(worker) {
                         let _ = terminate_worker(worker_options_for_drop, worker_id);
                     }
@@ -206,5 +212,12 @@ impl EvaluateOperation for WorkerThreadPool {
 
     fn pre_warm(&self) {
         // TODO: This is a no-op for worker_pool right now, only process_pool implements it
+    }
+
+    fn discard_all_workers(&self) {
+        // Workers that are currently in use are terminated when their operation finishes.
+        for worker_id in self.state.discard_all_workers() {
+            let _ = terminate_worker(self.worker_options.clone(), worker_id);
+        }
     }
 }

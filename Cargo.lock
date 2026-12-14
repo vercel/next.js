@@ -9322,6 +9322,7 @@ dependencies = [
  "indexmap 2.14.0",
  "parking_lot",
  "pin-project-lite",
+ "rand 0.10.1",
  "rustc-hash 2.1.1",
  "scattered-collect",
  "serde",

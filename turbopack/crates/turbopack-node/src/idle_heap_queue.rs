@@ -10,13 +10,21 @@ use crate::{
 
 /// A queue of idle items that hands out the greatest item first.
 ///
+/// The queue has a generation, which [`Self::discard_all`] increments. Items are only queued for
+/// the current generation, so the queue only contains items of the current generation.
+///
 /// Dropping the queue drops its items, and wakes the idle reaper so that it ends.
 pub(crate) struct IdleHeapQueue<T> {
-    heap: Mutex<BinaryHeap<Idle<T>>>,
+    state: Mutex<State<T>>,
     /// Notified when an item is pushed and when the queue is dropped; owners may notify it too,
     /// e.g. when they close the pool. Both [`Self::pop`] and the idle reaper (see
     /// [`IdleQueue::pushed_or_closed`]) wait on it.
     pushed_or_closed: Arc<Notify>,
+}
+
+struct State<T> {
+    heap: BinaryHeap<Idle<T>>,
+    generation: u64,
 }
 
 impl<T> Drop for IdleHeapQueue<T> {
@@ -30,20 +38,35 @@ impl<T> Drop for IdleHeapQueue<T> {
 impl<T: Ord> IdleHeapQueue<T> {
     pub(crate) fn new() -> Self {
         Self {
-            heap: Mutex::new(BinaryHeap::new()),
+            state: Mutex::new(State {
+                heap: BinaryHeap::new(),
+                generation: 0,
+            }),
             pushed_or_closed: Arc::new(Notify::new()),
         }
     }
 
-    /// Queues `item`.
-    pub(crate) fn push(&self, item: T) {
-        self.heap.lock().push(Idle::now(item));
+    /// The current generation, see [`Self::discard_all`].
+    pub(crate) fn generation(&self) -> u64 {
+        self.state.lock().generation
+    }
+
+    /// Queues `item` if `generation` is the current generation. Returns `item` back otherwise.
+    pub(crate) fn push(&self, item: T, generation: u64) -> Result<(), T> {
+        {
+            let mut state = self.state.lock();
+            if state.generation != generation {
+                return Err(item);
+            }
+            state.heap.push(Idle::now(item));
+        }
         self.pushed_or_closed.notify_waiters();
+        Ok(())
     }
 
     /// Takes the greatest item out of the queue, if there is one.
     pub(crate) fn try_pop(&self) -> Option<T> {
-        Some(self.heap.lock().pop()?.item)
+        Some(self.state.lock().heap.pop()?.item)
     }
 
     /// Waits for an item and takes it out of the queue.
@@ -70,7 +93,18 @@ impl<T: Ord> IdleHeapQueue<T> {
     /// Takes every item out of the queue, in no particular order.
     #[cfg_attr(not(feature = "worker_pool"), allow(dead_code))]
     pub(crate) fn drain(&self) -> Vec<T> {
-        let heap = std::mem::take(&mut *self.heap.lock());
+        let heap = std::mem::take(&mut self.state.lock().heap);
+        heap.into_iter().map(|idle| idle.item).collect()
+    }
+
+    /// Increments the generation and takes every item out of the queue, in no particular order.
+    /// Items of an older generation can't be queued anymore afterwards.
+    pub(crate) fn discard_all(&self) -> Vec<T> {
+        let heap = {
+            let mut state = self.state.lock();
+            state.generation += 1;
+            std::mem::take(&mut state.heap)
+        };
         heap.into_iter().map(|idle| idle.item).collect()
     }
 
@@ -80,8 +114,9 @@ impl<T: Ord> IdleHeapQueue<T> {
     where
         T: Clone,
     {
-        self.heap
+        self.state
             .lock()
+            .heap
             .iter()
             .map(|idle| idle.item.clone())
             .collect()
@@ -93,11 +128,12 @@ impl<T: Ord + Send + 'static> IdleQueue for IdleHeapQueue<T> {
 
     /// Keeps the `min_idle` greatest items, which [`Self::pop`] hands out first.
     fn expire_idle(&self, options: &NodePoolOptions, now: Instant) -> Option<ExpiredIdle<T>> {
-        let mut heap = self.heap.lock();
+        let mut state = self.state.lock();
+        let heap = &mut state.heap;
         // `pop` takes items under the same lock, so every item in the heap is free to expire.
         let kept: Vec<_> = (0..options.min_idle).map_while(|_| heap.pop()).collect();
         // Neither conversion allocates: the heap is a `Vec` in heap order.
-        let mut items = std::mem::take(&mut *heap).into_vec();
+        let mut items = std::mem::take(heap).into_vec();
         let expirable = items.len();
         let expired = extract_expired(&mut items, expirable, options.idle_timeout, now);
         *heap = BinaryHeap::from(items);
@@ -131,19 +167,36 @@ mod tests {
     #[tokio::test]
     async fn pop_hands_out_the_greatest_item_first() {
         let queue = IdleHeapQueue::new();
-        queue.push(1);
-        queue.push(3);
-        queue.push(2);
+        queue.push(1, 0).unwrap();
+        queue.push(3, 0).unwrap();
+        queue.push(2, 0).unwrap();
         assert_eq!(queue.pop().await, 3);
         assert_eq!(queue.pop().await, 2);
         assert_eq!(queue.pop().await, 1);
     }
 
     #[tokio::test]
+    async fn discard_all_rejects_items_of_older_generations() {
+        let queue = IdleHeapQueue::new();
+        queue.push(1, 0).unwrap();
+        queue.push(2, 0).unwrap();
+        let mut discarded = queue.discard_all();
+        discarded.sort_unstable();
+        assert_eq!(discarded, vec![1, 2]);
+        assert_eq!(queue.generation(), 1);
+        // An item of the old generation, e.g. returned by an operation that was running during
+        // the discard, is handed back instead of being queued.
+        assert_eq!(queue.push(3, 0), Err(3));
+        queue.push(4, 1).unwrap();
+        assert_eq!(queue.try_pop(), Some(4));
+        assert_eq!(queue.try_pop(), None);
+    }
+
+    #[tokio::test]
     async fn expire_keeps_the_min_idle_greatest_items() {
         let queue = IdleHeapQueue::new();
         for item in [2, 4, 1, 3] {
-            queue.push(item);
+            queue.push(item, 0).unwrap();
         }
         let options = NodePoolOptions {
             idle_timeout: Duration::from_secs(1),
@@ -172,7 +225,7 @@ mod tests {
             pops.spawn(async move { queue.pop().await });
         }
         for item in 0..COUNT {
-            queue.push(item);
+            queue.push(item, 0).unwrap();
             tokio::task::yield_now().await;
         }
         let mut items = timeout(WAIT, pops.join_all()).await.unwrap();
@@ -192,7 +245,7 @@ mod tests {
         spawn_idle_reaper(&queue, options, move |expired| {
             expired_tx.send(expired).unwrap();
         });
-        queue.push(1);
+        queue.push(1, 0).unwrap();
         // Once the reaper has expired the item, nothing else can expire, so it waits without a
         // deadline until it is notified.
         assert_eq!(

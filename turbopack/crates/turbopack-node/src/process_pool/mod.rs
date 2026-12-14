@@ -21,7 +21,7 @@ use tokio::{
     },
     process::{Child, ChildStderr, ChildStdout, Command},
     select,
-    time::timeout,
+    time::{Instant, timeout},
 };
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{FxIndexSet, ResolvedVc, Vc, duration_span};
@@ -59,6 +59,11 @@ struct NodeJsPoolProcess {
     recent_stderr: RecentLines,
     debug: bool,
     cpu_time_invested: Duration,
+    /// The generation of the idle queue (see [`IdleHeapQueue::generation`]) this process belongs
+    /// to: the generation that was current when the process started booting, since booting already
+    /// runs code (e.g. the module's `init`, which can load plugins and configs). A process whose
+    /// generation is outdated is killed instead of being returned to the idle queue.
+    generation: u64,
 }
 
 impl Ord for NodeJsPoolProcess {
@@ -378,6 +383,7 @@ impl NodeJsPoolProcess {
             recent_stderr,
             debug,
             cpu_time_invested: Duration::ZERO,
+            generation: 0,
         };
 
         drop(guard);
@@ -544,10 +550,20 @@ impl NodeJsPoolProcess {
 type IdleProcessQueue = IdleHeapQueue<NodeJsPoolProcess>;
 
 /// Returns `process` to its pool's idle queue. Once the pool is dropped, `process` is dropped
-/// instead, which kills it.
-fn return_idle_process(idle_processes: &Weak<IdleProcessQueue>, process: NodeJsPoolProcess) {
+/// instead, which kills it. So is a process of an older generation (see
+/// [`NodeJsPoolProcess::generation`]), which the pool discarded while it was in use or booting.
+fn return_idle_process(
+    idle_processes: &Weak<IdleProcessQueue>,
+    stats: &Mutex<NodeJsPoolStats>,
+    process: NodeJsPoolProcess,
+) {
     if let Some(idle_processes) = idle_processes.upgrade() {
-        idle_processes.push(process);
+        let generation = process.generation;
+        if let Err(process) = idle_processes.push(process, generation) {
+            stats.lock().remove_worker();
+            // Dropping the process kills it.
+            drop(process);
+        }
     }
 }
 
@@ -781,13 +797,36 @@ impl EvaluateOperation for ChildProcessPool {
         let args = self.process_args();
         let permits = self.permits.clone();
         let idle_processes = Arc::downgrade(&self.idle_processes);
+        let stats = self.stats.clone();
 
         tokio::spawn(async move {
-            if let Some(Ok(process)) = permits.boot_ahead(args.create_process()).await {
-                // If the pool was dropped in the meantime, this kills the process.
-                return_idle_process(&idle_processes, process);
+            let boot = || {
+                // Capture the generation before booting, see `NodeJsPoolProcess::generation`.
+                let generation = idle_processes
+                    .upgrade()
+                    .map(|idle_processes| idle_processes.generation());
+                async move {
+                    let generation = generation.context("the pool was dropped")?;
+                    let mut process = args.create_process().await?;
+                    process.generation = generation;
+                    Ok(process)
+                }
+            };
+            if let Some(Ok(process)) = permits.boot_ahead(boot).await {
+                // If the pool was dropped or discarded its workers in the meantime, this kills the
+                // process.
+                return_idle_process(&idle_processes, &stats, process);
             }
         });
+    }
+
+    fn discard_all_workers(&self) {
+        // Processes that are currently in use or booting are killed when they are returned to the
+        // idle queue.
+        let discarded = self.idle_processes.discard_all();
+        self.stats.lock().remove_workers(discarded.len());
+        // Dropping the processes kills them.
+        drop(discarded);
     }
 }
 
@@ -796,7 +835,28 @@ impl ChildProcessPool {
         self.permits
             .acquire(
                 || IdleWorker::Wait(async { Ok(self.idle_processes.pop().await) }),
-                || self.create_process(),
+                || {
+                    // Capture the generation before booting, see
+                    // `NodeJsPoolProcess::generation`.
+                    let mut generation = self.idle_processes.generation();
+                    async move {
+                        loop {
+                            let start = Instant::now();
+                            let mut process = self.create_process().await?;
+                            let current_generation = self.idle_processes.generation();
+                            if current_generation == generation {
+                                process.generation = generation;
+                                return Ok(process);
+                            }
+                            // The pool discarded all workers while the process was booting, so
+                            // it might have loaded outdated code. Dropping the process kills it;
+                            // boot another one. The final boot is recorded by the caller.
+                            self.stats.lock().add_bootup_time(start.elapsed());
+                            drop(process);
+                            generation = current_generation;
+                        }
+                    }
+                },
             )
             .await
     }
@@ -916,8 +976,9 @@ impl Drop for ChildProcessOperation {
             && self.allow_process_reuse
         {
             process.cpu_time_invested += elapsed;
-            // If the pool was dropped in the meantime, this kills the process.
-            return_idle_process(&self.idle_processes, process);
+            // If the pool was dropped or discarded its workers in the meantime, this kills the
+            // process.
+            return_idle_process(&self.idle_processes, &self.stats, process);
         }
     }
 }
