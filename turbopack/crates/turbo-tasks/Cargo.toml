@@ -46,6 +46,7 @@ futures = { workspace = true }
 indexmap = { workspace = true, features = ["serde"] }
 parking_lot = { workspace = true, features = ["serde"]}
 pin-project-lite = { workspace = true }
+rand = { workspace = true }
 rustc-hash = { workspace = true }
 scattered-collect = { workspace = true }
 serde = { workspace = true, features = ["rc", "derive"] }

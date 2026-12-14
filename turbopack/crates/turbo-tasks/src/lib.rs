@@ -84,7 +84,7 @@ pub use crate::task_dirty_cause::TaskDirtyCause;
 pub use crate::{
     capture_future::{PersistentCacheUnreadablePanic, TurboTasksPanic, TurboTasksPanicKind},
     collectibles::CollectiblesSource,
-    completion::{Completion, CompletionBag, Completions},
+    completion::{Completion, CompletionBag, Completions, ObservedCompletion},
     display::{ValueToString, ValueToStringRef},
     dyn_task_inputs::{DynTaskInputs, DynTaskInputsStorage, StackDynTaskInputsStorage},
     effect::{

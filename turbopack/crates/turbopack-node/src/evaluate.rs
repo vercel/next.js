@@ -604,19 +604,17 @@ pub(crate) async fn custom_evaluate(
     let pool_op = evaluate_context.pool();
     let mut state = Default::default();
 
-    // Depend on the additional invalidation before reading the pool: when it changed, the pool
-    // has to kill its workers before this evaluation acquires one. The strongly consistent read
-    // below waits for that.
-    let additional_invalidation = evaluate_context.additional_invalidation();
-    additional_invalidation.connect().await?;
+    // Observe the additional invalidation before reading the pool, and push what was observed:
+    // when it changes, the pool has to discard its workers before this evaluation acquires one.
+    // The strongly consistent read below waits for a change of a completion that is already in
+    // the pool's bag, and a change after the observation is detected by the bag.
+    let additional_invalidation =
+        CompletionBag::observe(evaluate_context.additional_invalidation()).await?;
 
     // Read this strongly consistent, since we don't want to run inconsistent
     // node.js code.
     let pool = pool_op.read_strongly_consistent().await?;
-    pool.completion_bag
-        .await?
-        .push(additional_invalidation)
-        .await?;
+    pool.completion_bag.await?.push(additional_invalidation);
     // Assume this is a one-off operation, so we can kill the process
     // TODO use a better way to decide that.
     let kill = !evaluate_context.keep_alive();
