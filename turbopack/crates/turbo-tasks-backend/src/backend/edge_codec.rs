@@ -403,7 +403,8 @@ pub mod cell_ref_set {
     }
 }
 
-/// A set of keyed cell references (an [`EdgeSet<(CellRef, CellKey)>`](auto_hash_map::EdgeSet)),
+/// A set of keyed cell references (a
+/// [`GroupedEdgeSet<(CellRef, CellKey), KeyedDependentGroup>`](auto_hash_map::GroupedEdgeSet)),
 /// grouped by task and cell or by cell and key.
 ///
 /// A keyed read depends on many keys of one cell (a task looking up many entries of a map), so
@@ -411,6 +412,9 @@ pub mod cell_ref_set {
 /// a few (cell, key) pairs read from many tasks. The encoder picks the grouping with fewer groups.
 /// Keys are hashes, so they are written at their fixed 4 bytes (little endian, like their bincode
 /// encoding).
+///
+/// The encoding is canonical (the entries are sorted first), so it doesn't depend on the set's
+/// representation: flat, hashed, or grouped by `KeyedDependentGroup`. Decoding gives a flat set.
 ///
 /// Format: `[len]`, then for a single entry `[task] [cell] [key]`, and otherwise `[grouping]` (a
 /// byte: 0 by task and cell, 1 by cell and key) and groups until `len` entries are read:
@@ -420,9 +424,40 @@ pub mod cell_ref_set {
 /// - by cell and key: `[cell] [key] [tasks]`. The cells are a [`CellIdWriter`] across groups that
 ///   may repeat a cell, and the group's tasks are like [`task_id_set`].
 pub mod keyed_cell_ref_set {
-    use auto_hash_map::EdgeSet;
+    use std::borrow::Borrow;
+
+    use auto_hash_map::{EdgeGroup, EdgeSet, GroupedEdgeSet};
 
     use super::*;
+
+    /// A set the decoder builds: an [`EdgeSet`] (forward edges) or a [`GroupedEdgeSet`] (keyed
+    /// dependents).
+    pub trait KeyedCellRefSet {
+        fn with_capacity(capacity: usize) -> Self;
+        fn push(&mut self, entry: (CellRef, CellKey));
+    }
+
+    impl<const INLINE: usize> KeyedCellRefSet for EdgeSet<(CellRef, CellKey), INLINE> {
+        fn with_capacity(capacity: usize) -> Self {
+            EdgeSet::with_capacity(capacity)
+        }
+
+        fn push(&mut self, entry: (CellRef, CellKey)) {
+            EdgeSet::push(self, entry)
+        }
+    }
+
+    impl<G: EdgeGroup<(CellRef, CellKey)>, const INLINE: usize> KeyedCellRefSet
+        for GroupedEdgeSet<(CellRef, CellKey), G, INLINE>
+    {
+        fn with_capacity(capacity: usize) -> Self {
+            GroupedEdgeSet::with_capacity(capacity)
+        }
+
+        fn push(&mut self, entry: (CellRef, CellKey)) {
+            GroupedEdgeSet::push(self, entry)
+        }
+    }
 
     const BY_TASK_CELL: u8 = 0;
     const BY_CELL_KEY: u8 = 1;
@@ -433,12 +468,17 @@ pub mod keyed_cell_ref_set {
             .extend_from_slice(&key.to_bits().to_le_bytes());
     }
 
-    pub fn encode<'a>(
-        entries: impl Iterator<Item = &'a (CellRef, CellKey)>,
+    /// Encodes the entries, given by reference or by value (a grouped set yields them by value).
+    pub fn encode(
+        entries: impl Iterator<Item: Borrow<(CellRef, CellKey)>>,
         encoder: &mut TurboBincodeEncoder<'_>,
     ) -> usize {
-        let mut by_task_cell: SmallVec<[(u32, CellId, CellKey); SORT_INLINE]> =
-            entries.map(|&(r, key)| (*r.task, r.cell, key)).collect();
+        let mut by_task_cell: SmallVec<[(u32, CellId, CellKey); SORT_INLINE]> = entries
+            .map(|entry| {
+                let &(r, key) = entry.borrow();
+                (*r.task, r.cell, key)
+            })
+            .collect();
         let len = by_task_cell.len();
         encode_count(encoder, len);
         if len <= 1 {
@@ -497,14 +537,12 @@ pub mod keyed_cell_ref_set {
         len
     }
 
-    pub fn decode<const INLINE: usize, D: Decoder>(
-        decoder: &mut D,
-    ) -> Result<EdgeSet<(CellRef, CellKey), INLINE>, DecodeError> {
+    pub fn decode<S: KeyedCellRefSet, D: Decoder>(decoder: &mut D) -> Result<S, DecodeError> {
         const UNSORTED: DecodeError = DecodeError::Other("keyed cell ref keys are not sorted");
         let len = decode_count(decoder)?;
         // Both groupings write each entry once, which the checks below enforce for the keys, so
         // the entries are distinct and are pushed without a lookup into an exact allocation.
-        let mut set = EdgeSet::with_capacity(len);
+        let mut set = S::with_capacity(len);
         if len == 1 {
             let task = decode_task_id(leb128::decode_u32(decoder)?)?;
             let cell = CellIdReader::default().read(decoder)?;
@@ -606,11 +644,11 @@ fn decode_task_id(id: u32) -> Result<TaskId, DecodeError> {
 
 #[cfg(test)]
 mod tests {
-    use auto_hash_map::EdgeSet;
+    use auto_hash_map::{EdgeSet, GroupedEdgeSet};
     use turbo_bincode::{new_turbo_bincode_decoder, new_turbo_bincode_encoder};
 
     use super::*;
-    use crate::backend::counter_map::CounterMap;
+    use crate::{backend::counter_map::CounterMap, data::KeyedDependentGroup};
 
     fn id(id: u32) -> TaskId {
         TaskId::new(id).unwrap()
@@ -804,16 +842,30 @@ mod tests {
         (cell_ref(task, ty, index), CellKey::hash(key))
     }
 
-    /// Round trips `entries` and returns the encoding.
+    type KeyedSet = GroupedEdgeSet<(CellRef, CellKey), KeyedDependentGroup, 1>;
+
+    /// Round trips `entries` and returns the encoding, which is the same from a flat, a hashed and
+    /// a grouped set.
     fn roundtrip_keyed(entries: &[(CellRef, CellKey)]) -> Vec<u8> {
-        let set: EdgeSet<(CellRef, CellKey), 1> = entries.iter().copied().collect();
+        let set: KeyedSet = entries.iter().copied().collect();
         let (buf, count) = encode_with(|e| keyed_cell_ref_set::encode(set.iter(), e));
         assert_eq!(count, entries.len());
         let mut decoder = new_turbo_bincode_decoder(&buf);
-        let decoded: EdgeSet<(CellRef, CellKey), 1> =
-            keyed_cell_ref_set::decode(&mut decoder).unwrap();
+        let decoded: KeyedSet = keyed_cell_ref_set::decode(&mut decoder).unwrap();
         assert!(decoder.reader().buffer.is_empty());
+        assert!(!decoded.is_grouped() && !decoded.is_hash_table());
         assert_eq!(decoded, set);
+        let mut hashed = set.clone();
+        hashed.inflate();
+        let mut grouped = set.clone();
+        grouped.make_grouped();
+        for other in [hashed, grouped] {
+            let (other_buf, _) = encode_with(|e| keyed_cell_ref_set::encode(other.iter(), e));
+            assert_eq!(other_buf, buf);
+        }
+        // Entries by reference encode the same.
+        let (by_ref, _) = encode_with(|e| keyed_cell_ref_set::encode(entries.iter(), e));
+        assert_eq!(by_ref, buf);
         buf
     }
 
@@ -867,7 +919,8 @@ mod tests {
     #[test]
     fn keyed_cell_ref_set_rejects_corrupt_input() {
         let decode = |bytes: &[u8]| {
-            keyed_cell_ref_set::decode::<1, _>(&mut new_turbo_bincode_decoder(bytes)).map(|_| ())
+            keyed_cell_ref_set::decode::<KeyedSet, _>(&mut new_turbo_bincode_decoder(bytes))
+                .map(|_| ())
         };
         assert!(decode(&[2, 0, 9, 3, 2, 2, 5, 0, 0, 0, 7, 0, 0, 0]).is_ok());
         // Keys of a group out of order, or repeated.

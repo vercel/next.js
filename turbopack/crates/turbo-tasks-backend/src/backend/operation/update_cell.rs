@@ -28,6 +28,25 @@ use crate::{
     data::CellRef,
 };
 
+/// The number of hashed keyed dependents (`cell_dependents_keyed`) above which keyed changes may
+/// group the set. A smaller set is scanned in full (at most 1024 entries of 12 bytes).
+const GROUPED_LOOKUP_THRESHOLD: usize = 1024;
+
+/// Whether a change of `changed_keys()` keys of a task with `entries` hashed keyed dependents is
+/// sparse: it looks up the dependents of each changed key in the grouped set (grouping the set on
+/// the second such change, see `update_cell`) instead of scanning the set. A change is only sparse
+/// when `changed_keys * ceil(log2(entries)) < entries`: the same bound as for a lookup in a sorted
+/// set (about `log2(entries)` steps per changed key, against one step per entry for the scan),
+/// which leaves room for the cost of a hash lookup and of grouping. `changed_keys` is only called
+/// for a set above [`GROUPED_LOOKUP_THRESHOLD`].
+fn use_grouped_lookup(entries: usize, changed_keys: impl FnOnce() -> usize) -> bool {
+    if entries <= GROUPED_LOOKUP_THRESHOLD {
+        return false;
+    }
+    let ceil_log2 = (usize::BITS - (entries - 1).leading_zeros()) as usize;
+    changed_keys().saturating_mul(ceil_log2) < entries
+}
+
 /// Updates the content of `cell` of `task_id` and invalidates the dependents of the cell.
 pub fn update_cell(
     task_id: TaskId,
@@ -139,32 +158,102 @@ pub fn update_cell(
                         .push(None);
                 }
             }
-            for (
-                CellRef {
-                    task: dependent_task,
-                    cell: dependent_cell,
-                },
-                key,
-            ) in task.iter_keyed_cell_dependents()
-            {
-                if dependent_cell != cell {
-                    continue;
+            // A large `cell_dependents_keyed` set that a sparse keyed change finds unchanged since
+            // the previous sparse keyed change (`cell_dependents_keyed_scanned`) is grouped by
+            // cell and key (it stays grouped until it is shrunk), to visit only the dependents of
+            // the changed keys. The first sparse change since the set changed scans it and marks
+            // it, so a set that changes between keyed changes is never grouped. Other changes scan
+            // it and leave the mark as it is.
+            let sparse_change = updated_key_hashes_set
+                .as_ref()
+                .filter(|updated_key_hashes_set| {
+                    use_grouped_lookup(task.cell_dependents_keyed_len(), || {
+                        updated_key_hashes_set.len()
+                    })
+                });
+            let mut mark_scanned = false;
+            let grouped_lookup = match sparse_change {
+                Some(updated_key_hashes_set)
+                    if task
+                        .cell_dependents_keyed()
+                        .is_some_and(|dependents| dependents.is_grouped()) =>
+                {
+                    Some(updated_key_hashes_set)
                 }
-                let affected = match key.kind() {
-                    // Hashed dependents: invalidate only when the changed sub-value (key)
-                    // matches.
-                    CellKeyKind::Hash(_) => updated_key_hashes_set
-                        .as_ref()
-                        .is_none_or(|set| set.contains(&key)),
-                    // Provisional `keyed_reader()` / `lazy_reader()` read dependents: always
-                    // invalidate, like keyless dependents.
-                    CellKeyKind::Provisional(_) => true,
-                };
-                if affected {
-                    dependent_tasks
-                        .entry(dependent_task)
-                        .or_default()
-                        .push(Some(key));
+                Some(updated_key_hashes_set) if task.is_cell_dependents_keyed_scanned() => {
+                    task.cell_dependents_keyed_make_grouped();
+                    task.clear_cell_dependents_keyed_scanned();
+                    Some(updated_key_hashes_set)
+                }
+                Some(_) => {
+                    mark_scanned = true;
+                    None
+                }
+                None => None,
+            };
+            if let Some(updated_key_hashes_set) = grouped_lookup {
+                let dependents = task
+                    .cell_dependents_keyed()
+                    .expect("a large set is allocated");
+                // Hashed dependents: invalidate only when the changed sub-value (key) matches.
+                for &key in updated_key_hashes_set.iter() {
+                    for dependent_task in
+                        dependents.group(&(cell, key)).expect("the set is grouped")
+                    {
+                        dependent_tasks
+                            .entry(dependent_task)
+                            .or_default()
+                            .push(Some(key));
+                    }
+                }
+                // Provisional `keyed_reader()` / `lazy_reader()` read dependents: always
+                // invalidate, like keyless dependents.
+                for (
+                    CellRef {
+                        task: dependent_task,
+                        cell: dependent_cell,
+                    },
+                    key,
+                ) in task.iter_cell_dependents_provisional()
+                {
+                    if dependent_cell == cell {
+                        dependent_tasks
+                            .entry(dependent_task)
+                            .or_default()
+                            .push(Some(key));
+                    }
+                }
+            } else {
+                for (
+                    CellRef {
+                        task: dependent_task,
+                        cell: dependent_cell,
+                    },
+                    key,
+                ) in task.iter_keyed_cell_dependents()
+                {
+                    if dependent_cell != cell {
+                        continue;
+                    }
+                    let affected = match key.kind() {
+                        // Hashed dependents: invalidate only when the changed sub-value (key)
+                        // matches.
+                        CellKeyKind::Hash(_) => updated_key_hashes_set
+                            .as_ref()
+                            .is_none_or(|set| set.contains(&key)),
+                        // Provisional `keyed_reader()` / `lazy_reader()` read dependents: always
+                        // invalidate, like keyless dependents.
+                        CellKeyKind::Provisional(_) => true,
+                    };
+                    if affected {
+                        dependent_tasks
+                            .entry(dependent_task)
+                            .or_default()
+                            .push(Some(key));
+                    }
+                }
+                if mark_scanned {
+                    task.mark_cell_dependents_keyed_scanned();
                 }
             }
         }
