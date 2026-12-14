@@ -107,6 +107,16 @@ use crate::{
 /// the operation will be parallelized.
 const DEPENDENT_TASKS_DIRTY_PARALLELIZATION_THRESHOLD: usize = 10000;
 
+/// Concatenates the per-chunk results of a parallel invalidation into one batch, allocated once
+/// with the total length (no allocation when every chunk is empty).
+fn flatten_tasks_to_schedule(chunks: Vec<TasksToSchedule>) -> Vec<(TaskId, TaskPriority)> {
+    let mut to_schedule = Vec::with_capacity(chunks.iter().map(|chunk| chunk.len()).sum());
+    for chunk in chunks {
+        to_schedule.extend(chunk);
+    }
+    to_schedule
+}
+
 /// The minimum useful quantum of GC work: how much a pass always does before it will honour an
 /// interrupt.  GC holds an operation lock and so we can block concurrent operations.  Interruption
 /// ensures we are responsive and this ensures a minimum amount of progress.
@@ -2221,7 +2231,7 @@ impl TurboTasksBackend {
         // state, so no invalidated task starts before the whole batch is visible in the aggregated
         // dirty state of its uppers (see `invalidate_without_scheduling`).
         let current_task_priority = turbo_tasks.get_current_task_priority();
-        let to_schedule: Vec<_> = parallel::map_collect_chunked(tasks, |chunk| {
+        let chunks: Vec<TasksToSchedule> = parallel::map_collect_chunked(tasks, |chunk| {
             let mut ctx = self.execute_context_with_priority(turbo_tasks, current_task_priority);
             invalidate_without_scheduling(
                 chunk.iter().copied(),
@@ -2231,7 +2241,7 @@ impl TurboTasksBackend {
                 &mut ctx,
             )
         });
-        let to_schedule: Vec<_> = to_schedule.into_iter().flatten().collect();
+        let to_schedule = flatten_tasks_to_schedule(chunks);
         if !to_schedule.is_empty() {
             turbo_tasks.schedule_many(&to_schedule);
         }
@@ -3089,7 +3099,7 @@ impl TurboTasksBackend {
                     to_schedule.extend(queue.execute_without_scheduling(&mut ctx));
                     to_schedule
                 });
-            let to_schedule: Vec<(TaskId, TaskPriority)> = chunks.into_iter().flatten().collect();
+            let to_schedule = flatten_tasks_to_schedule(chunks);
             if !to_schedule.is_empty() {
                 ctx.schedule_tasks(&to_schedule);
             }
