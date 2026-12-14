@@ -114,7 +114,7 @@ describe('turbopack-loader-dependency-race', () => {
     return {
       dep: css.match(/\.dep-(initial|edited)/g),
       ctx: css.match(/\.ctx-(initial|edited)/g),
-      gone: css.match(/\.gone-(initial|missing)/g),
+      gone: css.match(/\.gone-(initial|edited|missing)/g),
       shared: css.match(/\.shared-(initial|edited)/g),
     }
   }
@@ -302,6 +302,43 @@ describe('turbopack-loader-dependency-race', () => {
         dep: ['.dep-edited'],
         ctx: ['.ctx-edited'],
         gone: ['.gone-initial'],
+        shared: null,
+      },
+    })
+  }, 180_000)
+
+  it('picks up changed dependencies whose mtimes stayed the same', async () => {
+    await reset()
+    // Tools like `cp -p`, `tar` or `rsync -t` restore the original mtime, so a
+    // file's content can change while its mtime stays the same.
+    const mtime = past()
+    const keepMtimes = async () => {
+      for (const file of Object.values(sidecars)) {
+        await fs.utimes(file(), mtime, mtime)
+      }
+      await fs.utimes(path.dirname(sidecars.gone()), mtime, mtime)
+    }
+    await keepMtimes()
+
+    await build()
+    expect(await loaderRuns()).toEqual({ dep: 1, ctx: 1, gone: 1 })
+
+    await fs.writeFile(sidecars.dep(), '.dep-edited { color: green; }\n')
+    await fs.writeFile(sidecars.ctx(), '.ctx-edited { color: green; }\n')
+    await fs.writeFile(sidecars.gone(), '.gone-edited { color: green; }\n')
+    await keepMtimes()
+
+    await build()
+    const runs = await loaderRuns()
+    expect({
+      ran: { dep: runs.dep > 0, ctx: runs.ctx > 0, gone: runs.gone > 0 },
+      css: versions(await emittedCss()),
+    }).toEqual({
+      ran: { dep: true, ctx: true, gone: true },
+      css: {
+        dep: ['.dep-edited'],
+        ctx: ['.ctx-edited'],
+        gone: ['.gone-edited'],
         shared: null,
       },
     })

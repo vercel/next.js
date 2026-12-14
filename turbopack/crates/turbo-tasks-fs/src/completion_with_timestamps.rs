@@ -14,8 +14,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// subscription, so a modification time that changed while the content stayed the same (e.g. after
 /// a fresh git clone) doesn't invalidate readers.
 ///
+/// Cells are never considered equal (`cell = "new"`, like [`Completion`][turbo_tasks::Completion]):
+/// every execution of the tracking task invalidates its readers. That task only executes again when
+/// the content changed, and the aggregated timestamp can stay the same in that case (e.g. when a
+/// tool like `cp -p` restored the previous modification time), so comparing values could hide a
+/// content change.
+///
 /// All timestamps are nanoseconds since the Unix epoch.
-#[turbo_tasks::value(shared)]
+#[turbo_tasks::value(shared, cell = "new")]
 #[derive(Debug)]
 pub struct CompletionWithTimestamps {
     /// The latest point in time at which a change of the file might have gone unnoticed by
@@ -111,8 +117,10 @@ impl CompletionWithTimestamps {
 }
 
 /// Returned by [`FileSystemPath::track_glob_with_timestamps`][crate::FileSystemPath]: tracks all
-/// files matching a glob like [`CompletionWithTimestamps`] does for a single file.
-#[turbo_tasks::value(shared)]
+/// files matching a glob like [`CompletionWithTimestamps`] does for a single file. Like
+/// [`CompletionWithTimestamps`], cells are never considered equal, so a changed matched file or
+/// directory listing always invalidates readers.
+#[turbo_tasks::value(shared, cell = "new")]
 #[derive(Debug)]
 pub struct GlobCompletionWithTimestamps {
     /// The maximum of [`CompletionWithTimestamps::unknown_before_timestamp`] of all matched files.
