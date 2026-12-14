@@ -1,0 +1,8 @@
+error - [process module] /turbopack/crates/turbopack-tests/tests/snapshot/workers/shared-cycle-self/input/shared-worker.js  SharedWorker cycles are not supported
+  
+  This SharedWorker constructs itself, directly or through code it loads or workers it starts. Create the SharedWorker only from code that runs outside of it.
+  
+  Import trace:
+    test:
+      ./turbopack/crates/turbopack-tests/tests/snapshot/workers/shared-cycle-self/input/shared-worker.js
+      ./turbopack/crates/turbopack-tests/tests/snapshot/workers/shared-cycle-self/input/index.js

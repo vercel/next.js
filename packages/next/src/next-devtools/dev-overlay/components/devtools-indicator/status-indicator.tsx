@@ -70,16 +70,21 @@ export function StatusIndicator({ status }: StatusIndicatorProps) {
       <style>
         {css`
           [data-indicator-status] {
-            --padding-left: 8px;
             display: flex;
             gap: 6px;
             align-items: center;
-            padding: 0 6px;
+            /* The tray's inset plus half the mark keeps the status inside
+               the straight part of the pill, including its animated dots. */
+            padding-inline: var(--size-6) calc(var(--mark-size) / 2);
             height: var(--size-28);
             color: white;
             font-size: var(--size-13);
             font-weight: 500;
             white-space: nowrap;
+          }
+
+          [data-next-badge-root][data-right-edge] [data-indicator-status] {
+            padding-inline: calc(var(--mark-size) / 2) var(--size-6);
           }
 
           [data-status-dot] {

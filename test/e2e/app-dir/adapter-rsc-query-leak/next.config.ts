@@ -7,9 +7,7 @@ const nextConfig: NextConfig = {
   // draft mode.
   htmlLimitedBots: /.*/,
   experimental: {
-    cachedNavigations: true,
     optimisticRouting: true,
-    collapseAdapterRoutes: process.env.TEST_COLLAPSE_ADAPTER_ROUTES === 'true',
   },
 }
 

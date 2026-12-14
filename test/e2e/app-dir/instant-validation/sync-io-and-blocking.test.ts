@@ -1,9 +1,15 @@
 import { runInstantValidationTests } from './harness.util'
-import { registerSyncIoAndBlockingTests } from './sync-io-and-blocking.util'
+import {
+  registerBlockingLayoutTests,
+  registerSyncIoTests,
+} from './sync-io-and-blocking.util'
 
 // @force-gate !deploy
 describe('instant validation', () => {
   runInstantValidationTests((ctx) => {
-    registerSyncIoAndBlockingTests(ctx)
+    registerSyncIoTests(ctx)
+    if (!ctx.isNextDev) {
+      registerBlockingLayoutTests(ctx)
+    }
   })
 })

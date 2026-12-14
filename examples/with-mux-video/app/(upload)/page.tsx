@@ -1,4 +1,4 @@
-import Mux from "@mux/mux-node";
+import Mux from "@mux/ts";
 import MuxUploader from "./MuxUploader";
 import { redirect } from "next/navigation";
 
@@ -9,7 +9,7 @@ const createUpload = async () => {
   const upload = await mux.video.uploads.create({
     new_asset_settings: {
       playback_policy: ["public"],
-      encoding_tier: "baseline",
+      video_quality: "basic",
     },
     // in production, you'll want to change this origin to your-domain.com
     cors_origin: "*",
