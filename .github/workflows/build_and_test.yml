@@ -792,11 +792,7 @@ jobs:
         export __NEXT_NODE_NATIVE_TS_LOADER_ENABLED=true
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
         export NODE_OPTIONS=--experimental-transform-types
-        status=0
-        for mode in dev start; do
-          NEXT_TEST_MODE="$mode" node run-tests.js test/e2e/app-dir/next-config-ts-native-{ts,mts}/**/*.test.ts || status=$?
-        done
-        exit "$status"
+        exec node scripts/run-native-ts-config-tests.mjs test/e2e/app-dir/next-config-ts-native-{ts,mts}/**/*.test.ts
       stepName: 'test-next-config-ts-native-ts-${{ matrix.node }}'
 
     secrets: inherit
@@ -862,10 +858,10 @@ jobs:
   # do not occupy large runners while the tarballs are still being built.
   wait-for-preview-tarball:
     name: Wait for preview tarball
-    needs: ['optimize-ci', 'changes']
+    needs: ['optimize-ci', 'changes', 'fetch-test-timings']
     # `docs-only` and `is-release` mirror the cases where `build-and-deploy`
     # resolves its deploy target to `skipped` and never publishes a tarball.
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.is-release == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.is-release == 'false' && needs.fetch-test-timings.outputs.deploy != '[]' }}
     runs-on: ubuntu-latest
     # Outer bound only. The script gives up first, so a tarball that never
     # arrives is reported by it rather than by the runner killing the job.
