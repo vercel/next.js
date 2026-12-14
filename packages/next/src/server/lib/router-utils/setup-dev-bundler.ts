@@ -267,7 +267,8 @@ async function startWatcher(
     hostname: new URL(appUrl).hostname,
     appUrl,
     startedAt: Date.now(),
-    telemetryDisabled: Boolean(process.env.NEXT_TELEMETRY_DISABLED),
+    // A CLI running elsewhere can't see opt-outs saved in the server's cwd.
+    telemetryDisabled: !opts.telemetry.isEnabled,
   }
 
   const lockfile = await Lockfile.acquireWithRetriesOrExit(

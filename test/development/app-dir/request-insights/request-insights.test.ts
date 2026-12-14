@@ -1,7 +1,7 @@
-import { nextTestSetup } from 'e2e-utils'
+import { FileRef, nextTestSetup } from 'e2e-utils'
 import { createServer } from 'http'
 import type { AddressInfo } from 'net'
-import { dirname } from 'path'
+import { join } from 'path'
 import {
   findAllTelemetryEvents,
   retry,
@@ -179,74 +179,13 @@ describe('request insights', () => {
       /No request insights captured yet|retained requests \(newest first\)/
     )
 
-    await next.render('/')
-    const list = await next.runCommand(
-      ['experimental-request-insights', 'list', next.testDir, '--json'],
-      {
-        cwd: dirname(next.testDir),
-        env: {
-          CI: '1',
-          NEXT_TELEMETRY_DEBUG: '1',
-          NEXT_TELEMETRY_SKILL: 'next-performance',
-        },
-      }
-    )
-    expect(list.code).toBe(0)
-    const { requests } = JSON.parse(list.stdout) as {
-      requests: Pick<RequestInsight, 'kind' | 'requestId'>[]
-    }
-    const requestId = requests.find(
-      (request) => request.kind === 'request'
-    )?.requestId
-    if (!requestId) throw new Error('Expected a retained request in list JSON')
-    expect(
-      findAllTelemetryEvents(list.cliOutput, 'NEXT_REQUEST_INSIGHTS_USED')
-    ).toEqual([{ source: 'cli-list', fromSkill: 'next-performance' }])
-
-    const get = await next.runCommand(
-      [
-        'experimental-request-insights',
-        'get',
-        requestId,
-        '--kind',
-        'request',
-        '--json',
-      ],
-      { env: { NEXT_TELEMETRY_DEBUG: '1' } }
-    )
-    expect(get.code).toBe(0)
-    expect(JSON.parse(get.stdout).request.requestId).toBe(requestId)
-    expect(
-      findAllTelemetryEvents(get.cliOutput, 'NEXT_REQUEST_INSIGHTS_USED')
-    ).toEqual([{ source: 'cli-get' }])
-  })
-
-  it('respects the target project telemetry opt-out from another directory', async () => {
-    const env = {
-      CI: '1',
-      NEXT_TELEMETRY_DEBUG: '1',
-      NEXT_TELEMETRY_SKILL: 'next-performance',
-    }
-    await next.patchFile(
-      'cache/config.json',
-      JSON.stringify({ telemetry: { enabled: false } }),
-      async () => {
-        for (const args of [[next.testDir], ['--url', next.url]]) {
-          const result = await next.runCommand(
-            ['experimental-request-insights', 'list', '--json', ...args],
-            { cwd: dirname(next.testDir), env }
-          )
-          expect(result.code).toBe(0)
-          expect(JSON.parse(result.stdout)).toHaveProperty('requests')
-          expect(
-            findAllTelemetryEvents(
-              result.cliOutput,
-              'NEXT_REQUEST_INSIGHTS_USED'
-            )
-          ).toEqual([])
-        }
-      }
-    )
+    const json = await next.runCommand([
+      'experimental-request-insights',
+      'list',
+      '--json',
+    ])
+    expect(json.code).toBe(0)
+    expect(JSON.parse(json.stdout)).toHaveProperty('requests')
   })
 
   it('keeps outer server and app render spans on the same request', async () => {
@@ -2259,14 +2198,96 @@ describe('request insights', () => {
       'expected requests and fetches to be arrays'
     )
   })
+})
+
+describe('request insights telemetry', () => {
+  const { next } = nextTestSetup({
+    files: { web: new FileRef(__dirname) },
+    startArgs: ['web'],
+    skipStart: true,
+    env: {
+      // Test the fixture's saved preferences, not the runner's opt-out.
+      CI: '1',
+      NEXT_TELEMETRY_DISABLED: '',
+      NEXT_TELEMETRY_DEBUG: '1',
+    },
+  })
+  const optOut = JSON.stringify({ telemetry: { enabled: false } })
+
+  afterEach(() => next.stop())
+
+  async function list(args: string[], cwd?: string) {
+    const result = await next.runCommand(
+      ['experimental-request-insights', 'list', '--json', ...args],
+      { cwd, env: { NEXT_TELEMETRY_SKILL: 'next-performance' } }
+    )
+    expect(result.code).toBe(0)
+    const { requests } = JSON.parse(result.stdout) as {
+      requests: Pick<RequestInsight, 'kind' | 'requestId'>[]
+    }
+    expect(requests).toBeInstanceOf(Array)
+    return {
+      requests,
+      events: findAllTelemetryEvents(
+        result.cliOutput,
+        'NEXT_REQUEST_INSIGHTS_USED'
+      ),
+    }
+  }
+
+  it('records list and get usage when telemetry is enabled', async () => {
+    await next.start()
+    await next.render('/')
+    const { requests, events } = await list(['web'])
+    expect(events).toEqual([
+      { source: 'cli-list', fromSkill: 'next-performance' },
+    ])
+    const requestId = requests.find(
+      (request) => request.kind === 'request'
+    )?.requestId
+    if (!requestId) throw new Error('Expected a retained request in list JSON')
+
+    const get = await next.runCommand(
+      [
+        'experimental-request-insights',
+        'get',
+        requestId,
+        '--kind',
+        'request',
+        '--json',
+      ],
+      { cwd: join(next.testDir, 'web') }
+    )
+    expect(get.code).toBe(0)
+    expect(JSON.parse(get.stdout).request.requestId).toBe(requestId)
+    expect(
+      findAllTelemetryEvents(get.cliOutput, 'NEXT_REQUEST_INSIGHTS_USED')
+    ).toEqual([{ source: 'cli-get' }])
+  })
+
+  it('respects the target project telemetry opt-out from another directory', async () => {
+    await next.start()
+    await next.patchFile('web/cache/config.json', optOut, async () => {
+      expect((await list(['web'])).events).toEqual([])
+    })
+  })
+
+  it('respects the telemetry opt-out in the directory that started next dev', async () => {
+    await next.patchFile('cache/config.json', optOut, async () => {
+      await next.start()
+      const { events } = await list([], join(next.testDir, 'web'))
+      expect(events).toEqual([])
+    })
+  })
+
+  it('skips telemetry for an explicit server URL', async () => {
+    await next.start()
+    expect((await list(['--url', next.url])).events).toEqual([])
+  })
 
   it('records opening Request Insights in DevTools', async () => {
-    await next.stop()
     await next.start({
-      env: {
-        NEXT_TELEMETRY_DEBUG: '1',
-        NEXT_TELEMETRY_SKILL: 'next-performance',
-      },
+      env: { NEXT_TELEMETRY_SKILL: 'next-performance' },
     })
 
     const browser = await next.browser('/')
