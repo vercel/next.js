@@ -582,11 +582,10 @@ export interface NextAdapterCapabilities {
    */
   supportsPrerenderMethodBypass?: boolean
   /**
-   * The deployment target always serves the build in minimal mode. Next.js
-   * then omits from the prerender manifest that each route loads at runtime
-   * the fields that only a server outside of minimal mode (e.g. `next start`)
-   * reads. The complete `.next/prerender-manifest.json` and the prerender
-   * metadata passed to `onBuildComplete` keep those fields.
+   * The deployment target always serves the build in minimal mode, where the
+   * platform handles routing, caching and revalidation instead of the Next.js
+   * server. This allows Next.js to create fewer and smaller files in the build
+   * outputs.
    */
   minimalModeOnly?: boolean
 }
@@ -594,8 +593,7 @@ export interface NextAdapterCapabilities {
 export interface NextAdapter {
   name: string
   /**
-   * Returns deployment capabilities. Called once per build, before Next.js
-   * writes the server output that depends on them and creates adapter outputs.
+   * Returns deployment capabilities before Next.js creates adapter outputs.
    * Omitted capabilities preserve the existing output behavior.
    */
   getCapabilities?: (ctx: {
