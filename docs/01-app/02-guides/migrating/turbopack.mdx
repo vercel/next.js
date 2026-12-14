@@ -10,9 +10,11 @@ This guide applies to Next.js 16 and later, with both the App Router and Pages R
 
 ## Find your webpack customizations
 
-- Check `package.json`, CI, and deployment build commands for `--webpack` flags
-- Read the `webpack()` callback in `next.config.js`, `next.config.mjs`, or `next.config.ts`. Follow any helpers or config wrappers that add or modify it. A wrapper can add a webpack callback even when your config object doesn't define one.
+- Check `package.json`, CI, and deployment build commands for `--webpack` flags, as well as auxiliary scripts such as bundle analysis or asset and declaration generation.
+- Check custom Node.js or Express servers if you have one. Programmatic options like `next({ dev, webpack })` can select webpack independently of CLI flags.
+- Read the `webpack()` callback in `next.config.js`, `next.config.mjs`, or `next.config.ts`. Follow any helpers or config wrappers that add or modify it. A wrapper can add a webpack callback, install `enforce: 'pre'` or `'post'` rules, or mutate earlier rules and plugins even when your config object doesn't define one.
 - For each customization, identify which imports or build options will be affected. Record any conditions based on `dev`, `isServer`, or `nextRuntime`, and check how the application uses the resulting module or asset.
+- Record baseline behavior with `next dev --webpack` and `next build --webpack`, or your existing webpack scripts, before editing so you can distinguish migration regressions from pre-existing issues.
 
 If `next build` reports that it found a webpack configuration, inspect the exported config and its wrappers before removing the callback.
 
@@ -350,3 +352,12 @@ Although Turbopack does not support the webpack plugin API, most plugin use case
 - **Auxiliary entry points or outputs.** For independent browser scripts, Module Federation remotes, or other build artifacts that do not mutate Next.js's own module graph, keep a separate build and watch step wired into your `dev`, `build`, and CI scripts. Be explicit when an auxiliary step retains webpack: moving Next.js itself to Turbopack while keeping a separate webpack build for auxiliary artifacts is a hybrid toolchain workflow, not native Turbopack plugin support.
 - **Reporting or output processing.** For work that only needs compiled artifacts, consider [`compiler.runAfterProductionCompile`](/docs/architecture/nextjs-compiler#runafterproductioncompile) or a script after `next build`. The compiler hook runs before type checking and static page generation finish. Use a post-build script when the task must wait for a successful build or needs those later outputs.
 - **Changes to the module graph or chunks.** Look for a supported integration or a Next.js feature that supplies the needed behavior. If that's not possible, consider a different approach that works with standard ES Modules or Turbopack's supported extensions.
+
+## Verify the migration
+
+A passing build alone does not prove runtime parity. Before removing old webpack tooling, verify the application end-to-end:
+
+1. **Confirm Turbopack ran in every mode.** Check for `(Turbopack)` in both `next dev` and `next build` logs, and verify any custom server or auxiliary scripts such as `analyze`, generators, and type checks work without falling back to webpack.
+2. **Test real consumers, not just build success.** Inspect rendered HTML, browser hydration, computed CSS styles, decoded binary and image assets, and actual HTTP responses for served asset URLs including `basePath` and `assetPrefix`. If your app mixes ESM and CommonJS, verify direct `require()` shapes as well as ESM `import`.
+3. **Test live edits in development.** Modify source files, loader configs, imported fragments and includes, and local wrapper helpers while `next dev` is running to confirm changes propagate without stale caches or unexpected restarts. Test invalid-input errors and recovery where relevant.
+4. **Test the packaged deployment artifact.** If you use [`output: 'standalone'`](/docs/app/api-reference/config/next-config-js/output#automatically-copying-traced-files) or a custom release assembler, run the assembled artifact in an isolated environment where the original source checkout is inaccessible to confirm traced runtime assets, native addons, and workers do not fall back to build-time paths.
