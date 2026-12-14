@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, relative, sep } from 'node:path'
 import JSON5 from 'json5'
+import minimatch from 'minimatch'
 
 const require = createRequire(import.meta.url)
 const [mode, ...args] = process.argv.slice(2)
@@ -12,16 +13,39 @@ if (mode !== '--check' && mode !== '--write') {
 
 const staged = args[0] === '--staged'
 if (staged) args.shift()
-// lint-staged passes absolute paths, including tracked node_modules fixtures.
-const paths = args.map(
-  (file) => relative(process.cwd(), file).split(sep).join('/') || '.'
-)
+const exclusions = args.filter((arg) => arg.startsWith('!'))
+const paths = args
+  .filter((arg) => !arg.startsWith('!'))
+  .map((file) => relative(process.cwd(), file).split(sep).join('/') || '.')
 if (!staged && !paths.length) paths.push('.')
 
+// Match only the known fallback and fixture paths; let oxfmt walk the tree.
+// Like oxfmt, treat existing paths such as [slug] as literal and match
+// slashless globs against the basename at any depth.
+function glob(pattern) {
+  const matcher = new minimatch.Minimatch(pattern.replace(/^\/|\/$/g, ''), {
+    dot: true,
+    matchBase: !pattern.startsWith('/'),
+    nocomment: true,
+    noext: true,
+    nonegate: true,
+  })
+  return (file) => matcher.match(file)
+}
+
+const includes = paths.map((path) => {
+  if (!staged && /[[*?{]/.test(path) && !existsSync(path)) return glob(path)
+  return (file) => path === '.' || file === path || file.startsWith(path + '/')
+})
+const excludes = exclusions.map((arg) => glob(arg.slice(1)))
+
 function requested(file) {
-  return paths.some(
-    (path) => path === '.' || path === file || file.startsWith(path + '/')
-  )
+  if (!includes.some((matches) => matches(file))) return false
+  // A !pattern can exclude a file or any of its parent directories.
+  for (let path = file; excludes.length && path !== '.'; path = dirname(path)) {
+    if (excludes.some((matches) => matches(path))) return false
+  }
+  return true
 }
 
 // Keep a single list so the CLI, editor and pre-commit hook agree. The
@@ -72,9 +96,15 @@ function run(name, files) {
   if (name === 'prettier') {
     console.log('Files using the Prettier fallback:', files.length)
     flags.push('--log-level', 'warn')
-  } else if (staged || (args.length && args.every(existsSync))) {
-    // A staged batch or a directory can contain only ignored or fallback files.
-    flags.push('--no-error-on-unmatched-pattern')
+  } else {
+    // A scoped glob can match only files handled by Prettier.
+    if (
+      staged ||
+      (args.length && (prettierFiles.length || paths.every(existsSync)))
+    ) {
+      flags.push('--no-error-on-unmatched-pattern')
+    }
+    files = [...files, ...exclusions]
   }
   const child = spawn(process.execPath, [cli, ...flags, '--', ...files], {
     stdio: 'inherit',
