@@ -159,7 +159,6 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/build/swc/options.js",
            "/node_modules/next/dist/build/swc/types.js",
            "/node_modules/next/dist/build/utils.js",
-           "/node_modules/next/dist/cli/next-test.js",
            "/node_modules/next/dist/client/*",
            "/node_modules/next/dist/compiled/@edge-runtime/cookies/index.js",
            "/node_modules/next/dist/compiled/@hapi/accept/index.js",
@@ -177,7 +176,6 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/compiled/conf/index.js",
            "/node_modules/next/dist/compiled/content-disposition/index.js",
            "/node_modules/next/dist/compiled/cookie/index.js",
-           "/node_modules/next/dist/compiled/cross-spawn/index.js",
            "/node_modules/next/dist/compiled/debug/index.js",
            "/node_modules/next/dist/compiled/edge-runtime/index.js",
            "/node_modules/next/dist/compiled/find-up/index.js",
@@ -250,6 +248,7 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/lib/get-package-version.js",
            "/node_modules/next/dist/lib/get-project-dir.js",
            "/node_modules/next/dist/lib/git-worktree.js",
+           "/node_modules/next/dist/lib/go-sdk.js",
            "/node_modules/next/dist/lib/has-necessary-dependencies.js",
            "/node_modules/next/dist/lib/helpers/get-cache-directory.js",
            "/node_modules/next/dist/lib/helpers/get-npx-command.js",
@@ -263,6 +262,7 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/lib/inline-static-env.js",
            "/node_modules/next/dist/lib/install-dependencies.js",
            "/node_modules/next/dist/lib/interop-default.js",
+           "/node_modules/next/dist/lib/intrusive-queue.js",
            "/node_modules/next/dist/lib/is-api-route.js",
            "/node_modules/next/dist/lib/is-app-page-route.js",
            "/node_modules/next/dist/lib/is-app-route-route.js",
@@ -281,6 +281,7 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/lib/metadata/default-metadata.js",
            "/node_modules/next/dist/lib/metadata/generate/icon-mark.js",
            "/node_modules/next/dist/lib/metadata/generate/utils.js",
+           "/node_modules/next/dist/lib/metadata/get-metadata-image-handler.js",
            "/node_modules/next/dist/lib/metadata/get-metadata-route.js",
            "/node_modules/next/dist/lib/metadata/index.js",
            "/node_modules/next/dist/lib/metadata/is-metadata-route.js",
@@ -326,6 +327,7 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/lib/require-instrumentation-client.js",
            "/node_modules/next/dist/lib/resolve-build-paths.js",
            "/node_modules/next/dist/lib/resolve-from.js",
+           "/node_modules/next/dist/lib/rotating-file.js",
            "/node_modules/next/dist/lib/route-pattern-normalizer.js",
            "/node_modules/next/dist/lib/scheduler.js",
            "/node_modules/next/dist/lib/server-external-packages.jsonc",
@@ -333,12 +335,14 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/lib/static-env.js",
            "/node_modules/next/dist/lib/try-to-parse-path.js",
            "/node_modules/next/dist/lib/turbopack-cache-seed.js",
+           "/node_modules/next/dist/lib/turbopack-root.js",
            "/node_modules/next/dist/lib/turbopack-warning.js",
            "/node_modules/next/dist/lib/typescript/diagnosticFormatter.js",
            "/node_modules/next/dist/lib/typescript/getTypeScriptConfiguration.js",
            "/node_modules/next/dist/lib/typescript/getTypeScriptIntent.js",
            "/node_modules/next/dist/lib/typescript/loadTsConfig.js",
            "/node_modules/next/dist/lib/typescript/missingDependencyError.js",
+           "/node_modules/next/dist/lib/typescript/remove-stale-dev-types.js",
            "/node_modules/next/dist/lib/typescript/runTypeCheck.js",
            "/node_modules/next/dist/lib/typescript/runTypeCheckCli.js",
            "/node_modules/next/dist/lib/typescript/runTypeScriptCli.js",
@@ -352,7 +356,12 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/lib/wait.js",
            "/node_modules/next/dist/lib/warn-missing-react-dependencies.js",
            "/node_modules/next/dist/lib/with-promise-cache.js",
-           "/node_modules/next/dist/lib/worker.js",
+           "/node_modules/next/dist/lib/worker/index.js",
+           "/node_modules/next/dist/lib/worker/types.js",
+           "/node_modules/next/dist/lib/worker/worker-child-common.js",
+           "/node_modules/next/dist/lib/worker/worker-pool.js",
+           "/node_modules/next/dist/lib/worker/worker-process-child.js",
+           "/node_modules/next/dist/lib/worker/worker-thread-child.js",
            "/node_modules/next/dist/server/*",
            "/node_modules/next/dist/shared/*",
            "/node_modules/next/dist/telemetry/agent-name.js",
@@ -374,8 +383,6 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/trace/report/to-telemetry.js",
            "/node_modules/next/dist/trace/shared.js",
            "/node_modules/next/dist/trace/trace.js",
-           "/node_modules/react-dom/cjs/react-dom.production.js",
-           "/node_modules/react-dom/index.js",
            "/node_modules/react/cjs/react.production.js",
            "/node_modules/react/index.js",
            "/node_modules/semver/*",
@@ -413,11 +420,12 @@ async function readNormalizedNFT(next, name) {
         )
 
         expect(nonNodeModulesFiles).toMatchInlineSnapshot(`
-                [
-                  "page/react-loadable-manifest.json",
-                  "page_client-reference-manifest.js",
-                ]
-              `)
+         [
+           "../../manifests/app/dynamic-read/page_prerender-manifest.json",
+           "page/react-loadable-manifest.json",
+           "page_client-reference-manifest.js",
+         ]
+        `)
       })
 
       it('should not trace too many files in next-minimal-server.js.nft.json', async () => {
@@ -440,6 +448,7 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/lib/client-and-server-references.js",
            "/node_modules/next/dist/lib/constants.js",
            "/node_modules/next/dist/lib/interop-default.js",
+           "/node_modules/next/dist/lib/intrusive-queue.js",
            "/node_modules/next/dist/lib/is-error.js",
            "/node_modules/next/dist/lib/picocolors.js",
            "/node_modules/next/dist/server/app-render/after-task-async-storage-instance.js",
@@ -459,6 +468,7 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/server/lib/router-utils/instrumentation-globals.external.js",
            "/node_modules/next/dist/server/lib/router-utils/instrumentation-node-extensions.js",
            "/node_modules/next/dist/server/lib/trace/constants.js",
+           "/node_modules/next/dist/server/lib/trace/local-span-recorder-registry.js",
            "/node_modules/next/dist/server/lib/trace/tracer.js",
            "/node_modules/next/dist/server/load-manifest.external.js",
            "/node_modules/next/dist/server/node-environment-extensions/console-dim.external.js",
@@ -547,6 +557,7 @@ async function readNormalizedNFT(next, name) {
 
         expect(nonNodeModulesFiles).toMatchInlineSnapshot(`
          [
+           "../../manifests/app/dynamic-read/page_prerender-manifest.json",
            "page/react-loadable-manifest.json",
            "page_client-reference-manifest.js",
          ]
@@ -587,7 +598,6 @@ async function readNormalizedNFT(next, name) {
            "./.next/BUILD_ID",
            "./.next/app-path-routes-manifest.json",
            "./.next/build-manifest.json",
-           "./.next/prerender-manifest.json",
            "./.next/required-server-files.json",
            "./.next/routes-manifest.json",
            "./.next/server/app-paths-manifest.json",
@@ -600,6 +610,10 @@ async function readNormalizedNFT(next, name) {
            "./.next/server/app/page/react-loadable-manifest.json",
            "./.next/server/app/page_client-reference-manifest.js",
            "./.next/server/functions-config-manifest.json",
+           "./.next/server/manifests/app/_global-error/page_prerender-manifest.json",
+           "./.next/server/manifests/app/_not-found/page_prerender-manifest.json",
+           "./.next/server/manifests/app/dynamic-read/page_prerender-manifest.json",
+           "./.next/server/manifests/app/page_prerender-manifest.json",
            "./.next/server/middleware-build-manifest.js",
            "./.next/server/middleware-manifest.json",
            "./.next/server/next-font-manifest.js",
@@ -625,6 +639,7 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/lib/client-and-server-references.js",
            "/node_modules/next/dist/lib/constants.js",
            "/node_modules/next/dist/lib/interop-default.js",
+           "/node_modules/next/dist/lib/intrusive-queue.js",
            "/node_modules/next/dist/lib/is-error.js",
            "/node_modules/next/dist/lib/picocolors.js",
            "/node_modules/next/dist/lib/scheduler.js",
@@ -660,7 +675,9 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/server/lib/router-utils/instrumentation-globals.external.js",
            "/node_modules/next/dist/server/lib/router-utils/instrumentation-node-extensions.js",
            "/node_modules/next/dist/server/lib/source-maps.js",
+           "/node_modules/next/dist/server/lib/third-party-package.js",
            "/node_modules/next/dist/server/lib/trace/constants.js",
+           "/node_modules/next/dist/server/lib/trace/local-span-recorder-registry.js",
            "/node_modules/next/dist/server/lib/trace/tracer.js",
            "/node_modules/next/dist/server/load-manifest.external.js",
            "/node_modules/next/dist/server/node-environment-baseline.js",

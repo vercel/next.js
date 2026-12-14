@@ -1,3 +1,4 @@
+import type { FunctionsConfigManifest } from './index'
 // Import cpu-profile to start profiling early if enabled
 import '../server/lib/cpu-profile'
 import { Span } from '../trace'
@@ -19,10 +20,12 @@ import picomatch from 'next/dist/compiled/picomatch'
 import { defaultOverrides } from '../server/require-hook'
 import { nodeFileTrace } from 'next/dist/compiled/@vercel/nft'
 import { normalizePagePath } from '../shared/lib/page-path/normalize-page-path'
+import { denormalizePagePath } from '../shared/lib/page-path/denormalize-page-path'
 import { normalizeAppPath } from '../shared/lib/router/utils/app-paths'
 import isError from '../lib/is-error'
 import type { NodeFileTraceReasons } from '@vercel/nft'
 import type { RoutesUsingEdgeRuntime } from './utils'
+import { getPrerenderManifestRoutePath } from '../shared/lib/page-path/prerender-manifest-route-path'
 
 const debug = debugOriginal('next:build:build-traces')
 
@@ -135,6 +138,20 @@ export async function collectBuildTraces({
       const root = outputFileTracingRoot
       let hasNativeRoutes = false
       if (config.experimental.goRoutes) {
+        const functionsConfig: FunctionsConfigManifest = JSON.parse(
+          await fs
+            .readFile(
+              path.join(distDir, 'server', 'functions-config-manifest.json'),
+              'utf8'
+            )
+            .catch((error) => {
+              if (error.code === 'ENOENT') return '{"functions":{}}'
+              throw error
+            })
+        )
+        hasNativeRoutes =
+          functionsConfig.functions['/_middleware']?.runtime === 'go'
+
         try {
           // One read per tracing worker, only after opting in. The emitted manifest
           // also distinguishes an enabled experiment with no native routes.
@@ -144,7 +161,7 @@ export async function collectBuildTraces({
               'utf8'
             )
           )
-          hasNativeRoutes = Object.values(appPaths).some((entry) =>
+          hasNativeRoutes ||= Object.values(appPaths).some((entry) =>
             entry.endsWith('.native.json')
           )
         } catch (error) {
@@ -240,7 +257,7 @@ export async function collectBuildTraces({
 
       const sharedIgnores = [
         '**/next/dist/compiled/next-server/**/*.dev.js',
-        ...(isStandalone ? [] : ['**/next/dist/compiled/jest-worker/**/*']),
+        ...(isStandalone ? [] : ['**/next/dist/lib/worker/worker-*-child*']),
         '**/next/dist/compiled/webpack/*',
         '**/node_modules/webpack5/**/*',
         '**/next/dist/server/lib/route-resolver*',
@@ -282,6 +299,18 @@ export async function collectBuildTraces({
         ...(ciEnvironment.hasNextSupport
           ? ['**/node_modules/sharp/**/*', '**/@img/sharp-libvips*/**/*']
           : []),
+        // `image-optimizer/nsio.js` requires this, but next-server only uses it
+        // with `experimental.imgOptSafeMode`. Keep the large platform-specific
+        // binary out of the server trace otherwise. Route traces aren't
+        // affected, since routes can call `imageOptimizerTransform()` directly.
+        // The package path itself is also ignored, or the pnpm symlink to it
+        // would be copied and left dangling.
+        ...(config.experimental.imgOptSafeMode.nextImage
+          ? []
+          : [
+              '**/node_modules/@next/safe-image-optimization*',
+              '**/node_modules/@next/safe-image-optimization*/**/*',
+            ]),
       ].filter(nonNullable)
       const serverIgnoreFn = makeIgnoreFn(root, serverIgnores)
 
@@ -316,12 +345,12 @@ export async function collectBuildTraces({
       if (isStandalone) {
         addToTracedFiles(
           '',
-          require.resolve('next/dist/compiled/jest-worker/processChild'),
+          require.resolve('../lib/worker/worker-process-child'),
           serverTracedFiles
         )
         addToTracedFiles(
           '',
-          require.resolve('next/dist/compiled/jest-worker/threadChild'),
+          require.resolve('../lib/worker/worker-thread-child'),
           serverTracedFiles
         )
       }
@@ -446,19 +475,85 @@ export async function collectBuildTraces({
               route = normalizePagePath(route.substring('pages'.length))
             }
 
-            // we don't need to trace for automatically statically optimized
-            // pages as they don't have server bundles, note there is
-            // the caveat with flying shuttle mode as it needs this for
-            // detecting changed entries
-            if (staticPages.includes(route)) {
-              return
-            }
             const entryOutputPath = path.join(
               distDir,
               'server',
               `${entryName}.js`
             )
             const traceOutputPath = `${entryOutputPath}.nft.json`
+            const traceOutputDir = path.dirname(traceOutputPath)
+
+            // Every route loads its own prerender manifest at runtime via a
+            // computed path, so the tracer can't discover it. It's written
+            // after tracing completes, so add it here.
+            //
+            // Only app and pages routes load one, and `/_app` and `/_document`
+            // are not real routes.
+            //
+            // `entryName` is the page run through `normalizePagePath` (e.g.
+            // `app/index/handler/route` -> `app/index/index/handler/route`), so
+            // app pages are denormalized first. Pages routes are looked up by
+            // `normalizePagePath(route)`, which is what `entryName` already has.
+            // See `getPrerenderManifestRouteDir`.
+            const routePrerenderManifest =
+              (isApp || isPages) &&
+              entryName !== 'pages/_app' &&
+              entryName !== 'pages/_document'
+                ? path
+                    .relative(
+                      traceOutputDir,
+                      path.join(
+                        distDir,
+                        'server',
+                        isApp
+                          ? getPrerenderManifestRoutePath(
+                              'app',
+                              denormalizePagePath(
+                                entryName.substring('app'.length)
+                              )
+                            )
+                          : getPrerenderManifestRoutePath(
+                              'pages',
+                              entryName.substring('pages'.length)
+                            )
+                      )
+                    )
+                    .replace(/\\/g, '/')
+                : undefined
+
+            // we don't need to trace for automatically statically optimized
+            // pages as they don't have server bundles, note there is
+            // the caveat with flying shuttle mode as it needs this for
+            // detecting changed entries
+            if (staticPages.includes(route)) {
+              // Adapters still use their trace: e.g. the `/404` output is added
+              // to the function of every other Pages Router page, and renders
+              // with its own prerender manifest. So list it.
+              if (routePrerenderManifest) {
+                let staticTrace: { files?: string[] }
+                try {
+                  staticTrace = JSON.parse(
+                    await fs.readFile(traceOutputPath, 'utf8')
+                  )
+                } catch (err) {
+                  if (isError(err) && err.code === 'ENOENT') return
+                  throw err
+                }
+                await fs.writeFile(
+                  traceOutputPath,
+                  JSON.stringify({
+                    ...staticTrace,
+                    files: [
+                      ...new Set([
+                        ...(staticTrace.files || []),
+                        routePrerenderManifest,
+                      ]),
+                    ].sort(),
+                  })
+                )
+              }
+              return
+            }
             const existingTrace = JSON.parse(
               await fs.readFile(traceOutputPath, 'utf8')
             ) as {
@@ -466,7 +561,6 @@ export async function collectBuildTraces({
               files: string[]
               fileHashes: Record<string, string>
             }
-            const traceOutputDir = path.dirname(traceOutputPath)
             const curTracedFiles = new Set<string>()
 
             for (const file of [...entryNameFiles, entryOutputPath]) {
@@ -495,6 +589,10 @@ export async function collectBuildTraces({
 
             for (const file of existingTrace.files || []) {
               curTracedFiles.add(file)
+            }
+
+            if (routePrerenderManifest) {
+              curTracedFiles.add(routePrerenderManifest)
             }
 
             await fs.writeFile(

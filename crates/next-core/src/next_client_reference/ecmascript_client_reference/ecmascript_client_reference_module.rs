@@ -1,7 +1,6 @@
 use std::{io::Write, iter::once};
 
 use anyhow::{Result, bail};
-use async_trait::async_trait;
 use indoc::writedoc;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, ValueToString, Vc};
@@ -225,7 +224,7 @@ impl Module for EcmascriptClientReferenceModule {
                 EcmascriptClientReference::new(
                     *ResolvedVc::upcast(*client_module),
                     ChunkGroupType::Evaluated,
-                    Some(CLIENT_MERGE_TAG),
+                    Some(CLIENT_MERGE_TAG.clone()),
                     rcstr!("ecmascript client reference to client"),
                 )
                 .to_resolved()
@@ -235,7 +234,7 @@ impl Module for EcmascriptClientReferenceModule {
                 EcmascriptClientReference::new(
                     *ResolvedVc::upcast(*ssr_module),
                     ChunkGroupType::Entry,
-                    Some(SSR_MERGE_TAG),
+                    Some(SSR_MERGE_TAG.clone()),
                     rcstr!("ecmascript client reference to ssr"),
                 )
                 .to_resolved()
@@ -319,10 +318,12 @@ impl ChunkItem for EcmascriptClientReferenceProxyChunkItem {
         self.inner_module.ident()
     }
 
+    #[turbo_tasks::plain_function]
     fn chunking_context(&self) -> Vc<Box<dyn ChunkingContext>> {
         *self.chunking_context
     }
 
+    #[turbo_tasks::plain_function]
     fn ty(&self) -> Vc<Box<dyn ChunkType>> {
         Vc::upcast(Vc::<EcmascriptChunkType>::default())
     }
@@ -333,9 +334,9 @@ impl ChunkItem for EcmascriptClientReferenceProxyChunkItem {
     }
 }
 
-#[async_trait]
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkItem for EcmascriptClientReferenceProxyChunkItem {
+    #[turbo_tasks::plain_function]
     async fn content_with_async_module_info(
         &self,
         async_module_info: Option<Vc<AsyncModuleInfo>>,
@@ -399,6 +400,7 @@ impl ModuleReference for EcmascriptClientReference {
                 // React Flight resolves the target module with the original export name.
                 namespace_object_may_escape: true,
             },
+            required: false,
         }
     }
 }

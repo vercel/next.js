@@ -116,8 +116,9 @@ export async function setupFixture(
   const name = process.env.NEXT_UPGRADE_EVAL_CASE
   const root = process.env.NEXT_UPGRADE_EVAL_RUN_ROOT
   const nextTarball = process.env.NEXT_UPGRADE_EVAL_NEXT_TARBALL
+  const envTarball = process.env.NEXT_UPGRADE_EVAL_ENV_TARBALL
   const codemodTarball = process.env.NEXT_UPGRADE_EVAL_CODEMOD_TARBALL
-  if (!name || !root || !nextTarball || !codemodTarball) {
+  if (!name || !root || !nextTarball || !envTarball || !codemodTarball) {
     throw new Error('Use pnpm eval:upgrade to supply run inputs')
   }
   const scenario = loadCase(name)
@@ -140,11 +141,17 @@ export async function setupFixture(
     'utf8'
   )
   await sandbox.writeFiles(files)
+  const swcTarball =
+    scenario.kind === 'nudge' && process.env.NEXT_UPGRADE_EVAL_SWC_TARBALL
   // The native implementation supports Buffer uploads despite the setup interface.
   // @ts-expect-error binary upload supported at runtime
   await sandbox.writeFiles({
     [join(toolsDirectory, 'next.tgz')]: readFileSync(nextTarball),
+    [join(toolsDirectory, 'env.tgz')]: readFileSync(envTarball),
     [join(toolsDirectory, 'codemod.tgz')]: readFileSync(codemodTarball),
+    ...(swcTarball && {
+      [join(toolsDirectory, 'swc.tgz')]: readFileSync(swcTarball),
+    }),
   })
   await run('npm', [
     'install',
@@ -153,6 +160,7 @@ export async function setupFixture(
     '--prefix',
     `${toolsDirectory}/next`,
     `${toolsDirectory}/next.tgz`,
+    `${toolsDirectory}/env.tgz`,
   ])
   await run('npm', [
     'install',
@@ -162,9 +170,12 @@ export async function setupFixture(
     `${toolsDirectory}/codemod`,
     `${toolsDirectory}/codemod.tgz`,
   ])
+  const bindingVersion = process.env.NEXT_UPGRADE_EVAL_NATIVE_BINDING_VERSION
+  const binding = swcTarball
+    ? `${toolsDirectory}/swc.tgz`
+    : `@next/swc-linux-x64-gnu@${bindingVersion}`
   if (scenario.kind === 'nudge') {
-    const bindingVersion = process.env.NEXT_UPGRADE_EVAL_NATIVE_BINDING_VERSION
-    if (!bindingVersion) {
+    if (!swcTarball && !bindingVersion) {
       throw new Error(
         'Supply the original candidate native binding identity for a stable test build'
       )
@@ -175,7 +186,7 @@ export async function setupFixture(
       '--no-fund',
       '--prefix',
       `${toolsDirectory}/next`,
-      `@next/swc-linux-x64-gnu@${bindingVersion}`,
+      binding,
       'react@19.1.0',
       'react-dom@19.1.0',
     ])
@@ -239,13 +250,14 @@ export async function setupFixture(
       '--no-audit',
       '--no-fund',
       `${toolsDirectory}/next.tgz`,
+      `${toolsDirectory}/env.tgz`,
     ])
     await run('npm', [
       'install',
       '--save-dev',
       '--no-audit',
       '--no-fund',
-      `@next/swc-linux-x64-gnu@${process.env.NEXT_UPGRADE_EVAL_NATIVE_BINDING_VERSION}`,
+      binding,
     ])
     // Load only the upgrade block before agent startup; documentation rules stay disabled.
     await run('node', [

@@ -11,21 +11,21 @@ use next_api::{
     operation::OptionEndpoint,
     paths::AssetPath,
     route::{
-        Endpoint, EndpointOutputPaths, endpoint_client_changed_operation,
-        endpoint_server_changed_operation, endpoint_write_to_disk_operation,
-        read_with_validated_endpoint,
+        Endpoint, EndpointOutputPaths, WrittenEndpoint, endpoint_client_changed_operation,
+        endpoint_lazy_changed_operation, endpoint_server_changed_operation,
+        endpoint_write_to_disk_operation, read_with_validated_endpoint,
     },
 };
 use tracing::Instrument;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    Completion, Effects, OperationVc, ReadRef, Vc, read_strongly_consistent_and_apply_effects,
+    Effects, FixintU64, OperationVc, ReadRef, Vc, read_strongly_consistent_and_apply_effects,
 };
 use turbopack_core::issue::{IssueFilter, IssueSeverity, PlainIssue};
 
 use crate::next_api::utils::{
     DetachedVc, NapiIssue, SubscriptionTask, TurbopackResult, get_issues,
-    strongly_consistent_catch_collectables, subscribe,
+    strongly_consistent_catch_collectables, subscribe_to_changes,
 };
 
 #[napi(object)]
@@ -59,22 +59,31 @@ pub struct NapiWrittenEndpoint {
     pub config: NapiEndpointConfig,
 }
 
-impl From<Option<EndpointOutputPaths>> for NapiWrittenEndpoint {
-    fn from(written_endpoint: Option<EndpointOutputPaths>) -> Self {
-        match written_endpoint {
-            Some(EndpointOutputPaths::Native {
-                executable_path, ..
-            }) => Self {
+impl From<Option<WrittenEndpoint>> for NapiWrittenEndpoint {
+    fn from(written_endpoint: Option<WrittenEndpoint>) -> Self {
+        let native_build_succeeded = written_endpoint
+            .as_ref()
+            .is_some_and(WrittenEndpoint::native_build_succeeded);
+        let Some(WrittenEndpoint { output_paths, .. }) = written_endpoint else {
+            return Self {
+                r#type: "none".to_string(),
+                ..Default::default()
+            };
+        };
+        match output_paths {
+            EndpointOutputPaths::Native { entry_path } => Self {
                 r#type: "native".to_string(),
-                entry_path: Some(executable_path.into_owned()),
+                // A failed build still has stable path metadata, but must never admit a
+                // request using a stale descriptor from a previous successful build.
+                entry_path: native_build_succeeded.then(|| entry_path.into_owned()),
                 ..Default::default()
             },
-            Some(EndpointOutputPaths::NodeJs {
+            EndpointOutputPaths::NodeJs {
                 server_entry_path,
                 server_hmr_entry_paths,
                 server_paths,
                 client_paths,
-            }) => Self {
+            } => Self {
                 r#type: "nodejs".to_string(),
                 entry_path: Some(server_entry_path.into_owned()),
                 server_hmr_entry_paths: server_hmr_entry_paths
@@ -85,20 +94,16 @@ impl From<Option<EndpointOutputPaths>> for NapiWrittenEndpoint {
                 server_paths: server_paths.into_iter().map(From::from).collect(),
                 ..Default::default()
             },
-            Some(EndpointOutputPaths::Edge {
+            EndpointOutputPaths::Edge {
                 server_paths,
                 client_paths,
-            }) => Self {
+            } => Self {
                 r#type: "edge".to_string(),
                 client_paths: client_paths.into_iter().map(From::from).collect(),
                 server_paths: server_paths.into_iter().map(From::from).collect(),
                 ..Default::default()
             },
-            Some(EndpointOutputPaths::NativeFailed { .. }) => Self {
-                r#type: "native".to_string(),
-                ..Default::default()
-            },
-            Some(EndpointOutputPaths::NotFound) | None => Self {
+            EndpointOutputPaths::NotFound => Self {
                 r#type: "none".to_string(),
                 ..Default::default()
             },
@@ -145,7 +150,7 @@ async fn issue_filter_from_endpoint(
 
 #[turbo_tasks::value(serialization = "skip")]
 struct WrittenEndpointWithIssues {
-    written: Option<ReadRef<EndpointOutputPaths>>,
+    written: Option<ReadRef<WrittenEndpoint>>,
     issues: Arc<Vec<ReadRef<PlainIssue>>>,
     effects: Arc<Effects>,
 }
@@ -212,7 +217,7 @@ pub fn endpoint_server_changed_subscribe(
 ) -> napi::Result<External<SubscriptionTask>> {
     let turbopack_ctx = endpoint.turbopack_ctx().clone();
     let endpoint = ****endpoint;
-    subscribe(
+    subscribe_to_changes(
         turbopack_ctx,
         &env,
         &func,
@@ -243,18 +248,14 @@ pub fn endpoint_server_changed_subscribe(
 
 #[turbo_tasks::value(shared, serialization = "skip", eq = "manual")]
 struct EndpointIssuesAndDiags {
-    changed: Option<ReadRef<Completion>>,
+    changed: Option<u64>,
     issues: Arc<Vec<ReadRef<PlainIssue>>>,
     effects: Arc<Effects>,
 }
 
 impl PartialEq for EndpointIssuesAndDiags {
     fn eq(&self, other: &Self) -> bool {
-        (match (&self.changed, &other.changed) {
-            (Some(a), Some(b)) => ReadRef::ptr_eq(a, b),
-            (None, None) => true,
-            (None, Some(_)) | (Some(_), None) => false,
-        }) && self.issues == other.issues
+        self.changed == other.changed && self.issues == other.issues
     }
 }
 
@@ -276,7 +277,7 @@ async fn subscribe_issues_and_diags_operation(
     let (changed_value, issues, effects) =
         strongly_consistent_catch_collectables(changed_op, &filter).await?;
     Ok(EndpointIssuesAndDiags {
-        changed: changed_value,
+        changed: changed_value.map(|changed| *changed),
         issues: if should_include_issues {
             issues
         } else {
@@ -292,24 +293,85 @@ async fn subscribe_issues_and_diags_operation(
 ///
 /// Transient build-graph errors (e.g. missing `node_modules/next` during a concurrent install) come
 /// with an Issue. The server subscription (`subscribe_issues_and_diags_operation`) already reports
-/// that Issue, so such an error is turned into a completion here instead of a
+/// that Issue, so such an error is turned into a change here instead of a
 /// `TurbopackInternalError`. Issues are only read on this failure path, so the success path keeps
 /// not depending on them: we don't want to be notified when they change.
 #[turbo_tasks::function(operation, root)]
 async fn endpoint_client_changed_with_issues_operation(
     endpoint_op: OperationVc<OptionEndpoint>,
-) -> Result<Vc<Completion>> {
-    let changed_op = endpoint_client_changed_operation(endpoint_op);
-    let Err(err) = changed_op.connect().await else {
-        return Ok(changed_op.connect());
+) -> Result<Vc<FixintU64>> {
+    changed_or_error_issue(endpoint_client_changed_operation(endpoint_op), endpoint_op).await
+}
+
+/// [`endpoint_lazy_changed_operation`] with the error handling of
+/// [`endpoint_client_changed_with_issues_operation`]. The lazy import's output depends on the same
+/// endpoint output, so it fails with the same transient errors.
+#[turbo_tasks::function(operation, root)]
+async fn endpoint_lazy_changed_with_issues_operation(
+    endpoint_op: OperationVc<OptionEndpoint>,
+    server: bool,
+    key: RcStr,
+) -> Result<Vc<FixintU64>> {
+    changed_or_error_issue(
+        endpoint_lazy_changed_operation(endpoint_op, server, key),
+        endpoint_op,
+    )
+    .await
+}
+
+/// Reads `changed_op`, turning an error that comes with an error Issue into a change.
+async fn changed_or_error_issue(
+    changed_op: OperationVc<FixintU64>,
+    endpoint_op: OperationVc<OptionEndpoint>,
+) -> Result<Vc<FixintU64>> {
+    // Collectibles are only stable after a strongly consistent read of their source.
+    let err = match changed_op.resolve().strongly_consistent().await {
+        Ok(changed) => return Ok(*changed),
+        Err(err) => err,
     };
     let filter = issue_filter_from_endpoint(endpoint_op).await;
     let issues = get_issues(changed_op, &filter).await?;
     if issues.iter().any(|i| i.severity <= IssueSeverity::Error) {
-        Ok(Completion::new())
+        Ok(Vc::cell(u64::MAX))
     } else {
         Err(err)
     }
+}
+
+#[tracing::instrument(level = "info", name = "get lazy endpoint changes", skip_all)]
+#[napi(ts_return_type = "{ __napiType: \"RootTask\" }")]
+pub fn endpoint_lazy_changed_subscribe(
+    env: Env,
+    #[napi(ts_arg_type = "{ __napiType: \"Endpoint\" }")] endpoint: &External<ExternalEndpoint>,
+    server: bool,
+    key: RcStr,
+    #[napi(ts_arg_type = "(err: Error, value: TurbopackResult<undefined>) => void")]
+    func: FunctionRef<TurbopackResult<()>, ()>,
+) -> napi::Result<External<SubscriptionTask>> {
+    let turbopack_ctx = endpoint.turbopack_ctx().clone();
+    let endpoint_op = ****endpoint;
+    subscribe_to_changes(
+        turbopack_ctx,
+        &env,
+        &func,
+        move || {
+            let key = key.clone();
+            async move {
+                Ok(
+                    *endpoint_lazy_changed_with_issues_operation(endpoint_op, server, key)
+                        .read_strongly_consistent()
+                        .await?,
+                )
+            }
+            .instrument(tracing::info_span!("lazy changes subscription"))
+        },
+        |_| {
+            Ok(TurbopackResult {
+                result: (),
+                issues: vec![],
+            })
+        },
+    )
 }
 
 #[tracing::instrument(level = "info", name = "get client-side endpoint changes", skip_all)]
@@ -322,18 +384,14 @@ pub fn endpoint_client_changed_subscribe(
 ) -> napi::Result<External<SubscriptionTask>> {
     let turbopack_ctx = endpoint.turbopack_ctx().clone();
     let endpoint_op = ****endpoint;
-    subscribe(
+    subscribe_to_changes(
         turbopack_ctx,
         &env,
         &func,
         move || {
             async move {
                 let changed_op = endpoint_client_changed_with_issues_operation(endpoint_op);
-                // This must be a *read*, not just a resolve, because we need the root task created
-                // by `subscribe` to re-run when the `Completion`'s value changes (via equality),
-                // even if the cell id doesn't change.
-                changed_op.read_strongly_consistent().await?;
-                Ok(())
+                Ok(*changed_op.read_strongly_consistent().await?)
             }
             .instrument(tracing::info_span!("client changes subscription"))
         },

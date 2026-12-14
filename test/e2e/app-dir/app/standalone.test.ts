@@ -35,27 +35,30 @@ if (!isNextStart) {
 
     it('should handle trace files correctly for route groups (nodejs only)', async () => {
       expect(next.cliOutput).not.toContain('Failed to copy traced files')
-      const serverDirPath = path.join(
-        next.testDir,
-        '.next/standalone/.next/server'
-      )
       for (const page of [
         '(newroot)/dashboard/another',
         '(newroot)/dashboard/project/[projectId]',
         '(rootonly)/dashboard/changelog',
       ]) {
-        const pagePath = path.join(serverDirPath, 'app', page)
+        const pagePath = path.join(next.testDir, '.next/server/app', page)
+        const standalonePagePath = path.join(
+          next.testDir,
+          '.next/standalone/.next/server/app',
+          page
+        )
+        const traceFile = 'page.js.nft.json'
+
+        const files = (await fs.readJSON(path.join(pagePath, traceFile)))
+          .files as string[]
 
         expect(
-          await fs.pathExists(path.join(pagePath, 'page.js.nft.json'))
-        ).toBe(true)
-
-        const files = (
-          await fs.readJSON(path.join(pagePath, 'page.js.nft.json'))
-        ).files as string[]
+          await fs.pathExists(path.join(standalonePagePath, traceFile))
+        ).toBe(false)
 
         for (const file of files) {
-          expect(await fs.pathExists(path.join(pagePath, file))).toBe(true)
+          expect(await fs.pathExists(path.join(standalonePagePath, file))).toBe(
+            true
+          )
         }
       }
     })

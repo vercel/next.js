@@ -13,18 +13,10 @@ import {
 } from 'react'
 import { ContextMenu } from '@base-ui-components/react/context-menu'
 import { Menu } from '@base-ui-components/react/menu'
-import {
-  getRequestInsightKey,
-  getRequestInsightKind,
-  type RequestInsight,
-  type RequestInsightFetch,
+import type {
+  RequestInsight,
+  RequestInsightFetch,
 } from '../../../shared/request-insights'
-import {
-  getRequestInsightFetchCount,
-  getRequestInsightSpanCount,
-  isRequestInsightSummary,
-  type RequestInsightListItem,
-} from '../../../shared/request-insights-summary'
 import { useDevOverlayContext } from '../../../dev-overlay.browser'
 import { ACTION_DEVTOOLS_CONFIG } from '../../shared'
 import { saveDevToolsConfig } from '../../utils/save-devtools-config'
@@ -32,7 +24,7 @@ import { CopyButton } from '../copy-button'
 import { Tooltip } from '../tooltip/tooltip'
 import GearIcon from '../../icons/gear-icon'
 import { getFetchUrlPresentation } from './fetch-label'
-import { formatDuration } from './format-duration'
+import { formatDuration } from '../../../../shared/lib/format-duration'
 import {
   getRequestInsightFilterResult,
   REQUEST_INSIGHT_FILTER_GROUPS,
@@ -48,12 +40,11 @@ import {
   getRequestRouteParams,
 } from './request-label'
 import {
-  getActiveRequestKey,
+  getActiveRequestId,
   getRequestInsightRowType,
   getRequestInsightStatusCode,
   getRequestInsightSummaryTypeLabel,
   getRequestListEntries,
-  isInternalRequestInsight,
   isPageLoadRequest,
   type RequestListEntry,
 } from './request-list'
@@ -64,10 +55,6 @@ import {
   getTraceRange,
   type TraceItem,
 } from './trace-viewer'
-import {
-  loadRequestInsightDetail,
-  useRequestInsightsHistory,
-} from './request-insights-history'
 import './request-insights-panel.css'
 
 const CopyErrorContext = createContext<(error: string | null) => void>(() => {})
@@ -100,15 +87,15 @@ export function RequestInsightsPanel() {
   const toggleFilter = (filter: RequestInsightFilter) => {
     setActiveFilters((filters) => toggleRequestInsightFilter(filters, filter))
   }
-  const history = useRequestInsightsHistory({
-    activeFilters,
-    liveRequests: state.requestInsights,
-    showInternal: showInternalInList,
-  })
   const [pausedRequests, setPausedRequests] = useState<
-    readonly RequestInsightListItem[] | null
+    readonly RequestInsight[] | null
   >(null)
-  const requests = pausedRequests ?? history.unfilteredRequests
+  // The store appends in arrival order; the list shows newest first.
+  const liveRequests = useMemo(
+    () => [...state.requestInsights].reverse(),
+    [state.requestInsights]
+  )
+  const requests = pausedRequests ?? liveRequests
   const isPaused = pausedRequests !== null
   const filterResult = useMemo(
     () => getRequestInsightFilterResult(requests, activeFilters, showInternal),
@@ -122,54 +109,18 @@ export function RequestInsightsPanel() {
     () => listEntries.map((entry) => entry.request),
     [listEntries]
   )
-  const [selectedRequestKey, setSelectedRequestKey] = useState<string | null>(
-    () => getActiveRequestKey(visibleRequests, null)
+  const [selectedRequestId, setSelectedRequestId] = useState<string | null>(
+    () => getActiveRequestId(visibleRequests, null)
   )
-  const [contextMenuRequestKey, setContextMenuRequestKey] = useState<
+  const [contextMenuRequestId, setContextMenuRequestId] = useState<
     string | null
   >(null)
-  const activeRequestKey = getActiveRequestKey(
-    visibleRequests,
-    selectedRequestKey
-  )
-  const selectedListItem =
-    visibleRequests.find(
-      (request) => getRequestInsightKey(request) === activeRequestKey
-    ) ?? null
-  const [historicalRequest, setHistoricalRequest] = useState<{
-    key: string
-    request: RequestInsight
-  } | null>(null)
-  useEffect(() => {
-    if (!selectedListItem || !isRequestInsightSummary(selectedListItem)) {
-      return
-    }
-
-    const controller = new AbortController()
-    const key = getRequestInsightKey(selectedListItem)
-    void loadRequestInsightDetail(selectedListItem, controller.signal)
-      .then((request) => {
-        if (request) {
-          setHistoricalRequest({ key, request })
-        }
-      })
-      .catch((error) => {
-        if (!controller.signal.aborted) {
-          console.error('Failed to load Request Insights detail', error)
-        }
-      })
-    return () => controller.abort()
-  }, [selectedListItem])
-  const selectedRequest = selectedListItem
-    ? isRequestInsightSummary(selectedListItem)
-      ? historicalRequest?.key === getRequestInsightKey(selectedListItem)
-        ? historicalRequest.request
-        : null
-      : selectedListItem
-    : null
+  const activeRequestId = getActiveRequestId(visibleRequests, selectedRequestId)
+  const selectedRequest =
+    requests.find((request) => request.requestId === activeRequestId) ?? null
   const initialRequestId = self.__next_r
   const internalRequests = useMemo(
-    () => requests.filter((request) => isInternalRequestInsight(request)),
+    () => requests.filter((request) => request.kind === 'instant-insights'),
     [requests]
   )
   const hiddenInternalErrorCount = showInternal
@@ -177,15 +128,9 @@ export function RequestInsightsPanel() {
     : internalRequests.filter((request) => request.status === 'error').length
   // Only offer the internal-activity toggle once the session has captured
   // internal activity to reveal.
-  const showInternalToggle =
-    internalRequests.length > 0 ||
-    history.optionCounts['activity:instant-insights'] > 0
+  const showInternalToggle = internalRequests.length > 0
 
-  if (
-    requests.length === 0 &&
-    history.totalRequestCount === 0 &&
-    !history.loading
-  ) {
+  if (requests.length === 0) {
     return (
       <div className="request-insights-empty">
         Request insights will appear after the next App Router request.
@@ -213,9 +158,7 @@ export function RequestInsightsPanel() {
               activeFilters={activeFilters}
               onReset={() => setActiveFilters([])}
               onToggle={toggleFilter}
-              optionCounts={
-                isPaused ? filterResult.optionCounts : history.optionCounts
-              }
+              optionCounts={filterResult.optionCounts}
               shadowRoot={shadowRoot}
             />
             <div className="request-insights-settings">
@@ -246,9 +189,7 @@ export function RequestInsightsPanel() {
                         className="request-insights-settings-item"
                         closeOnClick={false}
                         onCheckedChange={(checked) =>
-                          setPausedRequests(
-                            checked ? [...history.unfilteredRequests] : null
-                          )
+                          setPausedRequests(checked ? liveRequests : null)
                         }
                       >
                         <span
@@ -310,28 +251,11 @@ export function RequestInsightsPanel() {
         {activeFilters.length > 0 ? (
           <div className="request-insights-filter-status">
             <span>
-              {isPaused
-                ? filterResult.matchingRequestCount
-                : history.matchingRequestCount}{' '}
-              of{' '}
-              {isPaused
-                ? filterResult.totalRequestCount
-                : history.totalRequestCount}{' '}
-              requests
+              {filterResult.matchingRequestCount} of{' '}
+              {filterResult.totalRequestCount} requests
             </span>
             <button onClick={() => setActiveFilters([])} type="button">
               Reset
-            </button>
-          </div>
-        ) : null}
-        {!isPaused && history.hasNewer ? (
-          <div className="request-insights-filter-status">
-            <button
-              disabled={history.loading}
-              onClick={history.loadNewer}
-              type="button"
-            >
-              Load newer requests
             </button>
           </div>
         ) : null}
@@ -353,34 +277,26 @@ export function RequestInsightsPanel() {
           </div>
         ) : (
           <VirtualRequestList
-            activeRequestKey={activeRequestKey}
-            contextMenuRequestKey={contextMenuRequestKey}
+            activeRequestId={activeRequestId}
+            contextMenuRequestId={contextMenuRequestId}
             entries={listEntries}
-            hasMore={!isPaused && history.hasMore}
             initialRequestId={initialRequestId}
-            loading={history.loading}
-            onContextMenuOpenChange={(requestKey, open) => {
-              setContextMenuRequestKey((openRequestKey) => {
+            onContextMenuOpenChange={(requestId, open) => {
+              setContextMenuRequestId((openRequestId) => {
                 if (open) {
-                  return requestKey
+                  return requestId
                 }
-                return openRequestKey === requestKey ? null : openRequestKey
+                return openRequestId === requestId ? null : openRequestId
               })
             }}
-            onLoadMore={history.loadMore}
-            onSelect={setSelectedRequestKey}
+            onSelect={setSelectedRequestId}
             shadowRoot={shadowRoot}
-            truncated={history.truncated}
           />
         )}
       </div>
 
       {selectedRequest ? (
         <RequestDetails request={selectedRequest} verbose={verbose} />
-      ) : selectedListItem ? (
-        <div className="request-insights-details-loading">
-          Loading request details…
-        </div>
       ) : null}
     </div>
   )
@@ -389,29 +305,21 @@ export function RequestInsightsPanel() {
 }
 
 function VirtualRequestList({
-  activeRequestKey,
-  contextMenuRequestKey,
+  activeRequestId,
+  contextMenuRequestId,
   entries,
-  hasMore,
   initialRequestId,
-  loading,
   onContextMenuOpenChange,
-  onLoadMore,
   onSelect,
   shadowRoot,
-  truncated,
 }: {
-  activeRequestKey: string | null
-  contextMenuRequestKey: string | null
+  activeRequestId: string | null
+  contextMenuRequestId: string | null
   entries: readonly RequestListEntry[]
-  hasMore: boolean
   initialRequestId: string | undefined
-  loading: boolean
-  onContextMenuOpenChange: (requestKey: string, open: boolean) => void
-  onLoadMore: () => void
-  onSelect: (requestKey: string) => void
+  onContextMenuOpenChange: (requestId: string, open: boolean) => void
+  onSelect: (requestId: string) => void
   shadowRoot: ShadowRoot
-  truncated: boolean
 }) {
   const viewportRef = useRef<HTMLDivElement>(null)
   const scrollbarDragRef = useRef<{
@@ -444,8 +352,7 @@ function VirtualRequestList({
     Math.ceil((scrollTop + viewportHeight) / REQUEST_ROW_HEIGHT) +
       REQUEST_ROW_OVERSCAN
   )
-  const footerHeight = loading || hasMore || truncated ? 32 : 0
-  const contentHeight = entries.length * REQUEST_ROW_HEIGHT + footerHeight
+  const contentHeight = entries.length * REQUEST_ROW_HEIGHT
   const maxScrollTop = Math.max(0, contentHeight - viewportHeight)
   const scrollbarTrackHeight = Math.max(
     0,
@@ -477,16 +384,6 @@ function VirtualRequestList({
       startScrollTop + (pointerDelta / scrollbarThumbTravel) * maxScrollTop
   }
 
-  useEffect(() => {
-    if (
-      hasMore &&
-      !loading &&
-      viewportHeight > entries.length * REQUEST_ROW_HEIGHT
-    ) {
-      onLoadMore()
-    }
-  }, [entries.length, hasMore, loading, onLoadMore, viewportHeight])
-
   return (
     <div
       aria-label="Requests"
@@ -497,14 +394,6 @@ function VirtualRequestList({
           return
         }
         setScrollTop(viewport.scrollTop)
-        if (
-          hasMore &&
-          !loading &&
-          viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <
-            REQUEST_ROW_HEIGHT * 4
-        ) {
-          onLoadMore()
-        }
       }}
       ref={viewportRef}
       role="region"
@@ -517,47 +406,31 @@ function VirtualRequestList({
         {entries
           .slice(startIndex, endIndex)
           .map(({ request, nested }, index) => {
-            const requestKey = getRequestInsightKey(request)
+            const requestId = request.requestId
             const itemIndex = startIndex + index
             return (
               <div
                 className="request-insights-list-virtual-row"
-                key={requestKey}
+                key={requestId}
                 style={{
                   transform: `translateY(${itemIndex * REQUEST_ROW_HEIGHT}px)`,
                 }}
               >
                 <RequestRow
-                  contextMenuOpen={requestKey === contextMenuRequestKey}
+                  contextMenuOpen={requestId === contextMenuRequestId}
                   nested={nested}
                   onContextMenuOpenChange={(open) =>
-                    onContextMenuOpenChange(requestKey, open)
+                    onContextMenuOpenChange(requestId, open)
                   }
                   request={request}
                   pageLoad={isPageLoadRequest(request, initialRequestId)}
-                  selected={requestKey === activeRequestKey}
+                  selected={requestId === activeRequestId}
                   shadowRoot={shadowRoot}
-                  onSelect={() => onSelect(requestKey)}
+                  onSelect={() => onSelect(requestId)}
                 />
               </div>
             )
           })}
-        {footerHeight > 0 ? (
-          <div
-            className="request-insights-history-status"
-            style={{
-              transform: `translateY(${entries.length * REQUEST_ROW_HEIGHT}px)`,
-            }}
-          >
-            {loading
-              ? 'Loading earlier requests…'
-              : hasMore
-                ? 'Scroll to load earlier requests'
-                : truncated
-                  ? 'Older requests were discarded to keep history within 50 MB.'
-                  : null}
-          </div>
-        ) : null}
       </div>
       {maxScrollTop > 0 ? (
         <div
@@ -726,7 +599,7 @@ function RequestRow({
   onContextMenuOpenChange,
   onSelect,
 }: {
-  request: RequestInsightListItem
+  request: RequestInsight
   nested: boolean
   pageLoad: boolean
   selected: boolean
@@ -735,8 +608,7 @@ function RequestRow({
   onContextMenuOpenChange: (open: boolean) => void
   onSelect: () => void
 }) {
-  const isInstantInsights =
-    getRequestInsightKind(request) === 'instant-insights'
+  const isInstantInsights = request.kind === 'instant-insights'
   const requestType = getRequestInsightRowType(request, pageLoad)
   const requestUrl = getRequestListDisplayUrl(
     request,
@@ -788,8 +660,8 @@ function RequestRow({
           <span>{clockTime}</span>
         </span>
         <span className="request-insights-meta request-insights-fetch-summary">
-          {getRequestInsightFetchCount(request)
-            ? `${getRequestInsightFetchCount(request)} fetch${getRequestInsightFetchCount(request) === 1 ? '' : 'es'}`
+          {request.fetches.length
+            ? `${request.fetches.length} fetch${request.fetches.length === 1 ? '' : 'es'}`
             : 'No fetches'}
         </span>
       </ContextMenu.Trigger>
@@ -836,12 +708,12 @@ function RequestContextMenuPreview({
   request,
   requestUrl,
 }: {
-  request: RequestInsightListItem
+  request: RequestInsight
   requestUrl: string
 }) {
   const statusCode = getRequestInsightStatusCode(request)
-  const fetchCount = getRequestInsightFetchCount(request)
-  const spanCount = getRequestInsightSpanCount(request)
+  const fetchCount = request.fetches.length
+  const spanCount = request.spans.length
 
   return (
     <>
@@ -964,7 +836,7 @@ function RequestDetails({
         <div className="request-insights-heading">
           <div className="request-insights-title-row">
             <div className="request-insights-title">
-              {getRequestInsightKind(request) === 'instant-insights'
+              {request.kind === 'instant-insights'
                 ? `Instant Insights · ${requestUrl}`
                 : requestUrl}
             </div>
@@ -989,12 +861,7 @@ function RequestDetails({
         <div className="request-insights-diagnosis">{diagnosis}</div>
       ) : null}
 
-      <Trace
-        items={traceItems}
-        key={getRequestInsightKey(request)}
-        request={request}
-      />
-
+      <Trace items={traceItems} key={request.requestId} request={request} />
       <FetchTable fetches={request.fetches} />
     </div>
   )
@@ -1240,6 +1107,7 @@ function Trace({
                       }
                       className="request-insights-span-row"
                       data-active={index === displayedItemIndex || undefined}
+                      data-category={item.category}
                       data-kind={item.kind}
                       data-trace-item-id={item.id}
                       data-trace-index={index}
@@ -1259,15 +1127,25 @@ function Trace({
                         <span className="request-insights-span-label">
                           <span
                             className="request-insights-span-marker"
+                            data-category={item.category}
                             data-kind={item.kind}
                             data-status={item.status}
                           />
                           <span>{item.label}</span>
+                          {item.attributeLabel ? (
+                            <span
+                              className="request-insights-span-attribute-label"
+                              title={item.attributeLabel}
+                            >
+                              {item.attributeLabel}
+                            </span>
+                          ) : null}
                         </span>
                       </span>
                       <span className="request-insights-span-track">
                         <span
                           className="request-insights-span-bar"
+                          data-category={item.category}
                           data-status={item.status}
                           style={{
                             left: `${position.left}%`,
@@ -1288,6 +1166,14 @@ function Trace({
       </div>
     </div>
   )
+}
+
+function getTraceCategoryLabel(category: TraceItem['category']): string {
+  return category === 'nextjs'
+    ? 'Next.js'
+    : category === 'opentelemetry'
+      ? 'OpenTelemetry'
+      : 'Application'
 }
 
 function TraceSpanContextMenu({
@@ -1334,7 +1220,7 @@ function TraceSpanContextMenu({
               <div className="request-insights-context-preview">
                 <strong title={label}>{label}</strong>
                 <span>
-                  {item.category === 'nextjs' ? 'Next.js' : 'Application'} ·{' '}
+                  {getTraceCategoryLabel(item.category)} ·{' '}
                   {formatDuration(item.durationMs)} · {item.status}
                 </span>
                 <code title={spanId}>{spanId}</code>
@@ -1435,8 +1321,7 @@ function FetchTable({ fetches }: { fetches: RequestInsightFetch[] }) {
 }
 
 function getRequestOverview(request: RequestInsight) {
-  const isInstantInsights =
-    getRequestInsightKind(request) === 'instant-insights'
+  const isInstantInsights = request.kind === 'instant-insights'
   const method = isInstantInsights
     ? undefined
     : (getFirstStringAttribute(request, 'http.method') ??

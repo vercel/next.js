@@ -1,37 +1,32 @@
 import {
-  clearRequestInsightsHistoryProvider,
   clearRequestInsightsForTest,
   completeRequestInsight,
-  configureRequestInsightsHistoryProvider,
   getRequestInsightsSnapshot,
-  importRequestInsightSpans,
   recordRequestInsightFetch,
+  recordRequestInsightMatchedRoute,
   registerRequestInsightsExporter,
   recordRequestInsightSource,
   startRequestInsight,
   subscribeRequestInsights,
 } from './request-insights'
+import { importRequestInsightSpans } from './import-request-insight-spans'
 import {
-  appendArchivedRequestInsightUpdateToJournal,
-  appendRequestInsightToJournal,
-  appendRequestInsightUpdateToJournal,
-  closeRequestInsightsJournal,
-  configureRequestInsightsJournal,
-  getRequestInsightsHistory,
-  initializeRequestInsightsJournal,
-  readRequestInsightsJournal,
-  resetRequestInsightsJournalForTest,
-  StaleRequestInsightsHistoryCursorError,
-} from './request-insights-journal'
-import { recordSpan } from './span-store'
+  recordSpan as recordStoreSpan,
+  type SpanStoreRecord,
+} from './span-store'
 import {
   resolveRequestInsightsIdentity,
   runWithRequestInsightsIdentity,
 } from './request-insights-identity'
-import { mkdtemp, readFile, rm } from 'fs/promises'
-import { tmpdir } from 'os'
-import path from 'path'
-import { MAX_LIVE_COMPLETED_REQUEST_INSIGHTS } from '../../../shared/lib/request-insights'
+import {
+  createRequestInsightDelta,
+  MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
+  type RequestInsightDelta,
+} from '../../../shared/lib/request-insights'
+
+function recordSpan(span: Omit<SpanStoreRecord, 'timestamp' | 'category'>) {
+  recordStoreSpan({ category: 'application', ...span })
+}
 
 const originalRequestInsights = process.env.__NEXT_REQUEST_INSIGHTS
 const originalDevServer = process.env.__NEXT_DEV_SERVER
@@ -47,19 +42,99 @@ function restoreEnv(name: string, value: string | undefined) {
 describe('request insights', () => {
   beforeEach(() => {
     process.env.__NEXT_DEV_SERVER = '1'
+    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
     registerRequestInsightsExporter()
   })
 
-  afterEach(async () => {
+  afterEach(() => {
     restoreEnv('__NEXT_REQUEST_INSIGHTS', originalRequestInsights)
     restoreEnv('__NEXT_DEV_SERVER', originalDevServer)
-    await resetRequestInsightsJournalForTest()
-    clearRequestInsightsHistoryProvider()
     clearRequestInsightsForTest()
   })
 
+  it.each(['before', 'after'])(
+    'prefers the router match when recorded %s a fallback span',
+    (order) => {
+      const requestId = 'rewritten-request'
+      const route = '/legacy/[slug]'
+      const url = '/catalog/missing'
+      const updates: RequestInsightDelta[] = []
+      let spanOffset = 0
+      const unsubscribe = subscribeRequestInsights((insight) => {
+        const delta = createRequestInsightDelta(insight, spanOffset, 0)
+        spanOffset += delta.spans.length
+        updates.push(delta)
+      })
+
+      try {
+        startRequestInsight({ requestId })
+        if (order === 'before') {
+          recordRequestInsightMatchedRoute(requestId, route)
+          expect(getRequestInsightsSnapshot().requests).toEqual([])
+          expect(updates).toEqual([])
+        }
+
+        recordSpan({
+          name: 'render fallback',
+          requestId,
+          route: '/_not-found',
+          url,
+        })
+        if (order === 'after') {
+          expect(updates[0].route).toBe('/_not-found')
+          recordRequestInsightMatchedRoute(requestId, route)
+          expect(updates[1]).toMatchObject({
+            requestId,
+            route,
+            url,
+            spanOffset: 1,
+            spans: [],
+          })
+        } else {
+          expect(updates[0].route).toBe(route)
+        }
+
+        recordSpan({
+          name: 'another fallback span',
+          requestId,
+          route: '/_not-found',
+        })
+        expect(updates.at(-1)?.route).toBe(route)
+        expect(getRequestInsightsSnapshot().requests).toEqual([
+          expect.objectContaining({ requestId, route, url }),
+        ])
+      } finally {
+        unsubscribe()
+      }
+    }
+  )
+
+  it('ignores route selection after the request ends without a row', () => {
+    const requestId = 'untraced-request'
+    startRequestInsight({ requestId })
+    completeRequestInsight({ requestId })
+    recordRequestInsightMatchedRoute(requestId, '/legacy/[slug]')
+    recordSpan({ name: 'late fallback span', requestId, route: '/_not-found' })
+    expect(getRequestInsightsSnapshot().requests).toEqual([])
+  })
+
+  it('does not apply a router match to an Instant Insights render', () => {
+    const requestId = 'validation'
+    const parentRequestId = 'rewritten-request'
+    startRequestInsight({ requestId, parentRequestId, route: '/validation' })
+    recordRequestInsightMatchedRoute(requestId, '/legacy/[slug]')
+    recordSpan({ name: 'validation span', requestId })
+    expect(getRequestInsightsSnapshot().requests).toEqual([
+      expect.objectContaining({
+        kind: 'instant-insights',
+        requestId,
+        parentRequestId,
+        route: '/validation',
+      }),
+    ])
+  })
+
   it('derives request history from local span records', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
     startRequestInsight({ requestId: 'req_1' })
 
     recordSpan({
@@ -163,7 +238,6 @@ describe('request insights', () => {
   })
 
   it('notifies subscribers when a request insight changes', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
     startRequestInsight({ requestId: 'req_2' })
     const listener = jest.fn()
     const unsubscribe = subscribeRequestInsights(listener)
@@ -187,15 +261,16 @@ describe('request insights', () => {
   })
 
   it('imports a worker span batch with the main-thread identity', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-    startRequestInsight({ requestId: 'instant_1', kind: 'instant-insights' })
+    startRequestInsight({
+      requestId: 'instant_1',
+      parentRequestId: 'req_1',
+    })
     const listener = jest.fn()
     const unsubscribe = subscribeRequestInsights(listener)
 
     importRequestInsightSpans(
       {
         requestId: 'instant_1',
-        kind: 'instant-insights',
         htmlRequestId: 'html_1',
         url: '/dashboard',
       },
@@ -204,6 +279,7 @@ describe('request insights', () => {
         spans: [
           {
             name: 'worker root',
+            category: 'application',
             timestamp: 1,
             traceId: 'worker-trace',
             spanId: 'worker-root',
@@ -211,6 +287,7 @@ describe('request insights', () => {
           },
           {
             name: 'worker child',
+            category: 'application',
             timestamp: 2,
             traceId: 'worker-trace',
             spanId: 'worker-child',
@@ -222,6 +299,7 @@ describe('request insights', () => {
           },
           {
             name: 'worker orphan',
+            category: 'application',
             timestamp: 3,
             traceId: 'worker-trace',
             spanId: 'worker-orphan',
@@ -247,6 +325,7 @@ describe('request insights', () => {
     expect(request).toEqual(
       expect.objectContaining({
         requestId: 'instant_1',
+        parentRequestId: 'req_1',
         kind: 'instant-insights',
         htmlRequestId: 'html_1',
         url: '/dashboard',
@@ -280,7 +359,6 @@ describe('request insights', () => {
   })
 
   it('uses the HTTP request span as the end-to-end request timing', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
     startRequestInsight({ requestId: 'req_timing' })
 
     recordSpan({
@@ -314,7 +392,6 @@ describe('request insights', () => {
   it.each([false, true])(
     'includes both Proxy and page passes in request timing (reverse delivery: %s)',
     (reverse) => {
-      process.env.__NEXT_REQUEST_INSIGHTS = 'true'
       startRequestInsight({ requestId: 'req_proxy_timing' })
 
       const passes = [
@@ -336,12 +413,8 @@ describe('request insights', () => {
     }
   )
 
-  it('waits for explicit outer completion after middleware and final routing', async () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+  it('waits for explicit outer completion after middleware and final routing', () => {
     startRequestInsight({ requestId: 'middleware-route' })
-    const distDir = await mkdtemp(path.join(tmpdir(), 'request-insights-'))
-    await initializeRequestInsightsJournal(distDir)
-    configureJournalProvider(distDir)
 
     recordSpan({
       name: 'middleware request',
@@ -353,9 +426,6 @@ describe('request insights', () => {
       },
     })
     expect(getRequestInsightsSnapshot().requests[0].completedAt).toBeUndefined()
-    await expect(
-      readRequestInsightsJournal(distDir, { requestId: 'middleware-route' })
-    ).resolves.toEqual([])
 
     recordSpan({
       name: 'final route handler',
@@ -366,24 +436,18 @@ describe('request insights', () => {
     completeRequestInsight({ requestId: 'middleware-route' })
     completeRequestInsight({ requestId: 'middleware-route' })
 
-    await expect(
-      readRequestInsightsJournal(distDir, { requestId: 'middleware-route' })
-    ).resolves.toEqual([
+    expect(getRequestInsightsSnapshot().requests[0]).toEqual(
       expect.objectContaining({
         completedAt: expect.any(Number),
         spans: [
           expect.objectContaining({ name: 'middleware request' }),
           expect.objectContaining({ name: 'final route handler' }),
         ],
-      }),
-    ])
-
-    await resetRequestInsightsJournalForTest()
-    await rm(distDir, { recursive: true, force: true })
+      })
+    )
   })
 
   it('keeps active requests until they finish before applying the completed request limit', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
     startRequestInsight({ requestId: 'long-running' })
 
     recordSpan({
@@ -393,7 +457,7 @@ describe('request insights', () => {
       durationMs: 1,
     })
 
-    for (let index = 0; index < 101; index++) {
+    for (let index = 0; index < 501; index++) {
       startRequestInsight({ requestId: `completed-${index}` })
       recordSpan({
         name: `GET /completed/${index}`,
@@ -425,7 +489,7 @@ describe('request insights', () => {
     completeRequestInsight({ requestId: 'long-running' })
 
     const snapshot = getRequestInsightsSnapshot()
-    expect(snapshot.requests).toHaveLength(100)
+    expect(snapshot.requests).toHaveLength(500)
     expect(
       snapshot.requests
         .find((request) => request.requestId === 'long-running')
@@ -433,8 +497,46 @@ describe('request insights', () => {
     ).toEqual(['long-running work', 'GET /long-running'])
   })
 
+  it('retains the latest RSC and HTML page requests within the completed limit', () => {
+    for (const [requestId, isRsc] of [
+      ['page', false],
+      ['rsc', true],
+    ] as const) {
+      startRequestInsight({ requestId })
+      recordSpan({
+        name: requestId,
+        requestId,
+        startTime: 1,
+        durationMs: 1,
+        attributes: {
+          'next.span_type': 'BaseServer.handleRequest',
+          'next.rsc': isRsc,
+        },
+      })
+      completeRequestInsight({ requestId })
+    }
+
+    for (let index = 0; index < MAX_LIVE_COMPLETED_REQUEST_INSIGHTS; index++) {
+      const requestId = `api-${index}`
+      startRequestInsight({ requestId })
+      recordSpan({
+        name: requestId,
+        requestId,
+        startTime: index + 2,
+        durationMs: 1,
+      })
+      completeRequestInsight({ requestId })
+    }
+
+    const requests = getRequestInsightsSnapshot().requests
+    expect(requests).toHaveLength(MAX_LIVE_COMPLETED_REQUEST_INSIGHTS)
+    expect(requests.map(({ requestId }) => requestId)).toEqual(
+      expect.arrayContaining(['page', 'rsc', 'api-499'])
+    )
+    expect(requests.some(({ requestId }) => requestId === 'api-0')).toBe(false)
+  })
+
   it('closes an untraced request without reopening it when its identity is reused', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
     const identity = resolveRequestInsightsIdentity({
       previousIdentity: undefined,
       requestIdHeader: undefined,
@@ -464,10 +566,12 @@ describe('request insights', () => {
   it.each(['request', 'instant-insights'] as const)(
     'keeps an active %s eligible for its first span across completed request eviction',
     (kind) => {
-      process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-      startRequestInsight({ requestId: 'waiting', kind })
+      startRequestInsight({
+        requestId: 'waiting',
+        parentRequestId: kind === 'instant-insights' ? 'parent' : undefined,
+      })
       expect(getRequestInsightsSnapshot().requests).toEqual([])
-      for (let i = 0; i < 101; i++) {
+      for (let i = 0; i <= MAX_LIVE_COMPLETED_REQUEST_INSIGHTS; i++) {
         const identity = { requestId: `completed-${i}` }
         startRequestInsight(identity)
         recordSpan({ name: 'GET /', requestId: identity.requestId })
@@ -477,9 +581,10 @@ describe('request insights', () => {
       recordSpan({
         name: 'first span',
         requestId: 'waiting',
-        requestInsightKind: kind,
       })
-      expect(getRequestInsightsSnapshot().requests).toHaveLength(101)
+      expect(getRequestInsightsSnapshot().requests).toHaveLength(
+        MAX_LIVE_COMPLETED_REQUEST_INSIGHTS + 1
+      )
       expect(getRequestInsightsSnapshot().requests.at(-1)).toMatchObject({
         requestId: 'waiting',
         kind,
@@ -489,12 +594,13 @@ describe('request insights', () => {
   )
 
   it('does not restart a completed Instant Insights lifetime on a repeated start', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-    const identity = { requestId: 'instant', kind: 'instant-insights' as const }
+    const identity = {
+      requestId: 'instant',
+      parentRequestId: 'parent',
+    }
     const span = {
       name: 'Instant Insights',
       requestId: identity.requestId,
-      requestInsightKind: identity.kind,
       durationMs: 1,
       attributes: { 'next.span_type': 'AppRender.instantInsights' },
     }
@@ -503,7 +609,7 @@ describe('request insights', () => {
     startRequestInsight(identity)
     recordSpan(span)
 
-    for (let i = 0; i < 101; i++) {
+    for (let i = 0; i <= MAX_LIVE_COMPLETED_REQUEST_INSIGHTS; i++) {
       const completed = { requestId: `completed-${i}` }
       startRequestInsight(completed)
       recordSpan({ name: 'GET /', requestId: completed.requestId })
@@ -512,7 +618,6 @@ describe('request insights', () => {
     recordSpan({
       name: 'late Instant work',
       requestId: identity.requestId,
-      requestInsightKind: identity.kind,
     })
     expect(
       getRequestInsightsSnapshot().requests.some(
@@ -524,9 +629,11 @@ describe('request insights', () => {
   it.each(['disabled', 'production'])(
     'does not register new identities when recording is %s',
     (mode) => {
-      process.env.__NEXT_REQUEST_INSIGHTS =
-        mode === 'disabled' ? 'false' : 'true'
-      if (mode === 'production') delete process.env.__NEXT_DEV_SERVER
+      if (mode === 'disabled') {
+        process.env.__NEXT_REQUEST_INSIGHTS = 'false'
+      } else {
+        delete process.env.__NEXT_DEV_SERVER
+      }
       const identity = resolveRequestInsightsIdentity({
         previousIdentity: undefined,
         requestIdHeader: undefined,
@@ -534,549 +641,23 @@ describe('request insights', () => {
         url: '/',
         createRequestId: () => 'not-recorded',
       })
-      startRequestInsight({ ...identity, kind: 'instant-insights' })
+      startRequestInsight({
+        requestId: 'not-recorded-instant',
+        parentRequestId: identity.requestId,
+      })
 
-      process.env.__NEXT_DEV_SERVER = '1'
+      process.env.__NEXT_DEV_SERVER = 'true'
       process.env.__NEXT_REQUEST_INSIGHTS = 'true'
       recordSpan({ name: 'request span', requestId: identity.requestId })
       recordSpan({
         name: 'Instant span',
-        requestId: identity.requestId,
-        requestInsightKind: 'instant-insights',
+        requestId: 'not-recorded-instant',
       })
       expect(getRequestInsightsSnapshot().requests).toEqual([])
     }
   )
 
-  it('journals a completed request once with its full sanitized trace', async () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-    startRequestInsight({ requestId: 'journaled' })
-    const distDir = await mkdtemp(path.join(tmpdir(), 'request-insights-'))
-    await initializeRequestInsightsJournal(distDir)
-    configureJournalProvider(distDir)
-
-    recordSpan({
-      name: 'render route',
-      requestId: 'journaled',
-      htmlRequestId: 'document',
-      startTime: 100,
-      durationMs: 20,
-    })
-    expect(
-      await readRequestInsightsJournal(distDir, { requestId: 'journaled' })
-    ).toEqual([])
-
-    recordSpan({
-      name: 'GET /journaled',
-      requestId: 'journaled',
-      htmlRequestId: 'document',
-      startTime: 90,
-      durationMs: 40,
-      status: 'ok',
-      attributes: {
-        'next.span_type': 'BaseServer.handleRequest',
-      },
-    })
-    completeRequestInsight({
-      requestId: 'journaled',
-      htmlRequestId: 'document',
-    })
-
-    clearRequestInsightsForTest()
-    expect(
-      await readRequestInsightsJournal(distDir, { requestId: 'journaled' })
-    ).toEqual([
-      expect.objectContaining({
-        requestId: 'journaled',
-        htmlRequestId: 'document',
-        completedAt: expect.any(Number),
-        spans: [
-          expect.objectContaining({ name: 'render route' }),
-          expect.objectContaining({ name: 'GET /journaled' }),
-        ],
-      }),
-    ])
-
-    await resetRequestInsightsJournalForTest()
-    await rm(distDir, { recursive: true, force: true })
-  })
-
-  it.each([false, true])(
-    'retains late spans and fetches without reopening a completed request, archived: %s',
-    async (archive) => {
-      process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-      startRequestInsight({ requestId: 'late' })
-      const distDir = await mkdtemp(path.join(tmpdir(), 'request-insights-'))
-      await initializeRequestInsightsJournal(distDir)
-      configureJournalProvider(distDir)
-      recordSpan({
-        name: 'render route',
-        requestId: 'late',
-        startTime: 100,
-        durationMs: 20,
-      })
-      completeRequestInsight({ requestId: 'late' })
-      if (archive) {
-        for (let i = 0; i < 100; i++) {
-          startRequestInsight({ requestId: `other-${i}` })
-          recordSpan({ name: 'GET /', requestId: `other-${i}` })
-          completeRequestInsight({ requestId: `other-${i}` })
-        }
-      }
-      const fetch = {
-        url: 'https://example.com/data?token=secret',
-        index: 1,
-        startTime: 90,
-        durationMs: 100,
-        cacheStatus: 'miss',
-      }
-      recordRequestInsightFetch({ requestId: 'late' }, fetch)
-      recordSpan({
-        name: 'fetch',
-        requestId: 'late',
-        startTime: fetch.startTime,
-        durationMs: fetch.durationMs,
-        status: 'error',
-        attributes: {
-          'next.span_type': 'AppRender.fetch',
-          'http.url': fetch.url,
-          'http.status_code': 500,
-          'next.fetch.idx': fetch.index,
-          'next.fetch.cache_status': 'miss',
-        },
-      })
-      recordRequestInsightFetch({ requestId: 'late' }, fetch)
-      recordSpan({
-        name: 'GET /',
-        requestId: 'late',
-        startTime: 100,
-        durationMs: 20,
-        status: 'ok',
-        attributes: {
-          'next.span_type': 'BaseServer.handleRequest',
-          'http.status_code': 200,
-          'next.rsc': false,
-        },
-      })
-      const [stored] = await readRequestInsightsJournal(distDir, {
-        requestId: 'late',
-      })
-      expect(stored).toMatchObject({
-        startTime: 100,
-        durationMs: 20,
-        status: 'error',
-        spans: [
-          expect.any(Object),
-          expect.objectContaining({
-            name: 'fetch https://example.com/data?query=redacted',
-          }),
-          expect.objectContaining({ name: 'GET /' }),
-        ],
-        fetches: [
-          expect.objectContaining({
-            url: 'https://example.com/data?query=redacted',
-            index: 1,
-          }),
-        ],
-      })
-      const summary = (
-        await getRequestInsightsHistory(distDir, { limit: 200 })
-      ).requests.find((request) => request.requestId === 'late')
-      expect(summary).toMatchObject({
-        spanCount: 3,
-        fetchCount: 1,
-        statusCode: 200,
-        isRsc: false,
-        hasError: true,
-        cacheStatuses: ['miss'],
-        startTime: 100,
-        durationMs: 20,
-      })
-      expect(
-        getRequestInsightsSnapshot().requests.some(
-          (request) => request.requestId === 'late'
-        )
-      ).toBe(!archive)
-      await resetRequestInsightsJournalForTest()
-      await rm(distDir, { recursive: true, force: true })
-    }
-  )
-
-  it.each(['span', 'fetch'] as const)(
-    'does not recreate a discarded request from a late %s after journal rotation',
-    async (update) => {
-      process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-      const distDir = await mkdtemp(path.join(tmpdir(), 'request-insights-'))
-      await initializeRequestInsightsJournal(distDir)
-      configureJournalProvider(distDir)
-
-      function complete(requestId: string) {
-        const identity = resolveRequestInsightsIdentity({
-          previousIdentity: undefined,
-          requestIdHeader: undefined,
-          htmlRequestIdHeader: undefined,
-          url: '/',
-          createRequestId: () => requestId,
-        })
-        recordSpan({ name: 'original', requestId })
-        completeRequestInsight(identity)
-      }
-
-      try {
-        complete('discarded')
-        for (let i = 0; i < 101; i++) complete(`newer-${i}`)
-        expect(
-          getRequestInsightsSnapshot().requests.some(
-            (request) => request.requestId === 'discarded'
-          )
-        ).toBe(false)
-        expect(
-          await readRequestInsightsJournal(distDir, {
-            requestId: 'discarded',
-          })
-        ).toHaveLength(1)
-
-        const fs = require('fs/promises') as typeof import('fs/promises')
-        const currentStat = await fs.stat(
-          path.join(distDir, 'request-insights.ndjson')
-        )
-        const stat = jest.spyOn(fs, 'stat')
-        stat.mockResolvedValueOnce({ ...currentStat, size: 50 * 1024 * 1024 })
-        try {
-          await configureRequestInsightsJournal(distDir)
-        } finally {
-          stat.mockRestore()
-        }
-        complete('rotating')
-        expect(
-          await readRequestInsightsJournal(distDir, {
-            requestId: 'discarded',
-          })
-        ).toHaveLength(0)
-
-        if (update === 'span') {
-          recordSpan({ name: 'late work', requestId: 'discarded' })
-        } else {
-          recordRequestInsightFetch(
-            { requestId: 'discarded' },
-            { url: 'https://example.com/data' }
-          )
-        }
-        expect(
-          getRequestInsightsSnapshot().requests.some(
-            (request) => request.requestId === 'discarded'
-          )
-        ).toBe(false)
-      } finally {
-        await resetRequestInsightsJournalForTest()
-        await rm(distDir, { recursive: true, force: true })
-      }
-    }
-  )
-
-  it('writes late spans without serializing previously stored spans again', async () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-    startRequestInsight({ requestId: 'delta' })
-    const distDir = await mkdtemp(path.join(tmpdir(), 'request-insights-'))
-    await initializeRequestInsightsJournal(distDir)
-    configureJournalProvider(distDir)
-    recordSpan({ name: 'render', requestId: 'delta' })
-    const request = getRequestInsightsSnapshot().requests[0]
-    const original = { ...request.spans[0] }
-    const serialize = jest.fn(() => original)
-    Object.defineProperty(request.spans[0], 'toJSON', { value: serialize })
-    completeRequestInsight({ requestId: 'delta' })
-    await getRequestInsightsHistory(distDir)
-    serialize.mockClear()
-    for (let i = 0; i < 10; i++) {
-      recordSpan({ name: 'late work', requestId: 'delta' })
-    }
-    expect(
-      (await readRequestInsightsJournal(distDir, { requestId: 'delta' }))[0]
-        .spans
-    ).toHaveLength(11)
-    expect(
-      (await getRequestInsightsHistory(distDir)).requests[0].spanCount
-    ).toBe(11)
-    expect(serialize).not.toHaveBeenCalled()
-    await resetRequestInsightsJournalForTest()
-    await rm(distDir, { recursive: true, force: true })
-  })
-
-  it('batches completed requests without moving them across a late update', async () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-    const distDir = await mkdtemp(
-      path.join(tmpdir(), 'request-insights-batch-')
-    )
-    await initializeRequestInsightsJournal(distDir)
-    configureJournalProvider(distDir)
-    const fs = require('fs/promises') as typeof import('fs/promises')
-    const append = jest.spyOn(fs, 'appendFile')
-    try {
-      for (let i = 0; i < 8; i++) {
-        const identity = { requestId: `batch-${i}` }
-        startRequestInsight(identity)
-        recordSpan({ name: 'render', requestId: identity.requestId })
-        completeRequestInsight(identity)
-      }
-      recordSpan({ name: 'late work', requestId: 'batch-0' })
-      startRequestInsight({ requestId: 'last' })
-      recordSpan({ name: 'render', requestId: 'last' })
-      completeRequestInsight({ requestId: 'last' })
-      await closeRequestInsightsJournal()
-
-      expect(append).toHaveBeenCalledTimes(3)
-      const records = (
-        await readFile(path.join(distDir, 'request-insights.ndjson'), 'utf8')
-      )
-        .trim()
-        .split('\n')
-        .map((line) => JSON.parse(line))
-      expect(records.map((record) => record.request.requestId)).toEqual([
-        ...Array.from({ length: 8 }, (_, i) => `batch-${i}`),
-        'batch-0',
-        'last',
-      ])
-      expect(
-        (await readRequestInsightsJournal(distDir, { requestId: 'batch-0' }))[0]
-          .spans
-      ).toHaveLength(2)
-    } finally {
-      append.mockRestore()
-      await resetRequestInsightsJournalForTest()
-      await rm(distDir, { recursive: true, force: true })
-    }
-  })
-
-  it('rotates between records inside a completed-request batch', async () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-    startRequestInsight({ requestId: 'seed' })
-    recordSpan({ name: 'render', requestId: 'seed' })
-    const request = getRequestInsightsSnapshot().requests[0]
-    const records = ['one', 'two', 'tri'].map((requestId) => ({
-      ...request,
-      requestId,
-    }))
-    const firstLineBytes = Buffer.byteLength(
-      JSON.stringify({ version: 1, request: records[0] }) + '\n'
-    )
-    const distDir = await mkdtemp(
-      path.join(tmpdir(), 'request-insights-batch-')
-    )
-    const fs = require('fs/promises') as typeof import('fs/promises')
-    await initializeRequestInsightsJournal(distDir)
-    const currentStat = await fs.stat(
-      path.join(distDir, 'request-insights.ndjson')
-    )
-    const stat = jest.spyOn(fs, 'stat').mockResolvedValueOnce({
-      ...currentStat,
-      size: 50 * 1024 * 1024 - firstLineBytes,
-    })
-    try {
-      await configureRequestInsightsJournal(distDir)
-      stat.mockRestore()
-      for (const record of records) appendRequestInsightToJournal(record)
-
-      const history = await getRequestInsightsHistory(distDir)
-      expect(history.truncated).toBe(true)
-      expect(history.requests.map((entry) => entry.requestId)).toEqual([
-        'tri',
-        'two',
-      ])
-      expect(
-        (await readRequestInsightsJournal(distDir)).map(
-          (entry) => entry.requestId
-        )
-      ).toEqual(['two', 'tri'])
-    } finally {
-      stat.mockRestore()
-      await resetRequestInsightsJournalForTest()
-      await rm(distDir, { recursive: true, force: true })
-    }
-  })
-
-  it.each([false, true])(
-    'keeps a complete request when a late update rotates the journal, archived: %s',
-    async (archive) => {
-      process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-      startRequestInsight({ requestId: 'rotated' })
-      const distDir = await mkdtemp(path.join(tmpdir(), 'request-insights-'))
-      await initializeRequestInsightsJournal(distDir)
-      configureJournalProvider(distDir)
-      recordSpan({ name: 'original', requestId: 'rotated' })
-      completeRequestInsight({ requestId: 'rotated' })
-      await getRequestInsightsHistory(distDir)
-      if (archive) clearRequestInsightsForTest()
-
-      const fs = require('fs/promises') as typeof import('fs/promises')
-      const currentStat = await fs.stat(
-        path.join(distDir, 'request-insights.ndjson')
-      )
-      const stat = jest.spyOn(fs, 'stat')
-      stat.mockResolvedValueOnce({ ...currentStat, size: 50 * 1024 * 1024 })
-      try {
-        await configureRequestInsightsJournal(distDir)
-      } finally {
-        stat.mockRestore()
-      }
-      recordSpan({ name: 'late one', requestId: 'rotated' })
-      recordSpan({ name: 'late two', requestId: 'rotated' })
-      const [stored] = await readRequestInsightsJournal(distDir, {
-        requestId: 'rotated',
-      })
-      expect(stored.spans.map((span) => span.name)).toEqual([
-        'original',
-        'late one',
-        'late two',
-      ])
-      const history = await getRequestInsightsHistory(distDir)
-      expect(history.truncated).toBe(true)
-      expect(history.requests).toHaveLength(1)
-      expect(history.requests[0].spanCount).toBe(3)
-      await resetRequestInsightsJournalForTest()
-      await rm(distDir, { recursive: true, force: true })
-    }
-  )
-
-  it('closes the journal idempotently and flushes pending appends', async () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-    startRequestInsight({ requestId: 'flushed' })
-    const distDir = await mkdtemp(path.join(tmpdir(), 'request-insights-'))
-    await initializeRequestInsightsJournal(distDir)
-    configureJournalProvider(distDir)
-
-    recordSpan({
-      name: 'GET /flushed',
-      requestId: 'flushed',
-      htmlRequestId: 'document',
-      startTime: 1,
-      durationMs: 2,
-      attributes: {
-        'next.span_type': 'BaseServer.handleRequest',
-      },
-    })
-    completeRequestInsight({
-      requestId: 'flushed',
-      htmlRequestId: 'document',
-    })
-    await closeRequestInsightsJournal()
-
-    await expect(
-      readRequestInsightsJournal(distDir, { requestId: 'flushed' })
-    ).resolves.toEqual([
-      expect.objectContaining({
-        requestId: 'flushed',
-        completedAt: expect.any(Number),
-      }),
-    ])
-
-    await expect(closeRequestInsightsJournal()).resolves.toBeUndefined()
-    await rm(distDir, { recursive: true, force: true })
-  })
-
-  it('resets session history on initialization and stores the journal directly in distDir', async () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-    startRequestInsight({ requestId: 'history' })
-    const distDir = await mkdtemp(path.join(tmpdir(), 'request-insights-'))
-    await initializeRequestInsightsJournal(distDir)
-    configureJournalProvider(distDir)
-
-    recordSpan({
-      name: 'GET /history',
-      requestId: 'history',
-      startTime: 1,
-      durationMs: 2,
-    })
-    completeRequestInsight({ requestId: 'history' })
-
-    await expect(getRequestInsightsHistory(distDir)).resolves.toEqual(
-      expect.objectContaining({
-        requests: [expect.objectContaining({ requestId: 'history' })],
-      })
-    )
-    expect(
-      await readFile(path.join(distDir, 'request-insights.ndjson'), 'utf8')
-    ).toContain('"requestId":"history"')
-
-    await initializeRequestInsightsJournal(distDir)
-    await expect(getRequestInsightsHistory(distDir)).resolves.toEqual(
-      expect.objectContaining({ requests: [] })
-    )
-    await resetRequestInsightsJournalForTest()
-    await rm(distDir, { recursive: true, force: true })
-  })
-
-  it('pages session summaries with a stable cursor and rejects an old session cursor', async () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-    const distDir = await mkdtemp(path.join(tmpdir(), 'request-insights-'))
-    await initializeRequestInsightsJournal(distDir)
-    configureJournalProvider(distDir)
-
-    for (let index = 0; index < 3; index++) {
-      startRequestInsight({ requestId: `history-${index}` })
-      recordSpan({
-        name: `GET /history/${index}`,
-        requestId: `history-${index}`,
-        startTime: index,
-        durationMs: 1,
-      })
-      completeRequestInsight({ requestId: `history-${index}` })
-    }
-
-    const firstPage = await getRequestInsightsHistory(distDir, { limit: 2 })
-    expect(firstPage.requests.map((request) => request.requestId)).toEqual([
-      'history-2',
-      'history-1',
-    ])
-    expect(firstPage.nextCursor).toEqual(expect.any(String))
-
-    const secondPage = await getRequestInsightsHistory(distDir, {
-      cursor: firstPage.nextCursor,
-      limit: 2,
-    })
-    expect(secondPage.requests.map((request) => request.requestId)).toEqual([
-      'history-0',
-    ])
-
-    await expect(
-      getRequestInsightsHistory(distDir, {
-        filters: ['source:api'],
-        liveRequestKeys: [
-          'request:history-0',
-          'request:history-0',
-          'request:missing',
-        ],
-      })
-    ).resolves.toMatchObject({
-      requests: [],
-      liveRequestOverlaps: [
-        expect.objectContaining({ requestId: 'history-0' }),
-      ],
-    })
-    await expect(
-      getRequestInsightsHistory(distDir, {
-        liveRequestKeys: Array(MAX_LIVE_COMPLETED_REQUEST_INSIGHTS + 1).fill(
-          'request:history-0'
-        ),
-      })
-    ).rejects.toThrow('Too many live Request Insights keys')
-
-    await initializeRequestInsightsJournal(distDir)
-    await expect(
-      getRequestInsightsHistory(distDir, {
-        cursor: firstPage.nextCursor,
-      })
-    ).rejects.toMatchObject({
-      name: 'StaleRequestInsightsHistoryCursorError',
-    })
-    expect(new StaleRequestInsightsHistoryCursorError()).toBeInstanceOf(Error)
-
-    await resetRequestInsightsJournalForTest()
-    await rm(distDir, { recursive: true, force: true })
-  })
-
   it('classifies framework request sources without letting the root span erase a specific source', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
     startRequestInsight({ requestId: 'req_source' })
 
     recordSpan({
@@ -1099,12 +680,25 @@ describe('request insights', () => {
     )
   })
 
+  it('does not classify an Instant Insights render by the spans it renders', () => {
+    startRequestInsight({ requestId: 'instant_source', parentRequestId: 'req' })
+
+    recordSpan({
+      name: 'render route',
+      requestId: 'instant_source',
+      attributes: {
+        'next.span_type': 'AppRouteRouteHandlers.runHandler',
+      },
+    })
+
+    expect(getRequestInsightsSnapshot().requests[0].source).toBeUndefined()
+  })
+
   it.each([
     ['Node.runHandler', 'pages-api'],
     ['NextNodeServer.imageOptimizer', 'image'],
     ['Middleware.execute', 'proxy'],
   ] as const)('classifies %s spans as %s requests', (spanType, source) => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
     startRequestInsight({ requestId: `req_${source}` })
 
     recordSpan({
@@ -1121,8 +715,7 @@ describe('request insights', () => {
   })
 
   it('records an authoritative static asset source after tracing starts', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-    const identity: Parameters<typeof recordRequestInsightSource>[0] = {
+    const identity = {
       requestId: 'req_asset',
     }
     startRequestInsight(identity)
@@ -1136,15 +729,13 @@ describe('request insights', () => {
     })
     recordRequestInsightSource(identity, 'asset')
 
-    expect(identity.source).toBeUndefined()
+    expect(identity).toEqual({ requestId: 'req_asset' })
     expect(getRequestInsightsSnapshot().requests[0]).toEqual(
       expect.objectContaining({ source: 'asset' })
     )
   })
 
   it('does not create a request only because a source was recorded', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-
     startRequestInsight({ requestId: 'untraced-asset' })
     recordRequestInsightSource({ requestId: 'untraced-asset' }, 'asset')
 
@@ -1152,7 +743,6 @@ describe('request insights', () => {
   })
 
   it('does not classify the middleware pass as a page before an App Route runs', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
     const identity = {
       requestId: 'middleware-app-route',
       source: 'proxy' as const,
@@ -1213,7 +803,6 @@ describe('request insights', () => {
   })
 
   it('classifies the route pass as a page after middleware completes', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
     const identity = {
       requestId: 'middleware-page',
       source: 'proxy' as 'proxy' | undefined,
@@ -1257,84 +846,7 @@ describe('request insights', () => {
     ])
   })
 
-  it('keeps request and Instant Insights data separate for the same request ID', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
-    startRequestInsight({ requestId: 'req_shared' })
-    startRequestInsight({ requestId: 'req_shared', kind: 'instant-insights' })
-    const listener = jest.fn()
-    const unsubscribe = subscribeRequestInsights(listener)
-
-    recordSpan({
-      name: 'GET /dashboard',
-      requestId: 'req_shared',
-      htmlRequestId: 'html_shared',
-      route: '/dashboard',
-      startTime: 100,
-      durationMs: 40,
-      status: 'ok',
-      attributes: {
-        'next.span_type': 'BaseServer.handleRequest',
-      },
-    })
-    recordSpan({
-      name: 'Instant Insights',
-      requestId: 'req_shared',
-      requestInsightKind: 'instant-insights',
-      htmlRequestId: 'html_shared',
-      route: '/dashboard',
-      startTime: 150,
-      durationMs: 75,
-      status: 'ok',
-      attributes: {
-        'next.span_type': 'AppRender.instantInsights',
-      },
-    })
-    recordRequestInsightFetch(
-      {
-        requestId: 'req_shared',
-        kind: 'instant-insights',
-        htmlRequestId: 'html_shared',
-        route: '/dashboard',
-      },
-      {
-        url: 'https://example.com/validation-data',
-        startTime: 175,
-        durationMs: 10,
-      }
-    )
-
-    expect(getRequestInsightsSnapshot().requests).toEqual([
-      expect.objectContaining({
-        requestId: 'req_shared',
-        kind: 'request',
-        startTime: 100,
-        durationMs: 40,
-        fetches: [],
-      }),
-      expect.objectContaining({
-        requestId: 'req_shared',
-        kind: 'instant-insights',
-        startTime: 150,
-        durationMs: 75,
-        fetches: [
-          expect.objectContaining({
-            url: 'https://example.com/validation-data',
-          }),
-        ],
-      }),
-    ])
-    expect(listener).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: 'request' })
-    )
-    expect(listener).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: 'instant-insights' })
-    )
-
-    unsubscribe()
-  })
-
   it('does not treat aggregate client component loading as a trace span', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
     startRequestInsight({ requestId: 'req_client_loading' })
 
     recordSpan({
@@ -1351,7 +863,6 @@ describe('request insights', () => {
   })
 
   it('records request fetch metrics when the OTel fetch span does not complete locally', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
     startRequestInsight({ requestId: 'req_3' })
     recordRequestInsightFetch(
       {
@@ -1391,7 +902,6 @@ describe('request insights', () => {
   })
 
   it('redacts sensitive request insight payload fields', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
     startRequestInsight({ requestId: 'req_4' })
 
     const secret = 'Q2_SECRET_SENTINEL'
@@ -1484,9 +994,76 @@ describe('request insights', () => {
     expect(JSON.stringify(getRequestInsightsSnapshot())).not.toContain(secret)
   })
 
-  it('only exposes bounded URLs without query payloads', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+  it('drops URL credentials and query strings from OpenTelemetry spans', () => {
+    process.env.__NEXT_DEV_SERVER = 'true'
+    startRequestInsight({ requestId: 'req_otel_urls' })
+    const url = 'https://user:pass@api.example.com/v1?api_key=secret'
 
+    recordStoreSpan({
+      category: 'opentelemetry',
+      name: `fetch GET ${url}`,
+      requestId: 'req_otel_urls',
+      startTime: 100,
+      durationMs: 5,
+      attributes: {
+        'url.full': url,
+        'url.query': 'api_key=secret',
+        'http.target': '/v1?api_key=secret',
+        'db.statement': 'SELECT * FROM users WHERE id = ?',
+      },
+      events: [
+        {
+          name: `request ${url}`,
+          timestamp: 101,
+          attributes: { 'url.full': url, 'url.query': 'api_key=secret' },
+        },
+      ],
+      links: [
+        {
+          traceId: 'linked_trace',
+          spanId: 'linked_span',
+          attributes: { 'http.target': '/v1?api_key=secret', urls: [url] },
+        },
+      ],
+      error: { type: 'FetchError', message: `failed ${url}` },
+    })
+
+    const snapshot = getRequestInsightsSnapshot()
+    expect(snapshot.requests[0].spans[0]).toMatchObject({
+      name: 'fetch GET https://api.example.com/v1?query=redacted',
+      attributes: {
+        'url.full': 'https://api.example.com/v1?query=redacted',
+        'url.query': 'redacted',
+        'http.target': '/v1?query=redacted',
+        'db.statement': 'SELECT * FROM users WHERE id = ?',
+      },
+      events: [
+        {
+          name: 'request https://api.example.com/v1?query=redacted',
+          attributes: {
+            'url.full': 'https://api.example.com/v1?query=redacted',
+            'url.query': 'redacted',
+          },
+        },
+      ],
+      links: [
+        {
+          attributes: {
+            'http.target': '/v1?query=redacted',
+            urls: ['https://api.example.com/v1?query=redacted'],
+          },
+        },
+      ],
+      error: {
+        type: 'FetchError',
+        message: 'failed https://api.example.com/v1?query=redacted',
+      },
+    })
+    expect(JSON.stringify(snapshot)).not.toContain('api_key=secret')
+    expect(JSON.stringify(snapshot)).not.toContain('user:pass')
+  })
+
+  it('only exposes bounded URLs without query payloads', () => {
     const cases = [
       {
         requestId: 'relative',
@@ -1568,13 +1145,3 @@ describe('request insights', () => {
     ).not.toContain('sk_live_SENTINEL')
   })
 })
-
-function configureJournalProvider(distDir: string): void {
-  configureRequestInsightsHistoryProvider({
-    append: appendRequestInsightToJournal,
-    appendUpdate: appendRequestInsightUpdateToJournal,
-    appendArchivedUpdate: appendArchivedRequestInsightUpdateToJournal,
-    getHistory: (query) => getRequestInsightsHistory(distDir, query),
-    read: (query) => readRequestInsightsJournal(distDir, query),
-  })
-}

@@ -12,11 +12,10 @@ use bincode::{
     Decode, Encode,
     de::Decoder,
     enc::Encoder,
-    error::{DecodeError, EncodeError, IntegerType},
+    error::{DecodeError, EncodeError},
     impl_borrow_decode,
 };
 use serde::{Deserialize, Serialize};
-use turbo_bincode::fixed_width;
 
 use crate::{
     ReadCellOptions, ReadConsistency, ReadOutputOptions, TaskId, TaskPersistence, TraitTypeId,
@@ -43,27 +42,28 @@ use crate::{
 /// bits 21..=0  (22 bits): cell index
 /// ```
 /// Because the `ValueTypeId` is always `>= 1`, the type is trivially non-zero
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+///
+/// Ordered by the packed value, which orders cells by value type, then by index.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct CellId(NonZeroU32);
 
 // The `ValueTypeId` occupies the high bits, so the packed word is always `>= 2^22` and a varint
 // would always take 5 bytes.
 impl Encode for CellId {
     fn encode<E: Encoder>(&self, encoder: &mut E) -> Result<(), EncodeError> {
-        fixed_width::encode_u32(encoder, self.raw())
+        self.0.encode(&mut encoder.with_fixint())
     }
 }
 
 impl<Context> Decode<Context> for CellId {
     fn decode<D: Decoder<Context = Context>>(decoder: &mut D) -> Result<Self, DecodeError> {
-        let raw = fixed_width::decode_u32(decoder)?;
-        if raw >> CELL_INDEX_BITS == 0 {
-            return Err(DecodeError::NonZeroTypeIsZero {
-                non_zero_type: IntegerType::U32,
-            });
+        let raw = NonZeroU32::decode(&mut decoder.with_fixint())?;
+        // A non-zero word can still have zero `ValueTypeId` bits, which `type_id` relies on never
+        // happening.
+        if raw.get() >> CELL_INDEX_BITS == 0 {
+            return Err(DecodeError::Other("CellId has a zero ValueTypeId"));
         }
-        // SAFETY: the type id bits are non-zero, which is all `from_raw` requires.
-        Ok(unsafe { Self::from_raw(raw) })
+        Ok(CellId(raw))
     }
 }
 
@@ -193,17 +193,13 @@ impl Serialize for RawVc {
 impl Encode for RawVc {
     fn encode<E: Encoder>(&self, encoder: &mut E) -> Result<(), EncodeError> {
         debug_assert!(!self.is_transient(), "transient RawVc must not be encoded");
-        fixed_width::encode_u64(encoder, self.bits())
+        self.bits().encode(&mut encoder.with_fixint())
     }
 }
 
 impl<Context> Decode<Context> for RawVc {
     fn decode<D: Decoder<Context = Context>>(decoder: &mut D) -> Result<Self, DecodeError> {
-        NonZeroU64::new(fixed_width::decode_u64(decoder)?)
-            .map(RawVc)
-            .ok_or(DecodeError::NonZeroTypeIsZero {
-                non_zero_type: IntegerType::U64,
-            })
+        NonZeroU64::decode(&mut decoder.with_fixint()).map(RawVc)
     }
 }
 
@@ -767,34 +763,38 @@ impl ReadRawVcFuture {
         self.map_resolve(|r| r.strongly_consistent())
     }
 
-    /// Track the value as a dependency with an key.
-    pub fn track_with_key(mut self, key: u64) -> Self {
+    /// Track the value as a dependency with a key, given as its hash (see `keyed::key_hash`).
+    pub fn track_with_key(mut self, key: u32) -> Self {
         self.read_cell_options.tracking = ReadCellTracking::Tracked {
-            key: Some(CellKey::Hash(key)),
+            key: Some(CellKey::hash(key)),
         };
         self.map_resolve(|r| r.track_with_key())
     }
 
-    /// Track the value as a [`CellKey::Provisional`] dependency of a
+    /// Track the value as a [`CellKeyKind::Provisional`] dependency of a
     /// [`Vc::keyed_reader`](crate::Vc::keyed_reader) or
     /// [`Vc::lazy_reader`](crate::Vc::lazy_reader) read. Like
     /// [`ReadRawVcFuture::track_with_key`], this also tracks the reads of task outputs while
     /// resolving the [`RawVc`].
     ///
     /// Must be called before the future is polled the first time.
+    ///
+    /// [`CellKeyKind::Provisional`]: crate::CellKeyKind::Provisional
     pub(crate) fn set_track_provisional(&mut self, id: u32) {
         let ReadRawVcState::Resolving(resolve) = &mut self.state else {
             unreachable!("set_track_provisional must be called before the cell is read");
         };
         resolve.read_output_options.tracking = ReadTracking::Tracked;
         self.read_cell_options.tracking = ReadCellTracking::Tracked {
-            key: Some(CellKey::Provisional(id)),
+            key: Some(CellKey::provisional(id)),
         };
     }
 
     /// Track the remaining reads as normal full dependencies, e.g. when a
-    /// [`CellKey::Provisional`] read is polled in a different task execution than the one that
+    /// [`CellKeyKind::Provisional`] read is polled in a different task execution than the one that
     /// allocated its id. Can be called at any time before the future completes.
+    ///
+    /// [`CellKeyKind::Provisional`]: crate::CellKeyKind::Provisional
     pub(crate) fn set_track_full(&mut self) {
         if let ReadRawVcState::Resolving(resolve) = &mut self.state {
             resolve.read_output_options.tracking = ReadTracking::Tracked;

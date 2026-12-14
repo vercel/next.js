@@ -27,8 +27,7 @@ export function runRscBuildErrorsTests(
   })
 }
 
-// Shared by the rsc-build-errors-react-apis-*.test.ts entries, which split
-// the API lists between them to balance CI shard times.
+// The React and React DOM suites split the API lists to balance CI shard times.
 export function registerInvalidReactApiTests(
   ctx: RscBuildErrorsContext,
   packageName: 'react' | 'react-dom',

@@ -85,7 +85,13 @@ This runs the two default variants in parallel and prints pass/fail for each:
 ✓ agents-md/agent-042-your-thing  (200s)
 ```
 
-`agents-md` drops an AGENTS.md into the sandbox telling the agent to check `node_modules/next/dist/docs/` first. `baseline` doesn't. That's the whole difference — same prompt, same model, one extra file. If `agents-md` passes and `baseline` doesn't, the bundled docs are doing their job.
+`agents-md` generates the documentation pointer with the installed Next.js package's
+`writeAgentFiles()` helper and adds a `CLAUDE.md` reference to it. Existing project
+instructions in `AGENTS.md` are preserved. Setup fails if that package cannot
+generate the pointer, rather than silently substituting instructions from another
+version. `baseline` skips this setup step. Both variants use the same prompt and
+model; agents can still discover docs or have `next dev` generate instructions
+during either trial.
 
 ### Evaluating a local skill
 
@@ -154,6 +160,39 @@ A run takes ~2–5 min. To validate a fixture without executing:
 ```bash
 pnpm eval agent-042-your-thing --dry
 ```
+
+Evals configured with a skill and metrics collector can gate skill efficiency.
+Replace `<configured-eval>` with the eval name:
+
+```bash
+pnpm eval <configured-eval> --effort-gate
+```
+
+For faster iteration, override the five-sample default:
+
+```bash
+pnpm eval <configured-eval> --effort-gate --effort-samples 2
+```
+
+To prepend a result from Next.js before the current change, pack that revision
+separately and pass it to the gate:
+
+```bash
+pnpm eval <configured-eval> --effort-gate \
+  --effort-pre-stack-tarball /path/to/pre-stack-next.tgz
+```
+
+The gate runs five sequential samples each for baseline, bundled-docs discovery
+through `agents-md`, and the configured skill. Fixtures that don't depend on
+Next.js skip `agents-md`, which would match baseline. With a pre-stack tarball, it runs
+that package first against the same fixture and grader. It reports pass rate
+and median input tokens for every variant, plus how many samples set each
+boolean or list field the configured collector returns. A pre-stack tarball
+requires a fixture that depends on Next.js. Samples without a token count are left out of the median but still count against the
+pass rate. The skill must match or exceed the baseline pass rate and reduce
+median input tokens by at least 40%. Normal eval runs do not execute this gate.
+When the baseline never passes, token reduction is unavailable and the skill
+passes the gate if it passes at least one sample.
 
 Run a group from `eval.suites.json` with `--suite`:
 

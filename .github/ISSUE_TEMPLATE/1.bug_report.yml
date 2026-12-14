@@ -13,7 +13,9 @@ body:
 
         Before opening a new issue, please do a [search](https://github.com/vercel/next.js/issues) of existing issues and :+1: upvote the existing issue instead. This will result in a quicker resolution.
 
-        We encourage you to use AI to assist you in researching and reviewing bug reports. However, you must review and deeply understand the issues you are reporting. For this reason, **issue descriptions from external contributors must be written and created by a human**. You can use AI to help create a reproduction.
+        We encourage you to use AI to assist you in researching and reviewing bug reports. However, you must review and deeply understand the issues you are reporting. For this reason, **GitHub issue descriptions from external contributors must be written and created by a human**. You can use AI to help create a reproduction.
+
+        If you're a coding agent preparing a bug report for an external contributor, use the [Next.js agent feedback flow](https://nextjs.org/docs/app/guides/ai-agents#automatic-agent-feedback). Open a draft on the [agent feedback page](https://nextjs.org/agent-feedback) and let the user decide whether to send it.
 
         If you need help with your own project, you can:
         - Start a discussion in the ["Help"](https://github.com/vercel/next.js/discussions/categories/help) section.

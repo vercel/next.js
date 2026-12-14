@@ -1,4 +1,4 @@
-package main
+package __NEXT_GO_PACKAGE__
 
 import (
 	"context"
@@ -6,11 +6,15 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
 
-// Each executable contains only its own route pattern, not the application route table.
+// Each route package contains only its own route pattern. Production
+// executables contain every route package and select one by its route ID, which
+// the platform, or Next.js under next start, sends in x-matched-path after
+// routing.
 const nextGoRoutePattern = "__NEXT_GO_ROUTE_PATTERN__"
 
 type nextGoParamsKey struct{}
@@ -84,24 +88,39 @@ func nextGoMatchParams(path string) (map[string][]string, bool, error) {
 	return params, true, nil
 }
 
-func nextGoHandler() http.HandlerFunc {
+// NextInternalGoHandler is called by the entrypoint that Next.js generates. It is
+// not part of the route API.
+func NextInternalGoHandler(fromNextServer bool) http.HandlerFunc {
+	// The adapter already selected the handler. Like route.ts, a static Go route
+	// can handle a rewrite even if the adapter forwards the original pathname.
+	// Dynamic handlers still need the destination pathname to resolve params.
+	requiresPathMatch := fromNextServer || slices.ContainsFunc(nextGoRouteSegments, func(segment string) bool {
+		return strings.HasPrefix(segment, "[") && strings.HasSuffix(segment, "]")
+	})
+	return nextGoHandler(requiresPathMatch)
+}
+
+func nextGoHandler(requiresPathMatch bool) http.HandlerFunc {
 	handler := nextGoRouteHandler()
 	return func(w http.ResponseWriter, r *http.Request) {
-		params, matched, err := nextGoMatchParams(r.URL.EscapedPath())
-		if err != nil {
-			http.Error(w, "Invalid route parameters", http.StatusBadRequest)
-			return
+		if requiresPathMatch {
+			params, matched, err := nextGoMatchParams(r.URL.EscapedPath())
+			if err != nil {
+				http.Error(w, "Invalid route parameters", http.StatusBadRequest)
+				return
+			}
+			if !matched {
+				http.NotFound(w, r)
+				return
+			}
+			for name, values := range params {
+				r.SetPathValue(name, strings.Join(values, "/"))
+			}
+			r = r.WithContext(context.WithValue(r.Context(), nextGoParamsKey{}, params))
 		}
-		if !matched {
-			http.NotFound(w, r)
-			return
-		}
-		// Public requests cannot provide the private self-hosted transport metadata.
+		// Handlers do not see the private transport and routing metadata.
 		r.Header.Del("x-next-internal-go-token")
-		for name, values := range params {
-			r.SetPathValue(name, strings.Join(values, "/"))
-		}
-		r = r.WithContext(context.WithValue(r.Context(), nextGoParamsKey{}, params))
+		r.Header.Del("x-matched-path")
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				fmt.Fprintln(os.Stderr, "native route panic:", recovered)

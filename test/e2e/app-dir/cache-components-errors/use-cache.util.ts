@@ -3,7 +3,16 @@ import { retry, waitForNoRedbox } from 'next-test-utils'
 import { getDeterministicOutput, getPrerenderOutput } from './utils'
 import type { CacheComponentsErrorsContext } from './shared.util'
 
-export function registerUseCacheTests(ctx: CacheComponentsErrorsContext) {
+type UseCacheTestGroup =
+  | 'request-apis'
+  | 'cache-lifetimes'
+  | 'runtime-diagnostics'
+  | 'ignore-listed'
+
+export function registerUseCacheTests(
+  ctx: CacheComponentsErrorsContext,
+  groups: readonly UseCacheTestGroup[]
+) {
   const { next, isTurbopack, isDebugPrerender, prerender } = ctx
 
   let cliOutputLength: number
@@ -11,7 +20,7 @@ export function registerUseCacheTests(ctx: CacheComponentsErrorsContext) {
     cliOutputLength = next.cliOutput.length
   })
 
-  describe('Inside `use cache`', () => {
+  const registerRequestApis = () => {
     describe('cookies', () => {
       const pathname = '/use-cache-cookies'
 
@@ -72,11 +81,11 @@ export function registerUseCacheTests(ctx: CacheComponentsErrorsContext) {
               expect(output).toMatchInlineSnapshot(`
                  "Error: Route "/use-cache-cookies": \`cookies()\` can't be read inside \`"use cache"\`. Read it outside the cached function and pass what you need as an argument.
                  Learn more: https://nextjs.org/docs/messages/next-request-in-use-cache
-                     at a (app/use-cache-cookies/page.tsx:22:11)
+                     at a (app/use-cache-cookies/page.tsx:22:18)
                    20 |   // in userland.
                    21 |   try {
                  > 22 |     await cookies()
-                      |           ^
+                      |                  ^
                    23 |   } catch {}
                    24 |
                    25 |   return null
@@ -297,11 +306,11 @@ export function registerUseCacheTests(ctx: CacheComponentsErrorsContext) {
               expect(output).toMatchInlineSnapshot(`
                  "Error: Route "/use-cache-headers": \`headers()\` can't be read inside \`"use cache"\`. Read it outside the cached function and pass what you need as an argument.
                  Learn more: https://nextjs.org/docs/messages/next-request-in-use-cache
-                     at a (app/use-cache-headers/page.tsx:21:11)
+                     at a (app/use-cache-headers/page.tsx:21:18)
                    19 |   // to ensure that this error is shown even when it's caught in userland.
                    20 |   try {
                  > 21 |     await headers()
-                      |           ^
+                      |                  ^
                    22 |   } catch {}
                    23 |
                    24 |   return null
@@ -408,11 +417,11 @@ export function registerUseCacheTests(ctx: CacheComponentsErrorsContext) {
               expect(output).toMatchInlineSnapshot(`
                  "Error: Route "/use-cache-connection": \`connection()\` can't be called inside \`"use cache"\` because cached functions may run during prerendering, without an incoming request. Call it outside the cached function.
                  Learn more: https://nextjs.org/docs/messages/next-request-in-use-cache
-                     at a (app/use-cache-connection/page.tsx:21:11)
+                     at a (app/use-cache-connection/page.tsx:21:21)
                    19 |   // here to ensure that this error is shown even when it's caught in userland.
                    20 |   try {
                  > 21 |     await connection()
-                      |           ^
+                      |                     ^
                    22 |   } catch {}
                    23 |
                    24 |   return null
@@ -460,7 +469,9 @@ export function registerUseCacheTests(ctx: CacheComponentsErrorsContext) {
         })
       }
     })
+  }
 
+  const registerCacheLifetimes = () => {
     describe('cacheLife with expire < 5 minutes', () => {
       describe('microtasky cache', () => {
         if (isNextDev) {
@@ -1254,7 +1265,9 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
         }
       })
     })
+  }
 
+  const registerRuntimeDiagnostics = () => {
     describe('reading fallback params', () => {
       if (isNextDev) {
         it('should show a redbox error', async () => {
@@ -1535,7 +1548,9 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
         })
       }
     })
+  }
 
+  const registerIgnoreListed = () => {
     describe('in ignore-listed code', () => {
       describe('cookies', () => {
         if (isNextDev) {
@@ -1944,5 +1959,18 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
         }
       })
     })
+  }
+
+  const registerGroup = {
+    'request-apis': registerRequestApis,
+    'cache-lifetimes': registerCacheLifetimes,
+    'runtime-diagnostics': registerRuntimeDiagnostics,
+    'ignore-listed': registerIgnoreListed,
+  }
+
+  describe('Inside `use cache`', () => {
+    for (const group of groups) {
+      registerGroup[group]()
+    }
   })
 }

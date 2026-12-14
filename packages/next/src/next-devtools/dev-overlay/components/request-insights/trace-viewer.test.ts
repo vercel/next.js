@@ -1,11 +1,13 @@
 import {
   REQUEST_INSIGHT_REQUEST_SPAN_TYPE,
   type RequestInsight,
+  type RequestInsightRelation,
+  type RequestInsightSource,
+  type RequestInsightSpan,
 } from '../../../shared/request-insights'
-import { summarizeRequestInsight } from '../../../shared/request-insights-summary'
 import { getRequestInsightFilterResult } from './request-filters'
 import {
-  getActiveRequestKey,
+  getActiveRequestId,
   getRequestInsightRowType,
   getRequestListEntries,
   isPageLoadRequest,
@@ -17,19 +19,43 @@ import {
   getTraceRange,
 } from './trace-viewer'
 
-function createRequest(
-  overrides: Partial<RequestInsight> = {}
-): RequestInsight {
+type SpanFixture = Omit<RequestInsightSpan, 'category'> &
+  Partial<Pick<RequestInsightSpan, 'category'>>
+
+type RequestOverrides = Partial<
+  Omit<RequestInsight, keyof RequestInsightRelation | 'spans'>
+> & { spans?: SpanFixture[] }
+
+function createRequest({
+  spans = [],
+  ...overrides
+}: RequestOverrides & { source?: RequestInsightSource } = {}): RequestInsight {
   return {
+    kind: 'request',
     requestId: 'request-1',
     source: 'unknown',
     htmlRequestId: 'html-1',
     startTime: 100,
     durationMs: 100,
     status: 'ok',
-    spans: [],
     fetches: [],
     ...overrides,
+    // In place, so tests can still assert the trace viewer leaves spans intact.
+    spans: spans.map((span) =>
+      Object.assign(span, { category: span.category ?? 'application' })
+    ),
+  }
+}
+
+function createInstantInsights(
+  parentRequestId: string,
+  overrides: RequestOverrides = {}
+): RequestInsight {
+  return {
+    ...createRequest(overrides),
+    kind: 'instant-insights',
+    parentRequestId,
+    source: undefined,
   }
 }
 
@@ -50,34 +76,17 @@ describe('request insights trace viewer', () => {
     const selectedRequest = createRequest({ requestId: 'selected' })
     const newerRequest = createRequest({ requestId: 'newer' })
 
-    expect(getActiveRequestKey([selectedRequest], null)).toBe(
-      'request:selected'
-    )
+    expect(getActiveRequestId([selectedRequest], null)).toBe('selected')
     expect(
-      getActiveRequestKey([newerRequest, selectedRequest], 'request:selected')
-    ).toBe('request:selected')
-    expect(getActiveRequestKey([newerRequest], 'request:selected')).toBe(
-      'request:newer'
-    )
-  })
-
-  it('selects request and Instant Insights items independently', () => {
-    const request = createRequest({ requestId: 'shared' })
-    const instantInsights = createRequest({
-      requestId: 'shared',
-      kind: 'instant-insights',
-    })
-
-    expect(
-      getActiveRequestKey([request, instantInsights], 'instant-insights:shared')
-    ).toBe('instant-insights:shared')
+      getActiveRequestId([newerRequest, selectedRequest], 'selected')
+    ).toBe('selected')
+    expect(getActiveRequestId([newerRequest], 'selected')).toBe('newer')
   })
 
   it('hides internal records from the request list by default', () => {
     const request = createRequest({ requestId: 'shared' })
-    const instantInsights = createRequest({
-      requestId: 'shared',
-      kind: 'instant-insights',
+    const instantInsights = createInstantInsights('shared', {
+      requestId: 'shared-validation',
     })
 
     expect(getRequestListEntries([instantInsights, request], false)).toEqual([
@@ -88,13 +97,11 @@ describe('request insights trace viewer', () => {
   it('nests internal records under their owning request', () => {
     const newerRequest = createRequest({ requestId: 'newer' })
     const olderRequest = createRequest({ requestId: 'older' })
-    const newerInstantInsights = createRequest({
-      requestId: 'newer',
-      kind: 'instant-insights',
+    const newerInstantInsights = createInstantInsights('newer', {
+      requestId: 'newer-validation',
     })
-    const olderInstantInsights = createRequest({
-      requestId: 'older',
-      kind: 'instant-insights',
+    const olderInstantInsights = createInstantInsights('older', {
+      requestId: 'older-validation',
     })
 
     expect(
@@ -116,9 +123,8 @@ describe('request insights trace viewer', () => {
   })
 
   it('keeps internal records without a retained owner at the root', () => {
-    const instantInsights = createRequest({
-      requestId: 'orphan',
-      kind: 'instant-insights',
+    const instantInsights = createInstantInsights('orphan', {
+      requestId: 'orphan-validation',
     })
 
     expect(getRequestListEntries([instantInsights], true)).toEqual([
@@ -148,7 +154,16 @@ describe('request insights trace viewer', () => {
     })
     const api = createRequest({ requestId: 'api', source: 'app-route' })
     const asset = createRequest({ requestId: 'asset', source: 'asset' })
-
+    const otel = createRequest({
+      requestId: 'otel',
+      spans: [
+        {
+          name: 'database query',
+          category: 'opentelemetry',
+          startTime: 100,
+        },
+      ],
+    })
     expect(getRequestInsightRowType(page, true).label).toBe('Page load')
     expect(getRequestInsightRowType(rsc).label).toBe('RSC')
     expect(getRequestInsightRowType(api).label).toBe('API')
@@ -167,11 +182,34 @@ describe('request insights trace viewer', () => {
       getRequestInsightFilterResult([page, rsc, api, asset], ['source:asset'])
         .requests
     ).toEqual([asset])
-    const summaries = [page, rsc, api, asset].map(summarizeRequestInsight)
     expect(
-      getRequestInsightFilterResult(summaries, ['source:page', 'cache:miss'])
-        .requests
-    ).toEqual([summaries[0]])
+      getRequestInsightFilterResult(
+        [page, rsc, api, asset, otel],
+        ['activity:opentelemetry']
+      ).requests
+    ).toEqual([otel])
+  })
+
+  it('labels OpenTelemetry spans with their own names', () => {
+    const names = [
+      'fetch GET https://api.example.com/v1/users',
+      'SELECT shop.orders',
+      'redis-GET',
+      'Flight search',
+    ]
+    const request = createRequest({
+      spans: names.map((name, index) => ({
+        name,
+        category: 'opentelemetry',
+        spanId: `otel-${index}`,
+        startTime: 100 + index,
+        durationMs: 1,
+      })),
+    })
+
+    expect(getTraceItems(request, true).map(({ label }) => label)).toEqual(
+      names
+    )
   })
 
   it('only marks the exact initial document request as the page load', () => {
@@ -213,10 +251,8 @@ describe('request insights trace viewer', () => {
     ).toBe(false)
     expect(
       isPageLoadRequest(
-        createRequest({
+        createInstantInsights(initialRequestId, {
           requestId: initialRequestId,
-          source: 'instant-insights',
-          kind: 'instant-insights',
           spans: [htmlSpan],
         }),
         initialRequestId
@@ -225,8 +261,7 @@ describe('request insights trace viewer', () => {
   })
 
   it('shows the Instant Insights pipeline in the default trace', () => {
-    const request = createRequest({
-      kind: 'instant-insights',
+    const request = createInstantInsights('request-0', {
       spans: [
         {
           name: 'Instant Insights',
@@ -683,47 +718,6 @@ describe('request insights trace viewer', () => {
     )
   })
 
-  it('uses exactly Next.js and Application categories', () => {
-    const request = createRequest({
-      spans: [
-        {
-          name: 'render',
-          startTime: 100,
-          durationMs: 10,
-          attributes: {
-            'next.span_category': 'nextjs',
-            'next.span_type': 'BaseServer.render',
-          },
-        },
-        {
-          name: 'generateMetadata /',
-          startTime: 110,
-          durationMs: 10,
-          attributes: {
-            'next.span_category': 'application',
-            'next.span_type': 'ResolveMetadata.generateMetadata',
-          },
-        },
-        {
-          name: 'custom database span',
-          startTime: 120,
-          durationMs: 10,
-        },
-      ],
-    })
-
-    expect(
-      getTraceItems(request, true).map(({ label, category }) => ({
-        label,
-        category,
-      }))
-    ).toEqual([
-      { label: 'render', category: 'nextjs' },
-      { label: 'generate metadata /', category: 'application' },
-      { label: 'custom database span', category: 'application' },
-    ])
-  })
-
   it('merges fetch metrics into the matching fetch span', () => {
     const request = createRequest({
       spans: [
@@ -747,6 +741,7 @@ describe('request insights trace viewer', () => {
         },
         {
           name: 'internal fetch GET https://example.com/internal',
+          category: 'nextjs',
           spanId: 'internal-fetch-span',
           parentSpanId: 'root',
           startTime: 155,

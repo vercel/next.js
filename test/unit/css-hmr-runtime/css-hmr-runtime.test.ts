@@ -23,6 +23,8 @@ function setup(initialHmrVersion?: string, greeting?: string) {
     issues: jest.fn(),
   }
   client.setHooks(hooks)
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   ;(globalThis as any)[listenersGlobal] = [['entry.js', callback]]
   const options: ClientOptions = {
     initialHmrVersion,
@@ -51,6 +53,8 @@ function setup(initialHmrVersion?: string, greeting?: string) {
 }
 
 afterEach(() => {
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   delete (globalThis as any)[listenersGlobal]
 })
 
@@ -94,6 +98,8 @@ describe('initial document HMR baseline', () => {
   it('does not reset observed state to the HTML fallback if connect is called again', () => {
     const { client, sent, receive, options } = setup('3', '3')
     receive({ type: 'server-component-changes', hmrVersion: '4' })
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     ;(globalThis as any)[listenersGlobal] = [['another-entry.js', jest.fn()]]
     client.connect(options)
     expect(sent[sent.length - 1].hmrVersion).toBe('4')
@@ -114,5 +120,50 @@ describe('initial document HMR baseline', () => {
     expect(hooks.buildOk).not.toHaveBeenCalled()
     expect(hooks.beforeRefresh).not.toHaveBeenCalled()
     expect(hooks.refresh).not.toHaveBeenCalled()
+  })
+})
+
+describe('held chunk list updates', () => {
+  const chunkPath = 'static/chunks/styles.css'
+
+  it.each([
+    ['reloads a deleted and re-added chunk', ['deleted', 'added'], 'total'],
+    ['deletes an added then deleted chunk', ['added', 'deleted'], 'deleted'],
+    [
+      'reloads a chunk that was added, deleted and added again',
+      ['added', 'deleted', 'added'],
+      'total',
+    ],
+    [
+      'deletes a chunk that was re-added and deleted again',
+      ['deleted', 'added', 'deleted'],
+      'deleted',
+    ],
+    [
+      'reloads a re-added chunk when multiple clients reported the updates',
+      ['deleted', 'deleted', 'added', 'added'],
+      'total',
+    ],
+    ['deletes a chunk after a total update', ['total', 'deleted'], 'deleted'],
+  ] as const)('%s', (_name, updates, expected) => {
+    const { receive, callback } = setup()
+    receive({
+      type: 'turbopack-message',
+      hmrVersion: '1',
+      // Updates held while there were errors are sent together.
+      data: updates.map((type) => ({
+        type: 'partial',
+        resource: { path: 'entry.js' },
+        instruction: {
+          type: 'ChunkListUpdate',
+          chunks: { [chunkPath]: { type } },
+        },
+        issues: [],
+      })),
+    })
+    expect(callback).toHaveBeenCalledTimes(1)
+    expect(callback.mock.calls[0][0].instruction.chunks).toEqual({
+      [chunkPath]: { type: expected },
+    })
   })
 })

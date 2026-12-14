@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use tracing::{Instrument, Level, Span};
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
@@ -39,6 +39,9 @@ pub struct NftJsonAsset {
     additional_assets: Vec<ResolvedVc<Box<dyn OutputAsset>>>,
     // The page name, e.g. `pages/index` or `app/route1`
     page_name: Option<RcStr>,
+    /// The path of the per-route prerender manifest the route module loads at runtime, relative to
+    /// `.next/server`. See [`app_prerender_manifest_path`].
+    prerender_manifest_path: Option<RcStr>,
 
     traced_files: ResolvedVc<EndpointTraceResult>,
 }
@@ -49,6 +52,7 @@ impl NftJsonAsset {
     pub fn new(
         project: ResolvedVc<Project>,
         page_name: Option<RcStr>,
+        prerender_manifest_path: Option<RcStr>,
         chunk: ResolvedVc<Box<dyn OutputAsset>>,
         additional_assets: Vec<ResolvedVc<Box<dyn OutputAsset>>>,
         traced_files: ResolvedVc<EndpointTraceResult>,
@@ -58,6 +62,7 @@ impl NftJsonAsset {
             project,
             additional_assets,
             page_name,
+            prerender_manifest_path,
             traced_files,
         }
         .cell()
@@ -94,7 +99,9 @@ impl Asset for NftJsonAsset {
             let project_path = this.project.project_path().owned().await?;
 
             let next_config = this.project.next_config();
-            let hash_salt = next_config.output_hash_salt();
+            // Resolve once: passing an unresolved `Vc` to a task function resolves it again on
+            // every call, and this is called for every traced module of every NFT file.
+            let hash_salt = *next_config.output_hash_salt().to_resolved().await?;
 
             let client_root = this.project.client_fs().root();
             let client_root = client_root.owned().await?;
@@ -127,9 +134,7 @@ impl Asset for NftJsonAsset {
             .await?;
 
             let traced_files = this.traced_files.await?;
-            let module_data = traced_files.module_data.await?;
-            let module_idents = module_data.idents.keyed_reader().await?;
-            let module_hashes = module_data.hashes.keyed_reader().await?;
+            let module_idents = traced_files.module_idents.keyed_reader().await?;
 
             let result = all_assets
                 .iter()
@@ -144,7 +149,7 @@ impl Asset for NftJsonAsset {
                         .map(AssetOrModule::Module),
                 )
                 .map(async |referenced| {
-                    let (referenced_chunk_path, hash, content) = match referenced {
+                    let (referenced_chunk_path, hash, symlink_target) = match referenced {
                         AssetOrModule::Asset(v) => {
                             let content = v.content().to_resolved().await?;
                             (
@@ -153,17 +158,18 @@ impl Asset for NftJsonAsset {
                                     .hash(hash_salt, HashAlgorithm::Xxh3Hash128Hex)
                                     .owned()
                                     .await?,
-                                content.await?,
+                                symlink_target(&*content.await?),
                             )
                         }
                         AssetOrModule::Module(v) => {
                             let ident = module_idents.get(&v).context("missing path for module")?;
-                            let hash = module_hashes.get(&v).context("missing hash for module")?;
-                            let source = v.source().await?.context("NFT module has no content")?;
+                            // Only modules that are part of this trace (after excludes) are hashed,
+                            // so excluded files are never read.
+                            let entry = traced_module_nft_entry(*v, hash_salt).await?;
                             (
                                 ident.path.clone(),
-                                (**hash).clone(),
-                                source.content().await?,
+                                entry.hash.clone(),
+                                entry.symlink_target.clone(),
                             )
                         }
                     };
@@ -172,13 +178,13 @@ impl Asset for NftJsonAsset {
                         return Ok(None);
                     }
 
-                    Ok(Some((referenced_chunk_path, hash, content)))
+                    Ok(Some((referenced_chunk_path, hash, symlink_target)))
                 })
                 .try_flat_join()
                 .await?;
 
-            for (path, hash, content) in result {
-                nft_json.add(path, hash, &content)?;
+            for (path, hash, symlink_target) in result {
+                nft_json.add_with_symlink_target(path, hash, symlink_target.as_ref())?;
             }
 
             for file_path in &traced_files.includes {
@@ -189,6 +195,15 @@ impl Asset for NftJsonAsset {
                     .await?;
                 let content = content.await?;
                 nft_json.add(file_path.clone(), hash, &content)?;
+            }
+
+            // The prerender manifests are written after Turbopack runs, so they are not part of
+            // the module graph and can't be discovered by tracing. They are also written after the
+            // build has finished tracing, so there is no content to hash yet, the adapter hashes
+            // them instead.
+            if let Some(manifest_path) = &this.prerender_manifest_path {
+                let server_dir = this.project.node_root().await?.join("server")?;
+                nft_json.add_unhashed(server_dir.join(manifest_path)?)?;
             }
             // We can't just add this into "files" because Next.js sometimes decides to delete
             // output files such as `.next/server/pages/index.js` if that page was prerendered and
@@ -210,6 +225,104 @@ impl Asset for NftJsonAsset {
         .instrument(span)
         .await
     }
+}
+
+/// What an NFT file needs to know about a traced module.
+#[turbo_tasks::value(shared)]
+struct TracedModuleNftEntry {
+    /// The hash of the module's source content.
+    hash: RcStr,
+    /// The target, if the module's source is a symlink.
+    symlink_target: Option<FileSystemPath>,
+}
+
+/// Reads and hashes the source of a traced module.
+///
+/// This is one task per module, so that every NFT file that includes the module depends on it
+/// through a single call. The module's content is only read when an NFT file actually includes the
+/// module, so modules excluded from every trace are never read.
+#[turbo_tasks::function]
+async fn traced_module_nft_entry(
+    module: ResolvedVc<Box<dyn Module>>,
+    hash_salt: Vc<RcStr>,
+) -> Result<Vc<TracedModuleNftEntry>> {
+    let source = module
+        .source()
+        .await?
+        .context("NFT module has no content")?;
+    let content = source.content();
+    let hash = content
+        .hash(hash_salt, HashAlgorithm::Xxh3Hash128Hex)
+        .owned()
+        .await?;
+    Ok(TracedModuleNftEntry {
+        hash,
+        symlink_target: symlink_target(&*content.await?),
+    }
+    .cell())
+}
+
+fn symlink_target(content: &AssetContent) -> Option<FileSystemPath> {
+    match content {
+        AssetContent::File(_) => None,
+        AssetContent::Redirect(content) => Some(content.target.clone()),
+    }
+}
+
+/// The path, relative to the server output directory (`.next/server`), of the per-route prerender
+/// manifest that an App Router route module loads at runtime. These live in their own `manifests/`
+/// tree, so that no route can write prerendered output to the same path.
+///
+/// `pathname` is the route's `AppPath` (`AppEntry::pathname`, i.e. `AppPath::from(page)`), which
+/// is shared by all the app pages serving the route (a page and its parallel slots), so they share
+/// one manifest. Routable `_`-prefixed folders (`%5F`) are decoded.
+///
+/// Like `page_client-reference-manifest.js`, the file is named after the leaf of the app page
+/// `original_name` (`AppEntry::original_name`): `page_prerender-manifest.json` for pages,
+/// `route_prerender-manifest.json` for route handlers.
+///
+/// This must match `getPrerenderManifestRoutePath`
+/// (`packages/next/src/shared/lib/page-path/prerender-manifest-route-path.ts`).
+pub fn app_prerender_manifest_path(pathname: &str, original_name: &str) -> Result<RcStr> {
+    let leaf = original_name.rsplit('/').next().unwrap_or_default();
+    if leaf != "page" && leaf != "route" {
+        bail!("expected an app page ending in /page or /route, got {original_name}");
+    }
+    let route = pathname.replace("%5F", "_");
+    let dir = if route == "/" { "" } else { &route };
+    Ok(format!("manifests/app{dir}/{leaf}_prerender-manifest.json").into())
+}
+
+/// Like [`app_prerender_manifest_path`], for a Pages Router route. `pathname` is the route, e.g.
+/// `/blog` for `pages/blog/index`. Pages routes get one manifest each, in the directory
+/// `normalizePagePath(route)`, always named `page_prerender-manifest.json`. That is derived from
+/// the route rather than from the location of the entry file, because the two can differ (e.g. the
+/// entry of `pages/index/[slug]` is `pages/index/index/[slug].js`).
+pub fn pages_prerender_manifest_path(pathname: &str) -> RcStr {
+    format!(
+        "manifests/pages{}/page_prerender-manifest.json",
+        normalize_page_path(pathname)
+    )
+    .into()
+}
+
+/// Port of `normalizePagePath` (`packages/next/src/shared/lib/page-path/normalize-page-path.ts`).
+fn normalize_page_path(route: &str) -> String {
+    if route == "/" {
+        "/index".to_string()
+    } else if (route == "/index" || route.starts_with("/index/")) && !is_dynamic_route(route) {
+        format!("/index{route}")
+    } else {
+        route.to_string()
+    }
+}
+
+/// Whether `route` is dynamic, like `isDynamicRoute` in its default (strict) mode: some segment
+/// is a whole `[param]` (`/\/\[[^/]+\](?=\/|$)/`). Mixed segments like `foo[bar]` are not.
+fn is_dynamic_route(route: &str) -> bool {
+    route
+        .split('/')
+        .any(|segment| segment.len() > 2 && segment.starts_with('[') && segment.ends_with(']'))
 }
 
 /// Walks the asset graph from multiple assets and collect all referenced
