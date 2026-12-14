@@ -1,4 +1,5 @@
 import type { ComponentType, ErrorInfo, JSX, ReactNode } from 'react'
+import { recordServerRuntimeError } from '../mcp/tools/next-instance-error-state'
 import type { PartialTransportData } from '../../shared/lib/rsc-transport'
 import type { RenderOpts, PreloadCallbacks } from './types'
 import type {
@@ -4982,6 +4983,17 @@ function runDevValidationInBackground(
                     }
                   }
 
+                  // The worker printed these; the MCP `get_errors` tool reads
+                  // them from the main process. Their stack is already
+                  // formatted like the terminal output, code frame included.
+                  for (const found of workerResult.errors ?? []) {
+                    recordServerRuntimeError(
+                      Object.assign(new Error(found.message), found),
+                      ctx.workStore.route,
+                      found.stack ?? null
+                    )
+                  }
+
                   const chunks = workerResult.chunks
                   if (!chunks) {
                     return
@@ -6668,6 +6680,11 @@ async function logMessagesAndSendErrorsToBrowser(
     // stack make sense to be "replayed" in the browser.
     if (message instanceof Error) {
       errors.push(message)
+      if (process.env.__NEXT_DEV_SERVER) {
+        // Validation runs after the response, outside of the request's error
+        // handling: expose its findings to the MCP `get_errors` tool too.
+        recordServerRuntimeError(message, ctx.workStore.route)
+      }
     }
   }
 
