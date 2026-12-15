@@ -19,6 +19,7 @@ import {
   parseArgs,
   prepareOutDir,
   searchArgs,
+  withRetries,
   writeOutput,
 } from './fetch-prs.mjs'
 
@@ -350,6 +351,39 @@ test('collectPrs: fails when a search hits the result cap', () => {
   const args = parseArgs(['--authors', 'a'], NOW)
   const full = Array.from({ length: SEARCH_CAP }, (_, i) => pr(i + 1, 'a'))
   assert.throws(() => collectPrs(args, () => JSON.stringify(full)), /cap/)
+})
+
+test('withRetries: retries HTTP 502/503/504 with growing delays, nothing else', () => {
+  const failing = (stderrs) => {
+    let calls = 0
+    return {
+      run: () => {
+        const stderr = stderrs[calls++]
+        if (stderr === undefined) return 'ok'
+        throw Object.assign(new Error('gh failed'), { stderr })
+      },
+      calls: () => calls,
+    }
+  }
+  const slept = []
+  const sleep = (ms) => slept.push(ms)
+
+  const flaky = failing(['gh: busy (HTTP 503)', 'gh: bad gateway (HTTP 502)'])
+  assert.equal(withRetries(flaky.run, sleep, [1, 2, 3]), 'ok')
+  assert.equal(flaky.calls(), 3)
+  assert.deepEqual(slept, [1, 2])
+
+  // Gives up after the last delay.
+  const down = failing(Array(4).fill('gh: timeout (HTTP 504)'))
+  assert.throws(() => withRetries(down.run, sleep, [1, 2, 3]), /gh failed/)
+  assert.equal(down.calls(), 4)
+
+  // Permission and other errors fail at once.
+  for (const stderr of ['HTTP 403', 'HTTP 404', 'HTTP 500', 'no network']) {
+    const broken = failing([stderr])
+    assert.throws(() => withRetries(broken.run, sleep, [1, 2, 3]), /gh failed/)
+    assert.equal(broken.calls(), 1, stderr)
+  }
 })
 
 test('prepareOutDir: never deletes existing files', () => {

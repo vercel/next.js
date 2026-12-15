@@ -364,6 +364,26 @@ export const USAGE = `Usage: node fetch-prs.mjs --authors <login,login,...>
   [--days 7] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
   [--repo vercel/next.js] [--out <new-or-empty-dir>] [--chunk 30]`
 
+// GitHub answers a few requests of a long run with HTTP 502/503/504. Retry
+// those, with a growing delay; any other error fails at once.
+export const RETRY_DELAYS_MS = [2000, 5000, 10000]
+const TRANSIENT_RE = /HTTP 50[234]\b/
+
+export function withRetries(run, sleep, delays = RETRY_DELAYS_MS) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return run()
+    } catch (err) {
+      const stderr = String(err.stderr || '')
+      if (attempt >= delays.length || !TRANSIENT_RE.test(stderr)) throw err
+      sleep(delays[attempt])
+    }
+  }
+}
+
+const sleepSync = (ms) =>
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+
 function main() {
   if (process.argv.includes('--help') || process.argv.includes('-h')) {
     console.log(USAGE)
@@ -372,11 +392,15 @@ function main() {
   const args = parseArgs(process.argv.slice(2))
   const runGh = (ghArgs) => {
     try {
-      return execFileSync('gh', ghArgs, {
-        encoding: 'utf8',
-        maxBuffer: 256 * 1024 * 1024,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      })
+      return withRetries(
+        () =>
+          execFileSync('gh', ghArgs, {
+            encoding: 'utf8',
+            maxBuffer: 256 * 1024 * 1024,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          }),
+        sleepSync
+      )
     } catch (err) {
       const stderr = String(err.stderr || '')
       const hint = /HTTP 40[13]/.test(stderr)
