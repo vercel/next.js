@@ -3,8 +3,10 @@
   "version": "0.0.0",
   "private": true,
   "dependencies": {
+    "@my-scope/my-scoped-pkg": "workspace:*",
     "my-blocked-pkg": "workspace:*",
     "my-dual-pkg": "workspace:*",
+    "my-module-pkg": "workspace:*",
     "my-wasm-pkg": "workspace:*"
   },
   "scripts": {

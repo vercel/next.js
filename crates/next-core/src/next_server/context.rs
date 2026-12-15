@@ -318,8 +318,10 @@ pub async fn get_server_resolve_options_context(
     )
     .to_resolved()
     .await?;
+    let mut before_resolve_plugins = resolve_options_context.before_resolve_plugins.clone();
+    before_resolve_plugins.push(ResolvedVc::upcast(plugin));
     Ok(ResolveOptionsContext {
-        before_resolve_plugins: vec![ResolvedVc::upcast(plugin)],
+        before_resolve_plugins,
         ..resolve_options_context
     }
     .cell())
