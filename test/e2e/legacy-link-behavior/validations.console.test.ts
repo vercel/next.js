@@ -1,6 +1,6 @@
 import { isNextDev } from 'e2e-utils'
-import { getContentBetween, setupConsole } from './console-utils'
-import { registerWrappedLinkTests } from './wrapped-link'
+import { getContentBetween, setupConsole } from '../legacy-link-console-utils'
+import { registerWrappedLinkTests } from '../legacy-link-wrapped-link'
 import { waitForNoRedbox } from 'next-test-utils'
 import { getDeterministicOutput } from '../app-dir/cache-components-errors/utils'
 
@@ -10,7 +10,8 @@ const partialPrefetching = !!process.env.__NEXT_PARTIAL_PREFETCHING
 // It likely asserts local CLI or runtime output that deploy tests do not expose.
 // @force-gate !deploy
 describe('Validations for <Link legacyBehavior>', () => {
-  const { next, newConsoleOutput, isTurbopack, isRspack } = setupConsole()
+  const { next, newConsoleOutput, isTurbopack, isRspack } =
+    setupConsole(__dirname)
 
   describe('When rendering from a Server Component', () => {
     describe('Rendering <Link> directly', () => {

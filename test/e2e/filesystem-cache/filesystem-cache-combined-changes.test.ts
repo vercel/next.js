@@ -8,6 +8,9 @@ import {
 // @force-gate !deploy
 describe('filesystem-caching with cache enabled', () => {
   const { testChangesWhileStopped } = setupFilesystemCacheTest(true, {
+    flushOnDevShutdown: true,
+    reuseWarmupServer: true,
+    buildOnlyWarmup: true,
     // The fixture is destroyed after this case, so no later restart uses its cache.
     flushCacheOnTeardown: false,
   })

@@ -32,12 +32,11 @@ describe('app-dir static/dynamic handling', () => {
   const context = setupAppStatic()
   const { next, isNextDev, isNextStart, isNextDeploy, isTurbopack } = context
 
-  // Keep production builds, deployments and the custom-handler log checks together.
+  // The custom handler has a combined dev shard for fetch policy and dynamic rendering.
   const splitDev =
     isNextDev &&
     !isTurbopack &&
-    !context.isRspack &&
-    !process.env.CUSTOM_CACHE_HANDLER
+    (!context.isRspack || !!process.env.CUSTOM_CACHE_HANDLER)
 
   let prerenderManifest
   let buildCliOutputIndex = 0

@@ -59,10 +59,12 @@ export function setupFilesystemCacheTest(
     reuseWarmupServer = false,
     buildOnlyWarmup = false,
     flushCacheOnTeardown = true,
+    flushOnDevShutdown = false,
   }: {
     reuseWarmupServer?: boolean
     buildOnlyWarmup?: boolean
     flushCacheOnTeardown?: boolean
+    flushOnDevShutdown?: boolean
   } = {}
 ) {
   beforeAll(() => {
@@ -73,6 +75,9 @@ export function setupFilesystemCacheTest(
   })
 
   const env = {
+    ...(flushOnDevShutdown && isNextDev
+      ? { __NEXT_DEV_WAIT_FOR_TURBOPACK_SHUTDOWN: '1' }
+      : {}),
     ENABLE_CACHING: cacheEnabled ? '1' : '',
     // Make it easier to run in development, test directories are cleared between runs already so this is safe.
     TURBO_ENGINE_IGNORE_DIRTY: '1',
@@ -108,6 +113,12 @@ export function setupFilesystemCacheTest(
 
   async function stop() {
     if (cacheEnabled && isNextDev) {
+      if (flushOnDevShutdown && isTurbopack) {
+        // Let the dev server persist the snapshot before exiting instead
+        // of guessing when the idle snapshot has finished.
+        await next.stop('SIGTERM')
+        return
+      }
       // Give FileSystem Cache time to write to disk
       // Turbopack is configured to wait 1s above.
       // Webpack has an idle timeout (after large changes) of 1s
@@ -123,7 +134,7 @@ export function setupFilesystemCacheTest(
 
   async function getCacheSize(): Promise<number> {
     return getDirectorySize(
-      path.join(next.testDir, '.next', 'cache', 'turbopack')
+      path.join(next.testDir, next.distDir, 'cache', 'turbopack')
     )
   }
 
@@ -267,8 +278,9 @@ export function setupFilesystemCacheTest(
         }
       }
       // The last warmup already started a fresh server. Reuse it for the
-      // first test to avoid another production build before its first request.
-      reuseServerForNextTest = reuseWarmupServer && isNextStart
+      // first test instead of restarting again without serving any requests.
+      reuseServerForNextTest =
+        reuseWarmupServer && (isNextStart || flushOnDevShutdown)
     })
   }
 
@@ -351,6 +363,10 @@ export function setupFilesystemCacheTest(
 
         if (cacheEnabled) {
           const finalCacheSize = await getCacheSize()
+          if (flushOnDevShutdown && isNextDev) {
+            expect(initialCacheSize).toBeGreaterThan(0)
+            expect(finalCacheSize).toBeGreaterThan(0)
+          }
           const maxIncrease = largeCacheIncrease ? 1.5 : 1.1
           const increasePercent = (
             (finalCacheSize / initialCacheSize - 1) *

@@ -73,8 +73,8 @@ export function registerAppDirLayoutTests() {
   runLayoutTests(setupAppDirFixture())
 }
 
-export function registerAppDirLinkTests() {
-  runLinkTests(setupAppDirFixture())
+export function registerAppDirLinkTests(group: 'links' | 'history') {
+  runLinkTests(setupAppDirFixture(), group)
 }
 
 function runRouteParamsTests({ next, isNextDev, isNextStart }: AppDirFixture) {
@@ -640,7 +640,7 @@ function runLayoutTests({ next, isNextStart, isNextDeploy }: AppDirFixture) {
   })
 }
 
-function runLinkTests({ next, isNextDev }: AppDirFixture) {
+function runRewriteAndHashTests({ next, isNextDev }: AppDirFixture) {
   describe('rewrites', () => {
     // TODO-APP: rewrite url is broken
     it('should support rewrites on initial load', async () => {
@@ -742,240 +742,251 @@ function runLinkTests({ next, isNextDev }: AppDirFixture) {
       await browser.close()
     }
   })
+}
 
+function runLinkTests(app: AppDirFixture, group?: 'links' | 'history') {
+  const { next } = app
+  if (group !== 'history') runRewriteAndHashTests(app)
   describe('<Link />', () => {
-    it('should hard push', async () => {
-      const browser = await next.browser('/link-hard-push/123')
+    if (group !== 'links') runHistoryTests(next)
+    if (group !== 'history') runCrossRouterLinkTests(next)
+  })
+}
 
-      try {
-        // Click the link on the page, and verify that the history entry was
-        // added.
-        expect(await browser.eval('window.history.length')).toBe(2)
-        await browser.elementById('link').click()
-        await browser.waitForElementByCss('#render-id-456')
-        expect(await browser.eval('window.history.length')).toBe(3)
+function runHistoryTests(next: AppDirFixture['next']) {
+  it('should hard push', async () => {
+    const browser = await next.browser('/link-hard-push/123')
 
-        // Go back, and redo the navigation by clicking the link.
-        await browser.back()
-        await browser.elementById('link').click()
-        await browser.waitForElementByCss('#render-id-456')
-      } finally {
-        await browser.close()
-      }
-    })
-
-    it('should hard replace', async () => {
-      const browser = await next.browser('/link-hard-replace/123')
-
-      try {
-        // Click the link on the page, and verify that the history entry was NOT
-        // added.
-        expect(await browser.eval('window.history.length')).toBe(2)
-        await browser.elementById('link').click()
-        await browser.waitForElementByCss('#render-id-456')
-        expect(await browser.eval('window.history.length')).toBe(2)
-
-        // Navigate to the subpage, verify that the history entry was NOT added.
-        await browser.elementById('link').click()
-        await browser.waitForElementByCss('#render-id-123')
-        expect(await browser.eval('window.history.length')).toBe(2)
-
-        // Navigate back again, verify that the history entry was NOT added.
-        await browser.elementById('link').click()
-        await browser.waitForElementByCss('#render-id-456')
-        expect(await browser.eval('window.history.length')).toBe(2)
-      } finally {
-        await browser.close()
-      }
-    })
-
-    it('should soft push', async () => {
-      const browser = await next.browser('/link-soft-push')
-
-      // set a flag once the page loads so we can track if a hard nav occurred (which would reset the flag)
-      await browser.eval('window.__nextSoftPushTest = 1')
-
-      try {
-        // Click the link on the page, and verify that the history entry was
-        // added.
-        expect(await browser.eval('window.history.length')).toBe(2)
-        await browser.elementById('link').click()
-        await browser.waitForElementByCss('#render-id')
-        expect(await browser.eval('window.history.length')).toBe(3)
-
-        // Get the id on the rendered page.
-        const firstID = await browser.elementById('render-id').text()
-
-        // Go back, and redo the navigation by clicking the link.
-        await browser.back()
-        await browser.elementById('link').click()
-
-        // Get the ID again, and compare, they should be the same.
-        const secondID = await browser.elementById('render-id').text()
-
-        // router cache should have invalidated the page content, so the IDs should be different
-        expect(firstID).not.toBe(secondID)
-
-        // verify that the flag is still set
-        expect(await browser.eval('window.__nextSoftPushTest')).toBe(1)
-      } finally {
-        await browser.close()
-      }
-    })
-
-    it('should soft replace', async () => {
-      const browser = await next.browser('/link-soft-replace')
-
-      // set a flag once the page loads so we can track if a hard nav occurred (which would reset the flag)
-      await browser.eval('window.__nextSoftPushTest = 1')
-
-      try {
-        // Get the render ID so we can compare it.
-        const firstID = await browser.elementById('render-id').text()
-
-        // Click the link on the page, and verify that the history entry was NOT
-        // added.
-        expect(await browser.eval('window.history.length')).toBe(2)
-        await browser.elementById('self-link').click()
-
-        await retry(async () => {
-          // Get the id on the rendered page.
-          const secondID = await browser.elementById('render-id').text()
-          expect(secondID).not.toBe(firstID)
-
-          expect(await browser.eval('window.history.length')).toBe(2)
-        })
-
-        // Navigate to the subpage, verify that the history entry was NOT added.
-        await browser.elementById('subpage-link').click()
-        await browser.waitForElementByCss('#back-link')
-        expect(await browser.eval('window.history.length')).toBe(2)
-
-        // Navigate back again, verify that the history entry was NOT added.
-        await browser.elementById('back-link').click()
-        await browser.waitForElementByCss('#render-id')
-        expect(await browser.eval('window.history.length')).toBe(2)
-
-        await retry(async () => {
-          // Get the ID again, and compare, they should be the same.
-          const thirdID = await browser.elementById('render-id').text()
-          expect(thirdID).not.toBe(firstID)
-        })
-
-        // verify that the flag is still set
-        expect(await browser.eval('window.__nextSoftPushTest')).toBe(1)
-      } finally {
-        await browser.close()
-      }
-    })
-
-    it('should be soft for back navigation', async () => {
-      const browser = await next.browser('/with-id')
-
-      try {
-        // Get the id on the rendered page.
-        const firstID = await browser.elementById('render-id').text()
-
-        // Click the link, and go back.
-        await browser.elementById('link').click()
-        await browser.waitForElementByCss('#from-navigation')
-        await browser.back()
-
-        // Get the date again, and compare, they should be the same.
-        const secondID = await browser.elementById('render-id').text()
-        expect(firstID).toBe(secondID)
-      } finally {
-        await browser.close()
-      }
-    })
-
-    it('should be soft for forward navigation', async () => {
-      const browser = await next.browser('/with-id')
-
-      try {
-        // Click the link.
-        await browser.elementById('link').click()
-        await browser.waitForElementByCss('#from-navigation')
-
-        // Get the id on the rendered page.
-        const firstID = await browser.elementById('render-id').text()
-
-        // Go back, then forward.
-        await browser.back()
-        await browser.forward()
-
-        // Get the date again, and compare, they should be the same.
-        const secondID = await browser.elementById('render-id').text()
-        expect(firstID).toBe(secondID)
-      } finally {
-        await browser.close()
-      }
-    })
-
-    it('should allow linking from app page to pages page', async () => {
-      const browser = await next.browser('/pages-linking')
-
-      try {
-        // Click the link.
-        await browser.elementById('app-link').click()
-        expect(await browser.waitForElementByCss('#pages-link').text()).toBe(
-          'To App Page'
-        )
-
-        // Click the other link.
-        await browser.elementById('pages-link').click()
-        expect(await browser.waitForElementByCss('#app-link').text()).toBe(
-          'To Pages Page'
-        )
-      } finally {
-        await browser.close()
-      }
-    })
-
-    it('should navigate to pages dynamic route from pages page if it overlaps with an app page', async () => {
-      await next.fetch('/dynamic-pages-route-app-overlap/app-dir')
-      const browser = await next.browser('/dynamic-pages-route-app-overlap')
-
-      try {
-        // Click the link.
-        await check(async () => {
-          await browser.elementById('pages-link').click()
-
-          expect(
-            await browser.waitForElementByCss('#app-text', 5000).text()
-          ).toBe('hello from app/dynamic-pages-route-app-overlap/app-dir/page')
-
-          // When refreshing the browser, the app page should be rendered
-          await browser.refresh()
-          expect(await browser.waitForElementByCss('#app-text').text()).toBe(
-            'hello from app/dynamic-pages-route-app-overlap/app-dir/page'
-          )
-          return 'success'
-        }, 'success')
-      } finally {
-        await browser.close()
-      }
-    })
-
-    it('should push to external url', async () => {
-      const browser = await next.browser('/link-external/push')
+    try {
+      // Click the link on the page, and verify that the history entry was
+      // added.
       expect(await browser.eval('window.history.length')).toBe(2)
-      await browser.elementByCss('#external-link').click()
-      expect(await browser.waitForElementByCss('h1').text()).toBe(
-        'Example Domain'
-      )
+      await browser.elementById('link').click()
+      await browser.waitForElementByCss('#render-id-456')
       expect(await browser.eval('window.history.length')).toBe(3)
-    })
 
-    it('should replace to external url', async () => {
-      const browser = await next.browser('/link-external/replace')
+      // Go back, and redo the navigation by clicking the link.
+      await browser.back()
+      await browser.elementById('link').click()
+      await browser.waitForElementByCss('#render-id-456')
+    } finally {
+      await browser.close()
+    }
+  })
+
+  it('should hard replace', async () => {
+    const browser = await next.browser('/link-hard-replace/123')
+
+    try {
+      // Click the link on the page, and verify that the history entry was NOT
+      // added.
       expect(await browser.eval('window.history.length')).toBe(2)
-      await browser.elementByCss('#external-link').click()
-      expect(await browser.waitForElementByCss('h1').text()).toBe(
-        'Example Domain'
+      await browser.elementById('link').click()
+      await browser.waitForElementByCss('#render-id-456')
+      expect(await browser.eval('window.history.length')).toBe(2)
+
+      // Navigate to the subpage, verify that the history entry was NOT added.
+      await browser.elementById('link').click()
+      await browser.waitForElementByCss('#render-id-123')
+      expect(await browser.eval('window.history.length')).toBe(2)
+
+      // Navigate back again, verify that the history entry was NOT added.
+      await browser.elementById('link').click()
+      await browser.waitForElementByCss('#render-id-456')
+      expect(await browser.eval('window.history.length')).toBe(2)
+    } finally {
+      await browser.close()
+    }
+  })
+
+  it('should soft push', async () => {
+    const browser = await next.browser('/link-soft-push')
+
+    // set a flag once the page loads so we can track if a hard nav occurred (which would reset the flag)
+    await browser.eval('window.__nextSoftPushTest = 1')
+
+    try {
+      // Click the link on the page, and verify that the history entry was
+      // added.
+      expect(await browser.eval('window.history.length')).toBe(2)
+      await browser.elementById('link').click()
+      await browser.waitForElementByCss('#render-id')
+      expect(await browser.eval('window.history.length')).toBe(3)
+
+      // Get the id on the rendered page.
+      const firstID = await browser.elementById('render-id').text()
+
+      // Go back, and redo the navigation by clicking the link.
+      await browser.back()
+      await browser.elementById('link').click()
+
+      // Get the ID again, and compare, they should be the same.
+      const secondID = await browser.elementById('render-id').text()
+
+      // router cache should have invalidated the page content, so the IDs should be different
+      expect(firstID).not.toBe(secondID)
+
+      // verify that the flag is still set
+      expect(await browser.eval('window.__nextSoftPushTest')).toBe(1)
+    } finally {
+      await browser.close()
+    }
+  })
+
+  it('should soft replace', async () => {
+    const browser = await next.browser('/link-soft-replace')
+
+    // set a flag once the page loads so we can track if a hard nav occurred (which would reset the flag)
+    await browser.eval('window.__nextSoftPushTest = 1')
+
+    try {
+      // Get the render ID so we can compare it.
+      const firstID = await browser.elementById('render-id').text()
+
+      // Click the link on the page, and verify that the history entry was NOT
+      // added.
+      expect(await browser.eval('window.history.length')).toBe(2)
+      await browser.elementById('self-link').click()
+
+      await retry(async () => {
+        // Get the id on the rendered page.
+        const secondID = await browser.elementById('render-id').text()
+        expect(secondID).not.toBe(firstID)
+
+        expect(await browser.eval('window.history.length')).toBe(2)
+      })
+
+      // Navigate to the subpage, verify that the history entry was NOT added.
+      await browser.elementById('subpage-link').click()
+      await browser.waitForElementByCss('#back-link')
+      expect(await browser.eval('window.history.length')).toBe(2)
+
+      // Navigate back again, verify that the history entry was NOT added.
+      await browser.elementById('back-link').click()
+      await browser.waitForElementByCss('#render-id')
+      expect(await browser.eval('window.history.length')).toBe(2)
+
+      await retry(async () => {
+        // Get the ID again, and compare, they should be the same.
+        const thirdID = await browser.elementById('render-id').text()
+        expect(thirdID).not.toBe(firstID)
+      })
+
+      // verify that the flag is still set
+      expect(await browser.eval('window.__nextSoftPushTest')).toBe(1)
+    } finally {
+      await browser.close()
+    }
+  })
+
+  it('should be soft for back navigation', async () => {
+    const browser = await next.browser('/with-id')
+
+    try {
+      // Get the id on the rendered page.
+      const firstID = await browser.elementById('render-id').text()
+
+      // Click the link, and go back.
+      await browser.elementById('link').click()
+      await browser.waitForElementByCss('#from-navigation')
+      await browser.back()
+
+      // Get the date again, and compare, they should be the same.
+      const secondID = await browser.elementById('render-id').text()
+      expect(firstID).toBe(secondID)
+    } finally {
+      await browser.close()
+    }
+  })
+
+  it('should be soft for forward navigation', async () => {
+    const browser = await next.browser('/with-id')
+
+    try {
+      // Click the link.
+      await browser.elementById('link').click()
+      await browser.waitForElementByCss('#from-navigation')
+
+      // Get the id on the rendered page.
+      const firstID = await browser.elementById('render-id').text()
+
+      // Go back, then forward.
+      await browser.back()
+      await browser.forward()
+
+      // Get the date again, and compare, they should be the same.
+      const secondID = await browser.elementById('render-id').text()
+      expect(firstID).toBe(secondID)
+    } finally {
+      await browser.close()
+    }
+  })
+}
+
+function runCrossRouterLinkTests(next: AppDirFixture['next']) {
+  it('should allow linking from app page to pages page', async () => {
+    const browser = await next.browser('/pages-linking')
+
+    try {
+      // Click the link.
+      await browser.elementById('app-link').click()
+      expect(await browser.waitForElementByCss('#pages-link').text()).toBe(
+        'To App Page'
       )
-      expect(await browser.eval('window.history.length')).toBe(2)
-    })
+
+      // Click the other link.
+      await browser.elementById('pages-link').click()
+      expect(await browser.waitForElementByCss('#app-link').text()).toBe(
+        'To Pages Page'
+      )
+    } finally {
+      await browser.close()
+    }
+  })
+
+  it('should navigate to pages dynamic route from pages page if it overlaps with an app page', async () => {
+    await next.fetch('/dynamic-pages-route-app-overlap/app-dir')
+    const browser = await next.browser('/dynamic-pages-route-app-overlap')
+
+    try {
+      // Click the link.
+      await check(async () => {
+        await browser.elementById('pages-link').click()
+
+        expect(
+          await browser.waitForElementByCss('#app-text', 5000).text()
+        ).toBe('hello from app/dynamic-pages-route-app-overlap/app-dir/page')
+
+        // When refreshing the browser, the app page should be rendered
+        await browser.refresh()
+        expect(await browser.waitForElementByCss('#app-text').text()).toBe(
+          'hello from app/dynamic-pages-route-app-overlap/app-dir/page'
+        )
+        return 'success'
+      }, 'success')
+    } finally {
+      await browser.close()
+    }
+  })
+
+  it('should push to external url', async () => {
+    const browser = await next.browser('/link-external/push')
+    expect(await browser.eval('window.history.length')).toBe(2)
+    await browser.elementByCss('#external-link').click()
+    expect(await browser.waitForElementByCss('h1').text()).toBe(
+      'Example Domain'
+    )
+    expect(await browser.eval('window.history.length')).toBe(3)
+  })
+
+  it('should replace to external url', async () => {
+    const browser = await next.browser('/link-external/replace')
+    expect(await browser.eval('window.history.length')).toBe(2)
+    await browser.elementByCss('#external-link').click()
+    expect(await browser.waitForElementByCss('h1').text()).toBe(
+      'Example Domain'
+    )
+    expect(await browser.eval('window.history.length')).toBe(2)
   })
 }
 

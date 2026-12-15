@@ -42,13 +42,6 @@ const registerTests = {
     withCacheComponents: boolean
   ) => {
     registerServerActionsAndFetchTests(ctx)
-    registerDraftModeAndDiagnosticsTests(ctx, withCacheComponents)
-  },
-  'server-actions-and-fetch-partial': (
-    ctx: UseCacheTestContext,
-    withCacheComponents: boolean
-  ) => {
-    registerServerActionsAndFetchTests(ctx)
     if (!isWebpackDev(ctx)) {
       registerDraftModeAndDiagnosticsTests(ctx, withCacheComponents)
     }

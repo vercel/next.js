@@ -1,8 +1,8 @@
 import { nextTestSetup } from 'e2e-utils'
 
-export function setupConsole() {
+export function setupConsole(files: string) {
   const app = nextTestSetup({
-    files: __dirname,
+    files,
   })
   let previousOutputIndex = 0
 

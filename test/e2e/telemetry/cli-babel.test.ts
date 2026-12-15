@@ -1,25 +1,14 @@
 import path from 'path'
 import fs from 'fs-extra'
-import { nextTestSetup } from 'e2e-utils'
+import { setupCliBuild } from '../telemetry-cli-build-setup'
 
 // These tests inspect local build output. Keep the CLI suite's React 18
 // exclusion until the build/server lifecycle race is fixed.
 // @force-gate start && !react18
 describe('Telemetry CLI', () => {
-  const { next } = nextTestSetup({
-    files: __dirname,
-    skipStart: true,
-    env: {
-      // Keep preferences in this fixture's cache instead of sharing the user's
-      // global store with concurrent copies of this suite in the flake checks.
-      CI: '1',
-    },
-  })
+  const { next } = setupCliBuild()
 
   describe('production mode', () => {
-    // Allow time for a full `next build` in each test. Webpack disables SWC
-    // with a custom `.babelrc`, so the build can exceed the default 60s
-    // per-test timeout.
     jest.setTimeout(180 * 1000)
 
     it('cli session: babel tooling config', async () => {

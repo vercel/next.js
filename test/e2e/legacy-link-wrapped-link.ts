@@ -1,6 +1,6 @@
 import { isNextDev, type NextInstance } from 'e2e-utils'
 import { waitForNoRedbox } from 'next-test-utils'
-import { getContentBetween } from './console-utils'
+import { getContentBetween } from './legacy-link-console-utils'
 
 export function registerWrappedLinkTests(
   next: NextInstance,

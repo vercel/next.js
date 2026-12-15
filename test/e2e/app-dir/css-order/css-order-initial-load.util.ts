@@ -7,9 +7,18 @@ import {
   type CssChunkingValue,
 } from './css-order.util'
 
-export function runCssOrderInitialLoadTests(value: CssChunkingValue) {
+export function runCssOrderInitialLoadTests(
+  value: CssChunkingValue,
+  router?: 'app' | 'pages'
+) {
   const { next, isNextDev } = nextTestSetup(options(value))
   for (const [page, pageInfo] of Object.entries(PAGES)) {
+    if (
+      router &&
+      pageInfo.group.startsWith('pages-') !== (router === 'pages')
+    ) {
+      continue
+    }
     const name = `should load correct styles on ${page}`
     if (
       // `strict` preserves ordering for conflict scenarios; loose/turbo/graph do not.

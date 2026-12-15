@@ -7,8 +7,6 @@ const invalidReactServerApis = [
   'useDeferredValue',
   'useEffect',
   'useEffectEvent',
-  'useImperativeHandle',
-  'useInsertionEffect',
 ]
 
 runRscBuildErrorsTests((ctx) => {
