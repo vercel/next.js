@@ -17,6 +17,8 @@ var Config = proxy.Config{
 		{Source: "/headers/javascript", Has: []proxy.Condition{{Type: "header", Key: "x-resource", Value: "private"}}},
 		{Source: "/headers/javascript", Has: []proxy.Condition{{Type: "cookie", Key: "resource", Value: "private"}}},
 		{Source: "/headers/cookie-missing", Missing: []proxy.Condition{{Type: "cookie", Key: "resource", Value: "public"}}},
+		{Source: "/query/has", Has: []proxy.Condition{{Type: "query", Key: "resource", Value: "private"}}},
+		{Source: "/query/missing", Missing: []proxy.Condition{{Type: "query", Key: "resource", Value: "public"}}},
 	},
 }
 
@@ -26,6 +28,7 @@ func Proxy(w http.ResponseWriter, r *http.Request) {
 		resource = r.Header.Get("Set-Cookie")
 	}
 	if r.URL.Path == "/headers/javascript" || r.URL.Path == "/headers/cookie-missing" ||
+		r.URL.Path == "/query/has" || r.URL.Path == "/query/missing" ||
 		(r.URL.Path == "/headers/has" && resource == "private") ||
 		(r.URL.Path == "/headers/missing" && resource == "") {
 		http.Error(w, "protected", http.StatusForbidden)

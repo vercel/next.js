@@ -51,6 +51,31 @@ describe('static Go config', () => {
     ).toBeNull()
   })
 
+  for (const kind of ['has', 'missing']) {
+    // The hosting platform evaluates Proxy matchers in deploy mode, so this
+    // case only runs against the Next.js server.
+    // @gate !vercel
+    it(`tests every value of a repeated query key for a ${kind} condition`, async () => {
+      for (const query of [
+        'resource=private',
+        'resource=private&resource=public',
+        'resource=public&resource=private',
+      ]) {
+        const response = await next.fetch(`/query/${kind}?${query}`)
+        expect(response.status).toBe(403)
+        expect(await response.text()).not.toContain('private')
+      }
+      for (const [query, values] of [
+        ['resource=public', 'public'],
+        ['resource=public&resource=public', 'public,public'],
+      ]) {
+        const response = await next.fetch(`/query/${kind}?${query}`)
+        expect(response.status).toBe(200)
+        expect(await response.text()).toBe(values)
+      }
+    })
+  }
+
   it.each(['byte', 'rune', 'uintptr'])(
     'accepts MaxDuration declared as %s',
     async (type) => {
@@ -386,6 +411,8 @@ describe('static Go config', () => {
           ['missing', 'header'],
           ['has', 'cookie'],
           ['missing', 'cookie'],
+          ['has', 'query'],
+          ['missing', 'query'],
         ] as const) {
           expect(matchers).toEqual(
             expect.arrayContaining([
