@@ -80,6 +80,12 @@ exports.errorWithPrototypeName = () => {
     cause: new PrototypeNameError('cause boom'),
   })
 }
+class OwnNameError extends Error {
+  name = 'OwnName'
+}
+exports.errorWithOwnName = () => {
+  throw new OwnNameError('outer boom', { cause: new OwnNameError('cause boom') })
+}
 exports.strayThrow = () =>
   new Promise(() => {
     setTimeout(() => { throw new Error('stray async error') }, 20)
@@ -114,6 +120,7 @@ exports.strayThrow = () =>
         'errorWithUnsendableCause',
         'errorWithDeepCause',
         'errorWithPrototypeName',
+        'errorWithOwnName',
         'errorWithNullishCause',
         'errorWithThrowingGetter',
         'errorWithThrowingCauseGetter',
@@ -172,6 +179,16 @@ exports.strayThrow = () =>
     // Inherited in the worker, so not printed as a property here either.
     expect(Object.keys(error)).toEqual([])
     expect(Object.keys(error.cause)).toEqual([])
+  })
+
+  it('keeps a name that is an own property, e.g. a class field, enumerable', async () => {
+    const worker = createWorker()
+    const error: any = await worker.errorWithOwnName().catch((err) => err)
+    expect(error.name).toBe('OwnName')
+    expect(error.cause.name).toBe('OwnName')
+    // Like in the worker.
+    expect(Object.keys(error)).toEqual(['name'])
+    expect(Object.keys(error.cause)).toEqual(['name'])
   })
 
   it('keeps the properties of an error whose cause cannot be sent', async () => {
