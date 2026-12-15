@@ -1,15 +1,11 @@
 import type * as Playwright from 'playwright'
 import { createRouterAct } from 'router-act'
 import { retry } from 'next-test-utils'
-import { join } from 'path'
 import { isNextDeploy, nextTestSetup } from 'e2e-utils'
 
-export function setupDeploymentSkew() {
+export function setupDeploymentSkew(files: string) {
   return nextTestSetup({
-    files: join(
-      __dirname,
-      '../../../e2e/app-dir/segment-cache/deployment-skew'
-    ),
+    files,
     skipStart: true,
     env: {
       // rely on skew protection when deployed

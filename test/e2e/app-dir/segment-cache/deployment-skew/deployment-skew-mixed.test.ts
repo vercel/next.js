@@ -1,13 +1,13 @@
 import type * as Playwright from 'playwright'
 import { findPort, retry } from 'next-test-utils'
-import {
-  build,
-  start,
-} from '../../../e2e/app-dir/segment-cache/deployment-skew/servers.mjs'
-import { setupDeploymentSkew } from './setup'
+import { build, start } from './servers.mjs'
+import { setupDeploymentSkew } from '../deployment-skew-helpers'
 
+// Simulates deployment skew across two local production builds behind a local
+// HTTP proxy; deploy mode covers single-deployment headers in deployment-skew.test.ts.
+// @force-gate start
 describe('segment cache (deployment skew)', () => {
-  const { next } = setupDeploymentSkew()
+  const { next } = setupDeploymentSkew(__dirname)
   let cleanup: () => Promise<void>
   let port: number
 
