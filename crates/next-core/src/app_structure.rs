@@ -387,6 +387,16 @@ async fn get_directory_tree_internal(
                 if basename.ends_with(".d.ts") {
                     continue;
                 }
+                if basename == "layout.go" && !is_root {
+                    // Warn instead of silently ignoring: the user likely
+                    // expects this nested layout to render.
+                    DirectoryTreeIssue {
+                        app_dir: dir.clone(),
+                        severity: IssueSeverity::Warning,
+                        message: StyledString::Text(format!("{} is ignored: only the root layout can be a layout.go. Use a .tsx layout for nested segments, or move this layout to the app root.", file.path).into()).resolved_cell(),
+                    }.resolved_cell().emit();
+                    continue;
+                }
                 if let Some((stem, ext)) = basename.split_once('.')
                     // Only the root layout may be a Go module in v1. Nested
                     // layout.go files are ignored even when `go` is a

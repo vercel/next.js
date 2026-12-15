@@ -2,9 +2,9 @@ import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
 // Dev-only: editing layout.go must rebuild the Go worker and serve the new
-// tree without a server restart. Cache Components static shells and deploy
-// runs are excluded for the same reasons as the main suite.
-// @force-gate dev && turbopack && !cacheComponents && !deploy
+// tree without a server restart. Deploy runs are excluded for the same
+// adapter reason as the main suite.
+// @force-gate dev && turbopack && !deploy
 describe('native-layout-go recompile', () => {
   const { next } = nextTestSetup({
     files: __dirname,

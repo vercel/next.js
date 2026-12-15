@@ -90,9 +90,12 @@ Attr values: string, or `true` for boolean attributes. `false`/empty-string attr
 - Rust: `GoEndpointKind::Layout`; generated handler template calls
   `layout.Handler(Layout)`; validation requires `func Layout` in `layout.go`;
   assets piggybacked on the Html page endpoint (see Grounding Brief §5).
-- Unsupported in v1 (document): Edge runtime, Webpack, Cache Components static shell
-  (fixture gates `!cacheComponents`), nested (non-root) `layout.go`, adapter deployments,
+- Unsupported in v1 (document): Edge runtime, Webpack, nested (non-root)
+  `layout.go` (warned and ignored), adapter deployments,
   `output: "export"` (already rejected for goRoutes in `config.ts`).
+  Cache Components works: the stub's `force-dynamic` segment config keeps
+  Go segments out of the static prerender (verified with
+  `__NEXT_CACHE_COMPONENTS=true` in dev and start modes).
 
 ## `page.go` (extension, SSR only)
 

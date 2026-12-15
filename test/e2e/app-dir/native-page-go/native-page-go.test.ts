@@ -1,12 +1,12 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
-// Native `page.go` (v1) renders pages per request through Go workers
-// outside React's streaming machinery, so it is incompatible with the
-// Cache Components static shell (PPR) in v1. It is also rejected in
-// adapter builds (the Rust page endpoint emits a build error there), and
-// Vercel deployments build through the adapter path, hence `!deploy`.
-// @force-gate turbopack && !cacheComponents && !deploy
+// Native `page.go` is rejected in adapter builds (the Rust page endpoint
+// emits a build error there), and Vercel deployments build through the
+// adapter path, hence `!deploy`. Cache Components is supported: the stub's
+// `force-dynamic` segment config keeps Go pages out of the static
+// prerender.
+// @force-gate turbopack && !deploy
 describe('native-page-go', () => {
   const { next } = nextTestSetup({
     files: __dirname,
@@ -81,6 +81,52 @@ describe('native-page-go', () => {
           )
         )
       ).toEqual([])
+    },
+    coldGoBuildTimeout
+  )
+
+  it(
+    'navigates client-side from a TSX page to a Go page, preserving layout state',
+    async () => {
+      await next.fetch('/go')
+      const browser = await next.browser('/', {
+        pushErrorAsConsoleLog: true,
+      })
+      await retry(async () => {
+        expect(await browser.elementByCss('button').text()).toMatch(
+          /count:\s*0/
+        )
+      }, 30_000)
+      await browser.elementByCss('button').click()
+      await retry(async () => {
+        expect(await browser.elementByCss('button').text()).toMatch(
+          /count:\s*1/
+        )
+      }, 30_000)
+
+      await browser.elementByCss('a[href="/go"]').click()
+      await retry(async () => {
+        expect(await browser.elementByCss('[data-go-page]').text()).toContain(
+          'go-page:root'
+        )
+      }, 30_000)
+      // The TSX root layout (and its counter state) is preserved.
+      expect(await browser.elementByCss('[data-tsx-root]').text()).toBe(
+        'TSX Root Layout'
+      )
+      expect(await browser.elementByCss('button').text()).toMatch(/count:\s*1/)
+    },
+    coldGoBuildTimeout
+  )
+
+  it(
+    'returns 500 for a panicking Go page and keeps serving afterwards',
+    async () => {
+      const crashed = await next.fetch('/go?go=panic')
+      expect(crashed.status).toBe(500)
+      const after = await next.fetch('/go')
+      expect(after.status).toBe(200)
+      expect(await after.text()).toContain('go-page:root')
     },
     coldGoBuildTimeout
   )

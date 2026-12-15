@@ -7,6 +7,9 @@ import (
 )
 
 func Page(ctx *page.Context, props page.Props) page.Node {
+	if ctx.Request.URL.Query().Get("go") == "panic" {
+		panic("go page boom")
+	}
 	switch ctx.Request.URL.Query().Get("go") {
 	case "redirect":
 		ctx.Redirect("/")

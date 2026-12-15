@@ -1,12 +1,12 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
-// Native root `layout.go` (v1) renders the document shell through the Go
-// worker outside React's streaming machinery, so it is incompatible with
-// the Cache Components static shell (PPR) in v1. It is also rejected in
-// adapter builds (the Rust layout endpoint emits a build error there), and
-// Vercel deployments build through the adapter path, hence `!deploy`.
-// @force-gate turbopack && !cacheComponents && !deploy
+// Native root `layout.go` is rejected in adapter builds (the Rust layout
+// endpoint emits a build error there), and Vercel deployments build through
+// the adapter path, hence `!deploy`. Cache Components is supported: the
+// stub's `force-dynamic` segment config keeps Go shells out of the static
+// prerender.
+// @force-gate turbopack && !deploy
 describe('native-layout-go', () => {
   const { next } = nextTestSetup({
     files: __dirname,

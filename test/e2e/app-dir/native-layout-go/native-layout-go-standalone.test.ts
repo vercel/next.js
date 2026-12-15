@@ -6,7 +6,7 @@ import { join } from 'path'
 // Standalone output is a self-hosted production build. The Go layout worker
 // (descriptor + executable) must be copied into the standalone artifact:
 // the renderer reads the descriptor by path at request time.
-// @force-gate turbopack && start && !cacheComponents && !deploy
+// @force-gate turbopack && start && !deploy
 describe('native-layout-go with standalone output', () => {
   const { next } = nextTestSetup({
     files: __dirname,
