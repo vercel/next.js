@@ -72,6 +72,19 @@ describe('config', () => {
     expect(config.bogusSetting.custom).toBe(true)
   })
 
+  // The build output goes to `join(dir, distDir)`, so a leading separator
+  // still lands inside the app directory.
+  it.each(['/public', '/static', '/public/build'])(
+    'Should reject distDir %s, which is joined onto the app directory',
+    async (distDir) => {
+      await expect(
+        loadConfig(PHASE_DEVELOPMENT_SERVER, '<rootDir>', {
+          customConfig: { distDir },
+        })
+      ).rejects.toThrow(/directory is reserved in Next\.js and can not/)
+    }
+  )
+
   it('Should override defaults for arrays from user arrays', async () => {
     const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, '<rootDir>', {
       customConfig: {

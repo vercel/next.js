@@ -18,3 +18,9 @@ module.exports = {
 Now if you run `next build` Next.js will use `build` instead of the default `.next` folder.
 
 > `distDir` **should not** leave your project directory. For example, `../build` is an **invalid** directory.
+
+`distDir` also may not resolve to a directory that Next.js serves over HTTP, or to a
+directory inside one, because the build output would then be downloadable. Pointing it at
+`public` or `static`, or at a path such as `public/build`, fails with a
+[Cannot output to /public](/docs/messages/can-not-output-to-public) or
+[Cannot output to /static](/docs/messages/can-not-output-to-static) error.

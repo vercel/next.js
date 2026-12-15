@@ -42,6 +42,7 @@ import { interopDefault } from '../lib/interop-default'
 import { djb2Hash } from '../shared/lib/hash'
 
 export { normalizeConfig } from './config-shared'
+import { verifyDistDir } from '../lib/dist-dir'
 export type { DomainLocale, NextConfig } from './config-shared'
 
 function normalizeNextConfigZodErrors(
@@ -288,6 +289,10 @@ function assignDefaults(
             `The 'public' directory is reserved in Next.js and can not be set as the 'distDir'. https://nextjs.org/docs/messages/can-not-output-to-public`
           )
         }
+        // don't allow a distDir that is, or is inside, a directory that
+        // Next.js serves over HTTP. The build output directory is the
+        // configured value joined onto the application directory.
+        verifyDistDir(join(dir, value), dir)
         // make sure distDir isn't an empty string as it can result in the provided
         // directory being deleted in development mode
         if (userDistDir.length === 0) {
