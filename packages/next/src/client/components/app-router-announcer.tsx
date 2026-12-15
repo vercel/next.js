@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { FlightRouterState } from '../../shared/lib/app-router-types'
+import { MetadataCommitContext } from '../../lib/framework/boundary-components'
 
 const ANNOUNCER_TYPE = 'next-route-announcer'
 const ANNOUNCER_ID = '__next-route-announcer__'
@@ -27,7 +28,13 @@ function getAnnouncerNode() {
   }
 }
 
-export function AppRouterAnnouncer({ tree }: { tree: FlightRouterState }) {
+export function AppRouterAnnouncer({
+  tree,
+  children,
+}: {
+  tree: FlightRouterState
+  children: ReactNode
+}) {
   const [portalNode, setPortalNode] = useState<HTMLElement | null>(null)
 
   useEffect(() => {
@@ -43,8 +50,13 @@ export function AppRouterAnnouncer({ tree }: { tree: FlightRouterState }) {
 
   const [routeAnnouncement, setRouteAnnouncement] = useState('')
   const previousTitle = useRef<string | undefined>(undefined)
+  const initialTree = useRef(tree)
+  const hasNavigated = useRef(false)
 
-  useEffect(() => {
+  const onMetadataCommit = useCallback(() => {
+    if (tree !== initialTree.current) {
+      hasNavigated.current = true
+    }
     let currentTitle = ''
     if (document.title) {
       currentTitle = document.title
@@ -55,16 +67,16 @@ export function AppRouterAnnouncer({ tree }: { tree: FlightRouterState }) {
       }
     }
 
-    // Only announce the title change, but not for the first load because screen
-    // readers do that automatically.
-    if (
-      previousTitle.current !== undefined &&
-      previousTitle.current !== currentTitle
-    ) {
+    if (hasNavigated.current && previousTitle.current !== currentTitle) {
       setRouteAnnouncement(currentTitle)
     }
     previousTitle.current = currentTitle
   }, [tree])
 
-  return portalNode ? createPortal(routeAnnouncement, portalNode) : null
+  return (
+    <MetadataCommitContext.Provider value={onMetadataCommit}>
+      {children}
+      {portalNode ? createPortal(routeAnnouncement, portalNode) : null}
+    </MetadataCommitContext.Provider>
+  )
 }

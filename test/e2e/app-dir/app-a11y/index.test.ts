@@ -1,5 +1,5 @@
 import { nextTestSetup, type Playwright } from 'e2e-utils'
-import { check } from 'next-test-utils'
+import { check, retry } from 'next-test-utils'
 
 describe('app a11y features', () => {
   const { next } = nextTestSetup({
@@ -23,6 +23,50 @@ describe('app a11y features', () => {
       const browser = await next.browser('/page-with-h1')
       await browser.elementById('page-with-title').click()
       await check(() => getAnnouncerContent(browser), 'page-with-title')
+    })
+
+    it('should announce a streamed title without first announcing the heading', async () => {
+      const browser = await next.browser('/page-with-h1')
+      await retry(async () => {
+        expect(await getAnnouncerContent(browser)).toBe('')
+      })
+      await browser.eval(() => {
+        const liveRegion = document.querySelector('next-route-announcer')!
+          .shadowRoot!.firstElementChild!
+        new MutationObserver(() => {
+          if (liveRegion.textContent === 'Heading before metadata') {
+            liveRegion.setAttribute('data-announced-heading', '')
+          }
+        }).observe(liveRegion, {
+          childList: true,
+          characterData: true,
+          subtree: true,
+        })
+      })
+
+      await browser.elementById('page-with-streamed-title').click()
+      await retry(async () => {
+        expect(await getAnnouncerContent(browser)).toBe('Streamed page title')
+      })
+      expect(
+        await browser.eval(() =>
+          document
+            .querySelector('next-route-announcer')
+            ?.shadowRoot?.firstElementChild?.hasAttribute(
+              'data-announced-heading'
+            )
+        )
+      ).toBe(false)
+    })
+
+    it('should announce a title set by a page effect', async () => {
+      const browser = await next.browser('/page-with-title')
+      await browser.elementById('page-with-effect-title').click()
+
+      await retry(async () => {
+        expect(await browser.eval(() => document.title)).toBe('Client title')
+        expect(await getAnnouncerContent(browser)).toBe('Client title')
+      })
     })
 
     it('should announce h1 changes', async () => {
