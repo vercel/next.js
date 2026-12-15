@@ -20566,7 +20566,7 @@ var ImageResponse = class extends Response {
         const result2 = await render(
           satori,
           resvg_wasm_exports,
-          await getSharp(),
+          options.renderer === 'sharp' ? await getSharp() : void 0,
           options,
           fonts,
           element
@@ -20599,7 +20599,7 @@ async function unstable_createNodejsStream(element, options = {}) {
   const result = await render(
     satori,
     resvg_wasm_exports,
-    await getSharp(),
+    options.renderer === 'sharp' ? await getSharp() : void 0,
     options,
     fonts2,
     element
