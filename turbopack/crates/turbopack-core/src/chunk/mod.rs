@@ -195,7 +195,7 @@ pub struct MergeableModules(Box<[ResolvedVc<Box<dyn MergeableModule>>]>);
 
 #[turbo_tasks::value_impl]
 impl MergeableModules {
-    #[turbo_tasks::function]
+    #[turbo_tasks::function(skip_cell_serialization)]
     pub fn interned(modules: Box<[ResolvedVc<Box<dyn MergeableModule>>]>) -> Vc<Self> {
         Vc::cell(modules)
     }
@@ -227,7 +227,7 @@ pub struct MergeableModulesExposed(Box<[MergeableModuleWithExposure]>);
 
 #[turbo_tasks::value_impl]
 impl MergeableModulesExposed {
-    #[turbo_tasks::function]
+    #[turbo_tasks::function(skip_cell_serialization)]
     pub fn interned(modules: Box<[MergeableModuleWithExposure]>) -> Vc<Self> {
         Vc::cell(modules)
     }

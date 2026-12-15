@@ -45,7 +45,7 @@ impl NextFontLocalOptions {
 
 #[turbo_tasks::value_impl]
 impl NextFontLocalOptions {
-    #[turbo_tasks::function]
+    #[turbo_tasks::function(skip_cell_serialization)]
     pub fn new(options: NextFontLocalOptions) -> Vc<NextFontLocalOptions> {
         Self::cell(options)
     }
