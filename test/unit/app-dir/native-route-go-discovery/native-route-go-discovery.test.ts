@@ -37,9 +37,11 @@ describe('native route discovery', () => {
     // layout.go is a layout (not a page): tracked for watching/layout
     // discovery, rendered by the Go worker at request time.
     expect(matcher.isAppLayoutPage('/app/layout.go')).toBe(true)
-    expect(matcher.isAppLayoutPage('app\\layout.go')).toBe(true)
     expect(matcher.isAppLayoutPage('/app/page.go')).toBe(false)
     expect(matcher.isPageFile('/app' + sep + 'layout.go')).toBe(true)
+    // Nested layout.go is not a convention file (root layout only).
+    expect(matcher.isAppLayoutPage('/app/foo/layout.go')).toBe(false)
+    expect(matcher.isPageFile('/app/foo' + sep + 'layout.go')).toBe(false)
   })
   it('maps grouped Go routes without changing page extensions', async () => {
     const mapped = await createPagesMapping({

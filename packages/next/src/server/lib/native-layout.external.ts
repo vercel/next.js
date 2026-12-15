@@ -65,6 +65,7 @@ type Worker = {
   agent: Agent
   active: number
   retired: boolean
+  executable: string
 }
 
 const DESCRIPTOR = 'go-layout.native.json'
@@ -138,7 +139,14 @@ class GoLayoutManager {
       })
     }
     const worker = await pending
-    if (worker.retired) throw new Error('Go layout process exited')
+    if (worker.retired) {
+      // A retired worker (superseded, then its executable restored by an
+      // edit) must not be reused: evict it by identity and start fresh.
+      // retire() already evicts, but a worker retired while cached by a
+      // concurrent caller can land here first.
+      this.evict(worker)
+      return this.getWorker(this.currentExecutable ?? executable)
+    }
     if (this.currentExecutable !== executable) {
       // Superseded while starting. Retire ours and switch to the desired
       // generation instead of publishing the stale worker.
@@ -153,8 +161,27 @@ class GoLayoutManager {
     return worker
   }
 
+  /** Remove this worker from the reuse cache if it is still the entry. */
+  private evict(worker: Worker) {
+    const pending = this.workers.get(worker.executable)
+    pending
+      ?.then((current) => {
+        if (
+          current === worker &&
+          this.workers.get(worker.executable) === pending
+        ) {
+          this.workers.delete(worker.executable)
+        }
+      })
+      .catch(() => {})
+  }
+
   private retire(worker: Worker) {
     worker.retired = true
+    // Evict from reuse immediately (the process stays alive below until
+    // active renders drain, so an executable restored by an edit launches
+    // a fresh worker instead of reusing this retired one).
+    this.evict(worker)
     if (worker.active === 0) {
       this.finishRetire(worker)
     }
@@ -179,6 +206,7 @@ class GoLayoutManager {
       agent: new Agent({ keepAlive: true }),
       active: 0,
       retired: false,
+      executable,
     }
     try {
       worker.port = await new Promise<number>((resolve, reject) => {

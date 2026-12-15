@@ -31,12 +31,14 @@ type redirectJSON struct {
 // Secure and SameSite are omitted when unset (MaxAge 0 means no Max-Age;
 // SameSite is "Lax", "Strict" or "None" when set).
 type cookieJSON struct {
-	Name     string `json:"name"`
-	Value    string `json:"value"`
-	Path     string `json:"path,omitempty"`
-	Domain   string `json:"domain,omitempty"`
-	MaxAge   int64  `json:"maxAge,omitempty"`
-	Expires  int64  `json:"expires,omitempty"`
+	Name   string `json:"name"`
+	Value  string `json:"value"`
+	Path   string `json:"path,omitempty"`
+	Domain string `json:"domain,omitempty"`
+	MaxAge int64  `json:"maxAge,omitempty"`
+	// Pointer so an unset expiry (nil) is omitted while an explicit epoch
+	// expiry (pointer to 0) survives omitempty.
+	Expires  *int64 `json:"expires,omitempty"`
 	HttpOnly bool   `json:"httpOnly,omitempty"`
 	Secure   bool   `json:"secure,omitempty"`
 	SameSite string `json:"sameSite,omitempty"`
@@ -211,7 +213,8 @@ func (c *Context) collectedCookies() []cookieJSON {
 			SameSite: sameSiteString(cookie.SameSite),
 		}
 		if !cookie.Expires.IsZero() {
-			entry.Expires = cookie.Expires.Unix()
+			expires := cookie.Expires.Unix()
+			entry.Expires = &expires
 		}
 		cookies = append(cookies, entry)
 	}

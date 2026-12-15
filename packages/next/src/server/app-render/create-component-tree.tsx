@@ -1519,9 +1519,44 @@ function convertGoLayoutNode(
  * name; vendor prefixes camel-case (`-webkit-line-clamp` → `WebkitLineClamp`,
  * `-ms-transform` → `msTransform`). Declarations without a colon are skipped.
  */
+/**
+ * Splits a CSS declaration list on top-level semicolons only — semicolons
+ * inside quoted strings (`--label:'a;b'`) or parentheses
+ * (`url(data:image/png;base64,...)`) stay part of their declaration.
+ */
+function splitCssDeclarations(css: string): string[] {
+  const declarations: string[] = []
+  let depth = 0
+  let quote: string | null = null
+  let start = 0
+  for (let i = 0; i < css.length; i++) {
+    const char = css[i]
+    if (quote) {
+      if (char === '\\') {
+        i++
+      } else if (char === quote) {
+        quote = null
+      }
+      continue
+    }
+    if (char === '"' || char === "'") {
+      quote = char
+    } else if (char === '(') {
+      depth++
+    } else if (char === ')') {
+      depth = Math.max(0, depth - 1)
+    } else if (char === ';' && depth === 0) {
+      declarations.push(css.slice(start, i))
+      start = i + 1
+    }
+  }
+  declarations.push(css.slice(start))
+  return declarations
+}
+
 function parseStyleString(css: string): Record<string, string> {
   const out: Record<string, string> = {}
-  for (const declaration of css.split(';')) {
+  for (const declaration of splitCssDeclarations(css)) {
     const separator = declaration.indexOf(':')
     if (separator < 0) continue
     const property = declaration.slice(0, separator).trim()

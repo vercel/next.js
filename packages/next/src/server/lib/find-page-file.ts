@@ -95,8 +95,16 @@ export function createValidFileMatcher(
 ) {
   const isNativeRoute = (filePath: string) =>
     /(?:^|[\\/])route\.go$/.test(filePath)
-  const isNativeLayout = (filePath: string) =>
-    /(?:^|[\\/])layout\.go$/.test(filePath)
+  // Only the root layout may be Go (see app_structure.rs): a nested
+  // layout.go is not a convention file for TypeScript discovery either.
+  const isNativeLayout = (filePath: string) => {
+    if (!/(?:^|[\\/])layout\.go$/.test(filePath)) return false
+    if (!appDirPath) return false
+    const prefixes = [appDirPath + sep, appDirPath + (sep === '/' ? '\\' : '/')]
+    if (!prefixes.some((prefix) => filePath.startsWith(prefix))) return false
+    const rest = filePath.slice(appDirPath.length + 1)
+    return !rest.includes('/') && !rest.includes('\\')
+  }
   // Helper to create extension regex pattern
   const extPattern = `(?:${pageExtensions
     .map((extension) => escapeStringRegexp(extension))
