@@ -94,6 +94,15 @@ Attr values: string, or `true` for boolean attributes. `false`/empty-string attr
   (fixture gates `!cacheComponents`), nested (non-root) `layout.go`, adapter deployments,
   `output: "export"` (already rejected for goRoutes in `config.ts`).
 
+## `page.go` (extension, SSR only)
+
+Same IPC and descriptor mechanics, per page: `func Page(ctx *page.Context, props page.Props) page.Node`
+in `nextjs.org/go/page` (delegates to the layout handler, slots dropped).
+Descriptor per page at `server/app<route>.native.json` (`kind: "page"`),
+emitted by the page's Html endpoint; the renderer derives the entry from
+`normalizeAppPath(pagePath)`. Params are sent decoded (TSX parity);
+search params come from the parsed query. Pages always render dynamically.
+
 ## Fixture (Agent 5)
 
 `test/e2e/app-dir/native-layout-go/` — `app/layout.go` (SDK shell, echoes cookie/header into
