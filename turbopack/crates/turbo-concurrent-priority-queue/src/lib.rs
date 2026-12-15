@@ -11,7 +11,9 @@
 //! A shard maps each priority it contains to the items queued with it (a `Vec`), and keeps a heap
 //! of these priorities (one heap entry per distinct priority, not per item). Items with the same
 //! priority are popped in LIFO order *within a shard* (the newest first, which keeps recently
-//! queued work hot); across shards there is no order among equal priorities.
+//! queued work hot); across shards there is no order among equal priorities. A steal takes the
+//! oldest half and leaves the newest items in the victim shard, so the threads that usually use
+//! that shard keep their recent work.
 //!
 //! Next to its lock, every shard publishes its *top* in an atomic (`0` when empty, else the top
 //! priority's rank plus one). It is written under the shard's lock whenever the top changes, so a
@@ -19,10 +21,11 @@
 //! stores are ordered with the state word).
 //!
 //! A shard's buffers are allocated up front when the queue is created, and the `Vec` of a priority
-//! that runs empty is kept as a spare for the next new priority (if it is larger than the current
-//! spare). A thread that keeps pushing and popping the same priority therefore doesn't allocate,
-//! and the shards' buffers are less likely to share cache lines with small allocations of other
-//! threads.
+//! that runs empty is kept as a spare for the next new priority, if it is larger than the current
+//! spare and holds at most `MAX_SPARE_BYTES` of items (at least one item). A larger one is freed,
+//! as shrinking it would allocate anyway. A thread that keeps pushing and popping the same priority
+//! therefore doesn't allocate as long as its bucket fits in the spare limit, and the shards'
+//! buffers are less likely to share cache lines with small allocations of other threads.
 //!
 //! # Home shards and steal pressure
 //!
@@ -112,7 +115,7 @@
 //!   then keep the bit (I2). If the shard has neither, clear bit `i` and steal.
 //! - **Steal:** if shard `i` doesn't have `highest`, keep holding its lock and `try_lock` a shard
 //!   `j` whose bit is set. If `j` has `highest`, move half (rounded up) of its items at that
-//!   priority, the newest ones, to shard `i`, publish `i`, then clear bit `j` if `j` no longer has
+//!   priority, the oldest ones, to shard `i`, publish `i`, then clear bit `j` if `j` no longer has
 //!   `highest`. If `j` has high steal pressure, pop from `j` instead (like a pop from `j`, with the
 //!   same bit maintenance), make `j` the thread's home and reset its steal pressure. If `j` doesn't
 //!   have `highest`, clear its spurious bit.
@@ -264,7 +267,8 @@ const STEAL_PRESSURE_THRESHOLD: u32 = 1024;
 /// Bytes allocated up front for each of a shard's buffers (priority heap, priority map, spare item
 /// `Vec`): several cache lines each.
 const SHARD_BUFFER_BYTES: usize = 512;
-/// A spare item `Vec` larger than this many bytes is shrunk before it is kept.
+/// A spare item `Vec` with room for more than this many bytes of items (and more than one item) is
+/// freed instead of kept (shrinking it would allocate).
 const MAX_SPARE_BYTES: usize = 4096;
 
 /// How many `T`s fit into `bytes` (at least 1).
@@ -445,16 +449,19 @@ impl<P: Clone + Ord + Hash + QueuePriority, T> Shard<P, T> {
         Some((priority, item))
     }
 
-    /// Keeps the empty `bucket` for reuse, if it is larger than the current spare.
-    fn keep_spare(&mut self, mut bucket: Vec<T>) {
-        if bucket.capacity() > self.spare.capacity() {
-            bucket.shrink_to(capacity_for::<T>(MAX_SPARE_BYTES));
+    /// Keeps the empty `bucket` for reuse, if it is larger than the current spare but holds at most
+    /// `MAX_SPARE_BYTES` of items (at least one item). A larger one is dropped: shrinking it would
+    /// allocate, which defeats reusing it.
+    fn keep_spare(&mut self, bucket: Vec<T>) {
+        let capacity = bucket.capacity();
+        if capacity > self.spare.capacity() && capacity <= capacity_for::<T>(MAX_SPARE_BYTES) {
             self.spare = bucket;
         }
     }
 
-    /// Removes half (rounded up) of the items of the top priority, the newest ones, for a steal,
-    /// and raises the steal pressure.
+    /// Removes half (rounded up) of the items of the top priority, the oldest ones, for a steal,
+    /// and raises the steal pressure. The newest items stay in this shard, for the threads that
+    /// usually use it.
     fn take_half_top(&mut self) -> Option<(P, Vec<T>)> {
         let priority = self.heap.peek()?.clone();
         self.steal_pressure = self.steal_pressure.saturating_add(1);
@@ -465,8 +472,9 @@ impl<P: Clone + Ord + Hash + QueuePriority, T> Shard<P, T> {
             self.heap.pop();
             Some((priority, items))
         } else {
-            let keep = bucket.len() - count;
-            Some((priority, bucket.split_off(keep)))
+            // The newest items (after the first `count`) stay in the shard.
+            let newest = bucket.split_off(count);
+            Some((priority, std::mem::replace(bucket, newest)))
         }
     }
 }

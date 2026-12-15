@@ -136,8 +136,8 @@ fn rank_zero_drain_reaches_empty_without_search() {
     assert!(all_shards_empty(&q));
 }
 
-/// A thread whose shard doesn't have the highest priority steals the newest half of a victim's
-/// items at that priority, and the victim keeps the rest.
+/// A thread whose shard doesn't have the highest priority steals the oldest half of a victim's
+/// items at that priority, and the victim keeps the newest ones.
 #[test]
 fn steal_moves_half_of_the_highest_priority() {
     let q: Queue<u32> = Queue::new();
@@ -147,8 +147,8 @@ fn steal_moves_half_of_the_highest_priority() {
         q.push(1, 100);
     });
     let (_, item) = on_shard(1, || q.pop()).unwrap();
-    // The newest item is popped from the stolen half (5..=9).
-    assert_eq!(item, 9);
+    // The newest item of the stolen half (0..=4) is popped.
+    assert_eq!(item, 4);
     assert_eq!(shard_len(&q, 1), 4, "5 stolen, 1 popped");
     assert_eq!(
         shard_len(&q, 0),
@@ -157,14 +157,15 @@ fn steal_moves_half_of_the_highest_priority() {
     );
     assert_eq!(state(&q), make_state(5, false, shard_bit(0) | shard_bit(1)));
 
-    // Popping the last items at priority 5 of shard 0 clears its bit.
+    // Popping the last items at priority 5 of shard 0 (the newest half) clears its bit.
     on_shard(0, || {
-        for expected in [4, 3, 2, 1, 0] {
+        for expected in [9, 8, 7, 6, 5] {
             assert_eq!(q.pop().unwrap().1, expected);
         }
     });
     assert_eq!(state(&q), make_state(5, false, shard_bit(1)));
-    assert_eq!(on_shard(2, || drain(&q)), vec![8, 7, 6, 5, 100]);
+    // Shard 2 steals the oldest half of shard 1's items each time: [0, 1], then [2], then [3].
+    assert_eq!(on_shard(2, || drain(&q)), vec![1, 0, 2, 3, 100]);
     assert_eq!(state(&q), 0);
 }
 
@@ -237,8 +238,9 @@ fn emptying_pop_keeps_the_bit() {
 fn emptying_a_stolen_batch_clears_the_bit() {
     let q: Queue<u32> = Queue::new();
     on_shard(0, || (0..2).for_each(|item| q.push(5, item)));
-    // Shard 1 steals one item (half of two, rounded up) and pops it: shard 1 is empty again.
-    assert_eq!(on_shard(1, || q.pop()), Some((5, 1)));
+    // Shard 1 steals one item (half of two, rounded up, the oldest) and pops it: shard 1 is empty
+    // again.
+    assert_eq!(on_shard(1, || q.pop()), Some((5, 0)));
     assert_eq!(shard_len(&q, 1), 0);
     assert_eq!(state(&q), make_state(5, false, shard_bit(0)));
 }
@@ -258,7 +260,8 @@ fn spurious_bits_are_cleared_while_draining() {
     on_shard(6, || (10..14).for_each(|item| q.push(0, item)));
     let spurious: u64 = (1..=5).map(shard_bit).sum();
     assert_eq!(state(&q), make_state(0, false, spurious | shard_bit(6)));
-    assert_eq!(on_shard(9, || drain(&q)), vec![13, 12, 11, 10]);
+    // Shard 9 steals the oldest half each time: [10, 11], then [12], then [13].
+    assert_eq!(on_shard(9, || drain(&q)), vec![11, 10, 12, 13]);
     // Draining cleared every spurious bit on the way to the empty state.
     assert_eq!(state(&q), 0);
 }
@@ -392,8 +395,9 @@ fn published_tops_follow_shard_changes() {
     on_shard(1, || q.push(2, 50));
     assert_eq!(on_shard(1, || q.pop()).unwrap().1, 9);
     assert_tops_match(&q);
-    // Shard 1 only has priority 2: it steals half of shard 0's priority-5 items.
-    assert_eq!(on_shard(1, || q.pop()).unwrap().1, 7);
+    // Shard 1 only has priority 2: it steals the oldest half (0..=3) of shard 0's priority-5
+    // items.
+    assert_eq!(on_shard(1, || q.pop()).unwrap().1, 3);
     assert_tops_match(&q);
     set_steal_pressure(&q, 0, STEAL_PRESSURE_THRESHOLD);
     on_shard(2, || q.pop()).unwrap();
@@ -570,6 +574,33 @@ fn steal_pressure_counts_foreign_uses_and_halves_on_home_use() {
     on_shard(2, || q.record_use(index, &mut shard));
     drop(shard);
     assert_eq!(steal_pressure(&q, 0), 11, "a foreign use adds 1");
+}
+
+/// An emptied bucket is kept as the spare only if it is larger than the current spare and not
+/// larger than `MAX_SPARE_BYTES`; a larger one is freed rather than shrunk (which would allocate).
+#[test]
+fn spare_keeps_only_buckets_up_to_the_limit() {
+    let mut shard: Shard<u32, u32> = Shard::new();
+    let limit = capacity_for::<u32>(MAX_SPARE_BYTES);
+    let initial = shard.spare.capacity();
+    shard.keep_spare(Vec::with_capacity(initial / 2));
+    assert_eq!(
+        shard.spare.capacity(),
+        initial,
+        "a smaller bucket is dropped"
+    );
+    shard.keep_spare(Vec::with_capacity(limit * 2));
+    assert_eq!(
+        shard.spare.capacity(),
+        initial,
+        "an oversized bucket is dropped"
+    );
+    shard.keep_spare(Vec::with_capacity(limit));
+    assert_eq!(
+        shard.spare.capacity(),
+        limit,
+        "a larger bucket up to the limit is kept"
+    );
 }
 
 /// A victim needs a high steal pressure before a thief takes it over.
