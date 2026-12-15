@@ -22,10 +22,10 @@ pub enum NamespaceAccess {
     /// `ns.f()`, which calls `f` with `ns` as the receiver. Namespace access may be required to
     /// preserve `this` semantics.
     Call,
-    /// `ns.f = …` and similar (e.g. `delete ns.f`). Source-level writes to ESM imports are
-    /// illegal, but SWC still parses them. The write must not be redirected to a captured local
-    /// or wrapped as a callee, so that writing to the read-only export through the module object
-    /// still throws.
+    /// `ns.f = …` and similar (e.g. `delete ns.f`). These are valid syntax, but writing to or
+    /// deleting an export of a module namespace object throws at runtime. The write must not be
+    /// redirected to a captured local or wrapped as a callee, so that it still reaches the module
+    /// object and throws.
     ///
     /// This only decides how the access is rewritten when it goes through the exporting module's
     /// namespace object. When the export is a local binding of a module merged by scope hoisting,
@@ -41,8 +41,11 @@ impl NamespaceAccess {
     /// unary expression can be told apart: `delete ns.f` writes, `typeof ns.f` reads.
     pub fn of_member_access(path: &[AstParentNodeRef<'_>]) -> Self {
         let mut parents = path.iter().rev();
+        // Advance outside the assertion: `debug_assert_eq!` does not evaluate its arguments when
+        // debug assertions are disabled.
+        let object = parents.next().map(|parent| parent.kind());
         debug_assert_eq!(
-            parents.next().map(|parent| parent.kind()),
+            object,
             Some(AstParentKind::MemberExpr(MemberExprField::Obj)),
             "a namespace member access path must end at the member expression's object"
         );
