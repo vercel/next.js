@@ -1,4 +1,7 @@
-use std::hash::Hash;
+use std::{
+    fmt::{self, Write as _},
+    hash::Hash,
+};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -31,6 +34,23 @@ use crate::{
 };
 
 const INLINE_THRESHOLD: usize = 6;
+
+#[derive(Default)]
+struct DisplayLength(usize);
+
+impl fmt::Write for DisplayLength {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.0 += text.len();
+        Ok(())
+    }
+}
+
+// Measure the same representation as `to_string()` without allocating a string.
+fn number_display_len(value: f64) -> usize {
+    let mut sink = DisplayLength::default();
+    write!(&mut sink, "{value}").unwrap();
+    sink.0
+}
 
 /// Import names that are all-uppercase and contain at least one letter are eligible for automatic
 /// constant inlining, even without an import attribute.
@@ -142,7 +162,7 @@ impl ConstantsModule {
                                             )
                                         }
                                         ConstantValue::Num(n)
-                                            if n.0.to_string().len() > INLINE_THRESHOLD =>
+                                            if number_display_len(n.0) > INLINE_THRESHOLD =>
                                         {
                                             JsValue::unknown_empty(
                                                 false,
