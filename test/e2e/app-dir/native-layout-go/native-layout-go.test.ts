@@ -74,12 +74,15 @@ describe('native-layout-go', () => {
       const logs = await browser.log()
       // Production React reports hydration mismatches as minified errors
       // (#418 text, #423/#425 hydration), which do not contain "hydrat".
+      // Dev mismatch warnings mention hydration failing / content not
+      // matching; production reports minified React errors #418/#423/#425.
+      // (Benign devtools lines like "Next.js page already hydrated" and
+      // "Next.js hydrate callback fired" must not trip this.)
       expect(
-        logs.filter(
-          (log) =>
-            /hydrat|react error #(418|423|425)/i.test(log.message) &&
-            // Benign devtools confirmation, not a mismatch warning.
-            log.message !== 'Next.js page already hydrated'
+        logs.filter((log) =>
+          /hydrat.*(mismatch|failed|error)|did not match|does not match|react error #(418|423|425)/i.test(
+            log.message
+          )
         )
       ).toEqual([])
     },
@@ -103,6 +106,35 @@ describe('native-layout-go', () => {
     async () => {
       const response = await next.fetch('/?go=notfound')
       expect(response.status).toBe(404)
+    },
+    coldGoBuildTimeout
+  )
+
+  it(
+    'wraps nested TSX layouts and renders the modal parallel slot from Go',
+    async () => {
+      const nested = await next.fetch('/nested')
+      expect(nested.status).toBe(200)
+      const nestedHtml = await nested.text()
+      expect(nestedHtml).toContain('data-go-layout')
+      expect(nestedHtml).toContain('data-tsx-layout="nested"')
+      expect(nestedHtml).toContain('Nested TS Page')
+
+      const home = await next.fetch('/')
+      const homeHtml = await home.text()
+      expect(homeHtml).toContain('data-go-slot="modal"')
+      expect(homeHtml).toContain('Modal Slot Content')
+    },
+    coldGoBuildTimeout
+  )
+
+  it(
+    'hoists TSX page metadata into the Go-rendered head',
+    async () => {
+      const response = await next.fetch('/')
+      const html = await response.text()
+      expect(html).toContain('name="description"')
+      expect(html).toContain('from-tsx-page')
     },
     coldGoBuildTimeout
   )

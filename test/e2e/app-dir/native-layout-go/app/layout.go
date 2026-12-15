@@ -30,6 +30,9 @@ func Layout(ctx *layout.Context, props layout.Props) layout.Node {
 				layout.Text("go-cookie:"+cookieValue),
 				props.Children,
 			),
+			layout.Div(layout.Attrs{layout.A("data-go-slot", "modal")},
+				props.Slots["modal"],
+			),
 		),
 	)
 }
