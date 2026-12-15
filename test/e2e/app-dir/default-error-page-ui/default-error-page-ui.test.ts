@@ -31,11 +31,6 @@ describe('app dir - default error page UI', () => {
 
     // In production mode, verify the client error page UI elements
 
-    // Check that the SVG icon is present (32x32 size)
-    const svgIcon = await browser.elementByCss('svg')
-    expect(await svgIcon.getAttribute('width')).toBe('32')
-    expect(await svgIcon.getAttribute('height')).toBe('32')
-
     // Check semantic landmark and head metadata for client errors
     expect(await browser.eval('document.title')).toBe(
       'Application error: This page couldn\u2019t load'
@@ -63,16 +58,10 @@ describe('app dir - default error page UI', () => {
     const title = await browser.elementByCss('main[role="alert"] h1')
     expect(await title.text()).toBe('This page couldn\u2019t load')
 
-    // Check the error message - client errors show "Reload to try again, or go back."
-    const message = await browser.elementByCss('p')
-    expect(await message.text()).toContain('Reload to try again, or go back')
-
-    // Check the "Reload" button exists
+    // Check the "Reload page" and "Go back" pill buttons exist for client errors
     const buttons = await browser.elementsByCss('button')
-    expect(await buttons[0].innerText()).toBe('Reload')
-
-    // Check "Back" button exists for client errors
-    expect(await buttons[1].innerText()).toBe('Back')
+    expect(await buttons[0].innerText()).toBe('Reload page')
+    expect(await buttons[1].innerText()).toBe('Go back')
   })
 
   it('should reload the page when Reload page button is clicked', async () => {
@@ -118,8 +107,8 @@ describe('app dir - default error page UI', () => {
     // Check that the title has neutral dark color (not red)
     const title = await browser.elementByCss('h1')
     const titleColor = await title.getComputedCss('color')
-    // In light mode: #171717 = rgb(23, 23, 23)
-    expect(titleColor).toContain('23')
+    // In light mode: #000 = rgb(0, 0, 0)
+    expect(titleColor).toBe('rgb(0, 0, 0)')
 
     // Check that the primary button has dark background
     const button = await browser.elementByCss('button')
@@ -152,11 +141,11 @@ describe('app dir - default error page UI', () => {
     // In production mode, verify the server error page
     const html = await browser.eval('document.documentElement.innerHTML')
 
-    // Server errors show "This page couldn\u2019t load"
+    // Server errors show "This page couldn\u2019t load" and a single "Reload page" button
     expect(html).toContain('This page couldn\u2019t load')
-
-    // Server errors show "A server error occurred"
-    expect(html).toContain('A server error occurred')
+    const buttons = await browser.elementsByCss('button')
+    expect(buttons.length).toBe(1)
+    expect(await buttons[0].innerText()).toBe('Reload page')
 
     // Server errors show "ERROR" with digest
     expect(html).toMatch(/ERROR \w+/)
@@ -183,7 +172,7 @@ describe('app dir - default error page UI', () => {
     )
   })
 
-  it('should have left-aligned text in error page', async () => {
+  it('should have centered text and pill buttons in error page', async () => {
     const browser = await next.browser('/trigger-error')
 
     await browser.elementByCss('#trigger-error').click()
@@ -192,9 +181,14 @@ describe('app dir - default error page UI', () => {
       return
     }
 
-    // Check that the h1 has left text alignment
+    // Check that the h1 has centered text alignment
     const title = await browser.elementByCss('h1')
     const textAlign = await title.getComputedCss('text-align')
-    expect(textAlign).toBe('left')
+    expect(textAlign).toBe('center')
+
+    // Check pill button radius
+    const button = await browser.elementByCss('button')
+    const borderRadius = await button.getComputedCss('border-radius')
+    expect(borderRadius).toBe('9999px')
   })
 })

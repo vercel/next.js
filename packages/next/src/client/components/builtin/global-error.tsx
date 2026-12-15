@@ -2,7 +2,7 @@
 
 import React from 'react'
 import { handleISRError } from '../handle-isr-error'
-import { errorStyles, errorThemeCss, WarningIcon } from './error-styles'
+import { errorStyles, errorThemeCss } from './error-styles'
 
 export type GlobalErrorComponent = React.ComponentType<{
   error: any
@@ -18,10 +18,6 @@ function DefaultGlobalError({ error }: { error: any }) {
     ? '500: This page couldn\u2019t load'
     : 'Application error: This page couldn\u2019t load'
 
-  const message = isServerError
-    ? 'A server error occurred. Reload to try again.'
-    : 'Reload to try again, or go back.'
-
   handleISRError({ error })
 
   return (
@@ -36,36 +32,32 @@ function DefaultGlobalError({ error }: { error: any }) {
         <style dangerouslySetInnerHTML={{ __html: errorThemeCss }} />
       </head>
       <body>
-        <main role="alert" style={errorStyles.container}>
-          <div style={errorStyles.card}>
-            <WarningIcon />
-            <h1 style={errorStyles.title}>This page couldn&#x2019;t load</h1>
-            <p style={errorStyles.message}>{message}</p>
-            <div style={errorStyles.buttonGroup}>
-              <form style={errorStyles.form}>
-                <button type="submit" style={errorStyles.button}>
-                  Reload
-                </button>
-              </form>
-              {!isServerError && (
-                <button
-                  type="button"
-                  style={errorStyles.buttonSecondary}
-                  onClick={() => {
-                    if (window.history.length > 1) {
-                      window.history.back()
-                    } else {
-                      window.location.href = '/'
-                    }
-                  }}
-                >
-                  Back
-                </button>
-              )}
-            </div>
+        <main role="alert" data-next-error="" style={errorStyles.container}>
+          <h1 style={errorStyles.title}>This page couldn&#x2019;t load</h1>
+          <div style={errorStyles.actions}>
+            <form style={errorStyles.form}>
+              <button type="submit" style={errorStyles.button}>
+                Reload page
+              </button>
+            </form>
+            {!isServerError && (
+              <button
+                type="button"
+                style={errorStyles.buttonSecondary}
+                onClick={() => {
+                  if (window.history.length > 1) {
+                    window.history.back()
+                  } else {
+                    window.location.href = '/'
+                  }
+                }}
+              >
+                Go back
+              </button>
+            )}
           </div>
+          {digest && <p style={errorStyles.digest}>ERROR {digest}</p>}
         </main>
-        {digest && <p style={errorStyles.digestFooter}>ERROR {digest}</p>}
       </body>
     </html>
   )
