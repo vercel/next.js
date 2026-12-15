@@ -55,8 +55,8 @@ describe('webpack loader emitFile IPC', () => {
   it('normalizes emitted names and overwrites duplicate normalized paths', async () => {
     const result = await run({ duplicate: true })
     expect(result.assets).toEqual([
-      { file: 'nested/asset.txt', content: 'last' },
       { file: 'leading/slash.txt', content: 'normalized' },
+      { file: 'nested/asset.txt', content: 'last' },
     ])
   })
 

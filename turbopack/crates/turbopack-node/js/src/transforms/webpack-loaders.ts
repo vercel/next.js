@@ -319,6 +319,9 @@ const transform = (
               )
             }
             const file = normalizeEmittedFileName(name)
+            // Re-insert so iteration order reflects last-write order even for
+            // path aliases that only resolve to the same target on the Rust side.
+            emittedAssets.delete(file)
             emittedAssets.set(file, {
               file,
               content: Buffer.isBuffer(content)

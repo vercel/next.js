@@ -94,5 +94,11 @@ export function normalizeEmittedFileName(name: string): string {
   if (path.sep !== '/') {
     name = name.replaceAll(path.sep, '/')
   }
-  return name.replace(/^\/+/, '')
+  name = name.replace(/^\/+/, '')
+  if (name === '') {
+    return ''
+  }
+  // Keep trailing `.` / `..` segments as directory paths so `a/.` and `a/b/..`
+  // aren't normalized into a regular file name `a`.
+  return path.posix.normalize(/(?:^|\/)\.\.?$/.test(name) ? `${name}/` : name)
 }

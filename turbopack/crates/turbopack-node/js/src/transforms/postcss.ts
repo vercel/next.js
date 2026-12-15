@@ -102,6 +102,7 @@ export default async function transform(
         // Like postcss-loader, which passes these messages to `emitFile()`.
         if (msg.file && msg.content) {
           const file = normalizeEmittedFileName(msg.file)
+          emittedAssets.delete(file)
           emittedAssets.set(file, {
             file,
             content: Buffer.isBuffer(msg.content)
