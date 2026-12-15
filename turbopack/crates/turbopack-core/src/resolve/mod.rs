@@ -2979,6 +2979,14 @@ async fn resolve_module_request(
 
     let mut results = vec![];
 
+    // SWC emits both import and require for the same external helper. The package
+    // advertises its synchronous ESM implementation via the module-sync condition.
+    let prefer_module_sync = matches!(
+        (module, path),
+        (Pattern::Constant(name), Pattern::Constant(subpath))
+            if name == "@swc/helpers" && subpath.starts_with("/_/_")
+    );
+
     // Self references, if the nearest package.json has the name of the requested
     // module. This should match only using the exports field and no other
     // fields/fallbacks.
@@ -2992,6 +3000,7 @@ async fn resolve_module_request(
             query.clone(),
             fragment.clone(),
             options,
+            prefer_module_sync,
         );
         if !result.await?.is_unresolvable() {
             return Ok(result);
@@ -3028,6 +3037,7 @@ async fn resolve_module_request(
                         query.clone(),
                         fragment.clone(),
                         options,
+                        prefer_module_sync,
                     )
                     .with_replaced_request_key(rcstr!("."), name.clone()),
                 );
@@ -3066,6 +3076,7 @@ async fn resolve_into_package(
     query: RcStr,
     fragment: RcStr,
     options: ResolvedVc<ResolveOptions>,
+    prefer_module_sync: bool,
 ) -> Result<Vc<ResolveResult>> {
     let options_value = options.await?;
     let mut results = Vec::new();
@@ -3087,6 +3098,19 @@ async fn resolve_into_package(
                     continue;
                 };
 
+                // Only opt in for browser require calls. Preserve explicit conditions,
+                // including the unknown module-sync condition used by Node.js tracing.
+                let mut conditions = Cow::Borrowed(conditions);
+                if prefer_module_sync
+                    && conditions.get("browser") == Some(&ConditionValue::Set)
+                    && conditions.get("require") == Some(&ConditionValue::Set)
+                    && !conditions.contains_key("module-sync")
+                {
+                    conditions
+                        .to_mut()
+                        .insert(rcstr!("module-sync"), ConditionValue::Set);
+                }
+
                 results.push(
                     handle_exports_imports_field(
                         package_path.clone(),
@@ -3094,7 +3118,7 @@ async fn resolve_into_package(
                         *options,
                         exports_field,
                         export_path_request.clone(),
-                        conditions,
+                        &conditions,
                         unspecified_conditions,
                         query,
                         ExportImport::Export,

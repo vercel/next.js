@@ -1,0 +1,19 @@
+{
+  "name": "@swc/helpers",
+  "exports": {
+    "./_/_instanceof": {
+      "module-sync": "./helper.mjs",
+      "import": "./helper.mjs",
+      "default": "./helper.cjs"
+    },
+    "./_/_legacy": {
+      "import": "./helper.mjs",
+      "default": "./helper.cjs"
+    },
+    "./cjs/_instanceof.cjs": "./helper.cjs",
+    ".": {
+      "module-sync": "./helper.mjs",
+      "default": "./helper.cjs"
+    }
+  }
+}
