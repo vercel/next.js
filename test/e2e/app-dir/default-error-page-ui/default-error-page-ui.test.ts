@@ -37,7 +37,6 @@ describe('app dir - default error page UI', () => {
     expect(await svgIcon.getAttribute('height')).toBe('32')
 
     // Check semantic landmark and head metadata for client errors
-    expect(await browser.elementByCss('html').getAttribute('lang')).toBe('en')
     expect(await browser.eval('document.title')).toBe(
       'Application error: This page couldn\u2019t load'
     )
@@ -163,7 +162,6 @@ describe('app dir - default error page UI', () => {
     expect(html).toMatch(/ERROR \w+/)
 
     // Verify structured agent metadata and semantics on hydrated server error page
-    expect(await browser.elementByCss('html').getAttribute('lang')).toBe('en')
     expect(await browser.eval('document.title')).toBe(
       '500: This page couldn\u2019t load'
     )

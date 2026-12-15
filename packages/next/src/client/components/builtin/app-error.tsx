@@ -5,7 +5,7 @@ import { errorStyles, errorThemeCss, WarningIcon } from './error-styles'
 // Always a server error, rendered at build time.
 function AppError() {
   return (
-    <html id="__next_error__" lang="en">
+    <html id="__next_error__">
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
