@@ -221,7 +221,13 @@ module.exports = nextConfig
 
 If a barrel file like `components/index.ts` re-exports components that import styles, the Bundle Analyzer may show unused component modules in the client bundle. Turbopack treats CSS imports as side effects, even for CSS Modules.
 
-Import the component directly (for example, from `./components/Button` instead of `./components`). If only CSS and SCSS files have [side effects](https://webpack.js.org/guides/tree-shaking/#mark-the-file-as-side-effect-free) in your package, setting `"sideEffects": ["*.css", "*.scss"]` in `package.json` lets Turbopack skip unused modules.
+Import the component directly (for example, from `./components/Button` instead of `./components`). If only CSS and SCSS files have [side effects](https://webpack.js.org/guides/tree-shaking/#mark-the-file-as-side-effect-free) in your package, add the following field to `package.json` to let Turbopack skip unused modules:
+
+```json filename="package.json"
+{
+  "sideEffects": ["*.css", "*.scss"]
+}
+```
 
 ### Heavy client workloads
 
