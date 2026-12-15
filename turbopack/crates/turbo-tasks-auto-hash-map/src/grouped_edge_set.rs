@@ -566,12 +566,19 @@ impl<T: Copy + Eq + Hash, G: EdgeGroup<T>, const INLINE: usize> FromIterator<T>
 {
     /// Like [`EdgeSet`]'s: a flat, exactly sized set of the distinct values. Duplicates are found
     /// by scanning while there are at most 32 values, and with a hash set of the values after
-    /// that.
+    /// that. Both the array and the hash set are presized from the iterator's lower size bound.
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        let iter = iter.into_iter();
-        let mut array = Array::with_capacity(iter.size_hint().0);
-        let mut seen: Option<hashbrown::HashSet<T, BuildHasher>> = None;
-        for value in iter {
+        let mut iter = iter.into_iter();
+        let (lower, _) = iter.size_hint();
+        let mut array = Array::with_capacity(lower);
+        let new_seen = |capacity: usize| {
+            hashbrown::HashSet::<T, BuildHasher>::with_capacity_and_hasher(
+                capacity,
+                Default::default(),
+            )
+        };
+        let mut seen = (lower > MAX_SCANNED_LEN).then(|| new_seen(lower));
+        while let Some(value) = iter.next() {
             if let Some(seen) = &mut seen {
                 if seen.insert(value) {
                     array.push(value);
@@ -579,10 +586,13 @@ impl<T: Copy + Eq + Hash, G: EdgeGroup<T>, const INLINE: usize> FromIterator<T>
             } else if !array.contains(&value) {
                 array.push(value);
                 if array.len() > MAX_SCANNED_LEN {
-                    seen = Some(array.iter().copied().collect());
+                    let mut hashed = new_seen(array.len() + iter.size_hint().0);
+                    hashed.extend(array.iter().copied());
+                    seen = Some(hashed);
                 }
             }
         }
+        drop(seen);
         array.shrink_to_fit();
         Self(Repr::Flat(array))
     }
@@ -922,6 +932,14 @@ mod tests {
         let small: Set<4> = [3, 1, 3, 2, 1].into_iter().collect();
         assert_eq!(sorted(&small), [1, 2, 3]);
         assert_eq!(small.heap_size(), 0);
+
+        // Exact size hints above the scan limit: distinct values, and mostly duplicates.
+        let distinct: Set<0> = (0..10_000u32).collect();
+        assert_eq!(distinct.len(), 10_000);
+        assert_eq!(distinct.heap_size(), 10_000 * size_of::<u32>());
+        let duplicates: Set<0> = (0..10_000u32).map(|i| i % 50).collect();
+        assert_eq!(sorted(&duplicates), (0..50).collect::<Vec<_>>());
+        assert_eq!(duplicates.heap_size(), 50 * size_of::<u32>());
     }
 
     #[test]
