@@ -48,11 +48,6 @@ describe('app dir - forbidden with default forbidden boundary', () => {
     expect(await browser.elementByCss('h2').text()).toBe(
       'This page could not be accessed.'
     )
-    expect(
-      await browser
-        .elementByCss('meta[name="next-error"]')
-        .getAttribute('content')
-    ).toBe('forbidden')
   })
 
   it('should be able to navigate to page with calling forbidden in metadata', async () => {

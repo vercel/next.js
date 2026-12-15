@@ -73,11 +73,6 @@ describe('app dir - not found with default 404 page', () => {
     expect(await browser.elementByCss('h2').text()).toBe(
       'This page could not be found.'
     )
-    expect(
-      await browser
-        .elementByCss('meta[name="next-error"]')
-        .getAttribute('content')
-    ).toBe('not-found')
   })
 
   it('should be able to navigate to page with calling not-found in metadata', async () => {

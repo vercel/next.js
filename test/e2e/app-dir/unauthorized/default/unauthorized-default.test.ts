@@ -48,11 +48,6 @@ describe('app dir - unauthorized with default unauthorized boundary', () => {
     expect(await browser.elementByCss('h2').text()).toBe(
       `You're not authorized to access this page.`
     )
-    expect(
-      await browser
-        .elementByCss('meta[name="next-error"]')
-        .getAttribute('content')
-    ).toBe('unauthorized')
   })
 
   it('should be able to navigate to page with calling unauthorized in metadata', async () => {

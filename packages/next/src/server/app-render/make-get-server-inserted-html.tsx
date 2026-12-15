@@ -1,14 +1,6 @@
 /* eslint-disable @next/internal/no-ambiguous-jsx -- whole module is used in React Client */
 import React, { type JSX } from 'react'
-import {
-  getAccessFallbackErrorTypeByStatus,
-  getAccessFallbackHTTPStatus,
-  isHTTPAccessFallbackError,
-} from '../../client/components/http-access-fallback/http-access-fallback'
-import {
-  getDigestForWellKnownError,
-  isUserLandError,
-} from './create-error-handler'
+import { isHTTPAccessFallbackError } from '../../client/components/http-access-fallback/http-access-fallback'
 import {
   getURLFromRedirectError,
   getRedirectStatusCodeFromError,
@@ -37,7 +29,6 @@ export function makeGetServerInsertedHTML({
   basePath: string
 }) {
   let flushedErrorMetaTagsUntilIndex = 0
-  let hasFlushedServerErrorMeta = false
 
   // These only need to be rendered once, they'll be set to empty arrays once flushed.
   let polyfillTags = polyfills.map((polyfill) => {
@@ -56,13 +47,10 @@ export function makeGetServerInsertedHTML({
       flushedErrorMetaTagsUntilIndex++
 
       if (isHTTPAccessFallbackError(error)) {
-        const errorType = getAccessFallbackErrorTypeByStatus(
-          getAccessFallbackHTTPStatus(error)
-        )
         errorMetaTags.push(
           <meta name="robots" content="noindex" key={error.digest} />,
-          errorType ? (
-            <meta name="next-error" content={errorType} key="next-error" />
+          process.env.NODE_ENV === 'development' ? (
+            <meta name="next-error" content="not-found" key="next-error" />
           ) : null
         )
       } else if (isRedirectError(error)) {
@@ -83,26 +71,6 @@ export function makeGetServerInsertedHTML({
             />
           )
         }
-      } else if (
-        !hasFlushedServerErrorMeta &&
-        isUserLandError(error, true) &&
-        !getDigestForWellKnownError(error)
-      ) {
-        hasFlushedServerErrorMeta = true
-        const rawDigest = (error as { digest?: unknown } | null)?.digest
-        const digest =
-          typeof rawDigest === 'string' && rawDigest ? rawDigest : undefined
-        errorMetaTags.push(
-          <meta name="robots" content="noindex" key="next-error-robots" />,
-          <meta name="next-error" content="server-error" key="next-error" />,
-          digest ? (
-            <meta
-              name="next-error-digest"
-              content={digest}
-              key="next-error-digest"
-            />
-          ) : null
-        )
       }
     }
 

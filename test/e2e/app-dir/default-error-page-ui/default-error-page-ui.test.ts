@@ -181,12 +181,6 @@ describe('app dir - default error page UI', () => {
     expect(await browser.elementByCss('main[role="alert"] h1').text()).toBe(
       'This page couldn\u2019t load'
     )
-
-    // Raw SSR HTML (no-JS agents) also exposes structured server-error metadata
-    const $ = await next.render$('/server-error')
-    expect($('meta[name="robots"]').attr('content')).toBe('noindex')
-    expect($('meta[name="next-error"]').attr('content')).toBe('server-error')
-    expect($('meta[name="next-error-digest"]').attr('content')).toMatch(/^\w+$/)
   })
 
   it('should have left-aligned text in error page', async () => {
