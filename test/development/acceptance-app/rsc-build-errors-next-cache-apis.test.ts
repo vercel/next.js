@@ -9,7 +9,9 @@ runRscBuildErrorsTests(({ next }) => {
         await using sandbox = await createSandbox(
           next,
           undefined,
-          `/server-with-errors/next-cache-in-client/${api.toLowerCase()}`
+          `/server-with-errors/next-cache-in-client/${api.toLowerCase()}`,
+          // The page fails to compile. Wait for the overlay, not hydration.
+          { waitHydration: false }
         )
         const { session } = sandbox
         await session.waitForRedbox()
@@ -18,18 +20,5 @@ runRscBuildErrorsTests(({ next }) => {
         )
       }
     )
-
-    test.each([
-      'unstable_cache', // useless in client, but doesn't technically error
-      'unstable_noStore', // no-op in client, but allowed for legacy reasons
-    ])('%s is allowed', async (api) => {
-      await using sandbox = await createSandbox(
-        next,
-        undefined,
-        `/server-with-errors/next-cache-in-client/${api.toLowerCase()}`
-      )
-      const { session } = sandbox
-      await session.waitForNoRedbox()
-    })
   })
 })

@@ -39,10 +39,17 @@ function withRoutingFixture(
 export function runParallelRoutes(
   files: string,
   trailingSlash: boolean,
-  itSkipDeploy: (name: string, test: () => Promise<void>) => void
+  itSkipDeploy: (name: string, test: () => Promise<void>) => void,
+  devShard: 'layouts' | 'navigation' = 'layouts'
 ) {
   withRoutingFixture(files, trailingSlash, ({ next, isNextDev }) => {
+    // Split only dev: start and deploy share one build for both groups.
     describe('parallel routes', () => {
+      if (!isNextDev || devShard === 'layouts') registerLayouts()
+      if (!isNextDev || devShard === 'navigation') registerNavigation()
+    })
+
+    function registerLayouts() {
       // FIXME: Flaky test
       itSkipDeploy('should support parallel route tab bars', async () => {
         const browser = await next.browser('/parallel-tab-bar')
@@ -330,7 +337,9 @@ export function runParallelRoutes(
         // check that we didn't scroll back to the top
         await check(() => browser.eval('window.scrollY'), position)
       })
+    }
 
+    function registerNavigation() {
       it('should apply the catch-all route to the parallel route if no matching route is found', async () => {
         const browser = await next.browser('/parallel-catchall')
 
@@ -539,198 +548,230 @@ export function runParallelRoutes(
           }, 'success')
         })
       }
-    })
+    }
   })
 }
 
-export function runRouteInterception(files: string, trailingSlash: boolean) {
-  withRoutingFixture(files, trailingSlash, ({ next, isNextStart }) => {
-    describe('route intercepting with dynamic routes', () => {
-      it('should render intercepted route', async () => {
-        const browser = await next.browser(
-          `/intercepting-routes-dynamic/photos${trailingSlash ? '/' : ''}`
-        )
+export function runRouteInterception(
+  files: string,
+  trailingSlash: boolean,
+  devShard: 'basic' | 'dynamic' = 'basic'
+) {
+  withRoutingFixture(files, trailingSlash, (fixture) => {
+    const { next, isNextDev, isNextStart } = fixture
+    const includeDynamic = !isNextDev || devShard === 'dynamic'
+    if (includeDynamic) registerDynamicRoutes()
 
-        // Check if navigation to modal route works
-        await check(
-          () =>
-            browser
-              .elementByCss(
-                `[href="/intercepting-routes-dynamic/photos/next/123${trailingSlash ? '/' : ''}"]`
-              )
-              .click()
-              .waitForElementByCss('#user-intercept-page')
-              .text(),
-          'Intercepted Page'
-        )
-
-        // Check if url matches even though it was intercepted.
-        await check(
-          () => browser.url(),
-          next.url +
-            '/intercepting-routes-dynamic/photos/next/123' +
-            (trailingSlash ? '/' : '')
-        )
-
-        // Trigger a refresh, this should load the normal page, not the modal.
-        await check(
-          () =>
-            browser.refresh().waitForElementByCss('#user-regular-page').text(),
-          'Regular Page'
-        )
-
-        // Check if the url matches still.
-        await check(
-          () => browser.url(),
-          next.url +
-            '/intercepting-routes-dynamic/photos/next/123' +
-            (trailingSlash ? '/' : '')
-        )
-      })
-    })
-
-    describe('route intercepting with prerendered dynamic routes ', () => {
-      it('should render intercepted route', async () => {
-        const browser = await next.browser(
-          '/intercepting-routes-dynamic-prerendered/photos'
-        )
-
-        // Check if navigation to modal route works.
-        await browser
-          .elementByCss(
-            `[href="/intercepting-routes-dynamic-prerendered/photos/1${trailingSlash ? '/' : ''}"]`
+    function registerDynamicRoutes() {
+      describe('route intercepting with dynamic routes', () => {
+        it('should render intercepted route', async () => {
+          const browser = await next.browser(
+            `/intercepting-routes-dynamic/photos${trailingSlash ? '/' : ''}`
           )
-          .click()
 
-        // This should load the intercepted page.
-        await retry(async () => {
-          expect(
-            await browser.waitForElementByCss('#photo-intercepted-1').text()
-          ).toBe('Photo INTERCEPTED 1')
+          // Check if navigation to modal route works
+          await check(
+            () =>
+              browser
+                .elementByCss(
+                  `[href="/intercepting-routes-dynamic/photos/next/123${trailingSlash ? '/' : ''}"]`
+                )
+                .click()
+                .waitForElementByCss('#user-intercept-page')
+                .text(),
+            'Intercepted Page'
+          )
+
+          // Check if url matches even though it was intercepted.
+          await check(
+            () => browser.url(),
+            next.url +
+              '/intercepting-routes-dynamic/photos/next/123' +
+              (trailingSlash ? '/' : '')
+          )
+
+          // Trigger a refresh, this should load the normal page, not the modal.
+          await check(
+            () =>
+              browser
+                .refresh()
+                .waitForElementByCss('#user-regular-page')
+                .text(),
+            'Regular Page'
+          )
+
+          // Check if the url matches still.
+          await check(
+            () => browser.url(),
+            next.url +
+              '/intercepting-routes-dynamic/photos/next/123' +
+              (trailingSlash ? '/' : '')
+          )
         })
-
-        // Check if url matches even though it was intercepted.
-        expect(await browser.url()).toBe(
-          next.url +
-            '/intercepting-routes-dynamic-prerendered/photos/1' +
-            (trailingSlash ? '/' : '')
-        )
-
-        // There must not be any errors from prefetching the intercepted page.
-        expect(
-          (await browser.log()).filter(({ source }) => source === 'error')
-        ).toEqual([])
-
-        // Trigger a refresh, this should load the normal page, not the modal.
-        await browser.refresh()
-        expect(await browser.waitForElementByCss('#photo-page-1').text()).toBe(
-          'Photo PAGE 1'
-        )
-
-        // Check if the url matches still.
-        expect(await browser.url()).toBe(
-          next.url +
-            '/intercepting-routes-dynamic-prerendered/photos/1' +
-            (trailingSlash ? '/' : '')
-        )
       })
-    })
 
-    describe('route intercepting with dynamic optional catch-all routes', () => {
-      it('should render intercepted route', async () => {
-        const browser = await next.browser(
-          `/intercepting-routes-dynamic-catchall/photos${trailingSlash ? '/' : ''}`
-        )
+      describe('route intercepting with prerendered dynamic routes ', () => {
+        it('should render intercepted route', async () => {
+          const browser = await next.browser(
+            '/intercepting-routes-dynamic-prerendered/photos'
+          )
 
-        // Check if navigation to modal route works
-        await check(
-          () =>
-            browser
-              .elementByCss(
-                `[href="/intercepting-routes-dynamic-catchall/photos/optional-catchall/123${trailingSlash ? '/' : ''}"]`
-              )
-              .click()
-              .waitForElementByCss('#optional-catchall-intercept-page')
-              .text(),
-          'Intercepted Page'
-        )
+          // Check if navigation to modal route works.
+          await browser
+            .elementByCss(
+              `[href="/intercepting-routes-dynamic-prerendered/photos/1${trailingSlash ? '/' : ''}"]`
+            )
+            .click()
 
-        // Check if url matches even though it was intercepted.
-        await check(
-          () => browser.url(),
-          next.url +
-            '/intercepting-routes-dynamic-catchall/photos/optional-catchall/123' +
-            (trailingSlash ? '/' : '')
-        )
+          // This should load the intercepted page.
+          await retry(async () => {
+            expect(
+              await browser.waitForElementByCss('#photo-intercepted-1').text()
+            ).toBe('Photo INTERCEPTED 1')
+          })
 
-        // Trigger a refresh, this should load the normal page, not the modal.
-        await check(
-          () =>
-            browser
-              .refresh()
-              .waitForElementByCss('#optional-catchall-regular-page')
-              .text(),
-          'Regular Page'
-        )
+          // Check if url matches even though it was intercepted.
+          expect(await browser.url()).toBe(
+            next.url +
+              '/intercepting-routes-dynamic-prerendered/photos/1' +
+              (trailingSlash ? '/' : '')
+          )
 
-        // Check if the url matches still.
-        await check(
-          () => browser.url(),
-          next.url +
-            '/intercepting-routes-dynamic-catchall/photos/optional-catchall/123' +
-            (trailingSlash ? '/' : '')
-        )
+          // There must not be any errors from prefetching the intercepted page.
+          expect(
+            (await browser.log()).filter(({ source }) => source === 'error')
+          ).toEqual([])
+
+          // Trigger a refresh, this should load the normal page, not the modal.
+          await browser.refresh()
+          expect(
+            await browser.waitForElementByCss('#photo-page-1').text()
+          ).toBe('Photo PAGE 1')
+
+          // Check if the url matches still.
+          expect(await browser.url()).toBe(
+            next.url +
+              '/intercepting-routes-dynamic-prerendered/photos/1' +
+              (trailingSlash ? '/' : '')
+          )
+        })
       })
-    })
 
-    describe('route intercepting with dynamic catch-all routes', () => {
-      it('should render intercepted route', async () => {
-        const browser = await next.browser(
-          `/intercepting-routes-dynamic-catchall/photos${trailingSlash ? '/' : ''}`
-        )
+      describe('route intercepting with dynamic optional catch-all routes', () => {
+        it('should render intercepted route', async () => {
+          const browser = await next.browser(
+            `/intercepting-routes-dynamic-catchall/photos${trailingSlash ? '/' : ''}`
+          )
 
-        // Check if navigation to modal route works
-        await check(
-          () =>
-            browser
-              .elementByCss(
-                `[href="/intercepting-routes-dynamic-catchall/photos/catchall/123${trailingSlash ? '/' : ''}"]`
-              )
-              .click()
-              .waitForElementByCss('#catchall-intercept-page')
-              .text(),
-          'Intercepted Page'
-        )
+          // Check if navigation to modal route works
+          await check(
+            () =>
+              browser
+                .elementByCss(
+                  `[href="/intercepting-routes-dynamic-catchall/photos/optional-catchall/123${trailingSlash ? '/' : ''}"]`
+                )
+                .click()
+                .waitForElementByCss('#optional-catchall-intercept-page')
+                .text(),
+            'Intercepted Page'
+          )
 
-        // Check if url matches even though it was intercepted.
-        await check(
-          () => browser.url(),
-          next.url +
-            '/intercepting-routes-dynamic-catchall/photos/catchall/123' +
-            (trailingSlash ? '/' : '')
-        )
+          // Check if url matches even though it was intercepted.
+          await check(
+            () => browser.url(),
+            next.url +
+              '/intercepting-routes-dynamic-catchall/photos/optional-catchall/123' +
+              (trailingSlash ? '/' : '')
+          )
 
-        // Trigger a refresh, this should load the normal page, not the modal.
-        await check(
-          () =>
-            browser
-              .refresh()
-              .waitForElementByCss('#catchall-regular-page')
-              .text(),
-          'Regular Page'
-        )
+          // Trigger a refresh, this should load the normal page, not the modal.
+          await check(
+            () =>
+              browser
+                .refresh()
+                .waitForElementByCss('#optional-catchall-regular-page')
+                .text(),
+            'Regular Page'
+          )
 
-        // Check if the url matches still.
-        await check(
-          () => browser.url(),
-          next.url +
-            '/intercepting-routes-dynamic-catchall/photos/catchall/123' +
-            (trailingSlash ? '/' : '')
-        )
+          // Check if the url matches still.
+          await check(
+            () => browser.url(),
+            next.url +
+              '/intercepting-routes-dynamic-catchall/photos/optional-catchall/123' +
+              (trailingSlash ? '/' : '')
+          )
+        })
       })
-    })
+
+      describe('route intercepting with dynamic catch-all routes', () => {
+        it('should render intercepted route', async () => {
+          const browser = await next.browser(
+            `/intercepting-routes-dynamic-catchall/photos${trailingSlash ? '/' : ''}`
+          )
+
+          // Check if navigation to modal route works
+          await check(
+            () =>
+              browser
+                .elementByCss(
+                  `[href="/intercepting-routes-dynamic-catchall/photos/catchall/123${trailingSlash ? '/' : ''}"]`
+                )
+                .click()
+                .waitForElementByCss('#catchall-intercept-page')
+                .text(),
+            'Intercepted Page'
+          )
+
+          // Check if url matches even though it was intercepted.
+          await check(
+            () => browser.url(),
+            next.url +
+              '/intercepting-routes-dynamic-catchall/photos/catchall/123' +
+              (trailingSlash ? '/' : '')
+          )
+
+          // Trigger a refresh, this should load the normal page, not the modal.
+          await check(
+            () =>
+              browser
+                .refresh()
+                .waitForElementByCss('#catchall-regular-page')
+                .text(),
+            'Regular Page'
+          )
+
+          // Check if the url matches still.
+          await check(
+            () => browser.url(),
+            next.url +
+              '/intercepting-routes-dynamic-catchall/photos/catchall/123' +
+              (trailingSlash ? '/' : '')
+          )
+        })
+      })
+    }
 
     describe('route intercepting', () => {
+      if (!isNextDev || devShard === 'basic') registerBasicRoutes()
+      if (includeDynamic) registerDynamicParams()
+
+      if (isNextStart) {
+        it('should not have /default paths in the prerender manifest', async () => {
+          const prerenderManifest = JSON.parse(
+            await next.readFile('.next/prerender-manifest.json')
+          )
+
+          const routes = Object.keys(prerenderManifest.routes)
+
+          for (const route of routes) {
+            expect(route.endsWith('/default')).toBe(false)
+          }
+        })
+      }
+    })
+
+    function registerBasicRoutes() {
       it('should render intercepted route', async () => {
         const browser = await next.browser(
           `/intercepting-routes/feed${trailingSlash ? '/' : ''}`
@@ -976,7 +1017,9 @@ export function runRouteInterception(files: string, trailingSlash: boolean) {
           'intercepted'
         )
       })
+    }
 
+    function registerDynamicParams() {
       it('should support intercepting local dynamic sibling routes', async () => {
         const browser = await next.browser(
           `/intercepting-siblings${trailingSlash ? '/' : ''}`
@@ -1059,20 +1102,6 @@ export function runRouteInterception(files: string, trailingSlash: boolean) {
           )
         })
       })
-
-      if (isNextStart) {
-        it('should not have /default paths in the prerender manifest', async () => {
-          const prerenderManifest = JSON.parse(
-            await next.readFile('.next/prerender-manifest.json')
-          )
-
-          const routes = Object.keys(prerenderManifest.routes)
-
-          for (const route of routes) {
-            expect(route.endsWith('/default')).toBe(false)
-          }
-        })
-      }
-    })
+    }
   })
 }

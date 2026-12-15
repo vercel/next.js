@@ -1217,3 +1217,507 @@ export function registerCacheApiTests({
     }
   })
 }
+
+export function registerTagRevalidationTests({
+  next,
+  isNextStart,
+}: AppStaticContext) {
+  it.each([
+    {
+      type: 'edge route handler',
+      revalidateApi: '/api/revalidate-tag-edge',
+    },
+    {
+      type: 'node route handler',
+      revalidateApi: '/api/revalidate-tag-node',
+    },
+  ])(
+    'it should revalidate tag correctly with $type',
+    async ({ revalidateApi }) => {
+      const initRes = await next.fetch('/variable-revalidate/revalidate-360')
+      const html = await initRes.text()
+      const $ = cheerio.load(html)
+      const initLayoutData = $('#layout-data').text()
+      const initPageData = $('#page-data').text()
+      const initNestedCacheData = $('#nested-cache').text()
+
+      const routeHandlerRes = await next.fetch('/route-handler/revalidate-360')
+      const initRouteHandlerData = await routeHandlerRes.json()
+
+      const edgeRouteHandlerRes = await next.fetch(
+        '/route-handler-edge/revalidate-360'
+      )
+      const initEdgeRouteHandlerRes = await edgeRouteHandlerRes.json()
+
+      expect(initLayoutData).toBeTruthy()
+      expect(initPageData).toBeTruthy()
+
+      await check(async () => {
+        const revalidateRes = await next.fetch(
+          `${revalidateApi}?tag=app-static:thankyounext`
+        )
+        expect((await revalidateRes.json()).revalidated).toBe(true)
+
+        const newRes = await next.fetch('/variable-revalidate/revalidate-360')
+        const cacheHeader = newRes.headers.get('x-nextjs-cache')
+
+        if (isNextStart && cacheHeader) {
+          expect(cacheHeader).toBe('MISS')
+        }
+        const newHtml = await newRes.text()
+        const new$ = cheerio.load(newHtml)
+        const newLayoutData = new$('#layout-data').text()
+        const newPageData = new$('#page-data').text()
+        const newNestedCacheData = new$('#nested-cache').text()
+
+        const newRouteHandlerRes = await next.fetch(
+          '/route-handler/revalidate-360'
+        )
+        const newRouteHandlerData = await newRouteHandlerRes.json()
+
+        const newEdgeRouteHandlerRes = await next.fetch(
+          '/route-handler-edge/revalidate-360'
+        )
+        const newEdgeRouteHandlerData = await newEdgeRouteHandlerRes.json()
+
+        expect(newLayoutData).toBeTruthy()
+        expect(newPageData).toBeTruthy()
+        expect(newRouteHandlerData).toBeTruthy()
+        expect(newEdgeRouteHandlerData).toBeTruthy()
+        expect(newLayoutData).not.toBe(initLayoutData)
+        expect(newPageData).not.toBe(initPageData)
+        expect(newNestedCacheData).not.toBe(initNestedCacheData)
+        expect(newRouteHandlerData).not.toEqual(initRouteHandlerData)
+        expect(newEdgeRouteHandlerData).not.toEqual(initEdgeRouteHandlerRes)
+        return 'success'
+      }, 'success')
+    }
+  )
+}
+
+export function registerConfigRevalidationTests({ next }: AppStaticContext) {
+  it('should revalidate correctly with config and fetch revalidate', async () => {
+    const initial$ = await next.render$(
+      '/variable-config-revalidate/revalidate-3'
+    )
+    const initialDate = initial$('#date').text()
+    const initialRandomData = initial$('#random-data').text()
+
+    expect(initialDate).toBeTruthy()
+    expect(initialRandomData).toBeTruthy()
+
+    let prevInitialDate
+    let prevInitialRandomData
+
+    // wait for a fresh revalidation
+    await check(async () => {
+      const $ = await next.render$('/variable-config-revalidate/revalidate-3')
+      prevInitialDate = $('#date').text()
+      prevInitialRandomData = $('#random-data').text()
+
+      expect(prevInitialDate).not.toBe(initialDate)
+      expect(prevInitialRandomData).not.toBe(initialRandomData)
+      return 'success'
+    }, 'success')
+
+    // the date should revalidate first after 3 seconds
+    // while the fetch data stays in place for 9 seconds
+    await check(async () => {
+      const $ = await next.render$('/variable-config-revalidate/revalidate-3')
+      const curDate = $('#date').text()
+      const curRandomData = $('#random-data').text()
+
+      expect(curDate).not.toBe(prevInitialDate)
+      expect(curRandomData).not.toBe(prevInitialRandomData)
+
+      prevInitialDate = curDate
+      prevInitialRandomData = curRandomData
+      return 'success'
+    }, 'success')
+  })
+}
+
+export function registerPagesCacheTests({ next }: AppStaticContext) {
+  it.each([
+    { pathname: '/unstable-cache-node' },
+    { pathname: '/unstable-cache-edge' },
+    { pathname: '/api/unstable-cache-node' },
+    { pathname: '/api/unstable-cache-edge' },
+  ])('unstable-cache should work in pages$pathname', async ({ pathname }) => {
+    let res = await next.fetch(pathname)
+    expect(res.status).toBe(200)
+    const isApi = pathname.startsWith('/api')
+    let prevData
+
+    if (isApi) {
+      prevData = await res.json()
+    } else {
+      const $ = isApi ? undefined : cheerio.load(await res.text())
+      prevData = JSON.parse($('#props').text())
+    }
+
+    expect(prevData.data.random).toBeTruthy()
+
+    await retry(async () => {
+      res = await next.fetch(pathname)
+      expect(res.status).toBe(200)
+
+      let curData
+      if (isApi) {
+        curData = await res.json()
+      } else {
+        const $ = cheerio.load(await res.text())
+        curData = JSON.parse($('#props').text())
+      }
+
+      try {
+        expect(curData.data.random).toBeTruthy()
+        expect(curData.data.random).toBe(prevData.data.random)
+      } finally {
+        prevData = curData
+      }
+    })
+  })
+}
+
+export function registerFetchPolicyTests({ next }: AppStaticContext) {
+  it('should cache correctly for fetchCache = default-cache', async () => {
+    const res = await next.fetch('/default-cache')
+    expect(res.status).toBe(200)
+
+    let prevHtml = await res.text()
+    let prev$ = cheerio.load(prevHtml)
+
+    await check(async () => {
+      const curRes = await next.fetch('/default-cache')
+      expect(curRes.status).toBe(200)
+
+      const curHtml = await curRes.text()
+      const cur$ = cheerio.load(curHtml)
+
+      try {
+        expect(cur$('#data-no-cache').text()).not.toBe(
+          prev$('#data-no-cache').text()
+        )
+        expect(cur$('#data-force-cache').text()).toBe(
+          prev$('#data-force-cache').text()
+        )
+        expect(cur$('#data-revalidate-cache').text()).toBe(
+          prev$('#data-revalidate-cache').text()
+        )
+        expect(cur$('#data-revalidate-and-fetch-cache').text()).toBe(
+          prev$('#data-revalidate-and-fetch-cache').text()
+        )
+        expect(cur$('#data-revalidate-and-fetch-cache').text()).toBe(
+          prev$('#data-revalidate-and-fetch-cache').text()
+        )
+
+        expect(cur$('#data-auto-cache').text()).not.toBe(
+          prev$('data-auto-cache').text()
+        )
+      } finally {
+        prevHtml = curHtml
+        prev$ = cur$
+      }
+      return 'success'
+    }, 'success')
+  })
+
+  it('should cache correctly when accessing search params opts into dynamic rendering', async () => {
+    const res = await next.fetch('/default-cache-search-params')
+    expect(res.status).toBe(200)
+
+    let prevHtml = await res.text()
+    let prev$ = cheerio.load(prevHtml)
+
+    await retry(async () => {
+      const curRes = await next.fetch('/default-cache-search-params')
+      expect(curRes.status).toBe(200)
+
+      const curHtml = await curRes.text()
+      const cur$ = cheerio.load(curHtml)
+
+      expect(cur$('#data-default-cache').text()).not.toBe(
+        prev$('#data-default-cache').text()
+      )
+      expect(cur$('#data-request-cache').text()).not.toBe(
+        prev$('#data-request-cache').text()
+      )
+      expect(cur$('#data-cache-auto').text()).not.toBe(
+        prev$('#data-cache-auto').text()
+      )
+    })
+  })
+
+  it('should cache correctly for fetchCache = force-cache', async () => {
+    const res = await next.fetch('/force-cache')
+    expect(res.status).toBe(200)
+
+    let prevHtml = await res.text()
+    let prev$ = cheerio.load(prevHtml)
+
+    await retry(async () => {
+      const curRes = await next.fetch('/force-cache')
+      expect(curRes.status).toBe(200)
+
+      const curHtml = await curRes.text()
+      const cur$ = cheerio.load(curHtml)
+
+      expect(cur$('#data-no-cache').text()).toBe(prev$('#data-no-cache').text())
+      expect(cur$('#data-force-cache').text()).toBe(
+        prev$('#data-force-cache').text()
+      )
+      expect(cur$('#data-revalidate-cache').text()).toBe(
+        prev$('#data-revalidate-cache').text()
+      )
+      expect(cur$('#data-revalidate-and-fetch-cache').text()).toBe(
+        prev$('#data-revalidate-and-fetch-cache').text()
+      )
+      expect(cur$('#data-auto-cache').text()).toBe(
+        prev$('#data-auto-cache').text()
+      )
+    })
+  })
+
+  it('should cache correctly for cache: "force-cache" and "revalidate"', async () => {
+    let prevValue: string | undefined
+    await retry(async () => {
+      const res = await next.fetch('/force-cache-revalidate')
+      expect(res.status).toBe(200)
+
+      let prevHtml = await res.text()
+      let prev$ = cheerio.load(prevHtml)
+
+      const curRes = await next.fetch('/force-cache-revalidate')
+      expect(curRes.status).toBe(200)
+
+      const curHtml = await curRes.text()
+      const cur$ = cheerio.load(curHtml)
+
+      expect(cur$('#data-force-cache').text()).toBe(
+        prev$('#data-force-cache').text()
+      )
+
+      prevValue = cur$('#data-force-cache').text()
+    })
+
+    // wait for revalidation
+    await waitFor(3000)
+
+    await retry(async () => {
+      const curRes = await next.fetch('/force-cache-revalidate')
+      expect(curRes.status).toBe(200)
+
+      const curHtml = await curRes.text()
+      const cur$ = cheerio.load(curHtml)
+
+      expect(cur$('#data-force-cache').text()).not.toBe(prevValue)
+    })
+  })
+
+  it('should cache correctly for cache: no-store', async () => {
+    const res = await next.fetch('/fetch-no-cache')
+    expect(res.status).toBe(200)
+
+    let prevHtml = await res.text()
+    let prev$ = cheerio.load(prevHtml)
+
+    await check(async () => {
+      const curRes = await next.fetch('/fetch-no-cache')
+      expect(curRes.status).toBe(200)
+
+      const curHtml = await curRes.text()
+      const cur$ = cheerio.load(curHtml)
+
+      try {
+        expect(cur$('#data-no-cache').text()).not.toBe(
+          prev$('#data-no-cache').text()
+        )
+        expect(cur$('#data-force-cache').text()).toBe(
+          prev$('#data-force-cache').text()
+        )
+        expect(cur$('#data-revalidate-cache').text()).toBe(
+          prev$('#data-revalidate-cache').text()
+        )
+        expect(cur$('#data-revalidate-and-fetch-cache').text()).toBe(
+          prev$('#data-revalidate-and-fetch-cache').text()
+        )
+        expect(cur$('#data-auto-cache').text()).not.toBe(
+          prev$('#data-auto-cache').text()
+        )
+      } finally {
+        prevHtml = curHtml
+        prev$ = cur$
+      }
+      return 'success'
+    }, 'success')
+  })
+}
+
+export function registerDynamicRenderingTests({
+  next,
+  isNextDev,
+}: AppStaticContext) {
+  it('should not throw Dynamic Server Usage error when using generateStaticParams with draftMode', async () => {
+    const browserOnIndexPage = await next.browser('/ssg-draft-mode')
+
+    const content = await browserOnIndexPage.elementByCss('#draft-mode').text()
+
+    expect(content).toBe('{"isEnabled":false}')
+  })
+
+  it('should force SSR correctly for headers usage', async () => {
+    const res = await next.fetch('/force-static', {
+      headers: {
+        Cookie: 'myCookie=cookieValue',
+        another: 'header',
+      },
+    })
+    expect(res.status).toBe(200)
+
+    const html = await res.text()
+    const $ = cheerio.load(html)
+
+    expect(JSON.parse($('#headers').text())).toIncludeAllMembers([
+      'cookie',
+      'another',
+    ])
+    expect(JSON.parse($('#cookies').text())).toEqual([
+      {
+        name: 'myCookie',
+        value: 'cookieValue',
+      },
+    ])
+
+    const firstTime = $('#now').text()
+
+    if (!isNextDev) {
+      const res2 = await next.fetch('/force-static')
+      expect(res2.status).toBe(200)
+
+      const $2 = cheerio.load(await res2.text())
+      expect(firstTime).not.toBe($2('#now').text())
+    }
+  })
+
+  it('should allow dynamic routes to access cookies', async () => {
+    for (const slug of ['books', 'frameworks']) {
+      for (let i = 0; i < 2; i++) {
+        let $ = await next.render$(
+          `/force-dynamic-prerender/${slug}`,
+          {},
+          { headers: { cookie: 'session=value' } }
+        )
+
+        expect($('#slug').text()).toBe(slug)
+        expect($('#cookie-result').text()).toBe('has cookie')
+
+        $ = await next.render$(`/force-dynamic-prerender/${slug}`)
+
+        expect($('#slug').text()).toBe(slug)
+        expect($('#cookie-result').text()).toBe('no cookie')
+      }
+    }
+  })
+
+  it('should not error with generateStaticParams and dynamic data', async () => {
+    const res = await next.fetch('/gen-params-dynamic/one')
+    const html = await res.text()
+    expect(res.status).toBe(200)
+    expect(html).toContain('gen-params-dynamic/[slug]')
+    expect(html).toContain('one')
+
+    const data = cheerio.load(html)('#data').text()
+
+    for (let i = 0; i < 5; i++) {
+      const res2 = await next.fetch('/gen-params-dynamic/one')
+      expect(res2.status).toBe(200)
+      expect(
+        cheerio
+          .load(await res2.text())('#data')
+          .text()
+      ).not.toBe(data)
+    }
+  })
+
+  it('should not error with force-dynamic and catch-all routes', async () => {
+    // Regression test for https://github.com/vercel/next.js/issues/45603
+    const res = await next.fetch('/force-dynamic-catch-all/slug/a')
+    const html = await res.text()
+    expect(res.status).toBe(200)
+    expect(html).toContain('Dynamic catch-all route')
+  })
+
+  it('should not error with generateStaticParams and authed data on revalidate', async () => {
+    const res = await next.fetch('/gen-params-dynamic-revalidate/one')
+    const html = await res.text()
+    expect(res.status).toBe(200)
+    expect(html).toContain('gen-params-dynamic/[slug]')
+    expect(html).toContain('one')
+    const initData = cheerio.load(html)('#data').text()
+
+    await check(async () => {
+      const res2 = await next.fetch('/gen-params-dynamic-revalidate/one')
+
+      expect(res2.status).toBe(200)
+
+      const $ = cheerio.load(await res2.text())
+      expect($('#data').text()).toBeTruthy()
+      expect($('#data').text()).not.toBe(initData)
+      return 'success'
+    }, 'success')
+  })
+
+  if (!process.env.CUSTOM_CACHE_HANDLER) {
+    it('should not filter out catch-all params with repeated segments in generateStaticParams', async () => {
+      const res1 = await next.fetch('/gen-params-catch-all-unique/foo/foo')
+      expect(res1.status).toBe(200)
+      const res2 = await next.fetch('/gen-params-catch-all-unique/foo/bar')
+      expect(res2.status).toBe(200)
+    })
+
+    it('should honor dynamic = "force-static" correctly', async () => {
+      const res = await next.fetch('/force-static/first')
+      expect(res.status).toBe(200)
+
+      const html = await res.text()
+      const $ = cheerio.load(html)
+
+      expect(JSON.parse($('#params').text())).toEqual({ slug: 'first' })
+      expect(JSON.parse($('#headers').text())).toEqual([])
+      expect(JSON.parse($('#cookies').text())).toEqual([])
+
+      const firstTime = $('#now').text()
+
+      if (!isNextDev) {
+        const res2 = await next.fetch('/force-static/first')
+        expect(res2.status).toBe(200)
+
+        const $2 = cheerio.load(await res2.text())
+        expect(firstTime).toBe($2('#now').text())
+      }
+    })
+
+    it('should honor dynamic = "force-static" correctly (lazy)', async () => {
+      const res = await next.fetch('/force-static/random')
+      expect(res.status).toBe(200)
+
+      const html = await res.text()
+      const $ = cheerio.load(html)
+
+      expect(JSON.parse($('#params').text())).toEqual({ slug: 'random' })
+      expect(JSON.parse($('#headers').text())).toEqual([])
+      expect(JSON.parse($('#cookies').text())).toEqual([])
+
+      const firstTime = $('#now').text()
+
+      if (!isNextDev) {
+        const res2 = await next.fetch('/force-static/random')
+        expect(res2.status).toBe(200)
+
+        const $2 = cheerio.load(await res2.text())
+        expect(firstTime).toBe($2('#now').text())
+      }
+    })
+  }
+}

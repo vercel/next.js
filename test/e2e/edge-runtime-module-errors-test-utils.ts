@@ -111,17 +111,47 @@ function createVariants(
   return [variants[target]]
 }
 
-export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
-  // Production-mode tests here run a full `next build` followed by
-  // `next start` per case, which on webpack regularly takes 30-60s (see the
-  // original `test/e2e/edge-runtime-module-errors` which also used
-  // `jest.setTimeout(1000 * 60 * 2)`). The default 60s-per-test jest
-  // timeout is too tight for webpack and causes intermittent cascading
-  // "server is running" failures on subsequent tests when one barely
-  // overruns.
-  jest.setTimeout(120 * 1000)
+// Webpack production builds can exceed Jest's default timeout on busy runners.
+jest.setTimeout(120 * 1000)
 
-  describe('Edge runtime module errors', () => {
+const suiteName = 'Edge runtime module errors'
+
+function setupProduction(files: string) {
+  const { next, isTurbopack, skipped } = nextTestSetup({
+    files,
+    skipStart: true,
+    dependencies: {
+      nanoid: 'latest',
+    },
+  })
+  if (skipped) return { next, isTurbopack, skipped }
+
+  let originalApi: string
+  let originalMiddleware: string
+  let originalLib: string
+
+  beforeAll(async () => {
+    originalApi = await next.readFile('pages/api/route.js')
+    originalMiddleware = await next.readFile('middleware.js')
+    originalLib = await next.readFile('lib.js')
+  })
+
+  afterEach(async () => {
+    try {
+      await next.stop()
+    } catch {}
+    await next.patchFile('pages/api/route.js', originalApi)
+    await next.patchFile('middleware.js', originalMiddleware)
+    await next.patchFile('lib.js', originalLib)
+  })
+
+  return { next, isTurbopack, skipped }
+}
+
+// Keep development in one file per target: webpack's lazy compilation state
+// depends on the order of patches. Production builds can run independently.
+export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
+  describe(suiteName, () => {
     // ==================== DEVELOPMENT MODE ====================
     ;(isNextDev ? describe : describe.skip)('development mode', () => {
       const { next, isTurbopack, skipped } = nextTestSetup({
@@ -582,35 +612,9 @@ export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
       )
     })
 
-    // ==================== PRODUCTION MODE ====================
     ;(isNextStart ? describe : describe.skip)('production mode', () => {
-      const { next, isTurbopack, skipped } = nextTestSetup({
-        files,
-        skipStart: true,
-        dependencies: {
-          nanoid: 'latest',
-        },
-      })
+      const { next, isTurbopack, skipped } = setupProduction(files)
       if (skipped) return
-
-      let originalApi: string
-      let originalMiddleware: string
-      let originalLib: string
-
-      beforeAll(async () => {
-        originalApi = await next.readFile('pages/api/route.js')
-        originalMiddleware = await next.readFile('middleware.js')
-        originalLib = await next.readFile('lib.js')
-      })
-
-      afterEach(async () => {
-        try {
-          await next.stop()
-        } catch {}
-        await next.patchFile('pages/api/route.js', originalApi)
-        await next.patchFile('middleware.js', originalMiddleware)
-        await next.patchFile('lib.js', originalLib)
-      })
 
       // --- Dynamic import of node.js module ---
 
@@ -640,14 +644,15 @@ export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
 
           it('throws unsupported module error at runtime and prints warning in build', async () => {
             await next.patchFile(file, getContent(importStatement))
-            const { cliOutput: buildOutput } = await next.build()
+            const { exitCode, cliOutput: buildOutput } = await next.build()
             expect(buildOutput).toContain(
               getUnsupportedModuleWarning(moduleName)
             )
 
             // TODO: should this be failing build or not in turbopack
             if (!isTurbopack) {
-              await next.start()
+              expect(exitCode).toBe(0)
+              await next.start({ skipBuild: true })
               // `next.start()` resets `cliOutput`, so capture the offset
               // after the server is ready to only read runtime output from
               // the request below.
@@ -699,11 +704,12 @@ export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
             if (getLibContent) {
               await next.patchFile('lib.js', getLibContent(importStatement))
             }
-            const { cliOutput: buildOutput } = await next.build()
+            const { exitCode, cliOutput: buildOutput } = await next.build()
+            expect(exitCode).toBe(0)
             expect(buildOutput).toContain(
               getUnsupportedModuleWarning(moduleName)
             )
-            await next.start()
+            await next.start({ skipBuild: true })
             // NOTE: `next.start()` resets `cliOutput`, so capture the offset
             // after the server is ready so we only read runtime output from the
             // request below.
@@ -717,6 +723,61 @@ export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
           })
         }
       )
+
+      // --- Static import of node.js module ---
+
+      describe.each(
+        createVariants(target, {
+          edgeApi: (imp) => `
+          ${imp}
+          export default async function handler(request) {
+            basename()
+            return Response.json({ ok: basename() })
+          }
+          export const config = { runtime: 'edge' }
+        `,
+          middleware: (imp) => `
+          import { NextResponse } from 'next/server'
+          ${imp}
+          export async function middleware(request) {
+            basename()
+            return NextResponse.next()
+          }
+        `,
+        })
+      )(
+        '$title statically importing node.js module',
+        ({ url, file, getContent }) => {
+          const moduleName = 'fs'
+          const importStatement = `import { basename } from "${moduleName}"`
+
+          it('throws unsupported module error at runtime and prints warning in build', async () => {
+            await next.patchFile(file, getContent(importStatement))
+            const { exitCode, cliOutput: buildOutput } = await next.build()
+            expect(exitCode).toBe(0)
+            expect(buildOutput).toContain(
+              getUnsupportedModuleWarning(moduleName)
+            )
+            await next.start({ skipBuild: true })
+            const runtimeIndex = next.cliOutput.length
+            const res = await next.fetch(url)
+            expect(res.status).toBe(500)
+            expectUnsupportedModuleProdError(
+              moduleName,
+              next.cliOutput.slice(runtimeIndex)
+            )
+          })
+        }
+      )
+    })
+  })
+}
+
+export function runMissingModules(files: string, target: Target) {
+  describe(suiteName, () => {
+    ;(isNextStart ? describe : describe.skip)('production mode', () => {
+      const { next, skipped } = setupProduction(files)
+      if (skipped) return
 
       // --- Static import of non-existent 3rd party module ---
 
@@ -750,135 +811,6 @@ export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
             const { exitCode, cliOutput: buildOutput } = await next.build()
             expect(exitCode).toEqual(1)
             expectModuleNotFoundProdError(moduleName, buildOutput)
-          })
-        }
-      )
-
-      // --- Import vanilla 3rd party module (nanoid) ---
-
-      describe.each(
-        createVariants(target, {
-          edgeApi: (imp) => `
-          ${imp}
-          export default async function handler(request) {
-            const response = Response.json({ ok: true })
-            response.headers.set('x-from-runtime', nanoid())
-            return response
-          }
-          export const config = { runtime: 'edge' }
-        `,
-          middleware: (imp) => `
-          import { NextResponse } from 'next/server'
-          ${imp}
-          export async function middleware(request) {
-            const response = NextResponse.next()
-            response.headers.set('x-from-runtime', nanoid())
-            return response
-          }
-        `,
-        })
-      )(
-        '$title importing vanilla 3rd party module',
-        ({ url, file, getContent }) => {
-          const moduleName = 'nanoid'
-          const importStatement = `import { nanoid } from "${moduleName}"`
-
-          it('does not throw in production at runtime', async () => {
-            await next.patchFile(file, getContent(importStatement))
-            const { cliOutput: buildOutput } = await next.build()
-            expect(buildOutput).not.toContain(
-              getUnsupportedModuleWarning(moduleName)
-            )
-            await next.start()
-            const runtimeIndex = next.cliOutput.length
-            const res = await next.fetch(url)
-            expect(res.status).toBe(200)
-            expect(res.headers.get('x-from-runtime')).toBeDefined()
-            expectNoError(moduleName, next.cliOutput.slice(runtimeIndex))
-          })
-        }
-      )
-
-      // --- Buffer polyfill ---
-
-      describe.each(
-        createVariants(target, {
-          edgeApi: (imp) => `
-          ${imp}
-          export default async function handler(request) {
-            const response = Response.json({ ok: true })
-            response.headers.set('x-from-runtime', Buffer.isBuffer('a string'))
-            return response
-          }
-          export const config = { runtime: 'edge' }
-        `,
-          middleware: (imp) => `
-          import { NextResponse } from 'next/server'
-          ${imp}
-          export async function middleware(request) {
-            const response = NextResponse.next()
-            response.headers.set('x-from-runtime', Buffer.isBuffer('a string'))
-            return response
-          }
-        `,
-        })
-      )('$title using Buffer polyfill', ({ url, file, getContent }) => {
-        const moduleName = 'buffer'
-        const importStatement = `import { Buffer } from "${moduleName}"`
-
-        it('does not throw in production at runtime', async () => {
-          await next.patchFile(file, getContent(importStatement))
-          await next.build()
-          await next.start()
-          const runtimeIndex = next.cliOutput.length
-          const res = await next.fetch(url)
-          expect(res.status).toBe(200)
-          expect(res.headers.get('x-from-runtime')).toBe('false')
-          expectNoError(moduleName, next.cliOutput.slice(runtimeIndex))
-        })
-      })
-
-      // --- Static import of node.js module ---
-
-      describe.each(
-        createVariants(target, {
-          edgeApi: (imp) => `
-          ${imp}
-          export default async function handler(request) {
-            basename()
-            return Response.json({ ok: basename() })
-          }
-          export const config = { runtime: 'edge' }
-        `,
-          middleware: (imp) => `
-          import { NextResponse } from 'next/server'
-          ${imp}
-          export async function middleware(request) {
-            basename()
-            return NextResponse.next()
-          }
-        `,
-        })
-      )(
-        '$title statically importing node.js module',
-        ({ url, file, getContent }) => {
-          const moduleName = 'fs'
-          const importStatement = `import { basename } from "${moduleName}"`
-
-          it('throws unsupported module error at runtime and prints warning in build', async () => {
-            await next.patchFile(file, getContent(importStatement))
-            const { cliOutput: buildOutput } = await next.build()
-            expect(buildOutput).toContain(
-              getUnsupportedModuleWarning(moduleName)
-            )
-            await next.start()
-            const runtimeIndex = next.cliOutput.length
-            const res = await next.fetch(url)
-            expect(res.status).toBe(500)
-            expectUnsupportedModuleProdError(
-              moduleName,
-              next.cliOutput.slice(runtimeIndex)
-            )
           })
         }
       )
@@ -951,6 +883,101 @@ export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
           expectModuleNotFoundProdError(moduleName, buildOutput)
         })
       })
+    })
+  })
+}
+
+export function runSupportedImports(files: string, target: Target) {
+  describe(suiteName, () => {
+    ;(isNextStart ? describe : describe.skip)('production mode', () => {
+      const { next, skipped } = setupProduction(files)
+      if (skipped) return
+
+      // --- Import vanilla 3rd party module (nanoid) ---
+
+      describe.each(
+        createVariants(target, {
+          edgeApi: (imp) => `
+          ${imp}
+          export default async function handler(request) {
+            const response = Response.json({ ok: true })
+            response.headers.set('x-from-runtime', nanoid())
+            return response
+          }
+          export const config = { runtime: 'edge' }
+        `,
+          middleware: (imp) => `
+          import { NextResponse } from 'next/server'
+          ${imp}
+          export async function middleware(request) {
+            const response = NextResponse.next()
+            response.headers.set('x-from-runtime', nanoid())
+            return response
+          }
+        `,
+        })
+      )(
+        '$title importing vanilla 3rd party module',
+        ({ url, file, getContent }) => {
+          const moduleName = 'nanoid'
+          const importStatement = `import { nanoid } from "${moduleName}"`
+
+          it('does not throw in production at runtime', async () => {
+            await next.patchFile(file, getContent(importStatement))
+            const { exitCode, cliOutput: buildOutput } = await next.build()
+            expect(exitCode).toBe(0)
+            expect(buildOutput).not.toContain(
+              getUnsupportedModuleWarning(moduleName)
+            )
+            await next.start({ skipBuild: true })
+            const runtimeIndex = next.cliOutput.length
+            const res = await next.fetch(url)
+            expect(res.status).toBe(200)
+            expect(res.headers.get('x-from-runtime')).toBeDefined()
+            expectNoError(moduleName, next.cliOutput.slice(runtimeIndex))
+          })
+        }
+      )
+
+      // --- Buffer polyfill ---
+
+      describe.each(
+        createVariants(target, {
+          edgeApi: (imp) => `
+          ${imp}
+          export default async function handler(request) {
+            const response = Response.json({ ok: true })
+            response.headers.set('x-from-runtime', Buffer.isBuffer('a string'))
+            return response
+          }
+          export const config = { runtime: 'edge' }
+        `,
+          middleware: (imp) => `
+          import { NextResponse } from 'next/server'
+          ${imp}
+          export async function middleware(request) {
+            const response = NextResponse.next()
+            response.headers.set('x-from-runtime', Buffer.isBuffer('a string'))
+            return response
+          }
+        `,
+        })
+      )('$title using Buffer polyfill', ({ url, file, getContent }) => {
+        const moduleName = 'buffer'
+        const importStatement = `import { Buffer } from "${moduleName}"`
+
+        it('does not throw in production at runtime', async () => {
+          await next.patchFile(file, getContent(importStatement))
+          const { exitCode } = await next.build()
+          expect(exitCode).toBe(0)
+          await next.start({ skipBuild: true })
+          const runtimeIndex = next.cliOutput.length
+          const res = await next.fetch(url)
+          expect(res.status).toBe(200)
+          expect(res.headers.get('x-from-runtime')).toBe('false')
+          expectNoError(moduleName, next.cliOutput.slice(runtimeIndex))
+        })
+      })
 
       // --- Dynamic import of unused node.js module ---
 
@@ -983,11 +1010,12 @@ export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
 
           it('does not throw in production at runtime', async () => {
             await next.patchFile(file, getContent(importStatement))
-            const { cliOutput: buildOutput } = await next.build()
+            const { exitCode, cliOutput: buildOutput } = await next.build()
+            expect(exitCode).toBe(0)
             expect(buildOutput).toContain(
               getUnsupportedModuleWarning(moduleName)
             )
-            await next.start()
+            await next.start({ skipBuild: true })
             const runtimeIndex = next.cliOutput.length
             const res = await next.fetch(url)
             expect(res.status).toBe(200)
