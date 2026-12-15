@@ -1318,7 +1318,15 @@ function createTransportNode(
   }
   const stageController = getStagedRenderingController(workUnitStore)
   if (stageController !== null) {
-    rsc = createElement(DelayNodeUntilRootFlushed, { rsc })
+    // NOTE: we have to use an inline component instead of passing `rsc` as a prop.
+    // Otherwise, --debug-prerender will try to serialize the props for debugging
+    // and potentially trigger the proxies on `params`/`searchParams` in an unexpected stage
+    const originalRsc = rsc
+    const DelayNodeUntilRootFlushed = async () => {
+      await waitForRootFlushed()
+      return originalRsc
+    }
+    rsc = createElement(DelayNodeUntilRootFlushed)
   }
 
   const node: PartialTransportNode = {
@@ -1338,9 +1346,4 @@ function createTransportNode(
     node.c = children
   }
   return node
-}
-
-async function DelayNodeUntilRootFlushed({ rsc }: { rsc: React.ReactNode }) {
-  await waitForRootFlushed()
-  return rsc
 }
