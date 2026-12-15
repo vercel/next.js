@@ -10,24 +10,22 @@ use std::{
 };
 
 use auto_hash_map::{AutoMap, map::Entry};
-use bincode::{
-    Decode, Encode,
-    error::{DecodeError, EncodeError},
-};
+use bincode::error::{DecodeError, EncodeError};
 use rustc_hash::FxHasher;
+use smallvec::SmallVec;
 use turbo_bincode::{
-    TurboBincodeDecode, TurboBincodeDecoder, TurboBincodeEncode, TurboBincodeEncoder,
-    impl_decode_for_turbo_bincode_decode, impl_encode_for_turbo_bincode_encode,
+    AnyEncodeFn, TurboBincodeDecode, TurboBincodeDecoder, TurboBincodeEncode, TurboBincodeEncoder,
+    impl_decode_for_turbo_bincode_decode, impl_encode_for_turbo_bincode_encode, leb128,
 };
 use turbo_tasks::{
-    CellId, Evictability, SharedReference, ShrinkToFit, ValueTypePersistence, registry,
+    CellId, Evictability, SharedReference, ShrinkToFit, ValueTypeId, ValueTypePersistence, registry,
 };
 
 use crate::backend::storage_schema::{DropPartial, DropPartialOutcome, MergeRestore};
 
 /// The value is stored as [`SharedReference`] rather than
 /// [`TypedSharedReference`](turbo_tasks::TypedSharedReference) because the `CellId` key already
-/// carries the [`ValueTypeId`](turbo_tasks::ValueTypeId) — duplicating it in each map entry would
+/// carries the [`ValueTypeId`] — duplicating it in each map entry would
 /// waste memory. Encode / decode recover the value type from the key.
 /// Default inline size is 1 because this optimizes storage layout and a non-trivial number of tasks
 /// have <=1 cells
@@ -127,61 +125,113 @@ impl ShrinkToFit for CellData {
     }
 }
 
+/// Persistable entries sorted on the stack before they are written; larger maps spill to the
+/// heap. In a cold build of a large app (vercel-site), 96% of maps hold at most 4 persistable
+/// cells.
+const SORT_INLINE: usize = 4;
+
+/// Whether `b` directly follows `a` in a run: same value type, next index.
+fn continues_run(a: CellId, b: CellId) -> bool {
+    a.type_id() == b.type_id() && b.index() == a.index() + 1
+}
+
 impl TurboBincodeEncode for CellData {
-    /// Writes `count-of-persistable-entries` followed by each persistable
-    /// `(CellId, encoded-value)`. Entries whose value type is `Skip` or
-    /// `HashOnly` (no bincode codec) are skipped; they will be reconstructed
-    /// on the next task execution after restore.
+    /// Writes the persistable entries sorted by [`CellId`] and grouped into runs of one value type
+    /// with consecutive indices:
+    ///
+    /// ```text
+    /// run count                      LEB128
+    /// per run:
+    ///   value type id                LEB128
+    ///   (len - 1) << 1 | has_start   LEB128
+    ///   start index                  LEB128, only if has_start (otherwise the run starts at 0)
+    ///   len encoded values
+    /// ```
+    ///
+    /// A task allocates cell indices from a counter per value type, so a value type's cells almost
+    /// always form a single run starting at 0, and its header is just the type id and the length.
+    /// That's 3-4 bytes for the common single cell map, where a count and a fixed-width `CellId`
+    /// per entry took 5. Each run also needs only one registry lookup on decode.
+    ///
+    /// Entries whose value type is `Skip` or `HashOnly` (no bincode codec) are skipped; they will
+    /// be reconstructed on the next task execution after restore.
     fn encode(&self, encoder: &mut TurboBincodeEncoder) -> Result<(), EncodeError> {
-        // First pass: count persistable entries. One extra O(N) iteration over
-        // the registry — cold path (snapshot time only) and the registry is a
-        // static array indexed by ValueTypeId, so each lookup is cheap.
-        let count = self
+        let mut entries: SmallVec<[(CellId, &SharedReference, AnyEncodeFn); SORT_INLINE]> = self
             .0
             .iter()
-            .filter(|(cell, _)| {
-                matches!(
-                    registry::get_value_type(cell.type_id()).persistence,
-                    ValueTypePersistence::Persistable(_, _),
-                )
+            .filter_map(|(cell, reference)| {
+                match registry::get_value_type(cell.type_id()).persistence {
+                    ValueTypePersistence::Persistable(encode_fn, _) => {
+                        Some((*cell, reference, encode_fn))
+                    }
+                    _ => None,
+                }
             })
-            .count();
-        count.encode(encoder)?;
-        // TODO: consider sorting by type_id and delta encoding indices to reduce serialized size
-        for (cell_id, reference) in self.0.iter() {
-            let value_type = registry::get_value_type(cell_id.type_id());
-            let ValueTypePersistence::Persistable(encode_fn, _) = value_type.persistence else {
-                continue;
-            };
-            cell_id.encode(encoder)?;
-            encode_fn(&*reference.0, encoder)?;
+            .collect();
+        entries.sort_unstable_by_key(|(cell, ..)| *cell);
+        let runs = || entries.chunk_by(|(a, ..), (b, ..)| continues_run(*a, *b));
+
+        leb128::encode_u32(encoder, runs().count() as u32);
+        for run in runs() {
+            let (first, _, encode_fn) = run[0];
+            leb128::encode_u32(encoder, *first.type_id() as u32);
+            let start = first.index();
+            // A run is at most `MAX_CELL_INDEX + 1` (2^22) long, so the shift can't overflow.
+            leb128::encode_u32(encoder, ((run.len() as u32 - 1) << 1) | (start != 0) as u32);
+            if start != 0 {
+                leb128::encode_u32(encoder, start);
+            }
+            for (_, reference, _) in run {
+                encode_fn(&*reference.0, encoder)?;
+            }
         }
         Ok(())
     }
 }
 
 impl<Context> TurboBincodeDecode<Context> for CellData {
-    /// Reads the count written by [`CellData::encode`] and decodes each
-    /// `(CellId, SharedReference)` entry by looking up the value type's
-    /// bincode decode function.
+    /// Reads the runs written by [`CellData::encode`], looking up each run's bincode decode
+    /// function once.
     ///
-    /// Missing cell types — or cells whose value type isn't `Persistable` —
-    /// are a decode error: the encoder filters them out, so they should not
-    /// appear on the wire.
+    /// Missing cell types — or cells whose value type isn't `Persistable` — are a decode error:
+    /// the encoder filters them out, so they should not appear on the wire.
     fn decode(decoder: &mut TurboBincodeDecoder) -> Result<Self, DecodeError> {
-        let count = usize::decode(decoder)?;
-        let mut map = InnerMap::with_capacity_and_hasher(count, BuildHasherDefault::default());
-        for _ in 0..count {
-            let cell = CellId::decode(decoder)?;
-            let value_type = registry::get_value_type(cell.type_id());
+        let runs = leb128::decode_u32(decoder)?;
+        // Nearly every run is a single cell, so this is usually the exact size.
+        let mut map =
+            InnerMap::with_capacity_and_hasher(runs as usize, BuildHasherDefault::default());
+        for _ in 0..runs {
+            let type_id = u16::try_from(leb128::decode_u32(decoder)?)
+                .ok()
+                .filter(|id| *id <= CellId::MAX_VALUE_TYPE_ID)
+                .and_then(ValueTypeId::new)
+                .ok_or(DecodeError::Other("CellData has an invalid ValueTypeId"))?;
+            let value_type = registry::get_value_type(type_id);
             let ValueTypePersistence::Persistable(_, decode_fn) = value_type.persistence else {
                 return Err(DecodeError::OtherString(format!(
                     "cell of type {} has no bincode decoder",
                     value_type.ty.global_name
                 )));
             };
-            let reference = decode_fn(decoder)?;
-            map.insert(cell, reference);
+            let len_and_flag = leb128::decode_u32(decoder)?;
+            let len = (len_and_flag >> 1) + 1;
+            let start = if len_and_flag & 1 != 0 {
+                leb128::decode_u32(decoder)?
+            } else {
+                0
+            };
+            let end = start
+                .checked_add(len)
+                .filter(|end| *end <= CellId::MAX_CELL_INDEX + 1)
+                .ok_or(DecodeError::Other(
+                    "CellData run exceeds the cell index range",
+                ))?;
+            for index in start..end {
+                let reference = decode_fn(decoder)?;
+                if map.insert(CellId::new(type_id, index), reference).is_some() {
+                    return Err(DecodeError::Other("CellData has overlapping runs"));
+                }
+            }
         }
         Ok(Self(map))
     }
@@ -268,6 +318,81 @@ mod tests {
 
         assert_eq!(data.drop_partial(), DropPartialOutcome::HasResidue);
         assert_eq!(data.len(), 3);
+    }
+
+    fn persistable(v: u32) -> SharedReference {
+        SharedReference::new(triomphe::Arc::new(PersistableV(v)))
+    }
+
+    fn persistable_never(v: u32) -> SharedReference {
+        SharedReference::new(triomphe::Arc::new(PersistableNeverV(v)))
+    }
+
+    fn roundtrip(data: &CellData) -> (Vec<u8>, CellData) {
+        let mut buf = Vec::new();
+        data.encode(&mut turbo_bincode::new_turbo_bincode_encoder(&mut buf))
+            .unwrap();
+        let mut decoder = turbo_bincode::new_turbo_bincode_decoder(&buf);
+        let decoded = <CellData as TurboBincodeDecode<()>>::decode(&mut decoder).unwrap();
+        assert!(
+            bincode::de::Decoder::reader(&mut decoder).buffer.is_empty(),
+            "trailing bytes"
+        );
+        (buf, decoded)
+    }
+
+    fn value_of(data: &CellData, cell: CellId) -> u32 {
+        let reference = data.get(&cell).unwrap();
+        reference
+            .downcast_ref::<PersistableV>()
+            .map(|v| v.0)
+            .or_else(|| reference.downcast_ref::<PersistableNeverV>().map(|v| v.0))
+            .unwrap()
+    }
+
+    #[test]
+    fn encode_roundtrips_runs_gaps_and_skipped_cells() {
+        let mut data = CellData::new();
+        // A run from 0, a gap, and a run starting past 0 for the same type.
+        for index in [0, 1, 2, 5, 9, 10] {
+            data.insert(cell_of::<PersistableV>(index), persistable(100 + index));
+        }
+        // A second type whose only cell is at a non-zero index.
+        data.insert(cell_of::<PersistableNeverV>(3), persistable_never(7));
+        // Non-persistable cells are dropped on encode.
+        data.insert(cell_of::<SkipCheapV>(0), dummy_ref());
+        data.insert(cell_of::<HashOnlyV>(0), dummy_ref());
+
+        let (_, decoded) = roundtrip(&data);
+        assert_eq!(decoded.len(), 7);
+        for index in [0, 1, 2, 5, 9, 10] {
+            assert_eq!(
+                value_of(&decoded, cell_of::<PersistableV>(index)),
+                100 + index
+            );
+        }
+        assert_eq!(value_of(&decoded, cell_of::<PersistableNeverV>(3)), 7);
+    }
+
+    #[test]
+    fn encode_writes_dense_runs_without_indices() {
+        let mut data = CellData::new();
+        let (buf, decoded) = roundtrip(&data);
+        assert_eq!(buf, [0]);
+        assert!(decoded.is_empty());
+
+        data.insert(cell_of::<PersistableV>(0), persistable(1));
+        data.insert(cell_of::<PersistableV>(1), persistable(2));
+        let (buf, decoded) = roundtrip(&data);
+        // run count, type id, (len - 1) << 1, then the two values.
+        let type_id = *PersistableV::get_value_type_id() as u32;
+        let mut expected = Vec::new();
+        let mut encoder = turbo_bincode::new_turbo_bincode_encoder(&mut expected);
+        leb128::encode_u32(&mut encoder, 1);
+        leb128::encode_u32(&mut encoder, type_id);
+        leb128::encode_u32(&mut encoder, 1 << 1);
+        assert_eq!(&buf[..expected.len()], &expected[..]);
+        assert_eq!(value_of(&decoded, cell_of::<PersistableV>(1)), 2);
     }
 
     #[test]

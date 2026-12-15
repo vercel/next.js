@@ -109,6 +109,36 @@ describe('bundled docs as Markdown', () => {
     ])
   })
 
+  it('keeps guidance for coding agents, without its wrapper', () => {
+    const source = [
+      'Shown on the website.',
+      '',
+      '<AgentsOnly>',
+      '',
+      '> **For coding agents**: Read the [streaming guide](/docs/app/guides/streaming) first.',
+      '',
+      '<PagesOnly>',
+      '',
+      'Pages Router detail.',
+      '',
+      '</PagesOnly>',
+      '',
+      '</AgentsOnly>',
+      '',
+      'Also shown.',
+    ].join('\n')
+
+    const markdown = toMarkdown(source, {
+      relativePath: '01-app/02-guides/example.mdx',
+    })
+
+    expect(markdown).toContain('> **For coding agents**: Read the')
+    expect(markdown).toContain('Shown on the website.')
+    expect(markdown).toContain('Also shown.')
+    expect(markdown).not.toContain('AgentsOnly')
+    expect(markdown).not.toContain('Pages Router detail.')
+  })
+
   it('resolves router tags inside a sentence', () => {
     const source = [
       'Edit the <AppOnly>`app/page.tsx`</AppOnly><PagesOnly>`pages/index.tsx`</PagesOnly> file and save it.',

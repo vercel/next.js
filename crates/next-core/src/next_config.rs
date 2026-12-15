@@ -1763,6 +1763,45 @@ impl Issue for InvalidLoaderRuleRenameAsIssue {
 }
 
 #[turbo_tasks::value(shared)]
+struct ConflictingLoaderRuleOptionsIssue {
+    glob: RcStr,
+    config_file_path: FileSystemPath,
+}
+
+#[async_trait]
+#[turbo_tasks::value_impl]
+impl Issue for ConflictingLoaderRuleOptionsIssue {
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.config_file_path.clone())
+    }
+
+    fn stage(&self) -> IssueStage {
+        IssueStage::Config
+    }
+
+    async fn title(&self) -> Result<StyledString> {
+        Ok(StyledString::Text(
+            format!(
+                "`as` and `type` cannot be combined in a Turbopack rule: {}",
+                self.glob
+            )
+            .into(),
+        ))
+    }
+
+    async fn description(&self) -> Result<Option<StyledString>> {
+        Ok(Some(StyledString::Text(rcstr!(
+            "Use either `as` to match rules against the renamed file or `type` to set the module \
+             type directly."
+        ))))
+    }
+
+    fn documentation_link(&self) -> RcStr {
+        TURBOPACK_CONFIG_DOCUMENTATION_LINK.clone()
+    }
+}
+
+#[turbo_tasks::value(shared)]
 struct InvalidLoaderRuleConditionIssue {
     error_string: RcStr,
     condition: ConfigConditionItem,
@@ -2078,6 +2117,19 @@ impl NextConfig {
                         condition,
                         module_type,
                     }) => {
+                        if rename_as.is_some() && module_type.is_some() {
+                            ConflictingLoaderRuleOptionsIssue {
+                                glob: glob.clone(),
+                                config_file_path: self
+                                    .config_file_path(project_path.clone())
+                                    .owned()
+                                    .await?,
+                            }
+                            .resolved_cell()
+                            .emit();
+                            continue;
+                        }
+
                         // If the extension contains a wildcard, and the rename_as does not,
                         // emit an issue to prevent users from encountering duplicate module
                         // names.
@@ -2658,6 +2710,12 @@ impl NextConfig {
 
     #[turbo_tasks::function]
     pub fn turbopack_plugin_runtime_strategy(&self) -> Vc<TurbopackPluginRuntimeStrategy> {
+        // Next.js resolves the user-facing default (`'auto'`) to a concrete
+        // strategy in `packages/next/src/server/config.ts`, where the Node.js version is known,
+        // so this fallback only applies when no value is passed. It stays on child processes
+        // because Rust cannot tell whether the host Node.js version is affected by
+        // https://github.com/nodejs/node/issues/65100.
+        //
         // Child processes cannot be spawned from inside wasm, so worker threads are the only
         // available runtime there.
         #[cfg(all(feature = "process_pool", not(target_family = "wasm")))]

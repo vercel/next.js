@@ -2,7 +2,10 @@ import type webpack from 'webpack'
 import fs from 'fs'
 import path from 'path'
 import { getMetadataImageHandlerError } from '../../../lib/metadata/get-metadata-image-handler'
-import { imageExtMimeTypeMap } from '../../../lib/mime-type'
+import {
+  imageExtMimeTypeMap,
+  videoExtMimeTypeMap,
+} from '../../../lib/mime-type'
 import { normalizePathSep } from '../../../shared/lib/page-path/normalize-path-sep'
 import { getLoaderModuleExports, getLoaderModuleNamedExports } from './utils'
 import { installBindings } from '../../swc/install-bindings'
@@ -74,6 +77,9 @@ function getContentType(resourcePath: string) {
 
   if (ext === 'png' || ext === 'jpeg' || ext === 'ico' || ext === 'svg') {
     return imageExtMimeTypeMap[ext]
+  }
+  if (ext === 'mp4' || ext === 'webm') {
+    return videoExtMimeTypeMap[ext]
   }
   return 'text/plain'
 }

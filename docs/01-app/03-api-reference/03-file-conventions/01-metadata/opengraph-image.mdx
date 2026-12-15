@@ -124,22 +124,20 @@ const interSemiBold = await readFile(
 // Image generation
 export default async function Image() {
   return new ImageResponse(
-    (
-      // ImageResponse JSX element
-      <div
-        style={{
-          fontSize: 128,
-          background: 'white',
-          width: '100%',
-          height: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        About Acme
-      </div>
-    ),
+    // ImageResponse JSX element
+    <div
+      style={{
+        fontSize: 128,
+        background: 'white',
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      About Acme
+    </div>,
     // ImageResponse options
     {
       // For convenience, we can re-use the exported opengraph-image
@@ -179,22 +177,20 @@ const interSemiBold = await readFile(
 // Image generation
 export default async function Image() {
   return new ImageResponse(
-    (
-      // ImageResponse JSX element
-      <div
-        style={{
-          fontSize: 128,
-          background: 'white',
-          width: '100%',
-          height: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        About Acme
-      </div>
-    ),
+    // ImageResponse JSX element
+    <div
+      style={{
+        fontSize: 128,
+        background: 'white',
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      About Acme
+    </div>,
     // ImageResponse options
     {
       // For convenience, we can re-use the exported opengraph-image
@@ -360,21 +356,19 @@ export default async function Image({
   )
 
   return new ImageResponse(
-    (
-      <div
-        style={{
-          fontSize: 48,
-          background: 'white',
-          width: '100%',
-          height: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        {post.title}
-      </div>
-    ),
+    <div
+      style={{
+        fontSize: 48,
+        background: 'white',
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      {post.title}
+    </div>,
     {
       ...size,
     }
@@ -399,21 +393,19 @@ export default async function Image({ params }) {
   )
 
   return new ImageResponse(
-    (
-      <div
-        style={{
-          fontSize: 48,
-          background: 'white',
-          width: '100%',
-          height: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        {post.title}
-      </div>
-    ),
+    <div
+      style={{
+        fontSize: 48,
+        background: 'white',
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      {post.title}
+    </div>,
     {
       ...size,
     }
@@ -437,17 +429,15 @@ const logoSrc = `data:image/png;base64,${logoData}`
 
 export default async function Image() {
   return new ImageResponse(
-    (
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <img src={logoSrc} height="100" />
-      </div>
-    )
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <img src={logoSrc} height="100" />
+    </div>
   )
 }
 ```
@@ -462,17 +452,15 @@ const logoSrc = `data:image/png;base64,${logoData}`
 
 export default async function Image() {
   return new ImageResponse(
-    (
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <img src={logoSrc} height="100" />
-      </div>
-    )
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <img src={logoSrc} height="100" />
+    </div>
   )
 }
 ```
@@ -489,18 +477,16 @@ const logoSrc = Uint8Array.from(logoData).buffer
 
 export default async function Image() {
   return new ImageResponse(
-    (
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        {/* @ts-expect-error Satori accepts ArrayBuffer/typed arrays for <img src> at runtime */}
-        <img src={logoSrc} height="100" />
-      </div>
-    )
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      {/* @ts-expect-error Satori accepts ArrayBuffer/typed arrays for <img src> at runtime */}
+      <img src={logoSrc} height="100" />
+    </div>
   )
 }
 ```
@@ -515,17 +501,15 @@ const logoSrc = Uint8Array.from(logoData).buffer
 
 export default async function Image() {
   return new ImageResponse(
-    (
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <img src={logoSrc} height="100" />
-      </div>
-    )
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <img src={logoSrc} height="100" />
+    </div>
   )
 }
 ```

@@ -31,7 +31,7 @@ export async function runTypeCheckCli({
   })
   const incremental = Boolean(
     configuration.compilerOptions.incremental ||
-      configuration.compilerOptions.composite
+    configuration.compilerOptions.composite
   )
   const args = [
     '--project',

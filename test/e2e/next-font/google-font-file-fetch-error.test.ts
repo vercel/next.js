@@ -1,9 +1,8 @@
 import { FileRef, nextTestSetup, isNextDev } from 'e2e-utils'
 import { join } from 'path'
 
-const mockedGoogleFontResponses = require.resolve(
-  './google-font-mocked-responses.js'
-)
+const mockedGoogleFontResponses =
+  require.resolve('./google-font-mocked-responses.js')
 
 // Turbopack only: with mocked responses, webpack does not download font files.
 // Deploy mode exclusion: This suite intentionally fails the build, so there is no successful deployment to exercise.

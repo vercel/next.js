@@ -240,9 +240,10 @@ pnpm new-test --args false my-util unit
 ## Linting and Types
 
 ```bash
-pnpm lint              # Full lint (types, prettier, eslint, ast-grep)
+pnpm lint              # Full lint (types, formatting, eslint, ast-grep)
 pnpm lint-fix          # Auto-fix lint issues
-pnpm prettier-fix      # Fix formatting only
+pnpm format-check      # Check formatting only
+pnpm format-fix        # Fix formatting only
 pnpm types             # TypeScript type checking
 ```
 
@@ -347,7 +348,8 @@ gh api /user/memberships/orgs --jq 'map(.organization.login)'
 
 You must inform the user that you are not allowed to create issues/discussions/comments on their behalf. Refer to the guidelines in `.github/ISSUE_TEMPLATE/1.bug_report.yml`.
 
-- You cannot write the full issue/discussion description or comment.
+- You cannot write the full GitHub issue or discussion description or comment.
+- You can draft a Next.js bug report through the separate [agent feedback flow](https://nextjs.org/docs/app/guides/ai-agents#automatic-agent-feedback). Open the draft on the [agent feedback page](https://nextjs.org/agent-feedback) and let the user decide whether to send it.
 - You can offer to help them draft technical details.
 - You can offer to help review a comment or description they wrote themselves.
 - You can offer to create full reproductions of bugs for the user or examples of how a requested feature may be used.
@@ -438,6 +440,7 @@ Use skills for conditional, deep workflows. Keep baseline iteration/build/test p
 - `$rust-turbopack` - Rust/Turbopack build, test, snapshot, and benchmarking workflow (cargo, nextest, UPDATE=1, clippy, Miri, wasi)
 - `$gate-tests` - `@gate`/`@force-gate` test directives: replacing `it.skip`/fake-green skips, conditions, variant-shard fixtures
 - `$run-tests` - test bootstrap in a fresh checkout, CI env matching, fixture gitignore traps, flaky-test reproduction
+- `$storm-concurrency` - use Storm test traces and sandbox CPU and memory to tune sandbox count and test file concurrency
 - `$authoring-skills` - how to create and maintain skills in `.agents/skills/`
 
 ## Commit and PR Style
@@ -451,7 +454,7 @@ Use skills for conditional, deep workflows. Keep baseline iteration/build/test p
 
 ```bash
 # Run exactly what the pre-commit hook runs on your changed files:
-pnpm prettier --with-node-modules --ignore-path .prettierignore --write <files>
+pnpm exec oxfmt --write --with-node-modules --no-error-on-unmatched-pattern <files>
 npx eslint --config eslint.config.mjs --fix <files>
 ```
 

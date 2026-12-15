@@ -1,3 +1,9 @@
+//! Cell content updates and dependent invalidation.
+//!
+//! [`update_cell`] writes new content to a task's cell and invalidates the tasks that depend on the
+//! cell. When the updated keys are known, dependents that read a hashed key of the cell are only
+//! invalidated if one of their keys was updated.
+
 use std::cell::LazyCell;
 
 use rustc_hash::FxHashSet;
@@ -22,11 +28,12 @@ use crate::{
     data::CellRef,
 };
 
+/// Updates the content of `cell` of `task_id` and invalidates the dependents of the cell.
 pub fn update_cell(
     task_id: TaskId,
     cell: CellId,
     content: CellContent,
-    updated_key_hashes: Option<SmallVec<[u64; 2]>>,
+    updated_key_hashes: Option<SmallVec<[u32; 2]>>,
     content_hash: Option<CellHash>,
     #[cfg(feature = "verify_determinism")] verification_mode: VerificationMode,
     #[cfg(not(feature = "verify_determinism"))] _verification_mode: VerificationMode,
@@ -352,7 +359,6 @@ fn invalidate_cell_dependents(
             ));
         }
     }
-    ctx.schedule_tasks(&to_schedule);
     let mut task = ctx.task(cell_ref.task, TaskDataCategory::Data);
 
     if let Some(content) = content {
@@ -371,7 +377,11 @@ fn invalidate_cell_dependents(
         in_progress.event.notify(usize::MAX);
     }
 
+    // Propagate the new dirty state to the aggregating uppers before scheduling the dependents, so
+    // a scheduled dependent that waits for the dirty state of an aggregating task sees all tasks
+    // dirtied by this change (see `invalidate`).
     queue.execute(ctx);
+    ctx.schedule_tasks(&to_schedule);
 }
 
 #[cfg(test)]
@@ -411,7 +421,7 @@ mod invalidate_cell_dependents_tests {
         }
     }
 
-    fn hash(k: u64) -> Option<CellKey> {
+    fn hash(k: u32) -> Option<CellKey> {
         Some(CellKey::hash(k))
     }
 
@@ -450,8 +460,8 @@ mod invalidate_cell_dependents_tests {
     /// Dependency state of the dependent task before the invalidation.
     #[derive(Default)]
     struct Setup {
-        current_keys: Vec<u64>,
-        outdated_keys: Vec<u64>,
+        current_keys: Vec<u32>,
+        outdated_keys: Vec<u32>,
         current_unkeyed: bool,
         current_provisional: Vec<u32>,
     }
@@ -649,7 +659,7 @@ mod invalidate_cell_dependents_tests {
                 cell_ref().cell,
                 task(DEPENDENT),
                 0,
-                [1u64],
+                [CellKey::hash(1)],
                 &tt,
             )
             .unwrap();

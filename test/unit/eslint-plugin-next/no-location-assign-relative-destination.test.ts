@@ -166,6 +166,15 @@ describe('no-location-assign-relative-destination', () => {
         errors: [err('window.location.assign()')],
       },
       {
+        code: `window.location.assign(\`/api/auth/github?returnTo=\${returnTo}\`)`,
+        errors: [
+          {
+            message:
+              /If the destination is a Next\.js page,.*Keep the full navigation when required, such as for a Route Handler/,
+          },
+        ],
+      },
+      {
         code: `window.location['assign']('/foo')`,
         errors: [err("window.location['assign']()")],
       },

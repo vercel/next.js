@@ -54,6 +54,7 @@ import {
 } from '../request-meta'
 import { patchSetHeaderWithCookieSupport } from '../lib/patch-set-header'
 import { normalizePagePath } from '../../shared/lib/page-path/normalize-page-path'
+import { getPrerenderManifestRoutePath } from '../../shared/lib/page-path/prerender-manifest-route-path'
 import { isStaticMetadataRoute } from '../../lib/metadata/is-metadata-route'
 import { IncrementalCache } from '../lib/incremental-cache'
 import {
@@ -239,9 +240,8 @@ export abstract class RouteModule<
         getRequestMeta(req, 'relativeProjectDir') || this.relativeProjectDir
       )
 
-      const { instrumentationOnRequestError } = await import(
-        '../lib/router-utils/instrumentation-globals.external.js'
-      )
+      const { instrumentationOnRequestError } =
+        await import('../lib/router-utils/instrumentation-globals.external.js')
 
       return instrumentationOnRequestError(
         absoluteProjectDir,
@@ -368,10 +368,22 @@ export abstract class RouteModule<
           manifest: ROUTES_MANIFEST,
           shouldCache: !this.isDev,
         }),
-        loadManifestFromRelativePath<PrerenderManifest>({
+        loadManifestFromRelativePath<
+          PrerenderManifest | PrerenderManifestRuntime
+        >({
           projectDir,
           distDir: this.distDir,
-          manifest: PRERENDER_MANIFEST,
+          manifest: this.isDev
+            ? PRERENDER_MANIFEST
+            : `server/${getPrerenderManifestRoutePath(
+                router,
+                // A Pages Router route's manifest is named after
+                // `normalizePagePath(route)`, and `definition.pathname` is the
+                // route.
+                router === 'app'
+                  ? srcPage
+                  : normalizePagePath(this.definition.pathname)
+              )}`,
           shouldCache: !this.isDev,
         }),
         loadManifestFromRelativePath<PreviewPropsManifest>({
@@ -805,9 +817,8 @@ export abstract class RouteModule<
       const {
         ensureInstrumentationRegistered,
         ensureInstrumentationRegisteredWithDeferredSpans,
-      } = await import(
-        '../lib/router-utils/instrumentation-globals.external.js'
-      )
+      } =
+        await import('../lib/router-utils/instrumentation-globals.external.js')
       // ensure instrumentation is registered and pass
       // onRequestError below. Awaited so any caller of `RouteModule.prepare`
       // that bypasses `BaseServer.handleRequest` (where this is also awaited

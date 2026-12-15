@@ -1,15 +1,16 @@
-declare const __turbopack_external_require__: {
-  resolve: (name: string, opt?: { paths: string[] }) => string
-} & ((id: string, thunk: () => any, esm?: boolean) => any)
-
 import type { Channel as Ipc } from '../types'
 import { dirname, resolve as pathResolve } from 'path'
 import {
   StackFrame,
   parse as parseStackTrace,
 } from '../compiled/stacktrace-parser'
-import { structuredError, type StructuredError } from '../error'
-import { getReadEnvVariables, type TransformIpc } from './transforms'
+import { structuredError } from '../error'
+import {
+  getReadEnvVariables,
+  type IpcInfoMessage,
+  type IpcRequestMessage,
+  type TransformIpc,
+} from './transforms'
 import {
   evaluateBundle,
   type ImportModuleResult,
@@ -19,43 +20,22 @@ import path from 'path'
 import { absolutify, contextify, createHash } from './webpack-loaders-utils'
 import { fileURLToPath } from 'url'
 import { parse as parseQuery } from 'querystring'
+import { createRequire } from 'module'
 
-export type IpcInfoMessage =
-  | {
-      type: 'dependencies'
-      envVariables?: string[]
-      directories?: Array<[string, string]>
-      filePaths?: string[]
-      buildFilePaths?: string[]
-      buildDependencyRequests?: Array<[string, boolean]>
-    }
-  | {
-      type: 'emittedError'
-      severity: 'warning' | 'error'
-      error: StructuredError
-    }
-  | {
-      type: 'log'
-      logs: Array<{
-        time: number
-        logType: string
-        args: any[]
-        trace?: StackFrame[]
-      }>
-    }
+export type { IpcInfoMessage, IpcRequestMessage } from './transforms'
 
-export type IpcRequestMessage =
-  | {
-      type: 'resolve'
-      options: any
-      lookupPath: string
-      request: string
-    }
-  | {
-      type: 'importModule'
-      lookupPath: string
-      request: string
-    }
+const contextRelativePaths = new Map<string, string>()
+
+// Build dependencies are reported relative to the context directory, which keeps them portable
+// task inputs and lets transforms by the same loaders share one tracking task.
+function contextRelative(filename: string): string {
+  let relative = contextRelativePaths.get(filename)
+  if (relative === undefined) {
+    relative = path.relative(contextDir, filename) || '.'
+    contextRelativePaths.set(filename, relative)
+  }
+  return relative
+}
 
 type LoaderConfig =
   | string
@@ -169,10 +149,25 @@ const transform = (
   return new Promise((resolve, reject) => {
     const resource = pathResolve(contextDir, name)
     const resourceDir = dirname(resource)
-
-    const loadersWithOptions = loaders.map((loader) =>
-      typeof loader === 'string' ? { loader, options: {} } : loader
-    )
+    const nodeRequire = createRequire(path.join(contextDir, 'package.json'))
+    const loaderLookupPaths = [contextDir, resourceDir]
+    const relativeResourceDir = contextRelative(resourceDir)
+    const loaderLookupRelativePaths =
+      relativeResourceDir === '.' ? ['.'] : ['.', relativeResourceDir]
+    const loaderResolutions: Array<[string[], string, string]> = []
+    const resolvedLoaders = loaders.map((config) => {
+      const { loader, options } =
+        typeof config === 'string' ? { loader: config, options: {} } : config
+      const resolvedPath = nodeRequire.resolve(loader, {
+        paths: loaderLookupPaths,
+      })
+      loaderResolutions.push([
+        loaderLookupRelativePaths,
+        loader,
+        contextRelative(resolvedPath),
+      ])
+      return { loader: resolvedPath, options }
+    })
     const buildDependencies = new Set<string>()
 
     const logs: Array<{
@@ -629,12 +624,7 @@ const transform = (
           },
         }),
 
-        loaders: loadersWithOptions.map((loader) => ({
-          loader: __turbopack_external_require__.resolve(loader.loader, {
-            paths: [contextDir, resourceDir],
-          }),
-          options: loader.options,
-        })),
+        loaders: resolvedLoaders,
         readResource: (
           _filename,
           callback: (
@@ -656,6 +646,10 @@ const transform = (
           ipc.sendInfo({ type: 'log', logs: logs })
           logs.length = 0
         }
+        const loaderFiles = resolvedLoaders.map((loader) => loader.loader)
+        const uncachedLoaderModules = loaderFiles.filter(
+          (loader) => !nodeRequire.cache[loader]
+        )
         ipc.sendInfo({
           type: 'dependencies',
           envVariables: getReadEnvVariables(),
@@ -664,6 +658,9 @@ const transform = (
             ...result.missingDependencies,
           ],
           directories: result.contextDependencies.map((dep) => [dep, '**']),
+          loadedBuildFilePaths: loaderFiles.map(contextRelative),
+          buildModulePaths: uncachedLoaderModules.map(contextRelative),
+          loaderResolutions,
           buildDependencyRequests: [...buildDependencies]
             .map((dependency) => {
               // Webpack uses a trailing slash or backslash to identify directory build dependencies:
@@ -686,17 +683,9 @@ const transform = (
             .sort(([a], [b]) => a.localeCompare(b)),
         })
         if (err) {
-          // Resolve loader paths to include in the error message using
+          // Include resolved loader paths in the error message using
           // the same "(from ...)" style as webpack's format-webpack-messages.
-          const loaderPathList = loadersWithOptions.map((l) => {
-            try {
-              return __turbopack_external_require__.resolve(l.loader, {
-                paths: [contextDir, resourceDir],
-              })
-            } catch {
-              return l.loader
-            }
-          })
+          const loaderPathList = loaderFiles
           const loaderPaths = loaderPathList.join(', ')
 
           if (!(err instanceof Error)) {

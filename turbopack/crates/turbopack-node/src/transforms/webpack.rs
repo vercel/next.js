@@ -1,4 +1,7 @@
-use std::{mem::take, path::Path};
+use std::{
+    mem::take,
+    path::{Component, Path},
+};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -25,13 +28,14 @@ use turbo_tasks_fs::{
     rope::Rope,
     to_sys_path,
 };
+use turbo_unix_path::sys_to_unix;
 use turbopack_core::{
     asset::{Asset, AssetContent},
     changed::any_source_content_changed_of_module,
     chunk::{ChunkingContext, ChunkingContextExt, EvaluatableAsset},
     context::{AssetContext, ProcessResult},
     file_source::FileSource,
-    ident::AssetIdent,
+    ident::{AssetIdent, is_redundant_rename},
     issue::{Issue, IssueExt, IssueSeverity, IssueSource, IssueStage, StyledString},
     module::Module,
     module_graph::{
@@ -76,6 +80,11 @@ use crate::{
     transforms::util::{EmittedAsset, emitted_assets_to_virtual_sources},
 };
 
+// Webpack parses uncached .js and .mjs build dependencies as ESM. Turbopack's config tracer also
+// supports the corresponding explicit CommonJS and TypeScript extensions.
+const TRACEABLE_BUILD_DEPENDENCY_EXTENSIONS: [&str; 6] =
+    [".js", ".cjs", ".mjs", ".ts", ".cts", ".mts"];
+
 #[serde_as]
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Encode, Decode)]
 struct BytesBase64 {
@@ -95,7 +104,8 @@ struct WebpackLoadersProcessingResult {
     assets: Option<Vec<EmittedAsset>>,
 }
 
-use turbopack_core::loader::WebpackLoaderItems;
+use turbo_tasks_hash::{encode_hex, hash_xxh3_hash64};
+use turbopack_core::loader::{WebpackLoaderItem, WebpackLoaderItems};
 
 #[turbo_tasks::value]
 pub struct WebpackLoaders {
@@ -105,6 +115,10 @@ pub struct WebpackLoaders {
     target: ResolvedVc<RcStr>,
     mode: RcStr,
     rename_as: Option<RcStr>,
+    /// When true, the ident of the processed source gets a modifier with a hash of the loaders and
+    /// their options, so it doesn't collide with the original source or with the same source
+    /// processed by other loaders.
+    unique_ident: bool,
     resolve_options_context: ResolvedVc<ResolveOptionsContext>,
     source_maps: bool,
     config_tracing_context: ResolvedVc<Box<dyn AssetContext>>,
@@ -112,6 +126,9 @@ pub struct WebpackLoaders {
 
 #[turbo_tasks::value_impl]
 impl WebpackLoaders {
+    /// `unique_ident` should be true when the same source can also be processed without these
+    /// loaders or with other loader options (e.g. loaders requested per import): the processed
+    /// source's ident then gets a modifier with a hash of the loaders and their options.
     #[turbo_tasks::function]
     pub fn new(
         evaluate_context: ResolvedVc<Box<dyn AssetContext>>,
@@ -120,6 +137,7 @@ impl WebpackLoaders {
         target: ResolvedVc<RcStr>,
         mode: RcStr,
         rename_as: Option<RcStr>,
+        unique_ident: bool,
         resolve_options_context: ResolvedVc<ResolveOptionsContext>,
         source_maps: bool,
         config_tracing_context: ResolvedVc<Box<dyn AssetContext>>,
@@ -131,6 +149,7 @@ impl WebpackLoaders {
             target,
             mode,
             rename_as,
+            unique_ident,
             resolve_options_context,
             source_maps,
             config_tracing_context,
@@ -158,17 +177,10 @@ impl SourceTransform for WebpackLoaders {
     }
 }
 
-/// Returns `true` if applying the `rename_as` pattern to `path` would only append an extension the
-/// path already has, e.g. `*.css` on `foo.css` or `foo.module.css`.
-///
-/// [`AssetIdent::rename_as`] replaces `*` with the full path, so without this check `*.css` would
-/// rename `foo.module.css` to `foo.module.css.css`. The renamed path no longer ends in
-/// `.module.css`, so the loader output would be processed as global CSS instead of as a CSS module.
-/// Keeping the original ident makes such a rule behave like one without a rename.
-fn is_redundant_rename(rename_as: &str, path: &str) -> bool {
-    rename_as
-        .strip_prefix('*')
-        .is_some_and(|suffix| !suffix.is_empty() && !suffix.contains('*') && path.ends_with(suffix))
+/// An ident modifier with a hash of the loaders, including their options.
+fn loaders_ident_modifier(loaders: &[WebpackLoaderItem]) -> Result<RcStr> {
+    let json = serde_json::to_string(loaders)?;
+    Ok(format!("loaders {}", encode_hex(hash_xxh3_hash64(json.as_bytes()))).into())
 }
 
 #[turbo_tasks::value]
@@ -183,14 +195,25 @@ impl Source for WebpackLoadersProcessedAsset {
     #[turbo_tasks::function]
     async fn ident(&self) -> Result<Vc<AssetIdent>> {
         let ident_vc = self.source.ident();
-        let Some(rename_as) = self.transform.await?.rename_as.clone() else {
-            return Ok(ident_vc);
-        };
-        let ident = ident_vc.await?;
-        if is_redundant_rename(&rename_as, &ident.path.path) {
+        let transform = self.transform.await?;
+        let rename_as = transform.rename_as.as_ref();
+        if !transform.unique_ident && rename_as.is_none() {
             return Ok(ident_vc);
         }
-        Ok(ReadRef::into_owned(ident).rename_as(&rename_as).into_vc())
+        let ident = ident_vc.await?;
+        let rename_as =
+            rename_as.filter(|rename_as| !is_redundant_rename(rename_as, &ident.path.path));
+        if !transform.unique_ident && rename_as.is_none() {
+            return Ok(ident_vc);
+        }
+        let mut ident = ReadRef::into_owned(ident);
+        if let Some(rename_as) = rename_as {
+            ident = ident.rename_as(rename_as);
+        }
+        if transform.unique_ident {
+            ident = ident.with_modifier(loaders_ident_modifier(&transform.loaders.await?)?);
+        }
+        Ok(ident.into_vc())
     }
 
     #[turbo_tasks::function]
@@ -246,11 +269,28 @@ async fn webpack_loaders_executor(
     ))
 }
 
-async fn loader_path(cwd: &FileSystemPath, path: &str) -> Result<FileSystemPath> {
+fn is_absolute_path(path: &str) -> bool {
+    let path = Path::new(path);
+    path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_)))
+}
+
+async fn try_loader_path(cwd: &FileSystemPath, path: &str) -> Result<Option<FileSystemPath>> {
+    // Join relative paths lexically. Reading the filesystem would make the calling task depend on
+    // the project's location, which breaks reusing the persistent cache after moving the project.
+    if !is_absolute_path(path)
+        && let Some(path) = cwd.try_join(&sys_to_unix(path))
+    {
+        return Ok(Some(path));
+    }
     let fs = ResolvedVc::try_downcast_type::<DiskFileSystem>(cwd.fs)
         .context("webpack loader working directory must be on a disk filesystem")?;
     fs.await?
         .try_from_sys_path_across_roots(fs, Path::new(path), cwd)
+        .await
+}
+
+async fn loader_path(cwd: &FileSystemPath, path: &str) -> Result<FileSystemPath> {
+    try_loader_path(cwd, path)
         .await?
         .with_context(|| format!("webpack loader path {path:?} is outside configured roots"))
 }
@@ -307,6 +347,62 @@ async fn track_loader_directory_read(path: FileSystemPath, recursive: bool) -> R
     Ok(())
 }
 
+async fn build_dependency_path(
+    cwd: &FileSystemPath,
+    path: &RcStr,
+) -> Result<Option<FileSystemPath>> {
+    let path = try_loader_path(cwd, path).await?;
+    if path.is_none() {
+        Completion::session_dependent().await?;
+    }
+    Ok(path)
+}
+
+async fn build_dependency_paths(
+    cwd: &FileSystemPath,
+    paths: &[RcStr],
+) -> Result<Vec<FileSystemPath>> {
+    Ok(paths
+        .iter()
+        .map(|path| build_dependency_path(cwd, path))
+        .try_join()
+        .await?
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
+/// Resolves `path`'s realpath while tracking every followed symlink. Marks the task
+/// session-dependent if a symlink leaves the configured roots so its target can't be watched.
+async fn resolve_tracked_realpath(path: &FileSystemPath) -> Result<Option<FileSystemPath>> {
+    let realpath = path.realpath_with_links().await?;
+    for symlink in realpath.symlinks.iter() {
+        symlink.read_link().await?;
+    }
+    match &realpath.path_result {
+        Ok(path) => Ok(Some(path.clone())),
+        Err(error) => {
+            if matches!(error.kind(), RealPathErrorType::Invalid { .. }) {
+                Completion::session_dependent().await?;
+            }
+            Ok(None)
+        }
+    }
+}
+
+#[turbo_tasks::function]
+async fn build_file_changed(path: FileSystemPath) -> Result<Vc<Completion>> {
+    if let Some(path) = resolve_tracked_realpath(&path).await?
+        && matches!(
+            &*path.get_type().await?,
+            FileSystemEntryType::File | FileSystemEntryType::NotFound
+        )
+    {
+        path.read().await?;
+    }
+    Ok(Completion::new())
+}
+
 // TODO: This creates a task that's keyed on the list of file paths, which might churn through tasks
 // (creating more pressure for task GC).
 #[turbo_tasks::function]
@@ -315,20 +411,22 @@ async fn build_files_changed(
     source: ResolvedVc<Box<dyn Source>>,
 ) -> Result<Vc<Completion>> {
     for path in paths {
-        let entry_type = path.get_type().await?;
-        let supported = match &*entry_type {
-            FileSystemEntryType::File => {
-                path.read().await?;
-                true
-            }
-            FileSystemEntryType::NotFound => {
-                path.read().await?;
-                false
-            }
-            FileSystemEntryType::Directory
-            | FileSystemEntryType::Symlink
-            | FileSystemEntryType::Other
-            | FileSystemEntryType::Error => false,
+        let supported = match resolve_tracked_realpath(&path).await? {
+            Some(path) => match &*path.get_type().await? {
+                FileSystemEntryType::File => {
+                    path.read().await?;
+                    true
+                }
+                FileSystemEntryType::NotFound => {
+                    path.read().await?;
+                    false
+                }
+                FileSystemEntryType::Directory
+                | FileSystemEntryType::Symlink
+                | FileSystemEntryType::Other
+                | FileSystemEntryType::Error => false,
+            },
+            None => false,
         };
         if !supported {
             BuildDependencyIssue {
@@ -371,6 +469,7 @@ async fn loaders_changed(
                     options,
                     ReferenceType::Loader,
                 )
+                .await?
                 .await?;
             result
                 .primary_modules_raw_iter()
@@ -384,11 +483,148 @@ async fn loaders_changed(
     Ok(Vc::<Completions>::cell(completions).completed())
 }
 
+async fn resolve_matches_expected(
+    lookup_path: FileSystemPath,
+    request: Vc<Request>,
+    options: Vc<ResolveOptions>,
+    expected_path: &FileSystemPath,
+) -> Result<bool> {
+    let result = resolve(lookup_path, ReferenceType::Undefined, request, options).await?;
+    for source in result.primary_sources() {
+        if source.ident().await?.path == *expected_path {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+async fn track_loader_resolution(
+    cwd: &FileSystemPath,
+    lookup_paths: &[RcStr],
+    request: &RcStr,
+    resolved_path: &RcStr,
+) -> Result<()> {
+    let Some(expected_path) = build_dependency_path(cwd, resolved_path).await? else {
+        return Ok(());
+    };
+    let Some(expected_realpath) = resolve_tracked_realpath(&expected_path).await? else {
+        return Ok(());
+    };
+
+    let (paths, parsed_request) = if is_absolute_path(request) {
+        let Some(path) = build_dependency_path(cwd, request).await? else {
+            return Ok(());
+        };
+        let parent = path.parent();
+        let relative = parent
+            .get_relative_request_to(&path)
+            .context("loader path must be on its parent's filesystem")?;
+        (
+            vec![parent],
+            Request::relative(
+                Pattern::Constant(relative),
+                RcStr::default(),
+                RcStr::default(),
+                false,
+            ),
+        )
+    } else {
+        let paths = build_dependency_paths(cwd, lookup_paths).await?;
+        (
+            paths,
+            Request::parse(Pattern::Constant(RcStr::from(sys_to_unix(request)))),
+        )
+    };
+
+    let options = loader_resolve_options();
+    for path in paths {
+        if resolve_matches_expected(path, parsed_request, options, &expected_realpath).await? {
+            return Ok(());
+        }
+    }
+    // Node resolved the loader outside the modeled lookup paths (e.g. via `NODE_PATH`).
+    Completion::session_dependent().await?;
+    Ok(())
+}
+
+/// Tracks the build dependencies a loader evaluation reported. Paths are relative to `cwd` or
+/// absolute; webpack loaders report them relative so they stay valid task inputs across machines.
+#[turbo_tasks::function]
+async fn build_dependencies_changed(
+    cwd: FileSystemPath,
+    tracing_context: Vc<Box<dyn AssetContext>>,
+    file_paths: Vec<RcStr>,
+    module_paths: Vec<RcStr>,
+) -> Result<Vc<Completion>> {
+    let files = async {
+        build_dependency_paths(&cwd, &file_paths)
+            .await?
+            .into_iter()
+            .map(async |path| {
+                build_file_changed(path).await?;
+                Ok::<_, anyhow::Error>(())
+            })
+            .try_join()
+            .await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let modules = async {
+        build_dependency_paths(&cwd, &module_paths)
+            .await?
+            .into_iter()
+            .map(async |path| {
+                build_module_changed(tracing_context, path).await?;
+                Ok::<_, anyhow::Error>(())
+            })
+            .try_join()
+            .await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    try_join!(files, modules)?;
+    Ok(Completion::new())
+}
+
+#[turbo_tasks::function]
+async fn build_module_changed(
+    asset_context: Vc<Box<dyn AssetContext>>,
+    path: FileSystemPath,
+) -> Result<Vc<Completion>> {
+    let Some(path) = resolve_tracked_realpath(&path).await? else {
+        return Ok(Completion::new());
+    };
+    if !matches!(
+        &*path.get_type().await?,
+        FileSystemEntryType::File | FileSystemEntryType::NotFound
+    ) {
+        return Ok(Completion::new());
+    }
+    path.read().await?;
+
+    let path_string = path.to_string();
+    let trace_module = TRACEABLE_BUILD_DEPENDENCY_EXTENSIONS
+        .iter()
+        .any(|extension| path_string.ends_with(extension));
+    if trace_module
+        && matches!(&*path.get_type().await?, FileSystemEntryType::File)
+        && let Some(module) = *asset_context
+            .process(
+                Vc::upcast(FileSource::new(path)),
+                ReferenceType::Internal(InnerAssets::empty().to_resolved().await?),
+            )
+            .try_into_module()
+            .await?
+    {
+        any_source_content_changed_of_module(*module).await?;
+    }
+    Ok(Completion::new())
+}
+
 #[turbo_tasks::function]
 async fn build_dependency_requests_changed(
     cwd: FileSystemPath,
     requests: Vec<(RcStr, bool)>,
     source: ResolvedVc<Box<dyn Source>>,
+    tracing_context: Vc<Box<dyn AssetContext>>,
 ) -> Result<Vc<Completion>> {
     for (request, is_directory) in requests {
         let request_path = cwd.join(&request)?;
@@ -405,7 +641,42 @@ async fn build_dependency_requests_changed(
             continue;
         }
         let path = if is_directory {
-            request_path.clone()
+            match &*Request::parse(Pattern::Constant(request.clone())).await? {
+                Request::Module {
+                    module: Pattern::Constant(module),
+                    path: Pattern::Constant(subpath),
+                    ..
+                } => {
+                    // Webpack's directory resolver ignores exports and does not require a module
+                    // entry. Track each candidate so a nearer package invalidates this lookup.
+                    let mut directory = cwd.clone();
+                    let path = loop {
+                        let candidate =
+                            directory.join(&format!("node_modules/{module}{subpath}"))?;
+                        if let Some(path) = resolve_tracked_realpath(&candidate).await?
+                            && matches!(&*path.get_type().await?, FileSystemEntryType::Directory)
+                        {
+                            break Some(path);
+                        }
+                        if directory.is_root() {
+                            break None;
+                        }
+                        directory = directory.parent();
+                    };
+                    let Some(path) = path else {
+                        UnresolvedBuildDependencyIssue {
+                            source: IssueSource::from_source_only(source),
+                            request,
+                            error: None,
+                        }
+                        .resolved_cell()
+                        .emit();
+                        continue;
+                    };
+                    path
+                }
+                _ => request_path.clone(),
+            }
         } else {
             let parsed_request = Request::parse(Pattern::Constant(request.clone()));
             let options = if request.ends_with(".mjs") {
@@ -420,10 +691,7 @@ async fn build_dependency_requests_changed(
                 options,
             );
             let (resolved_source, error) = match resolved.await {
-                Ok(result) => {
-                    assert!(result.primary_sources().count() <= 1);
-                    (result.first_source(), None)
-                }
+                Ok(result) => (result.first_source(), None),
                 Err(error) => (None, Some(format!("{error:#}").into())),
             };
             let Some(resolved_source) = resolved_source else {
@@ -442,6 +710,7 @@ async fn build_dependency_requests_changed(
         let supported = match &*entry_type {
             FileSystemEntryType::File if !is_directory => {
                 path.read().await?;
+                build_module_changed(tracing_context, path.clone()).await?;
                 true
             }
             FileSystemEntryType::Directory if is_directory => {
@@ -539,6 +808,7 @@ impl WebpackLoadersProcessedAsset {
                 context_source_for_issue: self.source,
                 chunking_context: *chunking_context,
                 evaluate_context: transform.evaluate_context,
+                build_dependency_context: transform.config_tracing_context,
                 module_graph,
                 resolve_options_context: Some(transform.resolve_options_context),
                 asset_context: self.asset_context,
@@ -669,6 +939,12 @@ pub(super) enum InfoMessage {
         build_file_paths: Vec<RcStr>,
         #[serde(default)]
         build_dependency_requests: Vec<(RcStr, bool)>,
+        #[serde(default)]
+        loaded_build_file_paths: Vec<RcStr>,
+        #[serde(default)]
+        build_module_paths: Vec<RcStr>,
+        #[serde(default)]
+        loader_resolutions: Vec<(Vec<RcStr>, RcStr, RcStr)>,
     },
     EmittedError {
         severity: IssueSeverity,
@@ -753,6 +1029,7 @@ pub(super) struct WebpackLoaderContext {
     pub(super) module_graph: ResolvedVc<ModuleGraph>,
     pub(super) chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
     pub(super) evaluate_context: ResolvedVc<Box<dyn AssetContext>>,
+    pub(super) build_dependency_context: ResolvedVc<Box<dyn AssetContext>>,
     pub(super) resolve_options_context: Option<ResolvedVc<ResolveOptionsContext>>,
     pub(super) asset_context: ResolvedVc<Box<dyn AssetContext>>,
     pub(super) args: Vec<EvaluateArg>,
@@ -818,10 +1095,6 @@ impl EvaluateContext for WebpackLoaderContext {
         self.cwd.clone().cell()
     }
 
-    fn context_source_for_issue(&self) -> ResolvedVc<Box<dyn Source>> {
-        self.context_source_for_issue
-    }
-
     fn keep_alive(&self) -> bool {
         true
     }
@@ -857,10 +1130,22 @@ impl EvaluateContext for WebpackLoaderContext {
                 directories,
                 build_file_paths,
                 build_dependency_requests,
+                loaded_build_file_paths,
+                build_module_paths,
+                loader_resolutions,
             } => {
                 // We only process these dependencies to help with tracking, so if it is disabled
                 // dont bother.
                 if turbo_tasks::turbo_tasks().is_tracking_dependencies() {
+                    // Canonicalize dependency sets so their ordering does not create new task keys.
+                    let normalize = |mut paths: Vec<RcStr>| {
+                        paths.sort_unstable();
+                        paths.dedup();
+                        paths
+                    };
+                    let loaded_build_file_paths = normalize(loaded_build_file_paths);
+                    let build_module_paths = normalize(build_module_paths);
+
                     // Track dependencies of the loader task
                     // TODO: Because these are reported _after_ the loader actually read the
                     // dependency there is a race condition where we may miss
@@ -877,24 +1162,44 @@ impl EvaluateContext for WebpackLoaderContext {
                         .map(async |p| loader_path(&self.cwd, p).await?.read().await)
                         .try_join();
                     let build_file_subscriptions = async {
-                        // Resolve to `FileSystemPath`s before calling the task: system paths
-                        // aren't valid task inputs, as they aren't portable across machines.
-                        let build_file_paths = build_file_paths
-                            .iter()
-                            .map(|p| loader_path(&self.cwd, p))
-                            .try_join()
+                        if !build_file_paths.is_empty() {
+                            let build_file_paths =
+                                build_dependency_paths(&self.cwd, &build_file_paths).await?;
+                            build_files_changed(build_file_paths, *self.context_source_for_issue)
+                                .await?;
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    };
+                    let loader_resolution_subscriptions = loader_resolutions
+                        .iter()
+                        .map(|(lookup_paths, request, resolved_path)| {
+                            track_loader_resolution(&self.cwd, lookup_paths, request, resolved_path)
+                        })
+                        .try_join();
+                    // Transforms by the same loaders report the same build dependencies, so they
+                    // share one task instead of each converting every path.
+                    let build_dependency_subscriptions = async {
+                        if !loaded_build_file_paths.is_empty() || !build_module_paths.is_empty() {
+                            build_dependencies_changed(
+                                self.cwd.clone(),
+                                *self.build_dependency_context,
+                                loaded_build_file_paths,
+                                build_module_paths,
+                            )
                             .await?;
-                        build_files_changed(build_file_paths, *self.context_source_for_issue)
-                            .await?;
+                        }
                         Ok::<_, anyhow::Error>(())
                     };
                     let build_dependency_request_subscriptions = async {
-                        build_dependency_requests_changed(
-                            self.cwd.clone(),
-                            build_dependency_requests,
-                            *self.context_source_for_issue,
-                        )
-                        .await?;
+                        if !build_dependency_requests.is_empty() {
+                            build_dependency_requests_changed(
+                                self.cwd.clone(),
+                                build_dependency_requests,
+                                *self.context_source_for_issue,
+                                *self.build_dependency_context,
+                            )
+                            .await?;
+                        }
                         Ok::<_, anyhow::Error>(())
                     };
                     let directory_subscriptions = directories
@@ -910,6 +1215,8 @@ impl EvaluateContext for WebpackLoaderContext {
                         env_subscriptions,
                         file_subscriptions,
                         build_file_subscriptions,
+                        loader_resolution_subscriptions,
+                        build_dependency_subscriptions,
                         build_dependency_request_subscriptions,
                         directory_subscriptions
                     )?;
@@ -1169,6 +1476,36 @@ impl EvaluateContext for WebpackLoaderContext {
         }
         Ok(())
     }
+}
+
+/// Resolve options for tracking webpack loader resolution. Node chooses the file using its active
+/// conditions and runtime flags; clearing conditions to `Unknown` tracks all conditional branches
+/// so changing exports invalidates the evaluation without reproducing Node's version-dependent
+/// condition set.
+#[turbo_tasks::function]
+async fn loader_resolve_options() -> Result<Vc<ResolveOptions>> {
+    let mut options = node_cjs_resolve_options().owned().await?;
+    for field in &mut options.into_package {
+        if let ResolveIntoPackage::ExportsField {
+            conditions,
+            unspecified_conditions,
+        } = field
+        {
+            conditions.clear();
+            *unspecified_conditions = ConditionValue::Unknown;
+        }
+    }
+    for field in &mut options.in_package {
+        if let ResolveInPackage::ImportsField {
+            conditions,
+            unspecified_conditions,
+        } = field
+        {
+            conditions.clear();
+            *unspecified_conditions = ConditionValue::Unknown;
+        }
+    }
+    Ok(options.cell())
 }
 
 #[turbo_tasks::function]
