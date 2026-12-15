@@ -138,3 +138,31 @@ the entrypoint and can provide helpers. Configuration values must be literals: c
 environment reads, references to other variables or constants, arithmetic, and
 other computed expressions are build errors. No application code is executed to discover
 configuration, and runtime changes to these values do not configure Next.js.
+
+## Root `layout.go`
+
+Import `nextjs.org/go/layout` to render the root layout from Go. Declare a
+`Layout` function with the `layout.LayoutFunc` shape; it returns a node tree
+built with `layout.Html`, `layout.Div`, `layout.Text`, `props.Children` and
+the other builders. Next.js converts that tree into the page's elements:
+
+```go
+package layout
+
+import (
+    "nextjs.org/go/layout"
+)
+
+func Layout(ctx *layout.Context, props layout.Props) layout.Node {
+    return layout.Html(layout.Attrs{layout.A("lang", "en")},
+        layout.Head(layout.Attrs{}),
+        layout.Body(layout.Attrs{}, layout.Div(layout.Attrs{layout.A("class", "shell")}, props.Children)),
+    )
+}
+```
+
+`ctx.Header` and `ctx.Cookie` read the incoming request,
+`ctx.SetCookie` records cookies for the response, and
+`ctx.Redirect(url)` / `ctx.NotFound()` abort rendering (the package-level
+`layout.Redirect(url)` / `layout.NotFound()` helpers do the same). Nil
+children and empty-valued attributes are dropped from the tree.

@@ -1,0 +1,35 @@
+package layout
+
+import "nextjs.org/go/layout"
+
+func Layout(ctx *layout.Context, props layout.Props) layout.Node {
+	if ctx.Request.URL.Query().Get("go") == "redirect" {
+		ctx.Redirect("/redirect-target")
+	}
+	if ctx.Request.URL.Query().Get("go") == "notfound" {
+		ctx.NotFound()
+	}
+
+	headerValue := ctx.Header("x-go-layout")
+	if headerValue == "" {
+		headerValue = "none"
+	}
+	cookieValue := "none"
+	if cookie, err := ctx.Cookie("go_layout_cookie"); err == nil {
+		cookieValue = cookie.Value
+	}
+
+	return layout.Html(
+		layout.Attrs{layout.A("lang", "en")},
+		layout.El("head", layout.Attrs{},
+			layout.Title(layout.Attrs{}, layout.Text("Go Layout")),
+		),
+		layout.Body(layout.Attrs{},
+			layout.Div(layout.Attrs{layout.A("data-go-layout", "root")},
+				layout.Text("go-header:"+headerValue),
+				layout.Text("go-cookie:"+cookieValue),
+				props.Children,
+			),
+		),
+	)
+}

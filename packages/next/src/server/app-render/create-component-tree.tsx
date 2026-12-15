@@ -21,6 +21,10 @@ import {
 } from '../../lib/client-and-server-references'
 import { getLayoutOrPageModule } from '../lib/app-dir-module'
 import type { LoaderTree } from '../lib/app-dir-module'
+import type {
+  GoLayoutNode,
+  GoLayoutResponse,
+} from '../lib/native-layout.external'
 import { interopDefault } from './interop-default'
 import { parseLoaderTree } from '../../shared/lib/router/utils/parse-loader-tree'
 import type { AppRenderContext, GetDynamicParamFromSegment } from './app-render'
@@ -246,6 +250,13 @@ async function createComponentTreeInternal(
     : []
 
   const isLayout = typeof layout !== 'undefined'
+  // A root `layout.go` arrives in the loader tree as a stub module (see
+  // `base_loader_tree.rs`); its tuple path is the detection signal. The Go
+  // worker renders the segment instead of the stub component.
+  const isGoLayout =
+    isLayout &&
+    typeof layout?.[1] === 'string' &&
+    (layout[1] as string).endsWith('.go')
   const isPage = typeof page !== 'undefined'
   const { mod: layoutOrPageMod, modType } = await getTracer().trace(
     NextNodeServerSpan.getLayoutOrPageModule,
@@ -1040,6 +1051,155 @@ async function createComponentTreeInternal(
           clientSegment
         )
       }
+    } else if (isGoLayout) {
+      // `layout.go` renders through a Go worker; the JSON node tree it
+      // returns becomes ordinary React elements (slots substituted with
+      // the parallel-route elements above) so Flight, SSR and hydration
+      // flow through the standard pipeline unchanged.
+      if (process.env.NEXT_RUNTIME === 'edge') {
+        throw new InvariantError(
+          'layout.go is not supported in the Edge Runtime; use layout.tsx'
+        )
+      }
+      const { renderGoLayout } =
+        require('../lib/native-layout.external') as typeof import('../lib/native-layout.external')
+      const headers: Record<string, string[]> = {}
+      switch (workUnitStore.type) {
+        case 'request':
+          workUnitStore.headers.forEach((value, name) => {
+            ;(headers[name] ??= []).push(value)
+          })
+          break
+        case 'prerender':
+        case 'prerender-runtime':
+        case 'prerender-legacy':
+        case 'cache':
+        case 'private-cache':
+        case 'prerender-client':
+        case 'validation-client':
+        case 'unstable-cache':
+        case 'build-time-generator':
+          // Prerenders render the Go layout without request headers.
+          break
+        default:
+          workUnitStore satisfies never
+      }
+      const toValues = (record: Record<string, unknown>) => {
+        const out: Record<string, string[]> = {}
+        for (const [key, value] of Object.entries(record)) {
+          out[key] = (Array.isArray(value) ? value : [value]).map(String)
+        }
+        return out
+      }
+      const response: GoLayoutResponse = await renderGoLayout(
+        ctx.renderOpts.distDir ?? `${dir}/.next`,
+        !!process.env.__NEXT_DEV_SERVER,
+        {
+          method: 'GET',
+          url: `${ctx.url.pathname}${ctx.url.search ?? ''}`,
+          headers,
+          params: toValues(currentParams),
+          searchParams: toValues(ctx.query),
+          slots: Object.keys(parallelRouteProps),
+        }
+      )
+      if (response.setCookies) {
+        switch (workUnitStore.type) {
+          case 'request':
+            for (const cookie of response.setCookies) {
+              workUnitStore.mutableCookies.set({
+                name: cookie.name,
+                value: cookie.value,
+                ...(cookie.path ? { path: cookie.path } : null),
+                ...(cookie.maxAge !== undefined
+                  ? { maxAge: cookie.maxAge }
+                  : null),
+                ...(cookie.httpOnly ? { httpOnly: true } : null),
+                ...(cookie.secure ? { secure: true } : null),
+                ...(cookie.sameSite
+                  ? {
+                      sameSite: cookie.sameSite.toLowerCase() as
+                        | 'lax'
+                        | 'strict'
+                        | 'none',
+                    }
+                  : null),
+              })
+            }
+            break
+          case 'prerender':
+          case 'prerender-runtime':
+          case 'prerender-legacy':
+          case 'cache':
+          case 'private-cache':
+          case 'prerender-client':
+          case 'validation-client':
+          case 'unstable-cache':
+          case 'build-time-generator':
+            break
+          default:
+            workUnitStore satisfies never
+        }
+      }
+      if (response.redirect) {
+        const status = response.redirect.status ?? 307
+        const redirectError = new Error(
+          `Redirect (${status}): ${response.redirect.url}`
+        ) as Error & { digest: string }
+        redirectError.digest = `NEXT_REDIRECT;replace;${response.redirect.url};${status};`
+        throw redirectError
+      }
+      if (response.notFound) {
+        const notFoundError = new Error(
+          'NEXT_HTTP_ERROR_FALLBACK;404'
+        ) as Error & {
+          digest: string
+        }
+        notFoundError.digest = 'NEXT_HTTP_ERROR_FALLBACK;404'
+        throw notFoundError
+      }
+      const node = response.node!
+      if (rootLayoutAtThisLevel) {
+        ensureGoLayoutHead(node)
+      }
+      const goElement = convertGoLayoutNode(
+        node,
+        parallelRouteProps,
+        createElement,
+        Fragment
+      )
+      if (isRootLayoutWithChildrenSlotAndAtLeastOneMoreSlot) {
+        segmentNode = createElement(
+          HTTPAccessFallbackBoundary,
+          {
+            key: cacheNodeKey,
+            notFound: notFoundElement
+              ? createElement(
+                  Fragment,
+                  null,
+                  layerAssets,
+                  convertGoLayoutNode(
+                    node,
+                    { ...parallelRouteProps, children: notFoundElement },
+                    createElement,
+                    Fragment
+                  )
+                )
+              : undefined,
+          },
+          layerAssets,
+          goElement
+        )
+      } else {
+        segmentNode = createElement(
+          Fragment,
+          {
+            key: cacheNodeKey,
+          },
+          layerAssets,
+          goElement
+        )
+      }
     } else {
       const params = createServerParamsForServerSegment(
         currentParams,
@@ -1284,6 +1444,76 @@ async function createBoundaryConventionElement({
       : element
 
   return [wrappedElement, pagePath] as const
+}
+
+type GoCreateElement = (
+  type: any,
+  props: any,
+  ...children: any[]
+) => React.ReactNode
+
+/**
+ * Converts a `layout.go` JSON node tree into React elements. Slot nodes are
+ * replaced with the already-created parallel-route elements, so the Go tree
+ * composes with Flight/SSR exactly like a TSX layout returning host elements
+ * around `{children}`.
+ */
+function convertGoLayoutNode(
+  node: GoLayoutNode,
+  slots: { [key: string]: React.ReactNode },
+  createElement: GoCreateElement,
+  Fragment: ComponentType<any>
+): React.ReactNode {
+  switch (node.t) {
+    case 'text':
+      return node.text
+    case 'slot':
+      return slots[node.name] ?? null
+    case 'fragment':
+      return createElement(
+        Fragment,
+        null,
+        ...(node.children ?? []).map((child) =>
+          convertGoLayoutNode(child, slots, createElement, Fragment)
+        )
+      )
+    case 'element': {
+      const props: Record<string, unknown> = {}
+      for (const [name, value] of node.attrs ?? []) {
+        props[name] = value
+      }
+      return createElement(
+        node.tag,
+        props,
+        ...(node.children ?? []).map((child) =>
+          convertGoLayoutNode(child, slots, createElement, Fragment)
+        )
+      )
+    }
+  }
+}
+
+/**
+ * React DOM hoists metadata and Next.js injects required scripts into
+ * `<head>`. A TSX root layout that omits `<head>` still hydrates because
+ * React creates it; do the same for a Go root `<html>` so server-inserted
+ * HTML has somewhere to go.
+ */
+function ensureGoLayoutHead(node: GoLayoutNode): void {
+  if (node.t !== 'element' || node.tag !== 'html') return
+  node.children ??= []
+  if (
+    !node.children.some(
+      (child) => child.t === 'element' && child.tag === 'head'
+    )
+  ) {
+    node.children.unshift({
+      t: 'element',
+      tag: 'head',
+      attrs: [],
+      children: [],
+    })
+  }
 }
 
 function createTransportNode(

@@ -1091,6 +1091,17 @@ export function createAppPageEntrypoint({
                     routeModule.relativeProjectDir
                   )
                 : `${process.cwd()}/${routeModule.relativeProjectDir}`,
+            distDir:
+              process.env.NEXT_RUNTIME === 'nodejs'
+                ? (require('path') as typeof import('path')).resolve(
+                    (require('path') as typeof import('path')).join(
+                      /* turbopackIgnore: true */
+                      process.cwd(),
+                      routeModule.relativeProjectDir
+                    ),
+                    process.env.__NEXT_RELATIVE_DIST_DIR || '.next'
+                  )
+                : undefined,
             isDraftMode,
             botType,
             isOnDemandRevalidate,

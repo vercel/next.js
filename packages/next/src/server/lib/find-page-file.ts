@@ -95,6 +95,8 @@ export function createValidFileMatcher(
 ) {
   const isNativeRoute = (filePath: string) =>
     /(?:^|[\\/])route\.go$/.test(filePath)
+  const isNativeLayout = (filePath: string) =>
+    /(?:^|[\\/])layout\.go$/.test(filePath)
   // Helper to create extension regex pattern
   const extPattern = `(?:${pageExtensions
     .map((extension) => escapeStringRegexp(extension))
@@ -159,7 +161,7 @@ export function createValidFileMatcher(
   }
 
   function isAppLayoutPage(filePath: string) {
-    return leafOnlyLayoutFileRegex.test(filePath)
+    return isNativeLayout(filePath) || leafOnlyLayoutFileRegex.test(filePath)
   }
 
   function isAppDefaultPage(filePath: string) {
@@ -170,7 +172,7 @@ export function createValidFileMatcher(
     return (
       (appDirPath &&
         filePath.startsWith(appDirPath + sep) &&
-        isNativeRoute(filePath)) ||
+        (isNativeRoute(filePath) || isNativeLayout(filePath))) ||
       validExtensionFileRegex.test(filePath) ||
       isMetadataFile(filePath)
     )

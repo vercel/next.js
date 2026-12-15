@@ -94,6 +94,7 @@ export type ServerOnInstrumentationRequestError = (
 
 export interface RenderOptsPartial {
   dir?: string
+  distDir?: string
   previewProps: __ApiPreviewProps | undefined
   err?: Error | null
   basePath: string

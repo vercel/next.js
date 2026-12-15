@@ -67,7 +67,11 @@ export async function getStaticInfoIncludingLayouts({
 
     // Uses startsWith to not include directories further up.
     while (dir.startsWith(appDir)) {
-      for (const potentialLayoutFile of potentialLayoutFiles) {
+      const candidates =
+        dir === appDir && nextConfig.experimental.goRoutes
+          ? [...potentialLayoutFiles, 'layout.go']
+          : potentialLayoutFiles
+      for (const potentialLayoutFile of candidates) {
         const layoutFile = join(dir, potentialLayoutFile)
         if (!fs.existsSync(layoutFile)) {
           continue

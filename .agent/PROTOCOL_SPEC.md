@@ -1,0 +1,104 @@
+# Protocol Spec — `layout.go` IPC (frozen contract for Agents 1–5)
+
+## Go SDK API (`nextjs.org/go/layout`, in `packages/next/go/layout/`)
+
+User writes `app/layout.go` (root layout only in v1), package must not be `main`:
+
+```go
+package layout
+
+import (
+    "nextjs.org/go/layout"
+)
+
+func Layout(ctx *layout.Context, props layout.Props) layout.Node {
+    return layout.Html(layout.Attrs{layout.A("lang", "en")},
+        layout.Head(),
+        layout.Body(layout.Attrs{}, layout.Div(layout.Attrs{layout.A("class", "shell")}, props.Children)),
+    )
+}
+```
+
+- `type LayoutFunc func(ctx *Context, props Props) Node`
+- `Props{ Children Node; Slots map[string]Node; Params map[string][]string; SearchParams url.Values }`
+  - `Params` mirrors `route.go` `ParamValues` semantics (catch-all = many values);
+    helper `Param(props, name) string` joins with `/` via first value semantics of route.go
+    (`r.PathValue` equivalent): single value as-is, catch-all joined with `/`.
+  - `Children` is `Slot("children")`; `Slots[name]` is `Slot(name)` for parallel routes.
+- `Context{ Request *http.Request }` with helpers:
+  `Header(name string) string`, `Cookie(name string) (*http.Cookie, error)` (delegate to Request),
+  `SetCookie(c *http.Cookie)` (collected, returned to Node),
+  `Redirect(url string)` — panics with the SDK sentinel (status 307),
+  `NotFound()` — panics with the SDK sentinel.
+- Node builders (all return `Node`, children flattened, `nil` children dropped):
+  `El(tag string, attrs Attrs, children ...Node)`, typed helpers
+  `Html/Head/Body/Div/Span/P/Main/Header/Footer/Nav/Section/Article/H1..H6/Script/Link/Meta/Title/Textarea/Style` with signature `(attrs Attrs, children ...Node)`,
+  `Text(s string)` (also accept plain `string` children via `Text` only — Go has no implicit conv;
+  `El` children are `Node`; provide `Text`), `Fragment(children ...Node)`,
+  `Children() Node`, `Slot(name string) Node`.
+- `type Attr struct{ Name, Value string; Bool bool }`, `type Attrs []Attr`,
+  helpers `A(name, value string) Attr`, `BoolA(name string) Attr`.
+- `func Handler(fn LayoutFunc) http.Handler` — decodes the IPC request (below), builds
+  `http.Request` (method, URL, headers, context), recovers Redirect/NotFound panics,
+  marshals the response. Imported by the Rust-generated handler, never by user code directly.
+
+## IPC transport (existing Go worker mechanics)
+
+- Descriptor: `<distDir>/server/go-layout.native.json`
+  = `{"executable":"go-layout-<hash>","goos":...,"goarch":...,"kind":"layout","source":"app/layout.go"}`.
+- Worker binary: generated `main` (template `go_layout_main.go`) identical in lifecycle to
+  `go_route_main.go` (token env `__NEXT_GO_TOKEN`, readiness line `\x1eNEXT_GO_READY:<token>:<port>`,
+  TCP `127.0.0.1:0`, shutdown on stdin EOF). Auth header `x-next-internal-go-token` per request.
+- Request: `POST /` with JSON body:
+  ```json
+  {"v":1,"method":"GET","url":"/users/123?x=1",
+   "headers":{"cookie":["a=1"],"x-test":["v"]},
+   "params":{"id":["123"]},
+   "searchParams":{"x":["1"]},
+   "slots":["children","modal"]}
+  ```
+- Response (always JSON, `Content-Type: application/json`):
+  - `200 {"node": <Node>}` — success.
+  - `200 {"redirect":{"url":"/login","status":307}}` — from `layout.Redirect`.
+  - `200 {"notFound":true}` — from `layout.NotFound`.
+  - Any of the above may include `"setCookies":[{"name","value","path","maxAge","httpOnly","secure","sameSite"}]`.
+  - `500 {"error":"..."}` — panic/other error (Node surfaces as a render error).
+
+## Node tree JSON (`<Node>`)
+
+```json
+{"t":"element","tag":"div","attrs":[["class","shell"],["hidden",true]],"children":[<Node>...]}
+{"t":"text","text":"hello"}
+{"t":"fragment","children":[<Node>...]}
+{"t":"slot","name":"children"}
+```
+Attr values: string, or `true` for boolean attributes. `false`/empty-string attrs are dropped by the SDK.
+
+## Node side
+
+- Manager: `packages/next/src/server/lib/native-layout.external.ts` —
+  `renderGoLayout(opts)` singleton per `distDir`; reads the descriptor, spawns/retires workers
+  on executable change (dev re-reads every render; prod caches per executable path),
+  POSTs the request above, returns the parsed response. Modeled on
+  `native-route.external.ts` (`NativeRouteManager.launch` readiness parsing).
+- Boundary: `create-component-tree.tsx` layout branch, when the loader-tree layout tuple
+  path ends `.go`: convert JSON → elements via `ctx.componentMod.createElement`,
+  substituting `Slot(name)` with `parallelRouteProps[name]`; throw digest errors for
+  redirect (`NEXT_REDIRECT;replace;<url>;<status>;`) / notFound (`NEXT_NOT_FOUND`);
+  apply `setCookies` to the request store's `mutableCookies` when present;
+  synthesize `<head></head>` as first child of a root `<html>` that lacks one.
+- Rust: `GoEndpointKind::Layout`; generated handler template calls
+  `layout.Handler(Layout)`; validation requires `func Layout` in `layout.go`;
+  assets piggybacked on the Html page endpoint (see Grounding Brief §5).
+- Unsupported in v1 (document): Edge runtime, Webpack, Cache Components static shell
+  (fixture gates `!cacheComponents`), nested (non-root) `layout.go`, adapter deployments,
+  `output: "export"` (already rejected for goRoutes in `config.ts`).
+
+## Fixture (Agent 5)
+
+`test/e2e/app-dir/native-layout-go/` — `app/layout.go` (SDK shell, echoes cookie/header into
+a `data-*`/text node), `app/page.tsx` (`export const dynamic = 'force-dynamic'`, server
+component + `'use client'` counter with `useState`), `go.mod`, `next.config.ts`
+(`experimental.goRoutes: true`). Assertions: dev+start serve Go shell + page markup,
+hydration with zero mismatch console errors, counter increments on click,
+header/cookie echo, redirect route, notFound route.

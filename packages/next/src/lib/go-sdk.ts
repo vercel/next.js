@@ -149,6 +149,7 @@ async function scanProject(
       (entry) =>
         entry.isFile() &&
         ((entry.name === 'route.go' && isInside(appDir, current)) ||
+          (entry.name === 'layout.go' && isInside(appDir, current)) ||
           (entry.name === 'proxy.go' &&
             (current === dir || current === srcDir)))
     )

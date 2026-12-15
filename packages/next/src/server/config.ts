@@ -546,7 +546,7 @@ function assignDefaultsAndValidate(
     // into static export files. Standalone output copies their executables.
     if (result.output === 'export') {
       throw new Error(
-        '`route.go` and `proxy.go` do not support `output: "export"`'
+        '`route.go`, `proxy.go`, and `layout.go` do not support `output: "export"`'
       )
     }
   }

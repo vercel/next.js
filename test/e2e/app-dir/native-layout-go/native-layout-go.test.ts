@@ -1,0 +1,99 @@
+import { nextTestSetup } from 'e2e-utils'
+import { retry } from 'next-test-utils'
+
+// Native root `layout.go` (v1) renders the document shell through the Go
+// worker outside React's streaming machinery, so it is incompatible with
+// the Cache Components static shell (PPR) in v1. Adapter deployments are
+// likewise unsupported in v1, hence `!deploy`.
+// @force-gate turbopack && (!vercel || adapter) && !cacheComponents && !deploy
+describe('native-layout-go', () => {
+  const { next } = nextTestSetup({
+    files: __dirname,
+    env: {
+      // Node's route-table watcher also needs polling in this fixture.
+      WATCHPACK_POLLING: '50',
+      TURBO_ENGINE_IGNORE_DIRTY: '1',
+      TURBO_ENGINE_SNAPSHOT_IDLE_TIMEOUT_MILLIS: '1000',
+      TURBO_ENGINE_SNAPSHOT_MIN_ACTIVE_TIME_MILLIS: '0',
+    },
+  })
+  // A first native request waits for a cold Go build of the toolchain helper, the standard
+  // library and the layout. CI runs this suite three times concurrently with an empty Go build
+  // cache, where that request has taken up to 168s, beyond the default 120s test timeout.
+  const coldGoBuildTimeout = 180_000
+
+  async function createBrowser(pathname: string) {
+    return next.browser(pathname, { pushErrorAsConsoleLog: true })
+  }
+
+  it(
+    'serves the Go root layout shell around the TS page and echoes header and cookie',
+    async () => {
+      const response = await next.fetch('/', {
+        headers: {
+          'x-go-layout': 'hello',
+          cookie: 'go_layout_cookie=from-cookie',
+        },
+      })
+      expect(response.status).toBe(200)
+      const html = await response.text()
+      expect(html).toContain('<html')
+      expect(html).toContain('data-go-layout')
+      expect(html).toContain('go-header:hello')
+      expect(html).toContain('go-cookie:from-cookie')
+      expect(html).toContain('TS Page')
+    },
+    coldGoBuildTimeout
+  )
+
+  it(
+    'hydrates without mismatch errors and the counter increments on click',
+    async () => {
+      // Compile the Go layout first, so the browser load below does not wait
+      // on a cold Go build.
+      await next.fetch('/')
+
+      const browser = await createBrowser('/')
+      await retry(async () => {
+        expect(await browser.elementByCss('h1').text()).toBe('TS Page')
+      }, 30_000)
+      await retry(async () => {
+        expect(await browser.elementByCss('button').text()).toMatch(
+          /count:\s*0/
+        )
+      }, 30_000)
+
+      await browser.elementByCss('button').click()
+      await retry(async () => {
+        expect(await browser.elementByCss('button').text()).toMatch(
+          /count:\s*1/
+        )
+      }, 30_000)
+
+      const logs = await browser.log()
+      expect(logs.filter((log) => /hydrat/i.test(log.message))).toEqual([])
+    },
+    coldGoBuildTimeout
+  )
+
+  it(
+    'redirects when the Go layout calls Redirect for ?go=redirect',
+    async () => {
+      const response = await next.fetch('/?go=redirect', {
+        redirect: 'manual',
+      })
+      expect(response.status).toBe(307)
+      expect(response.headers.get('location')).toContain('/redirect-target')
+    },
+    coldGoBuildTimeout
+  )
+
+  it(
+    'responds 404 when the Go layout calls NotFound for ?go=notfound',
+    async () => {
+      const response = await next.fetch('/?go=notfound')
+      expect(response.status).toBe(404)
+    },
+    coldGoBuildTimeout
+  )
+})

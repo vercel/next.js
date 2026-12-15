@@ -1,13 +1,16 @@
 use anyhow::Result;
-use turbo_rcstr::RcStr;
+use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{FxIndexMap, ResolvedVc, ValueToStringRef, Vc};
-use turbo_tasks_fs::FileSystemPath;
+use turbo_tasks_fs::{File, FileContent, FileSystemPath};
 use turbopack::{ModuleAssetContext, transition::Transition};
 use turbopack_core::{
+    asset::AssetContent,
     file_source::FileSource,
+    ident::AssetIdent,
     module::Module,
     reference_type::{EcmaScriptModulesReferenceSubType, ReferenceType},
     source::Source,
+    virtual_source::VirtualSource,
 };
 use turbopack_ecmascript::{magic_identifier, utils::StringifyJs};
 
@@ -118,10 +121,30 @@ impl BaseLoaderTreeBuilder {
 
         self.create_module_getter_declaration(position, &identifier, &format!("MODULE_{i}"));
 
-        let module = self
-            .process_source(Vc::upcast(FileSource::new(path.clone())))
-            .to_resolved()
-            .await?;
+        let module = if path.path.ends_with(".go") {
+            // A Go layout is executed by a Go worker, never parsed as JS. The
+            // loader tree only needs a module whose default export exists; the
+            // renderer detects the `.go` path in the tuple and renders through
+            // the Go layout boundary instead of this component.
+            let ident = AssetIdent::from_path(path.clone())
+                .with_modifier(rcstr!("next-go-layout"))
+                .rename_as("*.tsx")
+                .into_vc();
+            let content = AssetContent::file(
+                FileContent::Content(File::from(
+                    "export default function GoLayoutStub() { return null; }\n",
+                ))
+                .cell(),
+            );
+            let source = VirtualSource::new_with_ident(ident, content);
+            self.process_source(Vc::upcast(source))
+                .to_resolved()
+                .await?
+        } else {
+            self.process_source(Vc::upcast(FileSource::new(path.clone())))
+                .to_resolved()
+                .await?
+        };
 
         self.inner_assets
             .insert(format!("MODULE_{i}").into(), module);

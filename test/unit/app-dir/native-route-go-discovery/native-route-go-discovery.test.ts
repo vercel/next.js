@@ -34,6 +34,12 @@ describe('native route discovery', () => {
       expect(matcher.isAppRouterPage(path)).toBe(false)
     }
     expect(matcher.isPageFile('/pages/api/route.go')).toBe(false)
+    // layout.go is a layout (not a page): tracked for watching/layout
+    // discovery, rendered by the Go worker at request time.
+    expect(matcher.isAppLayoutPage('/app/layout.go')).toBe(true)
+    expect(matcher.isAppLayoutPage('app\\layout.go')).toBe(true)
+    expect(matcher.isAppLayoutPage('/app/page.go')).toBe(false)
+    expect(matcher.isPageFile('/app/layout.go')).toBe(true)
   })
   it('maps grouped Go routes without changing page extensions', async () => {
     const mapped = await createPagesMapping({

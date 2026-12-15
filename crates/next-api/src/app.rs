@@ -1168,6 +1168,7 @@ pub async fn app_entry_point_to_route(
 enum GoEndpointKind {
     Route { page: AppPage },
     Proxy,
+    Layout,
 }
 
 #[turbo_tasks::value(shared)]
@@ -1186,6 +1187,20 @@ pub(crate) fn go_proxy_endpoint(
             project,
             path,
             kind: GoEndpointKind::Proxy,
+        }
+        .cell(),
+    )
+}
+
+pub(crate) fn go_layout_endpoint(
+    project: ResolvedVc<Project>,
+    path: FileSystemPath,
+) -> Vc<Box<dyn Endpoint>> {
+    Vc::upcast(
+        GoEndpoint {
+            project,
+            path,
+            kind: GoEndpointKind::Layout,
         }
         .cell(),
     )
@@ -2079,10 +2094,10 @@ async fn analyze_go_package(
     // package, so that directory cannot be a program itself. Only files Go selects count:
     // `//go:build ignore` generators commonly use `package main`.
     if analysis.selected_packages.iter().any(|name| name == "main") {
-        let (file, suggestion) = if is_proxy {
-            ("proxy.go", "proxy")
-        } else {
-            ("route.go", "route")
+        let (file, suggestion) = match kind {
+            GoEndpointKind::Proxy => ("proxy.go", "proxy"),
+            GoEndpointKind::Layout => ("layout.go", "layout"),
+            GoEndpointKind::Route { .. } => ("route.go", "route"),
         };
         let message = format!(
             "{file} must not use `package main`. Next.js generates the program entrypoint and \
@@ -2091,15 +2106,27 @@ async fn analyze_go_package(
         );
         return go_package_failure(*project, path, *sources, session, message.into(), None).await;
     }
-    let config = if is_proxy
-        && !analysis
-            .selected_functions
-            .iter()
-            .any(|name| name == "Proxy")
-    {
-        Err("proxy.go must declare func Proxy(http.ResponseWriter, *http.Request)".to_owned())
-    } else {
-        go_entry_config(&analysis.functions, &analysis.values, is_proxy)
+    let config = match kind {
+        GoEndpointKind::Proxy
+            if !analysis
+                .selected_functions
+                .iter()
+                .any(|name| name == "Proxy") =>
+        {
+            Err("proxy.go must declare func Proxy(http.ResponseWriter, *http.Request)".to_owned())
+        }
+        GoEndpointKind::Layout
+            if !analysis
+                .selected_functions
+                .iter()
+                .any(|name| name == "Layout") =>
+        {
+            Err(
+                "layout.go must declare func Layout(*layout.Context, layout.Props) layout.Node"
+                    .to_owned(),
+            )
+        }
+        _ => go_entry_config(&analysis.functions, &analysis.values, is_proxy),
     };
     let config = match config {
         Ok(config) => config.into(),
@@ -2181,7 +2208,7 @@ async fn generate_go_package_sources(
         .replace("\t// __NEXT_GO_ROUTE_METHODS__", &declarations);
     let base_path = next_config.base_path().await?;
     let base_path = base_path.as_deref().unwrap_or("");
-    let (route_id, handler) = match kind {
+    let (route_id, handler, dispatch) = match kind {
         GoEndpointKind::Route { page } => {
             let id = AppPath::from(page.clone()).to_string();
             let pattern = format!("{base_path}{id}");
@@ -2189,11 +2216,19 @@ async fn generate_go_package_sources(
                 "\"__NEXT_GO_ROUTE_PATTERN__\"",
                 &serde_json::to_string(&pattern)?,
             );
-            (id, handler)
+            (id, handler, dispatch)
         }
         GoEndpointKind::Proxy => (
             String::new(),
             go_proxy_handler_source(*next_config.skip_proxy_url_normalize().await?, base_path)?,
+            dispatch,
+        ),
+        GoEndpointKind::Layout => (
+            String::new(),
+            include_str!("templates/go_layout_handler.go").to_owned(),
+            // Layouts have no HTTP method dispatch; the handler file is the
+            // only generated package file that must compile.
+            format!("package {package}\n"),
         ),
     };
     Ok((
@@ -2771,6 +2806,7 @@ impl GoEndpoint {
         let output_name = match &self.kind {
             GoEndpointKind::Route { page } => format!("app{page}"),
             GoEndpointKind::Proxy => "middleware".to_owned(),
+            GoEndpointKind::Layout => "go-layout".to_owned(),
         };
         EndpointOutputPaths::Native {
             entry_path: format!("{output_name}.native.json").into(),
@@ -2786,6 +2822,7 @@ impl Endpoint for GoEndpoint {
         let this = self.await?;
         let project = this.project;
         let is_proxy = matches!(this.kind, GoEndpointKind::Proxy);
+        let is_layout = matches!(this.kind, GoEndpointKind::Layout);
         let native_failed = |build: Option<turbopack_go::GoBundleResult>| async move {
             Ok::<_, anyhow::Error>(
                 EndpointOutput {
@@ -2802,10 +2839,16 @@ impl Endpoint for GoEndpoint {
             GoRouteIssue {
                 source: None,
                 path: this.path.clone(),
-                message: if is_proxy {
-                    rcstr!("proxy.go requires experimental.goRoutes: true")
-                } else {
-                    rcstr!("route.go requires experimental.goRoutes: true")
+                message: match &this.kind {
+                    GoEndpointKind::Proxy => {
+                        rcstr!("proxy.go requires experimental.goRoutes: true")
+                    }
+                    GoEndpointKind::Layout => {
+                        rcstr!("layout.go requires experimental.goRoutes: true")
+                    }
+                    GoEndpointKind::Route { .. } => {
+                        rcstr!("route.go requires experimental.goRoutes: true")
+                    }
                 },
             }
             .resolved_cell()
@@ -2825,178 +2868,201 @@ impl Endpoint for GoEndpoint {
         let session = go_session(project).await?;
         let go_session = session.await?;
         let node_root = project.node_root().owned().await?;
-        let (route_id, config, executable, executable_asset, result) = if !is_proxy
-            && project.next_mode().await?.is_production()
-        {
-            // Production builds serve every route.go from one executable. The adapter or the
-            // `next start` server selects the route; the executable never selects it by path.
-            // Development compiles each route on its own, so an edit rebuilds only that route.
-            let bundle = go_routes_bundle(*project).await?;
-            // The endpoint can outlive its entry in the shared build's route list.
-            let (route_id, config) = match bundle.routes.get(&this.path).await?.as_deref() {
-                Some(GoRouteBundleEntry::Ready { id, config }) => (id.clone(), config.clone()),
-                Some(GoRouteBundleEntry::Failed(build)) => {
-                    return native_failed(Some(build.clone())).await;
-                }
-                None => return native_failed(None).await,
-            };
-            match (&bundle.executable_name, bundle.executable, &bundle.build) {
-                (Some(name), Some(asset), Some(build)) => {
-                    (route_id, config, name.clone(), asset, build.clone())
-                }
-                _ => return native_failed(bundle.build.clone()).await,
-            }
-        } else {
-            let package = match analyze_go_package(project, session, &this.path, &this.kind).await?
+        let (route_id, config, executable, executable_asset, result) =
+            if matches!(this.kind, GoEndpointKind::Route { .. })
+                && project.next_mode().await?.is_production()
             {
-                GoPackageAnalysis::Ready(package) => package,
-                GoPackageAnalysis::Failed(build) => return native_failed(build).await,
-            };
-            let route_id = package.route_id.clone();
-            // Development serves each route from its own executable, without x-matched-path.
-            // Warn about routes that a production build will reject, before deployment.
-            if !is_proxy {
-                for warning in
-                    go_dev_route_warnings(project, session, &this.path, &route_id).await?
-                {
-                    warning.resolved_cell().emit();
-                }
-            }
-            let source_set = package.sources.await?;
-            let module_root = source_set.root.clone();
-            let directory = package.directory.clone();
-            // The route directory is overlaid at a virtual directory with a valid import path,
-            // since segments such as `[id]` or `(group)` are not. Nothing is written to the
-            // project.
-            let source_directory = if module_root == directory {
-                ""
-            } else {
-                module_root
-                    .get_path_to(&directory)
-                    .context("Go route outside module")?
-            };
-            // See `go_package_alias` for how `internal` imports keep working.
-            let GoPackageAlias {
-                package: alias,
-                entrypoint,
-            } = go_package_alias(source_directory, is_proxy);
-            let mut generated = BTreeMap::new();
-            let import_path = match &source_set.module_path {
-                Some(module_path) => format!("{module_path}/{alias}"),
-                None => {
-                    // A directory without go.mod gets a module so the entrypoint can import it.
-                    generated.insert(
-                        rcstr!("go.mod"),
-                        RcStr::from(format!(
-                            "module {GO_STANDALONE_MODULE}\n\ngo {}\n",
-                            go_language_version(&go_session.go_context.version)
-                        )),
-                    );
-                    format!("{GO_STANDALONE_MODULE}/{alias}")
-                }
-            };
-            // All executables extract parameters from the selected destination URL.
-            // Only the entrypoint's listener, authentication and process lifetime differ.
-            let wrapper = if is_adapter_build(project).await? {
-                generated.insert(
-                    RcStr::from(format!("{entrypoint}/zz_next_conditions.go")),
-                    go_adapter_conditions(*project, session).await?,
-                );
-                include_str!("templates/go_route_adapter_main.go")
-            } else {
-                include_str!("templates/go_route_main.go")
-            }
-            .replace(
-                "\"__NEXT_GO_ROUTE_IMPORT__\"",
-                &serde_json::to_string(&import_path)?,
-            );
-            generated.extend([
-                (
-                    RcStr::from(format!("{alias}/zz_next_route_handler.go")),
-                    RcStr::from(package.handler),
-                ),
-                (
-                    RcStr::from(format!("{alias}/zz_next_route_dispatch.go")),
-                    RcStr::from(package.dispatch),
-                ),
-                (
-                    RcStr::from(format!("{entrypoint}/main.go")),
-                    RcStr::from(wrapper),
-                ),
-            ]);
-            let result =
-                go_package_bundle_from_sources(*package.sources, session, alias.into(), generated)
-                    .await?;
-            // A stale compile invalidates this task. Leave the retry to request-side
-            // validation instead of failing the development change subscription.
-            if matches!(result.outcome, GoBuildOutcome::Retry) || !result.is_current().await? {
-                ensure!(
-                    *project.is_watch_enabled().await?,
-                    "Go route inputs changed during compilation; run the build again"
-                );
-                return native_failed(Some((*result).clone())).await;
-            }
-            let content = match &result.outcome {
-                GoBuildOutcome::Success(content) => *content,
-                GoBuildOutcome::Failed(message) => {
-                    let project_root = project.project_root_path().owned().await?;
-                    if let Some(message) =
-                        emit_go_compiler_issues(&project_root, &module_root, message).await?
-                    {
-                        GoRouteIssue {
-                            source: None,
-                            path: this.path.clone(),
-                            message,
-                        }
-                        .resolved_cell()
-                        .emit();
+                // Production builds serve every route.go from one executable. The adapter or the
+                // `next start` server selects the route; the executable never selects it by path.
+                // Development compiles each route on its own, so an edit rebuilds only that route.
+                let bundle = go_routes_bundle(*project).await?;
+                // The endpoint can outlive its entry in the shared build's route list.
+                let (route_id, config) = match bundle.routes.get(&this.path).await?.as_deref() {
+                    Some(GoRouteBundleEntry::Ready { id, config }) => (id.clone(), config.clone()),
+                    Some(GoRouteBundleEntry::Failed(build)) => {
+                        return native_failed(Some(build.clone())).await;
                     }
+                    None => return native_failed(None).await,
+                };
+                match (&bundle.executable_name, bundle.executable, &bundle.build) {
+                    (Some(name), Some(asset), Some(build)) => {
+                        (route_id, config, name.clone(), asset, build.clone())
+                    }
+                    _ => return native_failed(bundle.build.clone()).await,
+                }
+            } else {
+                if is_layout && is_adapter_build(project).await? {
+                    GoRouteIssue {
+                        source: None,
+                        path: this.path.clone(),
+                        message: rcstr!(
+                            "layout.go is not supported in adapter deployments; use layout.tsx"
+                        ),
+                    }
+                    .resolved_cell()
+                    .emit();
+                    return native_failed(None).await;
+                }
+                let package =
+                    match analyze_go_package(project, session, &this.path, &this.kind).await? {
+                        GoPackageAnalysis::Ready(package) => package,
+                        GoPackageAnalysis::Failed(build) => return native_failed(build).await,
+                    };
+                let route_id = package.route_id.clone();
+                // Development serves each route from its own executable, without x-matched-path.
+                // Warn about routes that a production build will reject, before deployment.
+                if matches!(this.kind, GoEndpointKind::Route { .. }) {
+                    for warning in
+                        go_dev_route_warnings(project, session, &this.path, &route_id).await?
+                    {
+                        warning.resolved_cell().emit();
+                    }
+                }
+                let source_set = package.sources.await?;
+                let module_root = source_set.root.clone();
+                let directory = package.directory.clone();
+                // The route directory is overlaid at a virtual directory with a valid import path,
+                // since segments such as `[id]` or `(group)` are not. Nothing is written to the
+                // project.
+                let source_directory = if module_root == directory {
+                    ""
+                } else {
+                    module_root
+                        .get_path_to(&directory)
+                        .context("Go route outside module")?
+                };
+                // See `go_package_alias` for how `internal` imports keep working.
+                let GoPackageAlias {
+                    package: alias,
+                    entrypoint,
+                } = go_package_alias(source_directory, is_proxy);
+                let mut generated = BTreeMap::new();
+                let import_path = match &source_set.module_path {
+                    Some(module_path) => format!("{module_path}/{alias}"),
+                    None => {
+                        // A directory without go.mod gets a module so the entrypoint can import it.
+                        generated.insert(
+                            rcstr!("go.mod"),
+                            RcStr::from(format!(
+                                "module {GO_STANDALONE_MODULE}\n\ngo {}\n",
+                                go_language_version(&go_session.go_context.version)
+                            )),
+                        );
+                        format!("{GO_STANDALONE_MODULE}/{alias}")
+                    }
+                };
+                // All executables extract parameters from the selected destination URL.
+                // Only the entrypoint's listener, authentication and process lifetime differ.
+                let wrapper = if is_layout {
+                    include_str!("templates/go_layout_main.go")
+                } else if is_adapter_build(project).await? {
+                    generated.insert(
+                        RcStr::from(format!("{entrypoint}/zz_next_conditions.go")),
+                        go_adapter_conditions(*project, session).await?,
+                    );
+                    include_str!("templates/go_route_adapter_main.go")
+                } else {
+                    include_str!("templates/go_route_main.go")
+                }
+                .replace(
+                    "\"__NEXT_GO_ROUTE_IMPORT__\"",
+                    &serde_json::to_string(&import_path)?,
+                );
+                generated.extend([
+                    (
+                        RcStr::from(format!("{alias}/zz_next_route_handler.go")),
+                        RcStr::from(package.handler),
+                    ),
+                    (
+                        RcStr::from(format!("{alias}/zz_next_route_dispatch.go")),
+                        RcStr::from(package.dispatch),
+                    ),
+                    (
+                        RcStr::from(format!("{entrypoint}/main.go")),
+                        RcStr::from(wrapper),
+                    ),
+                ]);
+                let result = go_package_bundle_from_sources(
+                    *package.sources,
+                    session,
+                    alias.into(),
+                    generated,
+                )
+                .await?;
+                // A stale compile invalidates this task. Leave the retry to request-side
+                // validation instead of failing the development change subscription.
+                if matches!(result.outcome, GoBuildOutcome::Retry) || !result.is_current().await? {
+                    ensure!(
+                        *project.is_watch_enabled().await?,
+                        "Go route inputs changed during compilation; run the build again"
+                    );
                     return native_failed(Some((*result).clone())).await;
                 }
-                GoBuildOutcome::Retry => {
-                    bail!("Go inputs changed during compilation; retry the request")
-                }
-                GoBuildOutcome::Cancelled => bail!("Go compilation cancelled"),
-            };
-            let hash = AssetContent::file(*content)
-                .hash(no_hash_salt(), HashAlgorithm::Xxh3Hash128Hex)
-                .await?;
-            let output_name = match &this.kind {
-                GoEndpointKind::Route { page } => format!("app{page}"),
-                GoEndpointKind::Proxy => "middleware".to_owned(),
-            };
-            let executable: RcStr =
-                format!("{output_name}-{hash}{}", go_session.go_context.exe_suffix).into();
-            let asset: ResolvedVc<Box<dyn OutputAsset>> = ResolvedVc::upcast(
-                VirtualOutputAsset::new(
-                    node_root.join(&format!("server/{executable}"))?,
-                    AssetContent::file(*content),
+                let content = match &result.outcome {
+                    GoBuildOutcome::Success(content) => *content,
+                    GoBuildOutcome::Failed(message) => {
+                        let project_root = project.project_root_path().owned().await?;
+                        if let Some(message) =
+                            emit_go_compiler_issues(&project_root, &module_root, message).await?
+                        {
+                            GoRouteIssue {
+                                source: None,
+                                path: this.path.clone(),
+                                message,
+                            }
+                            .resolved_cell()
+                            .emit();
+                        }
+                        return native_failed(Some((*result).clone())).await;
+                    }
+                    GoBuildOutcome::Retry => {
+                        bail!("Go inputs changed during compilation; retry the request")
+                    }
+                    GoBuildOutcome::Cancelled => bail!("Go compilation cancelled"),
+                };
+                let hash = AssetContent::file(*content)
+                    .hash(no_hash_salt(), HashAlgorithm::Xxh3Hash128Hex)
+                    .await?;
+                let output_name = match &this.kind {
+                    GoEndpointKind::Route { page } => format!("app{page}"),
+                    GoEndpointKind::Proxy => "middleware".to_owned(),
+                    GoEndpointKind::Layout => "go-layout".to_owned(),
+                };
+                let executable: RcStr =
+                    format!("{output_name}-{hash}{}", go_session.go_context.exe_suffix).into();
+                let asset: ResolvedVc<Box<dyn OutputAsset>> = ResolvedVc::upcast(
+                    VirtualOutputAsset::new(
+                        node_root.join(&format!("server/{executable}"))?,
+                        AssetContent::file(*content),
+                    )
+                    .to_resolved()
+                    .await?,
+                );
+                (
+                    route_id,
+                    package.config,
+                    executable,
+                    asset,
+                    (*result).clone(),
                 )
-                .to_resolved()
-                .await?,
-            );
-            (
-                route_id,
-                package.config,
-                executable,
-                asset,
-                (*result).clone(),
-            )
-        };
+            };
         let original_name = match &this.kind {
             GoEndpointKind::Route { page } => page.to_string(),
-            GoEndpointKind::Proxy => String::new(),
+            GoEndpointKind::Proxy | GoEndpointKind::Layout => String::new(),
         };
-        let output_name = if is_proxy {
-            "middleware".to_owned()
-        } else {
-            format!("app{original_name}")
+        let output_name = match &this.kind {
+            GoEndpointKind::Proxy => "middleware".to_owned(),
+            GoEndpointKind::Layout => "go-layout".to_owned(),
+            GoEndpointKind::Route { .. } => format!("app{original_name}"),
         };
         let entry = format!("{output_name}.native.json");
         let mut descriptor = serde_json::json!({ "executable": executable, "goos": go_session.go_context.goos, "goarch": go_session.go_context.goarch, "config": config });
-        if is_proxy {
+        if is_proxy || is_layout {
             descriptor["source"] =
                 serde_json::to_value(project.project_path().await?.get_path_to(&this.path))?;
+            if is_layout {
+                descriptor["kind"] = serde_json::Value::String("layout".to_owned());
+            }
         } else {
             descriptor["route"] = serde_json::Value::String(route_id);
         }
@@ -3059,7 +3125,7 @@ impl Endpoint for GoEndpoint {
                 .to_resolved()
                 .await?,
             ));
-        } else {
+        } else if matches!(this.kind, GoEndpointKind::Route { .. }) {
             assets.push(create_app_paths_manifest(node_root, &original_name, entry.into()).await?);
         }
         // Validate again before these assets are offered to the output writer.
@@ -3719,6 +3785,30 @@ impl AppEndpoint {
                 .resolved_cell(),
             );
             server_assets.insert(next_font_manifest_output);
+        }
+
+        // A root layout.go compiles to a Go worker whose descriptor and
+        // executable ride along with every page endpoint that uses the
+        // layout, so dev (ensurePage) and production (before prerender)
+        // both emit them without a separate route. Only the Html endpoint
+        // carries them; the RscHmr endpoint shares the same output writer.
+        if runtime == NextRuntime::NodeJs
+            && let AppEndpointType::Page {
+                ty: AppPageEndpointType::Html,
+                loader_tree,
+            } = &this.ty
+        {
+            let tree = loader_tree.await?;
+            if let Some(layout_path) = &tree.modules.layout
+                && layout_path.path.ends_with(".go")
+            {
+                let layout_endpoint =
+                    go_layout_endpoint(project.to_resolved().await?, layout_path.clone());
+                let layout_output = layout_endpoint.output().await?;
+                for asset in layout_output.output_assets.await?.iter().copied() {
+                    server_assets.insert(asset);
+                }
+            }
         }
 
         let endpoint_output = match runtime {
