@@ -21,6 +21,7 @@ import { absolutify, contextify, createHash } from './webpack-loaders-utils'
 import { fileURLToPath } from 'url'
 import { parse as parseQuery } from 'querystring'
 import { createRequire } from 'module'
+import { types } from 'util'
 
 export type { IpcInfoMessage, IpcRequestMessage } from './transforms'
 
@@ -77,7 +78,7 @@ const contextDir = process.cwd()
 type ModuleChildEdges = {
   childCount: number
   packageManifests: string[]
-  requests: Array<[string, [string, string, string, boolean]]>
+  requests: Array<[string, [string, string, string]]>
 }
 const moduleChildEdgesCache = new WeakMap<NodeJS.Module, ModuleChildEdges>()
 
@@ -129,8 +130,8 @@ function moduleChildEdges(
     }
     const expected = contextRelative(child.filename)
     edges.requests.push([
-      `${relativeLookupPath}\0${request}\0${expected}\0${isPackageChild ? 1 : 0}`,
-      [relativeLookupPath, request, expected, isPackageChild],
+      `${relativeLookupPath}\0${request}\0${expected}`,
+      [relativeLookupPath, request, expected],
     ])
   }
   moduleChildEdgesCache.set(loadedModule, edges)
@@ -753,10 +754,7 @@ const transform = (
         }
         const pendingBuildDependencies = [...buildDependencies]
         const loadedBuildFiles = new Set(buildDependencies)
-        const buildModuleRequests = new Map<
-          string,
-          [string, string, string, boolean]
-        >()
+        const buildModuleRequests = new Map<string, [string, string, string]>()
         for (const dependency of pendingBuildDependencies) {
           const loadedModule = nodeRequire.cache[dependency]
           if (!loadedModule) continue
@@ -776,8 +774,17 @@ const transform = (
             }
           }
         }
+        // Static tracing covers uncached modules and ESM modules loaded via require(esm)
+        // (which sit in require.cache with empty children).
         const buildModuleDependencies = [...buildDependencies].filter(
-          (dependency) => !nodeRequire.cache[dependency]
+          (dependency) => {
+            const loaded = nodeRequire.cache[dependency]
+            return (
+              !loaded ||
+              dependency.endsWith('.mjs') ||
+              types.isModuleNamespaceObject(loaded.exports)
+            )
+          }
         )
         ipc.sendInfo({
           type: 'dependencies',
@@ -790,13 +797,11 @@ const transform = (
           loadedBuildFilePaths: [...loadedBuildFiles].map(contextRelative),
           buildModulePaths: buildModuleDependencies.map(contextRelative),
           loaderResolutions,
-          buildDependencyRequests: [...buildDependencyRequests]
-            .map(([dependency, resolved]) => {
+          buildDependencyRequests: [...buildDependencyRequests.keys()]
+            .map((dependency) => {
               // Webpack identifies directory build dependencies by a trailing slash or backslash.
               // https://github.com/webpack/webpack/blob/f1bdec5cc70236083e45b665831d5d79d6485db7/lib/FileSystemInfo.js#L1741-L1748
               const isDirectory = /[\\/]$/.test(dependency)
-              const traceModule =
-                !isDirectory && !(resolved && nodeRequire.cache[resolved])
               let request = isDirectory ? dependency.slice(0, -1) : dependency
               if (path.isAbsolute(request)) {
                 request = path.relative(contextDir, request)
@@ -809,11 +814,7 @@ const transform = (
               }
               request =
                 path.sep === '/' ? request : request.replaceAll(path.sep, '/')
-              return [request, isDirectory, traceModule] as [
-                string,
-                boolean,
-                boolean,
-              ]
+              return [request, isDirectory] as [string, boolean]
             })
             .sort(([a], [b]) => a.localeCompare(b)),
           // Sorted so identical dependency sets share a task.

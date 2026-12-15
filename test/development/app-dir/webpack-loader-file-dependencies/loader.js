@@ -1,6 +1,6 @@
 const path = require('node:path')
 const fs = require('node:fs')
-const { Module } = require('node:module')
+const { Module, createRequire } = require('node:module')
 
 const virtualModule = new Module('virtual', module)
 virtualModule.loaded = true
@@ -42,8 +42,11 @@ const loader = async function (content) {
   }
   if (resourceName === 'dynamic-build-dependency.ts') {
     const dependency = process.env.DYNAMIC_BUILD_DEPENDENCY
-    this.addBuildDependency(require.resolve(dependency))
-    const value = require(dependency)
+    // Load through an independent require so tracking/dynamic.js is not added to loader.js's
+    // module.children and must be reached via addBuildDependency() -> require.cache.
+    const dynamicRequire = createRequire(path.join(__dirname, 'package.json'))
+    this.addBuildDependency(dynamicRequire.resolve(dependency))
+    const value = dynamicRequire(dependency)
     return this.callback(
       null,
       `export const utilFn = () => ${JSON.stringify(`dynamic: ${value}`)};`
@@ -60,7 +63,7 @@ const loader = async function (content) {
       .match(/'([^']+)'/)[1]
     return this.callback(
       null,
-      `export const utilFn = () => ${JSON.stringify(`${cached}; uncached: ${uncached}`)};`
+      `export const utilFn = () => ${JSON.stringify(`${cached}; uncached: ${uncached}; generated at ${Date.now()}`)};`
     )
   }
   if (resourceName === 'unresolved-build-dependency.ts') {

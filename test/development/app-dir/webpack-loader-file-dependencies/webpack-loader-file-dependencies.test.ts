@@ -32,6 +32,7 @@ describe('webpack-loader-file-dependencies', () => {
       // Do not let optional loader dependencies resolve from the repository's pnpm installation.
       NODE_PATH: '',
       DYNAMIC_BUILD_DEPENDENCY: './tracking/dynamic.js',
+      DYNAMIC_BUILD_DEPENDENCY_VALUE: './dynamic-value',
       NATIVE_BUILD_DEPENDENCY: nativeDependency,
       EXTERNAL_BUILD_DEPENDENCY: externalDependency,
       EXTERNAL_LOADER: externalLoader,
@@ -79,17 +80,22 @@ describe('webpack-loader-file-dependencies', () => {
 
   it('preserves persistent caching for loaders with cached CommonJS children', async () => {
     const $tracking = await next.render$('/tracking')
-    expect($tracking('p').text()).toContain('cached: transitive-one')
+    const initialTracking = $tracking('p').text()
+    expect(initialTracking).toContain('cached: transitive-one')
+    expect(initialTracking).toContain('generated at ')
     const $ = await next.render$('/')
     const initial = $('p').text()
     expect(initial).toContain('Generated at ')
     await stop()
     await next.start()
+    const $tracking2 = await next.render$('/tracking')
     const $2 = await next.render$('/')
     if (await gate('turbopack')) {
+      expect($tracking2('p').text()).toBe(initialTracking)
       expect($2('p').text()).toBe(initial)
     } else {
       // This fixture only enables persistent caching for Turbopack.
+      expect($tracking2('p').text()).not.toBe(initialTracking)
       expect($2('p').text()).not.toBe(initial)
     }
   })

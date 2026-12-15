@@ -592,7 +592,6 @@ async fn track_build_module_request(
     lookup_path: FileSystemPath,
     request: &str,
     expected_path: &FileSystemPath,
-    bypass_exports: bool,
 ) -> Result<()> {
     if is_absolute_path(request) {
         Completion::session_dependent().await?;
@@ -602,11 +601,7 @@ async fn track_build_module_request(
         return Ok(());
     };
 
-    let options = if bypass_exports {
-        node_cjs_child_resolve_options()
-    } else {
-        node_cjs_resolve_options()
-    };
+    let options = node_cjs_child_resolve_options();
 
     // Strip `.js`/`.json`/`.node` so adding an extensionless file or earlier extension invalidates
     // the cache. If a higher-priority file already existed on disk, retry with the explicit
@@ -652,7 +647,7 @@ async fn build_dependencies_changed(
     tracing_context: Vc<Box<dyn AssetContext>>,
     file_paths: Vec<RcStr>,
     module_paths: Vec<RcStr>,
-    module_requests: Vec<(RcStr, RcStr, RcStr, bool)>,
+    module_requests: Vec<(RcStr, RcStr, RcStr)>,
 ) -> Result<Vc<CompletionWithTimestamps>> {
     let files = async {
         build_dependency_paths(&cwd, &file_paths)
@@ -679,23 +674,15 @@ async fn build_dependencies_changed(
     let requests = async {
         module_requests
             .iter()
-            .map(
-                async |(lookup_path, request, expected_path, bypass_exports)| {
-                    if let (Some(lookup_path), Some(expected_path)) = (
-                        build_dependency_path(&cwd, lookup_path).await?,
-                        build_dependency_path(&cwd, expected_path).await?,
-                    ) {
-                        track_build_module_request(
-                            lookup_path,
-                            request,
-                            &expected_path,
-                            *bypass_exports,
-                        )
-                        .await?;
-                    }
-                    Ok::<_, anyhow::Error>(())
-                },
-            )
+            .map(async |(lookup_path, request, expected_path)| {
+                if let (Some(lookup_path), Some(expected_path)) = (
+                    build_dependency_path(&cwd, lookup_path).await?,
+                    build_dependency_path(&cwd, expected_path).await?,
+                ) {
+                    track_build_module_request(lookup_path, request, &expected_path).await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
             .try_join()
             .await?;
         Ok::<_, anyhow::Error>(())
@@ -765,12 +752,12 @@ async fn build_module_changed(
 #[turbo_tasks::function]
 async fn build_dependency_requests_changed(
     cwd: FileSystemPath,
-    requests: Vec<(RcStr, bool, bool)>,
+    requests: Vec<(RcStr, bool)>,
     source: ResolvedVc<Box<dyn Source>>,
     tracing_context: Vc<Box<dyn AssetContext>>,
 ) -> Result<Vc<CompletionWithTimestamps>> {
     let mut unknown_before_timestamp = None;
-    for (request, is_directory, trace_module) in requests {
+    for (request, is_directory) in requests {
         let request_path = cwd.join(&request)?;
         if matches!(
             &*request_path.get_type().await?,
@@ -855,15 +842,9 @@ async fn build_dependency_requests_changed(
             // `build_module_changed` tracks the file itself with timestamps as well.
             FileSystemEntryType::File if !is_directory => (
                 true,
-                if trace_module {
-                    build_module_changed(tracing_context, path.clone())
-                        .await?
-                        .unknown_before_timestamp
-                } else {
-                    path.track_file_with_timestamps()
-                        .await?
-                        .unknown_before_timestamp
-                },
+                build_module_changed(tracing_context, path.clone())
+                    .await?
+                    .unknown_before_timestamp,
             ),
             FileSystemEntryType::Directory if is_directory => (
                 true,
@@ -1107,7 +1088,7 @@ pub(super) enum InfoMessage {
         #[serde(default)]
         build_file_paths: Vec<RcStr>,
         #[serde(default)]
-        build_dependency_requests: Vec<(RcStr, bool, bool)>,
+        build_dependency_requests: Vec<(RcStr, bool)>,
         #[serde(default)]
         loaded_build_file_paths: Vec<RcStr>,
         #[serde(default)]
@@ -1115,7 +1096,7 @@ pub(super) enum InfoMessage {
         #[serde(default)]
         loader_resolutions: Vec<(Vec<RcStr>, RcStr, RcStr)>,
         #[serde(default)]
-        build_module_requests: Vec<(RcStr, RcStr, RcStr, bool)>,
+        build_module_requests: Vec<(RcStr, RcStr, RcStr)>,
     },
     EmittedError {
         severity: IssueSeverity,
