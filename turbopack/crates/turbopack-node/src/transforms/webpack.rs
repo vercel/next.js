@@ -26,6 +26,7 @@ use turbo_tasks_fs::{
     FileSystemEntryType, FileSystemPath, RealPathErrorType,
     glob::{Glob, GlobOptions},
     json::parse_json_with_source_context,
+    may_have_changed_since,
     rope::Rope,
     system_time_to_nanos, to_sys_path,
 };
@@ -310,10 +311,10 @@ async fn resolve_loader_path(cwd: &FileSystemPath, path: &str) -> Result<Option<
     }
 }
 
-/// Subscribes to the content of a file that the loader reported as read, and returns whether the
-/// file might have changed at or after `started` (when the loader execution started) without the
-/// loader task having been subscribed to that change yet.
-async fn track_loader_file(cwd: &FileSystemPath, file: &str, started: Option<u64>) -> Result<bool> {
+/// Subscribes to the content of a file that the loader reported as read, and returns until when a
+/// change of the file might have gone unnoticed
+/// ([`CompletionWithTimestamps::unknown_before_timestamp`]).
+async fn track_loader_file(cwd: &FileSystemPath, file: &str) -> Result<Option<u64>> {
     // Prefer the real path, so that changes behind symlinks are tracked. The real path can't be
     // resolved for a missing file (e.g. deleted after the loader read it) or a broken symlink, so
     // track the path as reported then.
@@ -321,8 +322,10 @@ async fn track_loader_file(cwd: &FileSystemPath, file: &str, started: Option<u64
         Ok(Some(path)) => path,
         Ok(None) | Err(_) => loader_path(cwd, file).await?,
     };
-    let tracked = path.track_file_with_timestamps().await?;
-    Ok(started.is_some_and(|started| tracked.may_have_changed_since(started)))
+    Ok(path
+        .track_file_with_timestamps()
+        .await?
+        .unknown_before_timestamp)
 }
 
 async fn register_loader_stat_dependencies(cwd: &FileSystemPath, file: &str) -> Result<()> {
@@ -1236,31 +1239,26 @@ impl EvaluateContext for WebpackLoaderContext {
                     // invalidates the loader execution.
 
                     // Track all the subscriptions in parallel, since certain loaders like tailwind
-                    // might add thousands of subscriptions.
-                    let started = state.evaluation_started;
+                    // might add thousands of subscriptions. Each returns until when a change might
+                    // have gone unnoticed.
                     let env_subscriptions = env_variables
                         .iter()
                         .map(|e| self.env.read(e.clone()))
                         .try_join();
                     let file_subscriptions = file_paths
                         .iter()
-                        .map(|p| track_loader_file(&self.cwd, p, started))
+                        .map(|p| track_loader_file(&self.cwd, p))
                         .try_join();
-                    let may_have_changed = |unknown_before_timestamp: Option<u64>| {
-                        started
-                            .zip(unknown_before_timestamp)
-                            .is_some_and(|(started, unknown_before)| started <= unknown_before)
-                    };
                     let build_file_subscriptions = async {
                         if build_file_paths.is_empty() {
-                            return anyhow::Ok(false);
+                            return anyhow::Ok(None);
                         }
                         let build_file_paths =
                             build_dependency_paths(&self.cwd, &build_file_paths).await?;
                         let tracked =
                             build_files_changed(build_file_paths, *self.context_source_for_issue)
                                 .await?;
-                        Ok(may_have_changed(tracked.unknown_before_timestamp))
+                        Ok(tracked.unknown_before_timestamp)
                     };
                     let loader_resolution_subscriptions = loader_resolutions
                         .iter()
@@ -1272,7 +1270,7 @@ impl EvaluateContext for WebpackLoaderContext {
                     // share one task instead of each converting every path.
                     let build_dependency_subscriptions = async {
                         if loaded_build_file_paths.is_empty() && build_module_paths.is_empty() {
-                            return anyhow::Ok(false);
+                            return anyhow::Ok(None);
                         }
                         let tracked = build_dependencies_changed(
                             self.cwd.clone(),
@@ -1281,11 +1279,11 @@ impl EvaluateContext for WebpackLoaderContext {
                             build_module_paths,
                         )
                         .await?;
-                        Ok(may_have_changed(tracked.unknown_before_timestamp))
+                        Ok(tracked.unknown_before_timestamp)
                     };
                     let build_dependency_request_subscriptions = async {
                         if build_dependency_requests.is_empty() {
-                            return anyhow::Ok(false);
+                            return anyhow::Ok(None);
                         }
                         let tracked = build_dependency_requests_changed(
                             self.cwd.clone(),
@@ -1294,7 +1292,7 @@ impl EvaluateContext for WebpackLoaderContext {
                             *self.build_dependency_context,
                         )
                         .await?;
-                        Ok(may_have_changed(tracked.unknown_before_timestamp))
+                        Ok(tracked.unknown_before_timestamp)
                     };
                     let directory_subscriptions = directories
                         .iter()
@@ -1306,17 +1304,17 @@ impl EvaluateContext for WebpackLoaderContext {
                                     false,
                                 )
                                 .await?;
-                            anyhow::Ok(may_have_changed(tracked.unknown_before_timestamp))
+                            anyhow::Ok(tracked.unknown_before_timestamp)
                         })
                         .try_join();
                     let (
                         _,
-                        file_changed,
-                        build_files_changed,
+                        file_timestamps,
+                        build_files_timestamp,
                         _,
-                        build_dependencies_changed,
-                        build_dependency_requests_changed,
-                        directory_changed,
+                        build_dependencies_timestamp,
+                        build_dependency_requests_timestamp,
+                        directory_timestamps,
                     ) = try_join!(
                         env_subscriptions,
                         file_subscriptions,
@@ -1326,11 +1324,20 @@ impl EvaluateContext for WebpackLoaderContext {
                         build_dependency_request_subscriptions,
                         directory_subscriptions
                     )?;
-                    if build_files_changed
-                        || build_dependencies_changed
-                        || build_dependency_requests_changed
-                        || file_changed.into_iter().chain(directory_changed).any(|c| c)
-                    {
+                    // Taken after all tracking results were read, see `may_have_changed_since`.
+                    let now = system_time_to_nanos(SystemTime::now());
+                    let may_have_changed = state.evaluation_started.is_some_and(|started| {
+                        [
+                            build_files_timestamp,
+                            build_dependencies_timestamp,
+                            build_dependency_requests_timestamp,
+                        ]
+                        .into_iter()
+                        .chain(file_timestamps)
+                        .chain(directory_timestamps)
+                        .any(|timestamp| may_have_changed_since(timestamp, started, now))
+                    });
+                    if may_have_changed {
                         // The loader might have read an outdated version of a dependency. Run it
                         // again, the dependencies are tracked now.
                         turbo_tasks::invalidate_current_task();

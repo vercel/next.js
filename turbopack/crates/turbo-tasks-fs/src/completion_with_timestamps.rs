@@ -104,16 +104,33 @@ impl CompletionWithTimestamps {
     }
 
     /// Whether the file might have been changed at or after `started` without the reader having
-    /// been subscribed to that change. That is the case if the content subscription was observed
-    /// only after `started` and the file was (possibly) modified after `started`, or its
-    /// modification time is unknown.
-    ///
-    /// This is a heuristic based on modification times: tools that set modification times to the
-    /// past or clocks that are out of sync aren't detected.
-    pub fn may_have_changed_since(&self, started: u64) -> bool {
-        self.unknown_before_timestamp
-            .is_some_and(|unknown_before| started <= unknown_before)
+    /// been subscribed to that change. See [`may_have_changed_since`].
+    pub fn may_have_changed_since(&self, started: u64, now: u64) -> bool {
+        may_have_changed_since(self.unknown_before_timestamp, started, now)
     }
+}
+
+/// Whether a tracked file with the given
+/// [`CompletionWithTimestamps::unknown_before_timestamp`] might have been changed at or after
+/// `started` (when the reader started) without the reader having been subscribed to that change.
+/// That is the case if the content subscription was observed only after `started` and the file was
+/// (possibly) modified after `started`, or its modification time is unknown.
+///
+/// `now` must be taken after the tracking results were read. A bound after `now` can't come from a
+/// subscription observed with the current clock: it was computed by an earlier execution with a
+/// clock that was ahead (e.g. restored from a persistent cache written on another machine, or
+/// before the clock was set back). Such a bound is ignored. Otherwise every re-run of the reader
+/// would start before that bound and invalidate itself again until the clock catches up.
+///
+/// This is a heuristic based on modification times: tools that set modification times to the
+/// past or clocks that are out of sync aren't detected.
+pub fn may_have_changed_since(
+    unknown_before_timestamp: Option<u64>,
+    started: u64,
+    now: u64,
+) -> bool {
+    unknown_before_timestamp
+        .is_some_and(|unknown_before| started <= unknown_before && unknown_before <= now)
 }
 
 /// Returned by [`FileSystemPath::track_glob_with_timestamps`][crate::FileSystemPath]: tracks all
@@ -136,11 +153,9 @@ impl GlobCompletionWithTimestamps {
     }
 
     /// Whether any of the matched files might have been changed at or after `started` without the
-    /// reader having been subscribed to that change. See
-    /// [`CompletionWithTimestamps::may_have_changed_since`].
-    pub fn may_have_changed_since(&self, started: u64) -> bool {
-        self.unknown_before_timestamp
-            .is_some_and(|unknown_before| started <= unknown_before)
+    /// reader having been subscribed to that change. See [`may_have_changed_since`].
+    pub fn may_have_changed_since(&self, started: u64, now: u64) -> bool {
+        may_have_changed_since(self.unknown_before_timestamp, started, now)
     }
 }
 
@@ -158,6 +173,8 @@ mod tests {
 
     const S: u64 = 1_000_000_000;
     const MS: u64 = 1_000_000;
+    /// The current time when the tracking results are evaluated, after every time in the tests.
+    const NOW: u64 = 10_000 * S;
 
     fn completion(mtime: Option<u64>, read_timestamp: u64) -> CompletionWithTimestamps {
         CompletionWithTimestamps::new(
@@ -222,17 +239,23 @@ mod tests {
     #[test]
     fn old_file_did_not_change() {
         let started = 1_000 * S + 500 * MS + 3;
-        assert!(!completion(Some(10 * S + 1), started + 1).may_have_changed_since(started));
+        assert!(!completion(Some(10 * S + 1), started + 1).may_have_changed_since(started, NOW));
         // Before the start (and the clock slack), with nanosecond accuracy.
-        assert!(!completion(Some(started - 20 * MS), started + 1).may_have_changed_since(started));
+        assert!(
+            !completion(Some(started - 20 * MS), started + 1).may_have_changed_since(started, NOW)
+        );
     }
 
     #[test]
     fn mtime_within_the_clock_slack_changed() {
         // A coarse kernel clock can report a write right after the start as slightly before it.
         let started = 1_000 * S + 500 * MS + 3;
-        assert!(completion(Some(started - 5 * MS), started + 1).may_have_changed_since(started));
-        assert!(!completion(Some(started - 11 * MS), started + 1).may_have_changed_since(started));
+        assert!(
+            completion(Some(started - 5 * MS), started + 1).may_have_changed_since(started, NOW)
+        );
+        assert!(
+            !completion(Some(started - 11 * MS), started + 1).may_have_changed_since(started, NOW)
+        );
     }
 
     #[test]
@@ -240,15 +263,17 @@ mod tests {
         // The slack must not affect readers that started after the read, otherwise a re-run could
         // be invalidated again.
         let started = 1_000 * S + 500 * MS + 3;
-        assert!(!completion(Some(started + 1), started - 1).may_have_changed_since(started));
-        assert!(!completion(Some(started - 5 * MS), started - 1).may_have_changed_since(started));
+        assert!(!completion(Some(started + 1), started - 1).may_have_changed_since(started, NOW));
+        assert!(
+            !completion(Some(started - 5 * MS), started - 1).may_have_changed_since(started, NOW)
+        );
     }
 
     #[test]
     fn file_modified_after_start_changed() {
         let started = 1_000 * S + 500 * MS + 3;
-        assert!(completion(Some(started), started + 1).may_have_changed_since(started));
-        assert!(completion(Some(started + 7), started + 9).may_have_changed_since(started));
+        assert!(completion(Some(started), started + 1).may_have_changed_since(started, NOW));
+        assert!(completion(Some(started + 7), started + 9).may_have_changed_since(started, NOW));
     }
 
     #[test]
@@ -256,11 +281,13 @@ mod tests {
         // Started at 1000.5s, the file system reports 1000s with 2s accuracy: the file might have
         // been modified at 1001s.
         let started = 1_000 * S + 500 * MS + 3;
-        assert!(completion(Some(1_000 * S), started + 1).may_have_changed_since(started));
+        assert!(completion(Some(1_000 * S), started + 1).may_have_changed_since(started, NOW));
         // 1s accuracy.
-        assert!(completion(Some(1_001 * S), 1_001 * S + 4).may_have_changed_since(1_001 * S + 3));
+        assert!(
+            completion(Some(1_001 * S), 1_001 * S + 4).may_have_changed_since(1_001 * S + 3, NOW)
+        );
         // The previous unit is before the start.
-        assert!(!completion(Some(998 * S), started + 1).may_have_changed_since(started));
+        assert!(!completion(Some(998 * S), started + 1).may_have_changed_since(started, NOW));
     }
 
     #[test]
@@ -268,24 +295,24 @@ mod tests {
         // The content was already read (and subscribed to) when the reader started, so any change
         // invalidated the reader. This also makes re-executions converge.
         let started = 1_000 * S + 500 * MS + 3;
-        assert!(!completion(Some(started + 5), started - 1).may_have_changed_since(started));
+        assert!(!completion(Some(started + 5), started - 1).may_have_changed_since(started, NOW));
     }
 
     #[test]
     fn missing_file_without_ancestor_did_not_change() {
         assert_eq!(completion(None, 2_000 * S).unknown_before_timestamp, None);
-        assert!(!completion(None, 2_000 * S).may_have_changed_since(1_000 * S));
+        assert!(!completion(None, 2_000 * S).may_have_changed_since(1_000 * S, NOW));
     }
 
     #[test]
     fn missing_file_uses_the_ancestor_mtime() {
         let started = 1_000 * S + 500 * MS + 3;
         // The directory changed after the start, e.g. the file was deleted after it was read.
-        assert!(not_found(started + 7, started + 9).may_have_changed_since(started));
+        assert!(not_found(started + 7, started + 9).may_have_changed_since(started, NOW));
         // The directory didn't change since long before the start.
-        assert!(!not_found(10 * S + 1, started + 1).may_have_changed_since(started));
+        assert!(!not_found(10 * S + 1, started + 1).may_have_changed_since(started, NOW));
         // Still converges: a reader that started after the read isn't affected.
-        assert!(!not_found(started + 7, started - 1).may_have_changed_since(started));
+        assert!(!not_found(started + 7, started - 1).may_have_changed_since(started, NOW));
     }
 
     #[test]
@@ -293,19 +320,39 @@ mod tests {
         let unknown =
             |read_timestamp| CompletionWithTimestamps::new(Mtime::Unknown, read_timestamp);
         assert_eq!(unknown(2_000 * S).unknown_before_timestamp, Some(2_000 * S));
-        assert!(unknown(2_000 * S).may_have_changed_since(1_000 * S));
+        assert!(unknown(2_000 * S).may_have_changed_since(1_000 * S, NOW));
         // Still converges: a reader that started after the read isn't affected.
-        assert!(!unknown(1_000 * S).may_have_changed_since(2_000 * S));
+        assert!(!unknown(1_000 * S).may_have_changed_since(2_000 * S, NOW));
     }
 
     #[test]
     fn readers_decide_independently() {
         // Two readers started before the content was read, so both are affected.
         let tracked = completion(Some(1_000 * S + 7), 1_000 * S + 9);
-        assert!(tracked.may_have_changed_since(1_000 * S + 1));
-        assert!(tracked.may_have_changed_since(1_000 * S + 5));
+        assert!(tracked.may_have_changed_since(1_000 * S + 1, NOW));
+        assert!(tracked.may_have_changed_since(1_000 * S + 5, NOW));
         // A reader that started after the read is not.
-        assert!(!tracked.may_have_changed_since(1_000 * S + 10));
+        assert!(!tracked.may_have_changed_since(1_000 * S + 10, NOW));
+    }
+
+    #[test]
+    fn bound_after_now_is_ignored() {
+        // Computed by an earlier execution with a clock that was ahead (e.g. a persistent cache
+        // written on another machine, or the clock was set back). Re-runs would otherwise keep
+        // invalidating themselves until the clock catches up.
+        let started = 1_000 * S + 500 * MS + 3;
+        let ahead = completion(Some(started + 60 * S), started + 61 * S);
+        assert!(!ahead.may_have_changed_since(started, started + 2));
+        // Once the clock passed the bound, it applies again.
+        assert!(ahead.may_have_changed_since(started, started + 61 * S));
+        // A bound computed with the current clock is never after `now`.
+        let current = completion(Some(started + 1), started + 2);
+        assert!(current.may_have_changed_since(started, started + 2));
+        assert!(!may_have_changed_since(
+            Some(started + 3),
+            started,
+            started + 2
+        ));
     }
 
     #[test]
@@ -317,9 +364,9 @@ mod tests {
         let glob = |files: &[&CompletionWithTimestamps]| {
             GlobCompletionWithTimestamps::new(files.iter().map(|f| f.unknown_before_timestamp))
         };
-        assert!(!glob(&[&old]).may_have_changed_since(started));
-        assert!(!glob(&[&old, &missing]).may_have_changed_since(started));
-        assert!(glob(&[&old, &changed]).may_have_changed_since(started));
-        assert!(!glob(&[]).may_have_changed_since(started));
+        assert!(!glob(&[&old]).may_have_changed_since(started, NOW));
+        assert!(!glob(&[&old, &missing]).may_have_changed_since(started, NOW));
+        assert!(glob(&[&old, &changed]).may_have_changed_since(started, NOW));
+        assert!(!glob(&[]).may_have_changed_since(started, NOW));
     }
 }
