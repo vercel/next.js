@@ -16,7 +16,7 @@ use swc_core::{
     ecma::{
         ast::*,
         atoms::{Atom, atom},
-        utils::{IsDirective, contains_this_expr, find_pat_ids},
+        utils::{IsDirective, find_pat_ids},
         visit::{Visit, VisitWith},
     },
 };
@@ -1217,57 +1217,72 @@ impl Visit for ReceiverFinder {
 
     fn visit_class(&mut self, node: &Class) {
         // The class body sees the class or an instance as `this`. Only the parts evaluated with
-        // the receiver around the class can read ours.
+        // the receiver around the class can read ours: the superclass, decorators and computed
+        // member keys. They are visited with this finder rather than just searched for `this`, so
+        // that a direct `eval` in them counts too.
         node.super_class.visit_with(self);
-        self.found |= class_reads_outer_this(node);
+        self.visit_class_outer_parts(node);
     }
 }
 
-/// Whether a decorator or computed member key of `class` reads `this`.
-///
-/// Both are evaluated with the receiver around the class rather than the class's own, even though
-/// they sit inside the class body.
-fn class_reads_outer_this(class: &Class) -> bool {
-    fn key_reads_this(key: &PropName) -> bool {
-        matches!(key, PropName::Computed(key) if contains_this_expr(key))
-    }
-    fn decorators_read_this(decorators: &[Decorator]) -> bool {
-        decorators.iter().any(contains_this_expr)
-    }
-    fn function_decorators_read_this(function: &Function) -> bool {
-        decorators_read_this(&function.decorators)
-            || function
-                .params
-                .iter()
-                .any(|param| decorators_read_this(&param.decorators))
-    }
+impl ReceiverFinder {
+    /// Visits the decorators and computed member keys of `class`.
+    ///
+    /// Both are evaluated with the receiver around the class rather than the class's own, even
+    /// though they sit inside the class body.
+    fn visit_class_outer_parts(&mut self, class: &Class) {
+        fn visit_key(finder: &mut ReceiverFinder, key: &PropName) {
+            if let PropName::Computed(key) = key {
+                key.visit_with(finder);
+            }
+        }
+        fn visit_function_decorators(finder: &mut ReceiverFinder, function: &Function) {
+            function.decorators.visit_with(finder);
+            for param in &function.params {
+                param.decorators.visit_with(finder);
+            }
+        }
 
-    decorators_read_this(&class.decorators)
-        || class.body.iter().any(|member| match member {
-            ClassMember::Method(method) => {
-                key_reads_this(&method.key) || function_decorators_read_this(&method.function)
+        class.decorators.visit_with(self);
+        for member in &class.body {
+            if self.found {
+                return;
             }
-            ClassMember::PrivateMethod(method) => function_decorators_read_this(&method.function),
-            ClassMember::ClassProp(prop) => {
-                key_reads_this(&prop.key) || decorators_read_this(&prop.decorators)
-            }
-            ClassMember::PrivateProp(prop) => decorators_read_this(&prop.decorators),
-            ClassMember::AutoAccessor(accessor) => {
-                matches!(&accessor.key, Key::Public(key) if key_reads_this(key))
-                    || decorators_read_this(&accessor.decorators)
-            }
-            ClassMember::Constructor(constructor) => {
-                constructor.params.iter().any(|param| match param {
-                    ParamOrTsParamProp::Param(param) => decorators_read_this(&param.decorators),
-                    ParamOrTsParamProp::TsParamProp(param) => {
-                        decorators_read_this(&param.decorators)
+            match member {
+                ClassMember::Method(method) => {
+                    visit_key(self, &method.key);
+                    visit_function_decorators(self, &method.function);
+                }
+                ClassMember::PrivateMethod(method) => {
+                    visit_function_decorators(self, &method.function)
+                }
+                ClassMember::ClassProp(prop) => {
+                    visit_key(self, &prop.key);
+                    prop.decorators.visit_with(self);
+                }
+                ClassMember::PrivateProp(prop) => prop.decorators.visit_with(self),
+                ClassMember::AutoAccessor(accessor) => {
+                    if let Key::Public(key) = &accessor.key {
+                        visit_key(self, key);
                     }
-                })
+                    accessor.decorators.visit_with(self);
+                }
+                ClassMember::Constructor(constructor) => {
+                    for param in &constructor.params {
+                        match param {
+                            ParamOrTsParamProp::Param(param) => param.decorators.visit_with(self),
+                            ParamOrTsParamProp::TsParamProp(param) => {
+                                param.decorators.visit_with(self)
+                            }
+                        }
+                    }
+                }
+                ClassMember::StaticBlock(_)
+                | ClassMember::TsIndexSignature(_)
+                | ClassMember::Empty(_) => {}
             }
-            ClassMember::StaticBlock(_)
-            | ClassMember::TsIndexSignature(_)
-            | ClassMember::Empty(_) => false,
-        })
+        }
+    }
 }
 
 struct Analyzer<'a> {
