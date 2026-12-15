@@ -21,9 +21,9 @@ With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheCompo
 
 ## `unstable_dynamicStaleTime`
 
-This export is unstable and intended only as a temporary migration aid. For new caching configuration, follow [Migrating from `staleTimes`](/docs/app/guides/migrating-to-cache-components#migrating-from-staletimes).
+This unstable export is intended as a temporary per-page override for apps that already set [`experimental.staleTimes.dynamic`](/docs/app/api-reference/config/next-config-js/staleTimes) above `0`. To move to per-scope caching, see [Migrating from `staleTimes`](/docs/app/guides/migrating-to-cache-components#migrating-from-staletimes).
 
-Export a non-negative integer in seconds from a page file, not a layout or route handler. It overrides [`experimental.staleTimes.dynamic`](/docs/app/api-reference/config/next-config-js/staleTimes) for that page, controlling how long the client router cache can reuse dynamic navigation data. It cannot be combined with [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) on the same page.
+Export a non-negative integer in seconds from a [page file](/docs/app/api-reference/file-conventions/page) to set how long the client router cache can reuse dynamic navigation data for that page. A page with this export must omit [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant).
 
 ## Version History
 

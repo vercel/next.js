@@ -310,11 +310,11 @@ For `revalidate = 0`, remove the config. Uncached data already runs at request t
 
 ## Migrating from `staleTimes`
 
-If you set [`experimental.staleTimes.dynamic`](/docs/app/api-reference/config/next-config-js/staleTimes) to speed up revisits, start with the routes that benefit most from reusing a recent response. For example, users may expect a product listing to appear quickly when they revisit it, but a dashboard to fetch fresh data on each navigation.
+If you set [`experimental.staleTimes.dynamic`](/docs/app/api-reference/config/next-config-js/staleTimes) above `0`, start with the routes that benefit from reusing recent data. A product listing can reuse results on revisits while a dashboard can fetch fresh data at request time.
 
-1. Wrap the data or UI you want to reuse in [`use cache`](/docs/app/api-reference/directives/use-cache). Leave reads that must run at request time outside that scope.
-2. Set the client reuse window with [`cacheLife({ stale: … })`](/docs/app/api-reference/functions/cacheLife#stale). Set `revalidate` and `expire` separately to match your server-side freshness requirements. The old `dynamic` value controlled client reuse, not server caching.
-3. Test revisits to those routes in production mode with the global `dynamic` override removed. Once you've migrated the routes that relied on it, remove that override from `next.config.ts`. If you also set `staleTimes.static`, review it separately.
+1. Wrap the data or UI you want to reuse in [`use cache`](/docs/app/api-reference/directives/use-cache). Keep reads that must run at request time outside the cache scope.
+2. Set the client reuse window with [`cacheLife({ stale: … })`](/docs/app/api-reference/functions/cacheLife#stale). Choose `revalidate` and `expire` separately to match your server-side freshness requirements.
+3. Remove the global `dynamic` override from your Next.js config. In a production build, test revisits through in-app links. Review `staleTimes.static` separately if you set it.
 
 ```tsx filename="app/products/page.tsx"
 import { cacheLife } from 'next/cache'
@@ -322,7 +322,7 @@ import { getProducts } from '@/lib/products'
 
 export default async function ProductsPage() {
   'use cache'
-  cacheLife({ stale: 60 })
+  cacheLife({ stale: 300 })
 
   const products = await getProducts()
   return (
@@ -335,7 +335,7 @@ export default async function ProductsPage() {
 }
 ```
 
-If you need a temporary per-page override before adopting cache scopes, see [`unstable_dynamicStaleTime`](/docs/app/api-reference/file-conventions/route-segment-config#unstable_dynamicstaletime).
+With Partial Prefetching, a stale time of at least five minutes lets the client router [reuse cached content after the first navigation](/docs/app/guides/optimizing-prefetching#wait-for-the-navigation).
 
 ## `fetchCache`
 
