@@ -299,8 +299,13 @@ function isFunctionNameAt(
 const ANONYMOUS_FUNCTION_HEAD_UP_TO_PARAMS =
   /^(?:async\s*)?function\s*\*?\s*\($/
 
+// Includes non-ASCII identifier characters, e.g. `π`. Surrogates (halves of
+// characters outside the BMP) count too, so that such identifiers are never
+// mistaken for a boundary.
+const IDENTIFIER_CHAR = /^[\p{ID_Continue}$\u200c\u200d\ud800-\udfff]$/u
+
 function isIdentifierChar(char: string | undefined): boolean {
-  return char !== undefined && /[\w$]/.test(char)
+  return char !== undefined && IDENTIFIER_CHAR.test(char)
 }
 
 /**
@@ -339,17 +344,19 @@ function isFunctionBoundToName(
 
 /**
  * Whether `namePosition` is where Turbopack maps the original name of an
- * anonymous function expression: right after the `(` of its parameters.
- * If the first parameter is a plain identifier (e.g. `function(a)`), a
- * mapping there may be the parameter's own name, so that's rejected.
+ * anonymous function expression: right after the `(` of its parameters, when
+ * there are no parameters (`function()`) or the first one is destructured
+ * (`function({a})`, `function([a])`). For other parameters (e.g.
+ * `function(a)`), a mapping there may be the parameter's own name.
  */
 function isAnonymousFunctionNameSlot(
   source: string,
   functionStart: number,
   namePosition: number
 ): boolean {
+  const char = source[namePosition]
   return (
-    !isIdentifierChar(source[namePosition]) &&
+    (char === ')' || char === '{' || char === '[') &&
     ANONYMOUS_FUNCTION_HEAD_UP_TO_PARAMS.test(
       source.slice(functionStart, namePosition)
     )
