@@ -50,7 +50,7 @@ const BMP = 'image/bmp'
 const PDF = 'application/pdf'
 const CACHE_VERSION = 4
 const ANIMATABLE_TYPES = [WEBP, PNG, GIF]
-const BYPASS_TYPES = [SVG, ICO, ICNS, BMP, JXL, HEIC]
+const BYPASS_TYPES = [SVG, ICO, ICNS, BMP, JXL, HEIC, TIFF]
 const BLUR_IMG_SIZE = 8 // should match `next-image-loader`
 const BLUR_QUALITY = 70 // should match `next-image-loader`
 
@@ -99,7 +99,6 @@ export function getSharp(concurrency: number | null | undefined) {
         'VipsForeignLoadNsgif',
         'VipsForeignLoadPng',
         'VipsForeignLoadSvg',
-        'VipsForeignLoadTiff',
         'VipsForeignLoadWebp',
       ],
     })
@@ -337,7 +336,12 @@ export async function detectContentType(
   if ([0x69, 0x63, 0x6e, 0x73].every((b, i) => buffer[i] === b)) {
     return ICNS
   }
-  if ([0x49, 0x49, 0x2a, 0x00].every((b, i) => buffer[i] === b)) {
+  if (
+    [0x49, 0x49, 0x2a, 0x00].every((b, i) => buffer[i] === b) || // Little Endian
+    [0x4d, 0x4d, 0x00, 0x2a].every((b, i) => buffer[i] === b) || // Big Endian
+    [0x49, 0x49, 0x2b, 0x00].every((b, i) => buffer[i] === b) || // BigTIFF Little Endian
+    [0x4d, 0x4d, 0x00, 0x2b].every((b, i) => buffer[i] === b) // BigTIFF Big Endian
+  ) {
     return TIFF
   }
   if ([0x42, 0x4d].every((b, i) => buffer[i] === b)) {

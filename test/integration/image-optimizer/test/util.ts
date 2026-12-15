@@ -783,21 +783,21 @@ export function runTests(ctx: RunTestsCtx) {
     // FIXME: await expectWidth(res, ctx.w)
   })
 
-  it('should resize relative url with invalid accept header as tiff', async () => {
-    const query = { url: '/test.tiff', w: ctx.w, q: 80 }
+  it('should resize relative url with invalid accept header as jpeg', async () => {
+    const query = { url: '/test.jpg', w: ctx.w, q: 80 }
     const opts = { headers: { accept: 'image/invalid' } }
     const res = await fetchViaHTTP(ctx.appPort, '/_next/image', query, opts)
     expect(res.status).toBe(200)
-    expect(res.headers.get('Content-Type')).toBe('image/tiff')
+    expect(res.headers.get('Content-Type')).toBe('image/jpeg')
     expect(res.headers.get('Cache-Control')).toBe(
       `public, max-age=${isDev ? 0 : minimumCacheTTL}, must-revalidate`
     )
     expect(res.headers.get('Vary')).toBe('Accept')
     expect(res.headers.get('etag')).toBeTruthy()
     expect(res.headers.get('Content-Disposition')).toBe(
-      `${contentDispositionType}; filename="test.tiff"`
+      `${contentDispositionType}; filename="test.jpeg"`
     )
-    // FIXME: await expectWidth(res, ctx.w)
+    await expectWidth(res, ctx.w)
   })
 
   it('should resize gif (not animated)', async () => {
@@ -817,21 +817,21 @@ export function runTests(ctx: RunTestsCtx) {
     await expectWidth(res, ctx.w)
   })
 
-  it('should resize tiff', async () => {
-    const query = { url: '/test.tiff', w: ctx.w, q: 75 }
+  it('should maintain tiff', async () => {
+    const query = { w: ctx.w, q: 75, url: '/test.tiff' }
     const opts = { headers: { accept: 'image/webp' } }
     const res = await fetchViaHTTP(ctx.appPort, '/_next/image', query, opts)
     expect(res.status).toBe(200)
-    expect(res.headers.get('Content-Type')).toBe('image/webp')
+    expect(res.headers.get('Content-Type')).toBe('image/tiff')
     expect(res.headers.get('Cache-Control')).toBe(
       `public, max-age=${isDev ? 0 : minimumCacheTTL}, must-revalidate`
     )
     expect(res.headers.get('Vary')).toBe('Accept')
     expect(res.headers.get('etag')).toBeTruthy()
     expect(res.headers.get('Content-Disposition')).toBe(
-      `${contentDispositionType}; filename="test.webp"`
+      `${contentDispositionType}; filename="test.tiff"`
     )
-    await expectWidth(res, ctx.w)
+    await expectUnoptimizedImage(res, 'test.tiff')
   })
 
   it('should resize avif', async () => {
