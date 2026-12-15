@@ -71,6 +71,8 @@ The returned tree is built with the SDK's typed builders (`layout.Html`, `layout
 
 Wrap slow subtrees in `layout.Defer(func() layout.Node { … })`: the shell streams to the browser first (with a `null` fallback where the deferred subtree will land), and the deferred result streams in when ready. Deferred functions run on worker goroutines after `Layout` returns and may not retain mutable request state; nested deferred nodes are an error, and cookies must be set in `Layout` itself, not inside a deferred function. Redirect/not-found panics inside a deferred function behave like `ctx.Redirect`/`ctx.NotFound`.
 
+The shell itself waits for the Go response before the first byte is sent. That is deliberate: it keeps redirect, not-found, and error status codes correct, which early flushing under `Suspense` would turn into `200` responses with the error encoded in the Flight payload (verified experimentally).
+
 ### Children from React
 
 `props.Children` and each `props.Slots[name]` are rendered by Node.js from your `.tsx` segments and substituted into the Go tree wherever the slot node appears. Client Components inside those segments hydrate normally.
