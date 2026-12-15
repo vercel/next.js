@@ -308,6 +308,35 @@ export default async function Page() {
 
 For `revalidate = 0`, remove the config. Uncached data already runs at request time with Cache Components. Keep data outside a `use cache` scope when it must run for every request.
 
+## Migrating from `staleTimes`
+
+If you set [`experimental.staleTimes.dynamic`](/docs/app/api-reference/config/next-config-js/staleTimes) to speed up revisits, start with the routes that benefit most from reusing a recent response. For example, users may expect a product listing to appear quickly when they revisit it, but a dashboard to fetch fresh data on each navigation.
+
+1. Wrap the data or UI you want to reuse in [`use cache`](/docs/app/api-reference/directives/use-cache). Leave reads that must run at request time outside that scope.
+2. Set the client reuse window with [`cacheLife({ stale: … })`](/docs/app/api-reference/functions/cacheLife#stale). Set `revalidate` and `expire` separately to match your server-side freshness requirements. The old `dynamic` value controlled client reuse, not server caching.
+3. Test revisits to those routes in production mode with the global `dynamic` override removed. Once you've migrated the routes that relied on it, remove that override from `next.config.ts`. If you also set `staleTimes.static`, review it separately.
+
+```tsx filename="app/products/page.tsx"
+import { cacheLife } from 'next/cache'
+import { getProducts } from '@/lib/products'
+
+export default async function ProductsPage() {
+  'use cache'
+  cacheLife({ stale: 60 })
+
+  const products = await getProducts()
+  return (
+    <ul>
+      {products.map((product) => (
+        <li key={product.id}>{product.name}</li>
+      ))}
+    </ul>
+  )
+}
+```
+
+If you're already using `staleTimes.dynamic` and can't migrate a page yet, the unstable `unstable_dynamicStaleTime` export can temporarily scope the dynamic stale time to that page. The value is a non-negative integer in seconds, and the export can't be combined with `instant` on the same page. Skip this bridge if you can migrate directly. Remove the export once the page's cache scopes control reuse.
+
 ## `fetchCache`
 
 **Remove the config and set caching at the data source.** Without Cache Components, `fetchCache` changed or restricted the `cache` option for every `fetch` request in a route. With Cache Components, fetches are uncached unless they run inside a `use cache` scope.

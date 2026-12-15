@@ -198,7 +198,7 @@ const API_DOCS: Record<
   },
   unstable_dynamicStaleTime: {
     description: `Controls how long the client-side router cache retains dynamic page data (in seconds). Pages only — not allowed in layouts. Cannot be combined with \`instant\`.`,
-    link: 'https://nextjs.org/docs/app/api-reference/file-conventions/route-segment-config#unstable_dynamicstaletime',
+    link: 'https://nextjs.org/docs/app/guides/migrating-to-cache-components#migrating-from-staletimes',
     type: 'number',
     isValid: (value: string) => {
       return Number(value.replace(/_/g, '')) >= 0

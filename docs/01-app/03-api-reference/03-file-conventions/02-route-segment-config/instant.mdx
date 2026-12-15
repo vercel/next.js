@@ -22,7 +22,6 @@ When a segment is configured to expect an instant UI, Next.js surfaces any code 
 >
 > - The `instant` export only works when [`cacheComponents`](/docs/app/api-reference/config/next-config-js/cacheComponents) is enabled.
 > - `instant` cannot be used in Client Components. It will throw an error.
-> - A page that exports `instant` must omit [`unstable_dynamicStaleTime`](/docs/app/api-reference/file-conventions/route-segment-config#unstable_dynamicstaletime).
 > - Next.js does not perform prefetches in development, so navigations may not feel as instant as they will in production. Validation reflects what will happen during `next start`, where prefetching is enabled.
 
 ```tsx filename="layout.tsx | page.tsx" switcher
