@@ -14418,20 +14418,21 @@
     "flakey": [],
     "runtimeError": false
   },
-  "test/e2e/edge-runtime-configurable-guards/edge-runtime-configurable-guards.test.ts": {
-    "passed": [
-      "Edge runtime configurable guards production mode Edge API with use of Function as a type build and does not warn at runtime",
-      "Edge runtime configurable guards production mode Middleware with use of Function as a type build and does not warn at runtime"
-    ],
+  "test/e2e/edge-runtime-configurable-guards/allowed.test.ts": {
+    "passed": [],
     "failed": [
       "Edge runtime configurable guards production mode Edge API using lib with allowed, unused dynamic code build and does not warn at runtime",
-      "Edge runtime configurable guards production mode Edge API using lib with unallowed, used dynamic code fails to build because of dynamic code evaluation",
       "Edge runtime configurable guards production mode Edge API with allowed, unused dynamic code build and does not warn at runtime",
       "Edge runtime configurable guards production mode Middleware using lib with allowed, unused dynamic code build and does not warn at runtime",
-      "Edge runtime configurable guards production mode Middleware using lib with unallowed, used dynamic code fails to build because of dynamic code evaluation",
-      "Edge runtime configurable guards production mode Middleware with allowed, unused dynamic code build and does not warn at runtime",
-      "Edge runtime configurable guards production mode Multiple functions with different configurations fails to build because of unallowed code"
+      "Edge runtime configurable guards production mode Middleware with allowed, unused dynamic code build and does not warn at runtime"
     ],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/edge-runtime-configurable-guards/edge-runtime-configurable-guards.test.ts": {
+    "passed": [],
+    "failed": [],
     "pending": [
       "Edge runtime configurable guards development mode Edge API using lib with allowed, used dynamic code still warns in dev at runtime",
       "Edge runtime configurable guards development mode Edge API using lib with unallowed, used dynamic code warns in dev at runtime",
@@ -14444,6 +14445,35 @@
       "Edge runtime configurable guards development mode Multiple functions with different configurations warns in dev for allowed code",
       "Edge runtime configurable guards development mode Multiple functions with different configurations warns in dev for unallowed code"
     ],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/edge-runtime-configurable-guards/function-type.test.ts": {
+    "passed": [
+      "Edge runtime configurable guards production mode Edge API with use of Function as a type build and does not warn at runtime",
+      "Edge runtime configurable guards production mode Middleware with use of Function as a type build and does not warn at runtime"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/edge-runtime-configurable-guards/multiple.test.ts": {
+    "passed": [],
+    "failed": [
+      "Edge runtime configurable guards production mode Multiple functions with different configurations fails to build because of unallowed code"
+    ],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/edge-runtime-configurable-guards/unallowed.test.ts": {
+    "passed": [],
+    "failed": [
+      "Edge runtime configurable guards production mode Edge API using lib with unallowed, used dynamic code fails to build because of dynamic code evaluation",
+      "Edge runtime configurable guards production mode Middleware using lib with unallowed, used dynamic code fails to build because of dynamic code evaluation"
+    ],
+    "pending": [],
     "flakey": [],
     "runtimeError": false
   },

@@ -1,6 +1,7 @@
 import { revalidateTag } from 'next/cache'
+import { itemTag } from '../item-tag'
 
 export async function POST() {
-  revalidateTag('otel-span-end:built', { expire: 0 })
+  revalidateTag(itemTag('built'), { expire: 0 })
   return new Response('revalidated')
 }

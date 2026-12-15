@@ -52,7 +52,13 @@ export function runAppDirTests(
     const app = setupAppDirFixture()
 
     if (group === 'routing') {
-      runRoutingTests(app)
+      runRouteParamsTests(app)
+      // Webpack dev runs these groups in separate files. Other modes keep
+      // a single routing fixture, including experimental compile builds.
+      if (!app.isNextDev || app.isTurbopack || app.isRspack) {
+        runLayoutTests(app)
+        runLinkTests(app)
+      }
     } else {
       runRenderingTests(app, app.isNextDeploy ? undefined : localRenderingGroup)
     }
@@ -63,12 +69,15 @@ export function registerAppDirRenderingTests(group: RenderingTestGroup) {
   runRenderingTests(setupAppDirFixture(), group)
 }
 
-function runRoutingTests({
-  next,
-  isNextDev,
-  isNextStart,
-  isNextDeploy,
-}: AppDirFixture) {
+export function registerAppDirLayoutTests() {
+  runLayoutTests(setupAppDirFixture())
+}
+
+export function registerAppDirLinkTests() {
+  runLinkTests(setupAppDirFixture())
+}
+
+function runRouteParamsTests({ next, isNextDev, isNextStart }: AppDirFixture) {
   if (isNextStart) {
     it('should have correct cache-control for SSR routes', async () => {
       for (const path of ['/catch-all/first', '/ssr']) {
@@ -337,7 +346,9 @@ function runRoutingTests({
       ).toBe(1)
     })
   }
+}
 
+function runLayoutTests({ next, isNextStart, isNextDeploy }: AppDirFixture) {
   if (!isNextDeploy) {
     it('should not share edge workers', async () => {
       const controller1 = new AbortController()
@@ -627,7 +638,9 @@ function runRoutingTests({
     const html = await next.render('/partial-match-123')
     expect(html).toContain('hello from app/partial-match-[id]. ID is: 123')
   })
+}
 
+function runLinkTests({ next, isNextDev }: AppDirFixture) {
   describe('rewrites', () => {
     // TODO-APP: rewrite url is broken
     it('should support rewrites on initial load', async () => {

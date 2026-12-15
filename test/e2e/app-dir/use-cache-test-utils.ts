@@ -24,7 +24,24 @@ type UseCacheTestContext = ReturnType<typeof nextTestSetup>
 const registerTests = {
   'cache-and-revalidation': registerCacheAndRevalidationTests,
   'server-actions-and-fetch': registerServerActionsAndFetchTests,
-  'metadata-and-deduplication': registerMetadataAndDeduplicationTests,
+  'metadata-and-deduplication': (
+    ctx: UseCacheTestContext,
+    withCacheComponents: boolean
+  ) => {
+    registerMetadataTests(ctx, withCacheComponents)
+    registerDeduplicationTests(ctx)
+  },
+  'metadata-partial': (
+    ctx: UseCacheTestContext,
+    withCacheComponents: boolean
+  ) => {
+    registerMetadataTests(ctx, withCacheComponents)
+    // Webpack dev runs deduplication in its own file. Reuse the build elsewhere.
+    if (!ctx.isNextDev || ctx.isTurbopack || ctx.isRspack) {
+      registerDeduplicationTests(ctx)
+    }
+  },
+  deduplication: registerDeduplicationTests,
 }
 
 export function runUseCacheTests(group: keyof typeof registerTests) {
@@ -1351,8 +1368,8 @@ function registerServerActionsAndFetchTests(
   })
 }
 
-function registerMetadataAndDeduplicationTests(
-  { next, isNextDev, isNextDeploy }: UseCacheTestContext,
+function registerMetadataTests(
+  { next, isNextDev }: UseCacheTestContext,
   withCacheComponents: boolean
 ) {
   it('shares caches between the page/layout and generateMetadata', async () => {
@@ -1661,7 +1678,13 @@ function registerMetadataAndDeduplicationTests(
     })
     // end withCacheComponents
   }
+}
 
+function registerDeduplicationTests({
+  next,
+  isNextDev,
+  isNextDeploy,
+}: UseCacheTestContext) {
   it('caches a higher-order component in a "use cache" module', async () => {
     const browser = await next.browser('/hoc/foo')
     const slug = await browser.elementById('slug').text()
