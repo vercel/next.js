@@ -1,11 +1,15 @@
-import Link from 'next/link'
+import { LinkAccordion } from '../components/link-accordion'
 
 export default function Home() {
   return (
     <main>
       <h1>TSX Home</h1>
-      <Link href="/go">to go page</Link>
-      <Link href="/photo/42">to photo</Link>
+      <LinkAccordion href="/go" prefetch={false}>
+        to go page
+      </LinkAccordion>
+      <LinkAccordion href="/photo/42" prefetch={false}>
+        to photo
+      </LinkAccordion>
     </main>
   )
 }

@@ -1,5 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
+import type * as Playwright from 'playwright'
+import { createRouterAct } from 'router-act'
 
 // Native `page.go` is rejected in adapter builds (the Rust page endpoint
 // emits a build error there), and Vercel deployments build through the
@@ -92,9 +94,14 @@ describe('native-page-go', () => {
     'navigates client-side from a TSX page to a Go page, preserving layout state',
     async () => {
       await next.fetch('/go')
+      let page: Playwright.Page
       const browser = await next.browser('/', {
         pushErrorAsConsoleLog: true,
+        beforePageLoad(p: Playwright.Page) {
+          page = p
+        },
       })
+      const act = createRouterAct(page)
       await retry(async () => {
         expect(await browser.elementByCss('button').text()).toMatch(
           /count:\s*0/
@@ -107,7 +114,15 @@ describe('native-page-go', () => {
         )
       }, 30_000)
 
-      await browser.elementByCss('a[href="/go"]').click()
+      const toggle = await browser.elementByCss(
+        'input[data-link-accordion="/go"]'
+      )
+      await act(async () => {
+        await toggle.click()
+      }, 'no-requests')
+      await act(async () => {
+        await (await browser.elementByCss('a[href="/go"]')).click()
+      })
       await retry(async () => {
         expect(await browser.elementByCss('[data-go-page]').text()).toContain(
           'go-page:root'
@@ -144,15 +159,23 @@ describe('native-page-go', () => {
       expect(directHtml).not.toContain('intercepted-photo:')
 
       await next.fetch('/')
+      let page: Playwright.Page
       const browser = await next.browser('/', {
         pushErrorAsConsoleLog: true,
+        beforePageLoad(p: Playwright.Page) {
+          page = p
+        },
       })
-      await retry(async () => {
-        expect(await browser.elementByCss('a[href="/photo/42"]').text()).toBe(
-          'to photo'
-        )
-      }, 30_000)
-      await browser.elementByCss('a[href="/photo/42"]').click()
+      const act = createRouterAct(page)
+      const toggle = await browser.elementByCss(
+        'input[data-link-accordion="/photo/42"]'
+      )
+      await act(async () => {
+        await toggle.click()
+      }, 'no-requests')
+      await act(async () => {
+        await (await browser.elementByCss('a[href="/photo/42"]')).click()
+      })
       await retry(async () => {
         expect(
           await browser.elementByCss('[data-go-page="intercepted"]').text()
@@ -169,7 +192,9 @@ describe('native-page-go', () => {
         redirect: 'manual',
       })
       expect(redirect.status).toBe(307)
-      expect(redirect.headers.get('location')).toContain('/')
+      expect(
+        new URL(redirect.headers.get('location')!, next.url).pathname
+      ).toBe('/')
 
       const notFound = await next.fetch('/go?go=notfound')
       expect(notFound.status).toBe(404)
@@ -184,8 +209,11 @@ describe('native-page-go', () => {
       expect(cookie.status).toBe(200)
       const setCookie = cookie.headers.get('set-cookie') ?? ''
       expect(setCookie).toContain('go_page_set=from-go-page')
-      expect(setCookie).toContain('Max-Age=30')
-      expect(setCookie).toContain('HttpOnly')
+      const cookieAttributes = setCookie
+        .split(';')
+        .map((attribute) => attribute.trim())
+      expect(cookieAttributes).toContain('Max-Age=30')
+      expect(cookieAttributes).toContain('HttpOnly')
     },
     coldGoBuildTimeout
   )

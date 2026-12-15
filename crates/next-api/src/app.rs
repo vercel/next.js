@@ -1223,13 +1223,10 @@ pub(crate) fn go_page_endpoint(
     )
 }
 
-/// Descriptor base name for a Go page, addressed by route + parallel slot:
-/// `app<route>` for the children slot, `app<route>.<slot>` otherwise. The
-/// renderer derives the same name from the normalized pathname and the
-/// slot it is rendering (`create-component-tree.tsx`).
-fn go_page_descriptor_base(page: &AppPage, slot: &str) -> String {
-    // Intercept markers (`(.)photo`, `(..)photo`, `(...)photo`) are not part
-    // of the target route the renderer derives from the pathname.
+/// The target route of a Go page (`/photo/[id]`), with intercept markers
+/// (`(.)photo`, `(..)photo`, `(...)photo`) stripped: they are not part of
+/// the route the renderer derives from the pathname.
+fn go_page_route(page: &AppPage) -> String {
     let route = AppPath::from(page.clone())
         .iter()
         .map(|segment| {
@@ -1246,15 +1243,71 @@ fn go_page_descriptor_base(page: &AppPage, slot: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("/");
-    let route = if route.is_empty() {
+    if route.is_empty() {
         "/".to_owned()
     } else {
         format!("/{route}")
-    };
+    }
+}
+
+/// Percent-encodes like JavaScript's `encodeURIComponent` (unreserved:
+/// `A-Za-z0-9-_.!~*'()`), so Rust and Node derive identical ASCII keys.
+fn go_page_encode_key_part(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => encoded.push(byte as char),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+/// The bundle selection key for a Go page: percent-encoded `route#slot`.
+/// Route and slot are encoded separately so a route literally ending in
+/// `.modal` can never collide with a `@modal` slot on its parent route,
+/// and the key is ASCII-safe for the `x-next-go-page` header.
+fn go_page_selection_key(page: &AppPage, slot: &str) -> String {
+    format!(
+        "{}#{}",
+        go_page_encode_key_part(&go_page_route(page)),
+        go_page_encode_key_part(slot)
+    )
+}
+
+/// FNV-1a 64-bit hash, implemented identically in
+/// `create-component-tree.tsx` for descriptor naming.
+fn go_page_key_hash(key: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in key.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Descriptor base name for a Go page, addressed by route + parallel slot:
+/// `app<route>` for the children slot, `app<route>.s<hash>` otherwise,
+/// where the hash disambiguates the slot from any literal route suffix.
+/// The renderer derives the same name (`create-component-tree.tsx`).
+fn go_page_descriptor_base(page: &AppPage, slot: &str) -> String {
+    let route = go_page_route(page);
     if slot == "children" {
         format!("app{route}")
     } else {
-        format!("app{route}.{slot}")
+        let hash = go_page_key_hash(&go_page_selection_key(page, slot));
+        format!("app{route}.s{hash}")
     }
 }
 
@@ -2322,7 +2375,7 @@ async fn generate_go_package_sources(
             format!("package {package}\n"),
         ),
         GoEndpointKind::Page { page, slot } => (
-            go_page_descriptor_base(page, slot),
+            go_page_selection_key(page, slot),
             include_str!("templates/go_page_handler.go").to_owned(),
             // Pages have no HTTP method dispatch either.
             format!("package {package}\n"),
@@ -2975,7 +3028,7 @@ async fn go_pages_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBund
         let mut collected = vec![];
         collect_go_pages(&tree, "children", &mut collected);
         for (slot, path) in collected {
-            let base = go_page_descriptor_base(&naming_page, &slot);
+            let base = go_page_selection_key(&naming_page, &slot);
             if seen.insert((path.path.clone(), slot.to_string(), base.clone())) {
                 pages.push((base, path, slot, naming_page.clone()));
             }
@@ -3073,10 +3126,13 @@ async fn go_pages_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBund
         }
     };
     let root = go_packages_root(&sets.iter().map(|sources| &**sources).collect::<Vec<_>>())?;
-    let mut aliased = vec![];
+    // One dispatch entry per (route, slot); several routes can share one
+    // package (e.g. a catch-all slot page rendered by many routes), which
+    // compiles once and dispatches by selection key.
+    let mut dispatch: Vec<(String, String)> = vec![];
     let mut aliases = BTreeMap::new();
     let mut shim_files = BTreeMap::new();
-    let mut alias_owners: BTreeMap<String, &FileSystemPath> = BTreeMap::new();
+    let mut import_by_alias: BTreeMap<String, (FileSystemPath, String)> = BTreeMap::new();
     let mut duplicate_alias = false;
     for (path, base, package) in &packages {
         let directory = if package.directory == root {
@@ -3086,9 +3142,13 @@ async fn go_pages_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBund
                 .context("Go page outside module")?
         };
         let alias = go_package_alias(directory, false).package;
-        if let Some(other) = alias_owners.insert(alias.clone(), path) {
+        if let Some((existing_path, import)) = import_by_alias.get(&alias) {
+            if existing_path.path == path.path {
+                dispatch.push((base.clone(), import.clone()));
+                continue;
+            }
             duplicate_alias = true;
-            for owner in [other, path] {
+            for owner in [existing_path.clone(), path.clone()] {
                 GoRouteIssue {
                     source: None,
                     path: owner.clone(),
@@ -3096,7 +3156,7 @@ async fn go_pages_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBund
                         "Production builds compile every page.go into one executable, but {} and \
                          {} map to the same Go package path ({alias}). Rename one of the page \
                          directories.",
-                        other.parent(),
+                        existing_path.parent(),
                         path.parent()
                     )
                     .into(),
@@ -3133,7 +3193,8 @@ async fn go_pages_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBund
         {
             bail!("Go page package path {alias} was assigned twice");
         }
-        aliased.push((import, base.clone(), package));
+        import_by_alias.insert(alias.clone(), (path.clone(), import.clone()));
+        dispatch.push((base.clone(), import));
     }
     if duplicate_alias {
         return Ok(failed(page_entries, None));
@@ -3143,14 +3204,23 @@ async fn go_pages_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBund
             .into_iter()
             .map(|(path, (_, source))| (RcStr::from(path), RcStr::from(source))),
     );
-    aliased.sort_by(|(_, a, _), (_, b, _)| a.cmp(b));
+    dispatch.sort_by(|(a, _), (b, _)| a.cmp(b));
+    dispatch.dedup_by(|a, b| a.0 == b.0);
+    let mut import_indexes: BTreeMap<String, usize> = BTreeMap::new();
     let mut imports = vec![];
+    for (_base, import) in &dispatch {
+        if !import_indexes.contains_key(import) {
+            let index = imports.len();
+            imports.push(format!(
+                "\tnextpage{index} {}",
+                serde_json::to_string(&format!("{module_path}/{import}"))?
+            ));
+            import_indexes.insert(import.clone(), index);
+        }
+    }
     let mut table = vec![];
-    for (index, (import, base, _package)) in aliased.iter().enumerate() {
-        imports.push(format!(
-            "\tnextpage{index} {}",
-            serde_json::to_string(&format!("{module_path}/{import}"))?
-        ));
+    for (base, import) in &dispatch {
+        let index = import_indexes[import];
         table.push(format!(
             "\t\t{}: nextpage{index}.NextInternalGoPageHandler(),",
             serde_json::to_string(base)?

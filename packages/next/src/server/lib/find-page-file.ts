@@ -172,7 +172,13 @@ export function createValidFileMatcher(
   }
 
   function isAppLayoutPage(filePath: string) {
-    return isNativeLayout(filePath) || leafOnlyLayoutFileRegex.test(filePath)
+    // A `layout.go` is a layout only at the app root (see isNativeLayout);
+    // with `go` in pageExtensions the generic pattern would otherwise
+    // accept nested files Rust ignores.
+    if (/(?:^|[\\/])layout\.go$/.test(filePath)) {
+      return isNativeLayout(filePath)
+    }
+    return leafOnlyLayoutFileRegex.test(filePath)
   }
 
   function isAppDefaultPage(filePath: string) {

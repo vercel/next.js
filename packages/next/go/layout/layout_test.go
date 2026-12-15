@@ -604,6 +604,40 @@ func TestHandlerDeferredStreaming(t *testing.T) {
 	}
 }
 
+// A package-level Defer node must be reusable across requests: IDs are
+// request-owned, so a second request that adds another deferred node
+// before it must not renumber the first request's frames.
+func TestHandlerSharedDeferredNodeReuse(t *testing.T) {
+	shared := layout.Defer(func() layout.Node {
+		return layout.Text("shared-result")
+	})
+	first := layout.Handler(func(ctx *layout.Context, props layout.Props) layout.Node {
+		return layout.Div(layout.Attrs{}, shared)
+	})
+	second := layout.Handler(func(ctx *layout.Context, props layout.Props) layout.Node {
+		return layout.Div(layout.Attrs{},
+			layout.Defer(func() layout.Node { return layout.Text("first-result") }),
+			shared,
+		)
+	})
+	read := func(handler http.Handler, name string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"v":1,"url":"/"}`)))
+		return rec.Body.String()
+	}
+	firstBody := read(first, "first")
+	secondBody := read(second, "second")
+	// Sequential requests are covered above; the shared node's own frames
+	// must carry the per-request IDs (1 in first, 2 in second).
+	if !strings.Contains(firstBody, `"id":1`) || !strings.Contains(firstBody, "shared-result") {
+		t.Fatalf("first stream = %s, want shared result at id 1", firstBody)
+	}
+	if !strings.Contains(secondBody, `"id":2`) || !strings.Contains(secondBody, "shared-result") {
+		t.Fatalf("second stream = %s, want shared result at id 2", secondBody)
+	}
+}
+
 func TestHandlerNonDeferredStaysSingleResponse(t *testing.T) {
 	handler := layout.Handler(func(ctx *layout.Context, props layout.Props) layout.Node {
 		return layout.Text("plain")

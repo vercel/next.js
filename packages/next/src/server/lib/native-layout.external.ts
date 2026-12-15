@@ -297,9 +297,9 @@ class GoLayoutManager {
       if (this.currentByEntry.get(entry)?.worker === worker) {
         this.currentByEntry.delete(entry)
       }
-      if (this.desiredByEntry.get(entry) === executable) {
-        this.desiredByEntry.delete(entry)
-      }
+      // Do not clear desiredByEntry here: a replacement launch for the same
+      // executable may already have registered its generation, and clearing
+      // by name would strand its retries on `undefined`.
     })
     return worker
   }

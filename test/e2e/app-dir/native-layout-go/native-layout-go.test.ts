@@ -152,10 +152,13 @@ describe('native-layout-go', () => {
       await new Promise<void>((resolve, reject) => {
         httpGet(next.url + '/?go=defer', (res) => {
           res.setEncoding('utf8')
+          let buffer = ''
           res.on('data', (chunk: string) => {
+            // Markers can split across chunks; check the accumulated buffer.
+            buffer += chunk
             const now = Date.now() - started
-            if (shellAt < 0 && chunk.includes('<html')) shellAt = now
-            if (deferredAt < 0 && chunk.includes('deferred-content')) {
+            if (shellAt < 0 && buffer.includes('<html')) shellAt = now
+            if (deferredAt < 0 && buffer.includes('deferred-content')) {
               deferredAt = now
             }
           })

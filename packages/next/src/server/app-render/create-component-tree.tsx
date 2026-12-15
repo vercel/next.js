@@ -1526,27 +1526,41 @@ function applyGoCookies(
   if (!response.setCookies) return
   switch (workUnitStore.type) {
     case 'request':
-      for (const cookie of response.setCookies) {
-        workUnitStore.mutableCookies.set({
-          name: cookie.name,
-          value: cookie.value,
-          ...(cookie.path ? { path: cookie.path } : null),
-          ...(cookie.domain ? { domain: cookie.domain } : null),
-          ...(cookie.maxAge !== undefined ? { maxAge: cookie.maxAge } : null),
-          ...(cookie.expires !== undefined
-            ? { expires: new Date(cookie.expires * 1000) }
-            : null),
-          ...(cookie.httpOnly ? { httpOnly: true } : null),
-          ...(cookie.secure ? { secure: true } : null),
-          ...(cookie.sameSite
-            ? {
-                sameSite: cookie.sameSite.toLowerCase() as
-                  | 'lax'
-                  | 'strict'
-                  | 'none',
-              }
-            : null),
-        })
+      {
+        // The cookie store keys by name; dedupe identical (name, path,
+        // domain) entries keeping the last, so repeats don't collapse
+        // unrelated distinct cookies silently beyond store semantics.
+        // (Conflicting same-name/different-path cookies are rejected by the
+        // Go handler before they reach here.)
+        const byKey = new Map<string, (typeof response.setCookies)[number]>()
+        for (const cookie of response.setCookies) {
+          byKey.set(
+            `${cookie.name}\n${cookie.path ?? ''}\n${cookie.domain ?? ''}`,
+            cookie
+          )
+        }
+        for (const cookie of byKey.values()) {
+          workUnitStore.mutableCookies.set({
+            name: cookie.name,
+            value: cookie.value,
+            ...(cookie.path ? { path: cookie.path } : null),
+            ...(cookie.domain ? { domain: cookie.domain } : null),
+            ...(cookie.maxAge !== undefined ? { maxAge: cookie.maxAge } : null),
+            ...(cookie.expires !== undefined
+              ? { expires: new Date(cookie.expires * 1000) }
+              : null),
+            ...(cookie.httpOnly ? { httpOnly: true } : null),
+            ...(cookie.secure ? { secure: true } : null),
+            ...(cookie.sameSite
+              ? {
+                  sameSite: cookie.sameSite.toLowerCase() as
+                    | 'lax'
+                    | 'strict'
+                    | 'none',
+                }
+              : null),
+          })
+        }
       }
       break
     case 'prerender':
@@ -1587,7 +1601,20 @@ function goPageDescriptorEntry(
   if (!slot && pageFilePath) {
     slot = pageFilePath.match(/[\\/]@([^\\/]+)[\\/]/)?.[1]
   }
-  return `app${route}${slot ? `.${slot}` : ''}.native.json`
+  if (!slot) {
+    return `app${route}.native.json`
+  }
+  // Slot descriptors carry an FNV-1a suffix of the encoded selection key
+  // (`route#slot`, `encodeURIComponent` per part) so a literal route
+  // segment like `foo.modal` can never collide with the `@modal` slot of
+  // `/foo`. Mirrors `go_page_descriptor_base`/`go_page_selection_key`.
+  const selectionKey = `${encodeURIComponent(route)}#${encodeURIComponent(slot)}`
+  let hash = BigInt('14695981039346656037')
+  for (const byte of new TextEncoder().encode(selectionKey)) {
+    hash ^= BigInt(byte)
+    hash = (hash * BigInt('1099511628211')) & BigInt('0xffffffffffffffff')
+  }
+  return `app${route}.s${hash.toString(16).padStart(16, '0')}.native.json`
 }
 
 /**
@@ -1709,6 +1736,12 @@ function splitCssDeclarations(css: string): string[] {
   let start = 0
   for (let i = 0; i < css.length; i++) {
     const char = css[i]
+    if (!quote && char === '\\') {
+      // Escaped character outside quotes (e.g. `\;` in a custom property):
+      // never a delimiter.
+      i++
+      continue
+    }
     if (quote) {
       if (char === '\\') {
         i++

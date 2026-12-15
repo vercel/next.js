@@ -177,6 +177,10 @@ func Handler(fn LayoutFunc) http.Handler {
 			return
 		}
 		cookies := ctx.collectedCookies()
+		if conflict := conflictingCookieError(ctx); conflict != "" {
+			writeLayoutJSON(w, http.StatusInternalServerError, layoutResponse{Error: conflict})
+			return
+		}
 		if redirect != nil {
 			writeLayoutJSON(w, http.StatusOK, layoutResponse{Redirect: redirect, SetCookies: cookies})
 			return
@@ -189,50 +193,119 @@ func Handler(fn LayoutFunc) http.Handler {
 			writeLayoutJSON(w, http.StatusInternalServerError, layoutResponse{Error: "layout returned nil node"})
 			return
 		}
-		if deferred := collectDeferred(node); len(deferred) > 0 {
-			writeLayoutStream(w, r, ctx, node, cookies, deferred)
+		if tasks := cloneDeferredTasks(node); len(tasks.tasks) > 0 {
+			writeLayoutStream(w, ctx, tasks.tree, cookies, tasks.tasks)
 			return
 		}
 		writeLayoutJSON(w, http.StatusOK, layoutResponse{Node: node, SetCookies: cookies})
 	})
 }
 
-// collectDeferred assigns IDs to every deferred node in the tree, in
-// encounter order, and returns them.
-func collectDeferred(node Node) []*deferredNode {
-	var out []*deferredNode
-	var walk func(Node)
-	walk = func(current Node) {
+// deferredTask is a request-owned deferred node with its stable ID.
+type deferredTask struct {
+	id int
+	fn func() Node
+}
+
+// deferredPlaceholder stands in for a deferredTask in the streamed shell.
+type deferredPlaceholder struct{ id int }
+
+func (*deferredPlaceholder) isNode() {}
+
+func (p *deferredPlaceholder) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Type string `json:"t"`
+		ID   int    `json:"id"`
+	}{
+		Type: "deferred",
+		ID:   p.id,
+	})
+}
+
+type deferredClone struct {
+	tree  Node
+	tasks []*deferredTask
+}
+
+// cloneDeferredTasks deep-copies the tree structure, replacing every
+// deferred node with a request-owned placeholder and collecting tasks in
+// encounter order. User-owned (possibly package-level, shared) deferred
+// nodes are never mutated, so concurrent requests cannot see each other's
+// IDs.
+func cloneDeferredTasks(node Node) deferredClone {
+	var tasks []*deferredTask
+	var clone func(Node) Node
+	clone = func(current Node) Node {
 		switch typed := current.(type) {
 		case *deferredNode:
-			out = append(out, typed)
+			task := &deferredTask{id: len(tasks) + 1, fn: typed.fn}
+			tasks = append(tasks, task)
+			return &deferredPlaceholder{id: task.id}
 		case elementNode:
-			for _, child := range typed.children {
-				walk(child)
+			children := make([]Node, len(typed.children))
+			for index, child := range typed.children {
+				children[index] = clone(child)
 			}
+			return elementNode{tag: typed.tag, attrs: typed.attrs, children: children}
 		case fragmentNode:
-			for _, child := range typed.children {
-				walk(child)
+			children := make([]Node, len(typed.children))
+			for index, child := range typed.children {
+				children[index] = clone(child)
+			}
+			return fragmentNode{children: children}
+		default:
+			return current
+		}
+	}
+	return deferredClone{tree: clone(node), tasks: tasks}
+}
+
+func containsDeferred(node Node) bool {
+	switch typed := node.(type) {
+	case *deferredNode:
+		return true
+	case elementNode:
+		for _, child := range typed.children {
+			if containsDeferred(child) {
+				return true
+			}
+		}
+	case fragmentNode:
+		for _, child := range typed.children {
+			if containsDeferred(child) {
+				return true
 			}
 		}
 	}
-	walk(node)
-	for index, deferred := range out {
-		deferred.id = index + 1
-	}
-	return out
+	return false
 }
 
-// writeLayoutStream sends the shell frame, then runs each deferred node
+// conflictingCookieError reports same-name cookies set with different
+// paths/domains in one response: the browser store keys cookies by name,
+// so they would silently collapse into one Set-Cookie.
+func conflictingCookieError(ctx *Context) string {
+	if ctx == nil {
+		return ""
+	}
+	seen := make(map[string]string)
+	for _, cookie := range ctx.cookies {
+		if cookie == nil {
+			continue
+		}
+		scope := cookie.Path + "\x00" + cookie.Domain
+		if previous, ok := seen[cookie.Name]; ok && previous != scope {
+			return fmt.Sprintf("conflicting cookies named %q with different paths or domains in the same response", cookie.Name)
+		}
+		seen[cookie.Name] = scope
+	}
+	return ""
+}
+
+// writeLayoutStream sends the shell frame, then runs each deferred task
 // concurrently and streams its frame as it completes.
-func writeLayoutStream(w http.ResponseWriter, r *http.Request, ctx *Context, node Node, cookies []cookieJSON, deferred []*deferredNode) {
+func writeLayoutStream(w http.ResponseWriter, ctx *Context, node Node, cookies []cookieJSON, tasks []*deferredTask) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		// Cannot stream: resolve deferred nodes inline and answer with the
-		// single-response form (deferred placeholders replaced by results
-		// is not possible after marshaling, so run them while building a
-		// substituted tree copy is overkill — report the error frame shape
-		// instead via a plain 500).
 		writeLayoutJSON(w, http.StatusInternalServerError, layoutResponse{Error: "layout streaming requires http.Flusher"})
 		return
 	}
@@ -241,54 +314,56 @@ func writeLayoutStream(w http.ResponseWriter, r *http.Request, ctx *Context, nod
 	encoder := json.NewEncoder(w)
 	var mu sync.Mutex
 	writeFrame := func(frame layoutResponse) {
+		// Flush inside the lock: encode+flush is one frame operation, and
+		// the http writer is not safe for concurrent use outside it.
 		mu.Lock()
 		_ = encoder.Encode(frame)
-		mu.Unlock()
 		flusher.Flush()
+		mu.Unlock()
 	}
 	writeFrame(layoutResponse{Node: node, Deferred: true, SetCookies: cookies})
 	var wg sync.WaitGroup
-	for _, current := range deferred {
+	for _, task := range tasks {
 		wg.Add(1)
-		go func(node *deferredNode) {
+		go func(current *deferredTask) {
 			defer wg.Done()
-			writeFrame(runDeferred(node))
-		}(current)
+			writeFrame(runDeferred(current))
+		}(task)
 	}
 	wg.Wait()
 	writeFrame(layoutResponse{Done: true, SetCookies: ctx.collectedCookies()})
 }
 
-func runDeferred(current *deferredNode) (frame layoutResponse) {
-	frame.ID = current.id
+func runDeferred(task *deferredTask) (frame layoutResponse) {
+	frame.ID = task.id
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			switch signal := recovered.(type) {
 			case redirectSignal:
-				frame = layoutResponse{ID: current.id, Redirect: &redirectJSON{URL: signal.url, Status: signal.status}}
+				frame = layoutResponse{ID: task.id, Redirect: &redirectJSON{URL: signal.url, Status: signal.status}}
 			case *redirectSignal:
 				if signal != nil {
-					frame = layoutResponse{ID: current.id, Redirect: &redirectJSON{URL: signal.url, Status: signal.status}}
+					frame = layoutResponse{ID: task.id, Redirect: &redirectJSON{URL: signal.url, Status: signal.status}}
 				}
 			case notFoundSignal:
-				frame = layoutResponse{ID: current.id, NotFound: true}
+				frame = layoutResponse{ID: task.id, NotFound: true}
 			case *notFoundSignal:
 				if signal != nil {
-					frame = layoutResponse{ID: current.id, NotFound: true}
+					frame = layoutResponse{ID: task.id, NotFound: true}
 				}
 			default:
-				frame = layoutResponse{ID: current.id, Error: fmt.Sprintf("%v", recovered)}
+				frame = layoutResponse{ID: task.id, Error: fmt.Sprintf("%v", recovered)}
 			}
 		}
 	}()
-	node := current.fn()
+	node := task.fn()
 	if node == nil {
-		return layoutResponse{ID: current.id, Error: "deferred returned nil node"}
+		return layoutResponse{ID: task.id, Error: "deferred returned nil node"}
 	}
-	if nested := collectDeferred(node); len(nested) > 0 {
-		return layoutResponse{ID: current.id, Error: "nested deferred nodes are not supported"}
+	if containsDeferred(node) {
+		return layoutResponse{ID: task.id, Error: "nested deferred nodes are not supported"}
 	}
-	return layoutResponse{ID: current.id, Node: node}
+	return layoutResponse{ID: task.id, Node: node}
 }
 
 func writeLayoutJSON(w http.ResponseWriter, status int, response layoutResponse) {

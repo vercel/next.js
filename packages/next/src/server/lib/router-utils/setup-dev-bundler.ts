@@ -783,9 +783,9 @@ async function startWatcher(
         let pageName = absolutePathToPage(fileName, {
           dir: isAppPath ? appDir! : pagesDir!,
           extensions:
-            (fileName.endsWith('route.go') ||
-              fileName.endsWith('layout.go') ||
-              fileName.endsWith('page.go')) &&
+            (fileBase === 'route.go' ||
+              fileBase === 'layout.go' ||
+              fileBase === 'page.go') &&
             isAppPath
               ? ['go']
               : nextConfig.pageExtensions,

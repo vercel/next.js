@@ -330,24 +330,26 @@ func Fragment(children ...Node) Node {
 }
 
 // deferredNode is a subtree rendered after the shell streams: Handler
-// sends the shell tree (with this node's placeholder) first, then runs fn
-// and streams the result as a follow-up frame. IDs are assigned by Handler
-// before marshaling.
+// replaces it with a request-owned placeholder carrying the task ID, sends
+// the shell first, then runs fn and streams the result as a follow-up
+// frame. The shared node itself is never mutated, so a package-level
+// Defer node can be reused across requests.
 type deferredNode struct {
 	fn func() Node
-	id int
 }
 
 func (*deferredNode) isNode() {}
 
 // MarshalJSON encodes a deferred placeholder as {"t":"deferred","id":...}.
+// Handler replaces deferred nodes with request-owned placeholders before
+// marshaling, so the ID here is only a fallback for direct marshaling.
 func (n *deferredNode) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Type string `json:"t"`
 		ID   int    `json:"id"`
 	}{
 		Type: "deferred",
-		ID:   n.id,
+		ID:   0,
 	})
 }
 

@@ -57,12 +57,23 @@ func Layout(ctx *layout.Context, props layout.Props) layout.Node {
    "searchParams":{"x":["1"]},
    "slots":["children","modal"]}
   ```
-- Response (always JSON, `Content-Type: application/json`):
+- Response JSON (`Content-Type: application/json`), one of:
   - `200 {"node": <Node>}` — success.
   - `200 {"redirect":{"url":"/login","status":307}}` — from `layout.Redirect`.
   - `200 {"notFound":true}` — from `layout.NotFound`.
   - Any of the above may include `"setCookies":[{"name","value","path","domain","maxAge","expires" (unix seconds),"httpOnly","secure","sameSite"}]`.
+    Same-name cookies with different paths/domains are rejected (`500 {"error":…}`).
   - `500 {"error":"..."}` — panic/other error (Node surfaces as a render error).
+- **Deferred streaming:** if the tree contains `layout.Defer` nodes, the
+  response is `application/x-ndjson` instead, one JSON frame per line:
+  1. `{"node":<Node with {"t":"deferred","id":N} placeholders>,"deferred":true,"setCookies":[…]}`
+  2. one frame per deferred node as it completes:
+     `{"id":N,"node":<Node>}`, `{"id":N,"redirect":{…}}`,
+     `{"id":N,"notFound":true}`, or `{"id":N,"error":"…"}` (nested
+     deferred nodes are an error frame).
+  3. `{"done":true,"setCookies":[…]}`.
+  IDs are request-owned (a shared `Defer` node is cloned per request, never
+  mutated). Trees without deferred nodes keep the single-JSON contract.
 
 ## Node tree JSON (`<Node>`)
 
@@ -71,6 +82,7 @@ func Layout(ctx *layout.Context, props layout.Props) layout.Node {
 {"t":"text","text":"hello"}
 {"t":"fragment","children":[<Node>...]}
 {"t":"slot","name":"children"}
+{"t":"deferred","id":1}
 ```
 Attr values: string, or `true` for boolean attributes. `false`/empty-string attrs are dropped by the SDK.
 
@@ -101,10 +113,20 @@ Attr values: string, or `true` for boolean attributes. `false`/empty-string attr
 
 Same IPC and descriptor mechanics, per page: `func Page(ctx *page.Context, props page.Props) page.Node`
 in `nextjs.org/go/page` (delegates to the layout handler, slots dropped).
-Descriptor per page at `server/app<route>.native.json` (`kind: "page"`),
-emitted by the page's Html endpoint; the renderer derives the entry from
-`normalizeAppPath(pagePath)`. Params are sent decoded (TSX parity);
-search params come from the parsed query. Pages always render dynamically.
+Descriptor per page at `server/app<route>[.<slot>].native.json`
+(`kind: "page"`, plus a `route` selection key), emitted by the page's Html
+endpoint; the route is `normalizeAppPath(pagePath)` with intercept markers
+(`(.)`, `(..)`, `(...)`) stripped from segments. For non-children slots the
+descriptor suffix is `.s<FNV-1a64(selectionKey)>`, not the literal slot name
+(`foo.modal` route segment vs `@modal` slot on `/foo` would collide):
+e.g. `/go/@modal/page.go` → `server/app/go.s<hash>.native.json`, and an
+intercepted `@modal/(.)photo/[id]/page.go` renders at route `/photo/[id]`
+in slot `modal` → `server/app/photo/[id].s<hash>.native.json`.
+The selection key (bundle dispatch + `x-next-go-page` header) is
+`encodeURIComponent(route)#encodeURIComponent(slot)` — ASCII-safe and
+unambiguous. Params are sent decoded (TSX parity); search params come from
+the parsed query. Pages always render dynamically. Production builds bundle
+all pages into one `go-pages-<hash>` executable.
 
 ## Fixture (Agent 5)
 

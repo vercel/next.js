@@ -1707,25 +1707,40 @@ export async function copyTracedFiles(
         await handleTraceFiles(`${layoutDescriptor}.nft.json`)
       }
 
-      // Per-page page.go workers: descriptors live at
-      // `server/app<route>.native.json` and are likewise read by path at
-      // request time, so copy each that exists with its executable trace.
-      for (const page of appPageKeys) {
-        const entry = `app${normalizeAppPath(page)}.native.json`
-        const descriptor = path.join(distDir, 'server', entry)
-        const exists = await fs
-          .stat(descriptor)
-          .then(() => true)
-          .catch(() => false)
-        if (!exists) continue
-        for (const file of [`server/${entry}`, `server/${entry}.nft.json`]) {
+      // Per-page page.go workers: descriptors live under `server/app/`
+      // (children, parallel slots, and intercepted pages alike) and are
+      // read by path at request time, so scan for every emitted
+      // `*.native.json` descriptor and copy it with its executable trace.
+      // Deriving names from page keys would miss slot/intercept variants.
+      const nativeDescriptorFiles: string[] = []
+      const walkNativeDescriptors = async (directory: string) => {
+        const entries = await fs
+          .readdir(directory, { withFileTypes: true })
+          .catch(() => [])
+        for (const entry of entries) {
+          const fullPath = path.join(directory, entry.name)
+          if (entry.isDirectory()) {
+            await walkNativeDescriptors(fullPath)
+          } else if (entry.name.endsWith('.native.json')) {
+            nativeDescriptorFiles.push(path.relative(distDir, fullPath))
+          }
+        }
+      }
+      await walkNativeDescriptors(path.join(distDir, 'server', 'app'))
+      for (const file of nativeDescriptorFiles) {
+        const normalizedFile = file.split(path.sep).join('/')
+        const descriptor = path.join(distDir, file)
+        for (const candidate of [
+          normalizedFile,
+          `${normalizedFile}.nft.json`,
+        ]) {
           const outputFile = path.join(
             outputPath,
             path.relative(tracingRoot, distDir),
-            file
+            candidate
           )
           await fs.mkdir(path.dirname(outputFile), { recursive: true })
-          await fs.copyFile(path.join(distDir, file), outputFile)
+          await fs.copyFile(path.join(distDir, candidate), outputFile)
         }
         await handleTraceFiles(`${descriptor}.nft.json`)
       }
