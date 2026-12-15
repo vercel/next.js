@@ -314,7 +314,7 @@ If you set [`experimental.staleTimes.dynamic`](/docs/app/api-reference/config/ne
 
 1. Wrap the data or UI you want to reuse in [`use cache`](/docs/app/api-reference/directives/use-cache). Keep reads that must run at request time outside the cache scope.
 2. Set the client reuse window with [`cacheLife({ stale: … })`](/docs/app/api-reference/functions/cacheLife#stale). Choose `revalidate` and `expire` separately to match your server-side freshness requirements.
-3. Remove the global `dynamic` override from your Next.js config. In a production build, test revisits through in-app links. Review `staleTimes.static` separately if you set it.
+3. Remove the global `dynamic` override from your Next.js config. In a production build, test revisits through in-app links.
 
 ```tsx filename="app/products/page.tsx"
 import { cacheLife } from 'next/cache'
@@ -336,6 +336,8 @@ export default async function ProductsPage() {
 ```
 
 With Partial Prefetching, a stale time of at least five minutes lets the client router [reuse cached content after the first navigation](/docs/app/guides/optimizing-prefetching#wait-for-the-navigation).
+
+Keep a custom [`staleTimes.static`](/docs/app/api-reference/config/next-config-js/staleTimes) if you still need its app-wide lifetime for static and fully prefetched routes. Removing it restores the five-minute fallback, including for the [`default` cache profile](/docs/app/api-reference/functions/cacheLife#client-cache-behavior) when its `stale` value is unset.
 
 ## `fetchCache`
 
