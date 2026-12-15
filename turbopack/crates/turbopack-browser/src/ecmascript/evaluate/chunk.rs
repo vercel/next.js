@@ -11,7 +11,7 @@ use turbopack_core::{
     asset::{Asset, AssetContent},
     chunk::{
         ChunkData, ChunkingContext, ChunksData, EvaluatableAssets, MinifyType,
-        ModuleChunkItemIdExt, ModuleId,
+        ModuleChunkItemIdExt, ModuleId, OutputChunk, OutputChunkRuntimeInfo,
     },
     code_builder::{Code, CodeBuilder},
     ident::AssetIdent,
@@ -338,6 +338,17 @@ impl Asset for EcmascriptBrowserEvaluateChunk {
             ))
             .cell(),
         ))
+    }
+}
+
+/// The evaluate chunk registers itself with the runtime when it executes (see [`Self::code`]), so
+/// another entry can wait for it like for any other chunk. It contains no modules itself, so its
+/// runtime info is empty.
+#[turbo_tasks::value_impl]
+impl OutputChunk for EcmascriptBrowserEvaluateChunk {
+    #[turbo_tasks::function]
+    fn runtime_info(&self) -> Vc<OutputChunkRuntimeInfo> {
+        OutputChunkRuntimeInfo::empty()
     }
 }
 

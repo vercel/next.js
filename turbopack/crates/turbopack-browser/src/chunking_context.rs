@@ -15,8 +15,8 @@ use turbopack_core::{
         AssetSuffix, Chunk, ChunkGroupResult, ChunkItem, ChunkItemOrBatchWithAsyncModuleInfo,
         ChunkItemWithAsyncModuleInfo, ChunkLoadRetry, ChunkType, ChunkableModule, ChunkingConfig,
         ChunkingConfigs, ChunkingContext, ContentHashing, CrossOrigin, EntryChunkGroupResult,
-        EvaluatableAsset, EvaluatableAssets, HmrChunkListSource, MinifyType, SourceMapSourceType,
-        UnusedReferences, UrlBehavior, WorkerConfigurationOptions,
+        EvaluatableAsset, EvaluatableAssets, HmrChunkListSource, MinifyType, OutputChunk,
+        SourceMapSourceType, UnusedReferences, UrlBehavior, WorkerConfigurationOptions,
         availability_info::AvailabilityInfo,
         chunk_group::{MakeChunkGroupResult, make_chunk_group},
         chunk_id_strategy::ModuleIdStrategy,
@@ -565,9 +565,12 @@ impl BrowserChunkingContext {
     }
 }
 
-/// The chunks of a parent evaluated chunk group, given its [`ChunkGroupResult::assets`]: these
-/// are its directly-generated chunks, without the assets that bootstrap it (the evaluate chunk,
-/// the shared runtime chunk and the HMR chunk-list register chunk).
+/// The chunks of a parent evaluated chunk group, given its [`ChunkGroupResult::assets`]: the
+/// assets that are [`OutputChunk`]s. These are its module chunks and, when emitted, its evaluate
+/// chunk. The runtime knows when they have loaded, so an entry can wait for them: JS chunks
+/// (including the evaluate chunk) register themselves when they execute, and CSS chunks are
+/// considered loaded immediately. The other assets (the shared runtime chunk and the HMR
+/// chunk-list register chunk) never register themselves, so waiting for them would never finish.
 async fn parent_chunks(
     parent_assets: Vc<OutputAssets>,
 ) -> Result<Vec<ResolvedVc<Box<dyn OutputAsset>>>> {
@@ -575,11 +578,7 @@ async fn parent_chunks(
         .await?
         .iter()
         .copied()
-        .filter(|asset| {
-            ResolvedVc::try_downcast_type::<EcmascriptBrowserEvaluateChunk>(*asset).is_none()
-                && ResolvedVc::try_downcast_type::<EcmascriptBrowserRuntimeChunk>(*asset).is_none()
-                && ResolvedVc::try_downcast_type::<EcmascriptDevChunkList>(*asset).is_none()
-        })
+        .filter(|asset| ResolvedVc::try_sidecast::<Box<dyn OutputChunk>>(*asset).is_some())
         .collect())
 }
 
@@ -972,7 +971,7 @@ impl ChunkingContext for BrowserChunkingContext {
         // group. Used to cover RSC client reference chunks that are built separately.
         extra_chunks: Vc<OutputAssets>,
         // The assets of a parent evaluated chunk group that is loaded alongside this one. Its
-        // chunks are awaited before the entries are evaluated.
+        // chunks (see `parent_chunks`) are awaited before the entries are evaluated.
         parent_assets: Vc<OutputAssets>,
         input_availability_info: AvailabilityInfo,
     ) -> Result<Vc<ChunkGroupResult>> {
@@ -1010,12 +1009,12 @@ impl ChunkingContext for BrowserChunkingContext {
             // The evaluate chunk loads `other_assets` as `SourceType.Runtime` (without script
             // tags), and waits for all of them before evaluating the entries. So it must contain
             // only chunks that are loaded alongside the entries: the directly-generated chunks for
-            // this chunk group, and the chunks of the parent chunk group. The entries can depend
-            // on the parent's modules, since `input_availability_info` leaves them out of this
-            // chunk group, so they must not be evaluated before the parent's chunks have loaded,
-            // even if those happen to execute later. `extra_chunks` are loaded separately
-            // (already in the HTML), so excluding them here prevents the runtime from blocking on
-            // a load that will never happen.
+            // this chunk group, and the chunks of the parent chunk group (including its evaluate
+            // chunk, if emitted). The entries can depend on the parent's modules, since
+            // `input_availability_info` leaves them out of this chunk group, so they must not be
+            // evaluated before the parent's chunks have loaded, even if those happen to execute
+            // later. `extra_chunks` are loaded separately (already in the HTML), so excluding them
+            // here prevents the runtime from blocking on a load that will never happen.
             let mut other_assets: FxIndexSet<ResolvedVc<Box<dyn OutputAsset>>> =
                 parent_chunks(parent_assets).await?.into_iter().collect();
             other_assets.extend(assets.iter().copied());
