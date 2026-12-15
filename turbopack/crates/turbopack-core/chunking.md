@@ -84,7 +84,8 @@ Modules implementing the [`MergeableModule`] trait can be merged together (scope
   called with a caller-provided `this`, across all sources of exports including re-exports.
   The execution tests `scope-hoisting/namespace-member-this` (current behavior) and
   `scope-hoisting/namespace-member-this-no-hoisting` (expected behavior) cover this. The
-  user-facing note is in `docs/01-app/03-api-reference/08-turbopack.mdx`.
+  user-facing note is in
+  `docs/01-app/03-api-reference/05-config/01-next-config-js/turbopackScopeHoisting.mdx`.
 
 ## Chunk Item Creation
 
