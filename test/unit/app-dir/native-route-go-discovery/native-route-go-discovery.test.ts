@@ -67,6 +67,17 @@ describe('native route discovery', () => {
           pageType: PAGE_TYPES.APP,
         })
       ).rejects.toThrow('requires Turbopack')
+      for (const pageFilePath of ['/app/page.go', '/app/layout.go']) {
+        await expect(
+          getAppPageStaticInfo({
+            pageFilePath,
+            nextConfig: { experimental: { goRoutes: true } },
+            isDev: true,
+            page: '/route',
+            pageType: PAGE_TYPES.APP,
+          })
+        ).rejects.toThrow('requires Turbopack')
+      }
       process.env.TURBOPACK = '1'
       await expect(
         getAppPageStaticInfo({
@@ -80,6 +91,21 @@ describe('native route discovery', () => {
         type: PAGE_TYPES.APP,
         config: { dynamic: 'force-dynamic' },
       })
+      // page.go/layout.go share the Turbopack-only, force-dynamic treatment.
+      for (const pageFilePath of ['/app/page.go', '/app/layout.go']) {
+        await expect(
+          getAppPageStaticInfo({
+            pageFilePath,
+            nextConfig: { experimental: { goRoutes: true } },
+            isDev: true,
+            page: '/route',
+            pageType: PAGE_TYPES.APP,
+          })
+        ).resolves.toMatchObject({
+          type: PAGE_TYPES.APP,
+          config: { dynamic: 'force-dynamic' },
+        })
+      }
     } finally {
       if (saved === undefined) delete process.env.TURBOPACK
       else process.env.TURBOPACK = saved
