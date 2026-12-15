@@ -119,6 +119,59 @@ async function installDependencies(cwd, tmpDir) {
 }
 
 /**
+ * Check the actual install inputs after the fixture and its overrides have
+ * been written. In particular, a fixture can change pnpm's linker without
+ * declaring any extra dependencies.
+ * @param {string} starterDir
+ * @param {string} installDir
+ */
+async function matchesStarter(starterDir, installDir) {
+  const files = await fs.readdir(installDir)
+  if (
+    files.some(
+      (file) =>
+        file === 'node_modules' ||
+        file === 'pnpm-lock.yaml' ||
+        file === '.npmrc' ||
+        file.startsWith('.pnpmfile.')
+    )
+  ) {
+    return false
+  }
+
+  for (const file of ['package.json', 'pnpm-workspace.yaml']) {
+    const [starter, fixture] = await Promise.all([
+      fs.readFile(path.join(starterDir, file), 'utf8'),
+      fs.readFile(path.join(installDir, file), 'utf8'),
+    ])
+    if (starter !== fixture) return false
+  }
+  return true
+}
+
+/**
+ * Keep pnpm's relative symlinks inside the new fixture. On Linux, use
+ * hard links for package files just like pnpm does, but give each fixture
+ * its own lockfile and package manager configuration.
+ * @param {string} starterDir
+ * @param {string} installDir
+ */
+async function copyStarter(starterDir, installDir) {
+  const hardlink =
+    process.platform === 'linux' &&
+    (await fs.stat(starterDir)).dev === (await fs.stat(installDir)).dev
+  await execa('cp', [
+    hardlink ? '-al' : '-RP',
+    path.join(starterDir, 'node_modules'),
+    installDir,
+  ])
+  await fs.copyFile(
+    path.join(starterDir, 'pnpm-lock.yaml'),
+    path.join(installDir, 'pnpm-lock.yaml')
+  )
+}
+
+/**
  * Finds `fileName` in the dirs from `installDir` up to `isolationRoot`
  * (inclusive), or null if absent.
  *
@@ -325,6 +378,7 @@ async function packPackages(parentSpan) {
  * @param { ((ctx: { dependencies: { [key: string]: string } }) => string) | string | null} [param0.installCommand]
  * @param {object} [param0.packageJson]
  * @param {string} [param0.subDir]
+ * @param {string} [param0.starterDir]
  * @param {(span: import('@next/telemetry').Span, installDir: string) => Promise<void>} [param0.beforeInstall]
  * @returns {Promise<{installDir: string, pkgPaths: Map<string, string>}>}
  */
@@ -335,6 +389,7 @@ async function createNextInstall({
   installCommand = null,
   packageJson = {},
   subDir = '',
+  starterDir,
   beforeInstall,
 }) {
   const tmpDir = await fs.realpath(process.env.NEXT_TEST_DIR || os.tmpdir())
@@ -508,9 +563,23 @@ async function createNextInstall({
           .traceChild('run custom install')
           .traceAsyncFn(() => runCustomInstall(installString, installDir))
       } else {
-        await rootSpan
-          .traceChild('run generic install command', combinedDependencies)
-          .traceAsyncFn(() => installDependencies(installDir, tmpDir))
+        if (
+          starterDir &&
+          // Windows junctions point back to the original installation.
+          process.platform !== 'win32' &&
+          !subDir &&
+          !resolutions &&
+          Object.keys(packageJson).length === 0 &&
+          (await matchesStarter(starterDir, installDir))
+        ) {
+          await rootSpan
+            .traceChild('copy starter')
+            .traceAsyncFn(() => copyStarter(starterDir, installDir))
+        } else {
+          await rootSpan
+            .traceChild('run generic install command', combinedDependencies)
+            .traceAsyncFn(() => installDependencies(installDir, tmpDir))
+        }
 
         // `@next/env` is a dependency of `next`, so it only resolves to the
         // local tarball if the overrides were applied. Every generic isolated

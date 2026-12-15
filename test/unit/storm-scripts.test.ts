@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { trace } from 'next/dist/trace'
 import {
   computeStarterInputsHash,
   STARTER_INPUT_FILES,
@@ -13,6 +14,7 @@ import {
   toRepoRelativePath,
 } from '../../scripts/storm/run-tests.mjs'
 import { buildStormInvocation } from '../../scripts/storm/test.mjs'
+import { createNextInstall } from '../lib/create-next-install'
 import { nextjsReactPeerVersion } from '../lib/default-test-deps'
 
 function makeTempDir(prefix: string): string {
@@ -71,6 +73,52 @@ describe('storm starter cache invalidation', () => {
       expect(env.NEXT_TEST_NATIVE_DIR).toBe(fixture.nativeDir)
     } finally {
       fs.rmSync(fixture.root, { recursive: true, force: true })
+    }
+  })
+
+  it('reuses the installed packages only for a matching fixture', async () => {
+    const root = makeTempDir('storm-install-')
+    // Use local packages so even a fresh install needs no registry access.
+    const pkgPaths = ['next', '@next/env'].map((name) => {
+      const dir = path.join(root, name)
+      writeFile(dir, 'package.json', JSON.stringify({ name, version: '1.0.0' }))
+      return [name, `file:${dir}`]
+    })
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NEXT_TEST_DIR: root,
+      NEXT_TEST_PKG_PATHS: JSON.stringify(pkgPaths),
+    })
+    try {
+      const options = {
+        parentSpan: trace('starter'),
+        dependencies: { '@next/env': 'workspace:*' },
+      }
+      const { installDir: starterDir } = await createNextInstall(options)
+      const marker = 'node_modules/from-starter'
+      writeFile(starterDir, marker, '')
+
+      const { installDir } = await createNextInstall({ ...options, starterDir })
+      expect(fs.existsSync(path.join(installDir, marker))).toBe(
+        process.platform !== 'win32'
+      )
+      // A dereferenced link or one pointing back to the starter would
+      // change where Next resolves its own dependencies.
+      const relativeNextPath = (dir: string) =>
+        path.relative(dir, fs.realpathSync(path.join(dir, 'node_modules/next')))
+      expect(relativeNextPath(installDir)).toBe(relativeNextPath(starterDir))
+
+      const custom = await createNextInstall({
+        ...options,
+        starterDir,
+        beforeInstall: async (_, dir) => {
+          writeFile(dir, 'pnpm-workspace.yaml', 'nodeLinker: hoisted\n')
+        },
+      })
+      expect(fs.existsSync(path.join(custom.installDir, marker))).toBe(false)
+    } finally {
+      env.restore()
+      fs.rmSync(root, { recursive: true, force: true })
     }
   })
 

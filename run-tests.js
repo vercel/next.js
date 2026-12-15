@@ -158,7 +158,7 @@ class TestProfile {
   }
 }
 
-const { nextjsReactPeerVersion } = require('./test/lib/default-test-deps')
+const { getDefaultTestDependencies } = require('./test/lib/default-test-deps')
 
 let argv = require('yargs/yargs')(process.argv.slice(2))
   .string('type')
@@ -1232,14 +1232,9 @@ ${ENDGROUP}`)
       console.log(`${ENDGROUP}`)
     } else {
       console.log(`${GROUP}Creating shared Next.js install`)
-      const reactVersion =
-        process.env.NEXT_TEST_REACT_VERSION || nextjsReactPeerVersion
       const { installDir, pkgPaths } = await createNextInstall({
         parentSpan: mockTrace(),
-        dependencies: {
-          react: reactVersion,
-          'react-dom': reactVersion,
-        },
+        dependencies: getDefaultTestDependencies(),
       })
 
       const serializedPkgPaths = []
