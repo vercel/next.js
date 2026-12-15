@@ -152,21 +152,21 @@ describe('Config Experimental Warning', () => {
       })
     })
 
-    // TODO: the incremental option has been removed, update to another string feature
-    describe.skip('config with ppr incremental', () => {
+    describe('config with proxyPrefetch strict', () => {
       const { next } = nextTestSetup({
         files: __dirname,
         nextConfig: {
           experimental: {
-            ppr: 'incremental',
+            proxyPrefetch: 'strict',
           },
         },
       })
 
       it('should show the configured value for string features', async () => {
+        await next.fetch('/')
         const output = stripAnsi(next.cliOutput)
         expect(output).toMatch(experimentalHeader)
-        expect(output).toMatch(' · ppr: "incremental"')
+        expect(output).toMatch(' · proxyPrefetch: "strict"')
       })
     })
 
