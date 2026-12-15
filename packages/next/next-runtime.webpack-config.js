@@ -30,8 +30,8 @@ const pagesExternals = [
 
 const appExternals = []
 
-// The Flight shims that pick the Turbopack or webpack bindings at runtime (see
-// `flight-select/load-sidecar.js`).
+// The Flight shims that load the Turbopack or webpack bindings from a sidecar
+// file (see `flight-select/load-sidecar.js` and `flight-select/sidecars.js`).
 const flightShim = (entry) =>
   `next/dist/server/route-modules/app-page/vendored/flight-select/${entry}.node.js`
 
@@ -51,8 +51,8 @@ function makeAppAliases({ experimental }) {
     'react-dom/static$': `next/dist/compiled/react-dom${reactChannel}/static.node`,
     // The same runtime bundle serves Turbopack and webpack builds, so the React
     // Flight bindings are not bundled. Both packages resolve to shims that load
-    // the matching bindings from a sidecar file at runtime (see
-    // `makeFlightSidecarConfig`).
+    // the bindings from the sidecar files that the caller of the runtime
+    // bundle selects (see `makeFlightSidecarConfig`).
     'react-server-dom-turbopack/client$': flightShim('client'),
     'react-server-dom-turbopack/server$': flightShim('server'),
     'react-server-dom-turbopack/server.node$': flightShim('server'),
@@ -169,9 +169,12 @@ const runtimeBundleTest = /\.runtime\.(dev|prod)\.js$/
 
 // The React Flight bindings (`react-server-dom-{turbopack,webpack}`) are built
 // as sidecar files next to the runtime bundles. A sidecar exports
-// `function (require) {}`: the runtime bundle loads only the sidecar for the
+// `function (require) {}`: the runtime bundle calls only the sidecar for the
 // active bundler and passes a `require` that provides its own `react` /
-// `react-dom` instances for the calling layer (see
+// `react-dom` instances for the calling layer. The runtime bundle doesn't
+// reference the sidecar files itself: `app-page/module.compiled.js` passes
+// loaders for the active bundler's sidecars to its factory, so file tracing
+// only sees those (see
 // `src/server/route-modules/app-page/vendored/flight-select/`).
 const flightSidecarDir = path.join(
   __dirname,
@@ -505,15 +508,25 @@ module.exports = ({ dev, bundleType, experimental, ...rest }) => {
         'process.env.NEXT_RUNTIME': JSON.stringify('nodejs'),
         ...bundlerDefines,
       }),
-      // `module.exports = factory(isTurbopack)`, memoized per bundler so each
-      // bundler gets its own module instances, like separate files would.
+      // `module.exports = factory(isTurbopack, flightSidecars)`, memoized per
+      // bundler so each bundler gets its own module instances, like separate
+      // files would. `flightSidecars` holds the loaders of the active
+      // bundler's React Flight sidecars, read by `flight-select/sidecars.js`
+      // (only `app-page` uses them).
       ...(isRouteModuleBundle
         ? wrapEntryChunks(
-            'var __next_instances__={};module.exports=(function(__NEXT_IS_TURBOPACK__){__NEXT_IS_TURBOPACK__=!!__NEXT_IS_TURBOPACK__;if(__next_instances__[__NEXT_IS_TURBOPACK__])return __next_instances__[__NEXT_IS_TURBOPACK__];var module={exports:{}},exports=module.exports;',
+            'var __next_instances__={};module.exports=(function(__NEXT_IS_TURBOPACK__,__NEXT_FLIGHT_SIDECARS__){__NEXT_IS_TURBOPACK__=!!__NEXT_IS_TURBOPACK__;if(__next_instances__[__NEXT_IS_TURBOPACK__])return __next_instances__[__NEXT_IS_TURBOPACK__];var module={exports:{}},exports=module.exports;',
             ';return __next_instances__[__NEXT_IS_TURBOPACK__]=module.exports});',
             runtimeBundleTest
           )
         : []),
+      // The dev workers aren't loaded through `module.compiled.js`, so they
+      // select the Flight sidecars themselves.
+      bundleType === 'app-worker' &&
+        new webpack.NormalModuleReplacementPlugin(
+          /[\\/]flight-select[\\/]sidecars\.js$/,
+          'worker-sidecars.js'
+        ),
       !!process.env.ANALYZE &&
         new BundleAnalyzerPlugin({
           analyzerPort: calculateUniquePort(dev, experimental, bundleType),
