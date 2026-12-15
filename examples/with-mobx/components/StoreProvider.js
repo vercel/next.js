@@ -1,4 +1,4 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { Store } from "../store";
 
 let store;
@@ -30,7 +30,11 @@ function initializeStore(initialData = null) {
 }
 
 export function StoreProvider({ children, initialState: initialData }) {
-  const store = initializeStore(initialData);
+  const [store] = useState(() => initializeStore(initialData));
+
+  useEffect(() => {
+    store.hydrate(initialData);
+  }, [store, initialData]);
 
   return (
     <StoreContext.Provider value={store}>{children}</StoreContext.Provider>
