@@ -1,6 +1,7 @@
 'use client'
 
-import type { ReactNode } from 'react'
+import { useContext, useEffect, type ReactNode } from 'react'
+import { MetadataCommitContext } from '../../shared/lib/app-router-context.shared-runtime'
 import {
   METADATA_BOUNDARY_NAME,
   VIEWPORT_BOUNDARY_NAME,
@@ -43,6 +44,19 @@ export const OutletBoundary =
   // We use slice(0) to trick the bundler into not inlining/minifying the function
   // so it retains the name inferred from the namespace object
   NameSpace[OUTLET_BOUNDARY_NAME.slice(0) as typeof OUTLET_BOUNDARY_NAME]
+
+/**
+ * Rendered next to the metadata inside its Suspense boundary, so it commits in
+ * the same commit as the metadata tags. Its effect tells the App Router (e.g.
+ * the route announcer) that the route's `<title>` is now in the document.
+ */
+export function MetadataCommitSignal(): null {
+  const onMetadataCommit = useContext(MetadataCommitContext)
+  useEffect(() => {
+    onMetadataCommit?.()
+  }, [onMetadataCommit])
+  return null
+}
 
 export const RootLayoutBoundary =
   // We use slice(0) to trick the bundler into not inlining/minifying the function

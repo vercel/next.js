@@ -1,14 +1,17 @@
 import type { RouteTree } from './segment-cache/cache'
 import React, {
+  useCallback,
   useEffect,
   useMemo,
   useInsertionEffect,
   useDeferredValue,
+  useState,
 } from 'react'
 import {
   AppRouterContext,
   LayoutRouterContext,
   GlobalLayoutRouterContext,
+  MetadataCommitContext,
 } from '../../shared/lib/app-router-context.shared-runtime'
 import type { CacheNode } from '../../shared/lib/app-router-types'
 import type {
@@ -26,7 +29,12 @@ import {
 } from '../../shared/lib/hooks-client-context.shared-runtime'
 import { useActionQueue } from './use-action-queue'
 import { setLastCommittedTree } from './router-reducer/reducers/committed-state'
-import { AppRouterAnnouncer } from './app-router-announcer'
+import {
+  AppRouterAnnouncer,
+  createMetadataCommitTracker,
+  reportMetadataCommit,
+  type MetadataCommitTracker,
+} from './app-router-announcer'
 import { RedirectBoundary } from './redirect-boundary'
 import { unresolvedThenable } from './unresolved-thenable'
 import { removeBasePath } from '../remove-base-path'
@@ -184,8 +192,10 @@ function copyNextJsInternalHistoryState(data: any) {
 
 function Head({
   headRenderTree,
+  metadataCommits,
 }: {
   headRenderTree: RouteTree<CacheNode>
+  metadataCommits: MetadataCommitTracker
 }): React.ReactNode {
   // If the head has a `prefetchRsc`, it's the statically prefetched data. We
   // should use that on initial render instead of `rsc`. Then we'll switch to
@@ -196,10 +206,30 @@ function Head({
   // If no prefetch data is available, then we go straight to rendering `head`.
   const resolvedPrefetchRsc = prefetchHead !== null ? prefetchHead : head
 
+  // The metadata's `MetadataCommitSignal` calls this once the metadata of this
+  // head data has committed. The route announcer waits for it before reading
+  // `document.title`.
+  const onMetadataCommit = useCallback(
+    () => reportMetadataCommit(metadataCommits, headRenderTree),
+    [metadataCommits, headRenderTree]
+  )
+
   // We use `useDeferredValue` to handle switching between the prefetched and
   // final values. The second argument is returned on initial render, then it
   // re-renders with the first argument.
-  return useDeferredValue(head, resolvedPrefetchRsc)
+  const deferredHead = useDeferredValue(head, resolvedPrefetchRsc)
+
+  // Only the final head data reports its metadata commit. The prefetched head
+  // can be partial, so it must not stand in for the final metadata.
+  const isFinalHead = deferredHead === head
+
+  return (
+    <MetadataCommitContext.Provider
+      value={isFinalHead ? onMetadataCommit : null}
+    >
+      {deferredHead}
+    </MetadataCommitContext.Provider>
+  )
 }
 
 /**
@@ -438,6 +468,10 @@ function Router({
 
   const { root, tree, nextUrl, scrollRef, previousNextUrl } = state
 
+  // Shared by the head and the route announcer: which head data's metadata has
+  // committed to the document.
+  const [metadataCommits] = useState(createMetadataCommitTracker)
+
   // Add memoized pathParams for useParams.
   const pathParams = useMemo(() => {
     return getSelectedParams(tree)
@@ -495,7 +529,11 @@ function Router({
   // LayoutRouter's keys), or its search params change. These are the entries
   // of the head's vary path (see getHeadRequestKey).
   const head = (
-    <Head key={createHeadKey(root.head.varyPath)} headRenderTree={root.head} />
+    <Head
+      key={createHeadKey(root.head.varyPath)}
+      headRenderTree={root.head}
+      metadataCommits={metadataCommits}
+    />
   )
 
   let content = (
@@ -505,7 +543,11 @@ function Router({
           When users wrap their layout in <Suspense>, this creates the component stack pattern
           "Suspense -> RootLayoutBoundary" which dynamic-rendering.ts uses to allow dynamic rendering. */}
       <RootLayoutBoundary>{root.tree.data.rsc}</RootLayoutBoundary>
-      <AppRouterAnnouncer tree={tree} />
+      <AppRouterAnnouncer
+        tree={tree}
+        head={root.head}
+        metadataCommits={metadataCommits}
+      />
     </RedirectBoundary>
   )
 

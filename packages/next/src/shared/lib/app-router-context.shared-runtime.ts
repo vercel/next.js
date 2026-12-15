@@ -147,11 +147,21 @@ export const GlobalLayoutRouterContext = React.createContext<{
 
 export const TemplateContext = React.createContext<React.ReactNode>(null)
 
+/**
+ * Called once a route's metadata (including its `<title>`) has committed to
+ * the document. Provided by the App Router's head, consumed by
+ * `MetadataCommitSignal`, which renders inside the metadata Suspense boundary.
+ */
+export const MetadataCommitContext = React.createContext<(() => void) | null>(
+  null
+)
+
 if (process.env.NODE_ENV !== 'production') {
   AppRouterContext.displayName = 'AppRouterContext'
   LayoutRouterContext.displayName = 'LayoutRouterContext'
   GlobalLayoutRouterContext.displayName = 'GlobalLayoutRouterContext'
   TemplateContext.displayName = 'TemplateContext'
+  MetadataCommitContext.displayName = 'MetadataCommitContext'
 }
 
 export const MissingSlotContext = React.createContext<Set<string>>(new Set())

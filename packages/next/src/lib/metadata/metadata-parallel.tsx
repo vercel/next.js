@@ -18,6 +18,7 @@ import {
 } from './metadata-elements'
 import {
   MetadataBoundary,
+  MetadataCommitSignal,
   ViewportBoundary,
   OutletBoundary,
 } from '../framework/boundary-components'
@@ -132,11 +133,15 @@ export function createMetadataComponents({
     // element. Otherwise it becomes part of the document preamble and blocks
     // shell flushing instead of streaming. Metadata tags are hoisted out, so
     // this hidden wrapper remains empty.
+    // The commit signal shares the Suspense boundary, so it commits together
+    // with the metadata tags and tells the client router (e.g. the route
+    // announcer) when the route's title is in the document.
     return (
       <MetadataBoundary>
         <div hidden>
           <Suspense name="Next.Metadata">
             <Metadata />
+            <MetadataCommitSignal />
           </Suspense>
         </div>
         <MetadataBlocker />
