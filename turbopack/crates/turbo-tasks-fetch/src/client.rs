@@ -81,6 +81,35 @@ impl FetchClientConfig {
     }
 
     fn try_build_uncached_reqwest_client(&self) -> reqwest::Result<reqwest::Client> {
+        self.reqwest_client_builder()
+            .build()
+            .or_else(|err| self.build_with_bundled_roots(err))
+    }
+
+    /// Bare-bones docker images (e.g. Debian `-slim` images like `node:lts-slim`) ship no root
+    /// certs, which fails `rustls-platform-verifier` construction in `build()`. Fall back to the
+    /// bundled Mozilla roots only then: merging unconditionally would re-trust roots the OS has
+    /// removed.
+    ///
+    /// Retries on any `build()` error: reqwest doesn't expose the empty-store error as a distinct
+    /// type, and other errors aren't root-related, so the retry fails the same way.
+    #[cfg(target_os = "linux")]
+    fn build_with_bundled_roots(&self, _err: reqwest::Error) -> reqwest::Result<reqwest::Client> {
+        self.reqwest_client_builder()
+            .tls_certs_merge(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().map(|der| {
+                reqwest::Certificate::from_der(der)
+                    .expect("webpki_root_certs should parse correctly")
+            }))
+            .build()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn build_with_bundled_roots(&self, err: reqwest::Error) -> reqwest::Result<reqwest::Client> {
+        // macOS/Windows verifiers use the OS store directly; no empty-store failure to recover.
+        Err(err)
+    }
+
+    fn reqwest_client_builder(&self) -> reqwest::ClientBuilder {
         #[allow(unused_mut)]
         let mut builder = reqwest::Client::builder()
             .connect_timeout(self.connect_timeout)
@@ -100,19 +129,7 @@ impl FetchClientConfig {
         {
             builder = builder.tls_backend_native();
         }
-        #[cfg(target_os = "linux")]
-        {
-            // Add webpki_root_certs on Linux (in addition to reqwest's default
-            // `rustls-platform-verifier`), in case the user is building in a bare-bones docker
-            // image that does not contain any root certs (e.g. `oven/bun:slim`).
-            builder = builder.tls_certs_merge(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().map(
-                |der| {
-                    reqwest::Certificate::from_der(der)
-                        .expect("webpki_root_certs should parse correctly")
-                },
-            ))
-        }
-        builder.build()
+        builder
     }
 }
 
