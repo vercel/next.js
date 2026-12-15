@@ -123,20 +123,15 @@ export const config = {
 }
 ```
 
-The `source` path patterns:
+A `matcher` string or `source` pattern must start with `/` and match the entire pathname. For example, `/about` matches `/about` but not `/about/team` or `/blog/about`. To match `/about` and all its subpaths, use `/about/:path*`.
 
-1. MUST start with `/`
-2. Can include named parameters: `/about/:path` matches `/about/a` and `/about/b` but not `/about/a/c`
-3. Can have modifiers on named parameters (starting with `:`): `/about/:path*` matches `/about/a/b/c` because `*` is _zero or more_. `?` is _zero or one_ and `+` _one or more_
-4. Can use regular expression enclosed in parenthesis: `/about/(.*)` is the same as `/about/:path*`
-5. Are anchored to the start of the path: `/about` matches `/about` and `/about/team` but not `/blog/about`
+- **Named parameters** match one segment. For example, `/public/:path` matches `/public/x` but not `/public` or `/public/x/y`.
+- **Modifiers** change how many segments a named parameter matches. Use `*` for zero or more segments, `?` for zero or one, and `+` for one or more.
+- **Regular expressions** go in parentheses. `/about/(.*)` matches `/about/team` but not `/about` because the slash before `(.*)` is required.
 
 Read more details on [path-to-regexp](https://github.com/pillarjs/path-to-regexp#path-to-regexp-1) documentation.
 
-> **Good to know**:
->
-> - The `matcher` values need to be constants so they can be statically analyzed at build-time. Dynamic values such as variables will be ignored.
-> - For backward compatibility, Next.js always considers `/public` as `/public/index`. Therefore, a matcher of `/public/:path` will match.
+> **Good to know**: `matcher` values must be constants so Next.js can analyze them at build time. Next.js ignores dynamic values such as variables.
 
 ## Params
 
