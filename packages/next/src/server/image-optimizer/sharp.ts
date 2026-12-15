@@ -24,7 +24,6 @@ export function getSharp(
         'VipsForeignLoadNsgif',
         'VipsForeignLoadPng',
         'VipsForeignLoadSvg', // used by ImageResponse
-        'VipsForeignLoadTiff',
         'VipsForeignLoadWebp',
       ],
     })
