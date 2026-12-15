@@ -4,10 +4,6 @@ module.exports = function (source) {
   const options = this.getOptions()
   if (options.invalidName) {
     this.emitFile(null, source)
-  } else if (options.mutableBuffer) {
-    const content = Buffer.from([0])
-    this.emitFile('mutable.bin', content)
-    content[0] = 255
   } else if (options.duplicate) {
     this.emitFile(path.join('nested', 'asset.txt'), 'first')
     this.emitFile('/nested/asset.txt?v=1', 'middle')

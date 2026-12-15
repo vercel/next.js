@@ -60,14 +60,6 @@ describe('webpack loader emitFile IPC', () => {
     ])
   })
 
-  it('preserves late Buffer mutations', async () => {
-    const result = await run({ mutableBuffer: true })
-    expect(result.assets[0]).toEqual({
-      file: 'mutable.bin',
-      content: { binary: '/w==' },
-    })
-  })
-
   it('collects files from pitch functions', async () => {
     const result = await run({ pitch: true })
     expect(result.source).toBe('export default "pitched"')

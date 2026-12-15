@@ -229,19 +229,6 @@ interface EmittedAsset {
   content: string | { binary: string }
 }
 
-interface PendingEmittedAsset extends Omit<EmittedAsset, 'content'> {
-  content: string | Buffer
-}
-
-function serializeEmittedAsset(asset: PendingEmittedAsset): EmittedAsset {
-  return {
-    ...asset,
-    content: Buffer.isBuffer(asset.content)
-      ? { binary: asset.content.toString('base64') }
-      : asset.content,
-  }
-}
-
 const transform = (
   ipc: TransformIpc,
   content: string | { binary: string },
@@ -295,7 +282,7 @@ const transform = (
       }
       buildDependencyRequests.set(dependency, resolved)
     }
-    const emittedAssets = new Map<string, PendingEmittedAsset>()
+    const emittedAssets = new Map<string, EmittedAsset>()
 
     const logs: Array<{
       time: number
@@ -332,7 +319,12 @@ const transform = (
               )
             }
             const file = normalizeEmittedFileName(name)
-            emittedAssets.set(file, { file, content })
+            emittedAssets.set(file, {
+              file,
+              content: Buffer.isBuffer(content)
+                ? { binary: content.toString('base64') }
+                : content,
+            })
           },
           utils: { absolutify, contextify, createHash },
           getOptions(schema?: any) {
@@ -887,7 +879,7 @@ const transform = (
         if (!result.result) return reject(new Error('No result from loaders'))
         const [source, map] = result.result
         const resolvedValue = {
-          assets: [...emittedAssets.values()].map(serializeEmittedAsset),
+          assets: [...emittedAssets.values()],
           source: Buffer.isBuffer(source)
             ? { binary: source.toString('base64') }
             : source,

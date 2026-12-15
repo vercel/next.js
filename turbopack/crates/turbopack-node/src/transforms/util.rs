@@ -38,6 +38,7 @@ pub fn loader_emitted_assets_to_files(
                 Either::Left(text) => File::from(text),
                 Either::Right(bytes) => File::from(bytes.binary),
             };
+            // TODO handle SourceMap
             Ok(EmittedFile {
                 name: asset.file,
                 origin: origin.clone(),

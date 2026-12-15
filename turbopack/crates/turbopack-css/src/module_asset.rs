@@ -375,17 +375,12 @@ impl EcmascriptChunkPlaceable for EcmascriptCssModule {
         _chunking_context: Vc<Box<dyn ChunkingContext>>,
         _module_graph: Vc<ModuleGraph>,
     ) -> Result<Vc<OutputAssetsWithReferenced>> {
-        let source = match *self
+        let source = self
             .inner(ReferenceType::Css(CssReferenceSubType::Analyze))
-            .try_into_module()
+            .module()
+            .source()
             .await?
-        {
-            Some(inner) => match *inner.source().await? {
-                Some(source) => source,
-                None => self.await?.source,
-            },
-            None => self.await?.source,
-        };
+            .context("inner CSS module should have a source")?;
         Ok(source_output_assets(*source))
     }
 }

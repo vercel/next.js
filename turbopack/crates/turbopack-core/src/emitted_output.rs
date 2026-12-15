@@ -1,7 +1,7 @@
 use anyhow::Result;
 use async_trait::async_trait;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{FxIndexMap, ResolvedVc, TryJoinIterExt, Vc};
+use turbo_tasks::{FxIndexMap, ResolvedVc, TryFlatJoinIterExt, Vc};
 use turbo_tasks_fs::{FileContent, FileSystemPath};
 
 use crate::{
@@ -64,50 +64,53 @@ pub async fn emitted_files_output_assets(
         return Ok(inner);
     };
     let location = location.await?;
-    let files = files
+    let own = files
         .iter()
-        .map(async |file| Ok((*file, file.await?)))
-        .try_join()
-        .await?;
-    let mut placed = Vec::new();
-    for (vc, file) in &files {
-        let relative = file.name.as_str();
-        if relative.is_empty()
-            || relative.ends_with('/')
-            || matches!(relative.rsplit('/').next(), Some("." | ".."))
-        {
-            emitted_file_issue(file, "names a directory rather than a file");
-            continue;
-        }
-        let Some(path) = location
-            .root
-            .join(relative)
-            .ok()
-            .filter(|path| path.is_inside_ref(&location.boundary))
-        else {
-            emitted_file_issue(file, "is outside of the output directory");
-            continue;
-        };
-        let path = if let Some((from, to)) = &location.rebase
-            && let Some(relative) = from.get_path_to(&path)
-        {
-            to.join(relative)?
-        } else {
-            path
-        };
-        placed.push((path, *vc));
-    }
-    let own = placed
-        .into_iter()
-        .map(async |(path, file)| {
-            Ok((
+        .copied()
+        .map(async |vc| {
+            let file = vc.await?;
+            let relative = file.name.as_str();
+            if relative.is_empty()
+                || relative.ends_with('/')
+                || matches!(relative.rsplit('/').next(), Some("." | ".."))
+            {
+                emitted_file_issue(
+                    file.origin.clone(),
+                    file.name.clone(),
+                    rcstr!("names a directory rather than a file"),
+                )
+                .await?;
+                return Ok(None);
+            }
+            let Some(path) = location
+                .root
+                .join(relative)
+                .ok()
+                .filter(|path| path.is_inside_ref(&location.boundary))
+            else {
+                emitted_file_issue(
+                    file.origin.clone(),
+                    file.name.clone(),
+                    rcstr!("is outside of the output directory"),
+                )
+                .await?;
+                return Ok(None);
+            };
+            let path = if let Some((from, to)) = &location.rebase
+                && let Some(relative) = from.get_path_to(&path)
+            {
+                to.join(relative)?
+            } else {
+                path
+            };
+            Ok(Some((
                 path.clone(),
                 ResolvedVc::upcast::<Box<dyn OutputAsset>>(
-                    EmittedOutputAsset::new(path, *file).to_resolved().await?,
+                    EmittedOutputAsset::new(path, *vc).to_resolved().await?,
                 ),
-            ))
+            )))
         })
-        .try_join()
+        .try_flat_join()
         .await?;
     let mut by_path = FxIndexMap::default();
     for asset in inner.all_assets().await?.iter() {
@@ -152,12 +155,13 @@ impl Asset for EmittedOutputAsset {
     }
 }
 
-fn emitted_file_issue(file: &EmittedFile, problem: &str) {
+#[turbo_tasks::function]
+fn emitted_file_issue(origin: FileSystemPath, name: RcStr, problem: RcStr) {
     EmittedFileIssue {
-        path: file.origin.clone(),
+        path: origin,
         description: format!(
             "The file {:?} emitted by a webpack loader or PostCSS plugin {problem}.",
-            file.name
+            name
         )
         .into(),
     }
