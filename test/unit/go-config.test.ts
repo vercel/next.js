@@ -197,19 +197,28 @@ describe('go-config', () => {
             getMiddlewareMatchers([config], {})
           )
           const go = getGoProxyMatcher(matchers)
+          // Every value of a repeated key is tested, and an empty value
+          // counts as absent: `has` matches when any value does, `missing`
+          // finds the key only when every value does.
           for (const [query, present, matchesValue] of [
-            [{}, false, false],
-            [{ resource: 'private' }, true, true],
-            [{ resource: 'public' }, true, false],
-            [{ resource: '' }, false, false],
-            [{ resource: ['private', 'public'] }, true, false],
-            [{ resource: ['public', 'private'] }, true, true],
-            [{ resource: ['', 'private'] }, true, true],
-            [{ resource: ['private', ''] }, true, false],
-          ] satisfies [Parameters<typeof go>[2], boolean, boolean][]) {
-            const conditionMatches = value ? matchesValue : present
-            const expected =
-              kind === 'has' ? conditionMatches : !conditionMatches
+            [{}, [false, false], [false, false]],
+            [{ resource: 'private' }, [true, true], [true, true]],
+            [{ resource: 'public' }, [true, true], [false, false]],
+            [{ resource: '' }, [false, false], [false, false]],
+            [{ resource: ['private', 'public'] }, [true, true], [true, false]],
+            [{ resource: ['public', 'private'] }, [true, true], [true, false]],
+            [{ resource: ['private', 'private'] }, [true, true], [true, true]],
+            [{ resource: ['public', 'public'] }, [true, true], [false, false]],
+            [{ resource: ['', 'private'] }, [true, false], [true, false]],
+            [{ resource: ['private', ''] }, [true, false], [true, false]],
+            [{ resource: ['', ''] }, [false, false], [false, false]],
+          ] satisfies [
+            Parameters<typeof go>[2],
+            [any: boolean, every: boolean],
+            [any: boolean, every: boolean],
+          ][]) {
+            const [any, every] = value ? matchesValue : present
+            const expected = kind === 'has' ? any : !every
             const request = new NodeNextRequest(req)
             expect(javascript('/secure', request, query)).toBe(expected)
             expect(go('/secure', request, query)).toBe(expected)
