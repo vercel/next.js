@@ -117,7 +117,7 @@ export function registerSyncIoTimeAndRandomTests(
                - [measure] If the value is for telemetry, use a timing API such as \`performance.now()\`
 
              Learn more: https://nextjs.org/docs/messages/blocking-prerender-current-time
-                 at a (app/sync-io-current-time/date/page.tsx:19:16)
+                 at DateReadingComponent (app/sync-io-current-time/date/page.tsx:19:16)
                17 | async function DateReadingComponent() {
                18 |   await new Promise((r) => process.nextTick(r))
              > 19 |   return <div>{Date()}</div>
@@ -261,7 +261,7 @@ export function registerSyncIoTimeAndRandomTests(
                - [measure] If the value is for telemetry, use a timing API such as \`performance.now()\`
 
              Learn more: https://nextjs.org/docs/messages/blocking-prerender-current-time
-                 at a (app/sync-io-current-time/date-now/page.tsx:19:21)
+                 at DateReadingComponent (app/sync-io-current-time/date-now/page.tsx:19:21)
                17 | async function DateReadingComponent() {
                18 |   await new Promise((r) => process.nextTick(r))
              > 19 |   return <div>{Date.now()}</div>
@@ -405,7 +405,7 @@ export function registerSyncIoTimeAndRandomTests(
                - [measure] If the value is for telemetry, use a timing API such as \`performance.now()\`
 
              Learn more: https://nextjs.org/docs/messages/blocking-prerender-current-time
-                 at a (app/sync-io-current-time/new-date/page.tsx:19:16)
+                 at DateReadingComponent (app/sync-io-current-time/new-date/page.tsx:19:16)
                17 | async function DateReadingComponent() {
                18 |   await new Promise((r) => process.nextTick(r))
              > 19 |   return <div>{new Date().toString()}</div>
@@ -546,7 +546,7 @@ export function registerSyncIoTimeAndRandomTests(
                - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
              Learn more: https://nextjs.org/docs/messages/blocking-prerender-random
-                 at a (app/sync-io-random/math-random/page.tsx:19:21)
+                 at SyncIOComponent (app/sync-io-random/math-random/page.tsx:19:21)
                17 | async function SyncIOComponent() {
                18 |   await new Promise((r) => process.nextTick(r))
              > 19 |   return <div>{Math.random()}</div>
@@ -688,7 +688,7 @@ export function registerSyncIoTimeAndRandomTests(
                - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
              Learn more: https://nextjs.org/docs/messages/blocking-prerender-crypto
-                 at a (app/sync-io-web-crypto/get-random-value/page.tsx:20:10)
+                 at SyncIOComponent (app/sync-io-web-crypto/get-random-value/page.tsx:20:10)
                18 |   await new Promise((r) => process.nextTick(r))
                19 |   const buffer = new Uint8Array(8)
              > 20 |   crypto.getRandomValues(buffer)
@@ -829,7 +829,7 @@ export function registerSyncIoTimeAndRandomTests(
                - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
              Learn more: https://nextjs.org/docs/messages/blocking-prerender-crypto
-                 at a (app/sync-io-web-crypto/random-uuid/page.tsx:19:23)
+                 at SyncIOComponent (app/sync-io-web-crypto/random-uuid/page.tsx:19:23)
                17 | async function SyncIOComponent() {
                18 |   await new Promise((r) => process.nextTick(r))
              > 19 |   return <div>{crypto.randomUUID()}</div>

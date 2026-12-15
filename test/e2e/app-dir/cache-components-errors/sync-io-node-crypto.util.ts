@@ -104,7 +104,7 @@ export function registerSyncIoNodeCryptoTests(
                - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
              Learn more: https://nextjs.org/docs/messages/blocking-prerender-crypto
-                 at a (app/sync-io-node-crypto/generate-key-pair-sync/page.tsx:20:24)
+                 at SyncIOComponent (app/sync-io-node-crypto/generate-key-pair-sync/page.tsx:20:24)
                18 | async function SyncIOComponent() {
                19 |   await new Promise((r) => process.nextTick(r))
              > 20 |   const first = crypto.generateKeyPairSync('rsa', keyGenOptions)
@@ -264,7 +264,7 @@ export function registerSyncIoNodeCryptoTests(
                - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
              Learn more: https://nextjs.org/docs/messages/blocking-prerender-crypto
-                 at a (app/sync-io-node-crypto/generate-key-sync/page.tsx:21:6)
+                 at SyncIOComponent (app/sync-io-node-crypto/generate-key-sync/page.tsx:21:6)
                19 |   await new Promise((r) => process.nextTick(r))
                20 |   const first = crypto
              > 21 |     .generateKeySync('hmac', {
@@ -424,7 +424,7 @@ export function registerSyncIoNodeCryptoTests(
                - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
              Learn more: https://nextjs.org/docs/messages/blocking-prerender-crypto
-                 at a (app/sync-io-node-crypto/generate-prime-sync/page.tsx:20:39)
+                 at SyncIOComponent (app/sync-io-node-crypto/generate-prime-sync/page.tsx:20:39)
                18 | async function SyncIOComponent() {
                19 |   await new Promise((r) => process.nextTick(r))
              > 20 |   const first = new Uint8Array(crypto.generatePrimeSync(128))
@@ -584,7 +584,7 @@ export function registerSyncIoNodeCryptoTests(
                - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
              Learn more: https://nextjs.org/docs/messages/blocking-prerender-crypto
-                 at a (app/sync-io-node-crypto/get-random-values/page.tsx:21:10)
+                 at SyncIOComponent (app/sync-io-node-crypto/get-random-values/page.tsx:21:10)
                19 |   await new Promise((r) => process.nextTick(r))
                20 |   const first = new Uint8Array(8)
              > 21 |   crypto.getRandomValues(first)
@@ -744,7 +744,7 @@ export function registerSyncIoNodeCryptoTests(
                - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
              Learn more: https://nextjs.org/docs/messages/blocking-prerender-crypto
-                 at a (app/sync-io-node-crypto/random-bytes/page.tsx:20:24)
+                 at SyncIOComponent (app/sync-io-node-crypto/random-bytes/page.tsx:20:24)
                18 | async function SyncIOComponent() {
                19 |   await new Promise((r) => process.nextTick(r))
              > 20 |   const first = crypto.randomBytes(8)
@@ -904,7 +904,7 @@ export function registerSyncIoNodeCryptoTests(
                - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
              Learn more: https://nextjs.org/docs/messages/blocking-prerender-crypto
-                 at a (app/sync-io-node-crypto/random-fill-sync/page.tsx:21:10)
+                 at SyncIOComponent (app/sync-io-node-crypto/random-fill-sync/page.tsx:21:10)
                19 |   await new Promise((r) => process.nextTick(r))
                20 |   const first = new Uint8Array(16)
              > 21 |   crypto.randomFillSync(first, 4, 8)
@@ -1064,7 +1064,7 @@ export function registerSyncIoNodeCryptoTests(
                - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
              Learn more: https://nextjs.org/docs/messages/blocking-prerender-crypto
-                 at a (app/sync-io-node-crypto/random-int-between/page.tsx:20:24)
+                 at SyncIOComponent (app/sync-io-node-crypto/random-int-between/page.tsx:20:24)
                18 | async function SyncIOComponent() {
                19 |   await new Promise((r) => process.nextTick(r))
              > 20 |   const first = crypto.randomInt(128, 256)
@@ -1224,7 +1224,7 @@ export function registerSyncIoNodeCryptoTests(
                - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
              Learn more: https://nextjs.org/docs/messages/blocking-prerender-crypto
-                 at a (app/sync-io-node-crypto/random-int-up-to/page.tsx:20:24)
+                 at SyncIOComponent (app/sync-io-node-crypto/random-int-up-to/page.tsx:20:24)
                18 | async function SyncIOComponent() {
                19 |   await new Promise((r) => process.nextTick(r))
              > 20 |   const first = crypto.randomInt(128)
@@ -1384,7 +1384,7 @@ export function registerSyncIoNodeCryptoTests(
                - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
              Learn more: https://nextjs.org/docs/messages/blocking-prerender-crypto
-                 at a (app/sync-io-node-crypto/random-uuid/page.tsx:20:24)
+                 at SyncIOComponent (app/sync-io-node-crypto/random-uuid/page.tsx:20:24)
                18 | async function SyncIOComponent() {
                19 |   await new Promise((r) => process.nextTick(r))
              > 20 |   const first = crypto.randomUUID()

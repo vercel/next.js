@@ -1,3 +1,4 @@
+import * as fs from 'fs'
 import * as path from 'path'
 import * as url from 'url'
 import type * as util from 'util'
@@ -88,10 +89,20 @@ function getOriginalCodeFrame(
   return codeFrameRenderer(frame, source, colors)
 }
 
-type SourceMapCache = Map<
-  string,
-  null | { map: SyncSourceMapConsumer; payload: ModernSourceMapPayload }
->
+interface SourceMapCacheEntry {
+  map: SyncSourceMapConsumer
+  payload: ModernSourceMapPayload
+  /** URL of the generated file, used to read its content for name validation. */
+  generatedURL: string
+  /**
+   * Lazily read content of the generated file.
+   * `undefined` = not read yet, `null` = could not be read.
+   */
+  generatedSource?: string | null
+}
+
+/** Cache scoped to a single stack, keyed by the frame's (generated) file. */
+type SourceMapCache = Map<string, null | SourceMapCacheEntry>
 
 // Constructing a consumer indexes the whole payload — expensive for large
 // chunk maps and previously paid per frame — so consumers are shared across
@@ -123,6 +134,273 @@ function getOrCreateSourceMapConsumer(
     consumersByURL.set(sourceMapURL, consumer)
   }
   return consumer
+}
+
+/**
+ * Names from a source map's mappings, indexed by generated line (1-based).
+ * Each line's entries are sorted by generated column (0-based).
+ */
+type NameMappingsByLine = Map<number, Array<{ column: number; name: string }>>
+
+// Building the index walks every mapping, so it's cached per payload like the
+// consumers.
+const nameMappingsByPayload = new WeakMap<
+  ModernSourceMapPayload,
+  NameMappingsByLine
+>()
+
+function addNameMappings(
+  nameMappings: NameMappingsByLine,
+  payload: ModernSourceMapPayload,
+  lineOffset0: number,
+  columnOffset0: number
+): void {
+  if ('sections' in payload) {
+    // Iterate the sections ourselves instead of using `eachMapping` on an
+    // `IndexedSourceMapConsumer`: it throws for mappings without a source
+    // (`No element indexed by null`), which Turbopack emits.
+    for (const section of payload.sections) {
+      addNameMappings(
+        nameMappings,
+        section.map,
+        lineOffset0 + section.offset.line,
+        section.offset.line === 0
+          ? columnOffset0 + section.offset.column
+          : section.offset.column
+      )
+    }
+    return
+  }
+  if (payload.names === undefined || payload.names.length === 0) {
+    return
+  }
+  // Only the mappings and names are needed to find names.
+  new SyncSourceMapConsumer({
+    // The typings expect a string, but the consumer compares it loosely.
+    version: String(payload.version),
+    sources: payload.sources,
+    names: payload.names,
+    mappings: payload.mappings,
+  }).eachMapping((mapping) => {
+    if (!mapping.name) {
+      return
+    }
+    // `generatedLine` is 1-based, offsets are 0-based.
+    const generatedLine = mapping.generatedLine + lineOffset0
+    const generatedColumn =
+      mapping.generatedLine === 1
+        ? mapping.generatedColumn + columnOffset0
+        : mapping.generatedColumn
+    let lineEntries = nameMappings.get(generatedLine)
+    if (lineEntries === undefined) {
+      lineEntries = []
+      nameMappings.set(generatedLine, lineEntries)
+    }
+    lineEntries.push({ column: generatedColumn, name: mapping.name })
+  })
+}
+
+/**
+ * Returns the mappings that carry a name, indexed by generated position.
+ *
+ * `originalPositionFor` can't be used for this: it returns the mapping at or
+ * before a position, while the name we need is at or shortly after the start
+ * of the enclosing function.
+ */
+function getNameMappings(payload: ModernSourceMapPayload): NameMappingsByLine {
+  let nameMappings = nameMappingsByPayload.get(payload)
+  if (nameMappings === undefined) {
+    nameMappings = new Map()
+    try {
+      addNameMappings(nameMappings, payload, 0, 0)
+      for (const lineEntries of nameMappings.values()) {
+        lineEntries.sort((a, b) => a.column - b.column)
+      }
+    } catch {
+      // Malformed mappings: don't deobfuscate names from this source map.
+      nameMappings.clear()
+    }
+    nameMappingsByPayload.set(payload, nameMappings)
+  }
+  return nameMappings
+}
+
+function getGeneratedSource(entry: SourceMapCacheEntry): string | null {
+  if (entry.generatedSource === undefined) {
+    entry.generatedSource = null
+    try {
+      let filePath: string | null = null
+      if (entry.generatedURL.startsWith('file://')) {
+        filePath = url.fileURLToPath(entry.generatedURL)
+      } else if (path.isAbsolute(entry.generatedURL)) {
+        filePath = entry.generatedURL
+      }
+      // Other URLs (e.g. `webpack-internal://`) can't be read from disk.
+      if (filePath !== null) {
+        entry.generatedSource = fs.readFileSync(filePath, 'utf8')
+      }
+    } catch {}
+  }
+  return entry.generatedSource
+}
+
+/** Offset of the start of the 1-based `line1` in `source`, or -1. */
+function getLineOffset(source: string, line1: number): number {
+  if (line1 < 1) {
+    return -1
+  }
+  let lineStart = 0
+  for (let currentLine = 1; currentLine < line1; currentLine++) {
+    const nextNewline = source.indexOf('\n', lineStart)
+    if (nextNewline === -1) {
+      return -1
+    }
+    lineStart = nextNewline + 1
+  }
+  return lineStart
+}
+
+// What may come between the start of a function (where V8's enclosing
+// position points) and its name, e.g. `async function ` or `static get `.
+const FUNCTION_HEAD_BEFORE_NAME =
+  /^(?:static\s+)?(?:async\s+)?(?:get\s+|set\s+)?(?:function\s*\*?\s*|\*\s*)?$/
+
+/**
+ * Whether the identifier `name` is the name of the function that starts at
+ * `functionStart`, i.e. it's at `namePosition`, only a function head (e.g.
+ * `async function `) comes before it, and it's followed by a character that
+ * can follow a function name (`(`, `=`, `:` or whitespace).
+ */
+function isFunctionNameAt(
+  source: string,
+  functionStart: number,
+  namePosition: number,
+  name: string
+): boolean {
+  if (
+    !FUNCTION_HEAD_BEFORE_NAME.test(source.slice(functionStart, namePosition))
+  ) {
+    return false
+  }
+  if (!source.startsWith(name, namePosition)) {
+    return false
+  }
+  const end = namePosition + name.length
+  return end < source.length && /[(=:\s]/.test(source[end])
+}
+
+// Upper bound for the length of the function head before the name, e.g.
+// `async function ` is 15 characters.
+const MAX_ENCLOSING_POSITION_TO_NAME_DISTANCE = 24
+
+/**
+ * Finds the original name of the function that starts at the given enclosing
+ * position, if the source map has a name mapping for it and the generated code
+ * at that mapping really is the frame's (minified) function name.
+ */
+function findOriginalFunctionName(
+  entry: SourceMapCacheEntry,
+  enclosingLine1: number,
+  enclosingColumn0: number,
+  generatedName: string
+): string | null {
+  const lineEntries = getNameMappings(entry.payload).get(enclosingLine1)
+  if (lineEntries === undefined) {
+    return null
+  }
+  // Binary search for the first name mapping at or after the enclosing position.
+  let low = 0
+  let high = lineEntries.length
+  while (low < high) {
+    const mid = (low + high) >> 1
+    if (lineEntries[mid].column < enclosingColumn0) {
+      low = mid + 1
+    } else {
+      high = mid
+    }
+  }
+  if (low === lineEntries.length) {
+    return null
+  }
+  // Without the generated code we can't tell whether a mapping is for the
+  // function's name or for something else, so don't guess.
+  const generatedSource = getGeneratedSource(entry)
+  if (generatedSource === null) {
+    return null
+  }
+  const lineOffset = getLineOffset(generatedSource, enclosingLine1)
+  if (lineOffset === -1) {
+    return null
+  }
+  // Some minifiers also map keywords such as `async` to a name, so skip
+  // mappings until one is at the function's (minified) name.
+  for (let i = low; i < lineEntries.length; i++) {
+    const candidate = lineEntries[i]
+    if (
+      candidate.column - enclosingColumn0 >=
+      MAX_ENCLOSING_POSITION_TO_NAME_DISTANCE
+    ) {
+      break
+    }
+    if (
+      isFunctionNameAt(
+        generatedSource,
+        lineOffset + enclosingColumn0,
+        lineOffset + candidate.column,
+        generatedName
+      )
+    ) {
+      return candidate.name
+    }
+  }
+  return null
+}
+
+/**
+ * Replaces the function name in a V8 method name
+ * (`[async] [new] [TypeName.]functionName[ [as alias]]`) with its original
+ * name from the source map, if one can be found.
+ */
+function deobfuscateMethodName(
+  methodName: string,
+  entry: SourceMapCacheEntry,
+  enclosingPosition: EnclosingPosition
+): string {
+  let functionStart = 0
+  let functionEnd = methodName.length
+  if (methodName.startsWith('async ')) {
+    functionStart = 'async '.length
+  }
+  if (methodName.startsWith('new ', functionStart)) {
+    functionStart += 'new '.length
+  }
+  const aliasIndex = methodName.indexOf(' [as ', functionStart)
+  if (aliasIndex !== -1) {
+    functionEnd = aliasIndex
+  }
+  const dotIndex = methodName.lastIndexOf('.', functionEnd)
+  if (dotIndex !== -1 && dotIndex >= functionStart) {
+    functionStart = dotIndex + 1
+  }
+  const generatedName = methodName.slice(functionStart, functionEnd)
+  if (generatedName === '' || generatedName === '<anonymous>') {
+    return methodName
+  }
+
+  const originalName = findOriginalFunctionName(
+    entry,
+    enclosingPosition.line1,
+    enclosingPosition.column1 - 1,
+    generatedName
+  )
+  if (originalName === null) {
+    return methodName
+  }
+  return (
+    methodName.slice(0, functionStart) +
+    originalName +
+    methodName.slice(functionEnd)
+  )
 }
 
 function frameToString(
@@ -169,14 +447,70 @@ function computeErrorName(error: Error): string {
 // `prepareUnsourcemappedStackTrace`, so they can be parsed without having to
 // guess where the message ends. Uses `Symbol.for` since this module is bundled
 // into several runtimes, and any copy may have formatted a given stack.
+//
+// It also records where each frame's enclosing function starts, which is used
+// to recover original function names from source maps.
 const STACK_FRAMES_START = Symbol.for('next.dev.stackFramesStart')
+
+/** Where the function enclosing a stack frame's position starts. */
+interface EnclosingPosition {
+  line1: number
+  column1: number
+}
+
+interface RecordedStack {
+  stack: string
+  framesStart: number
+  /**
+   * One entry per formatted frame line, in order. Absent in runtimes without
+   * the V8 enclosing position APIs, and in stacks recorded by older copies of
+   * this module.
+   */
+  enclosingPositions?: Array<EnclosingPosition | null>
+}
+
 type ErrorWithStackFramesStart = Error & {
-  [STACK_FRAMES_START]?: { stack: string; framesStart: number }
+  [STACK_FRAMES_START]?: RecordedStack
+}
+
+/**
+ * V8's `CallSite`, with the enclosing position APIs marked optional since
+ * other runtimes (e.g. Bun) don't implement them.
+ * @see https://v8.dev/docs/stack-trace-api
+ */
+interface CallSite {
+  toString(): string
+  getEnclosingLineNumber?(): number | null
+  getEnclosingColumnNumber?(): number | null
+}
+
+function getEnclosingPositions(
+  structuredStackTrace: CallSite[]
+): Array<EnclosingPosition | null> | undefined {
+  let enclosingPositions: Array<EnclosingPosition | null> | undefined
+  for (let i = 0; i < structuredStackTrace.length; i++) {
+    const callSite = structuredStackTrace[i]
+    let position: EnclosingPosition | null = null
+    try {
+      const enclosingLine1 = callSite.getEnclosingLineNumber?.()
+      const enclosingColumn1 = callSite.getEnclosingColumnNumber?.()
+      if (enclosingLine1 != null && enclosingColumn1 != null) {
+        position = { line1: enclosingLine1, column1: enclosingColumn1 }
+      }
+    } catch {
+      // Name recovery is best-effort.
+    }
+    if (position !== null && enclosingPositions === undefined) {
+      enclosingPositions = new Array(i).fill(null)
+    }
+    enclosingPositions?.push(position)
+  }
+  return enclosingPositions
 }
 
 function prepareUnsourcemappedStackTrace(
   error: Error,
-  structuredStackTrace: any[]
+  structuredStackTrace: CallSite[]
 ): string {
   const name = computeErrorName(error)
   const message = error.message || ''
@@ -185,11 +519,16 @@ function prepareUnsourcemappedStackTrace(
   for (let i = 0; i < structuredStackTrace.length; i++) {
     stack += '\n    at ' + structuredStackTrace[i].toString()
   }
+  const recorded: RecordedStack = {
+    stack,
+    framesStart,
+    enclosingPositions: getEnclosingPositions(structuredStackTrace),
+  }
   // Record where the real stack frames start
   try {
     // Non-enumerable so that it doesn't show up when inspecting the error.
     Object.defineProperty(error, STACK_FRAMES_START, {
-      value: { stack, framesStart },
+      value: recorded,
       configurable: true,
       writable: true,
     })
@@ -201,28 +540,104 @@ function prepareUnsourcemappedStackTrace(
 }
 
 /**
- * Returns the part of `error.stack` after the message, so the stack parser
- * can't mistake message lines for frames (e.g. a line starting with a URL or
- * with "webpack"/"turbopack").
+ * The recorded stack info, if `stack` is still the stack we formatted.
+ * Callers pass a single snapshot of `error.stack`, which may be a getter.
  */
-function getUnparsedStackFrames(error: Error, errorName: string): string {
-  let stack = String(error.stack)
+function getRecordedStack(
+  error: Error,
+  stack: string
+): RecordedStack | undefined {
   const recorded = (error as ErrorWithStackFramesStart)[STACK_FRAMES_START]
   // `error.stack` may have been replaced after we formatted it.
   if (recorded !== undefined && recorded.stack === stack) {
+    return recorded
+  }
+  return undefined
+}
+
+/**
+ * Returns the part of `stack` after the message, so the stack parser
+ * can't mistake message lines for frames (e.g. a line starting with a URL or
+ * with "webpack"/"turbopack").
+ */
+function getUnparsedStackFrames(
+  error: Error,
+  errorName: string,
+  stack: string,
+  recorded: RecordedStack | undefined
+): string {
+  if (recorded !== undefined) {
     return stack.slice(recorded.framesStart)
   }
+  let unparsedStack = stack
   // Errors printing by `prepareUnsourcemappedStackTrace` are `Error: <message>` so attempt to strip that prefix
-  if (stack.startsWith(errorName)) {
-    stack = stack.slice(errorName.length)
+  if (unparsedStack.startsWith(errorName)) {
+    unparsedStack = unparsedStack.slice(errorName.length)
   }
-  if (stack.startsWith(': ')) {
-    stack = stack.slice(': '.length)
+  if (unparsedStack.startsWith(': ')) {
+    unparsedStack = unparsedStack.slice(': '.length)
   }
-  if (stack.startsWith(error.message)) {
-    stack = stack.slice(error.message.length)
+  if (unparsedStack.startsWith(error.message)) {
+    unparsedStack = unparsedStack.slice(error.message.length)
   }
-  return stack
+  return unparsedStack
+}
+
+interface StackFrameWithEnclosingPosition extends StackFrame {
+  enclosingPosition?: EnclosingPosition
+}
+
+function countNewlines(text: string, start: number): number {
+  let count = 0
+  for (
+    let index = text.indexOf('\n', start);
+    index !== -1;
+    index = text.indexOf('\n', index + 1)
+  ) {
+    count++
+  }
+  return count
+}
+
+/**
+ * Parses the frames of a stack formatted by `prepareUnsourcemappedStackTrace`.
+ * Lines are parsed one by one so that each parsed frame keeps the enclosing
+ * position recorded for its line, even if the parser skips some lines.
+ */
+function parseRecordedStack(
+  unparsedStack: string,
+  recorded: RecordedStack | undefined
+): StackFrameWithEnclosingPosition[] {
+  const enclosingPositions = recorded?.enclosingPositions
+  if (recorded === undefined || enclosingPositions === undefined) {
+    return parseStack(unparsedStack)
+  }
+  const lines = unparsedStack.split('\n')
+  // Each recorded frame must be exactly one line. If a frame contained a
+  // newline (e.g. in its function name), lines don't match frames. Compare
+  // against the full recorded stack since `unparsedStack` may have been cut
+  // short, which could hide extra lines.
+  if (
+    lines[0] !== '' ||
+    countNewlines(recorded.stack, recorded.framesStart) !==
+      enclosingPositions.length
+  ) {
+    return parseStack(unparsedStack)
+  }
+  const frames: StackFrameWithEnclosingPosition[] = []
+  for (let i = 1; i < lines.length; i++) {
+    const parsed = parseStack(lines[i])
+    if (parsed.length !== 1) {
+      continue
+    }
+    const frame: StackFrameWithEnclosingPosition = parsed[0]
+    const enclosingPosition = enclosingPositions[i - 1]
+    if (enclosingPosition !== null) {
+      frame.enclosingPosition = enclosingPosition
+    }
+    frames.push(frame)
+  }
+  return frames
 }
 
 function shouldIgnoreListGeneratedFrame(file: string): boolean {
@@ -284,12 +699,13 @@ function ignoreListAnonymousStackFramesIfSandwiched(
 function getSourcemappedFrameIfPossible(
   frame: SourcemappableStackFrame,
   sourceMapCache: SourceMapCache,
-  inspectOptions: util.InspectOptions
+  inspectOptions: util.InspectOptions,
+  enclosingPosition: EnclosingPosition | undefined
 ): {
   stack: IgnorableStackFrame
   code: string | null
 } {
-  const sourceMapCacheEntry = sourceMapCache.get(frame.file)
+  let sourceMapCacheEntry = sourceMapCache.get(frame.file)
   let sourceMapConsumer: SyncSourceMapConsumer
   let sourceMapPayload: ModernSourceMapPayload
   if (sourceMapCacheEntry === undefined) {
@@ -379,10 +795,12 @@ function getSourcemappedFrameIfPossible(
       sourceMapCache.set(frame.file, null)
       return createUnsourcemappedFrame(frame)
     }
-    sourceMapCache.set(frame.file, {
+    sourceMapCacheEntry = {
       map: sourceMapConsumer,
       payload: sourceMapPayload,
-    })
+      generatedURL: sourceURL,
+    }
+    sourceMapCache.set(frame.file, sourceMapCacheEntry)
   } else if (sourceMapCacheEntry === null) {
     // We failed earlier getting the payload or consumer.
     // Just return an unsourcemapped frame.
@@ -439,14 +857,22 @@ function getSourcemappedFrameIfPossible(
     ignored = applicableSourceMap.ignoreList?.includes(sourceIndex) ?? false
   }
 
+  let methodName = frame.methodName
+    ?.replace('__WEBPACK_DEFAULT_EXPORT__', 'default')
+    ?.replace('__webpack_exports__.', '')
+  // The name the source map has at the frame's position is usually not the
+  // enclosing function's name (it's the callee or a variable at that column),
+  // so look up the name at the start of the enclosing function instead.
+  if (methodName && enclosingPosition !== undefined) {
+    methodName = deobfuscateMethodName(
+      methodName,
+      sourceMapCacheEntry,
+      enclosingPosition
+    )
+  }
+
   const originalFrame: IgnorableStackFrame = {
-    // We ignore the sourcemapped name since it won't be the correct name.
-    // The callsite will point to the column of the variable name instead of the
-    // name of the enclosing function.
-    // TODO(NDX-531): Spy on prepareStackTrace to get the enclosing line number for method name mapping.
-    methodName: frame.methodName
-      ?.replace('__WEBPACK_DEFAULT_EXPORT__', 'default')
-      ?.replace('__webpack_exports__.', ''),
+    methodName,
     file: sourcePosition.source,
     line1: sourcePosition.line,
     column1: sourcePosition.column + 1,
@@ -487,8 +913,11 @@ function parseAndSourceMap(
   // This works around cases where a 3rd party `Error.prepareStackTrace` implementation
   // doesn't implement the name computation correctly.
   const errorName = computeErrorName(error)
+  // Read `error.stack` once: it may be a getter returning different values.
+  const stack = String(error.stack)
+  const recorded = getRecordedStack(error, stack)
   // We overwrote Error.prepareStackTrace earlier so error.stack is not sourcemapped.
-  let unparsedStack = getUnparsedStackFrames(error, errorName)
+  let unparsedStack = getUnparsedStackFrames(error, errorName, stack, recorded)
 
   let idx = unparsedStack.indexOf('react_stack_bottom_frame')
   if (idx !== -1) {
@@ -504,7 +933,7 @@ function parseAndSourceMap(
     unparsedStack = unparsedStack.slice(0, idx)
   }
 
-  const unsourcemappedStack = parseStack(unparsedStack)
+  const unsourcemappedStack = parseRecordedStack(unparsedStack, recorded)
   const sourceMapCache: SourceMapCache = new Map()
 
   const sourceMappedFrames: Array<{
@@ -530,7 +959,8 @@ function parseAndSourceMap(
         // We narrowed this earlier by bailing if `frame.file` is null.
         frame as SourcemappableStackFrame,
         sourceMapCache,
-        inspectOptions
+        inspectOptions,
+        frame.enclosingPosition
       )
       sourceMappedFrames.push(sourcemappedFrame)
 
@@ -609,14 +1039,11 @@ export function findThirdPartyPackageInStack(error: Error): string | null {
   // avoid false-positive dynamic i/o warnings e.g. due to usage of `Math.random` in `source-map`.
   return workUnitAsyncStorage.exit(() => {
     const stack = error.stack
-    const recorded = (error as ErrorWithStackFramesStart)[STACK_FRAMES_START]
     // This Error is captured for attribution. Only use its frames when Next.js
     // formatted the stack without source mapping.
-    if (
-      stack === undefined ||
-      recorded === undefined ||
-      recorded.stack !== stack
-    ) {
+    const recorded =
+      stack === undefined ? undefined : getRecordedStack(error, stack)
+    if (stack === undefined || recorded === undefined) {
       return null
     }
 
@@ -635,7 +1062,9 @@ export function findThirdPartyPackageInStack(error: Error): string | null {
       const sourcemappedFrame = getSourcemappedFrameIfPossible(
         frame as SourcemappableStackFrame,
         sourceMapCache,
-        {}
+        {},
+        // Attribution only needs the file, so skip function name recovery.
+        undefined
       ).stack
       if (!sourcemappedFrame.ignored) {
         // Code the user owns triggered the error.

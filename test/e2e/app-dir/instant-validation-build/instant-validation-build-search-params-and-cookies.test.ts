@@ -23,7 +23,7 @@ runInstantValidationBuildTests(({ prerender }) => {
        "Error: Route "/search-params/invalid-undeclared-search-param" accessed searchParam "undeclared" which is not defined in the \`unstable_samples\` of \`instant\`. Add it to the sample's \`searchParams\` object, or \`{ "undeclared": null }\` if it should be absent.
            at <unknown> (app/(default)/search-params/invalid-undeclared-search-param/page.tsx:32:14)
            at a.s.d (ensure-error.ts:11:5)
-           at a (app/(default)/search-params/invalid-undeclared-search-param/page.tsx:31:15)
+           at SearchResult (app/(default)/search-params/invalid-undeclared-search-param/page.tsx:31:15)
          30 |   const sp = await searchParams
          31 |   ensureThrows(
        > 32 |     () => sp.undeclared,
@@ -60,7 +60,7 @@ runInstantValidationBuildTests(({ prerender }) => {
        "Error: Route "/search-params/invalid-undeclared-search-param-caught" accessed searchParam "undeclared" which is not defined in the \`unstable_samples\` of \`instant\`. Add it to the sample's \`searchParams\` object, or \`{ "undeclared": null }\` if it should be absent.
            at <unknown> (app/(default)/search-params/invalid-undeclared-search-param-caught/page.tsx:36:16)
            at a.s.d (ensure-error.ts:11:5)
-           at a (app/(default)/search-params/invalid-undeclared-search-param-caught/page.tsx:35:17)
+           at SearchResult (app/(default)/search-params/invalid-undeclared-search-param-caught/page.tsx:35:17)
          34 |   try {
          35 |     ensureThrows(
        > 36 |       () => sp.undeclared,
@@ -173,7 +173,7 @@ runInstantValidationBuildTests(({ prerender }) => {
        "Error: Route "/cookies/invalid-undeclared-cookie-get" accessed cookie "undeclaredCookie" which is not defined in the \`unstable_samples\` of \`instant\`. Add it to the sample's \`cookies\` array, or \`{ name: "undeclaredCookie", value: null }\` if it should be absent.
            at <unknown> (app/(default)/cookies/invalid-undeclared-cookie-get/page.tsx:26:23)
            at a.s.d (ensure-error.ts:11:5)
-           at a (app/(default)/cookies/invalid-undeclared-cookie-get/page.tsx:25:15)
+           at TestCookies (app/(default)/cookies/invalid-undeclared-cookie-get/page.tsx:25:15)
          24 |
          25 |   ensureThrows(
        > 26 |     () => cookieStore.get('undeclaredCookie'),
@@ -202,7 +202,7 @@ runInstantValidationBuildTests(({ prerender }) => {
        "Error: Route "/cookies/invalid-undeclared-cookie-get-caught" accessed cookie "undeclaredCookie" which is not defined in the \`unstable_samples\` of \`instant\`. Add it to the sample's \`cookies\` array, or \`{ name: "undeclaredCookie", value: null }\` if it should be absent.
            at <unknown> (app/(default)/cookies/invalid-undeclared-cookie-get-caught/page.tsx:28:25)
            at a.s.d (ensure-error.ts:11:5)
-           at a (app/(default)/cookies/invalid-undeclared-cookie-get-caught/page.tsx:27:17)
+           at TestCookies (app/(default)/cookies/invalid-undeclared-cookie-get-caught/page.tsx:27:17)
          26 |   try {
          27 |     ensureThrows(
        > 28 |       () => cookieStore.get('undeclaredCookie'),
@@ -231,7 +231,7 @@ runInstantValidationBuildTests(({ prerender }) => {
        "Error: Route "/cookies/invalid-undeclared-cookie-has" accessed cookie "undeclaredCookie" which is not defined in the \`unstable_samples\` of \`instant\`. Add it to the sample's \`cookies\` array, or \`{ name: "undeclaredCookie", value: null }\` if it should be absent.
            at <unknown> (app/(default)/cookies/invalid-undeclared-cookie-has/page.tsx:25:23)
            at a.s.d (ensure-error.ts:11:5)
-           at a (app/(default)/cookies/invalid-undeclared-cookie-has/page.tsx:24:15)
+           at TestCookies (app/(default)/cookies/invalid-undeclared-cookie-has/page.tsx:24:15)
          23 |   const cookieStore = await cookies()
          24 |   ensureThrows(
        > 25 |     () => cookieStore.has('undeclaredCookie'),

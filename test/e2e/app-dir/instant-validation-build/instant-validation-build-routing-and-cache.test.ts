@@ -25,7 +25,7 @@ runInstantValidationBuildTests(({ next, prerender }) => {
        "Error: Route "/params/invalid-param-not-provided/[one]/[two]" accessed param "two" which is not defined in the \`unstable_samples\` of \`instant\`. Add it to the sample's \`params\` object.
            at <unknown> (app/(default)/params/invalid-param-not-provided/[one]/[two]/page.tsx:48:24)
            at a.s.d (ensure-error.ts:11:5)
-           at a (app/(default)/params/invalid-param-not-provided/[one]/[two]/page.tsx:48:15)
+           at TestParams (app/(default)/params/invalid-param-not-provided/[one]/[two]/page.tsx:48:15)
          46 |
          47 |   // We're not allowed to access params not in the samples.
        > 48 |   ensureThrows(() => p.two)
@@ -54,7 +54,7 @@ runInstantValidationBuildTests(({ next, prerender }) => {
        "Error: Route "/params/invalid-param-not-provided-caught/[one]/[two]" accessed param "two" which is not defined in the \`unstable_samples\` of \`instant\`. Add it to the sample's \`params\` object.
            at <unknown> (app/(default)/params/invalid-param-not-provided-caught/[one]/[two]/page.tsx:46:26)
            at a.s.d (ensure-error.ts:11:5)
-           at a (app/(default)/params/invalid-param-not-provided-caught/[one]/[two]/page.tsx:46:17)
+           at TestParams (app/(default)/params/invalid-param-not-provided-caught/[one]/[two]/page.tsx:46:17)
          44 |   try {
          45 |     // We're not allowed to access params not in the samples.
        > 46 |     ensureThrows(() => p.two, \`Expected accessing an undeclared param to throw\`)

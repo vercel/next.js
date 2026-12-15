@@ -58,7 +58,7 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
              - [measure] If the value is for telemetry, use a timing API such as \`performance.now()\`
 
            Learn more: https://nextjs.org/docs/messages/blocking-prerender-current-time
-               at a (app/suspense-in-root/sync-io/sync-io-after-cookies/page.tsx:29:15)
+               at SyncIOAfterCookies (app/suspense-in-root/sync-io/sync-io-after-cookies/page.tsx:29:15)
              27 | async function SyncIOAfterCookies() {
              28 |   await cookies()
            > 29 |   return Date.now()
@@ -119,7 +119,7 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
            - [measure] If the value is for telemetry, use a timing API such as \`performance.now()\`
 
          Learn more: https://nextjs.org/docs/messages/blocking-prerender-current-time
-             at a (app/suspense-in-root/sync-io/sync-io-after-navigation/page.tsx:27:15)
+             at SyncIOAfterNavigation (app/suspense-in-root/sync-io/sync-io-after-navigation/page.tsx:27:15)
            25 | async function SyncIOAfterNavigation() {
            26 |   await navigation()
          > 27 |   return Date.now()
@@ -177,7 +177,7 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
            - [measure] If the value is for telemetry, use a timing API such as \`performance.now()\`
 
          Learn more: https://nextjs.org/docs/messages/blocking-prerender-current-time
-             at a (app/suspense-in-root/sync-io/sync-io-after-prefetch/page.tsx:27:15)
+             at SyncIOAfterPrefetch (app/suspense-in-root/sync-io/sync-io-after-prefetch/page.tsx:27:15)
            25 | async function SyncIOAfterPrefetch() {
            26 |   await prefetch()
          > 27 |   return Date.now()
@@ -246,7 +246,7 @@ export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
            - [measure] If the value is for telemetry, use a timing API such as \`performance.now()\`
 
          Learn more: https://nextjs.org/docs/messages/blocking-prerender-current-time
-             at a (app/suspense-in-root/sync-io/sync-io-after-cache-with-cookie-input/page.tsx:49:15)
+             at SyncIOAfterCache (app/suspense-in-root/sync-io/sync-io-after-cache-with-cookie-input/page.tsx:49:15)
            47 |   const cookiePromise = cookies().then((c) => c.get('testCookie')?.value ?? '')
            48 |   await cachedFn(cookiePromise)
          > 49 |   return Date.now()
