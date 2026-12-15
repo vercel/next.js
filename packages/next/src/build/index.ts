@@ -567,11 +567,11 @@ function getPagesFallbackClassification(
 export type SubresourceIntegrityManifest = Record<string, string>
 export type PreviewPropsManifest = __ApiPreviewProps
 
-// Which server reads a field of a prerender manifest route at runtime:
-// - 'minimal': needed in adapter/minimal mode and next start.
-// - 'nextStart': only needed in next start mode. Omitted with the
-//   `minimalModeOnly` adapter capability.
-type RuntimeKeyMode = 'minimal' | 'nextStart'
+// Which builds write a field of a prerender manifest route for the runtime:
+// - 'minimal': every build, as it's also read in minimal mode.
+// - 'default': only builds without the `minimalModeOnly` adapter capability,
+//   as it's only read outside of minimal mode (e.g. by `next start`).
+type RuntimeKeyMode = 'minimal' | 'default'
 
 // The keys of `Route` whose mode in `Modes` is `Mode`.
 type RuntimeKeysWithMode<
@@ -596,16 +596,16 @@ const PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS = {
   // Collecting page info: the route's ensureStatic: 'navigation' configuration.
   _isEnsureStaticPage: 'minimal',
   // Prerendering: classifies the output as static or requiring dynamic/resume work.
-  compute: 'nextStart',
+  compute: 'default',
   // Prerendering: classifies the emitted response as empty, initial, or complete.
-  response: 'nextStart',
+  response: 'default',
   // Prerendering: presence depends on whether a complete static RSC payload was emitted.
   // Only checked for existence in packages/next/src/build/templates/app-page-runtime.ts.
-  prefetchDataRoute: 'nextStart',
+  prefetchDataRoute: 'default',
   // Prerendering: collected cache lifetimes, with route-config defaults.
-  initialRevalidateSeconds: 'nextStart',
+  initialRevalidateSeconds: 'default',
   // Prerendering: collected cache expiration, with the expireTime config fallback.
-  initialExpireSeconds: 'nextStart',
+  initialExpireSeconds: 'default',
 } as const satisfies Partial<
   Record<keyof PrerenderManifestRoute, RuntimeKeyMode>
 >
@@ -624,7 +624,7 @@ export type PrerenderManifestRouteRuntime = Pick<
       RuntimeKeysWithMode<
         PrerenderManifestRoute,
         typeof PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS,
-        'nextStart'
+        'default'
       >
     >
   >
@@ -656,21 +656,21 @@ const DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS = {
   _isEnsureStaticPage: 'minimal',
   // Prerendering: shell execution requirements; collecting page info supplies the
   // static/dynamic/blocking policy for matchers without a prerendered shell.
-  compute: 'nextStart',
+  compute: 'default',
   // Prerendering: shell completeness; collecting page info supplies the classification
   // for blocking matchers without a prerendered shell and Pages Router fallbacks.
-  response: 'nextStart',
+  response: 'default',
   // Compile: currently null for App Router dynamic entries, undefined for Pages Router.
-  prefetchDataRoute: 'nextStart',
+  prefetchDataRoute: 'default',
   // Prerendering: the fallback shell's collected cache lifetime.
-  fallbackRevalidate: 'nextStart',
+  fallbackRevalidate: 'default',
   // Prerendering: the fallback shell's collected expiration, with config defaults.
-  fallbackExpire: 'nextStart',
+  fallbackExpire: 'default',
   // Collecting page info: root params left unresolved by generateStaticParams.
-  fallbackRootParams: 'nextStart',
+  fallbackRootParams: 'default',
   // Collecting page info: explicit blocking param policy, combined with the
   // final fallback mode (which can also depend on prerendering).
-  isExplicitlyBlocking: 'nextStart',
+  isExplicitlyBlocking: 'default',
 } as const satisfies Partial<
   Record<keyof DynamicPrerenderManifestRoute, RuntimeKeyMode>
 >
@@ -689,7 +689,7 @@ export type DynamicPrerenderManifestRouteRuntime = Pick<
       RuntimeKeysWithMode<
         DynamicPrerenderManifestRoute,
         typeof DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS,
-        'nextStart'
+        'default'
       >
     >
   >
@@ -5073,8 +5073,7 @@ export default async function build(
 
       // Write the per-route prerender manifests which are used by the Next.js runtime.
       // With the `minimalModeOnly` adapter capability, the build is only served
-      // in minimal mode, which never reads the fields that only `next start`
-      // needs.
+      // in minimal mode, which never reads the 'default' fields.
       const minimalModeOnly = adapterCapabilities?.minimalModeOnly === true
       const routeRuntimeKeys = getRuntimeKeys(
         PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS,
