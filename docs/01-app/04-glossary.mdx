@@ -14,7 +14,9 @@ The Next.js router introduced in version 13, built on top of React Server Compon
 
 ## App Shell
 
-A per-route prerender containing parts of a page that can be reused across links to the route. Cached content is included when its [`stale`](/docs/app/api-reference/functions/cacheLife#stale) time is at least 5 minutes, since the shell is reused for longer than shorter-lived content stays fresh. Routes that read `cookies()` or `headers()` produce one that also includes session data, cached per session on the client. Used as the default prefetch payload during client navigations, the loading state when a [per-link prefetch](/docs/app/guides/optimizing-prefetching) is not ready, and the fallback for [ISR with Cache Components](/docs/app/guides/incremental-static-regeneration-cache-components).
+A prerender shared by links to the same route. It serves as the default prefetch, the loading state while a [per-link prefetch](/docs/app/guides/optimizing-prefetching) is pending, and the fallback for [ISR with Cache Components](/docs/app/guides/incremental-static-regeneration-cache-components).
+
+The App Shell includes cached content with a [`stale`](/docs/app/api-reference/functions/cacheLife#stale) time of at least 5 minutes. It can also include data from `cookies()` and `headers()`, cached on the client for the current session.
 
 # B
 
@@ -281,9 +283,9 @@ The process of removing unused code from your JavaScript bundles during the buil
 
 ## URL data
 
-Data from a URL, such as the pathname, dynamic route params, and query parameters. In the App Router, this includes the [`params`](/docs/app/api-reference/file-conventions/page#params-optional) and [`searchParams`](/docs/app/api-reference/file-conventions/page#searchparams-optional) props and values returned by navigation hooks, including [`usePathname`](/docs/app/api-reference/functions/use-pathname), [`useParams`](/docs/app/api-reference/functions/use-params), [`useSelectedLayoutSegment`](/docs/app/api-reference/functions/use-selected-layout-segment), [`useSelectedLayoutSegments`](/docs/app/api-reference/functions/use-selected-layout-segments), and [`useSearchParams`](/docs/app/api-reference/functions/use-search-params).
+Values from a URL, such as the pathname, route params, and query parameters. The App Router exposes route and query params through the [`params`](/docs/app/api-reference/file-conventions/page#params-optional) and [`searchParams`](/docs/app/api-reference/file-conventions/page#searchparams-optional) props. Client navigation hooks can also read URL data.
 
-With [Partial Prefetching](#partial-prefetching), the shared [App Shell](#app-shell) can only include content that applies to every link to the route. With Cache Components, navigation hooks that read the pathname, params, or layout segments can resolve without Suspense when all route params are known. Search params come from the request. See [when navigation hooks require Suspense](/docs/app/guides/migrating-to-cache-components#read-url-data-in-client-components).
+With [Partial Prefetching](#partial-prefetching), links to the same route share an [App Shell](#app-shell). With Cache Components, hooks that read the pathname, route params, or selected layout segments can resolve without Suspense when prerendering a known path. See [when navigation hooks suspend during prerendering](/docs/app/guides/migrating-to-cache-components#read-url-data-in-client-components).
 
 ## `"use cache"` Directive
 

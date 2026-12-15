@@ -712,7 +712,7 @@ async function Post({ params }) {
 
 ### Read URL data in Client Components
 
-Wrap the component in `<Suspense>` if a navigation hook suspends during prerendering. [`useSearchParams`](/docs/app/api-reference/functions/use-search-params#prerendering) suspends even on static routes. [`usePathname`](/docs/app/api-reference/functions/use-pathname#cache-components), [`useParams`](/docs/app/api-reference/functions/use-params#cache-components), [`useSelectedLayoutSegment`](/docs/app/api-reference/functions/use-selected-layout-segment#cache-components), and [`useSelectedLayoutSegments`](/docs/app/api-reference/functions/use-selected-layout-segments#cache-components) suspend when a route param is unknown.
+Wrap a Client Component in `<Suspense>` if its navigation hook suspends during prerendering. [`useSearchParams`](/docs/app/api-reference/functions/use-search-params#prerendering) suspends even on static routes. Hooks that read the pathname, route params, or selected layout segments suspend when a dynamic param is unknown.
 
 ## `cookies`, `headers`, and `searchParams`
 

@@ -786,7 +786,7 @@ In this demo, the comment thread stays dynamic because readers expect the curren
 
 #### Prefetch the destination with the real request
 
-Under [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) (Next.js 16.3 and later), `<Link>` prefetches the destination's [App Shell](/docs/app/glossary#app-shell): the route output that is shared across links for the current user. In this example, the task ID varies across links to the same route, so the shared shell omits the content that depends on it. Opt the link into [per-link prefetching](/docs/app/guides/optimizing-prefetching) with `prefetch={true}` to resolve that URL data ahead of the click:
+With [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) (Next.js 16.3 and later), links to the task detail route share an [App Shell](/docs/app/glossary#app-shell) for the current user. Set `prefetch={true}` to [prefetch content for each task ID](/docs/app/guides/optimizing-prefetching) before the click:
 
 ```tsx filename="features/task/components/task-card.tsx"
 <Link href={`/task/${id}`} prefetch={true}>

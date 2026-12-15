@@ -92,7 +92,7 @@ module.exports = {
 `'partial'` loads only the App Shell, which is the route's static and cached content. Uncached dynamic data is no longer prefetched. To keep prefetching content that came down with `prefetch={true}`, work through two steps.
 
 1. Cache it with [`use cache`](/docs/app/api-reference/directives/use-cache). If the cached content can be reused across links to the route, the App Shell can include it.
-2. If it depends on URL data that varies across links to the route, it resolves outside the shared App Shell. With Partial Prefetching enabled, `prefetch={true}` opts the link into [per-link prefetching](/docs/app/guides/optimizing-prefetching), so the cached content can resolve before navigation.
+2. If the cached content varies across links to the route, set `prefetch={true}` to [prefetch it for each URL](/docs/app/guides/optimizing-prefetching) before navigation.
 
 ```jsx filename="app/dashboard/page.js"
 import { Suspense } from 'react'

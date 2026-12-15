@@ -12,7 +12,7 @@ related:
     - app/api-reference/file-conventions/route-segment-config/prefetch
 ---
 
-[Partial Prefetching](/docs/app/glossary#partial-prefetching) changes what a `<Link>` downloads for a Cache Components route. With Partial Prefetching enabled, a `<Link>` prefetches the route's [App Shell](/docs/app/glossary#app-shell): its reusable static and cached content. Next.js builds one App Shell per route and reuses it for every link to that route, rather than prefetching each link separately as it did before.
+With [Partial Prefetching](/docs/app/glossary#partial-prefetching), `<Link>` prefetches the destination's [App Shell](/docs/app/glossary#app-shell). Links to the same route share this prefetch.
 
 To prefetch more than the App Shell, a link can opt into [per-link prefetching](/docs/app/guides/optimizing-prefetching) with [`<Link prefetch={true}>`](/docs/app/api-reference/components/link#prefetch). The prefetch can then resolve cached URL-specific content that depends on `params`, `searchParams`, or the full URL.
 
@@ -266,7 +266,7 @@ export default function Page() {
 
 ### URL data
 
-When [URL data](/docs/app/glossary#url-data) varies across links to a route, content that depends on it streams in after navigation from behind its `<Suspense>` boundary. The links keep `prefetch={true}`, and [Prefetching URL data](#prefetching-url-data) covers prefetching the content ahead of the click.
+When [URL data](/docs/app/glossary#url-data) varies across links to a route, content that depends on it streams in after navigation from behind its `<Suspense>` boundary. Keep `prefetch={true}` to [prefetch that content before the click](#prefetching-url-data).
 
 ### Real-time content
 

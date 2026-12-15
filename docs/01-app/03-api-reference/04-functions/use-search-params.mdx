@@ -79,13 +79,11 @@ const searchParams = useSearchParams()
 
 ### Prerendering
 
-If a route is [prerendered](/docs/app/glossary#prerendering), calling `useSearchParams` will cause the Client Component tree up to the closest [`Suspense` boundary](/docs/app/api-reference/file-conventions/loading#examples) to be client-side rendered.
+On a [prerendered route](/docs/app/glossary#prerendering), `useSearchParams` can cause the Client Component tree up to the closest [`Suspense` boundary](/docs/app/api-reference/file-conventions/loading#examples) to render on the client. Wrap the component that reads the query so Next.js can prerender the tree above the boundary.
 
-This allows a part of the route to be prerendered while the dynamic part that uses `useSearchParams` is client-side rendered.
+With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), `useSearchParams` suspends during prerendering even on static routes and paths returned by [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params). The query comes from the request URL.
 
-With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), `useSearchParams` suspends during prerendering because the query comes from the request URL. This applies to static routes and paths returned by [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params). The boundary is client-side rendered only when the rest of the route is prerendered. If any component on the route reads request data, such as [`cookies()`](/docs/app/api-reference/functions/cookies), Next.js renders the boundary on the server at request time with the real search params. To keep a component that reads browser-only APIs, such as `sessionStorage`, out of the server render, use [`use(browser())`](/docs/app/guides/single-page-applications#rendering-components-only-in-the-browser) instead of relying on the `useSearchParams` boundary.
-
-We recommend wrapping the Client Component that uses `useSearchParams` in a `<Suspense/>` boundary. This will allow any Client Components above it to be prerendered and sent as part of initial HTML.
+Next.js renders the boundary on the client only when the rest of the route is prerendered. If the route reads request data, such as [`cookies()`](/docs/app/api-reference/functions/cookies), Next.js renders the boundary on the server at request time with the actual search params. To keep browser-only code such as `sessionStorage` out of the server render, use [`use(browser())`](/docs/app/guides/single-page-applications#rendering-components-only-in-the-browser).
 
 See [Next.js encountered URL data in a Client Component outside of Suspense](/docs/messages/blocking-prerender-client-hook) for full fix options and trade-offs.
 

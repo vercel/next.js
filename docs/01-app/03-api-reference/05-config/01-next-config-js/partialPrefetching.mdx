@@ -48,7 +48,7 @@ Leaving the option unset behaves like `false` and logs a warning when `cacheComp
 
 Before Partial Prefetching, Next.js prefetched per visible link: a page with N links to N routes produced ~N route prefetches as those links entered the viewport.
 
-With `partialPrefetching: true`, Next.js prefetches one reusable [App Shell](/docs/app/glossary#app-shell) per route instead. The App Shell contains output that can be reused across links to the route. URL-specific content, including content that depends on `params` or `searchParams`, resolves after navigation by default. App Shells are cached on the client, so links to the same route reuse one prefetch.
+With `partialPrefetching: true`, Next.js prefetches one [App Shell](/docs/app/glossary#app-shell) per route. The client caches the shell and reuses it across links to the route. URL-specific content, such as content that depends on `params` or `searchParams`, resolves after navigation by default.
 
 The pattern is similar to per-route code splitting in single-page apps: one artifact per route, shared by every link that points to it.
 
