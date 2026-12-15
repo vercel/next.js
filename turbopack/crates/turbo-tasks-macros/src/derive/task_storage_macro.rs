@@ -2182,7 +2182,6 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
     let set_name = field.prefixed_ident("set");
     let has_name = field.suffixed_ident("contains");
     let inflate_name = field.suffixed_ident("inflate");
-    let make_grouped_name = field.suffixed_ident("make_grouped");
     let iter_name = field.iter_ident();
     let len_name = field.len_ident();
     let is_empty_name = field.is_empty_ident();
@@ -2194,9 +2193,9 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
         quote! { #ref_expr.contains(item) }
     };
 
-    // Only edge sets (flat arrays that can switch to a hash table) can be inflated. Inflating
-    // doesn't change the contents, so no modification is tracked. A lazy set is found without
-    // creating it.
+    // Only edge sets (flat arrays that can switch to a hash table, or to the double hashed form)
+    // can be inflated. Inflating doesn't change the contents, so no modification is tracked. A
+    // lazy set is found without creating it.
     let edge_set_fns = if is_edge_set(field_type) {
         let inflate_body = if is_option {
             let extractor = field.lazy_extractor_closure();
@@ -2208,37 +2207,14 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
         } else {
             quote! { #mut_expr.inflate() }
         };
-        let make_grouped_fn = if is_grouped_edge_set(field_type) {
-            let make_grouped_body = if is_option {
-                let extractor = field.lazy_extractor_closure();
-                quote! {
-                    if let Some((idx, _)) = self.typed().find_lazy_ref(#extractor) {
-                        self.typed_mut().lazy_at_mut(idx, #extractor).make_grouped();
-                    }
-                }
-            } else {
-                quote! { #mut_expr.make_grouped() }
-            };
-            quote! {
-                #[doc = "Groups the set, for lookups by group. It stays grouped until it is"]
-                #[doc = "shrunk. Untracked: the contents don't change."]
-                fn #make_grouped_name(&mut self) {
-                    #check_access
-                    #make_grouped_body
-                }
-            }
-        } else {
-            quote! {}
-        };
         quote! {
-            #[doc = "Switches a large set to a hash table ahead of a run of lookups. Inserts and"]
-            #[doc = "removals do this themselves. Untracked: the contents don't change."]
+            #[doc = "Switches a large set to a hash table (or the double hashed form) ahead of a"]
+            #[doc = "run of lookups. Inserts and removals do this themselves. Untracked: the"]
+            #[doc = "contents don't change."]
             fn #inflate_name(&mut self) {
                 #check_access
                 #inflate_body
             }
-
-            #make_grouped_fn
         }
     } else {
         quote! {}

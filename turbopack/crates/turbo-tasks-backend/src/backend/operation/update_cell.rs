@@ -169,7 +169,7 @@ pub fn update_cell(
                 }
             }
             // A sparse keyed change looks up the dependents of the changed keys in the double
-            // hashed `cell_dependents_keyed` set, switching a flat set first (it stays double
+            // hashed `cell_dependents_keyed` set, inflating a flat set first (it stays double
             // hashed until it is shrunk). Other changes scan the set.
             let key_lookup = updated_key_hashes_set
                 .as_ref()
@@ -179,7 +179,9 @@ pub fn update_cell(
                     })
                 });
             if let Some(updated_key_hashes_set) = key_lookup {
-                task.cell_dependents_keyed_make_grouped();
+                // A set of at least `MIN_KEY_LOOKUP_ENTRIES` entries is larger than an array that
+                // `inflate` keeps flat, so it is double hashed after this.
+                task.cell_dependents_keyed_inflate();
                 let dependents = task
                     .cell_dependents_keyed()
                     .expect("a large set is allocated");

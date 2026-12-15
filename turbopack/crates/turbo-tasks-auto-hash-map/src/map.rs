@@ -557,6 +557,23 @@ where
     }
 }
 
+impl<K: Eq + Hash, V, H: BuildHasher, const I: usize> AutoMap<K, V, H, I> {
+    /// The bytes of the map's heap allocations: the list's buffer once it outgrows the inline
+    /// capacity `I`, or the boxed hash map and its table. Excludes heap memory owned by the
+    /// entries.
+    pub fn allocation_size(&self) -> usize {
+        match self {
+            RawAutoMap::List(list, _) => match list.capacity() {
+                capacity if capacity > I => capacity * size_of::<(K, V)>(),
+                _ => 0,
+            },
+            RawAutoMap::Map(map) => {
+                size_of::<hashbrown::HashMap<K, V, H>>() + map.allocation_size()
+            }
+        }
+    }
+}
+
 /// Converts a [`BTreeMap`](std::collections::BTreeMap). Ordered storages keep its key order.
 impl<K, V, M, L> From<std::collections::BTreeMap<K, V>> for RawAutoMap<K, V, M, L>
 where
@@ -1632,6 +1649,40 @@ mod tests {
                 );
             }
         };
+    }
+
+    #[test]
+    fn allocation_size() {
+        // Inline entries own no allocation.
+        let mut map: AutoMap<u32, u32, BuildHasherDefault<FxHasher>, 2> = AutoMap::default();
+        map.insert(1, 1);
+        map.insert(2, 2);
+        assert_eq!(map.allocation_size(), 0);
+        // A spilled list: its buffer.
+        map.insert(3, 3);
+        let RawAutoMap::List(list, _) = &map else {
+            panic!("a list")
+        };
+        assert!(list.capacity() > 2);
+        assert_eq!(
+            map.allocation_size(),
+            list.capacity() * size_of::<(u32, u32)>()
+        );
+        // A hash map: the box and the table.
+        for i in 0..100 {
+            map.insert(i, i);
+        }
+        let RawAutoMap::Map(inner) = &map else {
+            panic!("a map")
+        };
+        assert_eq!(
+            map.allocation_size(),
+            size_of::<hashbrown::HashMap<u32, u32, BuildHasherDefault<FxHasher>>>()
+                + inner.allocation_size()
+        );
+        let set: crate::AutoSet<u32> = (0..100).collect();
+        assert!(set.allocation_size() > 0);
+        assert_eq!(crate::AutoSet::<u32>::new().allocation_size(), 0);
     }
 
     #[test]

@@ -36,8 +36,10 @@ use hashbrown::{HashMap, hash_map::Entry};
 use rustc_hash::FxHasher;
 use shrink_to_fit::ShrinkToFit;
 
+#[cfg(doc)]
+use crate::EdgeSet;
 use crate::{
-    AutoSet, BackingMapStorage, EdgeSet, MAX_USEFUL_LINEAR_SCAN,
+    AutoSet, BackingMapStorage,
     edge_set::{Array, MAX_LEN, MAX_SCANNED_LEN},
     tiny_vec,
 };
@@ -93,19 +95,19 @@ impl<K: Copy + Eq + Hash, M: Copy + Eq + Hash> Groups<K, M> {
     }
 
     fn insert(&mut self, key: K, member: M) -> bool {
-        let new = if let Some(members) = self.multi.get_mut(&key) {
-            members.insert(member)
-        } else {
-            match self.singles.entry(key) {
+        let new = match self.multi.entry(key) {
+            Entry::Occupied(mut members) => members.get_mut().insert(member),
+            Entry::Vacant(multi_entry) => match self.singles.entry(key) {
                 Entry::Occupied(entry) => {
                     if *entry.get() == member {
                         false
                     } else {
+                        // The second member: the group moves from `singles` to `multi`.
                         let only = entry.remove();
                         let mut members = Members::with_capacity(2);
                         members.insert(only);
                         members.insert(member);
-                        self.multi.insert(key, members);
+                        multi_entry.insert(members);
                         true
                     }
                 }
@@ -113,35 +115,40 @@ impl<K: Copy + Eq + Hash, M: Copy + Eq + Hash> Groups<K, M> {
                     entry.insert(member);
                     true
                 }
-            }
+            },
         };
         self.len += new as usize;
         new
     }
 
     fn remove(&mut self, key: &K, member: &M) -> bool {
-        if let Some(only) = self.singles.get(key) {
-            if only != member {
-                return false;
-            }
-            self.singles.remove(key);
-        } else {
-            let Some(members) = self.multi.get_mut(key) else {
-                return false;
-            };
-            if !members.remove(member) {
-                return false;
-            }
-            match members.len() {
-                0 => {
-                    self.multi.remove(key);
+        match self.singles.entry(*key) {
+            Entry::Occupied(entry) => {
+                if entry.get() != member {
+                    return false;
                 }
-                1 => {
-                    let only = *members.iter().next().expect("one member is left");
-                    self.multi.remove(key);
-                    self.singles.insert(*key, only);
+                entry.remove();
+            }
+            Entry::Vacant(_) => {
+                let Entry::Occupied(mut entry) = self.multi.entry(*key) else {
+                    return false;
+                };
+                let members = entry.get_mut();
+                if !members.remove(member) {
+                    return false;
                 }
-                _ => {}
+                match members.len() {
+                    0 => {
+                        entry.remove();
+                    }
+                    1 => {
+                        // One member is left: the group moves from `multi` to `singles`.
+                        let only = *members.iter().next().expect("one member is left");
+                        entry.remove();
+                        self.singles.insert(*key, only);
+                    }
+                    _ => {}
+                }
             }
         }
         self.len -= 1;
@@ -290,26 +297,19 @@ impl<T: Copy + Eq + Hash, G: EdgeGroup<T>, const INLINE: usize> GroupedEdgeSet<T
         })
     }
 
-    /// Bytes this set owns on the heap. Excludes heap memory owned by the elements. An estimate
-    /// for a double hashed set: the member sets of larger groups don't report their allocations,
-    /// so a list of members is counted at its length and a hash set at its length divided by the
-    /// maximum load factor (7/8), with a control byte per bucket.
+    /// Bytes this set owns on the heap. Excludes heap memory owned by the elements.
     pub fn heap_size(&self) -> usize {
         match &self.0 {
             Repr::Flat(array) if array.capacity() > INLINE => array.capacity() * size_of::<T>(),
             Repr::Flat(_) => 0,
             Repr::DoubleHashed(groups) => {
-                let member = size_of::<G::Member>();
                 size_of::<Groups<G::Key, G::Member>>()
                     + groups.singles.allocation_size()
                     + groups.multi.allocation_size()
                     + groups
                         .multi
                         .values()
-                        .map(|members| match members.len() {
-                            len if len <= MAX_USEFUL_LINEAR_SCAN => len * member,
-                            len => len.div_ceil(7) * 8 * (member + 1),
-                        })
+                        .map(|members| members.allocation_size())
                         .sum::<usize>()
             }
         }
@@ -493,6 +493,7 @@ impl<T: Copy + Eq + Hash, G: EdgeGroup<T>, const INLINE: usize> GroupedEdgeSet<T
                 // A group that shrinks to one member stays in `multi` until `keep` can't panic
                 // anymore, so that nothing it kept is lost on unwind. A group that `keep` empties
                 // is removed right away; one that `keep` panics on still holds that element.
+                let mut left_single = false;
                 multi.retain(|&key, members| {
                     members.retain(|&member| {
                         let retained = keep(&G::join(key, member));
@@ -501,9 +502,12 @@ impl<T: Copy + Eq + Hash, G: EdgeGroup<T>, const INLINE: usize> GroupedEdgeSet<T
                         }
                         retained
                     });
+                    left_single |= members.len() == 1;
                     !members.is_empty()
                 });
-                groups.demote_singles();
+                if left_single {
+                    groups.demote_singles();
+                }
             }
         }
     }
@@ -560,11 +564,26 @@ impl<T: Copy + Eq + Hash, G: EdgeGroup<T>, const INLINE: usize> Eq
 impl<T: Copy + Eq + Hash, G: EdgeGroup<T>, const INLINE: usize> FromIterator<T>
     for GroupedEdgeSet<T, G, INLINE>
 {
-    /// Like [`EdgeSet`]'s: a flat, exactly sized set of the distinct values.
+    /// Like [`EdgeSet`]'s: a flat, exactly sized set of the distinct values. Duplicates are found
+    /// by scanning while there are at most 32 values, and with a hash set of the values after
+    /// that.
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        let set: EdgeSet<T, INLINE> = iter.into_iter().collect();
-        let mut array = Array::with_capacity(set.len());
-        array.extend(set);
+        let iter = iter.into_iter();
+        let mut array = Array::with_capacity(iter.size_hint().0);
+        let mut seen: Option<hashbrown::HashSet<T, BuildHasher>> = None;
+        for value in iter {
+            if let Some(seen) = &mut seen {
+                if seen.insert(value) {
+                    array.push(value);
+                }
+            } else if !array.contains(&value) {
+                array.push(value);
+                if array.len() > MAX_SCANNED_LEN {
+                    seen = Some(array.iter().copied().collect());
+                }
+            }
+        }
+        array.shrink_to_fit();
         Self(Repr::Flat(array))
     }
 }
@@ -884,6 +903,43 @@ mod tests {
         assert!(!small.is_grouped());
         assert_eq!(sorted(&small), [1, 2, 17]);
         assert!(small.group(&1).is_none());
+    }
+
+    #[test]
+    fn collects_distinct_values_into_an_exactly_sized_array() {
+        // Duplicates both while the values are scanned and after they are hashed, with an
+        // understated size hint.
+        let values = (0..10u32)
+            .chain(0..100)
+            .chain((0..100).rev())
+            .filter(|_| true);
+        let set: Set<0> = values.collect();
+        assert!(!set.is_grouped());
+        assert_eq!(set.len(), 100);
+        assert_eq!(sorted(&set), (0..100).collect::<Vec<_>>());
+        assert_eq!(set.heap_size(), 100 * size_of::<u32>());
+
+        let small: Set<4> = [3, 1, 3, 2, 1].into_iter().collect();
+        assert_eq!(sorted(&small), [1, 2, 3]);
+        assert_eq!(small.heap_size(), 0);
+    }
+
+    #[test]
+    fn reports_the_allocations_of_the_double_hashed_form() {
+        let mut set: Set<0> = (0..100).collect();
+        set.make_grouped();
+        let Repr::DoubleHashed(groups) = &set.0 else {
+            unreachable!()
+        };
+        let members: usize = groups.multi.values().map(|m| m.allocation_size()).sum();
+        assert!(members > 0);
+        assert_eq!(
+            set.heap_size(),
+            size_of::<Groups<u32, u32>>()
+                + groups.singles.allocation_size()
+                + groups.multi.allocation_size()
+                + members
+        );
     }
 
     #[test]
