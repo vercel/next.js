@@ -11,12 +11,29 @@ The Route Segment Config options allow you to configure the behavior of a [Page]
 | [`runtime`](/docs/app/api-reference/file-conventions/route-segment-config/runtime)                 | `'nodejs' \| 'edge' (deprecated)`                                 | `'nodejs'`                 |
 | [`preferredRegion`](/docs/app/api-reference/file-conventions/route-segment-config/preferredRegion) | `'auto' \| 'global' \| 'home' \| string \| string[] (deprecated)` | `'auto'`                   |
 | [`maxDuration`](/docs/app/api-reference/file-conventions/route-segment-config/maxDuration)         | `number`                                                          | Set by deployment platform |
+| [`unstable_dynamicStaleTime`](#unstable_dynamicstaletime)                                          | `number`                                                          | `staleTimes.dynamic`       |
 
 With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) enabled, pages and layouts also support the following option:
 
 | Option                                                                                       | Type                                                               | Default  |
 | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | -------- |
 | [`ensureStatic`](/docs/app/api-reference/file-conventions/route-segment-config/ensureStatic) | `'auto'` \| `'shell'` \| `'prefetch'` \| `'navigation'` \| `false` | `'auto'` |
+
+## `unstable_dynamicStaleTime`
+
+`unstable_dynamicStaleTime` is an unstable page export that sets how long the [Client Cache](/docs/app/glossary#client-cache) can reuse dynamic page data from a navigation. It overrides [`experimental.staleTimes.dynamic`](/docs/app/api-reference/config/next-config-js/staleTimes) for that page and works with or without [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents).
+
+Export a non-negative integer in seconds from a [page](/docs/app/api-reference/file-conventions/page) file.
+
+```js filename="app/dashboard/page.js"
+export const unstable_dynamicStaleTime = 30
+```
+
+- A value of `0` gives dynamic navigation data no reuse window. Browser back and forward navigation follows its own cache behavior.
+- When [Parallel Routes](/docs/app/api-reference/file-conventions/parallel-routes) render multiple pages in the same dynamic response, Next.js uses the shortest stale time exported by those pages.
+- A page that exports `unstable_dynamicStaleTime` must omit the [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) export.
+
+For stable, per-scope control over cached data, use [`use cache`](/docs/app/api-reference/directives/use-cache) with [`cacheLife`](/docs/app/api-reference/functions/cacheLife#stale).
 
 ## Version History
 
