@@ -3,7 +3,7 @@ use bincode::{Decode, Encode};
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{FxIndexSet, NonLocalValue, Vc, fxindexset};
+use turbo_tasks::{FxIndexSet, NonLocalValue, ReadRef, Vc, fxindexset};
 
 use super::request::{NextFontRequest, OneOrManyStrings};
 
@@ -33,13 +33,18 @@ impl NextFontGoogleOptions {
     pub async fn font_family(self: Vc<Self>) -> Result<RcStr> {
         Ok(self.await?.font_family.clone())
     }
+
+    pub fn new(options: NextFontGoogleOptions) -> Vc<NextFontGoogleOptions> {
+        // Share one allocation between the task input and the cell.
+        Self::new_inner(ReadRef::new_owned(options))
+    }
 }
 
 #[turbo_tasks::value_impl]
 impl NextFontGoogleOptions {
     #[turbo_tasks::function(skip_cell_serialization)]
-    pub fn new(options: NextFontGoogleOptions) -> Vc<NextFontGoogleOptions> {
-        Self::cell(options)
+    fn new_inner(options: ReadRef<NextFontGoogleOptions>) -> Vc<NextFontGoogleOptions> {
+        ReadRef::cell(options)
     }
 }
 
