@@ -23679,7 +23679,7 @@
   },
   "test/production/errors-on-output-to-static/errors-on-output-to-static.test.ts": {
     "passed": [
-      "Errors on output to static Throws error when export out dir is static"
+      "Errors on output to static Throws error when `distDir` is set to static"
     ],
     "failed": [],
     "pending": [],

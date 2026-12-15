@@ -27,3 +27,9 @@ To protect against data loss, Next.js refuses to use the directory and fails wit
 [Invalid distDir](/docs/messages/invalid-dist-dir) error when `distDir` resolves outside
 the application and workspace, or when it is the application directory itself or one of
 its ancestors.
+
+`distDir` also may not resolve to a directory that Next.js serves over HTTP, or to a
+directory inside one, because the build output would then be downloadable. Pointing it at
+`public` or `static`, or at a path such as `public/build`, fails with a
+[Cannot output to /public](/docs/messages/can-not-output-to-public) or
+[Cannot output to /static](/docs/messages/can-not-output-to-static) error.

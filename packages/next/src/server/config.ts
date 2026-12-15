@@ -411,13 +411,6 @@ function assignDefaultsAndValidate(
         }
         const userDistDir = value.trim()
 
-        // don't allow public as the distDir as this is a reserved folder for
-        // public files
-        if (userDistDir === 'public') {
-          throw new Error(
-            `The 'public' directory is reserved in Next.js and can not be set as the 'distDir'. https://nextjs.org/docs/messages/can-not-output-to-public`
-          )
-        }
         // make sure distDir isn't an empty string as it can result in the provided
         // directory being deleted in development mode
         if (userDistDir.length === 0) {
