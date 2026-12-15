@@ -8463,7 +8463,7 @@ index 962342eb3326a7cdaf1f3111d8b1994dc150ebd6..8cd9c3c07ff245a162e87fe11aa0ddcf
    (**
     * parse-css-color
 diff --git a/dist/index.node.js b/dist/index.node.js
-index 65b6b13e4583f0e52131129febe6d7943f772567..279524efd3e94fc0e9965f633736e8fba1aa6b04 100644
+index 65b6b13e4583f0e52131129febe6d7943f772567..5c01c47354251a95692d54bdc342c386e559333e 100644
 --- a/dist/index.node.js
 +++ b/dist/index.node.js
 @@ -28,6 +28,53 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
@@ -16427,6 +16427,24 @@ index 65b6b13e4583f0e52131129febe6d7943f772567..279524efd3e94fc0e9965f633736e8fb
  var fontData = fs2.readFileSync(
    fileURLToPath(new URL("./Geist-Regular.ttf", import.meta.url))
  );
+@@ -20530,7 +20566,7 @@ var ImageResponse = class extends Response {
+         const result2 = await render(
+           satori,
+           resvg_wasm_exports,
+-          await getSharp(),
++          options.renderer === 'sharp' ? await getSharp() : void 0,
+           options,
+           fonts,
+           element
+@@ -20563,7 +20599,7 @@ async function unstable_createNodejsStream(element, options = {}) {
+   const result = await render(
+     satori,
+     resvg_wasm_exports,
+-    await getSharp(),
++    options.renderer === 'sharp' ? await getSharp() : void 0,
+     options,
+     fonts2,
+     element
 @@ -20577,12 +20613,6 @@ export {
  /*! Copyright Twitter Inc. and other contributors. Licensed under MIT */
  /*! Bundled license information:
@@ -16453,3 +16471,26 @@ index 65b6b13e4583f0e52131129febe6d7943f772567..279524efd3e94fc0e9965f633736e8fb
  parse-css-color/dist/index.esm.js:
    (**
     * parse-css-color
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index fa5bf1900f9c7467a5cf02058c89f1869bb15307..5de2f8cbfa1a41588b2738f077845f1a6c243831 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -47,6 +47,18 @@ type ImageOptions = {
+      * @default 'twemoji'
+      */
+     emoji?: EmojiType;
++    /**
++     * The renderer used to convert the generated SVG to a PNG.
++     *
++     * Defaults to `'resvg'`. Do not use `'sharp'` when image sources are
++     * user-controlled. `'sharp'` is only available in the Node.js runtime;
++     * the Edge runtime always uses `'resvg'`. If `'sharp'` is selected but
++     * `sharp` is not installed, `'resvg'` is used instead.
++     *
++     * @type {'resvg' | 'sharp'}
++     * @default 'resvg'
++     */
++    renderer?: 'resvg' | 'sharp';
+ };
+ type ImageResponseNodeOptions = ImageOptions & {
+     status?: number;
