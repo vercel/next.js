@@ -4,10 +4,6 @@ import { Describe, Greet, Rendezvous } from '../greet/greet.go'
 let nextRendezvousId = 0
 
 async function Results() {
-  // Start two Rendezvous calls concurrently before awaiting either. Each call
-  // blocks in Go until its peer arrives, so both can only settle if the first
-  // call returns a Promise without blocking the JS thread and both goroutines
-  // execute in parallel.
   const key = `req-${++nextRendezvousId}`
   const p1 = Rendezvous(key, 'first')
   const p2 = Rendezvous(key, 'second')

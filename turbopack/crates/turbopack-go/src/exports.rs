@@ -1,6 +1,4 @@
-//! Cached signature queries: the exported functions of one package and whether each can be
-//! called with JSON arguments and results. Its tool, `exports.go`, is a host
-//! tool built and run by `analysis.rs`, like `declarations.go`.
+//! Cached export signature queries backed by `exports.go`.
 use std::path::Path;
 
 use anyhow::Result;
@@ -13,18 +11,11 @@ use crate::{
     analysis::{GoHostTool, run_host_tool},
 };
 
-/// The exported functions of one package, type-checked from its sources alone, and the
-/// reasons any of them can't be called with JSON arguments and results. See `exports.go`
-/// for the supported types.
 #[turbo_tasks::value(shared)]
 #[derive(Clone, Debug, Deserialize)]
 pub struct GoExports {
-    /// The package name, empty when the sources didn't parse.
     pub package: RcStr,
-    /// Exported package-level functions whose signatures are supported, sorted by name.
     pub functions: Vec<GoExportedFunction>,
-    /// Unsupported exported functions, a package without exported functions, syntax errors,
-    /// mismatched package clauses and dot imports.
     pub problems: Vec<GoExportProblem>,
 }
 
@@ -33,10 +24,8 @@ pub struct GoExports {
 pub struct GoExportedFunction {
     pub name: RcStr,
     pub parameters: Vec<GoParameter>,
-    /// Result types; a final `error` result is included.
     pub results: Vec<RcStr>,
-    /// Whether the function's first parameter is a `context.Context`, which `parameters`
-    /// leaves out. An async function runs on a goroutine of its own.
+    /// True when the first parameter is written as `context.Context` (omitted from `parameters`).
     pub r#async: bool,
     pub position: GoSourcePosition,
 }
@@ -51,15 +40,13 @@ pub struct GoParameter {
 #[turbo_tasks::value(shared)]
 #[derive(Clone, Debug, Deserialize)]
 pub struct GoExportProblem {
-    /// The exported function the problem is about, if any.
     #[serde(default)]
     pub function: Option<RcStr>,
     pub message: RcStr,
     pub position: GoSourcePosition,
 }
 
-/// Scans the package that `sources` hold, applying build constraints for `host_session`'s target
-/// OS, architecture, and build tags (with cgo enabled, as for shared library compilation).
+/// Scans the package in `sources` using `host_session`'s target GOOS/GOARCH/tags with cgo enabled.
 #[turbo_tasks::function]
 pub async fn go_exports(
     sources: ResolvedVc<GoSourceSet>,

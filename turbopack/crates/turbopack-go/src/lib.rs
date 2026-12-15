@@ -48,7 +48,6 @@ pub use crate::{
     exports::{GoExportProblem, GoExportedFunction, GoExports, GoParameter, go_exports},
     paths::{paths_refer_to_same_file, validate_source_path},
     session::{GoSessionPool, GoTarget, GoToolchainOptions},
-    shared_library::go_module_path,
     sources::{
         GoSourceSelection, GoSourceSet, go_bundle_from_sources, go_package_bundle_from_sources,
         go_packages_bundle_from_sources, go_packages_root, go_shared_library_from_sources,
@@ -586,16 +585,12 @@ fn module_escape(value: &str) -> String {
     escaped
 }
 
-/// What a build produces. Discovery and compilation are shared; each kind supplies its project
-/// checks, how `go list` and `go build` run, its package rules and its output.
 #[turbo_tasks::task_input]
 #[derive(Clone, Debug, Hash, PartialEq, Eq, Encode, Decode)]
 enum GoBuildKind {
-    /// Named files forming one `package main`, with generated files added through `-overlay`.
-    Executable { generated: BTreeMap<RcStr, RcStr> },
-    /// The package at `import_path`, called through a generated `main` package, the module
-    /// `main_module`, in a generated workspace, built with `-buildmode=c-shared` (see
-    /// `shared_library.rs`).
+    Executable {
+        generated: BTreeMap<RcStr, RcStr>,
+    },
     SharedLibrary {
         import_path: RcStr,
         main_module: RcStr,
@@ -603,20 +598,15 @@ enum GoBuildKind {
     },
 }
 
-/// A `go list` or `go build` command for one kind, with the temporary files it reads.
 struct Invocation {
     command: Command,
-    /// The directory relative paths in Go's output are resolved against.
     directory: PathBuf,
-    /// Package arguments, added after the subcommand's own flags.
     targets: Vec<String>,
-    /// The `-overlay` directory, which Go can report in place of the files it replaces.
     overlay: Option<PathBuf>,
     _temp: tempfile::TempDir,
 }
 
 impl GoBuildKind {
-    /// Project checks after the project's configuration files were observed.
     fn check_project(&self, project: &Path) -> Result<()> {
         match self {
             Self::Executable { .. } => ensure!(
@@ -637,7 +627,6 @@ impl GoBuildKind {
         Ok(())
     }
 
-    /// Checks against the project's module path, once its configuration is read.
     fn check_module(&self, module: &str) -> Result<()> {
         match self {
             Self::Executable { .. } => {}
@@ -649,17 +638,13 @@ impl GoBuildKind {
         Ok(())
     }
 
-    /// Paths of the files the build adds to the project's inputs, without reading them from
-    /// disk.
     fn generated_files(&self) -> Vec<RcStr> {
         match self {
             Self::Executable { generated } => generated.keys().cloned().collect(),
-            // The generated package is outside the project.
             Self::SharedLibrary { .. } => Vec::new(),
         }
     }
 
-    /// Generated packages are task input. They aren't observed or compared between listings.
     fn is_generated(&self, pkg: &Package) -> bool {
         match self {
             Self::Executable { .. } => false,
@@ -667,8 +652,6 @@ impl GoBuildKind {
         }
     }
 
-    /// Start `go <subcommand>` for the entry files, with aliased package directories mirrored
-    /// as `mirrored` lists.
     fn invocation(
         &self,
         go_context: &GoBuildContext,
@@ -713,7 +696,6 @@ impl GoBuildKind {
         }
     }
 
-    /// Package rules for everything `go list` reported, generated packages included.
     fn check_packages<'a>(&self, packages: impl IntoIterator<Item = &'a Package>) -> Result<()> {
         match self {
             Self::Executable { .. } => {
@@ -768,7 +750,6 @@ impl GoBuildKind {
         Ok(())
     }
 
-    /// The output's file name, flags `go build` adds, and the output's permissions.
     fn output(
         &self,
         go_context: &GoBuildContext,
@@ -788,7 +769,6 @@ impl GoBuildKind {
     }
 }
 
-/// The error `go list` reported for a package or its dependencies, if any.
 fn check_listed(pkg: &Package) -> Result<()> {
     ensure!(
         pkg.error.is_none() && pkg.deps_errors.is_empty() && !pkg.incomplete,
@@ -863,28 +843,19 @@ async fn module_configuration(
     if !input.exists() {
         return Ok(Vc::cell(rcstr!("{}")));
     }
+    let mut command = go_context.command(Path::new(project.as_str()));
     go_context
         .cancellation
         .module_configs
         .fetch_add(1, Ordering::Relaxed);
-    Ok(Vc::cell(
-        mod_edit_json(Path::new(project.as_str()), &go_context)
-            .await?
-            .into(),
-    ))
-}
-
-/// `go mod edit -json` for the module in `project`.
-async fn mod_edit_json(project: &Path, go_context: &GoBuildContext) -> Result<String> {
-    let mut command = go_context.command(project);
     command.args(["mod", "edit", "-json"]);
     let report = process::output(command, &go_context.cancellation.token).await?;
     ensure!(
         report.status.success(),
         "{}",
-        diagnostic(&report.stderr, project)
+        diagnostic(&report.stderr, Path::new(project.as_str()))
     );
-    Ok(String::from_utf8(report.stdout)?)
+    Ok(Vc::cell(String::from_utf8(report.stdout)?.into()))
 }
 
 /// Named-file arguments relative to the module root, where Go commands run.

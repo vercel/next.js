@@ -3309,8 +3309,6 @@ async fn exports_scan_reports_supported_and_rejected_functions() -> Result<()> {
     Ok(())
 }
 
-// A `//line` directive doesn't move a problem out of the scanned files: positions are where
-// the code physically is, for unsupported exports and for parse errors.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn exports_scan_ignores_line_directives() -> Result<()> {
     let session = Session::new().await?;
@@ -3347,8 +3345,6 @@ async fn exports_scan_ignores_line_directives() -> Result<()> {
     Ok(())
 }
 
-// The scanner can't tell which package a dot-imported type comes from, so `Fetch(c Client)`
-// would look like a misspelling and pass. The dot import is a problem at the package instead.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn exports_scan_rejects_dot_imports() -> Result<()> {
     let session = Session::new().await?;
@@ -3382,8 +3378,6 @@ async fn exports_scan_rejects_dot_imports() -> Result<()> {
     Ok(())
 }
 
-// Build constraints are applied as `go build` applies them for the host, so a `//go:build
-// ignore` program and a file for another GOOS are left out of the package.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn exports_scan_skips_files_excluded_by_build_constraints() -> Result<()> {
     let session = Session::new().await?;

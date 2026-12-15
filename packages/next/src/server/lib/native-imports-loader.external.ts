@@ -1,36 +1,26 @@
-// Process-wide loader for compiled Go Node-API (`.node`) addons. Externalized
-// by `NextExternalResolvePlugin` so every route chunk in a Node.js process
-// shares one singleton cache and `process.dlopen` is left untouched by the
-// app bundler.
+// Externalized so every route chunk shares one addon cache and process.dlopen isn't bundled.
 
 import { realpathSync } from 'fs'
 import { isMainThread } from 'worker_threads'
 
-export interface CallResult {
-  status:
-    | 'ok'
-    | 'guest-error'
-    | 'panic'
-    | 'abi-mismatch'
-    | 'caller-error'
-    | 'unknown'
-  // The encoded JSON result, on `ok`.
-  output?: Buffer
-  // The error's message, on any other status.
-  message?: string
-  // The guest language's stack, for a panic.
-  stack?: string
-}
+export type CallResult =
+  | { status: 'ok'; output: Buffer }
+  | {
+      status:
+        | 'guest-error'
+        | 'panic'
+        | 'abi-mismatch'
+        | 'caller-error'
+        | 'unknown'
+      message?: string
+      stack?: string
+    }
 
 export interface NativeAddon {
   callAsync(id: number, args: Uint8Array): Promise<CallResult>
   restoreExitSignals(signals: Array<'SIGINT' | 'SIGTERM'>): void
 }
 
-// Each compiled Go `.node` addon embeds its own Go runtime, and loading two
-// Go runtimes in one Node.js process is unsupported (for example, visiting two
-// routes in `next dev` that import different Go packages, or after editing a
-// Go package without restarting `next dev`).
 let loadedAddonPath: string | undefined
 let loadedAddon: NativeAddon | undefined
 
@@ -54,9 +44,8 @@ export function loadLibrary(libraryPath: string): NativeAddon {
         `If you edited a Go package during \`next dev\`, restart the dev server.`
     )
   }
-  // Snapshot exit signals still on Node's default handler immediately before
-  // dlopen, and only on the main thread (worker threads cannot observe the
-  // main thread's signal listeners).
+  // Snapshot exit signals using Node's default handler before dlopen (main thread only,
+  // since worker threads can't observe main-thread signal listeners).
   const nodeDefaultSignals = isMainThread
     ? (['SIGINT', 'SIGTERM'] as const).filter(
         (signal) => process.listenerCount(signal) === 0

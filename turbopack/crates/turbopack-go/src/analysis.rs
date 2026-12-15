@@ -128,14 +128,10 @@ pub struct GoValueElement {
     pub value: GoValue,
 }
 
-/// A host tool built from one embedded Go source. It reads its input as JSON on stdin and writes
-/// its result as JSON on stdout.
 #[turbo_tasks::task_input]
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Encode, Decode)]
 pub(crate) enum GoHostTool {
-    /// `declarations.go`, for [`go_declarations`].
     Declarations,
-    /// `exports.go`, for [`go_exports`](crate::go_exports).
     Exports,
 }
 
@@ -147,7 +143,6 @@ impl GoHostTool {
         }
     }
 
-    /// The name of its executable, its temporary directory and its cache entry.
     fn name(self) -> &'static str {
         match self {
             Self::Declarations => "parser",
@@ -155,7 +150,6 @@ impl GoHostTool {
         }
     }
 
-    /// The tool's name in its errors.
     fn label(self) -> &'static str {
         match self {
             Self::Declarations => "Go parser",
@@ -195,8 +189,6 @@ pub async fn go_declarations(
     Ok(serde_json::from_slice::<GoDeclarations>(&stdout)?.cell())
 }
 
-/// Run `tool` with `arguments` and `input` on stdin, and return its output. Call it from the task
-/// that caches the parsed result.
 pub(crate) async fn run_host_tool(
     host_session: ResolvedVc<GoBuildSession>,
     tool: GoHostTool,

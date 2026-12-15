@@ -1,12 +1,6 @@
-//! `.go` imports in App Router's Node.js server layers (`app-rsc` and `app-route`). Importing any
-//! `.go` file imports its whole package, the file's directory. Every exported function of the
-//! package is importable, so an export that can't be called with JSON arguments and results is a
-//! build error, not a skip. App Router can only import a package whose functions are all async.
-//!
-//! The package is compiled into a C shared library (`go build -buildmode=c-shared`) through a
-//! generated `main` package, `templates/go_native_import_main.go`, which exports the native
-//! imports ABI. The library is emitted to `server/chunks`, and the module is a generated wrapper
-//! that calls it through `next/dist/esm/server/lib/native-imports.js`.
+//! `.go` imports in App Router's Node.js server layers (`app-rsc` and `app-route`).
+//! Importing any `.go` file compiles its whole package into a Node-API `.node` addon emitted to
+//! `server/chunks`, wrapped by a generated JS module that binds each exported async function.
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use next_core::get_next_package;
@@ -41,8 +35,8 @@ use turbopack_ecmascript::{
 };
 use turbopack_go::{
     GoBuildOutcome, GoBuildSession, GoBundleResult, GoExportedFunction, GoExports,
-    GoSourcePosition, GoSourceSelection, GoSourceSet, go_exports, go_module_path,
-    go_shared_library_from_sources, go_source_failure, go_source_set,
+    GoSourcePosition, GoSourceSelection, GoSourceSet, go_exports, go_shared_library_from_sources,
+    go_source_failure, go_source_set,
 };
 
 use crate::{
@@ -50,26 +44,16 @@ use crate::{
     project::Project,
 };
 
-/// The module of the generated `main` package.
-const MAIN_MODULE: &str = "next.local/native-import";
-
-/// The module type of a `.go` file in a layer that can import Go. With `async_only`, a package
-/// with sync functions is a build error.
 #[turbo_tasks::value]
 pub struct GoImportModuleType {
     project: ResolvedVc<Project>,
-    async_only: bool,
 }
 
 #[turbo_tasks::value_impl]
 impl GoImportModuleType {
     #[turbo_tasks::function]
-    pub fn new(project: ResolvedVc<Project>, async_only: bool) -> Vc<Self> {
-        GoImportModuleType {
-            project,
-            async_only,
-        }
-        .cell()
+    pub fn new(project: ResolvedVc<Project>) -> Vc<Self> {
+        GoImportModuleType { project }.cell()
     }
 }
 
@@ -82,7 +66,7 @@ impl CustomModuleType for GoImportModuleType {
         module_asset_context: Vc<ModuleAssetContext>,
         _reference_type: ReferenceType,
     ) -> Vc<Box<dyn Module>> {
-        go_import_module(*self.project, source, module_asset_context, self.async_only)
+        go_import_module(*self.project, source, module_asset_context)
     }
 
     #[turbo_tasks::function]
@@ -96,14 +80,11 @@ impl CustomModuleType for GoImportModuleType {
     }
 }
 
-/// Every `.go` file of a package resolves to the package's one module. For a platform `next`
-/// doesn't ship the addon for, the import is a build error.
 #[turbo_tasks::function]
 async fn go_import_module(
     project: ResolvedVc<Project>,
     source: ResolvedVc<Box<dyn Source>>,
     module_asset_context: ResolvedVc<ModuleAssetContext>,
-    async_only: bool,
 ) -> Result<Vc<Box<dyn Module>>> {
     let path = source.ident().await?.path.clone();
     let directory = path.parent();
@@ -133,11 +114,9 @@ async fn go_import_module(
         *project,
         directory,
         *module_asset_context,
-        async_only,
     ))
 }
 
-/// The target platforms supported for Go native imports (`GOOS`/`GOARCH`).
 const SUPPORTED_PLATFORMS: [(&str, &str); 4] = [
     ("darwin", "arm64"),
     ("darwin", "amd64"),
@@ -145,17 +124,14 @@ const SUPPORTED_PLATFORMS: [(&str, &str); 4] = [
     ("linux", "arm64"),
 ];
 
-/// Scans the package in `directory` and reports its problems. A clean package is compiled into
-/// a C shared library, emitted to `server/chunks`, and the module is its generated JS wrapper.
 #[turbo_tasks::function]
 async fn go_package_module(
     project: ResolvedVc<Project>,
     directory: FileSystemPath,
     module_asset_context: ResolvedVc<ModuleAssetContext>,
-    async_only: bool,
 ) -> Result<Vc<Box<dyn Module>>> {
     let source_root = project.project_root_path().owned().await?;
-    let package = go_package(project, source_root.clone(), directory.clone(), async_only).await?;
+    let package = go_package(project, source_root.clone(), directory.clone()).await?;
     let GoPackage {
         exports,
         root,
@@ -166,10 +142,12 @@ async fn go_package_module(
         GoLibrary::Built(library) => library,
         GoLibrary::Problems => {
             for problem in &exports.problems {
-                let file = if problem.position.file.is_empty() {
-                    directory.clone()
+                let (file, source) = if problem.position.file.is_empty() {
+                    (directory.clone(), None)
                 } else {
-                    root.join(&problem.position.file)?
+                    let file = root.join(&problem.position.file)?;
+                    let source = Some(issue_source(file.clone(), &problem.position).await?);
+                    (file, source)
                 };
                 let title = if let Some(function) = &problem.function {
                     format!("The Go function `{function}` can't be imported")
@@ -189,11 +167,6 @@ async fn go_package_module(
                          context.Context is async.",
                     );
                 }
-                let source = if problem.position.file.is_empty() {
-                    None
-                } else {
-                    Some(issue_source(file.clone(), &problem.position).await?)
-                };
                 GoImportIssue {
                     path: file,
                     source,
@@ -313,18 +286,12 @@ async fn go_package_module(
         .module())
 }
 
-/// The wrapper: one export per Go function, named as in Go, bound by `next`'s native-imports
-/// module. A function's ID is its index in the scanner's order, by name, as in the generated
-/// `main` package. Every exported function in App Router is async and returns a Promise. The
-/// wrapper's own names are lowercase, so no Go export, which starts with an uppercase letter,
-/// shadows them.
+// Wrapper identifiers stay lowercase so exported Go names (uppercase) never shadow them.
 fn wrapper_code(functions: &[GoExportedFunction]) -> String {
     let mut code = String::from(
-        r#"// Generated by Next.js: the functions of a Go package.
-import { bind } from "NATIVE_IMPORTS";
+        r#"import { bind } from "NATIVE_IMPORTS";
 import libraryPath from "GO_LIBRARY";
 
-// The library is emitted relative to the output root.
 const library = __turbopack_runtime_root__ + "/" + libraryPath;
 
 "#,
@@ -338,8 +305,6 @@ const library = __turbopack_runtime_root__ + "/" + libraryPath;
     code
 }
 
-/// The generated `main` package: the C ABI and a dispatch switch by function ID. An unnamed
-/// parameter is named by its position in errors.
 fn main_code(import_path: &str, functions: &[GoExportedFunction]) -> Result<String> {
     let dispatch = functions
         .iter()
@@ -370,9 +335,6 @@ fn main_code(import_path: &str, functions: &[GoExportedFunction]) -> Result<Stri
         .replace("\t// __NEXT_GO_DISPATCH__", &dispatch))
 }
 
-/// The module of a package that can't be imported (or needs a watch-mode retry). Carries the
-/// Go build validation token when one exists so publication-boundary validation can detect edits
-/// and retry before watcher delivery.
 async fn failed_module(
     directory: FileSystemPath,
     module_asset_context: ResolvedVc<ModuleAssetContext>,
@@ -397,7 +359,6 @@ async fn failed_module(
 
 struct GoPackage {
     exports: ReadRef<GoExports>,
-    /// The root that the scan's file names are relative to.
     root: FileSystemPath,
     build: ResolvedVc<GoBundleResult>,
     library: GoLibrary,
@@ -405,15 +366,9 @@ struct GoPackage {
 
 enum GoLibrary {
     Built(ResolvedVc<FileContent>),
-    /// The scan found problems, so the package wasn't compiled.
     Problems,
-    /// The package has sync functions, and the importer can only call async ones, so the package
-    /// wasn't compiled.
     SyncFunctions,
-    /// Why the package couldn't be compiled: the compiler's message, or a missing go.mod.
     Failed(RcStr),
-    /// Inputs changed during analysis or compilation in watch mode; leave the retry to
-    /// publication-boundary validation instead of failing the dev subscription.
     Retry,
 }
 
@@ -448,13 +403,10 @@ async fn source_failure(
     })
 }
 
-/// Scans the package in `directory` and, when it can be imported, compiles it, through the
-/// project's Go sessions. With `async_only`, a package with sync functions can't be imported.
 async fn go_package(
     project: ResolvedVc<Project>,
     source_root: FileSystemPath,
     directory: FileSystemPath,
-    async_only: bool,
 ) -> Result<GoPackage> {
     let session = go_session(project).await?.to_resolved().await?;
     let sources = go_source_set(
@@ -465,7 +417,8 @@ async fn go_package(
     )
     .to_resolved()
     .await?;
-    let root = sources.await?.root.clone();
+    let source_set = sources.await?;
+    let root = source_set.root.clone();
     let exports = go_exports(*sources, *session).await?;
     if !exports.problems.is_empty() {
         return source_failure(
@@ -478,7 +431,7 @@ async fn go_package(
         )
         .await;
     }
-    if async_only && exports.functions.iter().any(|function| !function.r#async) {
+    if exports.functions.iter().any(|function| !function.r#async) {
         return source_failure(
             project,
             sources,
@@ -489,9 +442,7 @@ async fn go_package(
         )
         .await;
     }
-    // The generated `main` package imports the package by its import path, so the package has
-    // to be in a module.
-    let Some(module) = go_module_path(root.clone(), *session).owned().await? else {
+    let Some(module) = source_set.module_path.clone() else {
         return source_failure(
             project,
             sources,
@@ -566,14 +517,14 @@ async fn go_package(
         *sources,
         *session,
         import_path,
-        rcstr!(MAIN_MODULE),
+        rcstr!("next.local/native-import"),
         main.into(),
     )
     .to_resolved()
     .await?;
     let result = build.await?;
-    // A stale compile invalidates this task. In watch mode, leave the retry to request-side
-    // validation instead of failing the development change subscription.
+    // In watch mode, leave stale compiles to endpoint-publication validation so the dev
+    // subscription retries cleanly instead of failing.
     if matches!(result.outcome, GoBuildOutcome::Retry) || !result.is_current().await? {
         ensure!(
             *project.is_watch_enabled().await?,
@@ -600,11 +551,10 @@ async fn go_package(
     })
 }
 
-/// Placeholder module for a Go package that failed to compile or needs a watch-mode retry.
-/// Uses `EcmascriptExports::Unknown` so the importer's named imports aren't checked against it.
+/// Placeholder for a Go package that failed to compile or needs a watch-mode retry. Uses
+/// `EcmascriptExports::Unknown` so the importer's named imports aren't checked against it.
 #[turbo_tasks::value]
 struct GoFailedModule {
-    /// `<package directory>/[go package].js`.
     ident: ResolvedVc<AssetIdent>,
     build: Option<ResolvedVc<GoBundleResult>>,
 }
@@ -662,15 +612,12 @@ impl EcmascriptChunkPlaceable for GoFailedModule {
     }
 }
 
-/// Exports the path of the package's compiled `.node` addon at runtime, relative to the output
-/// root. The addon is emitted with the chunks that include this module, so a trace of the route's
-/// output includes it.
+/// Exports the path of the package's compiled `.node` addon relative to the output root, emitting
+/// the addon alongside chunks that include this module so route traces pick it up.
 #[turbo_tasks::value]
 struct GoLibraryModule {
-    /// `<package directory>/[go library]`.
     ident: ResolvedVc<AssetIdent>,
     package: RcStr,
-    /// A source file of the package.
     file: FileSystemPath,
     library: ResolvedVc<FileContent>,
     build: ResolvedVc<GoBundleResult>,
@@ -706,7 +653,6 @@ impl Module for GoLibraryModule {
 
     #[turbo_tasks::function]
     fn side_effects(self: Vc<Self>) -> Vc<ModuleSideEffects> {
-        // It only exports a path.
         ModuleSideEffects::SideEffectFree.cell()
     }
 }
@@ -769,13 +715,9 @@ impl EcmascriptChunkPlaceable for GoLibraryModule {
     }
 }
 
-/// The emitted library, in `server/chunks`. Its name has a hash of its content, so a new build
-/// writes a new file rather than overwriting one a running server may have loaded, which macOS
-/// punishes by killing the process. It doesn't ask the chunking context for `chunk_path`, as
-/// `turbopack-wasm`'s asset does: the server's (Node) chunking context names that path by the
-/// asset's ident alone, which stays the same across rebuilds. Nor is it in the chunking
-/// context's chunk root: pages' and route handlers' chunks are in different directories, and a
-/// copy in each would load a second Go runtime into the process.
+/// Emitted into `server/chunks` with a content-hashed filename rather than `chunk_path`:
+/// server `chunk_path` hashes only the ident (overwriting a loaded binary kills the process on
+/// macOS), and placing it under a per-route chunk root would load multiple Go runtimes.
 #[turbo_tasks::value]
 struct GoLibraryAsset {
     package: RcStr,
@@ -815,13 +757,8 @@ impl Asset for GoLibraryAsset {
 #[turbo_tasks::value(transparent)]
 pub(crate) struct GoImportBuilds(pub Vec<ResolvedVc<GoBundleResult>>);
 
-/// Collects the Go build validation tokens for all imported Go packages reachable from
-/// `module_graph`, and enforces the current one-Go-package-per-app limit.
-///
-/// Only one Go package per app is supported so far. Each package's library carries its own Go
-/// runtime, and Go doesn't support two in one process; under `next start`, every route shares
-/// one. So when `module_graph` imports more than one package, every package is a build error,
-/// naming them all: none of them is the one that's allowed.
+/// Collects Go build validation tokens reachable from `module_graph` and emits build errors if
+/// more than one Go package is imported.
 #[turbo_tasks::function]
 pub(crate) async fn collect_go_import_builds(
     module_graph: Vc<ModuleGraph>,
@@ -872,7 +809,6 @@ pub(crate) async fn collect_go_import_builds(
     Ok(Vc::cell(builds.into_iter().collect()))
 }
 
-/// Where an issue about a Go declaration at `position` in `file` points.
 async fn issue_source(file: FileSystemPath, position: &GoSourcePosition) -> Result<IssueSource> {
     Ok(IssueSource::from_single_line_col(
         ResolvedVc::upcast(FileSource::new(file).to_resolved().await?),
@@ -924,22 +860,14 @@ impl Issue for GoImportIssue {
 
 #[cfg(test)]
 mod tests {
-    use turbopack_go::GoParameter;
-
     use super::*;
 
-    fn function(name: &str, parameters: &[&str], r#async: bool) -> GoExportedFunction {
+    fn function(name: &str) -> GoExportedFunction {
         GoExportedFunction {
             name: name.into(),
-            parameters: parameters
-                .iter()
-                .map(|parameter| GoParameter {
-                    name: (*parameter).into(),
-                    r#type: RcStr::default(),
-                })
-                .collect(),
+            parameters: vec![],
             results: vec![],
-            r#async,
+            r#async: true,
             position: GoSourcePosition {
                 file: rcstr!("lib.go"),
                 offset: 0,
@@ -949,19 +877,14 @@ mod tests {
         }
     }
 
-    // Exported Go names can be JS globals. The wrapper's own names are lowercase, so the
-    // exports don't shadow anything it uses.
     #[test]
     fn wrapper_exports_functions_named_like_js_globals() {
-        let functions =
-            ["Error", "JSON", "Object", "Promise"].map(|name| function(name, &[], true));
+        let functions = ["Error", "JSON", "Object", "Promise"].map(function);
         assert_eq!(
             wrapper_code(&functions),
-            r#"// Generated by Next.js: the functions of a Go package.
-import { bind } from "NATIVE_IMPORTS";
+            r#"import { bind } from "NATIVE_IMPORTS";
 import libraryPath from "GO_LIBRARY";
 
-// The library is emitted relative to the output root.
 const library = __turbopack_runtime_root__ + "/" + libraryPath;
 
 export const Error = bind(library, 0);

@@ -4,11 +4,6 @@ import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 import type { NextDeployInstance } from '../../../lib/next-modes/next-deploy'
 
-// App Router calls the async functions of a Go package from a Server Component,
-// a route handler, and a Server Action. The build compiles the package directly
-// into a Node-API (.node) addon with the host's Go and C toolchains, and the
-// server loads it via process.dlopen. On Vercel, the adapter builder provisions
-// Go because of the fixture's app/provision-go/route.go.
 // @force-gate turbopack && (!deploy || adapter)
 describe('go-imports', () => {
   const { next, isNextStart, isNextDeploy } = nextTestSetup({
@@ -28,8 +23,6 @@ describe('go-imports', () => {
     }
   }
 
-  // Loading Go breaks Node's default exit on a signal on macOS unless the addon
-  // repairs it, and a server that doesn't exit spins forever.
   async function stopWithin(signal: 'SIGINT' | 'SIGTERM', ms: number) {
     let timer: NodeJS.Timeout | undefined
     const timeout = new Promise<never>((_, reject) => {
@@ -48,9 +41,7 @@ describe('go-imports', () => {
     }
   }
 
-  // The build's output is local only under `next start`.
   if (isNextStart) {
-    // A deployment's function gets the files the route's trace lists.
     it("lists the compiled Go .node addon in each route's trace", async () => {
       const server = path.join(next.testDir, '.next/server')
       const libraries = (
@@ -74,9 +65,6 @@ describe('go-imports', () => {
       }
     })
 
-    // With io() wired into native-imports, a call outside `"use cache"`
-    // deterministically suspends during prerender even when Go returns
-    // instantaneously, while one inside `"use cache"` prerenders into the shell.
     it('prerenders a cached call into the static shell and leaves uncached calls dynamic', async () => {
       const shell = await next.readFile('.next/server/app/shell.html')
       expect(shell).toContain('Hello, cached!')
@@ -137,8 +125,6 @@ describe('go-imports', () => {
     })
   })
 
-  // The Go stack is the error's cause, which the log prints after the error's
-  // own stack.
   it('answers 500 on a Go panic, with its message and Go stack', async () => {
     const logs = captureLogs()
     const res = await next.fetch('/api/greet?call=panic')
@@ -196,14 +182,16 @@ describe('go-imports', () => {
 
   if (isNextStart) {
     it('exits on SIGTERM and on SIGINT with default Node signal handlers after loading Go', async () => {
-      await stopWithin('SIGTERM', 10_000)
-      await next.start({
-        skipBuild: true,
-        env: { NEXT_MANUAL_SIG_HANDLE: '1' },
-      })
-      const res = await next.fetch('/api/greet')
-      expect(res.status).toBe(200)
-      await stopWithin('SIGINT', 10_000)
+      await next.stop()
+      for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+        await next.start({
+          skipBuild: true,
+          env: { NEXT_MANUAL_SIG_HANDLE: '1' },
+        })
+        const res = await next.fetch('/api/greet')
+        expect(res.status).toBe(200)
+        await stopWithin(signal, 10_000)
+      }
     })
   }
 })

@@ -678,9 +678,8 @@ pub async fn get_next_client_resolved_map(
     .cell())
 }
 
-/// The resolved map of a server or edge context, if it has one: only with `experimental.goImports`
-/// enabled, and outside the layers that can import Go (Node.js App Router RSC and Route Handlers).
-/// Those layers' module rule handles `.go` files instead.
+/// Rejects `.go` imports in server/edge layers other than Node.js App Router RSC and route
+/// handlers.
 pub async fn get_next_server_resolved_map(
     ty: ServerContextType,
     runtime: NextRuntime,
@@ -703,9 +702,8 @@ pub async fn get_next_server_resolved_map(
     ))
 }
 
-/// Maps every `.go` file an import resolves to, to an error. Any `.go` file of a Go package
-/// imports the whole package. It's matched by the resolved path because the request is usually
-/// relative (`./greet/greet.go`), and an import map only matches relative requests by prefix.
+/// Matched via `resolved_map` because `.go` imports are usually relative and `import_map` only
+/// matches relative requests by prefix.
 async fn go_import_mapping() -> Result<(
     Option<FileSystemPath>,
     ResolvedVc<Glob>,

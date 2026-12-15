@@ -1,19 +1,7 @@
-// This build-time tool type-checks the declarations of one package from source bytes and
-// lists its exported functions with their signatures. It never loads application code and
-// never reads other packages: every import resolves to an empty package, so a type from
-// another package is invalid here and callers decide what that means. It scans every file
-// it's given that build constraints keep, _test.go files included, so callers leave those out.
-//
-// A function is supported when its arguments and results can travel as JSON. Parameters
-// may be booleans, integers, floats, strings, and slices, arrays, string-keyed maps,
-// structs and pointers built from those, including named types declared in this package.
-// Byte slices aren't, since encoding/json encodes them as base64 strings.
-// Results may be (), (T), (error) or (T, error). A function whose first parameter is a
-// context.Context is async; the context isn't one of its parameters here, since callers don't
-// pass it. A context.Context anywhere else is a problem.
-//
-// It's built in GOPATH mode, whose defaults predate types.Alias, so gotypesalias is set:
-// otherwise an alias to another package's type would look like a type of this package.
+// Type-checks one Go package from source bytes (without loading imports) and lists
+// exported functions with JSON-compatible signatures.
+// GOPATH-mode defaults predate types.Alias; enable gotypesalias so aliases to external
+// types don't look like local types.
 //
 //go:debug gotypesalias=1
 package main
@@ -53,25 +41,20 @@ type function struct {
 	Name       string      `json:"name"`
 	Parameters []parameter `json:"parameters"`
 	Results    []string    `json:"results"`
-	// Whether its first parameter is a context.Context, which Parameters leaves out.
-	Async    bool     `json:"async"`
-	Position position `json:"position"`
+	Async      bool        `json:"async"`
+	Position   position    `json:"position"`
 }
 
 type problem struct {
-	// The exported function the problem is about, if any.
 	Function string   `json:"function,omitempty"`
 	Message  string   `json:"message"`
 	Position position `json:"position"`
 }
 
 type report struct {
-	Package string `json:"package"`
-	// Supported exported functions, sorted by name.
+	Package   string     `json:"package"`
 	Functions []function `json:"functions"`
-	// Exported functions that can't be supported, packages without exports, syntax errors,
-	// dot imports.
-	Problems []problem `json:"problems"`
+	Problems  []problem  `json:"problems"`
 }
 
 func main() {
@@ -108,10 +91,8 @@ func run() error {
 	return json.NewEncoder(os.Stdout).Encode(scan(sources, ctxt))
 }
 
-// matchesTarget applies build constraints as `go build` does for the target GOOS/GOARCH/tags:
-// file name suffixes such as _windows.go, //go:build lines, and names starting with _ or . are
-// ignored. The library is built with cgo, so files that import "C" match. A file whose
-// constraints can't be read is kept, so its syntax error is reported.
+// matchesTarget applies GOOS/GOARCH/tags build constraints with cgo enabled;
+// unreadable files are kept so their parse errors are reported.
 func matchesTarget(ctxt build.Context, sources map[string]string, name string) bool {
 	ctxt.JoinPath = path.Join
 	ctxt.OpenFile = func(p string) (io.ReadCloser, error) {
@@ -322,9 +303,7 @@ func scan(sources map[string]string, ctxt build.Context) report {
 
 var errorType = types.Universe.Lookup("error").Type()
 
-// contextNames returns the names a file imports "context" under. Every import is an empty
-// package here, so a context.Context is recognized by how it's written: a selector of Context
-// on one of these names. Dot and blank imports don't count.
+// contextNames returns local identifiers bound to "context" (since emptyImporter doesn't load it).
 func contextNames(file *ast.File) map[string]bool {
 	names := map[string]bool{}
 	for _, spec := range file.Imports {
@@ -350,8 +329,7 @@ func isContext(expr ast.Expr, contexts map[string]bool) bool {
 	return ok && contexts[name.Name]
 }
 
-// emptyImporter resolves every import to an empty package, named after the last element
-// of its path. Only this package's own declarations matter here.
+// emptyImporter resolves imports to empty packages so only local declarations are type-checked.
 type emptyImporter struct{}
 
 func (emptyImporter) Import(importPath string) (*types.Package, error) {
@@ -389,7 +367,6 @@ func expand(list *ast.FieldList) []*ast.Field {
 	return fields
 }
 
-// typeString prints a type as written when type checking didn't resolve all of it.
 func typeString(field *ast.Field, t types.Type, qualifier types.Qualifier) string {
 	written := types.TypeString(t, qualifier)
 	if strings.Contains(written, "invalid type") {
@@ -398,15 +375,11 @@ func typeString(field *ast.Field, t types.Type, qualifier types.Qualifier) strin
 	return written
 }
 
-// checker finds the types of this package's exported functions that can't travel as JSON.
 type checker struct {
-	pkg *types.Package
-	// How each type and struct field this package declares is written, by position.
+	pkg   *types.Package
 	exprs map[token.Pos]ast.Expr
 }
 
-// typeExprs maps the name of each type spec and struct field in files to the expression its
-// type is written as.
 func typeExprs(files []*ast.File) map[token.Pos]ast.Expr {
 	exprs := map[token.Pos]ast.Expr{}
 	for _, file := range files {
@@ -445,8 +418,7 @@ func embeddedName(expr ast.Expr) ast.Expr {
 	return expr
 }
 
-// physical returns the position at offset in the file name, whose contents are source. A
-// parse error's own position follows //line directives.
+// physical computes line/column ignoring //line directives.
 func physical(name string, source string, offset int) position {
 	if offset < 0 || offset > len(source) {
 		offset = len(source)
@@ -456,10 +428,8 @@ func physical(name string, source string, offset int) position {
 	return position{name, offset, line, column}
 }
 
-// unresolved returns why a type that didn't resolve can't travel as JSON, given how it's
-// written. Every import is empty here, so a type written with a selector, such as
-// []*time.Time, uses another package's. Any other unresolved type, such as a misspelled
-// name, is the compiler's to report.
+// unresolved flags selector types (pkg.T) as unsupported external types and leaves other
+// unresolved names to the Go compiler.
 func unresolved(expr ast.Expr) string {
 	selector := false
 	if expr != nil {
@@ -476,8 +446,6 @@ func unresolved(expr ast.Expr) string {
 	return ""
 }
 
-// unsupported returns why a type can't travel as JSON, or "" if it can. expr is how the type,
-// or the type it's part of, is written, or nil when that isn't known.
 func (c checker) unsupported(t types.Type, expr ast.Expr, seen map[*types.Named]bool) string {
 	for {
 		alias, ok := t.(*types.Alias)
@@ -543,14 +511,7 @@ func (c checker) unsupported(t types.Type, expr ast.Expr, seen map[*types.Named]
 				if !field.Embedded() {
 					continue
 				}
-				ft := field.Type()
-				for {
-					alias, ok := ft.(*types.Alias)
-					if !ok {
-						break
-					}
-					ft = alias.Rhs()
-				}
+				ft := types.Unalias(field.Type())
 				if ptr, ok := ft.Underlying().(*types.Pointer); ok {
 					if _, isStruct := ptr.Elem().Underlying().(*types.Struct); isStruct {
 						return fmt.Sprintf("field %s: embedded pointer to unexported struct isn't supported by encoding/json", field.Name())

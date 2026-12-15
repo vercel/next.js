@@ -462,7 +462,6 @@ pub async fn go_source_failure(
     .cell())
 }
 
-/// Build `selection` as `kind`, combining the selection's observations with the build's.
 async fn bundle_sources(
     selection: Selection,
     session: ResolvedVc<GoBuildSession>,
@@ -554,10 +553,7 @@ async fn bundle_sources(
     Ok(result.cell())
 }
 
-/// Compile the package of `sources` into a C shared library, through a generated `main`
-/// package, the source `main` of the module `main_module`, that imports it as `import_path`
-/// (see `shared_library.rs`). Like [`go_bundle_from_sources`], the validity token includes the
-/// selection's observations.
+/// Compile the package of `sources` into a C shared library via a generated `main` package.
 #[turbo_tasks::function]
 pub async fn go_shared_library_from_sources(
     sources: ResolvedVc<GoSourceSet>,

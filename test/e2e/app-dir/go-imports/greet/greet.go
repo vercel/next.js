@@ -35,10 +35,8 @@ var (
 	rendezvousSlots = map[string]*rendezvousSlot{}
 )
 
-// Rendezvous waits for a second concurrent call with the same key and swaps
-// their values. Both calls can only complete if the JS thread isn't blocked by
-// the first call and both Go calls execute concurrently.
-func Rendezvous(ctx gocontext.Context, key string, value string) (string, error) {
+// Rendezvous pairs two concurrent calls with the same key and swaps their values.
+func Rendezvous(_ gocontext.Context, key string, value string) (string, error) {
 	rendezvousMu.Lock()
 	if slot, waiting := rendezvousSlots[key]; waiting {
 		delete(rendezvousSlots, key)
@@ -63,13 +61,6 @@ func Rendezvous(ctx gocontext.Context, key string, value string) (string, error)
 		}
 		rendezvousMu.Unlock()
 		return "", errors.New("timed out waiting for concurrent Rendezvous peer")
-	case <-ctx.Done():
-		rendezvousMu.Lock()
-		if rendezvousSlots[key] == slot {
-			delete(rendezvousSlots, key)
-		}
-		rendezvousMu.Unlock()
-		return "", ctx.Err()
 	}
 }
 

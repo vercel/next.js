@@ -233,8 +233,6 @@ impl AppProject {
         FullContextTransition::new(module_context)
     }
 
-    /// With `experimental.goImports` enabled, the RSC options include the module rule that makes a
-    /// `.go` file a Go import of async functions.
     #[turbo_tasks::function]
     async fn rsc_module_options_context(self: Vc<Self>) -> Result<Vc<ModuleOptionsContext>> {
         let project = self.project();
@@ -273,7 +271,6 @@ impl AppProject {
         ))
     }
 
-    /// Like the RSC options, with the module rule for Go imports of async functions.
     #[turbo_tasks::function]
     async fn route_module_options_context(self: Vc<Self>) -> Result<Vc<ModuleOptionsContext>> {
         let project = self.project();
@@ -1082,8 +1079,6 @@ impl AppProject {
     }
 }
 
-/// With `experimental.goImports` enabled, adds the module rule that makes a `.go` file a Go
-/// import of async functions to `options`.
 async fn with_go_imports(
     options: Vc<ModuleOptionsContext>,
     project: Vc<Project>,
@@ -1095,11 +1090,7 @@ async fn with_go_imports(
     options.module_rules.push(ModuleRule::new(
         RuleCondition::ResourcePathEndsWith(".go".to_string()),
         vec![ModuleRuleEffect::ModuleType(ModuleType::Custom(
-            ResolvedVc::upcast(
-                GoImportModuleType::new(project, /* async_only */ true)
-                    .to_resolved()
-                    .await?,
-            ),
+            ResolvedVc::upcast(GoImportModuleType::new(project).to_resolved().await?),
         ))],
     ));
     Ok(options.cell())

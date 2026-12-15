@@ -526,10 +526,7 @@ export interface DeprecatedConfig {
 export interface ExperimentalConfig {
   /** Enable native Go route handlers and proxies. Requires Turbopack. */
   goRoutes?: boolean
-  /**
-   * Enable importing Go packages from App Router Server Components, Server
-   * Actions, and Route Handlers on the Node.js runtime. Requires Turbopack.
-   */
+  /** Enable importing Go packages from App Router Node.js server code. Requires Turbopack. */
   goImports?: boolean
   /**
    * Nudge coding agents about security upgrades, stable releases, or Future Defaults.
