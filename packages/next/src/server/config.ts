@@ -1,4 +1,4 @@
-import { existsSync } from 'fs'
+import { existsSync, readdirSync } from 'fs'
 import { createRequire } from 'module'
 import { basename, extname, join, relative, isAbsolute, resolve } from 'path'
 import { pathToFileURL } from 'url'
@@ -541,12 +541,43 @@ function assignDefaultsAndValidate(
     result.experimental.strictRouteMatching = false
   }
 
-  if (result.experimental.goRoutes) {
-    // Go handlers always execute dynamically, so they cannot be prerendered
-    // into static export files. Standalone output copies their executables.
-    if (result.output === 'export') {
+  if (result.experimental.goRoutes && result.output === 'export') {
+    // `route.go` and `proxy.go` handlers execute per request and cannot be
+    // prerendered into static export files. `layout.go`/`page.go` render
+    // statically at build time under export, so they are supported.
+    const hasProxyGo =
+      existsSync(join(dir, 'proxy.go')) || existsSync(join(dir, 'src/proxy.go'))
+    const appDirs = [join(dir, 'app'), join(dir, 'src/app')]
+    let hasRouteGo = false
+    for (const appDir of appDirs) {
+      if (hasRouteGo || !existsSync(appDir)) continue
+      const pending = [appDir]
+      while (pending.length > 0 && !hasRouteGo) {
+        const current = pending.pop()!
+        let entries
+        try {
+          entries = readdirSync(current, { withFileTypes: true })
+        } catch {
+          continue
+        }
+        for (const entry of entries) {
+          if (entry.isFile() && entry.name === 'route.go') {
+            hasRouteGo = true
+            break
+          }
+          if (
+            entry.isDirectory() &&
+            entry.name !== 'node_modules' &&
+            !entry.name.startsWith('.')
+          ) {
+            pending.push(join(current, entry.name))
+          }
+        }
+      }
+    }
+    if (hasRouteGo || hasProxyGo) {
       throw new Error(
-        '`route.go`, `proxy.go`, and `layout.go` do not support `output: "export"`'
+        '`route.go` and `proxy.go` do not support `output: "export"`'
       )
     }
   }

@@ -20,7 +20,7 @@ use crate::{
     app_page_loader_tree::AppPageLoaderTreeModule,
     app_structure::AppPageLoaderTree,
     next_app::{AppPage, AppPath, app_entry::AppEntry},
-    next_config::NextConfig,
+    next_config::{NextConfig, OutputType},
     next_edge::entry::wrap_edge_entry,
     next_server_component::NextServerComponentTransition,
     parse_segment_config_from_loader_tree,
@@ -49,11 +49,13 @@ pub async fn get_app_page_entry(
         ResolvedVc::upcast(NextServerComponentTransition::new().to_resolved().await?);
 
     let base_path = next_config.base_path().owned().await?;
+    let is_static_export = *next_config.output().await? == Some(OutputType::Export);
     let loader_tree = AppPageLoaderTreeModule::build(
         loader_tree,
         module_asset_context,
         server_component_transition,
         base_path,
+        is_static_export,
     )
     .await?;
 

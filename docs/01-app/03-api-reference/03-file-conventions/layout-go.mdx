@@ -4,7 +4,7 @@ description: API reference for building an experimental Go root layout with the 
 version: experimental
 ---
 
-> **Good to know:** `layout.go` is experimental and currently supports the **root layout only** (`app/layout.go` or `src/app/layout.go`). It requires `experimental.goRoutes` and Turbopack. Nested `layout.go` files, the Edge Runtime, adapter deployments, and `output: "export"` are not supported.
+> **Good to know:** `layout.go` is experimental and currently supports the **root layout only** (`app/layout.go` or `src/app/layout.go`). It requires `experimental.goRoutes` and Turbopack. Nested `layout.go` files, the Edge Runtime, and adapter deployments are not supported. With `output: "export"`, the layout prerenders at build time (no request headers or cookies) — unlike `route.go`/`proxy.go`, which remain incompatible with static export.
 
 `layout.go` defines the root [layout](/docs/app/api-reference/file-conventions/layout) in Go. Next.js compiles it to a worker executable; on each request the worker returns a node tree, and Next.js renders it as the document shell around your React pages, nested layouts, and Client Components — with normal server rendering and hydration.
 
@@ -81,4 +81,4 @@ The shell itself waits for the Go response before the first byte is sent. That i
 
 - Root layout only; nested `layout.go` files are ignored.
 - Turbopack and `experimental.goRoutes: true` are required; the Edge Runtime and adapter deployments are not supported.
-- During a static prerender the layout runs without request headers or cookies; because Go root layouts make pages dynamic, request-dependent shells are rendered per request in practice.
+- During a static prerender (including `output: "export"`) the layout runs without request headers or cookies; because Go root layouts make pages dynamic, request-dependent shells are rendered per request in practice.

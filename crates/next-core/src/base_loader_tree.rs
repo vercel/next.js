@@ -14,20 +14,24 @@ use turbopack_core::{
 };
 use turbopack_ecmascript::{magic_identifier, utils::StringifyJs};
 
-/// The shared stub module for a Go layout. The stub carries
+/// The shared stub module for a Go layout/page. Normally the stub carries
 /// `dynamic = 'force-dynamic'` so segment config derived from the compiled
 /// module (build-time prerender registration) matches the TS static-info
-/// treatment: a Go layout renders per request, never into a headerless
-/// static shell.
+/// treatment: a Go segment renders per request, never into a headerless
+/// static shell. Static exports drop the dynamic export so the Go tree
+/// prerenders at build time instead.
 #[turbo_tasks::function]
-fn go_layout_stub_source(ident: ResolvedVc<AssetIdent>) -> Result<Vc<Box<dyn Source>>> {
-    let content = AssetContent::file(
-        FileContent::Content(File::from(
-            "export const dynamic = 'force-dynamic';\nexport default function GoLayoutStub() { \
-             return null; }\n",
-        ))
-        .cell(),
-    );
+fn go_layout_stub_source(
+    ident: ResolvedVc<AssetIdent>,
+    force_dynamic: bool,
+) -> Result<Vc<Box<dyn Source>>> {
+    let code = if force_dynamic {
+        "export const dynamic = 'force-dynamic';\nexport default function GoLayoutStub() { return \
+         null; }\n"
+    } else {
+        "export default function GoLayoutStub() { return null; }\n"
+    };
+    let content = AssetContent::file(FileContent::Content(File::from(code)).cell());
     Ok(Vc::upcast(VirtualSource::new_with_ident(*ident, content)))
 }
 
@@ -37,6 +41,7 @@ pub struct BaseLoaderTreeBuilder {
     pub imports: Vec<(u32, RcStr)>,
     pub module_asset_context: ResolvedVc<ModuleAssetContext>,
     pub server_component_transition: ResolvedVc<Box<dyn Transition>>,
+    pub go_stub_force_dynamic: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +88,7 @@ impl BaseLoaderTreeBuilder {
             imports: Vec::new(),
             module_asset_context,
             server_component_transition,
+            go_stub_force_dynamic: true,
         }
     }
 
@@ -152,7 +158,7 @@ impl BaseLoaderTreeBuilder {
             // Memoized by ident: every endpoint's loader tree must share one
             // stub module, or the whole-app graph sees duplicate idents for
             // distinct VirtualSource cells.
-            let source = go_layout_stub_source(*ident);
+            let source = go_layout_stub_source(*ident, self.go_stub_force_dynamic);
             self.process_source(source).to_resolved().await?
         } else {
             self.process_source(Vc::upcast(FileSource::new(path.clone())))

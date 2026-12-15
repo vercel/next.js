@@ -39,9 +39,15 @@ impl AppPageLoaderTreeBuilder {
         module_asset_context: ResolvedVc<ModuleAssetContext>,
         server_component_transition: ResolvedVc<Box<dyn Transition>>,
         base_path: Option<RcStr>,
+        is_static_export: bool,
     ) -> Self {
+        let mut base =
+            BaseLoaderTreeBuilder::new(module_asset_context, server_component_transition);
+        // Static exports prerender Go segments at build time, so the stub
+        // must not force dynamic rendering there.
+        base.go_stub_force_dynamic = !is_static_export;
         AppPageLoaderTreeBuilder {
-            base: BaseLoaderTreeBuilder::new(module_asset_context, server_component_transition),
+            base,
             loader_tree_code: String::new(),
             base_path,
         }
@@ -540,10 +546,16 @@ impl AppPageLoaderTreeModule {
         module_asset_context: ResolvedVc<ModuleAssetContext>,
         server_component_transition: ResolvedVc<Box<dyn Transition>>,
         base_path: Option<RcStr>,
+        is_static_export: bool,
     ) -> Result<Self> {
-        AppPageLoaderTreeBuilder::new(module_asset_context, server_component_transition, base_path)
-            .build(loader_tree)
-            .await
+        AppPageLoaderTreeBuilder::new(
+            module_asset_context,
+            server_component_transition,
+            base_path,
+            is_static_export,
+        )
+        .build(loader_tree)
+        .await
     }
 }
 

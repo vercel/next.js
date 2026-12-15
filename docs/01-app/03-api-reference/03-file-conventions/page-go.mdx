@@ -4,7 +4,7 @@ description: API reference for building an experimental Go page with the page.go
 version: experimental
 ---
 
-> **Good to know:** `page.go` is experimental and supports **server-rendered (dynamic) pages only**. It requires `experimental.goRoutes` and Turbopack. The Edge Runtime, adapter deployments, and `output: "export"` are not supported.
+> **Good to know:** `page.go` is experimental and supports **server-rendered (dynamic) pages only**, plus static prerendering under `output: "export"` (where the page renders once at build time, without request headers or cookies). It requires `experimental.goRoutes` and Turbopack. The Edge Runtime and adapter deployments are not supported.
 
 `page.go` defines a [Page](/docs/app/api-reference/file-conventions/page) in Go at any segment of the app directory (`app/go/page.go`, `app/go/[id]/page.go`, …). Next.js compiles it to a worker executable; on each request the worker returns a node tree, and Next.js renders it as the page content inside any layouts above it — with normal server rendering and hydration. Layouts above a `page.go` may be `.tsx` (or a root [`layout.go`](/docs/app/api-reference/file-conventions/layout-go)).
 
@@ -55,6 +55,6 @@ The returned tree is built with the SDK's typed builders (`page.Html`, `page.Div
 
 ## Limitations
 
-- Server-rendered (dynamic) pages only; no static prerendering of Go pages.
+- Server-rendered (dynamic) pages by default; static prerendering only via `output: "export"` (built once, without request data).
 - Parallel slots and intercepting routes are supported: each slot's `page.go` gets its own descriptor (`app<route>.<slot>.native.json`), including intercepted pages under `@modal/(.)…`.
 - Turbopack and `experimental.goRoutes: true` are required; the Edge Runtime and adapter deployments are not supported.
