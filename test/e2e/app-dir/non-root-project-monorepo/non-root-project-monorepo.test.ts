@@ -40,10 +40,15 @@ describe('non-root-project-monorepo', () => {
     installCommand: 'pnpm i',
   })
 
-  function sourceFileUrl(file: string) {
-    // Server bundles preserve the source path from the build environment.
+  function expectSourceFileUrl(url: string, file: string) {
     if (isNextDeploy) {
-      return new URL(file, 'file:///vercel/path0/apps/web/').href
+      // The build environment's absolute path can vary between deployments.
+      const { pathname } = new URL(url)
+      const expectedPath = new URL(file, 'file:///apps/web/').pathname
+      // Check the raw URL too: parsing alone would percent-encode spaces.
+      expect(url).toBe(`file://${pathname}`)
+      expect(pathname.slice(-expectedPath.length)).toBe(expectedPath)
+      return
     }
     // Turbopack expands Windows 8.3 names (e.g. RUNNER~1) in source paths.
     const testDir =
@@ -51,7 +56,7 @@ describe('non-root-project-monorepo', () => {
         ? realpathSync.native(next.testDir)
         : realpathSync(next.testDir)
     const filePath = path.join(testDir, 'apps/web', file)
-    return pathToFileURL(filePath).href
+    expect(url).toBe(pathToFileURL(filePath).href)
   }
 
   describe('server relative import', () => {
@@ -83,23 +88,16 @@ describe('non-root-project-monorepo', () => {
     })
   })
 
-  // Deployed server bundles embed the build machine's source path, and
-  // `sourceFileUrl()` hardcodes it as Vercel's build directory
-  // (`/vercel/path0`). Other hosts build in a different directory.
   // @force-gate !deploy || vercel
   describe('import.meta.url', () => {
     it('should work during RSC', async () => {
       const $ = await next.render$('/import-meta-url-rsc')
-      expect($('p').text()).toBe(
-        sourceFileUrl('app/import-meta-url-rsc/page.tsx')
-      )
+      expectSourceFileUrl($('p').text(), 'app/import-meta-url-rsc/page.tsx')
     })
 
     it('should work during SSR', async () => {
       const $ = await next.render$('/import-meta-url-ssr')
-      expect($('p').text()).toBe(
-        sourceFileUrl('app/import-meta-url-ssr/page.tsx')
-      )
+      expectSourceFileUrl($('p').text(), 'app/import-meta-url-ssr/page.tsx')
     })
 
     it('should work on client-side', async () => {
@@ -111,8 +109,9 @@ describe('non-root-project-monorepo', () => {
           'file:///ROOT/apps/web/app/import-meta-url-ssr/page.tsx'
         )
       } else {
-        expect(await browser.elementByCss('p').text()).toBe(
-          sourceFileUrl('app/import-meta-url-ssr/page.tsx')
+        expectSourceFileUrl(
+          await browser.elementByCss('p').text(),
+          'app/import-meta-url-ssr/page.tsx'
         )
       }
       await browser.close()
@@ -123,15 +122,17 @@ describe('non-root-project-monorepo', () => {
     describe('non-url-safe characters', () => {
       it('should encode special chars during RSC', async () => {
         const $ = await next.render$('/import-meta-url-encoded-rsc')
-        expect($('p').text()).toBe(
-          sourceFileUrl('app/import-meta-url-encoded-rsc/with space.ts')
+        expectSourceFileUrl(
+          $('p').text(),
+          'app/import-meta-url-encoded-rsc/with space.ts'
         )
       })
 
       it('should encode special chars during SSR', async () => {
         const $ = await next.render$('/import-meta-url-encoded-ssr')
-        expect($('p').text()).toBe(
-          sourceFileUrl('app/import-meta-url-encoded-ssr/with space.ts')
+        expectSourceFileUrl(
+          $('p').text(),
+          'app/import-meta-url-encoded-ssr/with space.ts'
         )
       })
 
@@ -144,8 +145,9 @@ describe('non-root-project-monorepo', () => {
             'file:///ROOT/apps/web/app/import-meta-url-encoded-ssr/with%20space.ts'
           )
         } else {
-          expect(await browser.elementByCss('p').text()).toBe(
-            sourceFileUrl('app/import-meta-url-encoded-ssr/with space.ts')
+          expectSourceFileUrl(
+            await browser.elementByCss('p').text(),
+            'app/import-meta-url-encoded-ssr/with space.ts'
           )
         }
         await browser.close()
