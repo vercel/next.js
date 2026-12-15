@@ -235,9 +235,6 @@ export class NextDevInstance extends NextInstance {
   }
 
   private async handleDevWatchDelayBeforeChange(filename: string) {
-    // Fixture setup before start and cleanup after stop have no watcher.
-    if (!this.childProcess) return
-
     // This is a temporary workaround for turbopack starting watching too late.
     // So we delay file changes by 500ms to give it some time
     // to connect the WebSocket and start watching.
@@ -248,9 +245,6 @@ export class NextDevInstance extends NextInstance {
   }
 
   private async handleDevWatchDelayAfterChange(filename: string) {
-    // A temporary patch callback can start or stop the server. Check again.
-    if (!this.childProcess) return
-
     // to help alleviate flakiness with tests that create
     // dynamic routes // and then request it we give a buffer
     // of 500ms to allow WatchPack to detect the changed files

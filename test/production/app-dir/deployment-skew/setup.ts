@@ -1,57 +1,29 @@
 import type * as Playwright from 'playwright'
 import { createRouterAct } from 'router-act'
-import { findPort, retry } from 'next-test-utils'
+import { retry } from 'next-test-utils'
 import { join } from 'path'
-import { nextTestSetup } from 'e2e-utils'
-import {
-  build,
-  start,
-} from '../../../e2e/app-dir/segment-cache/deployment-skew/servers.mjs'
+import { isNextDeploy, nextTestSetup } from 'e2e-utils'
 
-// Each scenario needs two local builds behind a proxy. Keep the single-server
-// header assertions in e2e so they also run against a real deployment.
-export function setupDeploymentSkew(
-  mode: 'BUILD_ID' | 'DEPLOYMENT_ID' | 'MIXED'
-) {
-  let cleanup: () => Promise<void>
-  let port: number
-  // Stop both servers before nextTestSetup removes the fixture directory.
-  afterAll(async () => {
-    await cleanup?.()
-  })
-
-  const { next } = nextTestSetup({
+export function setupDeploymentSkew() {
+  return nextTestSetup({
     files: join(
       __dirname,
       '../../../e2e/app-dir/segment-cache/deployment-skew'
     ),
     skipStart: true,
+    env: {
+      // rely on skew protection when deployed
+      NEXT_DEPLOYMENT_ID: isNextDeploy ? undefined : 'test-deployment-id',
+    },
     disableAutoSkewProtection: true,
   })
-
-  // To debug locally, run these in the e2e deployment-skew fixture:
-  //   node build.mjs
-  //
-  // Then start:
-  //   node start.mjs
-  //
-  // This will build two versions of the same app on different ports, then
-  // start a proxy server that rewrites incoming requests to one or the other
-  // based on the request information.
-
-  beforeAll(async () => {
-    build(mode, next.testDir)
-    port = await findPort()
-    const nextPort1 = await findPort()
-    const nextPort2 = await findPort()
-    cleanup = await start(port, nextPort1, nextPort2, mode, next.testDir)
-  })
-
-  return { next, getPort: () => port }
 }
 
-export function runTests(mode: 'BUILD_ID' | 'DEPLOYMENT_ID') {
-  const { next, getPort } = setupDeploymentSkew(mode)
+export function runTests(
+  next: ReturnType<typeof nextTestSetup>['next'],
+  mode: 'BUILD_ID' | 'DEPLOYMENT_ID',
+  getPort: () => number
+) {
   it(
     'does not crash when prefetching a dynamic, non-PPR page ' +
       'on a different deployment',

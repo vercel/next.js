@@ -132,20 +132,13 @@ export function registerScrollRegressions(
   })
 }
 
-async function scrollToLoadingLink(browser: Playwright, id: string) {
-  // Initial scroll restoration can race the first scrollIntoView in dev.
-  await retry(async () => {
-    await browser.eval(`document.getElementById("${id}").scrollIntoView()`)
-    expect(await browser.eval('window.scrollY')).toBeGreaterThan(0)
-  })
-}
-
 export function registerLoadingScrollTests(
   next: ReturnType<typeof nextTestSetup>['next']
 ) {
   it('should scroll to the loading fallback when the loading boundary is above the new segment', async () => {
     const browser = await next.browser('/loading-above-segment')
-    await scrollToLoadingLink(browser, 'to-slow')
+    await browser.eval(`document.getElementById("to-slow").scrollIntoView()`)
+    expect(await browser.eval('window.scrollY')).toBeGreaterThan(0)
 
     await browser.elementByCss('#to-slow').click()
     await browser.waitForElementByCss('#loading-above-segment-fallback')
@@ -168,7 +161,10 @@ export function registerLoadingScrollTests(
 
   it('should scroll to the loading fallback, then to the hash target once it mounts', async () => {
     const browser = await next.browser('/loading-above-segment')
-    await scrollToLoadingLink(browser, 'to-slow-hash')
+    await browser.eval(
+      `document.getElementById("to-slow-hash").scrollIntoView()`
+    )
+    expect(await browser.eval('window.scrollY')).toBeGreaterThan(0)
 
     await browser.elementByCss('#to-slow-hash').click()
     await browser.waitForElementByCss('#loading-above-segment-fallback')
@@ -192,7 +188,10 @@ export function registerLoadingScrollTests(
 
   it('should not leak a pending hash into a subsequent navigation without a hash', async () => {
     const browser = await next.browser('/loading-above-segment')
-    await scrollToLoadingLink(browser, 'to-slow-hash')
+    await browser.eval(
+      `document.getElementById("to-slow-hash").scrollIntoView()`
+    )
+    expect(await browser.eval('window.scrollY')).toBeGreaterThan(0)
 
     await browser.elementByCss('#to-slow-hash').click()
     await browser.waitForElementByCss('#loading-above-segment-fallback')
@@ -220,7 +219,10 @@ export function registerLoadingScrollTests(
 
   it('should not scroll when navigating away with scroll={false} during a pending hash', async () => {
     const browser = await next.browser('/loading-above-segment')
-    await scrollToLoadingLink(browser, 'to-slow-hash')
+    await browser.eval(
+      `document.getElementById("to-slow-hash").scrollIntoView()`
+    )
+    expect(await browser.eval('window.scrollY')).toBeGreaterThan(0)
 
     await browser.elementByCss('#to-slow-hash').click()
     await browser.waitForElementByCss('#loading-above-segment-fallback')
@@ -246,7 +248,12 @@ export function registerLoadingScrollTests(
 
   it('should scroll to the loading fallback when a path param changes and the loading boundary is above it', async () => {
     const browser = await next.browser('/loading-above-segment/dynamic/1')
-    await scrollToLoadingLink(browser, 'to-dynamic-2')
+    await retry(async () => {
+      await browser.eval(
+        `document.getElementById("to-dynamic-2").scrollIntoView()`
+      )
+      expect(await browser.eval('window.scrollY')).toBeGreaterThan(0)
+    })
 
     await browser.elementByCss('#to-dynamic-2').click()
     await browser.waitForElementByCss('#loading-above-dynamic-fallback')
@@ -264,7 +271,12 @@ export function registerLoadingScrollTests(
 
   it('should ignore hidden outgoing elements with the same id when scrolling to a pending hash', async () => {
     const browser = await next.browser('/loading-above-segment/dynamic/1')
-    await scrollToLoadingLink(browser, 'to-dynamic-2-hash')
+    await retry(async () => {
+      await browser.eval(
+        `document.getElementById("to-dynamic-2-hash").scrollIntoView()`
+      )
+      expect(await browser.eval('window.scrollY')).toBeGreaterThan(0)
+    })
 
     await browser.elementByCss('#to-dynamic-2-hash').click()
     await browser.waitForElementByCss('#loading-above-dynamic-fallback')

@@ -1,8 +1,9 @@
 import { FileRef, nextTestSetup } from 'e2e-utils'
 import path from 'path'
-import { retry } from 'next-test-utils'
+import { retry, debugPrint, getFullUrl } from 'next-test-utils'
 import stripAnsi from 'strip-ansi'
-import { launchStandaloneSession } from './test-utils'
+import { chromium, firefox, webkit } from 'playwright'
+import type { Browser } from 'playwright'
 import { callGetErrorsAt } from './mcp-server-get-errors.util'
 
 describe('mcp-server get_errors tool', () => {
@@ -165,7 +166,7 @@ describe('mcp-server get_errors tool', () => {
   })
 
   it('should capture build errors when directly visiting error page', async () => {
-    await next.browser('/build-error', { waitHydration: false })
+    await next.browser('/build-error')
 
     let errors: any = null
     await retry(async () => {
@@ -202,18 +203,28 @@ describe('mcp-server get_errors tool', () => {
     ])
 
     try {
-      const [session1, session2] = await retry(async () => {
+      // Wait for server to be ready
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+      let errors: any = null
+      await retry(async () => {
         const sessionId = 'test-multi-' + Date.now()
-        const { sessionErrors } = JSON.parse(await callGetErrors(sessionId))
-        expect(sessionErrors.length).toBeGreaterThanOrEqual(2)
-        return ['/runtime-error', '/runtime-error-2'].map((url) => {
-          const session = sessionErrors.find(
-            (s: { url: string }) => s.url === url
-          )
-          expect(session?.runtimeErrors).toHaveLength(1)
-          return session
-        })
+        const errorsText = await callGetErrors(sessionId)
+        errors = JSON.parse(errorsText)
+        // Check that we have at least the 2 sessions we created
+        expect(errors.sessionErrors.length).toBeGreaterThanOrEqual(2)
+        // Ensure both our sessions are present
+        const urls = errors.sessionErrors.map((s: any) => s.url)
+        expect(urls).toContain('/runtime-error')
+        expect(urls).toContain('/runtime-error-2')
       })
+
+      // Find each session's errors
+      const session1 = errors.sessionErrors.find(
+        (s: any) => s.url === '/runtime-error'
+      )
+      const session2 = errors.sessionErrors.find(
+        (s: any) => s.url === '/runtime-error-2'
+      )
 
       expect(session1).toMatchObject({
         url: '/runtime-error',
@@ -252,3 +263,45 @@ describe('mcp-server get_errors tool', () => {
     }
   })
 })
+
+/**
+ * Minimal standalone browser session launcher for testing multiple concurrent browser tabs.
+ * The standard test harness (next.browser) uses a singleton browser instance which doesn't
+ * support concurrent tabs needed for testing errors across multiple browser sessions.
+ */
+async function launchStandaloneSession(
+  appPortOrUrl: string | number,
+  url: string
+) {
+  const headless = !!process.env.HEADLESS
+  const browserName = (process.env.BROWSER_NAME || 'chrome').toLowerCase()
+
+  let browser: Browser
+  if (browserName === 'safari') {
+    browser = await webkit.launch({ headless })
+  } else if (browserName === 'firefox') {
+    browser = await firefox.launch({ headless })
+  } else {
+    browser = await chromium.launch({ headless })
+  }
+
+  const context = await browser.newContext()
+  const page = await context.newPage()
+
+  const fullUrl = getFullUrl(appPortOrUrl, url)
+  debugPrint(`Loading standalone browser with ${fullUrl}`)
+
+  page.on('pageerror', (error) => debugPrint('Standalone page error', error))
+
+  await page.goto(fullUrl, { waitUntil: 'load' })
+  debugPrint(`Loaded standalone browser with ${fullUrl}`)
+
+  return {
+    page,
+    close: async () => {
+      await page.close().catch(() => {})
+      await context.close().catch(() => {})
+      await browser.close().catch(() => {})
+    },
+  }
+}

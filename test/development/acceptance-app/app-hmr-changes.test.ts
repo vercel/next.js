@@ -31,7 +31,7 @@ describe('Error overlay - RSC build errors', () => {
           undefined,
           '/2020/develop-preview-test'
         )
-        const { browser, session } = sandbox
+        const { session } = sandbox
         expect(
           await session.evaluate('document.documentElement.innerHTML')
         ).toContain('A few years ago I tweeted')
@@ -56,10 +56,7 @@ describe('Error overlay - RSC build errors', () => {
           await session.patch(pagePath, break1)
 
           await session.patch(pagePath, originalPage)
-          // The redbox was visible above. Wait for it to close on recovery.
-          await browser
-            .locateRedbox()
-            .waitFor({ state: 'hidden', timeout: 5000 })
+          await session.waitForNoRedbox()
         }
 
         expect(

@@ -98,7 +98,9 @@ describe('Telemetry CLI', () => {
     expect(stdout).toMatch(/Status: Disabled/)
   })
   ;(isNextStart ? describe : describe.skip)('production mode', () => {
-    // This test runs two consecutive builds against the same preferences.
+    // Allow time for a full `next build` in each test. Webpack disables SWC
+    // with a custom `.babelrc`, so the build can exceed the default 60s
+    // per-test timeout.
     jest.setTimeout(180 * 1000)
 
     it('honors CLI telemetry opt-out and opt-in during subsequent builds', async () => {

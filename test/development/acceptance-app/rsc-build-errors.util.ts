@@ -39,9 +39,7 @@ export function registerInvalidReactApiTests(
       await using sandbox = await createSandbox(
         ctx.next,
         undefined,
-        `/server-with-errors/${fixtureDir}/${api.toLowerCase()}`,
-        // These pages fail compilation. Wait for the error overlay, not hydration.
-        { waitHydration: false }
+        `/server-with-errors/${fixtureDir}/${api.toLowerCase()}`
       )
       const { session } = sandbox
       await session.waitForRedbox()

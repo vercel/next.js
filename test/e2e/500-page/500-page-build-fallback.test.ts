@@ -16,11 +16,21 @@ describe('500 Page build validation', () => {
   const gip500Err =
     /`pages\/500` can not have getInitialProps\/getServerSideProps/
 
-  beforeAll(async () => {
-    await next.deleteFile('pages/500.js')
+  beforeEach(async () => {
+    // Reset to original 500.js before each test
+    await next.patchFile(
+      'pages/500.js',
+      `const page = () => {
+  console.log('rendered 500')
+  return 'custom 500 page'
+}
+export default page
+`
+    )
   })
 
   it('builds 500 statically by default with no pages/500', async () => {
+    await next.deleteFile('pages/500.js')
     const { exitCode } = await next.build()
     expect(exitCode).toBe(0)
     expect(next.cliOutput).not.toMatch(gip500Err)
@@ -39,6 +49,7 @@ describe('500 Page build validation', () => {
   })
 
   it('builds 500 statically by default with no pages/500 and custom _error without getInitialProps', async () => {
+    await next.deleteFile('pages/500.js')
     await next.patchFile(
       'pages/_error.js',
       `
@@ -56,6 +67,7 @@ describe('500 Page build validation', () => {
   })
 
   it('does not build 500 statically with no pages/500 and custom getInitialProps in _error', async () => {
+    await next.deleteFile('pages/500.js')
     await next.patchFile(
       'pages/_error.js',
       `
@@ -95,6 +107,7 @@ describe('500 Page build validation', () => {
   })
 
   it('does not build 500 statically with no pages/500 and custom getInitialProps in _error and _app', async () => {
+    await next.deleteFile('pages/500.js')
     await next.patchFile(
       'pages/_error.js',
       `
@@ -138,6 +151,7 @@ describe('500 Page build validation', () => {
   })
 
   it('does not build 500 statically with no pages/500 and getServerSideProps in _error', async () => {
+    await next.deleteFile('pages/500.js')
     await next.patchFile(
       'pages/_error.js',
       `

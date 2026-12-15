@@ -2,7 +2,7 @@ import cheerio from 'cheerio'
 import validateHTML from 'html-validator'
 import { nextTestSetup, isNextDev } from 'e2e-utils'
 import { waitForNoRedbox, getDeploymentId, retry } from 'next-test-utils'
-import { getSrc, registerImageStyleTests } from '../image-style-tests'
+import { createGetSrc, registerImageStyleTests } from '../image-style-tests'
 
 // TODO(deploy-test-completion): Re-enable this suite in deploy mode.
 // It likely inspects local build artifacts that deploy tests do not expose.
@@ -13,6 +13,7 @@ describe('Image Component App Dir Tests', () => {
     disableAutoSkewProtection: true,
   })
 
+  const getSrc = createGetSrc(next)
   let dpl: string
   let assetDpl: string
   beforeAll(() => {
@@ -54,7 +55,7 @@ describe('Image Component App Dir Tests', () => {
   it('should work with sizes and automatically use responsive srcset', async () => {
     const browser = await next.browser('/sizes')
     const id = 'sizes1'
-    expect(await getSrc(next, browser, id)).toBe(
+    expect(await getSrc(browser, id)).toBe(
       `/_next/image?url=%2Fwide.png&w=3840&q=75${dpl}`
     )
     expect(await browser.elementById(id).getAttribute('srcset')).toBe(

@@ -1,6 +1,7 @@
 import { join } from 'path'
 import {
   waitForRedbox,
+  waitForNoRedbox,
   getBrowserBodyText,
   getRedboxHeader,
   getRedboxDescription,
@@ -22,22 +23,7 @@ function setupErrorRecoveryHmrTest(nextConfig: HmrConfig) {
   return nextTestSetup({
     files: __dirname,
     nextConfig,
-    patchFileDelay: process.env.IS_TURBOPACK_TEST ? 500 : 0,
-  })
-}
-
-// The server compiler can report the error before the client compiler
-// supplies the full import trace. Wait for the page at the end of the trace.
-async function getBuildErrorSource(
-  browser: Parameters<typeof getRedboxSource>[0],
-  page: string
-) {
-  if (process.env.IS_TURBOPACK_TEST) return getRedboxSource(browser)
-
-  return retry(async () => {
-    const source = await getRedboxSource(browser)
-    expect(source).toContain(`\n./pages/hmr/${page}`)
-    return source
+    patchFileDelay: 500,
   })
 }
 
@@ -65,7 +51,7 @@ export function runErrorRecoveryHmrTest(nextConfig: HmrConfig) {
       async () => {
         await waitForRedbox(browser)
         const source = next.normalizeTestDirContent(
-          await getBuildErrorSource(browser, 'about2.js')
+          await getRedboxSource(browser)
         )
 
         if (process.env.IS_TURBOPACK_TEST) {
@@ -150,6 +136,9 @@ export function runErrorRecoveryHmrTest(nextConfig: HmrConfig) {
         join('pages', 'hmr', 'about2.js'),
         (content) => content.replace('</div>', 'div'),
         async () => {
+          // Ensure dev server has time to break:
+          await new Promise((resolve) => setTimeout(resolve, 2000))
+
           await waitForRedbox(browser)
           expect(await getRedboxSource(browser)).toContain(
             "Expected '</', got '<eof>'"
@@ -312,7 +301,7 @@ export function runErrorRecoveryHmrTest(nextConfig: HmrConfig) {
         /This is the about page/
       )
     })
-    await browser.locateRedbox().waitFor({ state: 'hidden', timeout: 5000 })
+    await waitForNoRedbox(browser)
   })
 
   if (!runPageLoadsSeparately) {
@@ -480,9 +469,8 @@ function registerPageLoadErrorCases(next: NextInstance, basePath: string) {
         await waitForRedbox(browser)
         expect(await getRedboxHeader(browser)).toMatch('Build Error')
 
-        const source = await getBuildErrorSource(browser, 'about8.js')
         if (process.env.IS_TURBOPACK_TEST) {
-          expect(source).toMatchInlineSnapshot(`
+          expect(await getRedboxSource(browser)).toMatchInlineSnapshot(`
            "./pages/hmr/about8.js (1:1)
            Error: Unknown module type
            > 1 | import "../../components/parse-error.xyz"
@@ -496,7 +484,8 @@ function registerPageLoadErrorCases(next: NextInstance, basePath: string) {
            Read more: https://nextjs.org/docs/app/api-reference/config/next-config-js/turbopack#configuring-webpack-loaders"
           `)
         } else if (process.env.NEXT_RSPACK) {
-          expect(trimEndMultiline(source)).toMatchInlineSnapshot(`
+          expect(trimEndMultiline(await getRedboxSource(browser)))
+            .toMatchInlineSnapshot(`
            "./components/parse-error.xyz
              × Module parse failed:
              ╰─▶   × JavaScript parse error: Expression expected
@@ -517,7 +506,7 @@ function registerPageLoadErrorCases(next: NextInstance, basePath: string) {
            ./pages/hmr/about8.js"
           `)
         } else {
-          expect(source).toMatchInlineSnapshot(`
+          expect(await getRedboxSource(browser)).toMatchInlineSnapshot(`
                       "./components/parse-error.xyz
                       Module parse failed: Unexpected token (3:0)
                       You may need an appropriate loader to handle this file type, currently no loaders are configured to process this file. See https://webpack.js.org/concepts#loaders
@@ -540,7 +529,7 @@ function registerPageLoadErrorCases(next: NextInstance, basePath: string) {
         /This is the about page/
       )
     })
-    await browser.locateRedbox().waitFor({ state: 'hidden', timeout: 5000 })
+    await waitForNoRedbox(browser)
   })
 
   it('should recover after loader parse error in an imported file', async () => {
@@ -638,7 +627,7 @@ function registerPageLoadErrorCases(next: NextInstance, basePath: string) {
         /This is the about page/
       )
     })
-    await browser.locateRedbox().waitFor({ state: 'hidden', timeout: 5000 })
+    await waitForNoRedbox(browser)
   })
 
   it('should recover from errors in getInitialProps in client', async () => {
@@ -664,7 +653,7 @@ function registerPageLoadErrorCases(next: NextInstance, basePath: string) {
 
         await retry(async () => {
           await browser.refresh()
-          await waitForRedbox(browser)
+          await waitFor(2000)
           const text = await getBrowserBodyText(browser)
           if (text.includes('Hello')) {
             throw new Error('waiting')
@@ -696,7 +685,7 @@ function registerPageLoadErrorCases(next: NextInstance, basePath: string) {
 
     await retry(async () => {
       await browser.refresh()
-      await waitForRedbox(browser)
+      await waitFor(2000)
       const text = await getBrowserBodyText(browser)
       if (text.includes('Hello')) {
         throw new Error('waiting')

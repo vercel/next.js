@@ -1,13 +1,12 @@
-import { isNextStart, nextTestSetup } from 'e2e-utils'
+import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
 // TODO(deploy-test-completion): Re-enable this suite in deploy mode.
 // It likely expects a local build failure instead of a successful deployment.
 // @force-gate !deploy
 describe('typed-links', () => {
-  const { next } = nextTestSetup({
+  const { next, isNextStart } = nextTestSetup({
     files: __dirname,
-    skipStart: isNextStart,
   })
 
   it('should generate types for next/link', async () => {
@@ -26,9 +25,8 @@ describe('typed-links', () => {
   })
 
   if (isNextStart) {
-    // All four valid examples can be type-checked in the build that generates link.d.ts.
-    let validBuild: Awaited<ReturnType<typeof next.build>>
-    beforeAll(async () => {
+    it('should pass type checking with valid routes', async () => {
+      await next.stop()
       await next.patchFile(
         'app/valid-links.tsx',
         `
@@ -50,6 +48,13 @@ export default function ValidLinks() {
 }
 `
       )
+
+      const { exitCode } = await next.build()
+      expect(exitCode).toBe(0)
+    })
+
+    it('should work with Route type casting', async () => {
+      await next.stop()
       await next.patchFile(
         'app/route-casting.tsx',
         `
@@ -65,66 +70,13 @@ export default function RouteCasting() {
 }
 `
       )
-      await next.patchFile(
-        'app/valid-redirects.tsx',
-        `
-import { redirect, permanentRedirect } from 'next/navigation'
 
-export default function ValidRedirects() {
-  function handleRedirect() {
-    redirect('/dashboard')
-    permanentRedirect('/project/123')
-  }
-
-  return (
-    <button onClick={handleRedirect}>
-      Test Redirects
-    </button>
-  )
-}
-`
-      )
-      await next.patchFile(
-        'app/redirect-casting.tsx',
-        `
-import type { Route } from 'next'
-import { redirect, permanentRedirect } from 'next/navigation'
-
-export default function RedirectCasting() {
-  function handleRedirect() {
-    const dynamicPath = '/dynamic-path'
-    redirect(dynamicPath as Route)
-    permanentRedirect(dynamicPath as Route)
-  }
-
-  return (
-    <button onClick={handleRedirect}>
-      Casted Redirects
-    </button>
-  )
-}
-`
-      )
-      validBuild = await next.build()
-    })
-
-    it('should pass type checking with valid routes', () => {
-      expect(validBuild.exitCode).toBe(0)
-    })
-
-    it('should work with Route type casting', () => {
-      expect(validBuild.exitCode).toBe(0)
-    })
-
-    it('should pass type checking with valid redirect routes', () => {
-      expect(validBuild.exitCode).toBe(0)
-    })
-
-    it('should work with redirect Route type casting', () => {
-      expect(validBuild.exitCode).toBe(0)
+      const { exitCode } = await next.build()
+      expect(exitCode).toBe(0)
     })
 
     it('should fail type checking with invalid routes', async () => {
+      await next.stop()
       await next.patchFile(
         'app/invalid-links.tsx',
         `
@@ -150,7 +102,62 @@ export default function InvalidLinks() {
       )
     })
 
+    it('should pass type checking with valid redirect routes', async () => {
+      await next.stop()
+      await next.patchFile(
+        'app/valid-redirects.tsx',
+        `
+import { redirect, permanentRedirect } from 'next/navigation'
+
+export default function ValidRedirects() {
+  function handleRedirect() {
+    redirect('/dashboard')
+    permanentRedirect('/project/123')
+  }
+
+  return (
+    <button onClick={handleRedirect}>
+      Test Redirects
+    </button>
+  )
+}
+`
+      )
+
+      const { exitCode } = await next.build()
+      expect(exitCode).toBe(0)
+    })
+
+    it('should work with redirect Route type casting', async () => {
+      await next.stop()
+      await next.patchFile(
+        'app/redirect-casting.tsx',
+        `
+import type { Route } from 'next'
+import { redirect, permanentRedirect } from 'next/navigation'
+
+export default function RedirectCasting() {
+  function handleRedirect() {
+    const dynamicPath = '/dynamic-path'
+    redirect(dynamicPath as Route)
+    permanentRedirect(dynamicPath as Route)
+  }
+
+  return (
+    <button onClick={handleRedirect}>
+      Casted Redirects
+    </button>
+  )
+}
+`
+      )
+
+      const { exitCode } = await next.build()
+      expect(exitCode).toBe(0)
+    })
+
     it('should fail type checking with invalid redirect routes', async () => {
+      await next.stop()
       await next.patchFile(
         'app/invalid-redirects.tsx',
         `

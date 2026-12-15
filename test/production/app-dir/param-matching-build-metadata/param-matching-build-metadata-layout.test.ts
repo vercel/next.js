@@ -1,5 +1,4 @@
 import { nextTestSetup } from 'e2e-utils'
-import { buildRoute } from '../param-matching-build-metadata-utils'
 
 describe('param-matching-build-metadata', () => {
   const { next } = nextTestSetup({
@@ -7,18 +6,22 @@ describe('param-matching-build-metadata', () => {
     skipStart: true,
   })
 
-  const route = 'layout-only/[slug]'
-  let initialManifest: Awaited<ReturnType<typeof buildRoute>>
-  beforeAll(async () => {
-    initialManifest = await buildRoute(next, route)
-  })
-
-  it('records parameter matching used by layout-only', () => {
-    expect(initialManifest.__private_unstable_hasParamMatching).toBe(true)
-  })
+  async function buildRoute(route: string) {
+    const { exitCode, cliOutput } = await next.build({
+      args: ['--debug-build-paths', `app/${route}/page.tsx`],
+    })
+    expect({ exitCode, cliOutput }).toEqual({
+      exitCode: 0,
+      cliOutput: expect.any(String),
+    })
+    return next.readJSON('.next/prerender-manifest.json')
+  }
 
   it('clears the marker when the last matching export is removed', async () => {
-    expect(initialManifest.__private_unstable_hasParamMatching).toBe(true)
+    const route = 'layout-only/[slug]'
+    expect((await buildRoute(route)).__private_unstable_hasParamMatching).toBe(
+      true
+    )
 
     await next.patchFile(
       `app/${route}/layout.tsx`,
@@ -28,7 +31,7 @@ describe('param-matching-build-metadata', () => {
           ''
         ),
       async () => {
-        const manifest = await buildRoute(next, route)
+        const manifest = await buildRoute(route)
         expect(manifest).not.toHaveProperty(
           '__private_unstable_hasParamMatching'
         )

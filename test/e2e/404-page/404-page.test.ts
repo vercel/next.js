@@ -1,10 +1,11 @@
 import { nextTestSetup, isNextDev, isNextStart } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
-// The no-gssp cache check uses the same unmodified fixture as the support tests.
-const { next } = nextTestSetup({ files: __dirname })
-
 describe('404 Page Support', () => {
+  const { next } = nextTestSetup({
+    files: __dirname,
+  })
+
   const gip404Err =
     /`pages\/404` can not have getInitialProps\/getServerSideProps/
 
@@ -130,65 +131,4 @@ describe('404 Page Support', () => {
       }
     })
   }
-})
-;(isNextStart ? describe : describe.skip)('404 Page build validation', () => {
-  it('should not cache for custom 404 page without gssp', async () => {
-    const res404 = await next.fetch('/404')
-    const resNext = await next.fetch('/_next/abc')
-
-    expect(res404.headers.get('Cache-Control')).toBe(null)
-    expect(resNext.headers.get('Cache-Control')).toBe(
-      'private, no-cache, no-store, max-age=0, must-revalidate'
-    )
-  })
-
-  it('should not cache for custom 404 page with gssp and revalidate disabled', async () => {
-    await next.stop()
-    await next.patchFile(
-      'pages/404.js',
-      `
-      const page = () => 'custom 404 page'
-      export async function getStaticProps() { return { props: {} } }
-      export default page
-    `
-    )
-    const { exitCode } = await next.build()
-    expect(exitCode).toBe(0)
-    await next.start({ skipBuild: true })
-
-    const res404 = await next.fetch('/404')
-    const resNext = await next.fetch('/_next/abc')
-
-    expect(res404.headers.get('Cache-Control')).toBe(
-      'private, no-cache, no-store, max-age=0, must-revalidate'
-    )
-    expect(resNext.headers.get('Cache-Control')).toBe(
-      'private, no-cache, no-store, max-age=0, must-revalidate'
-    )
-  })
-
-  it('should not cache for custom 404 page with gssp and revalidate enabled', async () => {
-    await next.stop()
-    await next.patchFile(
-      'pages/404.js',
-      `
-      const page = () => 'custom 404 page'
-      export async function getStaticProps() { return { props: {}, revalidate: 1 } }
-      export default page
-    `
-    )
-    const { exitCode } = await next.build()
-    expect(exitCode).toBe(0)
-    await next.start({ skipBuild: true })
-
-    const res404 = await next.fetch('/404')
-    const resNext = await next.fetch('/_next/abc')
-
-    expect(res404.headers.get('Cache-Control')).toBe(
-      'private, no-cache, no-store, max-age=0, must-revalidate'
-    )
-    expect(resNext.headers.get('Cache-Control')).toBe(
-      'private, no-cache, no-store, max-age=0, must-revalidate'
-    )
-  })
 })

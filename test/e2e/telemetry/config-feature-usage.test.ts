@@ -10,19 +10,15 @@ describe('config telemetry', () => {
       skipStart: true,
     })
 
-    // All three assertions inspect the same unmodified fixture.
-    let featureUsageEvents: ReturnType<typeof findAllTelemetryEvents>
-    beforeAll(async () => {
+    it('emits telemery for usage of image, script & dynamic', async () => {
       const { cliOutput } = await next.build({
         env: { NEXT_TELEMETRY_DEBUG: '1' },
       })
-      featureUsageEvents = findAllTelemetryEvents(
+      const featureUsageEvents = findAllTelemetryEvents(
         cliOutput,
         'NEXT_BUILD_FEATURE_USAGE'
       )
-    })
 
-    it('emits telemery for usage of image, script & dynamic', () => {
       expect(featureUsageEvents).toEqual(
         expect.arrayContaining([
           {
@@ -44,7 +40,14 @@ describe('config telemetry', () => {
 
     // Turbopack intentionally does not support these events
     // @force-gate !turbopack
-    it('emits telemetry for usage of next/legacy/image', () => {
+    it('emits telemetry for usage of next/legacy/image', async () => {
+      const { cliOutput } = await next.build({
+        env: { NEXT_TELEMETRY_DEBUG: '1' },
+      })
+      const featureUsageEvents = findAllTelemetryEvents(
+        cliOutput,
+        'NEXT_BUILD_FEATURE_USAGE'
+      )
       expect(featureUsageEvents).toContainEqual({
         featureName: 'next/legacy/image',
         invocationCount: 2,
@@ -57,7 +60,14 @@ describe('config telemetry', () => {
 
     // Turbopack intentionally does not support these events
     // @force-gate !turbopack
-    it('emits telemetry for usage of @vercel/og', () => {
+    it('emits telemetry for usage of @vercel/og', async () => {
+      const { cliOutput } = await next.build({
+        env: { NEXT_TELEMETRY_DEBUG: '1' },
+      })
+      const featureUsageEvents = findAllTelemetryEvents(
+        cliOutput,
+        'NEXT_BUILD_FEATURE_USAGE'
+      )
       expect(featureUsageEvents).toContainEqual({
         featureName: 'vercelImageGeneration',
         invocationCount: 1,

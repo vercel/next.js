@@ -1,7 +1,7 @@
 import { use } from 'react'
 
 async function getData() {
-  await new Promise((resolve) => setTimeout(resolve, 250))
+  await new Promise((resolve) => setTimeout(resolve, 1000))
   return {
     message: 'hello from slow layout',
   }

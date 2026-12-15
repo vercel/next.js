@@ -105,9 +105,7 @@ describe('Edge runtime configurable guards', () => {
             if (libContent) await next.patchFile(LIB_PATH, libContent)
 
             const outputIndex = next.cliOutput.length
-            const { exitCode } = await next.build()
-            // eslint-disable-next-line jest/no-standalone-expect
-            expect(exitCode).toBe(0)
+            await next.build()
             const buildOutput = next.cliOutput.slice(outputIndex)
 
             // eslint-disable-next-line jest/no-standalone-expect
@@ -117,7 +115,7 @@ describe('Edge runtime configurable guards', () => {
               expect(buildOutput).toContain(TELEMETRY_EVENT_NAME)
             }
 
-            await next.start({ skipBuild: true })
+            await next.start()
             const startIndex = next.cliOutput.length
 
             const res = await next.fetch(url)

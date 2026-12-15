@@ -9,9 +9,7 @@ runRscBuildErrorsTests(({ next }) => {
         await using sandbox = await createSandbox(
           next,
           undefined,
-          `/server-with-errors/next-cache-in-client/${api.toLowerCase()}`,
-          // The page fails to compile. Wait for the overlay, not hydration.
-          { waitHydration: false }
+          `/server-with-errors/next-cache-in-client/${api.toLowerCase()}`
         )
         const { session } = sandbox
         await session.waitForRedbox()

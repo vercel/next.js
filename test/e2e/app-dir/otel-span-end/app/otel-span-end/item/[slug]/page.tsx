@@ -2,7 +2,6 @@ import { Suspense } from 'react'
 import { cacheLife, cacheTag } from 'next/cache'
 import { connection } from 'next/server'
 import { trace } from '@opentelemetry/api'
-import { itemTag } from '../../item-tag'
 
 export const instant = false
 
@@ -10,9 +9,9 @@ export function generateStaticParams() {
   return [{ slug: 'built' }]
 }
 
-async function getData(slug: string, tag: string) {
+async function getData(slug: string) {
   'use cache'
-  cacheTag(tag)
+  cacheTag(`otel-span-end:${slug}`)
   cacheLife('hours')
   return `${slug}: ${crypto.randomUUID()}`
 }
@@ -37,7 +36,7 @@ export default async function Page({
 
   return (
     <>
-      <p id="cached">{await getData(slug, itemTag(slug))}</p>
+      <p id="cached">{await getData(slug)}</p>
       <Suspense fallback={<p>Loading request content</p>}>
         <RequestContent />
       </Suspense>

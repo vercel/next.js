@@ -1,10 +1,35 @@
 import type * as Playwright from 'playwright'
-import { retry } from 'next-test-utils'
+import { findPort, retry } from 'next-test-utils'
+import {
+  build,
+  start,
+} from '../../../e2e/app-dir/segment-cache/deployment-skew/servers.mjs'
 import { setupDeploymentSkew } from './setup'
 
 describe('segment cache (deployment skew)', () => {
+  const { next } = setupDeploymentSkew()
+  let cleanup: () => Promise<void>
+  let port: number
+
   describe('with a redirect target without NEXT_DEPLOYMENT_ID', () => {
-    const { next, getPort } = setupDeploymentSkew('MIXED')
+    beforeAll(async () => {
+      build('MIXED', next.testDir)
+      const proxyPort = (port = await findPort())
+      const nextPort1 = await findPort()
+      const nextPort2 = await findPort()
+      cleanup = await start(
+        proxyPort,
+        nextPort1,
+        nextPort2,
+        'MIXED',
+        next.testDir
+      )
+    })
+
+    afterAll(async () => {
+      await cleanup()
+    })
+
     it(
       'triggers MPA navigation when a server action redirects to it',
       async () => {
@@ -15,7 +40,7 @@ describe('segment cache (deployment skew)', () => {
         // deployment 1's ID either: the client then falls back to the
         // foreign build ID in the payload and reloads the page.
         const browser = await next.browser('/action-redirect', {
-          baseUrl: getPort(),
+          baseUrl: port,
         })
         await browser.waitForElementByCss('#action-page')
         await browser.eval('window.__beforeActionRedirect = true')

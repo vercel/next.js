@@ -4,14 +4,15 @@ export function setupConsole(files: string) {
   const app = nextTestSetup({
     files,
   })
+  const { next } = app
   let previousOutputIndex = 0
 
   beforeEach(() => {
-    previousOutputIndex = app.next.cliOutput.length
+    previousOutputIndex = next.cliOutput.length
   })
 
   function newConsoleOutput() {
-    return app.next.cliOutput.slice(previousOutputIndex)
+    return next.cliOutput.slice(previousOutputIndex)
   }
 
   return { ...app, newConsoleOutput }

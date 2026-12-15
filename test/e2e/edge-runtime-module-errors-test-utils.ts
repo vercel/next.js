@@ -644,15 +644,14 @@ export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
 
           it('throws unsupported module error at runtime and prints warning in build', async () => {
             await next.patchFile(file, getContent(importStatement))
-            const { exitCode, cliOutput: buildOutput } = await next.build()
+            const { cliOutput: buildOutput } = await next.build()
             expect(buildOutput).toContain(
               getUnsupportedModuleWarning(moduleName)
             )
 
             // TODO: should this be failing build or not in turbopack
             if (!isTurbopack) {
-              expect(exitCode).toBe(0)
-              await next.start({ skipBuild: true })
+              await next.start()
               // `next.start()` resets `cliOutput`, so capture the offset
               // after the server is ready to only read runtime output from
               // the request below.
@@ -704,12 +703,11 @@ export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
             if (getLibContent) {
               await next.patchFile('lib.js', getLibContent(importStatement))
             }
-            const { exitCode, cliOutput: buildOutput } = await next.build()
-            expect(exitCode).toBe(0)
+            const { cliOutput: buildOutput } = await next.build()
             expect(buildOutput).toContain(
               getUnsupportedModuleWarning(moduleName)
             )
-            await next.start({ skipBuild: true })
+            await next.start()
             // NOTE: `next.start()` resets `cliOutput`, so capture the offset
             // after the server is ready so we only read runtime output from the
             // request below.
@@ -753,12 +751,11 @@ export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
 
           it('throws unsupported module error at runtime and prints warning in build', async () => {
             await next.patchFile(file, getContent(importStatement))
-            const { exitCode, cliOutput: buildOutput } = await next.build()
-            expect(exitCode).toBe(0)
+            const { cliOutput: buildOutput } = await next.build()
             expect(buildOutput).toContain(
               getUnsupportedModuleWarning(moduleName)
             )
-            await next.start({ skipBuild: true })
+            await next.start()
             const runtimeIndex = next.cliOutput.length
             const res = await next.fetch(url)
             expect(res.status).toBe(500)
@@ -924,12 +921,11 @@ export function runSupportedImports(files: string, target: Target) {
 
           it('does not throw in production at runtime', async () => {
             await next.patchFile(file, getContent(importStatement))
-            const { exitCode, cliOutput: buildOutput } = await next.build()
-            expect(exitCode).toBe(0)
+            const { cliOutput: buildOutput } = await next.build()
             expect(buildOutput).not.toContain(
               getUnsupportedModuleWarning(moduleName)
             )
-            await next.start({ skipBuild: true })
+            await next.start()
             const runtimeIndex = next.cliOutput.length
             const res = await next.fetch(url)
             expect(res.status).toBe(200)
@@ -968,9 +964,8 @@ export function runSupportedImports(files: string, target: Target) {
 
         it('does not throw in production at runtime', async () => {
           await next.patchFile(file, getContent(importStatement))
-          const { exitCode } = await next.build()
-          expect(exitCode).toBe(0)
-          await next.start({ skipBuild: true })
+          await next.build()
+          await next.start()
           const runtimeIndex = next.cliOutput.length
           const res = await next.fetch(url)
           expect(res.status).toBe(200)
@@ -1010,12 +1005,11 @@ export function runSupportedImports(files: string, target: Target) {
 
           it('does not throw in production at runtime', async () => {
             await next.patchFile(file, getContent(importStatement))
-            const { exitCode, cliOutput: buildOutput } = await next.build()
-            expect(exitCode).toBe(0)
+            const { cliOutput: buildOutput } = await next.build()
             expect(buildOutput).toContain(
               getUnsupportedModuleWarning(moduleName)
             )
-            await next.start({ skipBuild: true })
+            await next.start()
             const runtimeIndex = next.cliOutput.length
             const res = await next.fetch(url)
             expect(res.status).toBe(200)

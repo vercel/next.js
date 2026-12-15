@@ -2,15 +2,19 @@ import cheerio from 'cheerio'
 import { isNextDev, type NextInstance } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
-export async function getSrc(next: NextInstance, browser, id) {
-  const src = await browser.elementById(id).getAttribute('src')
-  if (src) {
-    const url = new URL(src, next.url)
-    return url.href.slice(url.origin.length)
+export function createGetSrc(next: NextInstance) {
+  return async function getSrc(browser, id) {
+    const src = await browser.elementById(id).getAttribute('src')
+    if (src) {
+      const url = new URL(src, next.url)
+      return url.href.slice(url.origin.length)
+    }
   }
 }
 
 export function registerImageStyleTests(next: NextInstance) {
+  const getSrc = createGetSrc(next)
+
   async function getComputed(browser, id, prop) {
     const val = await browser.eval(`document.getElementById('${id}').${prop}`)
     if (typeof val === 'number') {
@@ -92,12 +96,10 @@ export function registerImageStyleTests(next: NextInstance) {
   it('should apply filter style after image loads', async () => {
     const browser = await next.browser('/style-filter')
     await retry(async () => {
-      expect(await getSrc(next, browser, 'img-plain')).toMatch(
-        /^\/_next\/image/
-      )
+      expect(await getSrc(browser, 'img-plain')).toMatch(/^\/_next\/image/)
     })
     await retry(async () => {
-      expect(await getSrc(next, browser, 'img-blur')).toMatch(/^\/_next\/image/)
+      expect(await getSrc(browser, 'img-blur')).toMatch(/^\/_next\/image/)
     })
     await new Promise((r) => setTimeout(r, 1000))
 

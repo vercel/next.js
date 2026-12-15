@@ -7,6 +7,12 @@ import { outdent } from 'outdent'
 describe('ReactRefreshRegression app', () => {
   const { next } = nextTestSetup({
     files: new FileRef(path.join(__dirname, 'fixtures', 'default-template')),
+    dependencies: {
+      'styled-components': '6.1.16',
+      '@next/mdx': 'workspace:*',
+      '@mdx-js/loader': '2.2.1',
+      '@mdx-js/react': '2.2.1',
+    },
     skipStart: true,
   })
 

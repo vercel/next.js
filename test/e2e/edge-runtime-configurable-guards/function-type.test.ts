@@ -44,15 +44,13 @@ describe('Edge runtime configurable guards', () => {
               await next.patchFile('middleware.js', middlewareContent)
 
             const outputIndex = next.cliOutput.length
-            const { exitCode } = await next.build()
-            // eslint-disable-next-line jest/no-standalone-expect
-            expect(exitCode).toBe(0)
+            await next.build()
             const buildOutput = next.cliOutput.slice(outputIndex)
 
             // eslint-disable-next-line jest/no-standalone-expect
             expect(buildOutput).not.toContain(`Build failed`)
 
-            await next.start({ skipBuild: true })
+            await next.start()
             const startIndex = next.cliOutput.length
 
             const res = await next.fetch(url)

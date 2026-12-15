@@ -103,13 +103,12 @@ export function registerRuntimeTests(
 }
 
 export function registerEdgeTests(fixture: Fixture) {
-  const { next, isNextDev } = fixture
+  const { next } = fixture
   describe('with runtime = edge', () => {
     let originalLayout = ''
 
     beforeAll(async () => {
-      // The dev shard uses skipStart so it can patch the layout before boot.
-      if (!isNextDev) await next.stop()
+      await next.stop()
       originalLayout = await next.readFile('app/layout.js')
       await next.patchFile(
         'app/layout.js',

@@ -448,13 +448,13 @@ function runImportTests({ next, isNextDev }: CssFixture) {
           expect(
             await browser.eval(
               `(() => {
-              const tags = document.querySelectorAll('link[rel="preload"][href^="/_next/static/css"]')
-              const counts = new Map();
-              for (const tag of tags) {
-                counts.set(tag.href + '|' + tag.as, (counts.get(tag.href) || 0) + 1)
-              }
-              return Math.max(...counts.values())
-            })()`
+                const tags = document.querySelectorAll('link[rel="preload"][href^="/_next/static/css"]')
+                const counts = new Map();
+                for (const tag of tags) {
+                  counts.set(tag.href + '|' + tag.as, (counts.get(tag.href) || 0) + 1)
+                }
+                return Math.max(...counts.values())
+              })()`
             )
           ).toBe(1)
         } finally {
@@ -503,8 +503,8 @@ function runImportTests({ next, isNextDev }: CssFixture) {
         expect(
           await browser.eval(
             `[...document.styleSheets].filter(({ cssRules }) =>
-              [...cssRules].some(({ cssText }) => (cssText||'').includes('_randomized_string_for_testing_'))
-            ).length`
+                [...cssRules].some(({ cssText }) => (cssText||'').includes('_randomized_string_for_testing_'))
+              ).length`
           )
         ).toBe(1)
       })
