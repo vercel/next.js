@@ -1,7 +1,6 @@
 name: 'Warm the Go build cache for native routes'
 description: >
-  When the job will run a test suite with Go sources (a `go.mod` next to the
-  test file), restores a Go build cache holding the standard-library packages
+  Restores a Go build cache holding the standard-library packages
   that native Go routes compile. On a miss it compiles them once with the
   flags turbopack-go uses, then saves the result. The cache is only saved
   right after that warm-up, never after tests, so its content is the same for
@@ -9,11 +8,11 @@ description: >
   it is ready, so tests can use their normal cache if setup fails.
 inputs:
   mode:
-    description: 'Test mode passed to scripts/test-new-tests.mjs (dev or start)'
+    description: 'Test mode (dev or start)'
     required: true
   group:
-    description: 'Test group passed to scripts/test-new-tests.mjs, e.g. 1/5'
-    required: true
+    description: 'Optional changed-test group, e.g. 1/5. Omit for full suites.'
+    required: false
 runs:
   using: 'composite'
   steps:
@@ -25,7 +24,9 @@ runs:
         TEST_GROUP: ${{ inputs.group }}
       run: |
         set -euo pipefail
-        if ! needed=$(node "$GITHUB_ACTION_PATH/needs-go.mjs" "$TEST_MODE" "$TEST_GROUP"); then
+        if [ -z "$TEST_GROUP" ]; then
+          needed=true
+        elif ! needed=$(node "$GITHUB_ACTION_PATH/needs-go.mjs" "$TEST_MODE" "$TEST_GROUP"); then
           # Not fatal: the tests still run, only without a warm cache.
           echo "::warning::Could not list the tests to run, skipping the Go build cache"
           needed=false
