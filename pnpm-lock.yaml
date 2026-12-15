@@ -220,6 +220,16 @@ patchedDependencies:
 importers:
 
   .:
+    dependencies:
+      '@next/mcp':
+        specifier: workspace:*
+        version: link:packages/next-mcp
+      '@next/third-parties':
+        specifier: workspace:*
+        version: link:packages/third-parties
+      next:
+        specifier: workspace:*
+        version: link:packages/next
     devDependencies:
       '@actions/core':
         specifier: 1.10.1
@@ -296,9 +306,6 @@ importers:
       '@next/font':
         specifier: workspace:*
         version: link:packages/font
-      '@next/mcp':
-        specifier: workspace:*
-        version: link:packages/next-mcp
       '@next/mdx':
         specifier: workspace:*
         version: link:packages/next-mdx
@@ -317,9 +324,6 @@ importers:
       '@next/swc':
         specifier: workspace:*
         version: link:packages/next-swc
-      '@next/third-parties':
-        specifier: workspace:*
-        version: link:packages/third-parties
       '@opentelemetry/api':
         specifier: 1.4.1
         version: 1.4.1
@@ -632,9 +636,6 @@ importers:
       nanoid:
         specifier: 3.1.30
         version: 3.1.30
-      next:
-        specifier: workspace:*
-        version: link:packages/next
       node-plop:
         specifier: 0.31.1
         version: 0.31.1
