@@ -26,7 +26,7 @@ export function EmitRequestInsightsSnapshot() {
             {
               requestId: 'synthetic-internal-request',
               kind: 'instant-insights',
-              source: 'instant-insights',
+              parentRequestId: 'synthetic-evicted-request',
               htmlRequestId: 'synthetic-internal-document',
               route: '/synthetic-internal',
               url: '/synthetic-internal',
@@ -36,6 +36,7 @@ export function EmitRequestInsightsSnapshot() {
               spans: [
                 {
                   name: 'Run validation',
+                  category: 'nextjs',
                   startTime: startTime + 200,
                   durationMs: 1,
                   status: 'ok',

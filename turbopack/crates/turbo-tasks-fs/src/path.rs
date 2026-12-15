@@ -8,18 +8,18 @@ use bincode::{Decode, Encode};
 use indexmap::IndexSet;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    Completion, NonLocalValue, ResolvedVc, ValueToString, ValueToStringRef, Vc, turbobail, turbofmt,
+    NonLocalValue, ResolvedVc, ValueToString, ValueToStringRef, Vc, turbobail, turbofmt,
 };
 use turbo_unix_path::{
     get_parent_path, get_relative_path_to, get_relative_request_to, join_path, normalize_path,
 };
 
 use crate::{
-    DirectoryContent, DirectoryEntry, FileContent, FileJsonContent, FileMeta, FileSystem,
-    FileSystemEntryType, LinkContent, RawDirectoryContent, RawDirectoryEntry, ReadGlobResult,
-    WriteLinkContent,
+    CompletionWithTimestamps, ComposedFile, DirectoryContent, DirectoryEntry, FileContent,
+    FileJsonContent, FileMeta, FileSystem, FileSystemEntryType, GlobCompletionWithTimestamps,
+    LinkContent, RawDirectoryContent, RawDirectoryEntry, ReadGlobResult, WriteLinkContent,
     glob::Glob,
-    read_glob::{read_glob, track_glob},
+    read_glob::{read_glob, track_glob_with_timestamps},
 };
 
 #[derive(Debug, Clone, Hash)]
@@ -311,11 +311,19 @@ impl FileSystemPath {
         read_glob(self.clone(), glob)
     }
 
-    // Tracks all files and directories matching the glob using the filesystem watcher. Follows
-    // symlinks as though they were part of the original hierarchy. The returned [`Vc`] will be
-    // invalidated if a file or directory changes.
-    pub fn track_glob(&self, glob: Vc<Glob>, include_dot_files: bool) -> Vc<Completion> {
-        track_glob(self.clone(), glob, include_dot_files)
+    /// Tracks all files and directories matching the glob using the filesystem watcher. Follows
+    /// symlinks as though they were part of the original hierarchy. The returned [`Vc`] will be
+    /// invalidated if a file or directory changes.
+    ///
+    /// It also reports until when a change of a matching file might have gone unnoticed, based on
+    /// when its content subscription was observed and its modification time. See
+    /// [`GlobCompletionWithTimestamps`].
+    pub fn track_glob_with_timestamps(
+        &self,
+        glob: Vc<Glob>,
+        include_dot_files: bool,
+    ) -> Vc<GlobCompletionWithTimestamps> {
+        track_glob_with_timestamps(self.clone(), glob, include_dot_files)
     }
 
     pub fn root(&self) -> Vc<Self> {
@@ -441,6 +449,11 @@ impl FileSystemPath {
         self.fs().write(self.clone(), content)
     }
 
+    /// Writes a file composed from other tasks' cells.
+    pub fn write_composed(&self, content: Vc<ComposedFile>) -> Vc<()> {
+        self.fs().write_composed(self.clone(), content)
+    }
+
     /// Creates a symbolic link on *nix platforms. On Windows, directory links are created as
     /// junction points. Links to files on Windows are attempted to be created as symbolic links.
     ///
@@ -460,6 +473,12 @@ impl FileSystemPath {
 
     pub fn metadata(&self) -> Vc<FileMeta> {
         self.fs().metadata(self.clone())
+    }
+
+    /// Tracks a file consumed by an external reader that reports the file only after reading it.
+    /// See [`FileSystem::track_file_with_timestamps`].
+    pub fn track_file_with_timestamps(&self) -> Vc<CompletionWithTimestamps> {
+        self.fs().track_file_with_timestamps(self.clone())
     }
 
     /// Returns the realpath to the file, resolving all symlinks.

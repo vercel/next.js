@@ -1,4 +1,5 @@
 import type { ComponentType, ErrorInfo, JSX, ReactNode } from 'react'
+import { recordServerRuntimeError } from '../mcp/tools/next-instance-error-state'
 import type { PartialTransportData } from '../../shared/lib/rsc-transport'
 import type { RenderOpts, PreloadCallbacks } from './types'
 import type {
@@ -2476,7 +2477,7 @@ type PreparedAppPageRender = {
 
 type GenerateRequestId = (requestUrl: string) => string | Promise<string>
 
-const generateRenderRequestId: GenerateRequestId = () => {
+const generateRenderRequestId = (): string => {
   if (process.env.NEXT_RUNTIME === 'edge') {
     return crypto.randomUUID()
   } else {
@@ -4982,6 +4983,17 @@ function runDevValidationInBackground(
                     }
                   }
 
+                  // The worker printed these; the MCP `get_errors` tool reads
+                  // them from the main process. Their stack is already
+                  // formatted like the terminal output, code frame included.
+                  for (const found of workerResult.errors ?? []) {
+                    recordServerRuntimeError(
+                      Object.assign(new Error(found.message), found),
+                      ctx.workStore.route,
+                      found.stack ?? null
+                    )
+                  }
+
                   const chunks = workerResult.chunks
                   if (!chunks) {
                     return
@@ -5126,12 +5138,15 @@ async function runInstantInsightsWithTracing<T>(
   }
 
   const identity = {
-    requestId: getRequestInsightsIdentity()?.requestId ?? ctx.requestId,
-    kind: 'instant-insights' as const,
+    requestId: generateRenderRequestId(),
     htmlRequestId: ctx.htmlRequestId,
     url: ctx.url.href,
   }
-  startRequestInsight(identity)
+  startRequestInsight({
+    requestId: identity.requestId,
+    parentRequestId: getRequestInsightsIdentity()?.requestId ?? ctx.requestId,
+    route: ctx.pagePath,
+  })
   return runWithRequestInsightsIdentity(identity, () =>
     traceLocalSpan(
       {
@@ -5529,11 +5544,7 @@ function shouldUseCachedNavigations(
   renderOpts: RenderOpts,
   requestStore: RequestStore
 ): boolean {
-  return (
-    renderOpts.cacheComponents &&
-    renderOpts.experimental.cachedNavigations === true &&
-    !requestStore.draftMode.isEnabled
-  )
+  return renderOpts.cacheComponents && !requestStore.draftMode.isEnabled
 }
 
 async function getPrefetchingModeForPage(
@@ -6669,6 +6680,11 @@ async function logMessagesAndSendErrorsToBrowser(
     // stack make sense to be "replayed" in the browser.
     if (message instanceof Error) {
       errors.push(message)
+      if (process.env.__NEXT_DEV_SERVER) {
+        // Validation runs after the response, outside of the request's error
+        // handling: expose its findings to the MCP `get_errors` tool too.
+        recordServerRuntimeError(message, ctx.workStore.route)
+      }
     }
   }
 
@@ -8059,7 +8075,8 @@ async function validateInstantConfigs(
                       instantValidationState,
                       err,
                       componentStack,
-                      ctx.reactBrowserBailout
+                      ctx.reactBrowserBailout,
+                      'browser-bailout'
                     )
                   }
                 }
@@ -8106,7 +8123,8 @@ async function validateInstantConfigs(
                       instantValidationState,
                       errorForDisplay,
                       componentStack,
-                      ctx.reactBrowserBailout
+                      ctx.reactBrowserBailout,
+                      'error'
                     )
                   }
                 }
@@ -9091,8 +9109,6 @@ async function prerenderToStream(
     cacheComponents,
   } = renderOpts
 
-  const { cachedNavigations } = renderOpts.experimental
-
   const renderFlightStream = process.env.__NEXT_USE_NODE_STREAMS
     ? renderToNodeFlightStream
     : renderToWebFlightStream
@@ -9776,11 +9792,8 @@ async function prerenderToStream(
         }
       )
 
-      let staleTimeIterable: StaleTimeIterable | undefined
-      if (cachedNavigations) {
-        staleTimeIterable = new StaleTimeIterable()
-        finalServerPayload.s = staleTimeIterable
-      }
+      const staleTimeIterable = new StaleTimeIterable()
+      finalServerPayload.s = staleTimeIterable
 
       // Embed the runtime data access tracking in the payload so
       // collectSegmentData can replay it per stage. Only needed when the
@@ -9816,13 +9829,11 @@ async function prerenderToStream(
         isFallbackUpgradeable: renderOpts.isFallbackUpgradeable === true,
       })
 
-      if (staleTimeIterable !== undefined) {
-        trackStaleTime(
-          finalServerPrerenderStore,
-          staleTimeIterable,
-          selectStaleTime
-        )
-      }
+      trackStaleTime(
+        finalServerPrerenderStore,
+        staleTimeIterable,
+        selectStaleTime
+      )
 
       const streamState = createStreamPendingState()
       // On-demand failures need the chunks emitted when React aborts to
@@ -9956,9 +9967,7 @@ async function prerenderToStream(
           // into the stream. The timing here is important: both were
           // included in the Flight payload, but they can only be serialized
           // at the very end, after all the components have finished.
-          if (staleTimeIterable !== undefined) {
-            staleTimeIterable.close()
-          }
+          staleTimeIterable.close()
           finishPrerenderDataTracking(prerenderDataTracking)
           finishAccumulatingVaryParams(varyParamsAccumulator)
 
@@ -9995,18 +10004,14 @@ async function prerenderToStream(
       reactServerRenderChunks = collectedChunks.allChunks
 
       metadata.flightData = Buffer.concat(
-        cachedNavigations
-          ? prependIsPartialByteToChunks(
-              reactServerResult.asChunks(),
-              resultIsPartial
-            )
-          : reactServerResult.asChunks()
+        prependIsPartialByteToChunks(
+          reactServerResult.asChunks(),
+          resultIsPartial
+        )
       )
 
       // collectSegmentData needs the raw flight data without the marker byte.
-      const flightData = cachedNavigations
-        ? metadata.flightData.subarray(1)
-        : metadata.flightData
+      const flightData = metadata.flightData.subarray(1)
 
       if (process.env.NEXT_PRIVATE_DEBUG_RUNTIME_DATA) {
         const {
@@ -10533,7 +10538,7 @@ async function prerenderToStream(
       )
       reactServerPrerenderResultIsDynamic = false
       metadata.flightData = Buffer.concat(
-        cachedNavigations
+        cacheComponents
           ? prependIsPartialByteToChunks(reactServerRenderChunks, false)
           : reactServerRenderChunks
       )

@@ -512,7 +512,7 @@ function createRenderParamsForPage(
     )
   }
 
-  // No staged rendering = no cacheComponents, or cacheComponents prod without cachedNavigations
+  // No staged rendering = no cacheComponents, or cacheComponents prod in draft mode
   if (process.env.NODE_ENV === 'development') {
     const stagedFallbackParams = workUnitStore.stagedFallbackParams
     return createRenderParamsInDev(

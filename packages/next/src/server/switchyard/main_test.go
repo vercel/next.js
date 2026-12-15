@@ -47,7 +47,7 @@ func startProxy(t *testing.T, handler http.HandlerFunc) (string, <-chan received
 		t.Fatal(err)
 	}
 	switchyard := newServer(newProxy(upstream.Listener.Addr().String(), ln.Addr().(*net.TCPAddr), 4*time.Second, testToken), 0, 0, 0, 16<<10)
-	go switchyard.Serve(ln)
+	go switchyard.Serve(clientSocketListener{ln})
 	t.Cleanup(func() { switchyard.Close() })
 	return ln.Addr().String(), seen
 }
@@ -221,7 +221,7 @@ func TestRejectsOversizedIncompleteHeadersBeforeReachingNode(t *testing.T) {
 			srv := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				seen <- struct{}{}
 			}), time.Second, 30*time.Second, 0, limit)
-			go srv.Serve(ln)
+			go srv.Serve(clientSocketListener{ln})
 			defer srv.Close()
 			conn, err := net.Dial("tcp", ln.Addr().String())
 			if err != nil {
@@ -323,17 +323,24 @@ func TestForwardsAResponseBeforeTheUploadFinishes(t *testing.T) {
 			if string(first[:]) != "first" {
 				t.Fatalf("first chunk = %q", first)
 			}
+			if status == http.StatusForbidden {
+				// The answer has no length and the stand-in for Node stops
+				// reading, so the response ends now and the connection closes
+				// (finishRequestBody): the rest of the upload isn't wanted.
+				// Known difference: Node would read the rest and keep the
+				// connection.
+				if body, err := io.ReadAll(res.Body); err != nil || len(body) != 0 {
+					t.Errorf("remaining body = %q, %v, want it ended", body, err)
+				}
+				return
+			}
 			io.WriteString(conn, "bcdefghij")
 			body, err := io.ReadAll(res.Body)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := ""
-			if status == http.StatusOK {
-				want = "-last"
-			}
-			if string(body) != want {
-				t.Errorf("remaining body = %q, want %q", body, want)
+			if string(body) != "-last" {
+				t.Errorf("remaining body = %q, want %q", body, "-last")
 			}
 		})
 	}
@@ -691,7 +698,7 @@ func TestCancelsAStreamWhenTheClientDisconnects(t *testing.T) {
 					t.Fatal(err)
 				}
 				switchyard := newServer(newProxy(upstream.Addr().String(), ln.Addr().(*net.TCPAddr), time.Second, testToken), 5*time.Second, 5*time.Second, 0, 16<<10)
-				go switchyard.Serve(ln)
+				go switchyard.Serve(clientSocketListener{ln})
 				t.Cleanup(func() {
 					close(release)
 					upstream.Close()
@@ -770,7 +777,7 @@ func TestStreamsACustomStatusDuringAnUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	switchyard := newServer(newProxy(upstream.Addr().String(), ln.Addr().(*net.TCPAddr), time.Second, testToken), 5*time.Second, 5*time.Second, 0, 16<<10)
-	go switchyard.Serve(ln)
+	go switchyard.Serve(clientSocketListener{ln})
 	t.Cleanup(func() {
 		switchyard.Close()
 		<-upstreamDone
@@ -817,7 +824,7 @@ func TestShutdownWaitsForACustomStatusLineResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	switchyard := newServer(newProxy(upstream.Listener.Addr().String(), ln.Addr().(*net.TCPAddr), 4*time.Second, testToken), 0, 0, 0, 16<<10)
-	go switchyard.Serve(ln)
+	go switchyard.Serve(clientSocketListener{ln})
 
 	conn, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {
@@ -862,7 +869,7 @@ func TestClosesAConnectionWhoseHeadersNeverFinish(t *testing.T) {
 	upstreamHit := make(chan struct{}, 1)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { upstreamHit <- struct{}{} })
 	switchyard := newServer(handler, 5*time.Second, 200*time.Millisecond, 0, 16<<10)
-	go switchyard.Serve(ln)
+	go switchyard.Serve(clientSocketListener{ln})
 	t.Cleanup(func() { switchyard.Close() })
 
 	conn, err := net.Dial("tcp", ln.Addr().String())
@@ -927,7 +934,7 @@ func startServedProxy(t *testing.T, requestTimeout time.Duration) (string, <-cha
 	}
 	handler := newProxy(upstream.Listener.Addr().String(), ln.Addr().(*net.TCPAddr), 4*time.Second, testToken)
 	switchyard := newServer(handler, 5*time.Second, 5*time.Second, requestTimeout, 16<<10)
-	go switchyard.Serve(ln)
+	go switchyard.Serve(clientSocketListener{ln})
 	t.Cleanup(func() { switchyard.Close() })
 	return ln.Addr().String(), seen
 }
@@ -1074,7 +1081,7 @@ func startSwitchyardFor(t *testing.T, handler http.HandlerFunc) string {
 	}
 	proxy := newProxy(upstream.Listener.Addr().String(), ln.Addr().(*net.TCPAddr), 4*time.Second, testToken)
 	switchyard := newServer(proxy, 5*time.Second, 5*time.Second, 0, 16<<10)
-	go switchyard.Serve(ln)
+	go switchyard.Serve(clientSocketListener{ln})
 	t.Cleanup(func() { switchyard.Close() })
 	return ln.Addr().String()
 }
@@ -1245,53 +1252,6 @@ func TestAbsoluteFormTargetReachesNodeAsAPathWithTheTargetsHost(t *testing.T) {
 	}
 }
 
-// When Node answers before the client has finished its upload, the rest of
-// the body is still on the connection. Switchyard must close the connection
-// after the answer, so those bytes are never read as another request.
-func TestClosesTheConnectionAfterAnAnswerThatCameBeforeTheBodyEnded(t *testing.T) {
-	done := make(chan struct{})
-	t.Cleanup(func() { close(done) })
-	seen := make(chan string, 4)
-	addr := startSwitchyardFor(t, func(w http.ResponseWriter, r *http.Request) {
-		seen <- r.RequestURI
-		// Answer the way Node does for /_next/static/ misses, without reading
-		// the body, and keep the connection open.
-		conn, buf, _ := w.(http.Hijacker).Hijack()
-		defer conn.Close()
-		io.WriteString(buf, "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nNot Found")
-		buf.Flush()
-		<-done
-	})
-	conn, err := net.Dial("tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	// A chunked upload whose last chunk hasn't been sent yet.
-	io.WriteString(conn, "POST /_next/static/x HTTP/1.1\r\nHost: shop.example.com\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n")
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	reader := bufio.NewReader(conn)
-	res, err := http.ReadResponse(reader, nil)
-	if err != nil {
-		t.Fatalf("no answer: %v", err)
-	}
-	io.Copy(io.Discard, res.Body)
-	if res.StatusCode != http.StatusNotFound || !res.Close {
-		t.Errorf("got %d with Close=%v, want 404 with Connection: close", res.StatusCode, res.Close)
-	}
-	// What the client sends next must not reach Node as a request.
-	io.WriteString(conn, "0\r\n\r\nGET /second HTTP/1.1\r\nHost: shop.example.com\r\n\r\n")
-	if _, err := reader.ReadByte(); err != io.EOF {
-		t.Errorf("connection still open after the answer: err = %v", err)
-	}
-	<-seen
-	select {
-	case uri := <-seen:
-		t.Errorf("Node got a second request %q from the same connection", uri)
-	case <-time.After(200 * time.Millisecond):
-	}
-}
-
 // An upload Node has read in full doesn't need the connection closed; it
 // stays open for the next request, as without Switchyard.
 func TestKeepsTheConnectionOpenAfterACompleteUpload(t *testing.T) {
@@ -1355,7 +1315,7 @@ func startCountingProxyWith(t *testing.T, upstreamIdle time.Duration, handler ht
 		t.Fatal(err)
 	}
 	switchyard := newServer(newProxy(upstream.Listener.Addr().String(), ln.Addr().(*net.TCPAddr), upstreamIdle, testToken), time.Minute, 5*time.Second, 0, 16<<10)
-	go switchyard.Serve(ln)
+	go switchyard.Serve(clientSocketListener{ln})
 	t.Cleanup(func() { switchyard.Close() })
 	count := func() int {
 		mu.Lock()
@@ -1740,4 +1700,333 @@ func TestClosesUpgradedTunnelsToNodeCleanly(t *testing.T) {
 		t.Errorf("tunnel to Node ended with %q and %v, want %q and a clean close", end.data, end.err, "last words")
 	}
 	conn.Close()
+}
+
+// earlyAnswer runs Switchyard, with a 3 s request timeout, in front of an
+// upstream that answers a 403 before reading the request body, with extra
+// response headers. It sends a POST announcing 10 bytes of body but only
+// sends 1. It returns the response body and how long it took to arrive, and,
+// when untilClose is set, how long until the connection closed instead.
+func earlyAnswer(t *testing.T, headers map[string]string, untilClose bool) (string, time.Duration) {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NewResponseController(w).EnableFullDuplex()
+		for name, value := range headers {
+			w.Header().Set(name, value)
+		}
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, "no")
+		w.(http.Flusher).Flush()
+	}))
+	t.Cleanup(upstream.Close)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newServer(newProxy(upstream.Listener.Addr().String(), ln.Addr().(*net.TCPAddr), 4*time.Second, testToken), 4*time.Second, time.Minute, 3*time.Second, 16<<10)
+	go srv.Serve(clientSocketListener{ln})
+	t.Cleanup(func() { srv.Close() })
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	io.WriteString(conn, "POST /upload HTTP/1.1\r\nHost: shop.example.com\r\nContent-Length: 10\r\n\r\na")
+	start := time.Now()
+	reader := bufio.NewReader(conn)
+	res, err := http.ReadResponse(reader, &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatalf("body %q: %v", body, err)
+	}
+	if untilClose {
+		if _, err := io.Copy(io.Discard, reader); err != nil {
+			t.Fatalf("connection not closed: %v", err)
+		}
+	}
+	return string(body), time.Since(start)
+}
+
+// Node ends a response of unknown length as soon as its handler does, even
+// while the upload is still coming.
+func TestAChunkedAnswerSentMidUploadEndsAtOnce(t *testing.T) {
+	body, elapsed := earlyAnswer(t, nil, false)
+	if body != "no" {
+		t.Errorf("body %q, want %q", body, "no")
+	}
+	if elapsed > time.Second {
+		t.Errorf("response ended after %v, want at once, not at the 3 s request timeout", elapsed)
+	}
+}
+
+// After such an answer nothing may still read the upload: Go's server would
+// cut that read off, then wait for more of the upload with no deadline, and
+// the connection would hang or end with a reset. It must close cleanly, right
+// after the answer, every time.
+func TestClosesCleanlyAfterAChunkedAnswerSentMidUpload(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		body, elapsed := earlyAnswer(t, nil, true)
+		if body != "no" {
+			t.Fatalf("run %d: body %q, want %q", i, body, "no")
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("run %d: connection closed after %v, want right after the answer", i, elapsed)
+		}
+	}
+}
+
+// Node closes the connection right after an answer that says so, even while
+// the upload is still coming.
+func TestClosesTheConnectionRightAfterAnEarlyAnswerThatSaysSo(t *testing.T) {
+	body, elapsed := earlyAnswer(t, map[string]string{"Content-Length": "2", "Connection": "close"}, true)
+	if body != "no" {
+		t.Errorf("body %q, want %q", body, "no")
+	}
+	if elapsed > time.Second {
+		t.Errorf("connection closed after %v, want at once, not at the 3 s request timeout", elapsed)
+	}
+}
+
+// When Node answers before the client has finished its upload, it reads and
+// discards the rest of the body and keeps the connection. Switchyard must do
+// the same, and never read those bytes as another request.
+func TestKeepsTheConnectionAfterAnAnswerThatCameBeforeTheBodyEnded(t *testing.T) {
+	seen := make(chan string, 4)
+	addr := startSwitchyardFor(t, func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.RequestURI
+		if r.Method == http.MethodPost {
+			// Answer the way Node does for /_next/static/ misses, before
+			// reading the body. Go's server, like Node, then discards the rest;
+			// in full-duplex mode it sends the answer first, as Node does.
+			http.NewResponseController(w).EnableFullDuplex()
+			// A length, so the answer is complete before Go's server reads
+			// the rest of the body (it would hold back a chunked ending).
+			w.Header().Set("Content-Length", "9")
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, "Not Found")
+			w.(http.Flusher).Flush()
+			return
+		}
+		io.WriteString(w, "second")
+	})
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// A chunked upload whose last chunk hasn't been sent yet.
+	io.WriteString(conn, "POST /_next/static/x HTTP/1.1\r\nHost: shop.example.com\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n")
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	reader := bufio.NewReader(conn)
+	res, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		t.Fatalf("no answer: %v", err)
+	}
+	io.Copy(io.Discard, res.Body)
+	if res.StatusCode != http.StatusNotFound || res.Close {
+		t.Errorf("got %d with Close=%v, want 404 keeping the connection", res.StatusCode, res.Close)
+	}
+	// The rest of the body, then the next request on the same connection.
+	io.WriteString(conn, "6\r\n world\r\n0\r\n\r\nGET /second HTTP/1.1\r\nHost: shop.example.com\r\n\r\n")
+	second, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		t.Fatalf("no answer to the second request: %v", err)
+	}
+	body, _ := io.ReadAll(second.Body)
+	if second.StatusCode != http.StatusOK || string(body) != "second" {
+		t.Errorf("second request: got %d %q, want 200 %q", second.StatusCode, body, "second")
+	}
+	for _, want := range []string{"/_next/static/x", "/second"} {
+		if got := <-seen; got != want {
+			t.Errorf("Node got %q, want %q", got, want)
+		}
+	}
+	select {
+	case uri := <-seen:
+		t.Errorf("Node got an extra request %q", uri)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// An app refusing an upload usually sends no body (res.statusCode = 403;
+// res.end(), with Content-Length: 0). Node answers at once and keeps the
+// connection for the next request. Repeated, because the connection to Node
+// closes right after such an answer and that close must not count as Node
+// dropping the request.
+func TestKeepsTheConnectionAfterABodylessEarlyAnswer(t *testing.T) {
+	addr := startSwitchyardFor(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			// Answer before the upload, as Node can; Go's server otherwise
+			// reads a small body first.
+			http.NewResponseController(w).EnableFullDuplex()
+			w.Header().Set("Content-Length", "0")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		io.WriteString(w, "second")
+	})
+	for i := 0; i < 20; i++ {
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetDeadline(time.Now().Add(2 * time.Second))
+		io.WriteString(conn, "POST /upload HTTP/1.1\r\nHost: shop.example.com\r\nContent-Length: 10\r\n\r\na")
+		reader := bufio.NewReader(conn)
+		res, err := http.ReadResponse(reader, &http.Request{Method: http.MethodPost})
+		if err != nil {
+			conn.Close()
+			t.Fatalf("run %d: no answer before the upload ended: %v", i, err)
+		}
+		io.Copy(io.Discard, res.Body)
+		if res.StatusCode != http.StatusForbidden {
+			t.Errorf("run %d: status %d, want 403", i, res.StatusCode)
+		}
+		io.WriteString(conn, "bcdefghij")
+		io.WriteString(conn, "GET /second HTTP/1.1\r\nHost: shop.example.com\r\n\r\n")
+		second, err := http.ReadResponse(reader, nil)
+		if err != nil {
+			conn.Close()
+			t.Fatalf("run %d: connection not kept after the 403: %v", i, err)
+		}
+		if body, _ := io.ReadAll(second.Body); string(body) != "second" {
+			t.Errorf("run %d: second answer %q, want %q", i, body, "second")
+		}
+		conn.Close()
+	}
+}
+
+// After an early answer that keeps the connection, an upload whose chunked
+// framing then turns out broken must close the connection: the bytes after
+// the broken chunk must not be read as another request.
+func TestClosesTheConnectionWhenAnUploadBreaksAfterAnEarlyAnswer(t *testing.T) {
+	seen := make(chan string, 4)
+	addr := startSwitchyardFor(t, func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.RequestURI
+		if r.Method == http.MethodPost {
+			http.NewResponseController(w).EnableFullDuplex()
+			w.Header().Set("Content-Length", "2")
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, "no")
+			w.(http.Flusher).Flush()
+			io.Copy(io.Discard, r.Body) // keeps reading, as Node does
+			return
+		}
+		io.WriteString(w, "second")
+	})
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(conn, "POST /upload HTTP/1.1\r\nHost: shop.example.com\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n")
+	reader := bufio.NewReader(conn)
+	res, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		t.Fatalf("no answer: %v", err)
+	}
+	io.Copy(io.Discard, res.Body)
+	// "zz" isn't a chunk size; what follows looks like a request.
+	io.WriteString(conn, "zz\r\n\r\nGET /second HTTP/1.1\r\nHost: shop.example.com\r\n\r\n")
+	rest, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("connection not closed: %v (got %q)", err, rest)
+	}
+	if len(rest) != 0 {
+		t.Errorf("got %q after the broken upload, want the connection closed", rest)
+	}
+	if got := <-seen; got != "/upload" {
+		t.Errorf("Node got %q first, want /upload", got)
+	}
+	select {
+	case uri := <-seen:
+		t.Errorf("Node got %q from the broken upload's leftovers", uri)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// When Node goes away partway through an answer sent before the upload
+// ended, the client's connection must close then too, not hang on the rest of
+// the upload.
+func TestClosesTheConnectionWhenAnEarlyAnswerBreaksOff(t *testing.T) {
+	addr := startSwitchyardFor(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		// 3 of the 10 bytes announced, then the connection drops.
+		buf.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc")
+		buf.Flush()
+		conn.Close()
+	})
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(conn, "POST / HTTP/1.1\r\nHost: shop.example.com\r\nContent-Length: 10\r\n\r\nx")
+	start := time.Now()
+	if _, err := io.ReadAll(conn); err != nil && !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("connection not closed: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("connection closed after %v, want right after the answer broke off", elapsed)
+	}
+}
+
+// A client that keeps uploading after an early answer finishes its upload
+// without the connection being torn down, as with Node, which reads and
+// discards the rest.
+func TestAClientStillUploadingAfterAnEarlyAnswerIsNotCutOff(t *testing.T) {
+	addr := startSwitchyardFor(t, func(w http.ResponseWriter, r *http.Request) {
+		http.NewResponseController(w).EnableFullDuplex()
+		w.Header().Set("Content-Length", "2")
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, "no")
+		w.(http.Flusher).Flush()
+	})
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	const size = 100 << 10
+	io.WriteString(conn, "POST /upload HTTP/1.1\r\nHost: shop.example.com\r\nContent-Length: "+strconv.Itoa(size)+"\r\n\r\n")
+	reader := bufio.NewReader(conn)
+	done := make(chan error, 1)
+	go func() {
+		// 1 KB every 2 ms, after the answer has come.
+		chunk := strings.Repeat("x", 1<<10)
+		for sent := 0; sent < size; sent += len(chunk) {
+			if _, err := io.WriteString(conn, chunk); err != nil {
+				done <- err
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		done <- nil
+	}()
+	res, err := http.ReadResponse(reader, &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatalf("no answer: %v", err)
+	}
+	io.Copy(io.Discard, res.Body)
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("status %d, want 403", res.StatusCode)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("upload cut off after the answer: %v", err)
+	}
+	// The connection is kept for the next request.
+	io.WriteString(conn, "GET /second HTTP/1.1\r\nHost: shop.example.com\r\n\r\n")
+	if second, err := http.ReadResponse(reader, nil); err != nil || second.StatusCode != http.StatusForbidden {
+		t.Errorf("second request on the same connection: %v", err)
+	}
 }

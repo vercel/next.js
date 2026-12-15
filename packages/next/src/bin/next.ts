@@ -21,10 +21,8 @@ import {
   parseValidPositiveInteger,
   type DebugAddress,
 } from '../server/lib/utils'
-import {
-  SUPPORTED_TEST_RUNNERS_LIST,
-  type NextTestOptions,
-} from '../cli/next-test.js'
+import type { NextTestOptions } from '../cli/next-test.js'
+import { SUPPORTED_TEST_RUNNERS_LIST } from '../shared/lib/constants'
 import type { NextTelemetryOptions } from '../cli/next-telemetry.js'
 import type { NextStartOptions } from '../cli/next-start.js'
 import type { NextInfoOptions } from '../cli/next-info.js'
@@ -37,7 +35,10 @@ import type { NextBuildOptions } from '../cli/next-build.js'
 import type { NextTypegenOptions } from '../cli/next-typegen.js'
 import type { NextPostBuildOptions } from '../cli/next-post-build.js'
 import { ensureProfilesDir } from '../lib/profiles-dir'
-import type { NextRequestInsightsOptions } from '../cli/next-request-insights.js'
+import type {
+  GetRequestInsightOptions,
+  ListRequestInsightsOptions,
+} from '../cli/next-request-insights.js'
 import { captureOriginalEnv } from '../lib/upgrade/original-env'
 
 // Before anything below changes process.env, so agent upgrades can hand the
@@ -88,9 +89,14 @@ class NextRootCommand extends Command {
   createCommand(name: string) {
     const command = new Command(name)
 
-    command.hook('preAction', (event) => {
+    command.hook('preAction', (event, actionCommand) => {
       const commandName = event.name()
-      const defaultEnv = commandName === 'dev' ? 'development' : 'production'
+      const defaultEnv =
+        commandName === 'dev' ||
+        (commandName === 'internal' &&
+          actionCommand.name() === 'browser-warnings')
+          ? 'development'
+          : 'production'
       const standardEnv = ['production', 'development', 'test']
       // `next build` reruns itself as a child to show the upgrade menu. The
       // parent already warned, and it sets NODE_ENV for --debug-prerender.
@@ -507,6 +513,11 @@ program
       }
       setupProfilesDir(directory || process.cwd())
       const portSource = _optionValueSources.port
+      // Enable the Node.js compile cache before loading the dev CLI. The
+      // forked dev server process enables it on its own.
+      ;(
+        require('../server/lib/enable-compile-cache') as typeof import('../server/lib/enable-compile-cache')
+      ).enableCompileCache()
       import('../cli/next-dev.js').then((mod) =>
         mod.nextDev(options, portSource, directory)
       )
@@ -576,6 +587,10 @@ program
   .option(
     '--experimental-cpu-prof',
     'Enable CPU profiling. Profiles are saved to .next-profiles/ on exit.'
+  )
+  .option(
+    '--experimental-new-server',
+    'Use the experimental Switchyard server (requires a Switchyard binary).'
   )
   .action((directory: string, options: NextStartOptions) => {
     if (options.experimentalNextConfigStripTypes) {
@@ -752,34 +767,78 @@ program
   )
   .usage('[directory] [options]')
 
-program
+const requestInsights = program
   .command('experimental-request-insights')
   .description(
-    'Inspect experimental Request Insights from a running Next.js dev server.'
+    'Diagnose slow or intermittent requests in a running Next.js dev server.'
   )
+requestInsights
+  .command('legacy', { isDefault: true, hidden: true })
+  .argument('[directory]')
+  .option('--url <url>', 'Override automatic dev server discovery.')
+  .option('--json', 'Output the raw Request Insights snapshot as JSON.')
+  .addOption(
+    new Option('--limit <count>', 'Maximum number of requests to return.')
+      .argParser(parseValidPositiveInteger)
+      .default(20)
+  )
+  .action((directory: string, options: ListRequestInsightsOptions) =>
+    import('../cli/next-request-insights.js').then((mod) =>
+      mod.listRequestInsights({ ...options, sort: 'newest' }, directory, true)
+    )
+  )
+
+requestInsights.addHelpText(
+  'after',
+  `
+Enable experimental.requestInsights in next.config.js or next.config.ts, then restart next dev.
+List requests: next experimental-request-insights list
+Learn more: ${cyan('https://nextjs.org/docs/app/guides/request-insights')}`
+)
+
+requestInsights
+  .command('list')
+  .alias('ls')
+  .description('List recent Request Insights.')
   .argument(
     '[directory]',
-    `A directory containing the Next.js application. ${italic(
-      'If no directory is provided, the current directory will be used.'
-    )}`
+    'A directory containing the Next.js application. Defaults to the current directory.'
   )
-  .option(
-    '--url <url>',
-    'Override automatic discovery with the complete HTTP(S) URL of the running Next.js dev server.'
-  )
-  .option('--json', 'Print raw request insight JSON.')
+  .option('--url <url>', 'Override automatic dev server discovery.')
+  .option('--json', 'Output request summaries as JSON.')
+  .option('--route <route>', 'Match a route template or request URL pathname.')
   .addOption(
-    new Option(
-      '--limit <count>',
-      'Maximum number of recent request summaries to print.'
-    ).argParser(parseValidPositiveInteger)
+    new Option('--sort <order>', 'Sort requests by newest or start time.')
+      .choices(['newest', 'start'])
+      .default('newest')
   )
-  .action((directory: string, options: NextRequestInsightsOptions) => {
-    return import('../cli/next-request-insights.js').then((mod) =>
-      mod.nextRequestInsights(options, directory)
+  .addOption(
+    new Option('--limit <count>', 'Maximum number of requests to return.')
+      .argParser(parseValidPositiveInteger)
+      .default(10)
+  )
+  .action((directory: string, options: ListRequestInsightsOptions) =>
+    import('../cli/next-request-insights.js').then((mod) =>
+      mod.listRequestInsights(options, directory)
     )
-  })
-  .usage('[directory] [options]')
+  )
+
+requestInsights
+  .command('get')
+  .description('Inspect one request by ID.')
+  .argument('<request-id>', 'A full request ID or unambiguous prefix.')
+  .argument(
+    '[directory]',
+    'A directory containing the Next.js application. Defaults to the current directory.'
+  )
+  .option('--url <url>', 'Override automatic dev server discovery.')
+  .option('--json', 'Output the complete request as JSON.')
+  .action(
+    (requestId: string, directory: string, options: GetRequestInsightOptions) =>
+      import('../cli/next-request-insights.js').then((mod) =>
+        mod.getRequestInsight(requestId, options, directory)
+      )
+  )
 
 const internal = program
   .command('internal')
@@ -822,6 +881,27 @@ internal
       mod.nextFeedback(report, options)
     )
   })
+
+internal
+  .command('browser-warnings')
+  .description(
+    'Summarize recorded browser warnings and errors after visiting the app in next dev.'
+  )
+  .argument(
+    '[directory]',
+    'Project directory. Defaults to the current directory.'
+  )
+  .option(
+    '--log-file <path>',
+    'Read this log file instead of the project’s development log. Relative paths are resolved from the current directory.'
+  )
+  .action(
+    async (directory: string | undefined, options: { logFile?: string }) => {
+      const { browserWarningsCli } =
+        await import('../cli/internal/browser-warnings.js')
+      await browserWarningsCli(directory, options.logFile)
+    }
+  )
 
 internal
   .command('trace')

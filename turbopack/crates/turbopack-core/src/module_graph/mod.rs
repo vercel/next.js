@@ -2588,6 +2588,10 @@ impl Visit<SingleModuleGraphBuilderNode, RefData> for SingleModuleGraphBuilder<'
                     span =
                         tracing::info_span!("collected reference", namespace = debug(&namespace));
                 }
+                ChunkingType::Worker { ty } => {
+                    let _span = span.entered();
+                    span = tracing::info_span!("worker reference", ty = debug(&ty));
+                }
                 ChunkingType::Isolated { _ty: ty, merge_tag } => {
                     let _span = span.entered();
                     span = tracing::info_span!(
@@ -5381,7 +5385,7 @@ pub mod tests {
                 let (_, from_p1, ref from_p1_available) = report.narrowed[2];
                 let (_, from_p2, _) = report.narrowed[3];
                 assert_eq!(from_p1, from_p2);
-                assert!(from_p1_available.contains(&"entry p2.js".to_string()));
+                assert!(from_p1_available.iter().any(|i| i == "entry p2.js"));
             }
 
             // The containing target uses the subset filter and keeps the entry group.

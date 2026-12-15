@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 2, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/shared-cycle-via-async/input/shared-worker.js"],"sourcesContent":["self.onconnect = async (event) => {\n  const { connect } = await import('./connect.js')\n  connect()\n  event.ports[0].postMessage('connected')\n}\n"],"names":["self","onconnect","event","connect","ports","postMessage"],"mappings":"AAAAA,KAAKC,SAAS,GAAG,OAAOC;IACtB,MAAM,EAAEC,OAAO,EAAE,GAAG;IACpBA;IACAD,MAAME,KAAK,CAAC,EAAE,CAACC,WAAW,CAAC;AAC7B"}}]
+}

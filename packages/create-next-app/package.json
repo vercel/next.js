@@ -1,6 +1,6 @@
 {
   "name": "create-next-app",
-  "version": "16.5.0-canary.74",
+  "version": "16.6.0-canary.20",
   "keywords": [
     "react",
     "next",
@@ -24,7 +24,7 @@
     "dev": "ncc build ./index.ts -w -o dist/",
     "prebuild": "node ../../scripts/rm.mjs dist",
     "build": "ncc build ./index.ts -o ./dist/ --minify --no-cache --no-source-map-register",
-    "lint-fix": "pnpm prettier -w --plugin prettier-plugin-tailwindcss 'templates/*-tw/{ts,js}/{app,pages}/**/*.{js,ts,tsx}'"
+    "lint-fix": "oxfmt --config oxfmt-tailwind.json --write \"templates/*-tw/{ts,js}/{app,pages}/**/*.{js,ts,tsx}\""
   },
   "devDependencies": {
     "@types/async-retry": "1.4.2",
@@ -40,7 +40,6 @@
     "cross-spawn": "7.0.3",
     "fast-glob": "3.3.1",
     "picocolors": "1.1.1",
-    "prettier-plugin-tailwindcss": "0.6.2",
     "prompts": "2.4.2",
     "tar": "7.5.7",
     "update-check": "1.5.4",

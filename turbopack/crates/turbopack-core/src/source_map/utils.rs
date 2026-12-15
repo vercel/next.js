@@ -107,7 +107,13 @@ pub async fn resolve_source_map_sources(
 
     let resolve_source =
         async |source_url: &mut String, source_content: Option<&mut Option<Box<RawValue>>>| {
-            // original_source should always be a URL (possibly a `file://` url). If it's a relative
+            // An earlier transform may already have resolved this source into a
+            // filesystem-qualified URL. Resolving it again against `origin` would
+            // corrupt the source identity.
+            if source_url.starts_with(concatcp!(SOURCE_URL_PROTOCOL_STR, "///[")) {
+                return Ok(());
+            }
+            // Other sources should be URLs (possibly `file://` URLs). If a source is a relative
             // URL, it should be relative to `origin` (the generated file that's being mapped).
             // https://developer.mozilla.org/en-US/docs/Learn_web_development/Howto/Web_mechanics/What_is_a_URL#absolute_urls_vs._relative_urls
             let maybe_file_url = if source_url.starts_with("//") {
@@ -196,8 +202,12 @@ pub async fn resolve_source_map_sources(
 
             for (source, content) in sources.iter_mut().zip(contents.iter_mut()) {
                 if let Some(source) = source {
-                    if let Some(source_root) = &map.source_root {
-                        *source = format!("{source_root}{source}");
+                    // ECMA-426 prefixes sources with the root, followed by a `/` if it has none.
+                    if let Some(source_root) = map.source_root.as_deref()
+                        && !source_root.is_empty()
+                    {
+                        let separator = if source_root.ends_with('/') { "" } else { "/" };
+                        *source = format!("{source_root}{separator}{source}");
                     }
                     resolve_source(source, Some(content)).await?;
                 }
@@ -434,6 +444,9 @@ mod tests {
                                     .unwrap(),
                                 // non-file URLs are preserved
                                 "https://example.com/page%20path.js",
+                                // Already-resolved sources must not be interpreted as disk paths.
+                                "turbopack:///[mock]/original source.less",
+                                "turbopack:///[other]/imported.less",
                             ],
                         )),
                         // NOTE: the percent encoding here should NOT be decoded, as this is not
@@ -445,24 +458,37 @@ mod tests {
                     .to_str()?,
                 )?;
 
-                let rooted_source_map: SourceMapJson = serde_json::from_str(
-                    &resolve_source_map_sources(
-                        Some(&source_map_rope(
-                            // NOTE: these should get literally concated, a slash should NOT get
-                            // added.
-                            Some("../source%20root%20"),
-                            ["page.js"],
-                        )),
-                        &fs_root_path.join("app/page.js").unwrap(),
-                    )
-                    .await?
-                    .unwrap()
-                    .to_str()?,
-                )?;
+                let file_url_root = url_root.join("source%20root")?.to_string();
+                let mut rooted_sources = Vec::new();
+                for (source_root, source) in [
+                    (Some("../source%20root%20"), "page.js"),
+                    (Some("../src"), "page.js"),
+                    (Some("../src/"), "page.js"),
+                    (Some("../src"), "/page.js"),
+                    (Some("https://example.com/src"), "page.js"),
+                    (Some("https://example.com/src/"), "page.js"),
+                    (Some("https://example.com/src"), "/page.js"),
+                    (Some("https://example.com/src/"), "/page.js"),
+                    (Some(file_url_root.as_str()), "page.js"),
+                    (Some(""), "page.js"),
+                    (None, "page.js"),
+                ] {
+                    let rooted_source_map: SourceMapJson = serde_json::from_str(
+                        &resolve_source_map_sources(
+                            Some(&source_map_rope(source_root, [source])),
+                            &fs_root_path.join("app/page.js").unwrap(),
+                        )
+                        .await?
+                        .unwrap()
+                        .to_str()?,
+                    )?;
+                    assert!(rooted_source_map.source_root.is_none());
+                    rooted_sources.extend(rooted_source_map.sources.unwrap());
+                }
 
                 Ok(SourceMapSourcesOutput {
                     resolved_sources: resolved_source_map.sources.unwrap_or_default(),
-                    rooted_sources: rooted_source_map.sources.unwrap_or_default(),
+                    rooted_sources,
                 }
                 .cell())
             }
@@ -482,12 +508,26 @@ mod tests {
                     Some(format!("{prefix}/server relative path.js")),
                     Some(format!("{prefix}/scheme relative path.js")),
                     Some("https://example.com/page%20path.js".to_owned()),
+                    Some("turbopack:///[mock]/original source.less".to_owned()),
+                    Some("turbopack:///[other]/imported.less".to_owned()),
                 ]
             );
 
             assert_eq!(
                 resolved_source_maps.rooted_sources,
-                vec![Some(format!("{prefix}/source root page.js"))]
+                vec![
+                    Some(format!("{prefix}/source root /page.js")),
+                    Some(format!("{prefix}/src/page.js")),
+                    Some(format!("{prefix}/src/page.js")),
+                    Some(format!("{prefix}/src/page.js")),
+                    Some("https://example.com/src/page.js".to_owned()),
+                    Some("https://example.com/src/page.js".to_owned()),
+                    Some("https://example.com/src//page.js".to_owned()),
+                    Some("https://example.com/src//page.js".to_owned()),
+                    Some(format!("{prefix}/source root/page.js")),
+                    Some(format!("{prefix}/app/page.js")),
+                    Some(format!("{prefix}/app/page.js")),
+                ]
             );
 
             anyhow::Ok(())

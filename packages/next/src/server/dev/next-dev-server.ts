@@ -3,7 +3,6 @@ import type { LoadComponentsReturnType } from '../load-components'
 import type { Options as ServerOptions } from '../next-server'
 import type { Params } from '../request/params'
 import type { ParsedUrl } from '../../shared/lib/router/utils/parse-url'
-import type { ParsedUrlQuery } from 'querystring'
 import type { UrlWithParsedQuery } from 'url'
 import type {
   MiddlewareRoutingConfig,
@@ -86,20 +85,7 @@ import type { PrerenderManifest } from '../../build'
 import { getRouteRegex } from '../../shared/lib/router/utils/route-regex'
 import { HMR_MESSAGE_SENT_TO_BROWSER } from './hot-reloader-types'
 import { registerLocalSpanRecorder } from '../lib/trace/local-span-recorder'
-import {
-  appendArchivedRequestInsightUpdateToJournal,
-  appendRequestInsightToJournal,
-  appendRequestInsightUpdateToJournal,
-  closeRequestInsightsJournal,
-  configureRequestInsightsJournal,
-  getRequestInsightsHistory as getJournalHistory,
-  readRequestInsightsJournal,
-} from '../lib/trace/request-insights-journal'
-import {
-  clearRequestInsightsHistoryProvider,
-  configureRequestInsightsHistoryProvider,
-  registerRequestInsightsExporter,
-} from '../lib/trace/request-insights'
+import { registerRequestInsightsExporter } from '../lib/trace/request-insights'
 
 registerLocalSpanRecorder()
 registerRequestInsightsExporter()
@@ -295,21 +281,6 @@ export default class DevServer extends Server {
   protected async prepareImpl(): Promise<void> {
     setGlobal('distDir', this.distDir)
     setGlobal('phase', PHASE_DEVELOPMENT_SERVER)
-    if (this.nextConfig.experimental.requestInsights) {
-      await configureRequestInsightsJournal(this.distDir)
-      configureRequestInsightsHistoryProvider({
-        append: appendRequestInsightToJournal,
-        appendUpdate: appendRequestInsightUpdateToJournal,
-        appendArchivedUpdate: appendArchivedRequestInsightUpdateToJournal,
-        getHistory: (query) => getJournalHistory(this.distDir, query),
-        read: (query) => readRequestInsightsJournal(this.distDir, query),
-      })
-      this.onServerClose(async () => {
-        clearRequestInsightsHistoryProvider()
-        await closeRequestInsightsJournal()
-      })
-    }
-
     // Use existing telemetry instance from traceGlobals instead of creating a new one.
     // Creating a new instance would overwrite the existing one, causing any telemetry
     // events recorded to the original instance to be lost during cleanup/flush.
@@ -456,35 +427,16 @@ export default class DevServer extends Server {
     }
   }
 
-  async runEdgeFunction(params: {
-    req: NodeNextRequest
-    res: NodeNextResponse
-    query: ParsedUrlQuery
-    params: Params | undefined
-    page: string
-    appPaths: string[] | null
-    isAppPath: boolean
-  }) {
-    try {
-      return super.runEdgeFunction({
-        ...params,
-        onError: (err) => this.logErrorWithOriginalStack(err, 'app-dir'),
-        onWarning: (warn) => {
-          this.logErrorWithOriginalStack(warn, 'warning')
-        },
-      })
-    } catch (error) {
-      if (error instanceof DecodeError) {
-        throw error
-      }
-      this.logErrorWithOriginalStack(error, 'warning')
-      const err = getProperError(error)
-      const { req, res, page } = params
-
-      res.statusCode = 500
-      await this.renderError(err, req, res, page)
-      return null
-    }
+  protected async runEdgeFunction(
+    params: Parameters<Server['runEdgeFunction']>[0]
+  ) {
+    return super.runEdgeFunction({
+      ...params,
+      onError: (err) => this.logErrorWithOriginalStack(err, 'app-dir'),
+      onWarning: (warn) => {
+        this.logErrorWithOriginalStack(warn, 'warning')
+      },
+    })
   }
 
   public getRequestHandler(): NodeRequestHandler {
@@ -632,9 +584,10 @@ export default class DevServer extends Server {
 
   protected logErrorWithOriginalStack(
     err?: unknown,
-    type?: 'unhandledRejection' | 'uncaughtException' | 'warning' | 'app-dir'
+    type?: 'unhandledRejection' | 'uncaughtException' | 'warning' | 'app-dir',
+    route?: string
   ): void {
-    this.bundlerService.logErrorWithOriginalStack(err, type)
+    this.bundlerService.logErrorWithOriginalStack(err, type, route)
   }
 
   protected getPagesManifest(): PagesManifest | undefined {

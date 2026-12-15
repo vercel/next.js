@@ -1,6 +1,4 @@
 import {
-  getRequestInsightKind,
-  getRequestInsightSource,
   REQUEST_INSIGHT_PROXY_SPAN_TYPE,
   REQUEST_INSIGHT_REQUEST_SPAN_TYPE,
   type RequestInsight,
@@ -18,6 +16,7 @@ export type RequestInsightFilter =
   | 'representation:unknown'
   | 'activity:proxy'
   | 'activity:instant-insights'
+  | 'activity:opentelemetry'
   | 'status:error'
   | 'status:http-4xx'
   | 'status:http-5xx'
@@ -39,6 +38,7 @@ export const REQUEST_INSIGHT_FILTERS: readonly RequestInsightFilter[] = [
   'representation:unknown',
   'activity:proxy',
   'activity:instant-insights',
+  'activity:opentelemetry',
   'status:error',
   'status:http-4xx',
   'status:http-5xx',
@@ -50,194 +50,132 @@ export const REQUEST_INSIGHT_FILTERS: readonly RequestInsightFilter[] = [
   'cache:none',
 ]
 
-export type RequestInsightSummary = Omit<
-  RequestInsight,
-  'spans' | 'fetches'
-> & {
-  spanCount: number
-  fetchCount: number
-  statusCode?: number
-  isRsc?: boolean
-  hasError: boolean
-  hasProxyActivity: boolean
-  cacheStatuses: Array<'hit' | 'miss' | 'skip'>
-}
+// Distributes over the union so summaries can still narrow on `kind`.
+type SummaryOf<T> = T extends unknown
+  ? Omit<T, 'spans' | 'fetches'> & {
+      spanCount: number
+      fetchCount: number
+      statusCode?: number
+      isRsc?: boolean
+      hasError: boolean
+      hasProxyActivity: boolean
+      hasOpenTelemetryActivity: boolean
+      cacheStatuses: Array<'hit' | 'miss' | 'skip'>
+    }
+  : never
 
-export type RequestInsightListItem = RequestInsight | RequestInsightSummary
-
-export type RequestInsightsHistoryPage = {
-  sessionId: string
-  generation: number
-  requests: RequestInsightSummary[]
-  matchingRequestCount: number
-  totalRequestCount: number
-  optionCounts: Record<RequestInsightFilter, number>
-  liveRequestOverlaps?: RequestInsightSummary[]
-  nextCursor?: string
-  truncated: boolean
-}
-
-export function isRequestInsightSummary(
-  request: RequestInsightListItem
-): request is RequestInsightSummary {
-  return 'spanCount' in request
-}
+export type RequestInsightSummary = SummaryOf<RequestInsight>
 
 export function summarizeRequestInsight(
   request: RequestInsight
 ): RequestInsightSummary {
-  const cacheStatuses = new Set<'hit' | 'miss' | 'skip'>()
-  for (const fetch of request.fetches) {
-    if (
-      fetch.cacheStatus === 'hit' ||
-      fetch.cacheStatus === 'miss' ||
-      fetch.cacheStatus === 'skip'
-    ) {
-      cacheStatuses.add(fetch.cacheStatus)
-    }
-  }
-
+  const { spans, fetches, ...insight } = request
   return {
-    requestId: request.requestId,
-    kind: request.kind,
-    source: request.source,
-    proxyStatus: request.proxyStatus,
-    htmlRequestId: request.htmlRequestId,
-    route: request.route,
-    url: request.url,
-    startTime: request.startTime,
-    durationMs: request.durationMs,
-    completedAt: request.completedAt,
-    status: request.status,
-    spanCount: request.spans.length,
-    fetchCount: request.fetches.length,
-    statusCode: getRequestStatusCode(request),
-    isRsc: getRequestIsRsc(request),
-    hasError:
-      request.status === 'error' ||
-      request.spans.some((span) => span.status === 'error' || span.error),
-    hasProxyActivity:
-      getRequestInsightSource(request) === 'proxy' ||
-      request.proxyStatus === 'matched' ||
-      request.spans.some(
-        (span) =>
-          span.attributes?.['next.span_type'] ===
-          REQUEST_INSIGHT_PROXY_SPAN_TYPE
+    ...insight,
+    spanCount: spans.length,
+    fetchCount: fetches.length,
+    statusCode: getRequestInsightStatusCode(request),
+    isRsc: getRequestInsightIsRsc(request),
+    hasError: hasRequestInsightError(request),
+    hasProxyActivity: hasRequestInsightProxyActivity(request),
+    cacheStatuses: [
+      ...new Set(
+        getRequestInsightCacheStatuses(request).filter(
+          (status): status is 'hit' | 'miss' | 'skip' =>
+            status === 'hit' || status === 'miss' || status === 'skip'
+        )
       ),
-    cacheStatuses: [...cacheStatuses],
+    ],
+    hasOpenTelemetryActivity: hasRequestInsightOpenTelemetryActivity(request),
   }
-}
-
-export function getRequestInsightFetchCount(
-  request: RequestInsightListItem
-): number {
-  return isRequestInsightSummary(request)
-    ? request.fetchCount
-    : request.fetches.length
-}
-
-export function getRequestInsightSpanCount(
-  request: RequestInsightListItem
-): number {
-  return isRequestInsightSummary(request)
-    ? request.spanCount
-    : request.spans.length
 }
 
 export function getRequestInsightStatusCode(
-  request: RequestInsightListItem
+  request: RequestInsight
 ): number | undefined {
-  return isRequestInsightSummary(request)
-    ? request.statusCode
-    : getRequestStatusCode(request)
+  return getCanonicalThenAnySpanAttribute(
+    request,
+    'http.status_code',
+    (value): value is number => typeof value === 'number'
+  )
 }
 
 export function getRequestInsightIsRsc(
-  request: RequestInsightListItem
+  request: RequestInsight
 ): boolean | undefined {
-  return isRequestInsightSummary(request)
-    ? request.isRsc
-    : getRequestIsRsc(request)
+  // Missing or non-boolean next.rsc means the representation is unknown.
+  return getCanonicalThenAnySpanAttribute(
+    request,
+    'next.rsc',
+    (value): value is boolean => typeof value === 'boolean'
+  )
 }
 
-export function hasRequestInsightError(
-  request: RequestInsightListItem
-): boolean {
-  return isRequestInsightSummary(request)
-    ? request.hasError
-    : request.status === 'error' ||
-        request.spans.some((span) => span.status === 'error' || span.error)
+/** IDs of the newest RSC and HTML page requests, exempt from window eviction. */
+export function getLatestPageRequestIds(
+  completedRequests: readonly RequestInsight[]
+): Set<string> {
+  let rsc: string | undefined
+  let html: string | undefined
+  for (let i = completedRequests.length - 1; i >= 0 && !(rsc && html); i--) {
+    const request = completedRequests[i]
+    if (request.source !== 'page') continue
+    const isRsc = getRequestInsightIsRsc(request)
+    if (isRsc === true) rsc ??= request.requestId
+    else if (isRsc === false) html ??= request.requestId
+  }
+  const requestIds = new Set<string>()
+  if (rsc) requestIds.add(rsc)
+  if (html) requestIds.add(html)
+  return requestIds
+}
+
+export function hasRequestInsightError(request: RequestInsight): boolean {
+  return (
+    request.status === 'error' ||
+    request.spans.some((span) => span.status === 'error' || span.error)
+  )
 }
 
 export function hasRequestInsightProxyActivity(
-  request: RequestInsightListItem
+  request: RequestInsight
 ): boolean {
-  return isRequestInsightSummary(request)
-    ? request.hasProxyActivity
-    : getRequestInsightSource(request) === 'proxy' ||
-        request.proxyStatus === 'matched' ||
-        request.spans.some(
-          (span) =>
-            span.attributes?.['next.span_type'] ===
-            REQUEST_INSIGHT_PROXY_SPAN_TYPE
-        )
+  return (
+    request.source === 'proxy' ||
+    request.proxyStatus === 'matched' ||
+    request.spans.some(
+      (span) =>
+        span.attributes?.['next.span_type'] === REQUEST_INSIGHT_PROXY_SPAN_TYPE
+    )
+  )
 }
 
-export function getRequestInsightCacheStatuses(
-  request: RequestInsightListItem
-): readonly string[] {
-  return isRequestInsightSummary(request)
-    ? request.cacheStatuses
-    : request.fetches.flatMap((fetch) =>
-        fetch.cacheStatus ? [fetch.cacheStatus] : []
-      )
+export function hasRequestInsightOpenTelemetryActivity(
+  request: RequestInsight
+): boolean {
+  return request.spans.some((span) => span.category === 'opentelemetry')
+}
+
+function getRequestInsightCacheStatuses(request: RequestInsight): string[] {
+  return request.fetches.flatMap((fetch) =>
+    fetch.cacheStatus ? [fetch.cacheStatus] : []
+  )
 }
 
 export function getRequestInsightTags(
-  request: RequestInsightListItem
+  request: RequestInsight
 ): Set<RequestInsightFilter> {
   const tags = new Set<RequestInsightFilter>()
-  const source = getRequestInsightSource(request)
-  switch (source) {
-    case 'page':
-      tags.add('source:page')
-      break
-    case 'app-route':
-    case 'pages-api':
-      tags.add('source:api')
-      break
-    case 'image':
-      tags.add('source:image')
-      break
-    case 'asset':
-      tags.add('source:asset')
-      break
-    case 'unknown':
-      tags.add('source:unknown')
-      break
-    case 'proxy':
-    case 'instant-insights':
-      break
+  if (request.kind === 'instant-insights') {
+    tags.add('activity:instant-insights')
+  } else {
+    addSourceTags(tags, request)
   }
-
-  if (source === 'page') {
-    const isRsc = getRequestInsightIsRsc(request)
-    tags.add(
-      isRsc === true
-        ? 'representation:rsc'
-        : isRsc === false
-          ? 'representation:html'
-          : 'representation:unknown'
-    )
-  } else if (source === 'unknown') {
-    tags.add('representation:unknown')
-  }
-
   if (hasRequestInsightProxyActivity(request)) {
     tags.add('activity:proxy')
   }
-  if (getRequestInsightKind(request) === 'instant-insights') {
-    tags.add('activity:instant-insights')
+  if (hasRequestInsightOpenTelemetryActivity(request)) {
+    tags.add('activity:opentelemetry')
   }
 
   if (hasRequestInsightError(request)) {
@@ -254,8 +192,7 @@ export function getRequestInsightTags(
     tags.add('status:http-5xx')
   }
 
-  const fetchCount = getRequestInsightFetchCount(request)
-  if (fetchCount === 0) {
+  if (request.fetches.length === 0) {
     tags.add('fetches:none')
     tags.add('cache:none')
   } else {
@@ -274,8 +211,48 @@ export function getRequestInsightTags(
   return tags
 }
 
+function addSourceTags(
+  tags: Set<RequestInsightFilter>,
+  request: Extract<RequestInsight, { kind: 'request' }>
+): void {
+  const source = request.source
+  switch (source) {
+    case 'page':
+      tags.add('source:page')
+      break
+    case 'app-route':
+    case 'pages-api':
+      tags.add('source:api')
+      break
+    case 'image':
+      tags.add('source:image')
+      break
+    case 'asset':
+      tags.add('source:asset')
+      break
+    case 'unknown':
+      tags.add('source:unknown')
+      break
+    case 'proxy':
+      break
+  }
+
+  if (source === 'page') {
+    const isRsc = getRequestInsightIsRsc(request)
+    tags.add(
+      isRsc === true
+        ? 'representation:rsc'
+        : isRsc === false
+          ? 'representation:html'
+          : 'representation:unknown'
+    )
+  } else if (source === 'unknown') {
+    tags.add('representation:unknown')
+  }
+}
+
 export function matchesRequestInsightFilters(
-  request: RequestInsightListItem,
+  request: RequestInsight,
   filters: readonly RequestInsightFilter[]
 ): boolean {
   const tags = getRequestInsightTags(request)
@@ -297,22 +274,6 @@ export function matchesRequestInsightFilters(
     }
   }
   return true
-}
-
-function getRequestStatusCode(request: RequestInsight): number | undefined {
-  return getCanonicalThenAnySpanAttribute(
-    request,
-    'http.status_code',
-    (value): value is number => typeof value === 'number'
-  )
-}
-
-function getRequestIsRsc(request: RequestInsight): boolean | undefined {
-  return getCanonicalThenAnySpanAttribute(
-    request,
-    'next.rsc',
-    (value): value is boolean => typeof value === 'boolean'
-  )
 }
 
 function getCanonicalThenAnySpanAttribute<T>(

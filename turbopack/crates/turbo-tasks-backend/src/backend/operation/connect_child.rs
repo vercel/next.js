@@ -1,3 +1,10 @@
+//! Connecting a child task to the task that called it.
+//!
+//! [`connect_child`] records the child in the parent's in-progress `new_children` set and, when the
+//! child is new to the parent, updates the aggregation tree (e.g. the child's active count). A
+//! persistent child of a transient parent is made a root node, so the transient parent only needs
+//! an edge to that root.
+
 use turbo_tasks::{TaskExecutionReason, TaskId, event::EventDescription};
 
 use crate::{
@@ -17,6 +24,8 @@ fn release_construction_ref(task_id: TaskId, ctx: &mut ExecuteContext<'_>) {
     task.update_and_get_transient_ref_count(-1);
 }
 
+/// Connects `child_task_id` to `parent_task_id`, or registers a parentless call when
+/// `parent_task_id` is `None`.
 pub fn connect_child(
     parent_task_id: Option<TaskId>,
     child_task_id: TaskId,

@@ -155,8 +155,9 @@ type InternalLinkProps = {
   prefetch?: boolean | 'auto' | 'shell' | 'prefetch' | 'navigation' | null
 
   /**
-   * (unstable) Switch to a full prefetch on hover. Effectively the same as
-   * updating the prefetch prop to `true` in a mouse event.
+   * (unstable) Upgrade the prefetch on hover. Effectively the same as
+   * updating the prefetch prop to `"navigation"` in a mouse event. Without
+   * Partial Prefetching, this is the same as `true`.
    */
   unstable_dynamicOnHover?: boolean
 

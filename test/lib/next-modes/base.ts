@@ -16,6 +16,10 @@ import { ChildProcess } from 'child_process'
 import spawn from 'cross-spawn'
 import { quote as shellQuote } from 'shell-quote'
 import { createNextInstall } from '../create-next-install'
+import {
+  DEFAULT_ISOLATED_TEST_DEPS,
+  nextjsReactPeerVersion,
+} from '../default-test-deps'
 import { replaceFile } from '../replace-file'
 import {
   getCommitFromPreviewBuildUrl,
@@ -122,10 +126,6 @@ type OmitFirstArgument<F> = F extends (
   ? (...args: P) => R
   : never
 
-// Do not rename or format. sync-react script relies on this line.
-// prettier-ignore
-const nextjsReactPeerVersion = "19.3.1";
-
 const ROOT_PACKAGE_MANAGER: string =
   require('../../../package.json').packageManager
 
@@ -139,7 +139,7 @@ export class NextInstance {
   protected startCommand?: string
   protected startArgs?: string[]
   protected dependencies?: PackageJson['dependencies'] = {}
-  protected resolutions?: PackageJson['resolutions']
+  protected resolutions?: NextInstanceOpts['resolutions']
   protected events: { [eventName: string]: Set<any> } = {}
   public testDir: string
   public distDir: string
@@ -315,10 +315,7 @@ export class NextInstance {
         const finalDependencies = {
           react: reactVersion,
           'react-dom': reactVersion,
-          '@types/react': '19.2.2',
-          '@types/react-dom': '19.2.1',
-          typescript: '6.0.3',
-          '@types/node': '26.1.0',
+          ...DEFAULT_ISOLATED_TEST_DEPS,
           ...this.dependencies,
           ...this.packageJson?.dependencies,
         }
