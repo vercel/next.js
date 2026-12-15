@@ -49,7 +49,7 @@ export async function proxyRequest(
   // httpxy handles client disconnects after it registers its close listeners.
   // Close the upstream response if the client disconnected before registration.
   proxy.on('proxyRes', (proxyRes) => {
-    if (res.destroyed) {
+    if (res.destroyed || res.closed) {
       proxyRes.destroy()
     }
   })
