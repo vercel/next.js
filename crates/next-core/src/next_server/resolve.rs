@@ -203,6 +203,7 @@ impl ExternalSymlinkedPackagesResolvePlugin {
 
 #[turbo_tasks::value_impl]
 impl BeforeResolvePlugin for ExternalSymlinkedPackagesResolvePlugin {
+    #[turbo_tasks::plain_function]
     fn before_resolve_condition(&self) -> Vc<BeforeResolvePluginCondition> {
         BeforeResolvePluginCondition::from_modules(*self.externals)
     }
