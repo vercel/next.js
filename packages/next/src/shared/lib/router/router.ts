@@ -878,9 +878,7 @@ export default class Router implements BaseRouter {
 
     this.components['/_app'] = {
       Component: App as ComponentType,
-      styleSheets: [
-        /* /_app does not need its stylesheets managed */
-      ],
+      styleSheets: [/* /_app does not need its stylesheets managed */],
     }
 
     // Backwards compat for Router.router.events

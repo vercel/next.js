@@ -3030,10 +3030,10 @@ async function getSharedNodeAssets({
     // The require hook redirects shared-runtime imports from external packages
     // to the Pages vendored contexts. Those contexts load module.compiled, whose
     // runtime dependency is selected dynamically. Turbopack includes this via
-    // `Project::pages_traced_modules`; trace the Webpack runtime here.
-    const pagesRuntimePath = require.resolve(
-      'next/dist/compiled/next-server/pages.runtime.prod.js'
-    )
+    // `Project::pages_traced_modules`; trace the same Pages runtime here (one
+    // runtime bundle serves both bundlers).
+    const pagesRuntimePath =
+      require.resolve('next/dist/compiled/next-server/pages.runtime.prod.js')
     const pagesRuntimeTrace = await nodeFileTrace([pagesRuntimePath], {
       base: outputFileTracingRoot,
       ignore: sharedIgnoreFn,

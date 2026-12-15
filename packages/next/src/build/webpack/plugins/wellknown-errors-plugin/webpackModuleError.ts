@@ -49,15 +49,13 @@ export async function getModuleBuildError(
   compilation: webpack.Compilation,
   input: any
 ): Promise<SimpleWebpackError | false> {
-  if (
-    !(
-      typeof input === 'object' &&
-      (input?.name === 'ModuleBuildError' ||
-        input?.name === 'ModuleNotFoundError') &&
-      Boolean(input.module) &&
-      isError(input.error)
-    )
-  ) {
+  if (!(
+    typeof input === 'object' &&
+    (input?.name === 'ModuleBuildError' ||
+      input?.name === 'ModuleNotFoundError') &&
+    Boolean(input.module) &&
+    isError(input.error)
+  )) {
     return false
   }
 

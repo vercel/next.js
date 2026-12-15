@@ -1,4 +1,4 @@
-import { threadId as workerId, workerData } from 'worker_threads'
+import { workerData } from 'worker_threads'
 import { getProperError, structuredError } from '../error'
 import type { Channel } from '../types'
 import { Binding, TaskChannel, TEXT_ENCODER, TEXT_DECODER } from './taskChannel'
@@ -6,11 +6,18 @@ import { Binding, TaskChannel, TEXT_ENCODER, TEXT_DECODER } from './taskChannel'
 if (!workerData.hasOwnProperty('bindingPath')) {
   throw new Error('bindingPath not set in loader worker thread')
 }
+if (typeof workerData.workerId !== 'number') {
+  throw new Error('workerId not set in loader worker thread')
+}
 
 const binding: Binding = require(
   /* turbopackIgnore: true */ workerData.bindingPath
 )
 
+// Identifies this worker for its whole lifetime.
+const workerId: number = workerData.workerId
+
+// Hands this worker to the request that created it.
 binding.workerCreated(workerId)
 
 // The task that is currently being evaluated, so errors that escape it (an
@@ -117,8 +124,12 @@ export const run = async (
   }
 
   while (true) {
-    const { taskId, data: msg_data } =
-      await binding.recvTaskMessageInWorker(workerId)
+    const message = await binding.recvTaskMessageInWorker(workerId)
+    if (message === null) {
+      // This worker was terminated.
+      return
+    }
+    const { taskId, data: msg_data } = message
 
     const msg_str = TEXT_DECODER.decode(msg_data)
     const msg = JSON.parse(msg_str) as

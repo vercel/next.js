@@ -56,12 +56,10 @@ describe('next/image preload after the image has loaded', () => {
       browser.eval(() =>
         Array.from(
           document.querySelectorAll('link[rel="preload"][as="image"]')
-        ).map(
-          (link): Hint => [
-            link.getAttribute('imagesrcset'),
-            link.getAttribute('imagesizes'),
-          ]
-        )
+        ).map((link): Hint => [
+          link.getAttribute('imagesrcset'),
+          link.getAttribute('imagesizes'),
+        ])
       )
     const img = () =>
       browser.eval(() => {

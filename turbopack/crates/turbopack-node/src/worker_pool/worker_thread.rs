@@ -1,7 +1,4 @@
-use std::{
-    collections::VecDeque,
-    sync::{Arc, OnceLock},
-};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use bytes::Bytes;
 use napi::{
@@ -10,13 +7,15 @@ use napi::{
     threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
 };
 use napi_derive::napi;
-use parking_lot::Mutex;
-use tokio::sync::oneshot;
 use turbo_rcstr::RcStr;
 
-use crate::worker_pool::{
-    WorkerOptions,
-    operation::{TaskMessage, WORKER_POOL_OPERATION},
+use crate::{
+    ids::{TaskId, WorkerId},
+    worker_creation::PendingCreations,
+    worker_pool::{
+        WorkerOptions,
+        operation::{TaskMessage, WORKER_POOL_OPERATION},
+    },
 };
 
 type FatalThreadsafeFunction<T> = ThreadsafeFunction<
@@ -33,7 +32,14 @@ static WORKER_CREATOR: OnceLock<FatalThreadsafeFunction<NapiWorkerCreation>> = O
 static WORKER_TERMINATOR: OnceLock<FatalThreadsafeFunction<NapiWorkerTermination>> =
     OnceLock::new();
 
-static PENDING_CREATIONS: OnceLock<Mutex<VecDeque<oneshot::Sender<u32>>>> = OnceLock::new();
+/// The worker creation requests waiting for their worker thread to report itself. A worker whose
+/// request was cancelled is terminated like any other, which also closes its channel.
+static PENDING_CREATIONS: LazyLock<Arc<PendingCreations<Arc<WorkerOptions>>>> =
+    LazyLock::new(|| {
+        WORKER_POOL_OPERATION
+            .worker_channels
+            .pending_creations(terminate_worker_thread)
+    });
 
 // Allow dead_code for test builds where napi exports are not entry points
 #[allow(dead_code)]
@@ -53,48 +59,84 @@ fn register_worker_scheduler(
         .map_err(|_| napi::Error::from_reason("Worker terminator already registered"))
 }
 
-pub(super) async fn create_worker(options: Arc<WorkerOptions>) -> anyhow::Result<u32> {
-    let (tx, rx) = oneshot::channel();
+/// Creates a worker thread for the pool `options`, waits until it is ready and returns its id. The
+/// id is allocated here, before the worker is launched.
+///
+/// Cancelling the returned future doesn't leak the worker: it's terminated once it reports itself.
+pub(super) async fn create_worker(options: Arc<WorkerOptions>) -> anyhow::Result<WorkerId> {
+    let Some(creator) = WORKER_CREATOR.get() else {
+        anyhow::bail!("Worker creator not registered");
+    };
 
     let napi_options = (&options).into();
+    let waiter = WORKER_POOL_OPERATION
+        .worker_channels
+        .register_creation(&PENDING_CREATIONS, options)?;
+    let worker_id = waiter.id();
 
-    {
-        let pending = PENDING_CREATIONS.get_or_init(|| Mutex::new(VecDeque::new()));
-        pending.lock().push_back(tx);
+    let status = creator.call(
+        NapiWorkerCreation {
+            worker_id: worker_id.0,
+            options: napi_options,
+        },
+        ThreadsafeFunctionCallMode::NonBlocking,
+    );
+    if status != Status::Ok {
+        WORKER_POOL_OPERATION
+            .worker_channels
+            .rollback_creation(&PENDING_CREATIONS, worker_id);
+        anyhow::bail!("Failed to schedule the creation of a worker thread: {status}");
     }
 
-    if let Some(creator) = WORKER_CREATOR.get() {
-        creator.call(
-            NapiWorkerCreation {
-                options: napi_options,
-            },
-            ThreadsafeFunctionCallMode::NonBlocking,
-        );
-    } else {
-        anyhow::bail!("Worker creator not registered");
+    let result = waiter.wait().await;
+    if result.is_err() {
+        WORKER_POOL_OPERATION.worker_channels.close(worker_id);
     }
-
-    let worker_id = rx.await?;
-    Ok(worker_id)
+    result
 }
 
+/// Called by a worker thread once it is ready, with the id it was created with.
 // Allow dead_code for test builds where napi exports are not entry points
 #[allow(dead_code)]
 #[napi]
 fn worker_created(worker_id: u32) {
-    if let Some(pending) = PENDING_CREATIONS.get()
-        && let Some(tx) = pending.lock().pop_front()
-    {
-        let _ = tx.send(worker_id);
-    }
+    PENDING_CREATIONS.created(WorkerId(worker_id));
 }
 
-pub(super) fn terminate_worker(options: Arc<WorkerOptions>, worker_id: u32) {
+/// Called when a worker thread failed before it was ready: its constructor threw, or it emitted
+/// `error` or `exit`. Returns whether the creation was still pending, i.e. whether the failure was
+/// handled here. It is not for a worker that already reported itself as ready.
+// Allow dead_code for test builds where napi exports are not entry points
+#[allow(dead_code)]
+#[napi]
+fn worker_creation_failed(worker_id: u32, reason: String) -> bool {
+    WORKER_POOL_OPERATION.worker_channels.creation_failed(
+        &PENDING_CREATIONS,
+        WorkerId(worker_id),
+        reason,
+    )
+}
+
+/// Called when a worker thread that was already ready exits, e.g. because it called
+/// `process.exit()`. The worker is not used anymore: operations waiting on it fail, and its pool
+/// discards it. Does nothing for a worker that was terminated.
+// Allow dead_code for test builds where napi exports are not entry points
+#[allow(dead_code)]
+#[napi]
+fn worker_exited(worker_id: u32) {
+    WORKER_POOL_OPERATION
+        .worker_channels
+        .worker_exited(WorkerId(worker_id));
+}
+
+/// Stops the thread of the worker `worker_id`. Use
+/// [`terminate_worker`](super::operation::terminate_worker) instead, which also closes its channel.
+pub(super) fn terminate_worker_thread(options: Arc<WorkerOptions>, worker_id: WorkerId) {
     if let Some(terminator) = WORKER_TERMINATOR.get() {
         terminator.call(
             NapiWorkerTermination {
                 options: options.into(),
-                worker_id,
+                worker_id: worker_id.0,
             },
             ThreadsafeFunctionCallMode::NonBlocking,
         );
@@ -103,6 +145,9 @@ pub(super) fn terminate_worker(options: Arc<WorkerOptions>, worker_id: u32) {
 
 #[napi(object)]
 struct NapiWorkerCreation {
+    /// The id of the new worker, allocated before it is launched. The worker reports it back
+    /// through `workerCreated` and uses it for its whole lifetime.
+    pub worker_id: u32,
     pub options: NapiWorkerOptions,
 }
 
@@ -143,7 +188,7 @@ impl From<NapiTaskMessage> for TaskMessage {
     fn from(message: NapiTaskMessage) -> Self {
         let NapiTaskMessage { task_id, data } = message;
         TaskMessage {
-            task_id,
+            task_id: TaskId(task_id),
             // Copy out of the JS Buffer rather than retaining a napi reference
             // (`Bytes::from_owner`). Because `send_task_message` is a *sync*
             // `#[napi]` fn, this runs on the env thread, so the `Buffer` is
@@ -156,22 +201,27 @@ impl From<NapiTaskMessage> for TaskMessage {
     }
 }
 
+/// Receives the next message for this worker thread. Returns `null` once the worker was
+/// terminated: it then stops receiving.
 // Allow dead_code for test builds where napi exports are not entry points
 #[allow(dead_code)]
 #[napi]
-async fn recv_task_message_in_worker(worker_id: u32) -> napi::Result<NapiTaskMessage> {
+async fn recv_task_message_in_worker(worker_id: u32) -> Option<NapiTaskMessage> {
     let (task_id, message) = WORKER_POOL_OPERATION
-        .recv_task_message_in_worker(worker_id)
+        .worker_channels
+        .recv(WorkerId(worker_id))
         .await?;
-    Ok(NapiTaskMessage {
-        task_id,
+    Some(NapiTaskMessage {
+        task_id: task_id.0,
         data: Vec::from(message).into(),
     })
 }
 
+/// Sends a message from a worker thread to its task. A message for a task that already finished is
+/// dropped.
 // Allow dead_code for test builds where napi exports are not entry points
 #[allow(dead_code)]
 #[napi]
-fn send_task_message(message: NapiTaskMessage) -> napi::Result<()> {
-    Ok(WORKER_POOL_OPERATION.send_task_message(message.into())?)
+fn send_task_message(message: NapiTaskMessage) {
+    WORKER_POOL_OPERATION.send_task_message(message.into())
 }

@@ -8,7 +8,7 @@ We encourage you to use AI to assist you in researching, creating, and reviewing
 
 ### Improving Documentation
 
-- Run `pnpm prettier-fix` to fix formatting issues before opening the PR.
+- Run `pnpm format-fix` to fix formatting issues before opening the PR.
 - Read the Docs Contribution Guide to ensure your contribution follows the docs guidelines: https://nextjs.org/docs/community/contribution-guide
 
 ### Fixing a bug
