@@ -1012,7 +1012,7 @@ export function registerEnsureStaticNavigationTests(
         let errors = await createRedboxSnapshot(browser, next)
 
         // We should not report any errors related to `ensureStatic`.
-        expect(ensureArray(errors)).not.toContain(
+        expect(ensureArray(errors)).not.toContainEqual(
           matchAnyStaticRouteValidationErrorSnapshot()
         )
 
