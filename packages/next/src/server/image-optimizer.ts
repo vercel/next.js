@@ -31,6 +31,7 @@ import { getOrInitDiskLRU } from './lib/disk-lru-cache.external'
 import { parseUrl } from '../lib/url'
 import type { CacheControl } from './lib/cache-control'
 import { InvariantError } from '../shared/lib/invariant-error'
+import { sanitizeExif } from './image-optimizer/sanitize-exif'
 
 type XCacheHeader = 'MISS' | 'HIT' | 'STALE'
 
@@ -807,7 +808,11 @@ export async function optimizeImage({
   timeoutInSeconds?: number
 }): Promise<Buffer> {
   const sharp = getSharp(concurrency)
-  const transformer = sharp(buffer, {
+  // Since sanitizeExif() mutates the buffer, we copy first so failed optimization can return
+  // the original upstream bytes with their original ETag.
+  const sanitized = Buffer.from(buffer)
+  await sanitizeExif(sanitized)
+  const transformer = sharp(sanitized, {
     limitInputPixels,
     sequentialRead: sequentialRead ?? undefined,
   })
