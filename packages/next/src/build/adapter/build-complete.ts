@@ -772,7 +772,6 @@ export async function handleBuildComplete({
   bundler: Bundler
   staticPages: Set<string>
   config: NextConfigComplete
-  /** The result of the adapter's `getCapabilities`, called once per build. */
   capabilities: NextAdapterCapabilities | undefined
   pageKeys: readonly string[]
   serverPropsPages: Set<string>
