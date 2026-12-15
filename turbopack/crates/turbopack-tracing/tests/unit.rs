@@ -191,6 +191,7 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 // #[case::module_sync_condition_es_node20("module-sync-condition-es-node20")]
 #[case::mongoose("mongoose")]
 #[case::multi_input("multi-input")]
+#[case::nested_package_type("nested-package-type")]
 #[case::node_modules_filter("node-modules-filter")]
 // #[case::non_analyzable_requires("non-analyzable-requires")]
 #[case::null_destructure("null-destructure")]

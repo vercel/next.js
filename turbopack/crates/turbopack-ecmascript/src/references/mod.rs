@@ -143,7 +143,7 @@ use crate::{
         ident::IdentReplacement,
         import_meta_glob::{import_meta_glob_reference, parse_import_meta_glob},
         member::MemberReplacement,
-        node::PackageJsonReference,
+        node::{PackageJsonReference, PackageScopeReference},
         raw::{DirAssetReference, FileSourceReference},
         require_context::{RequireContextAssetReference, RequireContextMap},
         typescript::{
@@ -376,20 +376,37 @@ impl AnalyzeEcmascriptModuleResultBuilder {
                 continue;
             }
             let request = Request::parse(pending.pat).to_resolved().await?;
-            self.add_reference_code_gen(
-                UrlAssetReference::new(
-                    pending.origin,
-                    request,
-                    pending.rendering,
-                    pending.issue_source,
-                    pending.error_mode,
-                    pending.url_rewrite_behavior,
-                ),
-                pending.path,
-                pending.link_context,
+            let reference = UrlAssetReference::new(
+                pending.origin,
+                request,
+                pending.rendering,
+                pending.issue_source,
+                pending.error_mode,
+                pending.url_rewrite_behavior,
             );
+            if self.analyze_mode.is_codegen {
+                self.add_reference_code_gen(reference, pending.path, pending.link_context);
+            } else {
+                // Without code generation, the referenced file is only traced as a file.
+                self.add_traced_files_reference(reference.into_reference())
+                    .await?;
+            }
         }
 
+        Ok(())
+    }
+
+    /// Adds a reference to files that are traced as plain files, without analyzing them as
+    /// modules. When only tracing (without code generation), it also adds the `package.json`s that
+    /// Node.js reads to load the traced `.js` files (see [`PackageScopeReference`]).
+    async fn add_traced_files_reference(
+        &mut self,
+        reference: ResolvedVc<Box<dyn ModuleReference>>,
+    ) -> Result<()> {
+        self.add_reference(reference);
+        if !self.analyze_mode.is_codegen {
+            self.add_reference(PackageScopeReference::new(*reference).to_resolved().await?);
+        }
         Ok(())
     }
 
@@ -3099,18 +3116,19 @@ where
                 }
                 let (static_files_only_context_dir, fallback_context_dir) =
                     get_traced_project_dirs().await?;
-                analysis.add_reference(
-                    FileSourceReference::new(
-                        static_files_only_context_dir,
-                        fallback_context_dir,
-                        Pattern::new(pat),
-                        collect_affecting_sources,
-                        get_issue_source(),
-                        format!("fs.{name}").into(),
-                    )
-                    .to_resolved()
-                    .await?,
-                );
+                let reference = FileSourceReference::new(
+                    static_files_only_context_dir,
+                    fallback_context_dir,
+                    Pattern::new(pat),
+                    collect_affecting_sources,
+                    get_issue_source(),
+                    format!("fs.{name}").into(),
+                )
+                .to_resolved()
+                .await?;
+                analysis
+                    .add_traced_files_reference(ResolvedVc::upcast(reference))
+                    .await?;
                 return Ok(());
             }
             let (args, hints) = explain_args(args);
@@ -3139,17 +3157,19 @@ where
                 }
                 let (static_files_only_context_dir, fallback_context_dir) =
                     get_traced_project_dirs().await?;
-                analysis.add_reference(
-                    DirAssetReference::new(
-                        static_files_only_context_dir,
-                        fallback_context_dir,
-                        Pattern::new(pat),
-                        get_issue_source(),
-                        rcstr!("fs.readdir"),
-                    )
-                    .to_resolved()
-                    .await?,
-                );
+                analysis
+                    .add_traced_files_reference(ResolvedVc::upcast(
+                        DirAssetReference::new(
+                            static_files_only_context_dir,
+                            fallback_context_dir,
+                            Pattern::new(pat),
+                            get_issue_source(),
+                            rcstr!("fs.readdir"),
+                        )
+                        .to_resolved()
+                        .await?,
+                    ))
+                    .await?;
                 return Ok(());
             }
             let (args, hints) = explain_args(args);
@@ -3199,17 +3219,19 @@ where
             }
             let (static_files_only_context_dir, fallback_context_dir) =
                 get_traced_project_dirs().await?;
-            analysis.add_reference(
-                DirAssetReference::new(
-                    static_files_only_context_dir,
-                    fallback_context_dir,
-                    Pattern::new(pat),
-                    get_issue_source(),
-                    rcstr!("path.resolve"),
-                )
-                .to_resolved()
-                .await?,
-            );
+            analysis
+                .add_traced_files_reference(ResolvedVc::upcast(
+                    DirAssetReference::new(
+                        static_files_only_context_dir,
+                        fallback_context_dir,
+                        Pattern::new(pat),
+                        get_issue_source(),
+                        rcstr!("path.resolve"),
+                    )
+                    .to_resolved()
+                    .await?,
+                ))
+                .await?;
             return Ok(());
         }
         WellKnownFunctionKind::PathJoin if analysis.analyze_mode.trace_file_references => {
@@ -3254,17 +3276,19 @@ where
             }
             let (static_files_only_context_dir, fallback_context_dir) =
                 get_traced_project_dirs().await?;
-            analysis.add_reference(
-                DirAssetReference::new(
-                    static_files_only_context_dir,
-                    fallback_context_dir,
-                    Pattern::new(pat),
-                    get_issue_source(),
-                    rcstr!("path.join"),
-                )
-                .to_resolved()
-                .await?,
-            );
+            analysis
+                .add_traced_files_reference(ResolvedVc::upcast(
+                    DirAssetReference::new(
+                        static_files_only_context_dir,
+                        fallback_context_dir,
+                        Pattern::new(pat),
+                        get_issue_source(),
+                        rcstr!("path.join"),
+                    )
+                    .to_resolved()
+                    .await?,
+                ))
+                .await?;
             return Ok(());
         }
         WellKnownFunctionKind::ChildProcessSpawnMethod(name)
@@ -3319,22 +3343,19 @@ where
                 if !dynamic || !ignore_dynamic_requests {
                     let (static_files_only_context_dir, fallback_context_dir) =
                         get_traced_project_dirs().await?;
-                    analysis.add_reference(
-                        FileSourceReference::new(
-                            static_files_only_context_dir,
-                            fallback_context_dir,
-                            Pattern::new(pat),
-                            collect_affecting_sources,
-                            IssueSource::from_swc_offsets(
-                                source,
-                                span.lo.to_u32(),
-                                span.hi.to_u32(),
-                            ),
-                            format!("child_process.{name}").into(),
-                        )
-                        .to_resolved()
-                        .await?,
-                    );
+                    let reference = FileSourceReference::new(
+                        static_files_only_context_dir,
+                        fallback_context_dir,
+                        Pattern::new(pat),
+                        collect_affecting_sources,
+                        IssueSource::from_swc_offsets(source, span.lo.to_u32(), span.hi.to_u32()),
+                        format!("child_process.{name}").into(),
+                    )
+                    .to_resolved()
+                    .await?;
+                    analysis
+                        .add_traced_files_reference(ResolvedVc::upcast(reference))
+                        .await?;
                 }
                 if show_dynamic_warning {
                     let (args, hints) = explain_args(args);
