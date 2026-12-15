@@ -158,3 +158,17 @@ async fn fixture_op(input: RcStr, analyze_mode: AnalyzeMode) -> anyhow::Result<(
 
     Ok(())
 }
+
+#[test]
+fn root_relative_path_recognizes_paths_in_root_form() {
+    use crate::references::root_relative_path;
+
+    assert_eq!(root_relative_path("/ROOT"), Some(""));
+    assert_eq!(root_relative_path("/ROOT/"), Some(""));
+    assert_eq!(root_relative_path("/ROOT/a/b"), Some("a/b"));
+    assert_eq!(root_relative_path("/ROOTa"), None);
+    assert_eq!(root_relative_path("/ROOTa/b"), None);
+    assert_eq!(root_relative_path("a/b"), None);
+    assert_eq!(root_relative_path("./a"), None);
+    assert_eq!(root_relative_path("/a/ROOT"), None);
+}
