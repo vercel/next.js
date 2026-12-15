@@ -31,13 +31,38 @@ describe('app dir - default error page UI', () => {
 
     // In production mode, verify the client error page UI elements
 
-    // Check that the SVG icon is present (32x32 size)
+    // Check that the SVG icon is present (32x32 size) and decorative
     const svgIcon = await browser.elementByCss('svg')
     expect(await svgIcon.getAttribute('width')).toBe('32')
     expect(await svgIcon.getAttribute('height')).toBe('32')
+    expect(await svgIcon.getAttribute('aria-hidden')).toBe('true')
 
-    // Check the error title
-    const title = await browser.elementByCss('h1')
+    // Check semantic landmark and head metadata for client errors
+    expect(await browser.elementByCss('html').getAttribute('lang')).toBe('en')
+    expect(await browser.eval('document.title')).toBe(
+      'Application error: This page couldn\u2019t load'
+    )
+    expect(
+      await browser
+        .elementByCss('meta[name="viewport"]')
+        .getAttribute('content')
+    ).toBe('width=device-width, initial-scale=1')
+    expect(
+      await browser.elementByCss('meta[name="robots"]').getAttribute('content')
+    ).toBe('noindex')
+    expect(
+      await browser
+        .elementByCss('meta[name="next-error"]')
+        .getAttribute('content')
+    ).toBe('client-error')
+    expect(
+      await browser.eval(
+        'document.querySelector(\'meta[name="next-error-digest"]\')'
+      )
+    ).toBeNull()
+
+    // Check the error title inside <main role="alert">
+    const title = await browser.elementByCss('main[role="alert"] h1')
     expect(await title.text()).toBe('This page couldn\u2019t load')
 
     // Check the error message - client errors show "Reload to try again, or go back."
@@ -137,6 +162,34 @@ describe('app dir - default error page UI', () => {
 
     // Server errors show "ERROR" with digest
     expect(html).toMatch(/ERROR \w+/)
+
+    // Verify structured agent metadata and semantics on hydrated server error page
+    expect(await browser.elementByCss('html').getAttribute('lang')).toBe('en')
+    expect(await browser.eval('document.title')).toBe(
+      '500: This page couldn\u2019t load'
+    )
+    expect(
+      await browser.elementByCss('meta[name="robots"]').getAttribute('content')
+    ).toBe('noindex')
+    expect(
+      await browser
+        .elementByCss('meta[name="next-error"]')
+        .getAttribute('content')
+    ).toBe('server-error')
+    const metaDigest = await browser
+      .elementByCss('meta[name="next-error-digest"]')
+      .getAttribute('content')
+    expect(metaDigest).toMatch(/^\w+$/)
+    expect(html).toContain(`ERROR ${metaDigest}`)
+    expect(await browser.elementByCss('main[role="alert"] h1').text()).toBe(
+      'This page couldn\u2019t load'
+    )
+
+    // Raw SSR HTML (no-JS agents) also exposes structured server-error metadata
+    const $ = await next.render$('/server-error')
+    expect($('meta[name="robots"]').attr('content')).toBe('noindex')
+    expect($('meta[name="next-error"]').attr('content')).toBe('server-error')
+    expect($('meta[name="next-error-digest"]').attr('content')).toMatch(/^\w+$/)
   })
 
   it('should have left-aligned text in error page', async () => {

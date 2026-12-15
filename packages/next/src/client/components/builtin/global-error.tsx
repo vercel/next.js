@@ -13,6 +13,10 @@ export type GlobalErrorComponent = React.ComponentType<{
 function DefaultGlobalError({ error }: { error: any }) {
   const digest: string | undefined = error?.digest
   const isServerError = !!digest
+  const errorType = isServerError ? 'server-error' : 'client-error'
+  const title = isServerError
+    ? '500: This page couldn\u2019t load'
+    : 'Application error: This page couldn\u2019t load'
 
   const message = isServerError
     ? 'A server error occurred. Reload to try again.'
@@ -21,12 +25,18 @@ function DefaultGlobalError({ error }: { error: any }) {
   handleISRError({ error })
 
   return (
-    <html id="__next_error__">
+    <html id="__next_error__" lang="en">
       <head>
+        <meta charSet="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="robots" content="noindex" />
+        <meta name="next-error" content={errorType} />
+        {digest && <meta name="next-error-digest" content={digest} />}
+        <title>{title}</title>
         <style dangerouslySetInnerHTML={{ __html: errorThemeCss }} />
       </head>
       <body>
-        <div style={errorStyles.container}>
+        <main role="alert" style={errorStyles.container}>
           <div style={errorStyles.card}>
             <WarningIcon />
             <h1 style={errorStyles.title}>This page couldn&#x2019;t load</h1>
@@ -54,7 +64,7 @@ function DefaultGlobalError({ error }: { error: any }) {
               )}
             </div>
           </div>
-        </div>
+        </main>
         {digest && <p style={errorStyles.digestFooter}>ERROR {digest}</p>}
       </body>
     </html>

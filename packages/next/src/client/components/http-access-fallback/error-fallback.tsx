@@ -12,7 +12,7 @@ export function HTTPAccessErrorFallback({
       {/* <head> */}
       <title>{`${status}: ${message}`}</title>
       {/* </head> */}
-      <div style={styles.error}>
+      <main role="alert" style={styles.error}>
         <div>
           <style
             dangerouslySetInnerHTML={{
@@ -39,7 +39,7 @@ export function HTTPAccessErrorFallback({
             <h2 style={styles.h2}>{message}</h2>
           </div>
         </div>
-      </div>
+      </main>
     </>
   )
 }

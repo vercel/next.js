@@ -585,10 +585,26 @@ function NonIndex({
   // Only render noindex for page request, skip for server actions
   // TODO: is this correct if `isPossibleServerAction` is a false positive?
   if (!isPossibleServerAction && (is404Page || isInvalidStatusCode)) {
-    return createElement('meta', {
-      name: 'robots',
-      content: 'noindex',
-    })
+    const errorType =
+      is404Page || typeof statusCode !== 'number'
+        ? 'not-found'
+        : statusCode >= 500
+          ? 'server-error'
+          : getAccessFallbackErrorTypeByStatus(statusCode)
+    return [
+      createElement('meta', {
+        key: 'robots',
+        name: 'robots',
+        content: 'noindex',
+      }),
+      errorType
+        ? createElement('meta', {
+            key: 'next-error',
+            name: 'next-error',
+            content: errorType,
+          })
+        : null,
+    ]
   }
   return null
 }
@@ -2257,11 +2273,6 @@ async function getErrorRSCPayload(
       isPossibleServerAction: ctx.isPossibleServerAction,
     }),
     Viewport ? createElement(Viewport, null) : null,
-    process.env.__NEXT_DEV_SERVER &&
-      createElement('meta', {
-        name: 'next-error',
-        content: 'not-found',
-      }),
     Metadata ? createElement(Metadata, null) : null
   )
 

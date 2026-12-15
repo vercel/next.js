@@ -132,14 +132,14 @@ class HTTPAccessFallbackErrorBoundary extends React.Component<
         return children
       }
 
+      const errorType = getAccessFallbackErrorTypeByStatus(triggeredStatus)
+
       return (
         <>
           <meta name="robots" content="noindex" />
+          {errorType && <meta name="next-error" content={errorType} />}
           {process.env.NODE_ENV === 'development' && (
-            <meta
-              name="boundary-next-error"
-              content={getAccessFallbackErrorTypeByStatus(triggeredStatus)}
-            />
+            <meta name="boundary-next-error" content={errorType} />
           )}
           {errorComponents[triggeredStatus]}
         </>

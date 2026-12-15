@@ -264,18 +264,14 @@ describe('app dir - navigation', () => {
       const noIndexTag = '<meta name="robots" content="noindex"/>'
       const defaultViewportTag =
         '<meta name="viewport" content="width=device-width, initial-scale=1"/>'
-      const devErrorMetadataTag =
-        '<meta name="next-error" content="not-found"/>'
+      const errorMetadataTag = '<meta name="next-error" content="not-found"/>'
       const html = await next.render('/not-found/suspense')
 
       expect(html).toContain(noIndexTag)
       // only contain once
       expect(html.split(noIndexTag).length).toBe(2)
       expect(html.split(defaultViewportTag).length).toBe(2)
-      if (isNextDev) {
-        // only contain dev error tag once
-        expect(html.split(devErrorMetadataTag).length).toBe(2)
-      }
+      expect(html.split(errorMetadataTag).length).toBe(2)
     })
 
     it('should emit refresh meta tag for redirect page when streaming', async () => {
@@ -298,6 +294,7 @@ describe('app dir - navigation', () => {
       expect(html).toContain(
         '<meta name="viewport" content="width=device-width, initial-scale=1"/>'
       )
+      expect(html).toContain('<meta name="next-error" content="not-found"/>')
     })
 
     it('should not log 404 errors in ipc server', async () => {
