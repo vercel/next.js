@@ -124,8 +124,9 @@ async function installDependencies(cwd, tmpDir) {
  * declaring any extra dependencies.
  * @param {string} starterDir
  * @param {string} installDir
+ * @param {Map<string, string>} pkgPaths
  */
-async function matchesStarter(starterDir, installDir) {
+async function matchesStarter(starterDir, installDir, pkgPaths) {
   const files = await fs.readdir(installDir)
   if (
     files.some(
@@ -139,14 +140,42 @@ async function matchesStarter(starterDir, installDir) {
     return false
   }
 
-  for (const file of ['package.json', 'pnpm-workspace.yaml']) {
-    const [starter, fixture] = await Promise.all([
-      fs.readFile(path.join(starterDir, file), 'utf8'),
-      fs.readFile(path.join(installDir, file), 'utf8'),
-    ])
-    if (starter !== fixture) return false
+  try {
+    for (const file of ['package.json', 'pnpm-workspace.yaml']) {
+      const [starter, fixture] = await Promise.all([
+        fs.readFile(path.join(starterDir, file), 'utf8'),
+        fs.readFile(path.join(installDir, file), 'utf8'),
+      ])
+      if (starter !== fixture) return false
+    }
+
+    // Storm moves the starter after installing it. Check pnpm's relative
+    // paths from the destination, where the copied lockfile will be read.
+    const tarballs = await readLocalTarballs(starterDir)
+    if (!tarballs.some(({ name }) => name === 'next')) return false
+    for (const { name, tarball } of tarballs) {
+      if (path.resolve(installDir, tarball) !== pkgPaths.get(name)) return false
+    }
+    for (const file of [
+      '.modules.yaml',
+      '.pnpm/lock.yaml',
+      'next/package.json',
+    ]) {
+      const stat = await fs.stat(path.join(starterDir, 'node_modules', file))
+      if (!stat.isFile()) return false
+    }
+    return true
+  } catch (err) {
+    // The shared install may have been removed or only partially populated.
+    if (
+      err.code === 'ENOENT' ||
+      err.code === 'ENOTDIR' ||
+      err instanceof yaml.YAMLException
+    ) {
+      return false
+    }
+    throw err
   }
-  return true
 }
 
 /**
@@ -157,18 +186,36 @@ async function matchesStarter(starterDir, installDir) {
  * @param {string} installDir
  */
 async function copyStarter(starterDir, installDir) {
-  const hardlink =
-    process.platform === 'linux' &&
-    (await fs.stat(starterDir)).dev === (await fs.stat(installDir)).dev
-  await execa('cp', [
-    hardlink ? '-al' : '-RP',
-    path.join(starterDir, 'node_modules'),
-    installDir,
-  ])
+  const source = path.join(starterDir, 'node_modules')
+  const dest = path.join(installDir, 'node_modules')
   await fs.copyFile(
     path.join(starterDir, 'pnpm-lock.yaml'),
     path.join(installDir, 'pnpm-lock.yaml')
   )
+  if (
+    process.platform === 'linux' &&
+    (await fs.stat(source)).dev === (await fs.stat(installDir)).dev
+  ) {
+    try {
+      await execa('cp', ['-al', source, dest])
+      // Only package contents under .pnpm/<package>/ are shared. Replace
+      // metadata and all .bin directories, including shims inside packages,
+      // without writing through the hard links we just created.
+      const metadata = ['-type', 'f', '!', '-path', './.pnpm/*/*']
+      const shims = ['-name', '.bin', '-prune']
+      const mutable = ['(', ...shims, '-o', ...metadata, ')']
+      const copy = ['cp', '-a', '--remove-destination', '--parents', '-t', dest]
+      await execa('find', ['.', ...mutable, '-exec', ...copy, '{}', '+'], {
+        cwd: source,
+      })
+      return
+    } catch {
+      // A bind mount or protected hardlinks can prevent linking even on the
+      // same device. Discard any partial links before copying over them.
+      await fs.remove(dest)
+    }
+  }
+  await execa('cp', ['-RP', source, dest])
 }
 
 /**
@@ -281,6 +328,37 @@ async function applyWorkspaceOverrides(installDir, isolationRoot, overrides) {
 }
 
 /**
+ * @param {string} installDir
+ * @returns {Promise<Array<{name: string, tarball: string}>>}
+ */
+async function readLocalTarballs(installDir) {
+  // pnpm 11+ prepends a separate YAML document that locks pnpm itself.
+  const lockfileDocuments = /** @type {Record<string, any>[]} */ (
+    yaml.loadAll(
+      await fs.readFile(path.join(installDir, 'pnpm-lock.yaml'), 'utf8')
+    )
+  )
+  const tarballs = []
+  for (const [key, pkg] of lockfileDocuments.flatMap((lockfile) =>
+    Object.entries(lockfile?.packages || {})
+  )) {
+    const tarball = pkg?.resolution?.tarball
+    const separator = key.indexOf('@file:')
+    if (
+      separator !== -1 &&
+      typeof tarball === 'string' &&
+      tarball.startsWith('file:')
+    ) {
+      tarballs.push({
+        name: key.slice(0, separator),
+        tarball: tarball.slice('file:'.length),
+      })
+    }
+  }
+  return tarballs
+}
+
+/**
  * pnpm's hoisted linker does not expose the `@pkg+name@file` virtual-store
  * path used by the default linker. Verify the exact local tarball through the
  * lockfile instead.
@@ -295,30 +373,10 @@ async function lockfileResolvesLocalTarball(
   packageName,
   expectedTarballPath
 ) {
-  // pnpm 11+ prepends a separate YAML document that locks pnpm itself.
-  const lockfileDocuments = /** @type {Record<string, any>[]} */ (
-    yaml.loadAll(
-      await fs.readFile(path.join(installDir, 'pnpm-lock.yaml'), 'utf8')
-    )
-  )
   const expectedRealpath = await fs.realpath(expectedTarballPath)
-
-  for (const [key, pkg] of lockfileDocuments.flatMap((lockfile) =>
-    Object.entries(lockfile?.packages || {})
-  )) {
-    const tarball = pkg?.resolution?.tarball
-    if (
-      !key.startsWith(`${packageName}@file:`) ||
-      typeof tarball !== 'string' ||
-      !tarball.startsWith('file:')
-    ) {
-      continue
-    }
-
-    const resolvedTarball = path.resolve(
-      installDir,
-      tarball.slice('file:'.length)
-    )
+  for (const { name, tarball } of await readLocalTarballs(installDir)) {
+    if (name !== packageName) continue
+    const resolvedTarball = path.resolve(installDir, tarball)
     if ((await fs.realpath(resolvedTarball)) === expectedRealpath) {
       return true
     }
@@ -565,12 +623,14 @@ async function createNextInstall({
       } else {
         if (
           starterDir &&
+          // Repacking can replace the tarballs without changing their paths.
+          pkgPathsEnv &&
           // Windows junctions point back to the original installation.
           process.platform !== 'win32' &&
           !subDir &&
           !resolutions &&
           Object.keys(packageJson).length === 0 &&
-          (await matchesStarter(starterDir, installDir))
+          (await matchesStarter(starterDir, installDir, pkgPaths))
         ) {
           await rootSpan
             .traceChild('copy starter')

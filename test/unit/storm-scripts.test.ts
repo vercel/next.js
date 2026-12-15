@@ -76,28 +76,49 @@ describe('storm starter cache invalidation', () => {
     }
   })
 
-  it('reuses the installed packages only for a matching fixture', async () => {
-    const root = makeTempDir('storm-install-')
-    // Use local packages so even a fresh install needs no registry access.
-    const pkgPaths = ['next', '@next/env'].map((name) => {
-      const dir = path.join(root, name)
-      writeFile(dir, 'package.json', JSON.stringify({ name, version: '1.0.0' }))
-      return [name, `file:${dir}`]
-    })
-    const env = jest.replaceProperty(process, 'env', {
-      ...process.env,
-      NEXT_TEST_DIR: root,
-      NEXT_TEST_PKG_PATHS: JSON.stringify(pkgPaths),
-    })
-    try {
-      const options = {
-        parentSpan: trace('starter'),
-        dependencies: { '@next/env': 'workspace:*' },
-      }
-      const { installDir: starterDir } = await createNextInstall(options)
-      const marker = 'node_modules/from-starter'
-      writeFile(starterDir, marker, '')
+  describe('isolated fixture installs', () => {
+    let root: string
+    let starterDir: string
+    const marker = 'node_modules/from-starter'
+    const options = { parentSpan: trace('starter') }
 
+    beforeAll(async () => {
+      root = fs.realpathSync(makeTempDir('storm-install-'))
+      // Like packPackages, supply absolute tarball paths. pnpm writes
+      // relative file: resolutions for these in the lockfile.
+      const pkgPaths = ['next', '@next/env'].map((name) => {
+        const dir = path.join(root, name)
+        const tarball = path.join(dir, 'packed.tgz')
+        const next = name === 'next'
+        writeFile(
+          dir,
+          'package/package.json',
+          JSON.stringify({
+            name,
+            version: '1.0.0',
+            dependencies: next ? { '@next/env': '1.0.0' } : undefined,
+            bin: next ? { next: 'cli.js' } : undefined,
+          })
+        )
+        if (next) writeFile(dir, 'package/cli.js', '#!/usr/bin/env node\n')
+        execFileSync('tar', ['-czf', tarball, '-C', dir, 'package'])
+        return [name, tarball]
+      })
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        NEXT_TEST_DIR: root,
+        NEXT_TEST_PKG_PATHS: JSON.stringify(pkgPaths),
+      })
+      starterDir = (await createNextInstall(options)).installDir
+      writeFile(starterDir, marker, '')
+    })
+
+    afterAll(() => {
+      jest.restoreAllMocks()
+      fs.rmSync(root, { recursive: true, force: true })
+    })
+
+    it('preserves relative symlinks and isolates pnpm metadata and shims', async () => {
       const { installDir } = await createNextInstall({ ...options, starterDir })
       expect(fs.existsSync(path.join(installDir, marker))).toBe(
         process.platform !== 'win32'
@@ -108,6 +129,23 @@ describe('storm starter cache invalidation', () => {
         path.relative(dir, fs.realpathSync(path.join(dir, 'node_modules/next')))
       expect(relativeNextPath(installDir)).toBe(relativeNextPath(starterDir))
 
+      for (const file of [
+        'pnpm-lock.yaml',
+        'node_modules/.modules.yaml',
+        'node_modules/.pnpm-workspace-state-v1.json',
+        'node_modules/.pnpm/lock.yaml',
+        'node_modules/.bin/next',
+        'node_modules/next/node_modules/.bin/next',
+      ]) {
+        const original = fs.readFileSync(path.join(starterDir, file), 'utf8')
+        fs.writeFileSync(path.join(installDir, file), 'changed by fixture')
+        expect(fs.readFileSync(path.join(starterDir, file), 'utf8')).toBe(
+          original
+        )
+      }
+    })
+
+    it('installs afresh for a custom pnpm linker', async () => {
       const custom = await createNextInstall({
         ...options,
         starterDir,
@@ -116,10 +154,51 @@ describe('storm starter cache invalidation', () => {
         },
       })
       expect(fs.existsSync(path.join(custom.installDir, marker))).toBe(false)
-    } finally {
-      env.restore()
-      fs.rmSync(root, { recursive: true, force: true })
-    }
+    })
+
+    it('installs afresh when nesting would break relative tarball paths', async () => {
+      const nested = path.join(root, 'next-test-runs')
+      fs.mkdirSync(nested)
+      process.env.NEXT_TEST_DIR = nested
+      try {
+        const { installDir } = await createNextInstall({
+          ...options,
+          starterDir,
+        })
+        expect(fs.existsSync(path.join(installDir, marker))).toBe(false)
+        expect(
+          fs.readFileSync(path.join(installDir, 'pnpm-lock.yaml'), 'utf8')
+        ).toContain('file:../../next/packed.tgz')
+      } finally {
+        process.env.NEXT_TEST_DIR = root
+      }
+    })
+
+    it.each([
+      '.',
+      'package.json',
+      'pnpm-workspace.yaml',
+      'pnpm-lock.yaml',
+      'node_modules',
+      'node_modules/.modules.yaml',
+      'node_modules/.pnpm/lock.yaml',
+    ])('installs afresh when starter/%s is missing', async (file) => {
+      const source = path.join(starterDir, file)
+      const moved = path.join(root, 'moved')
+      fs.renameSync(source, moved)
+      try {
+        const { installDir } = await createNextInstall({
+          ...options,
+          starterDir,
+        })
+        expect(fs.existsSync(path.join(installDir, marker))).toBe(false)
+        expect(fs.existsSync(path.join(installDir, 'node_modules/next'))).toBe(
+          true
+        )
+      } finally {
+        fs.renameSync(moved, source)
+      }
+    })
   })
 
   it('invalidates the starter when test/lib/create-next-install.js changes', () => {
