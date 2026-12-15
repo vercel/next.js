@@ -823,9 +823,17 @@ async fn compute_ecmascript_module_side_effects(
     let side_effects = if directives.no_side_effects {
         ModuleSideEffects::SideEffectFree
     } else if directives.constants_module && options.cross_module_constants {
-        // If the module is marked as a constants module, it must be side effect free, otherwise
-        // constant folding would not be safe.
-        ModuleSideEffects::SideEffectFree
+        // If the module is marked as a constants module, its own evaluation must be side effect
+        // free, otherwise constant folding would not be safe.
+        if eval_context.imports.references().len() == 0 {
+            ModuleSideEffects::SideEffectFree
+        } else {
+            // Its imports still have to be resolved and evaluated though: when every used export
+            // is inlined, the evaluation reference is the only remaining reference to this
+            // module, and marking it as `SideEffectFree` would drop it together with all of its
+            // imports.
+            ModuleSideEffects::ModuleEvaluationIsSideEffectFree
+        }
     } else if options.infer_module_side_effects {
         GLOBALS.set(globals, || {
             compute_module_evaluation_side_effects(program, comments, eval_context.unresolved_mark)
