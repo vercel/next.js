@@ -54,6 +54,15 @@ const BYPASS_TYPES = [SVG, ICO, ICNS, BMP, JXL, HEIC, TIFF]
 const BLUR_IMG_SIZE = 8 // should match `next-image-loader`
 const BLUR_QUALITY = 70 // should match `next-image-loader`
 
+// sharp's `limitInputPixels` caps total area (width x height) but doesn't
+// account for long, narrow PNG images. While libpng does have a cap per axis
+// of 1 million pixels, that's significantly larger than other image formats.
+// So we reduced this per-axis cap to 2^16 pixels to make PNG match JPEG cap
+// and ensure greater protection against excessively large images in memory.
+// https://github.com/pnggroup/libpng/blob/v1.6.58/libpng-manual.txt#L660
+// https://www.w3.org/Graphics/JPEG/itu-t81.pdf#page=40
+const MAX_PNG_DIMENSION = 65_535
+
 // sharp 0.35 requires Node 20.9, so Node 18 resolves 0.34 instead. Only 0.35
 // exposes the module as a `default` export, so pick whichever this build has.
 type SharpModule = typeof import('sharp') extends { default: infer D }
@@ -1095,6 +1104,23 @@ export async function imageOptimizer(
   }
 
   try {
+    if (upstreamType === PNG) {
+      if (
+        upstreamBuffer.length < 33 ||
+        upstreamBuffer.readUInt32BE(8) !== 13 ||
+        upstreamBuffer.toString('latin1', 12, 16) !== 'IHDR'
+      ) {
+        throw new ImageError(400, 'Invalid PNG header: missing IHDR chunk')
+      }
+      const pngWidth = upstreamBuffer.readUInt32BE(16)
+      if (pngWidth > MAX_PNG_DIMENSION) {
+        throw new ImageError(400, `Invalid PNG width: ${pngWidth} pixels`)
+      }
+      const pngHeight = upstreamBuffer.readUInt32BE(20)
+      if (pngHeight > MAX_PNG_DIMENSION) {
+        throw new ImageError(400, `Invalid PNG height: ${pngHeight} pixels`)
+      }
+    }
     let optimizedBuffer = await optimizeImage({
       buffer: upstreamBuffer,
       contentType,
