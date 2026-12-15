@@ -854,19 +854,21 @@ impl ImportMap {
                                     format!("Exported binding {name} not found in exports_ids")
                                 })?
                                 .0;
+                            let liveness = if *is_fake_esm {
+                                // it is likely that these are not always actually mutable.
+                                Liveness::Mutable
+                            } else {
+                                eval_context.imports.get_export_ident_liveness(
+                                    id.clone(),
+                                    eval_context.unresolved_mark,
+                                )
+                            };
                             EsmExport::LocalBinding(LocalBinding {
                                 name: local.clone(),
                                 maybe_uses_this: eval_context
                                     .imports
-                                    .get_export_ident_maybe_uses_this(&id),
-                                liveness: if *is_fake_esm {
-                                    // it is likely that these are not always actually mutable.
-                                    Liveness::Mutable
-                                } else {
-                                    eval_context
-                                        .imports
-                                        .get_export_ident_liveness(id, eval_context.unresolved_mark)
-                                },
+                                    .get_export_ident_maybe_uses_this(&id, liveness),
+                                liveness,
                             })
                         }
                         Export::ImportedBinding(i, name, is_fake_esm) => {
@@ -891,12 +893,16 @@ impl ImportMap {
         self.reexport_namespaces.iter().copied()
     }
 
-    /// Whether the value exported as `id` may observe `this` when called.
+    /// Whether the value exported as `id`, whose liveness is `liveness`, may observe `this` when
+    /// called.
     ///
-    /// Conservative: true unless the binding was seen to be a function that provably never
-    /// reaches `this`.
-    pub(crate) fn get_export_ident_maybe_uses_this(&self, id: &Id) -> bool {
-        !matches!(self.this_usage.get(id), Some(ThisUsage::NotUsingThis))
+    /// Conservative: true unless the binding is [`Liveness::Constant`] and was seen to be a
+    /// function that provably never reaches `this`. The this-usage analysis only looks at
+    /// module-scope binding sites, so it says nothing about a binding that is reassigned later
+    /// (e.g. inside a function): such a binding is not constant, and is answered with true here.
+    pub(crate) fn get_export_ident_maybe_uses_this(&self, id: &Id, liveness: Liveness) -> bool {
+        liveness != Liveness::Constant
+            || !matches!(self.this_usage.get(id), Some(ThisUsage::NotUsingThis))
     }
 
     /// Returns the liveness of a given export identifier. An export is live if it might change
@@ -1301,8 +1307,8 @@ impl Analyzer<'_> {
     /// Merges one binding site's [`ThisUsage`] into the answer for `id`.
     ///
     /// Only module-scope binding sites are recorded. Assigning an export inside a function makes
-    /// it live, and the answer is never used for a live binding, so `usage` is not even computed
-    /// there.
+    /// it live, and [`ImportMap::get_export_ident_maybe_uses_this`] answers true for any binding
+    /// that is not constant, so `usage` is not even computed there.
     fn merge_this_usage(&mut self, id: Id, usage: impl FnOnce() -> ThisUsage) {
         if self.state.is_in_fn() {
             return;

@@ -23,8 +23,13 @@ pub enum NamespaceAccess {
     /// preserve `this` semantics.
     Call,
     /// `ns.f = …` and similar (e.g. `delete ns.f`). Source-level writes to ESM imports are
-    /// illegal, but SWC still parses them. The write has to reach the namespace so that writing to
-    /// the read-only export still throws.
+    /// illegal, but SWC still parses them. The write must not be redirected to a captured local
+    /// or wrapped as a callee, so that writing to the read-only export through the module object
+    /// still throws.
+    ///
+    /// This only decides how the access is rewritten when it goes through the exporting module's
+    /// namespace object. When the export is a local binding of a module merged by scope hoisting,
+    /// the member expression is replaced by that binding regardless of the access kind.
     Write,
 }
 
@@ -67,7 +72,7 @@ impl NamespaceAccess {
             // `[ns.a] = v`, `({ k: ns.a } = o)` and `[...ns.a] = v`, and `for (ns.a of xs)`.
             | Some(AstParentNodeRef::Pat(_, PatField::Expr)) => NamespaceAccess::Write,
             // `delete ns.a`: `delete <identifier>` is a syntax error in strict code, so the operand
-            // has to stay a member expression. Every other unary operator reads.
+            // must not be replaced by a captured local. Every other unary operator reads.
             Some(AstParentNodeRef::UnaryExpr(unary, UnaryExprField::Arg))
                 if unary.op == UnaryOp::Delete =>
             {
@@ -77,8 +82,11 @@ impl NamespaceAccess {
         }
     }
 
-    /// Whether the access has to go through the namespace object rather than only its value, given
-    /// whether calling the export could observe `this`.
+    /// Whether the access must not be replaced by the export's value (a captured local, or a
+    /// callee wrapped as `(0, …)`), given whether calling the export could observe `this`.
+    ///
+    /// Like [`NamespaceAccess::Write`], this does not apply to an export that is a local binding
+    /// of a module merged by scope hoisting.
     pub fn keeps_namespace(self, maybe_uses_this: bool) -> bool {
         match self {
             NamespaceAccess::Read => false,
