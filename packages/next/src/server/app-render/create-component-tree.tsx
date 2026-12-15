@@ -1151,34 +1151,44 @@ async function createComponentTreeInternal(
             workUnitStore satisfies never
         }
       }
+      // Redirect/notFound are deferred into a component Flight renders:
+      // throwing during tree construction bypasses the Flight error
+      // handling that turns a server component's redirect()/notFound()
+      // into a response.
+      let controlFlowElement: React.ReactNode | undefined
       if (response.redirect) {
         const status = response.redirect.status ?? 307
-        const redirectError = new Error(
-          `Redirect (${status}): ${response.redirect.url}`
-        ) as Error & { digest: string }
-        redirectError.digest = `NEXT_REDIRECT;replace;${response.redirect.url};${status};`
-        throw redirectError
-      }
-      if (response.notFound) {
-        const notFoundError = new Error(
-          'NEXT_HTTP_ERROR_FALLBACK;404'
-        ) as Error & {
-          digest: string
-        }
-        notFoundError.digest = 'NEXT_HTTP_ERROR_FALLBACK;404'
-        throw notFoundError
+        controlFlowElement = createElement(ThrowGoLayoutControlFlow, {
+          digest: `NEXT_REDIRECT;replace;${response.redirect.url};${status};`,
+          message: `Redirect (${status}): ${response.redirect.url}`,
+          key: cacheNodeKey,
+        })
+      } else if (response.notFound) {
+        controlFlowElement = createElement(ThrowGoLayoutControlFlow, {
+          digest: 'NEXT_HTTP_ERROR_FALLBACK;404',
+          message: 'NEXT_HTTP_ERROR_FALLBACK;404',
+          key: cacheNodeKey,
+        })
       }
       const node = response.node!
-      if (rootLayoutAtThisLevel) {
-        ensureGoLayoutHead(node)
+      let goElement: React.ReactNode
+      if (controlFlowElement) {
+        goElement = controlFlowElement
+      } else {
+        if (rootLayoutAtThisLevel) {
+          ensureGoLayoutHead(node)
+        }
+        goElement = convertGoLayoutNode(
+          node,
+          parallelRouteProps,
+          createElement,
+          Fragment
+        )
       }
-      const goElement = convertGoLayoutNode(
-        node,
-        parallelRouteProps,
-        createElement,
-        Fragment
-      )
-      if (isRootLayoutWithChildrenSlotAndAtLeastOneMoreSlot) {
+      if (
+        !controlFlowElement &&
+        isRootLayoutWithChildrenSlotAndAtLeastOneMoreSlot
+      ) {
         segmentNode = createElement(
           HTTPAccessFallbackBoundary,
           {
@@ -1461,6 +1471,20 @@ type GoCreateElement = (
   props: any,
   ...children: any[]
 ) => React.ReactNode
+
+/**
+ * Server component that throws a Go layout control-flow signal (redirect /
+ * not-found digest) when Flight renders it, so the request follows the same
+ * handling as `redirect()` / `notFound()` thrown from a TSX layout.
+ */
+function ThrowGoLayoutControlFlow(props: {
+  digest: string
+  message: string
+}): never {
+  const error = new Error(props.message) as Error & { digest: string }
+  error.digest = props.digest
+  throw error
+}
 
 /**
  * Converts a `layout.go` JSON node tree into React elements. Slot nodes are

@@ -75,8 +75,11 @@ describe('native-layout-go', () => {
       // Production React reports hydration mismatches as minified errors
       // (#418 text, #423/#425 hydration), which do not contain "hydrat".
       expect(
-        logs.filter((log) =>
-          /hydrat|react error #(418|423|425)/i.test(log.message)
+        logs.filter(
+          (log) =>
+            /hydrat|react error #(418|423|425)/i.test(log.message) &&
+            // Benign devtools confirmation, not a mismatch warning.
+            log.message !== 'Next.js page already hydrated'
         )
       ).toEqual([])
     },

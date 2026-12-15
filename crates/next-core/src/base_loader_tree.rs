@@ -14,6 +14,23 @@ use turbopack_core::{
 };
 use turbopack_ecmascript::{magic_identifier, utils::StringifyJs};
 
+/// The shared stub module for a Go layout. The stub carries
+/// `dynamic = 'force-dynamic'` so segment config derived from the compiled
+/// module (build-time prerender registration) matches the TS static-info
+/// treatment: a Go layout renders per request, never into a headerless
+/// static shell.
+#[turbo_tasks::function]
+fn go_layout_stub_source(ident: ResolvedVc<AssetIdent>) -> Result<Vc<Box<dyn Source>>> {
+    let content = AssetContent::file(
+        FileContent::Content(File::from(
+            "export const dynamic = 'force-dynamic';\nexport default function GoLayoutStub() { \
+             return null; }\n",
+        ))
+        .cell(),
+    );
+    Ok(Vc::upcast(VirtualSource::new_with_ident(*ident, content)))
+}
+
 pub struct BaseLoaderTreeBuilder {
     pub inner_assets: FxIndexMap<RcStr, ResolvedVc<Box<dyn Module>>>,
     counter: usize,
@@ -129,23 +146,14 @@ impl BaseLoaderTreeBuilder {
             let ident = AssetIdent::from_path(path.clone())
                 .with_modifier(rcstr!("next-go-layout"))
                 .rename_as("*.tsx")
-                .into_vc();
-            let content = AssetContent::file(
-                // The stub carries `dynamic = 'force-dynamic'` so segment
-                // config derived from the compiled module (build-time
-                // prerender registration) matches the TS static-info
-                // treatment: a Go layout renders per request, never into a
-                // headerless static shell.
-                FileContent::Content(File::from(
-                    "export const dynamic = 'force-dynamic';\nexport default function \
-                     GoLayoutStub() { return null; }\n",
-                ))
-                .cell(),
-            );
-            let source = VirtualSource::new_with_ident(ident, content);
-            self.process_source(Vc::upcast(source))
+                .into_vc()
                 .to_resolved()
-                .await?
+                .await?;
+            // Memoized by ident: every endpoint's loader tree must share one
+            // stub module, or the whole-app graph sees duplicate idents for
+            // distinct VirtualSource cells.
+            let source = go_layout_stub_source(*ident);
+            self.process_source(source).to_resolved().await?
         } else {
             self.process_source(Vc::upcast(FileSource::new(path.clone())))
                 .to_resolved()
