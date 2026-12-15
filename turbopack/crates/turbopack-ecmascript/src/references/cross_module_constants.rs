@@ -32,6 +32,7 @@ use crate::{
         well_known::replace_well_known,
     },
     directive::parse_module_turbopack_directives,
+    module_fragments::part::module::EcmascriptModulePartAsset,
     parse::ParseResult,
     references::{early_value_visitor, esm::EsmAssetReference},
 };
@@ -230,10 +231,21 @@ pub async fn get_inline_export(
     export: &str,
     compile_time_info: Vc<CompileTimeInfo>,
 ) -> Result<Option<CompileTimeDefineValue>> {
+    // Synthetic imports between fragments can be writable links to a shared binding.
+    if import_reference.await?.has_internal_binding() {
+        return Ok(None);
+    }
+
     let resolved = import_reference.resolve_reference().await?;
     let Some(module) = resolved.first_module().await? else {
         return Ok(None);
     };
+    // A fragment may contain the initializer without the writes in other fragments.
+    // Facades have no parseable program at all.
+    if ResolvedVc::try_downcast_type::<EcmascriptModulePartAsset>(module).is_some() {
+        return Ok(None);
+    }
+
     let constants = get_constants(*module, compile_time_info).await?;
     let Some(constants) = constants.as_ref() else {
         return Ok(None);
