@@ -84,8 +84,6 @@ For catch-all routes (`[...slug]`), all matched path segments are returned as a 
 
 With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), `useSelectedLayoutSegments` can resolve without Suspense when prerendering a static route or a path with all params supplied by [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params). It suspends during prerendering when the route has an unknown dynamic param, including when the hook runs in a parent layout.
 
-See [using navigation hooks with Cache Components](/docs/app/guides/migrating-to-cache-components#read-url-data-in-client-components) for where to add a `Suspense` boundary.
-
 See [Next.js encountered URL data in a Client Component outside of Suspense](/docs/messages/blocking-prerender-client-hook) for full fix options and trade-offs.
 
 ## Version History
