@@ -1,7 +1,20 @@
 import { workerData } from 'worker_threads'
-import { getProperError, structuredError } from '../error'
+import { getProperError } from '../error'
+import {
+  createEvaluationQueue,
+  dispatchIncomingMessage,
+  endMessage,
+  errorMessage,
+  infoMessage,
+  PendingRequests,
+  requestMessage,
+  type EvaluateIncomingMessage,
+  type EvaluateModule,
+  type EvaluateModuleFactory,
+  type EvaluateOutgoingMessage,
+} from '../evaluate-core'
 import type { Channel } from '../types'
-import { Binding, TaskChannel, TEXT_ENCODER, TEXT_DECODER } from './taskChannel'
+import { Binding, TEXT_ENCODER, TEXT_DECODER } from './taskChannel'
 
 if (!workerData.hasOwnProperty('bindingPath')) {
   throw new Error('bindingPath not set in loader worker thread')
@@ -26,7 +39,7 @@ binding.workerCreated(workerId)
 // and Turbopack waits for a response that never arrives.
 let currentTaskId: number | undefined
 
-function sendTaskMessage(taskId: number, message: object) {
+function sendTaskMessage(taskId: number, message: EvaluateOutgoingMessage) {
   // `sendTaskMessage` is synchronous, so the message is delivered even if the
   // worker exits right after.
   binding.sendTaskMessage({
@@ -43,7 +56,7 @@ function reportEscapedError(err: unknown) {
   }
   const taskId = currentTaskId
   currentTaskId = undefined
-  sendTaskMessage(taskId, { type: 'error', ...structuredError(error) })
+  sendTaskMessage(taskId, errorMessage(error))
 }
 
 process.on('uncaughtException', reportEscapedError)
@@ -63,65 +76,65 @@ process.exit = function exit(code?: number | string | null) {
   return originalExit.call(process, code)
 } as typeof process.exit
 
-export const run = async (
-  moduleFactory: () => Promise<{
-    init?: () => Promise<void>
-    default: (channel: Channel<any, any>, ...deserializedArgs: any[]) => any
-  }>
-) => {
-  let getValue: (channel: Channel<any, any>, ...deserializedArgs: any[]) => any
+// Rejecting in the next macrotask lets callers that attach their rejection
+// handlers late (e.g. sass-loader, which tries to resolve many possible
+// dependencies) register them first. Otherwise the rejection is unhandled,
+// which is reported as an error of the task.
+const requests = new PendingRequests((reject) => setTimeout(reject, 0))
 
-  let isRunning = false
-  const queue: Array<{ taskId: number; args: string[] }> = []
-
-  const run = async (taskId: number, args: string[]) => {
-    currentTaskId = taskId
-    try {
-      if (typeof getValue !== 'function') {
-        const module = await moduleFactory()
-        if (typeof module.init === 'function') {
-          await module.init()
-        }
-        getValue = module.default
+/** The channel of the task `taskId`. */
+function taskChannel(taskId: number): Channel<any, any> {
+  return {
+    async sendInfo(message: any) {
+      return await sendTaskMessage(taskId, infoMessage(message))
+    },
+    async sendRequest(message: any) {
+      const { id, result } = requests.create()
+      sendTaskMessage(taskId, requestMessage(id, message))
+      return await result
+    },
+    async sendError(error: Error) {
+      try {
+        await sendTaskMessage(taskId, errorMessage(error))
+      } catch (err) {
+        // There's nothing we can do about errors that happen after this point, we can't tell anyone
+        // about them.
+        console.error('failed to send error back to rust:', err)
       }
-      const value = await getValue(new TaskChannel(binding, taskId), ...args)
-      if (currentTaskId === taskId) {
-        currentTaskId = undefined
-        await binding.sendTaskMessage({
-          taskId,
-          data: TEXT_ENCODER.encode(
-            JSON.stringify({
-              type: 'end',
-              data: value === undefined ? undefined : JSON.stringify(value),
-              duration: 0,
-            })
-          ),
-        })
-      }
-    } catch (err) {
-      if (currentTaskId === taskId) {
-        currentTaskId = undefined
-        await binding.sendTaskMessage({
-          taskId,
-          data: TEXT_ENCODER.encode(
-            JSON.stringify({
-              type: 'error',
-              ...structuredError(err as Error),
-            })
-          ),
-        })
-      }
-    }
-    if (currentTaskId === taskId) {
-      currentTaskId = undefined
-    }
-    if (queue.length > 0) {
-      const next = queue.shift()!
-      run(next.taskId, next.args)
-    } else {
-      isRunning = false
-    }
+    },
   }
+}
+
+export const run = async (moduleFactory: EvaluateModuleFactory) => {
+  let getValue: EvaluateModule['default']
+
+  const queue = createEvaluationQueue(
+    async ({ taskId, args }: { taskId: number; args: string[] }) => {
+      currentTaskId = taskId
+      try {
+        if (typeof getValue !== 'function') {
+          const module = await moduleFactory()
+          if (typeof module.init === 'function') {
+            await module.init()
+          }
+          getValue = module.default
+        }
+        const value = await getValue(taskChannel(taskId), ...args)
+        if (currentTaskId === taskId) {
+          currentTaskId = undefined
+          await sendTaskMessage(taskId, endMessage(value, JSON.stringify))
+        }
+      } catch (err) {
+        if (currentTaskId === taskId) {
+          currentTaskId = undefined
+          await sendTaskMessage(taskId, errorMessage(err))
+        }
+      }
+      if (currentTaskId === taskId) {
+        currentTaskId = undefined
+      }
+    }
+  )
 
   while (true) {
     const message = await binding.recvTaskMessageInWorker(workerId)
@@ -132,47 +145,13 @@ export const run = async (
     const { taskId, data: msg_data } = message
 
     const msg_str = TEXT_DECODER.decode(msg_data)
-    const msg = JSON.parse(msg_str) as
-      | {
-          type: 'evaluate'
-          args: string[]
-        }
-      | {
-          type: 'result'
-          id: number
-          error?: string
-          data?: any
-        }
+    const msg = JSON.parse(msg_str) as EvaluateIncomingMessage
 
-    switch (msg.type) {
-      case 'evaluate': {
-        if (!isRunning) {
-          isRunning = true
-          run(taskId, msg.args)
-        } else {
-          queue.push({ taskId, args: msg.args })
-        }
-        break
-      }
-      case 'result': {
-        const request = TaskChannel.requests.get(msg.id)
-        if (request) {
-          TaskChannel.requests.delete(msg.id)
-          if (msg.error) {
-            // Need to reject at next macro task queue, because some rejection callbacks is not registered when executing to here,
-            // that will cause the error be propergated to schedule thread, then causing panic.
-            // The situation always happen when using sass-loader, it will try to resolve many posible dependencies,
-            // some of them may fail with error.
-            setTimeout(() => request.reject(new Error(msg.error)), 0)
-          } else {
-            request.resolve(msg.data)
-          }
-        }
-        break
-      }
-      default: {
-        console.error('unexpected message type', (msg as any).type)
-      }
-    }
+    dispatchIncomingMessage(
+      msg,
+      requests,
+      (args) => queue.push({ taskId, args }),
+      (type) => console.error('unexpected message type', type)
+    )
   }
 }
