@@ -68,11 +68,9 @@ describe('app dir - not found with default 404 page', () => {
     await browser.waitForElementByCss('.next-error-h1')
 
     expect(await browser.elementByCss('main[role="alert"] h1').text()).toBe(
-      '404'
+      'This page wasn\u2019t found.'
     )
-    expect(await browser.elementByCss('h2').text()).toBe(
-      'This page could not be found.'
-    )
+    expect(await browser.elementByCss('.next-error-h1').text()).toBe('404')
   })
 
   it('should be able to navigate to page with calling not-found in metadata', async () => {
@@ -81,10 +79,10 @@ describe('app dir - not found with default 404 page', () => {
     await browser.elementByCss('#metadata-layout-not-found').click()
     await browser.waitForElementByCss('.next-error-h1')
 
-    expect(await browser.elementByCss('h1').text()).toBe('404')
-    expect(await browser.elementByCss('h2').text()).toBe(
-      'This page could not be found.'
+    expect(await browser.elementByCss('h1').text()).toBe(
+      'This page wasn\u2019t found.'
     )
+    expect(await browser.elementByCss('.next-error-h1').text()).toBe('404')
   })
 
   it('should render default not found for group routes if not found is not defined', async () => {

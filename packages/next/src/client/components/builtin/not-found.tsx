@@ -4,7 +4,7 @@ export default function NotFound() {
   return (
     <HTTPAccessErrorFallback
       status={404}
-      message="This page could not be found."
+      message={'This page wasn\u2019t found.'}
     />
   )
 }

@@ -43,11 +43,9 @@ describe('app dir - unauthorized with default unauthorized boundary', () => {
     await browser.waitForElementByCss('.next-error-h1')
 
     expect(await browser.elementByCss('main[role="alert"] h1').text()).toBe(
-      '401'
+      'This page requires authentication.'
     )
-    expect(await browser.elementByCss('h2').text()).toBe(
-      `You're not authorized to access this page.`
-    )
+    expect(await browser.elementByCss('.next-error-h1').text()).toBe('401')
   })
 
   it('should be able to navigate to page with calling unauthorized in metadata', async () => {
@@ -56,10 +54,10 @@ describe('app dir - unauthorized with default unauthorized boundary', () => {
     await browser.elementByCss('#metadata-layout-unauthorized').click()
     await browser.waitForElementByCss('.next-error-h1')
 
-    expect(await browser.elementByCss('h1').text()).toBe('401')
-    expect(await browser.elementByCss('h2').text()).toBe(
-      `You're not authorized to access this page.`
+    expect(await browser.elementByCss('h1').text()).toBe(
+      'This page requires authentication.'
     )
+    expect(await browser.elementByCss('.next-error-h1').text()).toBe('401')
   })
 
   it('should render default unauthorized for group routes if unauthorized is not defined', async () => {

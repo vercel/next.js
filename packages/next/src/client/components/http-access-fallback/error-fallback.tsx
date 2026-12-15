@@ -1,4 +1,4 @@
-import { styles } from '../styles/access-error-styles'
+import { errorStyles, errorThemeCss } from '../builtin/error-styles'
 
 export function HTTPAccessErrorFallback({
   status,
@@ -12,33 +12,16 @@ export function HTTPAccessErrorFallback({
       {/* <head> */}
       <title>{`${status}: ${message}`}</title>
       {/* </head> */}
-      <main role="alert" style={styles.error}>
-        <div>
-          <style
-            dangerouslySetInnerHTML={{
-              /* Minified CSS from
-                body { margin: 0; color: #000; background: #fff; }
-                .next-error-h1 {
-                  border-right: 1px solid rgba(0, 0, 0, .3);
-                }
-
-                @media (prefers-color-scheme: dark) {
-                  body { color: #fff; background: #000; }
-                  .next-error-h1 {
-                    border-right: 1px solid rgba(255, 255, 255, .3);
-                  }
-                }
-              */
-              __html: `body{color:#000;background:#fff;margin:0}.next-error-h1{border-right:1px solid rgba(0,0,0,.3)}@media (prefers-color-scheme:dark){body{color:#fff;background:#000}.next-error-h1{border-right:1px solid rgba(255,255,255,.3)}}`,
-            }}
-          />
-          <h1 className="next-error-h1" style={styles.h1}>
-            {status}
-          </h1>
-          <div style={styles.desc}>
-            <h2 style={styles.h2}>{message}</h2>
-          </div>
-        </div>
+      <main
+        role="alert"
+        data-next-error=""
+        style={{ ...errorStyles.container, gap: '16px' }}
+      >
+        <style dangerouslySetInnerHTML={{ __html: errorThemeCss }} />
+        <p className="next-error-h1" style={errorStyles.title}>
+          {status}
+        </p>
+        <h1 style={errorStyles.message}>{message}</h1>
       </main>
     </>
   )

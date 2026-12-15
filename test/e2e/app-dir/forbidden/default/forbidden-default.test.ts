@@ -43,11 +43,9 @@ describe('app dir - forbidden with default forbidden boundary', () => {
     await browser.waitForElementByCss('.next-error-h1')
 
     expect(await browser.elementByCss('main[role="alert"] h1').text()).toBe(
-      '403'
+      'This page can\u2019t be accessed.'
     )
-    expect(await browser.elementByCss('h2').text()).toBe(
-      'This page could not be accessed.'
-    )
+    expect(await browser.elementByCss('.next-error-h1').text()).toBe('403')
   })
 
   it('should be able to navigate to page with calling forbidden in metadata', async () => {
@@ -56,10 +54,10 @@ describe('app dir - forbidden with default forbidden boundary', () => {
     await browser.elementByCss('#metadata-layout-forbidden').click()
     await browser.waitForElementByCss('.next-error-h1')
 
-    expect(await browser.elementByCss('h1').text()).toBe('403')
-    expect(await browser.elementByCss('h2').text()).toBe(
-      'This page could not be accessed.'
+    expect(await browser.elementByCss('h1').text()).toBe(
+      'This page can\u2019t be accessed.'
     )
+    expect(await browser.elementByCss('.next-error-h1').text()).toBe('403')
   })
 
   it('should render default forbidden for group routes if forbidden is not defined', async () => {
