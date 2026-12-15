@@ -310,6 +310,8 @@ For `revalidate = 0`, remove the config. Uncached data already runs at request t
 
 ## Migrating from `staleTimes`
 
+Remove each configured `experimental.staleTimes` override to complete the migration. You can migrate `dynamic` and `static` in separate changes.
+
 If you set [`experimental.staleTimes.dynamic`](/docs/app/api-reference/config/next-config-js/staleTimes) above `0`, start with the routes that benefit from reusing recent data. A product listing can reuse results on revisits while a dashboard can fetch fresh data at request time.
 
 1. Wrap the data or UI you want to reuse in [`use cache`](/docs/app/api-reference/directives/use-cache). Keep reads that must run at request time outside the cache scope.
@@ -337,7 +339,7 @@ export default async function ProductsPage() {
 
 With Partial Prefetching, a stale time of at least five minutes lets the client router [reuse cached content after the first navigation](/docs/app/guides/optimizing-prefetching#wait-for-the-navigation).
 
-Keep a custom [`staleTimes.static`](/docs/app/api-reference/config/next-config-js/staleTimes) if you still need its app-wide lifetime for static and fully prefetched routes. Removing it restores the five-minute fallback, including for the [`default` cache profile](/docs/app/api-reference/functions/cacheLife#client-cache-behavior) when its `stale` value is unset.
+If you set [`staleTimes.static`](/docs/app/api-reference/config/next-config-js/staleTimes), use `cacheLife({ stale: … })` for scopes that need a custom reuse window. Set [`cacheLife.default.stale`](/docs/app/api-reference/functions/cacheLife#overriding-the-default-cache-profiles) if those scopes need a shared default. Then remove the `static` override and test static and fully prefetched routes with the five-minute global fallback.
 
 ## `fetchCache`
 
