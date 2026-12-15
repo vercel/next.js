@@ -416,6 +416,7 @@ struct TaskStorageSchema {
         shrink_on_completion,
         custom_drop_partial,
         custom_mutators,
+        skip_encode_if = "skip_cell_serialization",
         as_type = "AutoMap<CellId, SharedReference, 1>"
     )]
     cell_data: CellData,
@@ -694,6 +695,13 @@ impl TaskStorage {
 // =============================================================================
 
 impl TaskStorage {
+    /// Whether this task's cell contents are omitted from persistence because its function uses
+    /// `#[turbo_tasks::function(skip_cell_serialization)]`.
+    pub(crate) fn skip_cell_serialization(&self) -> bool {
+        self.get_persistent_task_type()
+            .is_some_and(|task_type| task_type.native_fn().is_skip_cell_serialization)
+    }
+
     /// Find a lazy field by predicate (immutable).
     ///
     /// The `extract` closure should return `Some(&T)` for the matching variant,
