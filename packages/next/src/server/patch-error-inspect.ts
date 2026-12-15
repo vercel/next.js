@@ -237,7 +237,12 @@ function getGeneratedSource(entry: SourceMapCacheEntry): string | null {
       }
       // Other URLs (e.g. `webpack-internal://`) can't be read from disk.
       if (filePath !== null) {
-        entry.generatedSource = fs.readFileSync(filePath, 'utf8')
+        // The path is only known at runtime; don't let file tracing treat
+        // this read as a dependency on arbitrary files.
+        entry.generatedSource = fs.readFileSync(
+          /* turbopackIgnore: true */ filePath,
+          'utf8'
+        )
       }
     } catch {}
   }
