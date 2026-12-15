@@ -118,6 +118,7 @@ jobs:
   build-native:
     name: build-native
     permissions:
+      actions: read # Download the canary incremental seed on Linux PRs.
       contents: read
       id-token: write
     uses: ./.github/workflows/build_reusable.yml

@@ -95,6 +95,10 @@ on:
         required: false
         type: string
         default: ''
+      seedNativeIncremental:
+        description: 'Produce Linux ARM64 incremental state instead of the native artifact'
+        type: boolean
+        default: false
       uploadNativeArtifact:
         description: >
           When true, build and upload the native `next-swc.*.node` files as an
@@ -216,6 +220,27 @@ jobs:
           # default behavior of GitHub actions (ref on push, merge-commit on PR).
           fetch-depth: 25
           persist-credentials: false
+
+      - name: Identify compatible Linux native seed
+        id: native-seed
+        if: >-
+          github.repository == 'vercel/next.js' && runner.os == 'Linux' && runner.arch == 'ARM64' &&
+          inputs.uploadNativeArtifact && inputs.skipNativeBuild != 'yes' && inputs.rustBuildProfile == 'release-with-assertions' &&
+          ((inputs.seedNativeIncremental && github.event_name == 'push' && github.ref == 'refs/heads/canary') ||
+           (!inputs.seedNativeIncremental && inputs.stepName == 'build-native' && github.event_name == 'pull_request' && github.base_ref == 'canary'))
+        run: echo "name=native-arm64-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', '.cargo/config.toml', '.github/scripts/native-incremental.sh') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore canary native seed during setup
+        id: restore-native-seed
+        if: steps.native-seed.outputs.name != '' && !inputs.seedNativeIncremental
+        background: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEED_NAME: ${{ steps.native-seed.outputs.name }}
+        run: |
+          if ! timeout 45s bash .github/scripts/restore-native-incremental.sh; then
+            echo 'Canary seed unavailable; using the normal native build'
+          fi
 
       - name: Set up Turborepo remote cache
         if: ${{ vars.TURBO_TEAM != '' }}
@@ -395,15 +420,49 @@ jobs:
           name: next-swc-${{ steps.native-target.outputs.target }}
           path: packages/next-swc/native/
 
+      - name: Wait for optional canary native seed
+        wait: restore-native-seed
+
       - name: Build native binary
         if: ${{ inputs.skipNativeBuild != 'yes' && (inputs.uploadNativeArtifact || steps.native-download.outcome != 'success') }}
         env:
           RUST_BUILD_PROFILE: ${{ inputs.rustBuildProfile }}
           NATIVE_TARGET: ${{ steps.native-target.outputs.target }}
-        run: pnpm dlx turbo@${TURBO_VERSION} run "build-native-${RUST_BUILD_PROFILE}" ${TURBO_ARGS} --summarize -- --target "${NATIVE_TARGET}"
+          SEED_NAME: ${{ steps.native-seed.outputs.name }}
+          SEED_BUILD: ${{ inputs.seedNativeIncremental }}
+        run: |
+          if [[ -n "$SEED_NAME" && ( "$SEED_BUILD" == true || -d "$RUNNER_TEMP/native-incremental" ) ]]; then
+            export NATIVE_FALLBACK_WRAPPER="${RUSTC_WRAPPER:-}"
+            install -m 755 .github/scripts/native-incremental.sh "$RUNNER_TEMP/native-rustc"
+            export RUSTC_WRAPPER="$RUNNER_TEMP/native-rustc"
+            echo 'Using selective native incremental compilation'
+          fi
+          if [[ "$SEED_BUILD" == true ]]; then
+            # A cached final .node has no rustc state. Run the same package
+            # script directly without reading or writing Turbo task results.
+            pnpm --dir packages/next-swc run build-native-release-with-assertions --target "$NATIVE_TARGET"
+          else
+            pnpm dlx turbo@${TURBO_VERSION} run "build-native-${RUST_BUILD_PROFILE}" ${TURBO_ARGS} --summarize -- --target "${NATIVE_TARGET}"
+          fi
+
+      - name: Pack canary native seed
+        if: inputs.seedNativeIncremental && steps.native-seed.outputs.name != ''
+        run: |
+          test -d "$RUNNER_TEMP/native-incremental/turbopack_ecmascript"
+          tar -C "$RUNNER_TEMP/native-incremental" -cf - . | zstd -1 -T4 -o "$RUNNER_TEMP/native.tar.zst"
+
+      - name: Upload canary native seed
+        if: inputs.seedNativeIncremental && steps.native-seed.outputs.name != '' && github.event_name == 'push' && github.ref == 'refs/heads/canary'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.native-seed.outputs.name }}
+          path: ${{ runner.temp }}/native.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Upload native artifact
-        if: ${{ inputs.uploadNativeArtifact && inputs.skipNativeBuild != 'yes' }}
+        if: ${{ inputs.uploadNativeArtifact && !inputs.seedNativeIncremental && inputs.skipNativeBuild != 'yes' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: next-swc-${{ steps.native-target.outputs.target }}

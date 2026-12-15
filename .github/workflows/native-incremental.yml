@@ -1,0 +1,34 @@
+name: Seed native incremental state
+
+on:
+  push:
+    branches: [canary]
+    paths:
+      - 'crates/**'
+      - 'turbopack/crates/**'
+      - '.cargo/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'packages/next-swc/package.json'
+      - '.github/scripts/native-incremental.sh'
+      - '.github/workflows/native-incremental.yml'
+      - '.github/workflows/build_reusable.yml'
+
+permissions: {}
+# Finish the active seed even if more pushes arrive. Only the newest pending
+# run needs to build. This never blocks build-and-test or PRs.
+concurrency: native-incremental-canary
+
+jobs:
+  seed:
+    if: github.repository == 'vercel/next.js' && github.ref == 'refs/heads/canary'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/build_reusable.yml
+    with:
+      skipInstallBuild: 'yes'
+      stepName: 'seed-native-incremental'
+      uploadNativeArtifact: true
+      seedNativeIncremental: true
