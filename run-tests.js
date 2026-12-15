@@ -21,7 +21,11 @@ const { buildTestReport } = require('./scripts/test-report')
 
 // --- Test profile and result caching via actions cache ---
 // On CI retry attempts, skip tests that already passed on this commit.
-// The file contains null-byte delimited filenames
+// A job can run the same file in both dev and start mode. Only reuse a
+// passing result in the mode that recorded it.
+function passedTestKey(file) {
+  return `${process.env.NEXT_TEST_MODE || 'default'}:${file}`
+}
 
 class TestProfile {
   // Env vars that always affect test behavior (non-NEXT prefixed).
@@ -129,7 +133,7 @@ class TestProfile {
   }
 
   // Read the passed-tests file (restored from cache by the workflow
-  // before this script runs). Returns a Set of test filenames. Empty
+  // before this script runs). Returns a Set of mode:file keys. Empty
   // Set on miss / parse error — best-effort by design.
   loadPassedTests() {
     if (!this.cachingEnabled) return new Set()
@@ -1592,7 +1596,7 @@ ${ENDGROUP}`)
     try {
       // Ensure durability of our writes by syncing each one.
       // This is a tiny bit of overhead but shouldn't really matter.
-      fs.writeSync(passedTestsFd, `${file}\0`)
+      fs.writeSync(passedTestsFd, `${passedTestKey(file)}\0`)
       fs.fdatasyncSync(passedTestsFd)
     } catch (err) {
       console.log(`Test result cache: append failed (${err.message})`)
@@ -1604,7 +1608,7 @@ ${ENDGROUP}`)
       ? await fsp.mkdtemp(path.join(testRunsDirectory, 'run-'))
       : undefined
     // On CI retry attempts, skip tests that already passed on this commit
-    if (cachedPassedTests.has(testRun.file)) {
+    if (cachedPassedTests.has(passedTestKey(testRun.file))) {
       console.log(
         `${testRun.file} already passed on this commit (cached) — skipping`
       )
@@ -1750,7 +1754,9 @@ ${ENDGROUP}`)
   }
 
   if (cachedPassedTests.size > 0) {
-    const skipped = tests.filter((t) => cachedPassedTests.has(t.file)).length
+    const skipped = tests.filter((t) =>
+      cachedPassedTests.has(passedTestKey(t.file))
+    ).length
     if (skipped > 0) {
       console.log(
         `Test result cache: skipped ${skipped} cached, re-ran ${tests.length - skipped}`
