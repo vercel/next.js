@@ -23,8 +23,19 @@
       "inputs": ["$TURBO_DEFAULT$", "dist/**"],
       "outputs": ["packed.tgz"]
     },
-    "typescript": {},
-    "//#typescript": {}
+    "type-inputs": {
+      "dependsOn": ["^type-inputs"]
+    },
+    "typescript": {
+      "dependsOn": ["^type-inputs"]
+    },
+    "//#typescript": {
+      "dependsOn": [
+        "next#type-inputs",
+        "@next/mcp#type-inputs",
+        "@next/third-parties#type-inputs"
+      ]
+    }
   },
   "ui": "tui"
 }
