@@ -1,0 +1,24 @@
+{
+  "name": "conditional-package",
+  "exports": {
+    ".": {
+      "webpack": "./webpack.mjs",
+      "default": "./fallback.cjs"
+    },
+    "./ordered": {
+      "import": "./fallback.cjs",
+      "require": "./fallback.cjs",
+      "webpack": "./webpack.mjs"
+    },
+    "./without-webpack": {
+      "module-sync": "./webpack.mjs",
+      "default": "./fallback.cjs"
+    }
+  },
+  "imports": {
+    "#internal": {
+      "webpack": "./webpack.mjs",
+      "default": "./fallback.cjs"
+    }
+  }
+}
