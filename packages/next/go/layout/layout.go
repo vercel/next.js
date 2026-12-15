@@ -329,6 +329,39 @@ func Fragment(children ...Node) Node {
 	return fragmentNode{children: cleanChildren(children)}
 }
 
+// deferredNode is a subtree rendered after the shell streams: Handler
+// sends the shell tree (with this node's placeholder) first, then runs fn
+// and streams the result as a follow-up frame. IDs are assigned by Handler
+// before marshaling.
+type deferredNode struct {
+	fn func() Node
+	id int
+}
+
+func (*deferredNode) isNode() {}
+
+// MarshalJSON encodes a deferred placeholder as {"t":"deferred","id":...}.
+func (n *deferredNode) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Type string `json:"t"`
+		ID   int    `json:"id"`
+	}{
+		Type: "deferred",
+		ID:   n.id,
+	})
+}
+
+// Defer marks fn's result as a deferred subtree: the shell (and everything
+// around it) streams to Next.js first, and fn runs afterwards, its result
+// streamed in when ready. fn runs on a worker goroutine after Layout
+// returns, so it must not retain per-request mutable state; values captured
+// from ctx must be extracted before returning. Nested deferred nodes in
+// fn's result are an error. Cookies must be set before Layout returns, not
+// inside fn.
+func Defer(fn func() Node) Node {
+	return &deferredNode{fn: fn}
+}
+
 // Slot builds a placeholder for the named parallel-route slot.
 func Slot(name string) Node {
 	return slotNode{name: name}

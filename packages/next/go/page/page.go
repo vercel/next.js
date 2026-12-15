@@ -53,6 +53,7 @@ var (
 	Style    = nextlayout.Style
 	Text     = nextlayout.Text
 	Fragment = nextlayout.Fragment
+	Defer    = nextlayout.Defer
 	Slot     = nextlayout.Slot
 	Children = nextlayout.Children
 	A        = nextlayout.A

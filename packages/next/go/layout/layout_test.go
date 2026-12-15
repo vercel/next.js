@@ -568,3 +568,53 @@ func TestContextRedirectAndNotFoundPanics(t *testing.T) {
 	}
 	capturePanic(t, func() { layout.NotFound() })
 }
+
+func TestHandlerDeferredStreaming(t *testing.T) {
+	handler := layout.Handler(func(ctx *layout.Context, props layout.Props) layout.Node {
+		return layout.Div(layout.Attrs{},
+			layout.Text("shell"),
+			layout.Defer(func() layout.Node {
+				return layout.Text("deferred-result")
+			}),
+			layout.Defer(func() layout.Node {
+				panic("deferred boom")
+			}),
+		)
+	})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"v":1,"url":"/"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"deferred":true`) {
+		t.Fatalf("stream = %s, want shell frame with deferred:true", body)
+	}
+	if !strings.Contains(body, `"t":"deferred"`) {
+		t.Fatalf("stream = %s, want deferred placeholders in shell", body)
+	}
+	if !strings.Contains(body, "deferred-result") {
+		t.Fatalf("stream = %s, want deferred result frame", body)
+	}
+	if !strings.Contains(body, "deferred boom") {
+		t.Fatalf("stream = %s, want deferred error frame", body)
+	}
+	if !strings.Contains(body, `"done":true`) {
+		t.Fatalf("stream = %s, want done frame", body)
+	}
+}
+
+func TestHandlerNonDeferredStaysSingleResponse(t *testing.T) {
+	handler := layout.Handler(func(ctx *layout.Context, props layout.Props) layout.Node {
+		return layout.Text("plain")
+	})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"v":1,"url":"/"}`)))
+	body := strings.TrimSpace(rec.Body.String())
+	if strings.Contains(body, "\n") {
+		t.Fatalf("single response should be one line, got %q", body)
+	}
+	if !strings.Contains(body, "plain") {
+		t.Fatalf("body = %s, want plain text node", body)
+	}
+}

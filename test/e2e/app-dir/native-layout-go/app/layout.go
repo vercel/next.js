@@ -2,6 +2,7 @@ package layout
 
 import (
 	"net/http"
+	"time"
 
 	"nextjs.org/go/layout"
 )
@@ -46,6 +47,16 @@ func Layout(ctx *layout.Context, props layout.Props) layout.Node {
 			layout.Div(layout.Attrs{layout.A("data-go-slot", "modal")},
 				props.Slots["modal"],
 			),
+			layout.Defer(func() layout.Node {
+				if ctx.Request.URL.Query().Get("go") != "defer" {
+					return layout.Fragment()
+				}
+				time.Sleep(600 * time.Millisecond)
+				return layout.Div(
+					layout.Attrs{layout.A("data-go-deferred", "yes")},
+					layout.Text("deferred-content"),
+				)
+			}),
 		),
 	)
 }

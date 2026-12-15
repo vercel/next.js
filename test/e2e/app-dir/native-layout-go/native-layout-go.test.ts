@@ -1,5 +1,6 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
+import { get as httpGet } from 'http'
 
 // Native root `layout.go` is rejected in adapter builds (the Rust layout
 // endpoint emits a build error there), and Vercel deployments build through
@@ -138,6 +139,35 @@ describe('native-layout-go', () => {
       expect(setCookie).toContain('Max-Age=60')
       expect(setCookie).toContain('HttpOnly')
       expect(await response.text()).toContain('TS Page')
+    },
+    coldGoBuildTimeout
+  )
+
+  it(
+    'streams the shell before deferred Go content arrives',
+    async () => {
+      const started = Date.now()
+      let shellAt = -1
+      let deferredAt = -1
+      await new Promise<void>((resolve, reject) => {
+        httpGet(next.url + '/?go=defer', (res) => {
+          res.setEncoding('utf8')
+          res.on('data', (chunk: string) => {
+            const now = Date.now() - started
+            if (shellAt < 0 && chunk.includes('<html')) shellAt = now
+            if (deferredAt < 0 && chunk.includes('deferred-content')) {
+              deferredAt = now
+            }
+          })
+          res.on('end', resolve)
+          res.on('error', reject)
+        }).on('error', reject)
+      })
+      // The Go deferred subtree sleeps 600ms; the shell must beat it
+      // comfortably, and the deferred content must eventually arrive.
+      expect(shellAt).toBeGreaterThanOrEqual(0)
+      expect(deferredAt).toBeGreaterThanOrEqual(400)
+      expect(deferredAt - shellAt).toBeGreaterThanOrEqual(200)
     },
     coldGoBuildTimeout
   )

@@ -47,7 +47,7 @@ A Go page always renders dynamically: pages under it are rendered per request, w
 
 Both arguments are required. `props.Params` holds route params (catch-all params are slices, like `ParamValues` in `route.go`; use `page.Param(props, "slug")` for the joined form), and `props.SearchParams` is a `url.Values`.
 
-The returned tree is built with the SDK's typed builders (`page.Html`, `page.Div`, …), `page.El(tag, attrs, children...)`, `page.Text("…")` for literal text, and `page.Fragment(...)` — the same builders as [`layout.go`](/docs/app/api-reference/file-conventions/layout-go). Unlike a layout, a page renders only the segment content: do not return `<html>`/`<body>` elements.
+The returned tree is built with the SDK's typed builders (`page.Html`, `page.Div`, …), `page.El(tag, attrs, children...)`, `page.Text("…")` for literal text, and `page.Fragment(...)` — the same builders as [`layout.go`](/docs/app/api-reference/file-conventions/layout-go). Unlike a layout, a page renders only the segment content: do not return `<html>`/`<body>` elements. Slow subtrees can stream in with `page.Defer` (see [Streaming with `layout.Defer`](/docs/app/api-reference/file-conventions/layout-go#streaming-with-layoutdefer)).
 
 ### `ctx`
 

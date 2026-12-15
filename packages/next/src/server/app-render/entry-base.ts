@@ -39,7 +39,7 @@ if (process.env.__NEXT_USE_NODE_STREAMS) {
 /* eslint-enable import/no-extraneous-dependencies */
 
 // TODO: Just re-export `* as ReactServer`
-export { captureOwnerStack, createElement, Fragment } from 'react'
+export { captureOwnerStack, createElement, Fragment, Suspense } from 'react'
 
 export {
   default as LayoutRouter,

@@ -27,6 +27,7 @@ export type GoLayoutNode =
   | { t: 'text'; text: string }
   | { t: 'fragment'; children?: GoLayoutNode[] }
   | { t: 'slot'; name: string }
+  | { t: 'deferred'; id: number }
 
 export type GoLayoutCookie = {
   name: string
@@ -56,6 +57,19 @@ export type GoLayoutResponse = {
   notFound?: boolean
   setCookies?: GoLayoutCookie[]
   error?: string
+  /**
+   * Deferred subtrees by id, present when the worker streams: the shell
+   * node above arrives first and each promise resolves with its subtree
+   * node (or rejects with the redirect/not-found digest error) as frames
+   * complete.
+   */
+  deferred?: Map<number, Promise<GoLayoutNode>>
+}
+
+type GoLayoutWireResponse = Omit<GoLayoutResponse, 'deferred'> & {
+  deferred?: boolean
+  id?: number
+  done?: boolean
 }
 
 type Worker = {
@@ -302,62 +316,250 @@ class GoLayoutManager {
     signal?.throwIfAborted()
     const body = Buffer.from(JSON.stringify({ v: 1, ...payload }), 'utf8')
     worker.active++
-    try {
-      const chunks: Buffer[] = []
-      const status = await new Promise<number>((resolve, reject) => {
-        const onAbort = () =>
-          req.destroy(signal?.reason ?? new Error('Go layout render aborted'))
-        const req = request(
-          {
-            hostname: '127.0.0.1',
-            port: worker.port,
-            agent: worker.agent,
-            method: 'POST',
-            path: '/',
-            headers: {
-              'content-type': 'application/json',
-              'content-length': body.length,
-              'x-next-internal-go-token': worker.token,
-              // Present on bundled production page workers, which select
-              // the page handler by route; single-page workers ignore it.
-              ...(route ? { 'x-next-go-page': route } : null),
-            },
-            signal,
-          },
-          (res) => {
-            res.on('data', (chunk: Buffer) => chunks.push(chunk))
-            res.on('end', () => resolve(res.statusCode || 502))
-            res.on('error', reject)
-          }
-        )
-        req.on('error', reject)
-        req.setTimeout(RENDER_TIMEOUT_MS, () => {
-          req.destroy(
-            new Error(`Go layout render timed out after ${RENDER_TIMEOUT_MS}ms`)
-          )
-        })
-        signal?.addEventListener('abort', onAbort, { once: true })
-        req.once('close', () => signal?.removeEventListener('abort', onAbort))
-        req.end(body)
-      })
-      const parsed = JSON.parse(
-        Buffer.concat(chunks).toString('utf8')
-      ) as GoLayoutResponse
-      if (status >= 500 || parsed.error) {
-        throw new Error(
-          `Go layout failed: ${parsed.error || `status ${status}`}`
-        )
-      }
-      if (!parsed.node && !parsed.redirect && !parsed.notFound) {
-        throw new Error('Go layout returned no node, redirect, or notFound')
-      }
-      return parsed
-    } finally {
+    const release = () => {
       worker.active--
       if (worker.retired && worker.active === 0) {
         this.finishRetire(worker)
       }
     }
+    try {
+      const { response, done } = await this.requestWorker(
+        worker,
+        route,
+        body,
+        signal
+      )
+      // Streaming responses keep the worker active until the stream ends,
+      // even though the caller already has the shell.
+      void done.then(release, release)
+      return response
+    } catch (error) {
+      release()
+      throw error
+    }
+  }
+
+  /**
+   * Sends one IPC request. Resolves with the shell response as soon as its
+   * first NDJSON line arrives; for streaming responses `done` settles when
+   * the stream ends and `response.deferred` promises resolve per frame.
+   */
+  private requestWorker(
+    worker: Worker,
+    route: string | undefined,
+    body: Buffer,
+    signal: AbortSignal | undefined
+  ): Promise<{ response: GoLayoutResponse; done: Promise<void> }> {
+    return new Promise((resolve, reject) => {
+      const onAbort = () =>
+        req.destroy(signal?.reason ?? new Error('Go layout render aborted'))
+      const req = request(
+        {
+          hostname: '127.0.0.1',
+          port: worker.port,
+          agent: worker.agent,
+          method: 'POST',
+          path: '/',
+          headers: {
+            'content-type': 'application/json',
+            'content-length': body.length,
+            'x-next-internal-go-token': worker.token,
+            // Present on bundled production page workers, which select
+            // the page handler by route; single-page workers ignore it.
+            ...(route ? { 'x-next-go-page': route } : null),
+          },
+          signal,
+        },
+        (res) => {
+          const status = res.statusCode || 502
+          res.setEncoding('utf8')
+          let buffer = ''
+          const queue: string[] = []
+          let ended = false
+          let streamError: unknown
+          let notify: (() => void) | undefined
+          const wake = () => {
+            const current = notify
+            notify = undefined
+            current?.()
+          }
+          const waitForWake = () =>
+            new Promise<void>((r) => {
+              notify = r
+            })
+          const nextLine = async (): Promise<string | null> => {
+            while (queue.length === 0 && !ended && !streamError) {
+              await waitForWake()
+            }
+            if (queue.length > 0) return queue.shift()!
+            if (streamError) throw streamError
+            return null
+          }
+          res.on('data', (chunk: string) => {
+            buffer += chunk
+            let index: number
+            while ((index = buffer.indexOf('\n')) >= 0) {
+              queue.push(buffer.slice(0, index))
+              buffer = buffer.slice(index + 1)
+            }
+            wake()
+          })
+          res.on('end', () => {
+            if (buffer) queue.push(buffer)
+            ended = true
+            wake()
+          })
+          res.on('error', (error) => {
+            streamError = error
+            wake()
+          })
+
+          void (async () => {
+            try {
+              const first = await nextLine()
+              if (first === null) {
+                throw new Error('Go layout returned an empty response')
+              }
+              const parsed = JSON.parse(first) as GoLayoutWireResponse
+              if (status >= 500 || parsed.error) {
+                res.resume()
+                throw new Error(
+                  `Go layout failed: ${parsed.error || `status ${status}`}`
+                )
+              }
+              if (!parsed.deferred) {
+                if (!parsed.node && !parsed.redirect && !parsed.notFound) {
+                  throw new Error(
+                    'Go layout returned no node, redirect, or notFound'
+                  )
+                }
+                res.resume()
+                const { deferred: _wireDeferred, ...rest } = parsed
+                resolve({ response: rest, done: Promise.resolve() })
+                return
+              }
+
+              type DeferredEntry = {
+                promise: Promise<GoLayoutNode>
+                resolve: (node: GoLayoutNode) => void
+                reject: (error: unknown) => void
+                settled: boolean
+              }
+              const entries = new Map<number, DeferredEntry>()
+              const ensure = (id: number): DeferredEntry => {
+                let entry = entries.get(id)
+                if (!entry) {
+                  let resolveEntry!: (node: GoLayoutNode) => void
+                  let rejectEntry!: (error: unknown) => void
+                  const promise = new Promise<GoLayoutNode>((res_, rej_) => {
+                    resolveEntry = res_
+                    rejectEntry = rej_
+                  })
+                  // Consumers attach later; avoid unhandled-rejection noise
+                  // for frames that arrive before they await.
+                  promise.catch(() => {})
+                  entry = {
+                    promise,
+                    settled: false,
+                    resolve: (node) => {
+                      entry!.settled = true
+                      resolveEntry(node)
+                    },
+                    reject: (error) => {
+                      entry!.settled = true
+                      rejectEntry(error)
+                    },
+                  }
+                  entries.set(id, entry)
+                }
+                return entry
+              }
+              const collectDeferredIds = (node: GoLayoutNode | undefined) => {
+                if (!node) return
+                if (node.t === 'deferred') {
+                  ensure(node.id)
+                } else if (node.t === 'element' || node.t === 'fragment') {
+                  for (const child of node.children ?? []) {
+                    collectDeferredIds(child)
+                  }
+                }
+              }
+              collectDeferredIds(parsed.node)
+
+              const done = (async () => {
+                try {
+                  for (;;) {
+                    const line = await nextLine()
+                    if (line === null) break
+                    const frame = JSON.parse(line) as GoLayoutWireResponse
+                    if (frame.done) break
+                    if (frame.id === undefined) continue
+                    const entry = ensure(frame.id)
+                    if (entry.settled) continue
+                    if (frame.node) {
+                      entry.resolve(frame.node)
+                    } else if (frame.redirect) {
+                      const digestStatus = frame.redirect.status ?? 307
+                      const error = new Error(
+                        `Redirect (${digestStatus}): ${frame.redirect.url}`
+                      ) as Error & { digest: string }
+                      error.digest = `NEXT_REDIRECT;replace;${frame.redirect.url};${digestStatus};`
+                      entry.reject(error)
+                    } else if (frame.notFound) {
+                      const error = new Error(
+                        'NEXT_HTTP_ERROR_FALLBACK;404'
+                      ) as Error & { digest: string }
+                      error.digest = 'NEXT_HTTP_ERROR_FALLBACK;404'
+                      entry.reject(error)
+                    } else {
+                      entry.reject(
+                        new Error(frame.error || 'Go deferred node failed')
+                      )
+                    }
+                  }
+                } catch (error) {
+                  for (const entry of entries.values()) {
+                    if (!entry.settled) entry.reject(error)
+                  }
+                  return
+                }
+                for (const entry of entries.values()) {
+                  if (!entry.settled) {
+                    entry.reject(
+                      new Error(
+                        'Go layout stream ended before a deferred node resolved'
+                      )
+                    )
+                  }
+                }
+              })()
+
+              const { deferred: _wireDeferred, ...shell } = parsed
+              resolve({
+                response: {
+                  ...shell,
+                  deferred: new Map(
+                    [...entries].map(([id, entry]) => [id, entry.promise])
+                  ),
+                },
+                done,
+              })
+            } catch (error) {
+              reject(error)
+            }
+          })()
+        }
+      )
+      req.on('error', reject)
+      req.setTimeout(RENDER_TIMEOUT_MS, () => {
+        req.destroy(
+          new Error(`Go layout render timed out after ${RENDER_TIMEOUT_MS}ms`)
+        )
+      })
+      signal?.addEventListener('abort', onAbort, { once: true })
+      req.once('close', () => signal?.removeEventListener('abort', onAbort))
+      req.end(body)
+    })
   }
 }
 

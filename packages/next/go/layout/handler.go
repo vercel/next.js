@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync"
 )
 
 // layoutRequest is the IPC request Handler decodes: the incoming request
@@ -48,8 +49,16 @@ type cookieJSON struct {
 // NotFound or Error is set (HTTP 200 for the first three, 500 for Error);
 // SetCookies rides along with Node, Redirect and NotFound responses,
 // including cookies set before a Redirect or NotFound panic.
+//
+// When the tree contains deferred nodes the response streams as
+// newline-delimited JSON: a shell frame {"node":…,"deferred":true}, one
+// frame per deferred node ({"id":…,"node":…} or a redirect/notFound/error
+// frame), and a final {"done":true}.
 type layoutResponse struct {
+	ID         int           `json:"id,omitempty"`
 	Node       Node          `json:"node,omitempty"`
+	Deferred   bool          `json:"deferred,omitempty"`
+	Done       bool          `json:"done,omitempty"`
 	Redirect   *redirectJSON `json:"redirect,omitempty"`
 	NotFound   bool          `json:"notFound,omitempty"`
 	SetCookies []cookieJSON  `json:"setCookies,omitempty"`
@@ -180,8 +189,106 @@ func Handler(fn LayoutFunc) http.Handler {
 			writeLayoutJSON(w, http.StatusInternalServerError, layoutResponse{Error: "layout returned nil node"})
 			return
 		}
+		if deferred := collectDeferred(node); len(deferred) > 0 {
+			writeLayoutStream(w, r, ctx, node, cookies, deferred)
+			return
+		}
 		writeLayoutJSON(w, http.StatusOK, layoutResponse{Node: node, SetCookies: cookies})
 	})
+}
+
+// collectDeferred assigns IDs to every deferred node in the tree, in
+// encounter order, and returns them.
+func collectDeferred(node Node) []*deferredNode {
+	var out []*deferredNode
+	var walk func(Node)
+	walk = func(current Node) {
+		switch typed := current.(type) {
+		case *deferredNode:
+			out = append(out, typed)
+		case elementNode:
+			for _, child := range typed.children {
+				walk(child)
+			}
+		case fragmentNode:
+			for _, child := range typed.children {
+				walk(child)
+			}
+		}
+	}
+	walk(node)
+	for index, deferred := range out {
+		deferred.id = index + 1
+	}
+	return out
+}
+
+// writeLayoutStream sends the shell frame, then runs each deferred node
+// concurrently and streams its frame as it completes.
+func writeLayoutStream(w http.ResponseWriter, r *http.Request, ctx *Context, node Node, cookies []cookieJSON, deferred []*deferredNode) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		// Cannot stream: resolve deferred nodes inline and answer with the
+		// single-response form (deferred placeholders replaced by results
+		// is not possible after marshaling, so run them while building a
+		// substituted tree copy is overkill — report the error frame shape
+		// instead via a plain 500).
+		writeLayoutJSON(w, http.StatusInternalServerError, layoutResponse{Error: "layout streaming requires http.Flusher"})
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.WriteHeader(http.StatusOK)
+	encoder := json.NewEncoder(w)
+	var mu sync.Mutex
+	writeFrame := func(frame layoutResponse) {
+		mu.Lock()
+		_ = encoder.Encode(frame)
+		mu.Unlock()
+		flusher.Flush()
+	}
+	writeFrame(layoutResponse{Node: node, Deferred: true, SetCookies: cookies})
+	var wg sync.WaitGroup
+	for _, current := range deferred {
+		wg.Add(1)
+		go func(node *deferredNode) {
+			defer wg.Done()
+			writeFrame(runDeferred(node))
+		}(current)
+	}
+	wg.Wait()
+	writeFrame(layoutResponse{Done: true, SetCookies: ctx.collectedCookies()})
+}
+
+func runDeferred(current *deferredNode) (frame layoutResponse) {
+	frame.ID = current.id
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			switch signal := recovered.(type) {
+			case redirectSignal:
+				frame = layoutResponse{ID: current.id, Redirect: &redirectJSON{URL: signal.url, Status: signal.status}}
+			case *redirectSignal:
+				if signal != nil {
+					frame = layoutResponse{ID: current.id, Redirect: &redirectJSON{URL: signal.url, Status: signal.status}}
+				}
+			case notFoundSignal:
+				frame = layoutResponse{ID: current.id, NotFound: true}
+			case *notFoundSignal:
+				if signal != nil {
+					frame = layoutResponse{ID: current.id, NotFound: true}
+				}
+			default:
+				frame = layoutResponse{ID: current.id, Error: fmt.Sprintf("%v", recovered)}
+			}
+		}
+	}()
+	node := current.fn()
+	if node == nil {
+		return layoutResponse{ID: current.id, Error: "deferred returned nil node"}
+	}
+	if nested := collectDeferred(node); len(nested) > 0 {
+		return layoutResponse{ID: current.id, Error: "nested deferred nodes are not supported"}
+	}
+	return layoutResponse{ID: current.id, Node: node}
 }
 
 func writeLayoutJSON(w http.ResponseWriter, status int, response layoutResponse) {

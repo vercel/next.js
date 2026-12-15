@@ -170,6 +170,7 @@ async function createComponentTreeInternal(
     componentMod: {
       createElement,
       Fragment,
+      Suspense,
       SegmentViewNode,
       HTTPAccessFallbackBoundary,
       LayoutRouter,
@@ -895,7 +896,9 @@ async function createComponentTreeInternal(
           response.node!,
           {},
           createElement,
-          Fragment
+          Fragment,
+          Suspense,
+          response.deferred
         )
       }
     } else if (isClientComponent) {
@@ -1169,7 +1172,9 @@ async function createComponentTreeInternal(
           node,
           parallelRouteProps,
           createElement,
-          Fragment
+          Fragment,
+          Suspense,
+          response.deferred
         )
       }
       if (
@@ -1189,7 +1194,9 @@ async function createComponentTreeInternal(
                     node,
                     { ...parallelRouteProps, children: notFoundElement },
                     createElement,
-                    Fragment
+                    Fragment,
+                    Suspense,
+                    response.deferred
                   )
                 )
               : undefined,
@@ -1607,19 +1614,48 @@ function convertGoLayoutNode(
   node: GoLayoutNode,
   slots: { [key: string]: React.ReactNode },
   createElement: GoCreateElement,
-  Fragment: ComponentType<any>
+  Fragment: ComponentType<any>,
+  Suspense: ComponentType<any>,
+  deferred?: Map<number, Promise<GoLayoutNode>>
 ): React.ReactNode {
   switch (node.t) {
     case 'text':
       return node.text
     case 'slot':
       return slots[node.name] ?? null
+    case 'deferred': {
+      const promise = deferred?.get(node.id)
+      if (!promise) return null
+      // Async server component: Flight streams the shell with the fallback
+      // first and swaps this subtree in when the Go worker frame arrives.
+      const DeferredGoNode = async () =>
+        convertGoLayoutNode(
+          await promise,
+          slots,
+          createElement,
+          Fragment,
+          Suspense,
+          deferred
+        )
+      return createElement(
+        Suspense,
+        { fallback: null },
+        createElement(DeferredGoNode, null)
+      )
+    }
     case 'fragment':
       return createElement(
         Fragment,
         null,
         ...(node.children ?? []).map((child) =>
-          convertGoLayoutNode(child, slots, createElement, Fragment)
+          convertGoLayoutNode(
+            child,
+            slots,
+            createElement,
+            Fragment,
+            Suspense,
+            deferred
+          )
         )
       )
     case 'element': {
@@ -1641,7 +1677,14 @@ function convertGoLayoutNode(
         node.tag,
         props,
         ...(node.children ?? []).map((child) =>
-          convertGoLayoutNode(child, slots, createElement, Fragment)
+          convertGoLayoutNode(
+            child,
+            slots,
+            createElement,
+            Fragment,
+            Suspense,
+            deferred
+          )
         )
       )
     }
