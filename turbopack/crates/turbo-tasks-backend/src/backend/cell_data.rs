@@ -154,7 +154,8 @@ impl TurboBincodeEncode for CellData {
     /// per entry took 5. Each run also needs only one registry lookup on decode.
     ///
     /// Entries whose value type is `Skip` or `HashOnly` (no bincode codec) are skipped; they will
-    /// be reconstructed on the next task execution after restore.
+    /// be reconstructed on the next task execution after restore. Tasks using
+    /// `skip_cell_serialization` omit this field before this encoder runs.
     fn encode(&self, encoder: &mut TurboBincodeEncoder) -> Result<(), EncodeError> {
         let mut entries: SmallVec<[(CellId, &SharedReference, AnyEncodeFn); SORT_INLINE]> = self
             .0
