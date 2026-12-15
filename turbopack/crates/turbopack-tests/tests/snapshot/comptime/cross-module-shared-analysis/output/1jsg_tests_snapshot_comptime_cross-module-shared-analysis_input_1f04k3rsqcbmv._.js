@@ -1,4 +1,4 @@
-(()=>{"use strict";(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["output/1jsg_tests_snapshot_comptime_cross-module-shared-analysis_input_1n_-7ozvq6i9y._.js","[project]/turbopack/crates/turbopack-tests/tests/snapshot/comptime/cross-module-shared-analysis/input/index.js [test] (ecmascript)",((__turbopack_context__) => {
+(()=>{"use strict";(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["output/1jsg_tests_snapshot_comptime_cross-module-shared-analysis_input_1f04k3rsqcbmv._.js","[project]/turbopack/crates/turbopack-tests/tests/snapshot/comptime/cross-module-shared-analysis/input/index.js [test] (ecmascript)",((__turbopack_context__) => {
 
 
 __turbopack_context__.s([]);
@@ -30,4 +30,4 @@ const lower = 'y';
 const NON_CONSTANT = globalThis.value;
 })]);})()
 
-//# sourceMappingURL=1jsg_tests_snapshot_comptime_cross-module-shared-analysis_input_1n_-7ozvq6i9y._.js.map
+//# sourceMappingURL=1jsg_tests_snapshot_comptime_cross-module-shared-analysis_input_1f04k3rsqcbmv._.js.map

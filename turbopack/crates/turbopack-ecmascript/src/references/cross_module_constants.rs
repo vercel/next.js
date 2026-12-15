@@ -1,4 +1,7 @@
-use std::hash::Hash;
+use std::{
+    fmt::{self, Write as _},
+    hash::Hash,
+};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -12,7 +15,7 @@ use swc_core::{
 use thread_local::ThreadLocal;
 use tracing::instrument;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{FxIndexMap, NonLocalValue, ResolvedVc, TryJoinIterExt, Vc};
+use turbo_tasks::{NonLocalValue, OrderedAutoMap, ResolvedVc, TryJoinIterExt, Vc};
 use turbo_tasks_fs::FileSystemPath;
 use turbopack_core::{
     compile_time_info::{CompileTimeDefineValue, CompileTimeInfo},
@@ -35,6 +38,23 @@ use crate::{
 
 const INLINE_THRESHOLD: usize = 6;
 
+#[derive(Default)]
+struct DisplayLength(usize);
+
+impl fmt::Write for DisplayLength {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.0 += text.len();
+        Ok(())
+    }
+}
+
+// Measure the same representation as `to_string()` without allocating a string.
+fn number_display_len(value: f64) -> usize {
+    let mut sink = DisplayLength::default();
+    write!(&mut sink, "{value}").unwrap();
+    sink.0
+}
+
 #[derive(Clone, Copy)]
 enum AutomaticInlineStatus {
     Inline,
@@ -49,7 +69,7 @@ fn automatic_inline_status(value: &ConstantValue) -> AutomaticInlineStatus {
             AutomaticInlineStatus::TooLong
         }
         ConstantValue::Num(n) if !n.0.is_finite() => AutomaticInlineStatus::Unsupported,
-        ConstantValue::Num(n) if n.0.to_string().len() > INLINE_THRESHOLD => {
+        ConstantValue::Num(n) if number_display_len(n.0) > INLINE_THRESHOLD => {
             AutomaticInlineStatus::TooLong
         }
         ConstantValue::BigInt(n) if n.to_string().len() + 1 > INLINE_THRESHOLD => {
@@ -125,8 +145,7 @@ enum ConstantsModuleExport {
 #[turbo_tasks::value]
 #[derive(Debug)]
 struct ConstantsModule {
-    #[bincode(with = "turbo_bincode::indexmap")]
-    exports: FxIndexMap<RcStr, ConstantsModuleExport>,
+    exports: OrderedAutoMap<RcStr, ConstantsModuleExport>,
     has_directive: bool,
 }
 

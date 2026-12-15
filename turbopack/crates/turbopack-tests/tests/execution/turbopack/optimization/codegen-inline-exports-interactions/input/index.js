@@ -1,9 +1,10 @@
 import { ANALYZED, late } from 'inline-values'
-import {
-  forced,
-  largeForced,
-} from 'inline-values' with { turbopackConstants: 'true' }
-import { annotationOff } from 'inline-values' with { turbopackConstants: 'false' }
+import { forced, largeForced } from 'inline-values' with {
+  turbopackConstants: 'true',
+}
+import { annotationOff } from 'inline-values' with {
+  turbopackConstants: 'false',
+}
 
 if (ANALYZED) require('./analysis-marker')
 if (forced) require('./forced-marker')
