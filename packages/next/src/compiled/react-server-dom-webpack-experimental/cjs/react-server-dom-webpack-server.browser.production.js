@@ -86,9 +86,6 @@ function writeChunkAndReturn(destination, chunk) {
   return !0;
 }
 var textEncoder = new TextEncoder();
-function stringToChunk(content) {
-  return textEncoder.encode(content);
-}
 function byteLengthOfChunk(chunk) {
   return chunk.byteLength;
 }
@@ -713,6 +710,123 @@ DefaultAsyncDispatcher.addToLedger = addToLedger;
 var ReactSharedInternalsServer =
   React.__SERVER_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
 if (!ReactSharedInternalsServer) throw Error(formatProdErrorMessage(492));
+function createLedgerCell(type) {
+  switch (type.kind) {
+    case 0:
+      return { kind: 0, state: !1 };
+    case 1:
+      return { kind: 1, state: 0 };
+    case 2:
+      return { kind: 2, state: null };
+    case 3:
+      return { kind: 3, state: null };
+    default:
+      return { kind: 4, state: new Set() };
+  }
+}
+function readLedgerTotal(total) {
+  var graph = total.graph;
+  if (null !== graph) {
+    var dirty = graph.dirtyUnits;
+    if (null !== dirty) {
+      graph.totals.forEach(function (record) {
+        updateLedgerTotal(record, dirty);
+      });
+      for (var unit = dirty; null !== unit; ) {
+        var next = unit.nextDirty;
+        unit.isQueued = !1;
+        unit.nextDirty = null;
+        unit.newEntries = null;
+        unit = next;
+      }
+      graph.dirtyUnits = null;
+    }
+  }
+  unit = total.cell;
+  null === unit &&
+    ((total.cell = unit = createLedgerCell(total.type)),
+    (total.visitedUnits = new WeakSet()),
+    updateLedgerTotal(total, null));
+  null !== graph &&
+    (graph.closed
+      ? ((total.graph = null), (total.visitedUnits = null))
+      : graph.isTracking || (graph.isTracking = !0));
+  return unit;
+}
+function updateLedgerTotal(total, dirty) {
+  var acc = total.cell,
+    visitedUnits = total.visitedUnits;
+  if (null !== acc && null !== visitedUnits) {
+    for (var type = total.type, queue = []; null !== dirty; )
+      visitedUnits.has(dirty) && queue.push(dirty), (dirty = dirty.nextDirty);
+    dirty = queue.length;
+    for (
+      var pendingCaptureUnits = total.pendingCaptureUnits, i = 0;
+      i < pendingCaptureUnits.length;
+      i++
+    ) {
+      var unit = pendingCaptureUnits[i];
+      visitedUnits.has(unit) || (visitedUnits.add(unit), queue.push(unit));
+    }
+    i = function (entry) {
+      var accumulated = acc.state,
+        log = total.entries;
+      null === log
+        ? accumulated.add(entry)
+        : accumulated.has(entry) || (accumulated.add(entry), log.push(entry));
+    };
+    for (unit = 0; unit < queue.length; unit++) {
+      var unit$8 = queue[unit],
+        cells = unit$8.cells;
+      cells = null === cells ? void 0 : cells.get(type);
+      if (void 0 !== cells)
+        switch (acc.kind) {
+          case 0:
+            acc.state = acc.state || cells.state;
+            break;
+          case 1:
+            acc.state = (acc.state | cells.state) >>> 0;
+            break;
+          case 2:
+            cells = cells.state;
+            var previous = acc.state;
+            null !== cells &&
+              (null === previous || cells < previous) &&
+              (acc.state = cells);
+            break;
+          case 3:
+            cells = cells.state;
+            previous = acc.state;
+            null !== cells &&
+              (null === previous || cells > previous) &&
+              (acc.state = cells);
+            break;
+          case 4:
+            unit < dirty
+              ? ((cells = unit$8.newEntries),
+                (cells = null === cells ? void 0 : cells.get(type)),
+                void 0 !== cells && cells.forEach(i))
+              : cells.state.forEach(i);
+        }
+      cells = unit$8.references;
+      if (null !== cells)
+        for (previous = 0; previous < cells.length; previous++) {
+          var target = cells[previous];
+          visitedUnits.has(target) ||
+            (visitedUnits.add(target), queue.push(target));
+        }
+      unit$8 = unit$8.children;
+      if (null !== unit$8)
+        for (cells = 0; cells < unit$8.length; cells++)
+          (previous = unit$8[cells]),
+            (target = previous.capturedLedgers),
+            (null !== target && -1 !== target.indexOf(type)) ||
+              visitedUnits.has(previous) ||
+              (visitedUnits.add(previous), queue.push(previous));
+    }
+    pendingCaptureUnits.length = 0;
+  }
+}
 var isArrayImpl = Array.isArray,
   getPrototypeOf = Object.getPrototypeOf;
 function objectName(object) {
@@ -839,8 +953,13 @@ var ObjectPrototype$1 = Object.prototype,
     ReactSharedInternalsServer.TaintRegistryByteLengths,
   TaintRegistryPendingRequests =
     ReactSharedInternalsServer.TaintRegistryPendingRequests;
-function throwTaintViolation(message) {
-  throw Error(message);
+function throwIfTaintedObject(value) {
+  value = TaintRegistryObjects.get(value);
+  if (void 0 !== value) throw Error(value);
+}
+function throwIfTaintedValue(value) {
+  value = TaintRegistryValues.get(value);
+  if (void 0 !== value) throw Error(value.message);
 }
 function cleanupTaintQueue(request) {
   request = request.taintCleanupQueue;
@@ -895,6 +1014,7 @@ function RequestInstance(
   this.completedLedgerChunks = [];
   this.completedRegularChunks = [];
   this.completedErrorChunks = [];
+  this.completedRegularChunkPairs = 0;
   this.writtenSymbols = new Map();
   this.writtenClientReferences = new Map();
   this.writtenServerReferences = new Map();
@@ -909,8 +1029,28 @@ function RequestInstance(
   this.onError = void 0 === onError ? defaultErrorHandler : onError;
   this.onAllReady = onAllReady;
   this.onFatalError = onFatalError;
+  this.teeDispatcher = this.tee = this.requestContext = null;
   type = createTask(this, model, null, !1, 0, abortSet);
   pingedTasks.push(type);
+}
+function teeWireRow(request, row) {
+  var tee = request.tee;
+  request = request.teeDispatcher;
+  null !== tee && null !== request && request.w(tee, row);
+}
+function closeTeeIfComplete(request) {
+  var tee = request.tee,
+    teeDispatcher = request.teeDispatcher;
+  null !== tee &&
+    null !== teeDispatcher &&
+    request.pendingChunks ===
+      request.completedImportChunks.length +
+        request.completedRegularChunks.length -
+        request.completedRegularChunkPairs +
+        request.completedErrorChunks.length &&
+    ((request.tee = null),
+    (request.teeDispatcher = null),
+    teeDispatcher.C(tee));
 }
 var currentRequest = null;
 function runWithRequest(request, callback, argument) {
@@ -931,19 +1071,60 @@ var currentUnit = null;
 function resolveRunningUnit() {
   return null !== currentUnit ? currentUnit : null;
 }
+function currentUnitForRequest(request) {
+  var unit = resolveRunningUnit();
+  return null !== unit && unit.request === request ? unit : request.rootUnit;
+}
 function ensureRequestLedgers(request) {
   var ledgers = request.ledgers;
   return null !== ledgers
     ? ledgers
-    : (request.ledgers = { dirtyUnits: [], declarations: null });
+    : (request.ledgers = {
+        dirtyUnits: [],
+        declarations: null,
+        forwardedTotals: null
+      });
 }
 function accumulateLedgerEntry(cell, entry) {
-  if ("number" !== typeof entry) return !1;
-  var state = cell.state;
-  entry = (state | entry) >>> 0;
-  if (entry === state) return !1;
-  cell.state = entry;
-  return !0;
+  switch (cell.kind) {
+    case 0:
+      return cell.state ? !1 : (cell.state = !0);
+    case 1:
+      if ("number" !== typeof entry) return !1;
+      var state = cell.state;
+      entry = (state | entry) >>> 0;
+      if (entry === state) return !1;
+      cell.state = entry;
+      return !0;
+    case 2:
+      if ("number" !== typeof entry) return !1;
+      state = cell.state;
+      if (null !== state && state <= entry) return !1;
+      cell.state = entry;
+      return !0;
+    case 3:
+      if ("number" !== typeof entry) return !1;
+      state = cell.state;
+      if (null !== state && state >= entry) return !1;
+      cell.state = entry;
+      return !0;
+    default:
+      cell = cell.state;
+      if (cell.has(entry)) return !1;
+      cell.add(entry);
+      return !0;
+  }
+}
+function createUnit(request, creator, id) {
+  return {
+    request: request,
+    id: id,
+    creator: creator,
+    totals: null,
+    declared: !1,
+    dirtyDeltas: null,
+    dirtyReferences: null
+  };
 }
 function recordUnitReference(unit, row) {
   if (null !== unit && row !== unit.id) {
@@ -961,21 +1142,25 @@ function recordUnitReference(unit, row) {
         : pending.has(row) || pending.add(row);
   }
 }
+function writeLedgerEntry(unit, type, entry) {
+  var ledgers = ensureRequestLedgers(unit.request),
+    dirty = unit.dirtyDeltas,
+    cell = null === dirty ? void 0 : dirty.get(type);
+  void 0 === cell
+    ? ((cell = createLedgerCell(type)),
+      accumulateLedgerEntry(cell, entry) &&
+        (null === dirty &&
+          (null === unit.dirtyReferences && ledgers.dirtyUnits.push(unit),
+          (unit.dirtyDeltas = dirty = new Map())),
+        dirty.set(type, cell)))
+    : accumulateLedgerEntry(cell, entry);
+}
 function addToLedger(type, entry) {
   var unit = resolveRunningUnit();
-  if (null !== unit) {
-    var ledgers = ensureRequestLedgers(unit.request),
-      dirty = unit.dirtyDeltas,
-      cell = null === dirty ? void 0 : dirty.get(type);
-    void 0 === cell
-      ? ((cell = { kind: 1, state: 0 }),
-        accumulateLedgerEntry(cell, entry) &&
-          (null === dirty &&
-            (null === unit.dirtyReferences && ledgers.dirtyUnits.push(unit),
-            (unit.dirtyDeltas = dirty = new Map())),
-          dirty.set(type, cell)))
-      : accumulateLedgerEntry(cell, entry);
-  }
+  null !== unit &&
+    (("string" !== typeof entry && "bigint" !== typeof entry) ||
+      throwIfTaintedValue(entry),
+    writeLedgerEntry(unit, type, entry));
 }
 function serializeThenable(request, task, thenable) {
   switch (thenable.status) {
@@ -1048,7 +1233,7 @@ function serializeThenable(request, task, thenable) {
       );
       return id;
     default:
-      var newTask$12 = createTask(
+      var newTask$21 = createTask(
         request,
         thenable,
         task.keyPath,
@@ -1058,13 +1243,13 @@ function serializeThenable(request, task, thenable) {
       );
       if (12 === request.status)
         return (
-          request.abortableTasks.delete(newTask$12),
+          request.abortableTasks.delete(newTask$21),
           21 === request.type
-            ? (haltTask(newTask$12), finishHaltedTask(newTask$12, request))
+            ? (haltTask(newTask$21), finishHaltedTask(newTask$21, request))
             : ((task = request.fatalError),
-              abortTask(newTask$12),
-              finishAbortedTask(newTask$12, request, task)),
-          newTask$12.id
+              abortTask(newTask$21),
+              finishAbortedTask(newTask$21, request, task)),
+          newTask$21.id
         );
       "string" !== typeof thenable.status &&
         ((thenable.status = "pending"),
@@ -1081,17 +1266,17 @@ function serializeThenable(request, task, thenable) {
         ));
       thenable.then(
         function (value) {
-          newTask$12.model = value;
-          pingTask(request, newTask$12);
+          newTask$21.model = value;
+          pingTask(request, newTask$21);
         },
         function (reason) {
-          0 === newTask$12.status &&
-            (erroredTask(request, newTask$12, reason),
+          0 === newTask$21.status &&
+            (erroredTask(request, newTask$21, reason),
             completeWork(request),
             enqueueFlush(request));
         }
       );
-      return newTask$12.id;
+      return newTask$21.id;
   }
 }
 function serializeReadableStream(request, task, stream) {
@@ -1100,7 +1285,7 @@ function serializeReadableStream(request, task, stream) {
       if (entry.done)
         (streamTask.status = 1),
           (entry = streamTask.id.toString(16) + ":C\n"),
-          request.completedRegularChunks.push(stringToChunk(entry)),
+          queueRegularRow(request, entry),
           request.abortableTasks.delete(streamTask),
           request.cacheController.signal.removeEventListener(
             "abort",
@@ -1125,8 +1310,8 @@ function serializeReadableStream(request, task, stream) {
             completeWork(request),
             enqueueFlush(request),
             reader.read().then(progress, error);
-        } catch (x$13) {
-          error(x$13);
+        } catch (x$22) {
+          error(x$22);
         }
   }
   function error(reason) {
@@ -1171,7 +1356,7 @@ function serializeReadableStream(request, task, stream) {
     );
   request.pendingChunks++;
   task = streamTask.id.toString(16) + ":" + (isByteStream ? "r" : "R") + "\n";
-  request.completedRegularChunks.push(stringToChunk(task));
+  queueRegularRow(request, task);
   request.cacheController.signal.aborted
     ? abortStream()
     : (request.cacheController.signal.addEventListener("abort", abortStream),
@@ -1201,7 +1386,7 @@ function serializeAsyncIterable(request, task, iterable, iterator) {
             error(x);
             return;
           }
-        request.completedRegularChunks.push(stringToChunk(endStreamRow));
+        queueRegularRow(request, endStreamRow);
         request.abortableTasks.delete(streamTask);
         request.cacheController.signal.removeEventListener(
           "abort",
@@ -1218,8 +1403,8 @@ function serializeAsyncIterable(request, task, iterable, iterator) {
             completeWork(request),
             enqueueFlush(request),
             iterator.next().then(progress, error);
-        } catch (x$14) {
-          error(x$14);
+        } catch (x$23) {
+          error(x$23);
         }
   }
   function error(reason) {
@@ -1261,7 +1446,7 @@ function serializeAsyncIterable(request, task, iterable, iterator) {
   );
   request.pendingChunks++;
   task = streamTask.id.toString(16) + ":" + (iterable ? "x" : "X") + "\n";
-  request.completedRegularChunks.push(stringToChunk(task));
+  queueRegularRow(request, task);
   request.cacheController.signal.aborted
     ? abortIterable()
     : (request.cacheController.signal.addEventListener("abort", abortIterable),
@@ -1270,8 +1455,9 @@ function serializeAsyncIterable(request, task, iterable, iterator) {
 }
 function emitHint(request, code, model) {
   model = stringify(model);
-  code = stringToChunk(":H" + code + model + "\n");
-  request.completedHintChunks.push(code);
+  code = ":H" + code + model + "\n";
+  request.completedHintChunks.push(textEncoder.encode(code));
+  teeWireRow(request, code);
   completeWork(request);
   enqueueFlush(request);
 }
@@ -1450,10 +1636,10 @@ function pingTask(request, task) {
     ((request.flushScheduled = null !== request.destination),
     21 === request.type || 10 === request.status
       ? scheduleMicrotask(function () {
-          runWithRequest(request, performWorkWithRequest, void 0);
+          return runInRequestContext(request, performWork);
         })
       : scheduleWork(function () {
-          runWithRequest(request, performWorkWithRequest, void 0);
+          return runInRequestContext(request, performWork);
         }));
 }
 function createTask(
@@ -1513,8 +1699,8 @@ function resolveModel(request, task, parent, parentPropertyName, value) {
     "function" === typeof value.toJSON &&
     (jsonValue = value.toJSON(parentPropertyName));
   serializedSize += parentPropertyName.length;
-  value = task.keyPath;
-  var prevImplicitSlot = task.implicitSlot;
+  var prevKeyPath = task.keyPath,
+    prevImplicitSlot = task.implicitSlot;
   try {
     var JSCompiler_inline_result = renderModelDestructive(
       request,
@@ -1533,15 +1719,15 @@ function resolveModel(request, task, parent, parentPropertyName, value) {
       12 === request.status
         ? ((task.status = 3),
           21 === request.type
-            ? ((value = request.nextChunkId++),
-              (value = parent
-                ? serializeLazyID(value)
-                : serializeByValueID(value)),
-              (JSCompiler_inline_result = value))
-            : ((value = request.fatalError),
+            ? ((prevKeyPath = request.nextChunkId++),
+              (prevKeyPath = parent
+                ? serializeLazyID(prevKeyPath)
+                : serializeByValueID(prevKeyPath)),
+              (JSCompiler_inline_result = prevKeyPath))
+            : ((prevKeyPath = request.fatalError),
               (JSCompiler_inline_result = parent
-                ? serializeLazyID(value)
-                : serializeByValueID(value))))
+                ? serializeLazyID(prevKeyPath)
+                : serializeByValueID(prevKeyPath))))
         : ((parentPropertyName =
             thrownValue === SuspenseException
               ? getSuspendedThenable()
@@ -1563,63 +1749,257 @@ function resolveModel(request, task, parent, parentPropertyName, value) {
                 JSCompiler_inline_result
               ),
               (jsonValue.thenableState = getThenableStateAfterSuspending()),
-              (task.keyPath = value),
+              (task.keyPath = prevKeyPath),
               (task.implicitSlot = prevImplicitSlot),
               (JSCompiler_inline_result = parent
                 ? serializeLazyID(jsonValue.id)
                 : serializeByValueID(jsonValue.id)))
-            : ((task.keyPath = value),
+            : ((task.keyPath = prevKeyPath),
               (task.implicitSlot = prevImplicitSlot),
               request.pendingChunks++,
-              (value = request.nextChunkId++),
+              (prevKeyPath = request.nextChunkId++),
               (prevImplicitSlot = logRecoverableError(
                 request,
                 parentPropertyName,
                 task
               )),
-              emitErrorChunk(request, value, prevImplicitSlot),
+              emitErrorChunk(request, prevKeyPath, prevImplicitSlot),
               (JSCompiler_inline_result = parent
-                ? serializeLazyID(value)
-                : serializeByValueID(value))));
+                ? serializeLazyID(prevKeyPath)
+                : serializeByValueID(prevKeyPath))));
   }
-  value = JSCompiler_inline_result;
-  if (null === value || "object" !== typeof value) return value;
-  if (isArrayImpl(value)) {
-    var resolved$16 = [];
+  prevKeyPath = JSCompiler_inline_result;
+  if (null !== rowTee && null !== rowTeeDispatcher) {
+    var tee = rowTee;
+    prevImplicitSlot = rowTeeDispatcher;
+    if ("string" === typeof prevKeyPath)
+      (teeValue =
+        0 < prevKeyPath.length && "$" === prevKeyPath[0]
+          ? "number" === typeof value || void 0 === value
+            ? value
+            : "string" === typeof value &&
+                1 < prevKeyPath.length &&
+                "$" === prevKeyPath[1]
+              ? value
+              : NEEDS_DECODE
+          : prevKeyPath),
+        (request = prevKeyPath);
+    else if (null === prevKeyPath || "object" !== typeof prevKeyPath)
+      request = teeValue = prevKeyPath;
+    else if (isArrayImpl(prevKeyPath))
+      if (((value = prevKeyPath[0]), value === REACT_ELEMENT_TYPE)) {
+        prevImplicitSlot.e(tee);
+        value = prevKeyPath.length;
+        parent = Array(value);
+        parent[0] = resolveModel(
+          request,
+          task,
+          prevKeyPath,
+          "0",
+          prevKeyPath[0]
+        );
+        for (
+          var owner =
+              (JSCompiler_inline_result =
+              jsonValue =
+              parentPropertyName =
+                null),
+            stack = null,
+            validated = 0,
+            i = 1;
+          i < value;
+          i++
+        ) {
+          var slot = "" + i,
+            resolvedChild = resolveModel(
+              request,
+              task,
+              prevKeyPath,
+              slot,
+              prevKeyPath[i]
+            );
+          parent[i] = resolvedChild;
+          var child = teeValue;
+          child === NEEDS_DECODE &&
+            (child = prevImplicitSlot.d(
+              tee,
+              tee._elementFields,
+              slot,
+              resolvedChild
+            ));
+          switch (i) {
+            case 1:
+              parentPropertyName = child;
+              break;
+            case 2:
+              jsonValue = child;
+              break;
+            case 3:
+              JSCompiler_inline_result = child;
+              break;
+            case 4:
+              owner = child;
+              break;
+            case 5:
+              stack = child;
+              break;
+            case 6:
+              validated = child;
+          }
+        }
+        teeValue = prevImplicitSlot.m(
+          tee,
+          parentPropertyName,
+          jsonValue,
+          JSCompiler_inline_result,
+          owner,
+          stack,
+          validated
+        );
+        request = parent;
+      } else {
+        parent = prevKeyPath.length;
+        parentPropertyName = Array(parent);
+        jsonValue = null;
+        for (
+          JSCompiler_inline_result = 0;
+          JSCompiler_inline_result < parent;
+          JSCompiler_inline_result++
+        )
+          if (
+            ((owner = resolveModel(
+              request,
+              task,
+              prevKeyPath,
+              "" + JSCompiler_inline_result,
+              0 === JSCompiler_inline_result
+                ? value
+                : prevKeyPath[JSCompiler_inline_result]
+            )),
+            (stack = teeValue),
+            stack === NEEDS_DECODE &&
+              (stack = prevImplicitSlot.d(
+                tee,
+                parentPropertyName,
+                "" + JSCompiler_inline_result,
+                owner
+              )),
+            (parentPropertyName[JSCompiler_inline_result] = stack),
+            null !== jsonValue)
+          )
+            jsonValue[JSCompiler_inline_result] = owner;
+          else if (owner !== stack) {
+            jsonValue = Array(parent);
+            for (stack = 0; stack < JSCompiler_inline_result; stack++)
+              jsonValue[stack] = parentPropertyName[stack];
+            jsonValue[JSCompiler_inline_result] = owner;
+          }
+        teeValue = parentPropertyName;
+        request = null === jsonValue ? parentPropertyName : jsonValue;
+      }
+    else {
+      value = Object.keys(prevKeyPath);
+      parent = {};
+      parentPropertyName = null;
+      for (jsonValue = 0; jsonValue < value.length; jsonValue++) {
+        JSCompiler_inline_result = value[jsonValue];
+        owner = void 0;
+        if ("__proto__" === JSCompiler_inline_result) {
+          stack = rowTee;
+          rowTee = null;
+          try {
+            owner = resolveModel(
+              request,
+              task,
+              prevKeyPath,
+              JSCompiler_inline_result,
+              prevKeyPath[JSCompiler_inline_result]
+            );
+          } finally {
+            rowTee = stack;
+          }
+          stack = NEEDS_DECODE;
+        } else
+          (owner = resolveModel(
+            request,
+            task,
+            prevKeyPath,
+            JSCompiler_inline_result,
+            prevKeyPath[JSCompiler_inline_result]
+          )),
+            (stack = teeValue),
+            stack === NEEDS_DECODE &&
+              (stack = prevImplicitSlot.d(
+                tee,
+                parent,
+                JSCompiler_inline_result,
+                owner
+              )),
+            void 0 !== stack && (parent[JSCompiler_inline_result] = stack);
+        if (null === parentPropertyName) {
+          if (owner === stack) continue;
+          parentPropertyName = {};
+          for (stack = 0; stack < jsonValue; stack++)
+            (validated = value[stack]),
+              (parentPropertyName[validated] = parent[validated]);
+        }
+        stack = parentPropertyName;
+        "__proto__" === JSCompiler_inline_result
+          ? Object.defineProperty(stack, JSCompiler_inline_result, {
+              value: owner,
+              enumerable: !0,
+              writable: !0,
+              configurable: !0
+            })
+          : (stack[JSCompiler_inline_result] = owner);
+      }
+      teeValue = parent;
+      request = null === parentPropertyName ? parent : parentPropertyName;
+    }
+    return request;
+  }
+  if (null === prevKeyPath || "object" !== typeof prevKeyPath)
+    return prevKeyPath;
+  if (isArrayImpl(prevKeyPath)) {
+    tee = [];
     for (
       prevImplicitSlot = 0;
-      prevImplicitSlot < value.length;
+      prevImplicitSlot < prevKeyPath.length;
       prevImplicitSlot++
     )
-      resolved$16[prevImplicitSlot] = resolveModel(
+      tee[prevImplicitSlot] = resolveModel(
         request,
         task,
-        value,
+        prevKeyPath,
         "" + prevImplicitSlot,
-        value[prevImplicitSlot]
+        prevKeyPath[prevImplicitSlot]
       );
-    return resolved$16;
+    return tee;
   }
   prevImplicitSlot = {};
-  for (resolved$16 in value)
-    hasOwnProperty.call(value, resolved$16) &&
-      ((parent = resolveModel(
+  for (tee in prevKeyPath)
+    hasOwnProperty.call(prevKeyPath, tee) &&
+      ((value = resolveModel(
         request,
         task,
-        value,
-        resolved$16,
-        value[resolved$16]
+        prevKeyPath,
+        tee,
+        prevKeyPath[tee]
       )),
-      "__proto__" === resolved$16
-        ? Object.defineProperty(prevImplicitSlot, resolved$16, {
-            value: parent,
+      "__proto__" === tee
+        ? Object.defineProperty(prevImplicitSlot, tee, {
+            value: value,
             enumerable: !0,
             writable: !0,
             configurable: !0
           })
-        : (prevImplicitSlot[resolved$16] = parent));
+        : (prevImplicitSlot[tee] = value));
   return prevImplicitSlot;
 }
+var rowTee = null,
+  rowTeeDispatcher = null,
+  teeValue = null,
+  NEEDS_DECODE = {};
 function writeToDedupeMap(request, value, id, reference) {
   id = { id: id, reference: reference };
   request.writtenObjects.set(value, id);
@@ -1642,10 +2022,9 @@ function serializeNumber(number) {
         ? "$-Infinity"
         : "$NaN";
 }
-function encodeReferenceChunk(request, id, reference) {
-  request = stringify(reference);
-  id = id.toString(16) + ":" + request + "\n";
-  return stringToChunk(id);
+function encodeReferenceRow(id, reference) {
+  reference = stringify(reference);
+  return id.toString(16) + ":" + reference + "\n";
 }
 function serializeClientReference(
   request,
@@ -1704,9 +2083,8 @@ function serializeClientReference(
     request.pendingChunks++;
     var importId = request.nextChunkId++,
       row =
-        importId.toString(16) + ":I" + JSCompiler_inline_result$jscomp$0 + "\n",
-      processedChunk = stringToChunk(row);
-    request.completedImportChunks.push(processedChunk);
+        importId.toString(16) + ":I" + JSCompiler_inline_result$jscomp$0 + "\n";
+    queueImportRow(request, row);
     writtenClientReferences.set(clientReferenceKey, importId);
     return parent[0] === REACT_ELEMENT_TYPE && "1" === parentPropertyName
       ? serializeLazyID(importId)
@@ -1817,9 +2195,7 @@ function serializeImportString(request, value) {
   request.pendingChunks++;
   existing = request.nextChunkId++;
   var json = stringify(escapeStringValue(value));
-  request.completedImportChunks.push(
-    stringToChunk(existing.toString(16) + ":" + json + "\n")
-  );
+  queueImportRow(request, existing.toString(16) + ":" + json + "\n");
   request = serializeByValueID(existing);
   writtenStrings.set(value, request);
   return request;
@@ -1895,61 +2271,83 @@ function renderModelDestructive(
           ensureRequestLedgers(request);
           for (parentPropertyName = []; 0 < value.totals.length; )
             throw Error(formatProdErrorMessage(666));
-          parent = value.input;
+          value = value.input;
           if (
-            null !== parent &&
-            "object" === typeof parent &&
+            null !== value &&
+            "object" === typeof value &&
             null === task.keyPath &&
             !task.implicitSlot &&
-            ((value = request.writtenObjects.get(parent)), void 0 !== value)
+            ((parent = request.writtenObjects.get(value)), void 0 !== parent)
           ) {
-            task = resolveRunningUnit();
-            task =
-              null !== task && task.request === request
-                ? task
-                : request.rootUnit;
-            parent = request.nextChunkId++;
-            recordUnitReference(
-              {
-                request: request,
-                id: parent,
-                creator: task,
-                declared: !1,
-                dirtyDeltas: null,
-                dirtyReferences: null,
-                totals: parentPropertyName
-              },
-              value.id
+            request = createUnit(
+              request,
+              currentUnitForRequest(request),
+              request.nextChunkId++
             );
-            request = value.reference;
+            request.totals = parentPropertyName;
+            recordUnitReference(request, parent.id);
+            request = parent.reference;
             break a;
           }
-          value = createTask(
+          task = createTask(
             request,
-            parent,
+            value,
             task.keyPath,
             task.implicitSlot,
             task.formatContext,
             request.abortableTasks
           );
-          task = value.unit;
-          null !== task && (task.totals = parentPropertyName);
-          retryTask(request, value);
+          parent = task.unit;
+          null !== parent && (parent.totals = parentPropertyName);
+          retryTask(request, task);
           request =
-            1 === value.status
-              ? serializeByValueID(value.id)
-              : "object" !== typeof parent ||
-                  null === parent ||
-                  (parent.$$typeof !== REACT_ELEMENT_TYPE &&
-                    parent.$$typeof !== REACT_LAZY_TYPE)
-                ? serializeByValueID(value.id)
-                : serializeLazyID(value.id);
+            1 === task.status
+              ? serializeByValueID(task.id)
+              : "object" !== typeof value ||
+                  null === value ||
+                  (value.$$typeof !== REACT_ELEMENT_TYPE &&
+                    value.$$typeof !== REACT_LAZY_TYPE)
+                ? serializeByValueID(task.id)
+                : serializeLazyID(task.id);
         }
         return request;
       case REACT_LEDGER_TOTAL_TYPE:
-        throw (
-          (ensureRequestLedgers(request), Error(formatProdErrorMessage(666)))
-        );
+        throwIfTaintedObject(value);
+        task = value.total;
+        if (void 0 === task)
+          throw (
+            (ensureRequestLedgers(request), Error(formatProdErrorMessage(666)))
+          );
+        parentPropertyName = request.writtenObjects.get(value);
+        void 0 !== parentPropertyName && "y" === parentPropertyName.reference[1]
+          ? (request = parentPropertyName.reference)
+          : ((parent = ensureRequestLedgers(request)),
+            (parentPropertyName = parent.forwardedTotals),
+            null === parentPropertyName &&
+              (parent.forwardedTotals = parentPropertyName = []),
+            (elementEntry = ensureLedgerDeclared(request, parent, task.type)),
+            (parent = request.nextChunkId++),
+            emitLedgerChunk(
+              request,
+              parent.toString(16) + ":Y" + elementEntry.toString(16) + "\n"
+            ),
+            (elementEntry = createUnit(
+              request,
+              currentUnitForRequest(request),
+              request.nextChunkId++
+            )),
+            (elementEntry.totals = [parent]),
+            declareUnit(request, elementEntry),
+            parentPropertyName.push({
+              source: task,
+              carrier: elementEntry,
+              emitted: createLedgerCell(task.type),
+              emittedEntries: 0
+            }),
+            (task = "$y" + parent.toString(16)),
+            writeToDedupeMap(request, value, elementEntry.id, task),
+            (request = task));
+        return request;
       case REACT_LEGACY_ELEMENT_TYPE:
         throw Error(formatProdErrorMessage(525));
     }
@@ -1968,8 +2366,7 @@ function renderModelDestructive(
       void 0 !== elementEntry)
     )
       return "$T" + elementEntry;
-    elementEntry = TaintRegistryObjects.get(value);
-    void 0 !== elementEntry && throwTaintViolation(elementEntry);
+    throwIfTaintedObject(value);
     elementEntry = request.writtenObjects;
     writtenObjects = elementEntry.get(value);
     if ("function" === typeof value.then) {
@@ -2127,8 +2524,7 @@ function renderModelDestructive(
   }
   if ("string" === typeof value)
     return (
-      (task = TaintRegistryValues.get(value)),
-      void 0 !== task && throwTaintViolation(task.message),
+      throwIfTaintedValue(value),
       (serializedSize += value.length),
       "Z" === value[value.length - 1] &&
       parent[parentPropertyName] instanceof Date
@@ -2158,8 +2554,7 @@ function renderModelDestructive(
       ((request = request.temporaryReferences.get(value)), void 0 !== request)
     )
       return "$T" + request;
-    request = TaintRegistryObjects.get(value);
-    void 0 !== request && throwTaintViolation(request);
+    throwIfTaintedObject(value);
     if (value.$$typeof === TEMPORARY_REFERENCE_TAG)
       throw Error(formatProdErrorMessage(526));
     if (/^on[A-Z]/.test(parentPropertyName))
@@ -2191,21 +2586,15 @@ function renderModelDestructive(
       );
     request.pendingChunks++;
     parentPropertyName = request.nextChunkId++;
-    parent = encodeReferenceChunk(
+    queueImportRow(
       request,
-      parentPropertyName,
-      "$S" + elementEntry
+      encodeReferenceRow(parentPropertyName, "$S" + elementEntry)
     );
-    request.completedImportChunks.push(parent);
     task.set(value, parentPropertyName);
     return serializeByValueID(parentPropertyName);
   }
   if ("bigint" === typeof value)
-    return (
-      (request = TaintRegistryValues.get(value)),
-      void 0 !== request && throwTaintViolation(request.message),
-      "$n" + value.toString(10)
-    );
+    return throwIfTaintedValue(value), "$n" + value.toString(10);
   throw Error(
     formatProdErrorMessage(
       378,
@@ -2239,14 +2628,29 @@ function fatalError(request, error) {
   null !== request.destination
     ? ((request.status = 14), closeWithError(request.destination, error))
     : ((request.status = 13), (request.fatalError = error));
+  onFatalError = request.tee;
+  var teeDispatcher = request.teeDispatcher;
+  null !== onFatalError &&
+    null !== teeDispatcher &&
+    ((request.tee = null),
+    (request.teeDispatcher = null),
+    teeDispatcher.X(onFatalError, error));
   error = Error(formatProdErrorMessage(562), { cause: error });
   request.cacheController.abort(error);
+}
+function queueRegularRow(request, row) {
+  request.completedRegularChunks.push(textEncoder.encode(row));
+  teeWireRow(request, row);
+}
+function queueImportRow(request, row) {
+  request.completedImportChunks.push(textEncoder.encode(row));
+  teeWireRow(request, row);
 }
 function emitErrorChunk(request, id, digest) {
   digest = { digest: digest };
   id = id.toString(16) + ":E" + stringify(digest) + "\n";
-  id = stringToChunk(id);
-  request.completedErrorChunks.push(id);
+  request.completedErrorChunks.push(textEncoder.encode(id));
+  teeWireRow(request, id);
 }
 var importStringRequest = null;
 function importMetadataReplacer(key, value) {
@@ -2296,14 +2700,14 @@ function transformImportMetadata(request, value, depth) {
       for (i = 0; i < length.length; i++) {
         element = length[i];
         if (element in ObjectPrototype$1) return NOT_PLAIN_IMPORT_METADATA;
-        var element$28 = value[element];
-        if ("string" === typeof element$28)
-          copy[element] = serializeImportString(request, element$28);
+        var element$34 = value[element];
+        if ("string" === typeof element$34)
+          copy[element] = serializeImportString(request, element$34);
         else {
-          element$28 = transformImportMetadata(request, element$28, depth + 1);
-          if (element$28 === NOT_PLAIN_IMPORT_METADATA)
+          element$34 = transformImportMetadata(request, element$34, depth + 1);
+          if (element$34 === NOT_PLAIN_IMPORT_METADATA)
             return NOT_PLAIN_IMPORT_METADATA;
-          copy[element] = element$28;
+          copy[element] = element$34;
         }
       }
       return copy;
@@ -2312,19 +2716,96 @@ function transformImportMetadata(request, value, depth) {
   }
 }
 function emitLedgerChunk(request, row) {
-  request.completedLedgerChunks.push(stringToChunk(row));
+  request.completedLedgerChunks.push(textEncoder.encode(row));
+  teeWireRow(request, row);
+}
+function ensureLedgerDeclared(request, ledgers, type) {
+  var declarations = ledgers.declarations;
+  null === declarations && (ledgers.declarations = declarations = new Map());
+  ledgers = declarations.get(type);
+  void 0 === ledgers &&
+    ((ledgers = request.nextChunkId++),
+    declarations.set(type, ledgers),
+    emitLedgerChunk(request, ledgers.toString(16) + ":K" + type.kind + "\n"));
+  return ledgers;
+}
+function serializeLedgerEntry(entry) {
+  switch (typeof entry) {
+    case "string":
+      return throwIfTaintedValue(entry), escapeStringValue(entry);
+    case "number":
+      return serializeNumber(entry);
+    case "bigint":
+      return throwIfTaintedValue(entry), "$n" + entry.toString(10);
+    case "symbol":
+      if (((entry = Symbol.keyFor(entry)), null != entry)) return "$S" + entry;
+    case "undefined":
+      return "$undefined";
+    case "boolean":
+      return entry;
+    default:
+      return null;
+  }
+}
+function declareUnit(request$jscomp$0, unit$jscomp$0) {
+  if (!unit$jscomp$0.declared) {
+    var undeclared = [unit$jscomp$0];
+    for (
+      unit$jscomp$0 = unit$jscomp$0.creator;
+      null !== unit$jscomp$0 && !unit$jscomp$0.declared;
+
+    )
+      undeclared.push(unit$jscomp$0), (unit$jscomp$0 = unit$jscomp$0.creator);
+    for (
+      unit$jscomp$0 = undeclared.length - 1;
+      0 <= unit$jscomp$0;
+      unit$jscomp$0--
+    ) {
+      var request = request$jscomp$0,
+        unit = undeclared[unit$jscomp$0];
+      unit.declared = !0;
+      var creator = unit.creator,
+        totalIds = "",
+        totals = unit.totals;
+      if (null !== totals)
+        for (var i = 0; i < totals.length; i++)
+          totalIds += ',"' + totals[i].toString(16) + '"';
+      emitLedgerChunk(
+        request,
+        unit.id.toString(16) +
+          ":Q" +
+          (null === creator
+            ? "[null,["
+            : '["' + creator.id.toString(16) + '",[') +
+          totalIds.slice(1) +
+          "]]\n"
+      );
+    }
+  }
 }
 function emitLedgerDeltas(request, ledgers, unit, dirtyDeltas) {
   dirtyDeltas.forEach(function (cell, type) {
-    cell = serializeNumber(cell.state);
-    var declarations = ledgers.declarations;
-    null === declarations && (ledgers.declarations = declarations = new Map());
-    var id = declarations.get(type);
-    void 0 === id &&
-      ((id = request.nextChunkId++),
-      declarations.set(type, id),
-      emitLedgerChunk(request, id.toString(16) + ":K" + type.kind + "\n"));
-    type = [id.toString(16), cell];
+    switch (cell.kind) {
+      case 0:
+        cell = 1;
+        break;
+      case 1:
+        cell = serializeNumber(cell.state);
+        break;
+      case 2:
+      case 3:
+        cell = cell.state;
+        if (null === cell) return;
+        cell = serializeNumber(cell);
+        break;
+      default:
+        var entries = [];
+        cell.state.forEach(function (entry) {
+          entries.push(serializeLedgerEntry(entry));
+        });
+        cell = entries;
+    }
+    type = [ensureLedgerDeclared(request, ledgers, type).toString(16), cell];
     emitLedgerChunk(
       request,
       unit.id.toString(16) + ":Z" + stringify(type) + "\n"
@@ -2342,14 +2823,23 @@ function emitUnitReferences(request, unit, pending) {
       (references = references.slice(1));
   emitLedgerChunk(request, unit.id.toString(16) + ":F[" + references + "]\n");
 }
-function emitModelChunk(request, id, json) {
+function pushModelChunk(request, id, json) {
   id = id.toString(16) + ":" + json + "\n";
-  id = stringToChunk(id);
-  request.completedRegularChunks.push(id);
+  request.completedRegularChunks.push(textEncoder.encode(id));
+  return id;
 }
 function emitTypedArrayChunk(request, id, tag, typedArray, debug) {
-  if (TaintRegistryByteLengths.has(typedArray.byteLength)) {
-    var tainted = TaintRegistryValues.get(
+  typedArray = new Uint8Array(
+    typedArray.buffer,
+    typedArray.byteOffset,
+    typedArray.byteLength
+  );
+  var copied = !1;
+  null !== request.tee && ((typedArray = typedArray.slice()), (copied = !0));
+  if (
+    TaintRegistryByteLengths.has(typedArray.byteLength) &&
+    (copied || (typedArray = typedArray.slice()),
+    (copied = TaintRegistryValues.get(
       String.fromCharCode.apply(
         String,
         new Uint8Array(
@@ -2358,40 +2848,44 @@ function emitTypedArrayChunk(request, id, tag, typedArray, debug) {
           typedArray.byteLength
         )
       )
-    );
-    void 0 !== tainted && throwTaintViolation(tainted.message);
-  }
+    )),
+    void 0 !== copied)
+  )
+    throw Error(copied.message);
   debug ? request.pendingDebugChunks++ : request.pendingChunks++;
   a: {
-    debug = new Uint8Array(
-      typedArray.buffer,
-      typedArray.byteOffset,
-      typedArray.byteLength
-    );
-    if (2048 < typedArray.byteLength) {
+    debug = typedArray;
+    copied = new Uint8Array(debug.buffer, debug.byteOffset, debug.byteLength);
+    if (2048 < debug.byteLength) {
       if (
-        0 !== typedArray.byteOffset ||
-        typedArray.byteLength !== typedArray.buffer.byteLength ||
-        typedArray.buffer.resizable
+        0 !== debug.byteOffset ||
+        debug.byteLength !== debug.buffer.byteLength ||
+        debug.buffer.resizable
       ) {
-        typedArray = debug.slice();
+        debug = copied.slice();
         break a;
       }
       if (!supportsArrayBufferDetached) {
-        typedArray = debug.slice();
+        debug = copied.slice();
         break a;
       }
     }
-    typedArray = debug;
+    debug = copied;
   }
-  debug = typedArray.byteLength;
-  id = id.toString(16) + ":" + tag + debug.toString(16) + ",";
-  id = stringToChunk(id);
+  copied = debug.byteLength;
+  copied = id.toString(16) + ":" + tag + copied.toString(16) + ",";
+  copied = textEncoder.encode(copied);
+  request.completedRegularChunkPairs++;
   request.completedRegularChunks.push(
     NEXT_TWO_CHUNKS_ARE_ATOMIC,
-    id,
-    typedArray
+    copied,
+    debug
   );
+  debug = request.tee;
+  request = request.teeDispatcher;
+  null !== debug &&
+    null !== request &&
+    request.y(debug, id, tag.charCodeAt(0), typedArray);
 }
 function emitTextChunk(request, id, text, debug) {
   if (null === byteLengthOfChunk)
@@ -2399,64 +2893,101 @@ function emitTextChunk(request, id, text, debug) {
       "Existence of byteLengthOfChunk should have already been checked. This is a bug in React."
     );
   debug ? request.pendingDebugChunks++ : request.pendingChunks++;
-  text = stringToChunk(text);
-  debug = text.byteLength;
-  id = id.toString(16) + ":T" + debug.toString(16) + ",";
-  id = stringToChunk(id);
-  request.completedRegularChunks.push(NEXT_TWO_CHUNKS_ARE_ATOMIC, id, text);
+  debug = textEncoder.encode(text);
+  var binaryLength = debug.byteLength;
+  binaryLength = id.toString(16) + ":T" + binaryLength.toString(16) + ",";
+  binaryLength = textEncoder.encode(binaryLength);
+  request.completedRegularChunkPairs++;
+  request.completedRegularChunks.push(
+    NEXT_TWO_CHUNKS_ARE_ATOMIC,
+    binaryLength,
+    debug
+  );
+  debug = request.tee;
+  request = request.teeDispatcher;
+  null !== debug && null !== request && request.t(debug, id, text);
 }
-function emitChunk(request, task, value) {
+function emitChunk(request, task, value, byValue) {
   var id = task.id;
-  "string" === typeof value && null !== byteLengthOfChunk
-    ? ((task = TaintRegistryValues.get(value)),
-      void 0 !== task && throwTaintViolation(task.message),
-      emitTextChunk(request, id, value, !1))
-    : "object" === typeof value &&
-        null !== value &&
-        value.$$typeof === SERVER_REFERENCE_TAG
-      ? ((task = stringify(serializeServerReference(request, value))),
-        emitModelChunk(request, id, task))
-      : value instanceof ArrayBuffer
-        ? emitTypedArrayChunk(request, id, "A", new Uint8Array(value), !1)
-        : value instanceof Int8Array
-          ? emitTypedArrayChunk(request, id, "O", value, !1)
-          : value instanceof Uint8Array
-            ? emitTypedArrayChunk(request, id, "o", value, !1)
-            : value instanceof Uint8ClampedArray
-              ? emitTypedArrayChunk(request, id, "U", value, !1)
-              : value instanceof Int16Array
-                ? emitTypedArrayChunk(request, id, "S", value, !1)
-                : value instanceof Uint16Array
-                  ? emitTypedArrayChunk(request, id, "s", value, !1)
-                  : value instanceof Int32Array
-                    ? emitTypedArrayChunk(request, id, "L", value, !1)
-                    : value instanceof Uint32Array
-                      ? emitTypedArrayChunk(request, id, "l", value, !1)
-                      : value instanceof Float32Array
-                        ? emitTypedArrayChunk(request, id, "G", value, !1)
-                        : value instanceof Float64Array
-                          ? emitTypedArrayChunk(request, id, "g", value, !1)
-                          : value instanceof BigInt64Array
-                            ? emitTypedArrayChunk(request, id, "M", value, !1)
-                            : value instanceof BigUint64Array
-                              ? emitTypedArrayChunk(request, id, "m", value, !1)
-                              : value instanceof DataView
-                                ? emitTypedArrayChunk(
-                                    request,
-                                    id,
-                                    "V",
-                                    value,
-                                    !1
-                                  )
-                                : ((id = resolveModel(
-                                    request,
-                                    task,
-                                    { "": value },
-                                    "",
-                                    value
-                                  )),
-                                  (id = stringify(id)),
-                                  emitModelChunk(request, task.id, id));
+  if ("string" === typeof value && null !== byteLengthOfChunk)
+    throwIfTaintedValue(value), emitTextChunk(request, id, value, !1);
+  else if (
+    "object" === typeof value &&
+    null !== value &&
+    value.$$typeof === SERVER_REFERENCE_TAG
+  )
+    (task = stringify(serializeServerReference(request, value))),
+      teeWireRow(request, pushModelChunk(request, id, task));
+  else if (value instanceof ArrayBuffer)
+    emitTypedArrayChunk(request, id, "A", new Uint8Array(value), !1);
+  else if (value instanceof Int8Array)
+    emitTypedArrayChunk(request, id, "O", value, !1);
+  else if (value instanceof Uint8Array)
+    emitTypedArrayChunk(request, id, "o", value, !1);
+  else if (value instanceof Uint8ClampedArray)
+    emitTypedArrayChunk(request, id, "U", value, !1);
+  else if (value instanceof Int16Array)
+    emitTypedArrayChunk(request, id, "S", value, !1);
+  else if (value instanceof Uint16Array)
+    emitTypedArrayChunk(request, id, "s", value, !1);
+  else if (value instanceof Int32Array)
+    emitTypedArrayChunk(request, id, "L", value, !1);
+  else if (value instanceof Uint32Array)
+    emitTypedArrayChunk(request, id, "l", value, !1);
+  else if (value instanceof Float32Array)
+    emitTypedArrayChunk(request, id, "G", value, !1);
+  else if (value instanceof Float64Array)
+    emitTypedArrayChunk(request, id, "g", value, !1);
+  else if (value instanceof BigInt64Array)
+    emitTypedArrayChunk(request, id, "M", value, !1);
+  else if (value instanceof BigUint64Array)
+    emitTypedArrayChunk(request, id, "m", value, !1);
+  else if (value instanceof DataView)
+    emitTypedArrayChunk(request, id, "V", value, !1);
+  else {
+    id = request.tee;
+    var teeDispatcher = request.teeDispatcher;
+    if (null !== id && null !== teeDispatcher && byValue)
+      if (((byValue = teeDispatcher.b(id, task.id)), null === byValue))
+        emitModelRowForWire(request, task, value);
+      else {
+        var prevRowTee = rowTee,
+          prevRowTeeDispatcher = rowTeeDispatcher,
+          prevTeeValue = teeValue;
+        rowTee = id;
+        rowTeeDispatcher = teeDispatcher;
+        try {
+          var resolved = resolveModel(request, task, { "": value }, "", value);
+          var teeRowValue = teeValue;
+          teeRowValue === NEEDS_DECODE &&
+            (teeRowValue = teeDispatcher.d(id, { "": resolved }, "", resolved));
+          var json = stringify(resolved);
+        } catch (x) {
+          throw (teeDispatcher.a(id, byValue), x);
+        } finally {
+          (rowTee = prevRowTee),
+            (rowTeeDispatcher = prevRowTeeDispatcher),
+            (teeValue = prevTeeValue);
+        }
+        teeDispatcher.f(id, byValue, teeRowValue);
+        pushModelChunk(request, task.id, json);
+      }
+    else emitModelRowForWire(request, task, value);
+  }
+}
+function emitModelRowForWire(request, task, value) {
+  if (null !== rowTee) {
+    var prevRowTee = rowTee;
+    rowTee = null;
+    try {
+      emitModelRowForWire(request, task, value);
+    } finally {
+      rowTee = prevRowTee;
+    }
+  } else
+    (value = resolveModel(request, task, { "": value }, "", value)),
+      (value = stringify(value)),
+      teeWireRow(request, pushModelChunk(request, task.id, value));
 }
 function erroredTask(request, task, error) {
   task.status = 4;
@@ -2503,10 +3034,10 @@ function retryTaskWithRequest(request, task) {
         task.id,
         serializeByValueID(task.id)
       ),
-        emitChunk(request, task, resolvedModel);
+        emitChunk(request, task, resolvedModel, !0);
     else {
       var json = stringify(resolvedModel);
-      emitModelChunk(request, task.id, json);
+      teeWireRow(request, pushModelChunk(request, task.id, json));
     }
     task.status = 1;
     request.abortableTasks.delete(task);
@@ -2543,10 +3074,13 @@ function retryTaskWithRequest(request, task) {
 function tryStreamTaskWithRequest(request, task) {
   var parentSerializedSize = serializedSize;
   try {
-    emitChunk(request, task, task.model);
+    emitChunk(request, task, task.model, !1);
   } finally {
     serializedSize = parentSerializedSize;
   }
+}
+function performWork(request) {
+  runWithRequest(request, performWorkWithRequest, void 0);
 }
 function performWorkWithRequest(request) {
   try {
@@ -2560,55 +3094,75 @@ function performWorkWithRequest(request) {
     logRecoverableError(request, error, null), fatalError(request, error);
   }
 }
-function completeWork(request$jscomp$1) {
-  var ledgers = request$jscomp$1.ledgers;
-  if (null !== ledgers && null !== ledgers.declarations) {
-    for (
-      var dirtyUnits = ledgers.dirtyUnits, i = 0;
-      i < dirtyUnits.length;
-      i++
-    ) {
-      var unit = dirtyUnits[i],
-        request = request$jscomp$1;
-      if (!unit.declared) {
-        for (
-          var undeclared = [unit], ancestor = unit.creator;
-          null !== ancestor && !ancestor.declared;
-
-        )
-          undeclared.push(ancestor), (ancestor = ancestor.creator);
-        for (ancestor = undeclared.length - 1; 0 <= ancestor; ancestor--) {
-          var request$jscomp$0 = request,
-            unit$jscomp$0 = undeclared[ancestor];
-          unit$jscomp$0.declared = !0;
-          var creator = unit$jscomp$0.creator,
-            totalIds = "",
-            totals = unit$jscomp$0.totals;
-          if (null !== totals)
-            for (var i$jscomp$0 = 0; i$jscomp$0 < totals.length; i$jscomp$0++)
-              totalIds += ',"' + totals[i$jscomp$0].toString(16) + '"';
-          emitLedgerChunk(
-            request$jscomp$0,
-            unit$jscomp$0.id.toString(16) +
-              ":Q" +
-              (null === creator
-                ? "[null,["
-                : '["' + creator.id.toString(16) + '",[') +
-              totalIds.slice(1) +
-              "]]\n"
-          );
+function completeWork(request) {
+  a: {
+    var ledgers = request.ledgers;
+    if (null !== ledgers && null !== ledgers.declarations) {
+      var forwardedTotals = ledgers.forwardedTotals;
+      if (null !== forwardedTotals) {
+        for (var pending = 0, i = 0; i < forwardedTotals.length; i++) {
+          var forwarded = forwardedTotals[i],
+            source = forwarded.source,
+            reduced = readLedgerTotal(source),
+            carrier = forwarded.carrier,
+            emitted = forwarded.emitted;
+          switch (reduced.kind) {
+            case 0:
+              reduced.state &&
+                accumulateLedgerEntry(emitted, !0) &&
+                writeLedgerEntry(carrier, source.type, !0);
+              break;
+            case 1:
+              accumulateLedgerEntry(emitted, reduced.state) &&
+                writeLedgerEntry(carrier, source.type, reduced.state);
+              break;
+            case 2:
+            case 3:
+              reduced = reduced.state;
+              null !== reduced &&
+                accumulateLedgerEntry(emitted, reduced) &&
+                writeLedgerEntry(carrier, source.type, reduced);
+              break;
+            default:
+              emitted = source.entries;
+              null === emitted &&
+                (source.entries = emitted = Array.from(reduced.state));
+              for (
+                reduced = forwarded.emittedEntries;
+                reduced < emitted.length;
+                reduced++
+              )
+                writeLedgerEntry(carrier, source.type, emitted[reduced]);
+              forwarded.emittedEntries = emitted.length;
+          }
+          null !== forwarded.source.graph &&
+            (forwardedTotals[pending++] = forwarded);
         }
+        forwardedTotals.length = pending;
+        0 === pending && (ledgers.forwardedTotals = null);
       }
-      request = unit.dirtyDeltas;
-      null !== request &&
-        (emitLedgerDeltas(request$jscomp$1, ledgers, unit, request),
-        (unit.dirtyDeltas = null));
-      request = unit.dirtyReferences;
-      null !== request &&
-        (emitUnitReferences(request$jscomp$1, unit, request),
-        (unit.dirtyReferences = null));
+      forwardedTotals = ledgers.dirtyUnits;
+      try {
+        for (pending = 0; pending < forwardedTotals.length; pending++) {
+          var unit = forwardedTotals[pending];
+          declareUnit(request, unit);
+          var dirtyDeltas = unit.dirtyDeltas;
+          null !== dirtyDeltas &&
+            (emitLedgerDeltas(request, ledgers, unit, dirtyDeltas),
+            (unit.dirtyDeltas = null));
+          var dirtyReferences = unit.dirtyReferences;
+          null !== dirtyReferences &&
+            (emitUnitReferences(request, unit, dirtyReferences),
+            (unit.dirtyReferences = null));
+        }
+      } catch (error) {
+        forwardedTotals.length = 0;
+        logRecoverableError(request, error, null);
+        fatalError(request, error);
+        break a;
+      }
+      forwardedTotals.length = 0;
     }
-    dirtyUnits.length = 0;
   }
 }
 function abortTask(task) {
@@ -2617,8 +3171,9 @@ function abortTask(task) {
 function finishAbortedTask(task, request, errorId) {
   3 === task.status &&
     ((errorId = serializeByValueID(errorId)),
-    (task = encodeReferenceChunk(request, task.id, errorId)),
-    request.completedErrorChunks.push(task));
+    (task = encodeReferenceRow(task.id, errorId)),
+    request.completedErrorChunks.push(textEncoder.encode(task)),
+    teeWireRow(request, task));
 }
 function haltTask(task) {
   0 === task.status && (task.status = 3);
@@ -2627,6 +3182,7 @@ function finishHaltedTask(task, request) {
   3 === task.status && request.pendingChunks--;
 }
 function flushCompletedChunks(request) {
+  closeTeeIfComplete(request);
   var destination = request.destination;
   if (null !== destination) {
     currentView = new Uint8Array(2048);
@@ -2656,6 +3212,7 @@ function flushCompletedChunks(request) {
           if (i + 2 >= regularChunks.length)
             throw Error(formatProdErrorMessage(601));
           request.pendingChunks -= 2;
+          request.completedRegularChunkPairs--;
           writeChunk(destination, regularChunks[i + 1]);
           importsChunks = writeChunkAndReturn(
             destination,
@@ -2701,21 +3258,43 @@ function flushCompletedChunks(request) {
 function startWork(request) {
   request.flushScheduled = null !== request.destination;
   scheduleMicrotask(function () {
-    runWithRequest(request, performWorkWithRequest, void 0);
+    return runInRequestContext(request, performFirstPass);
   });
   scheduleWork(function () {
     10 === request.status && (request.status = 11);
   });
 }
+function performFirstPass(request) {
+  var rootUnit = request.rootUnit;
+  if (null !== rootUnit) {
+    var prevUnit = currentUnit;
+    currentUnit = rootUnit;
+    try {
+      performWork(request);
+    } finally {
+      currentUnit = prevUnit;
+    }
+  } else performWork(request);
+}
+function runInRequestContext(request, callback) {
+  var requestContext = request.requestContext;
+  null !== requestContext
+    ? requestContext(callback, request)
+    : callback(request);
+}
 function enqueueFlush(request) {
+  closeTeeIfComplete(request);
   !1 === request.flushScheduled &&
     0 === request.pingedTasks.length &&
     null !== request.destination &&
     ((request.flushScheduled = !0),
     scheduleWork(function () {
-      request.flushScheduled = !1;
-      flushCompletedChunks(request);
+      return runInRequestContext(request, performScheduledFlush);
     }));
+}
+function performScheduledFlush(request) {
+  request.flushScheduled = !1;
+  flushCompletedChunks(request);
 }
 function callOnAllReadyIfReady(request) {
   0 === request.abortableTasks.size &&
@@ -2811,9 +3390,9 @@ function abort(request, reason) {
         onAllReady();
         flushCompletedChunks(request);
       }
-    } catch (error$38) {
-      logRecoverableError(request, error$38, null),
-        fatalError(request, error$38);
+    } catch (error$45) {
+      logRecoverableError(request, error$45, null),
+        fatalError(request, error$45);
     }
 }
 function resolveServerReference(bundlerConfig, id) {
@@ -3676,12 +4255,12 @@ function parseReadableStream(response, reference, type) {
               (previousBlockedChunk = chunk));
         } else {
           chunk = previousBlockedChunk;
-          var chunk$41 = new ReactPromise("pending", null, null);
-          chunk$41.then(enqueue, flightController.error);
-          previousBlockedChunk = chunk$41;
+          var chunk$48 = new ReactPromise("pending", null, null);
+          chunk$48.then(enqueue, flightController.error);
+          previousBlockedChunk = chunk$48;
           chunk.then(function () {
-            previousBlockedChunk === chunk$41 && (previousBlockedChunk = null);
-            resolveModelChunk(response, chunk$41, json, -1);
+            previousBlockedChunk === chunk$48 && (previousBlockedChunk = null);
+            resolveModelChunk(response, chunk$48, json, -1);
           });
         }
       },

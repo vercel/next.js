@@ -44,6 +44,7 @@ allowBuilds:
 blockExoticSubdeps: true
 minimumReleaseAge: 2880 # 48 hrs
 minimumReleaseAgeExclude:
+  - '@cnc-tools/storm-sdk'
   - '@mswjs/interceptors@0.42.6'
   - '@next/*'
   - '@turbo/*'
@@ -79,10 +80,10 @@ overrides:
   '@types/react-dom': 19.2.4
   '@types/retry': 0.12.0
   jest-snapshot: 30.0.0-alpha.6
-  react: 'npm:react@19.3.0-canary-89d7b2b4-20261123'
-  react-dom: 'npm:react-dom@19.3.0-canary-89d7b2b4-20261123'
-  react-is: 'npm:react-is@19.3.0-canary-89d7b2b4-20261123'
-  scheduler: 'npm:scheduler@0.28.0-canary-89d7b2b4-20261123'
+  react: '19.3.0-canary-a1612768-20261130'
+  react-dom: '19.3.0-canary-a1612768-20261130'
+  react-is: '19.3.0-canary-a1612768-20261130'
+  scheduler: '0.28.0-canary-a1612768-20261130'
 
 packageExtensions:
   # alex requires supports-color from its CLI but does not declare it. v9 is ESM-only.
@@ -94,6 +95,8 @@ packageExtensions:
       '@babel/plugin-proposal-private-methods': ^7.18.6
 
 patchedDependencies:
+  # Node 20.9 can't load TS 7's extensionless ESM bin. Use the JS entry it imports.
+  typescript@7.0.2: patches/typescript@7.0.2.patch
   webpack-sources@3.2.3: patches/webpack-sources@3.2.3.patch
   stacktrace-parser@0.1.10: patches/stacktrace-parser@0.1.10.patch
   taskr@1.1.0: patches/taskr@1.1.0.patch

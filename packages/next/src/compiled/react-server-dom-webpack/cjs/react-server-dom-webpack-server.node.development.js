@@ -554,6 +554,17 @@
       stackTraceCache.set(error, existing);
       return existing;
     }
+    function captureRequestContext(request) {
+      return "function" === typeof async_hooks.AsyncLocalStorage.snapshot
+        ? requestStorage.run(request, function () {
+            return async_hooks.AsyncLocalStorage.snapshot();
+          })
+        : requestStorage.run(request, function () {
+            return async_hooks.AsyncResource.bind(function (callback, req) {
+              return callback(req);
+            });
+          });
+    }
     function createTemporaryReference(temporaryReferences, id) {
       var reference = Object.defineProperties(
         function () {
@@ -1038,7 +1049,7 @@
                 env,
                 "Unknown Value: React could not send it from the server."
               ]));
-            request.completedDebugChunks.push(":W" + args + "\n");
+            queueDebugRow(request, ":W" + args + "\n");
           }
           return originalMethod.apply(this, arguments);
         };
@@ -1147,6 +1158,7 @@
       this.completedHintChunks = [];
       this.completedRegularChunks = [];
       this.completedErrorChunks = [];
+      this.completedRegularChunkPairs = 0;
       this.writtenSymbols = new Map();
       this.writtenClientReferences = new Map();
       this.writtenServerReferences = new Map();
@@ -1161,8 +1173,10 @@
       this.onError = void 0 === onError ? defaultErrorHandler : onError;
       this.onAllReady = onAllReady;
       this.onFatalError = onFatalError;
+      this.teeDispatcher = this.tee = this.requestContext = null;
       this.pendingDebugChunks = 0;
       this.completedDebugChunks = [];
+      this.completedDebugChunkPairs = 0;
       this.debugDestination = null;
       this.environmentName =
         void 0 === environmentName
@@ -2320,10 +2334,10 @@
         ((request.flushScheduled = null !== request.destination),
         request.type === PRERENDER || request.status === OPENING
           ? scheduleMicrotask(function () {
-              return performWork(request);
+              return runInRequestContext(request, performWork);
             })
           : setImmediate(function () {
-              return performWork(request);
+              return runInRequestContext(request, performWork);
             }));
     }
     function createTask(
@@ -2493,9 +2507,12 @@
             ? "$-Infinity"
             : "$NaN";
     }
-    function encodeReferenceChunk(request, id, reference) {
-      request = stringify(reference);
-      return id.toString(16) + ":" + request + "\n";
+    function serializeRowHeader(tag, id) {
+      return id.toString(16) + ":" + tag;
+    }
+    function encodeReferenceRow(id, reference) {
+      reference = stringify(reference);
+      return id.toString(16) + ":" + reference + "\n";
     }
     function serializeClientReference(
       request,
@@ -2519,8 +2536,9 @@
           ),
           json = stringifyImportMetadata(request, clientReferenceMetadata, !1);
         request.pendingChunks++;
-        var importId = request.nextChunkId++;
-        emitImportChunk(request, importId, json, !1);
+        var importId = request.nextChunkId++,
+          row = serializeRowHeader("I", importId) + json + "\n";
+        queueImportRow(request, row);
         writtenClientReferences.set(clientReferenceKey, importId);
         return parent[0] === REACT_ELEMENT_TYPE && "1" === parentPropertyName
           ? serializeLazyID(importId)
@@ -2557,8 +2575,9 @@
           ),
           json = stringifyImportMetadata(request, clientReferenceMetadata, !0);
         request.pendingDebugChunks++;
-        var importId = request.nextChunkId++;
-        emitImportChunk(request, importId, json, !0);
+        var importId = request.nextChunkId++,
+          row = serializeRowHeader("I", importId) + json + "\n";
+        queueDebugRow(request, row);
         return parent[0] === REACT_ELEMENT_TYPE && "1" === parentPropertyName
           ? serializeLazyID(importId)
           : serializeByValueID(importId);
@@ -2754,9 +2773,7 @@
       request.pendingChunks++;
       existing = request.nextChunkId++;
       var json = stringify(escapeStringValue(value));
-      request.completedImportChunks.push(
-        existing.toString(16) + ":" + json + "\n"
-      );
+      queueImportRow(request, existing.toString(16) + ":" + json + "\n");
       request = serializeByValueID(existing);
       writtenStrings.set(value, request);
       return request;
@@ -3158,7 +3175,10 @@
           );
         request.pendingChunks++;
         _writtenObjects = request.nextChunkId++;
-        emitSymbolChunk(request, _writtenObjects, elementEntry);
+        queueImportRow(
+          request,
+          encodeReferenceRow(_writtenObjects, "$S" + elementEntry)
+        );
         task.set(value, _writtenObjects);
         return serializeByValueID(_writtenObjects);
       }
@@ -3231,6 +3251,12 @@
         (name.errors = serializeByValueID(error)));
       return "$Z" + outlineModel(request, name).toString(16);
     }
+    function queueImportRow(request, row) {
+      request.completedImportChunks.push(row);
+    }
+    function queueDebugRow(request, row) {
+      request.completedDebugChunks.push(row);
+    }
     function emitErrorChunk(request, id, digest, error, debug, owner) {
       var name = "Error",
         env = (0, request.environmentName)(),
@@ -3282,9 +3308,9 @@
       };
       null !== causeReference && (digest.cause = causeReference);
       null !== errorsReference && (digest.errors = errorsReference);
-      id = id.toString(16) + ":E" + stringify(digest) + "\n";
+      id = serializeRowHeader("E", id) + stringify(digest) + "\n";
       debug
-        ? request.completedDebugChunks.push(id)
+        ? queueDebugRow(request, id)
         : request.completedErrorChunks.push(id);
     }
     function importMetadataReplacer(key, value) {
@@ -3372,33 +3398,31 @@
       }
       return JSCompiler_inline_result;
     }
-    function emitImportChunk(request, id, json, debug) {
-      id = id.toString(16) + ":I" + json + "\n";
-      debug
-        ? request.completedDebugChunks.push(id)
-        : request.completedImportChunks.push(id);
-    }
-    function emitSymbolChunk(request, id, name) {
-      id = encodeReferenceChunk(request, id, "$S" + name);
-      request.completedImportChunks.push(id);
+    function pushModelChunk(request, id, json) {
+      id = id.toString(16) + ":" + json + "\n";
+      request.completedRegularChunks.push(id);
+      return id;
     }
     function emitDebugHaltChunk(request, id) {
-      id = id.toString(16) + ":\n";
-      request.completedDebugChunks.push(id);
+      queueDebugRow(request, id.toString(16) + ":\n");
     }
     function emitDebugChunk(request, id, debugInfo) {
       var json = serializeDebugModel(request, 500, debugInfo);
       null !== request.debugDestination
         ? '"' === json[0] && "$" === json[1]
-          ? ((id = id.toString(16) + ":D" + json + "\n"),
+          ? ((id = serializeRowHeader("D", id) + json + "\n"),
             request.completedRegularChunks.push(id))
           : ((debugInfo = request.nextChunkId++),
             (json = debugInfo.toString(16) + ":" + json + "\n"),
             request.pendingDebugChunks++,
-            request.completedDebugChunks.push(json),
-            (id = id.toString(16) + ':D"$' + debugInfo.toString(16) + '"\n'),
+            queueDebugRow(request, json),
+            (id =
+              serializeRowHeader("D", id) +
+              '"$' +
+              debugInfo.toString(16) +
+              '"\n'),
             request.completedRegularChunks.push(id))
-        : ((id = id.toString(16) + ":D" + json + "\n"),
+        : ((id = serializeRowHeader("D", id) + json + "\n"),
           request.completedRegularChunks.push(id));
     }
     function outlineComponentInfo(request, componentInfo) {
@@ -3454,8 +3478,7 @@
       null != owner && (name.owner = owner);
       void 0 !== value && (name.value = value);
       value = serializeDebugModel(request, objectLimit, name);
-      id = id.toString(16) + ":J" + value + "\n";
-      request.completedDebugChunks.push(id);
+      queueDebugRow(request, id.toString(16) + ":J" + value + "\n");
     }
     function serializeIONode(request, ioNode, promiseRef) {
       var existingRef = request.writtenDebugObjects.get(ioNode);
@@ -3538,6 +3561,11 @@
       return promiseRef;
     }
     function emitTypedArrayChunk(request, id, tag, typedArray, debug) {
+      typedArray = new Uint8Array(
+        typedArray.buffer,
+        typedArray.byteOffset,
+        typedArray.byteLength
+      );
       debug ? request.pendingDebugChunks++ : request.pendingChunks++;
       a: {
         var view = new Uint8Array(
@@ -3568,16 +3596,13 @@
       }
       view = typedArray.byteLength;
       id = id.toString(16) + ":" + tag + view.toString(16) + ",";
+      tag = typedArray;
       debug
-        ? request.completedDebugChunks.push(
-            NEXT_TWO_CHUNKS_ARE_ATOMIC,
-            id,
-            typedArray
-          )
+        ? request.completedDebugChunks.push(NEXT_TWO_CHUNKS_ARE_ATOMIC, id, tag)
         : request.completedRegularChunks.push(
             NEXT_TWO_CHUNKS_ARE_ATOMIC,
             id,
-            typedArray
+            tag
           );
     }
     function emitTextChunk(request, id, text, debug) {
@@ -3933,7 +3958,7 @@
         if (void 0 !== ref) return ref;
         ref = Function.prototype.toString.call(value);
         key = value.name;
-        key =
+        ref =
           "$E" +
           ("string" === typeof key
             ? "Object.defineProperty(" +
@@ -3943,10 +3968,9 @@
               "})"
             : "(" + ref + ")");
         request.pendingDebugChunks++;
-        ref = request.nextChunkId++;
-        key = encodeReferenceChunk(request, ref, key);
-        request.completedDebugChunks.push(key);
-        request = serializeByValueID(ref);
+        key = request.nextChunkId++;
+        queueDebugRow(request, encodeReferenceRow(key, ref));
+        request = serializeByValueID(key);
         counter.set(value, request);
         return request;
       }
@@ -3956,7 +3980,7 @@
         value = value.description;
         request.pendingChunks++;
         counter = request.nextChunkId++;
-        emitSymbolChunk(request, counter, value);
+        queueImportRow(request, encodeReferenceRow(counter, "$S" + value));
         return serializeByValueID(counter);
       }
       return "bigint" === typeof value
@@ -4027,8 +4051,7 @@
       } finally {
         debugModelRoot = prevModelRoot;
       }
-      id = id.toString(16) + ":" + json + "\n";
-      request.completedDebugChunks.push(id);
+      queueDebugRow(request, id.toString(16) + ":" + json + "\n");
     }
     function outlineDebugModel(request, counter, model) {
       var id = request.nextChunkId++;
@@ -4038,7 +4061,7 @@
     }
     function emitTimeOriginChunk(request, timeOrigin) {
       request.pendingDebugChunks++;
-      request.completedDebugChunks.push(":N" + timeOrigin + "\n");
+      queueDebugRow(request, ":N" + timeOrigin + "\n");
     }
     function forwardDebugInfo(request$jscomp$0, task, debugInfo) {
       for (var id = task.id, i = 0; i < debugInfo.length; i++) {
@@ -4171,10 +4194,14 @@
         ? ((timestamp = request.nextChunkId++),
           (json = timestamp.toString(16) + ":" + json + "\n"),
           request.pendingDebugChunks++,
-          request.completedDebugChunks.push(json),
-          (id = id.toString(16) + ':D"$' + timestamp.toString(16) + '"\n'),
+          queueDebugRow(request, json),
+          (id =
+            serializeRowHeader("D", id) +
+            '"$' +
+            timestamp.toString(16) +
+            '"\n'),
           request.completedRegularChunks.push(id))
-        : ((id = id.toString(16) + ":D" + json + "\n"),
+        : ((id = serializeRowHeader("D", id) + json + "\n"),
           request.completedRegularChunks.push(id));
     }
     function advanceTaskTime(request, task, timestamp) {
@@ -4241,12 +4268,7 @@
                                       value
                                     )),
                                     (value = stringify(value)),
-                                    (task =
-                                      task.id.toString(16) +
-                                      ":" +
-                                      value +
-                                      "\n"),
-                                    request.completedRegularChunks.push(task));
+                                    pushModelChunk(request, task.id, value));
     }
     function erroredTask(request, task, error) {
       task.timed && markOperationEndTime(request, task, performance.now());
@@ -4290,11 +4312,10 @@
             task.id,
             serializeByValueID(task.id)
           ),
-            emitChunk(request, task, resolvedModel);
+            emitChunk(request, task, resolvedModel, !0);
         else {
-          var json = stringify(resolvedModel),
-            processedChunk = task.id.toString(16) + ":" + json + "\n";
-          request.completedRegularChunks.push(processedChunk);
+          var json = stringify(resolvedModel);
+          pushModelChunk(request, task.id, json);
         }
         task.status = COMPLETED;
         request.abortableTasks.delete(task);
@@ -4338,7 +4359,7 @@
       canEmitDebugInfo = !1;
       var parentSerializedSize = serializedSize;
       try {
-        emitChunk(request, task, task.model);
+        emitChunk(request, task, task.model, !1);
       } finally {
         (serializedSize = parentSerializedSize),
           (canEmitDebugInfo = prevCanEmitDebugInfo);
@@ -4367,7 +4388,7 @@
         (forwardDebugInfoFromAbortedTask(request, task),
         task.timed && markOperationEndTime(request, task, request.abortTime),
         (errorId = serializeByValueID(errorId)),
-        (task = encodeReferenceChunk(request, task.id, errorId)),
+        (task = encodeReferenceRow(task.id, errorId)),
         request.completedErrorChunks.push(task));
     }
     function haltTask(task) {
@@ -4551,15 +4572,26 @@
     }
     function startWork(request) {
       request.flushScheduled = null !== request.destination;
-      scheduleMicrotask(function () {
-        var rootUnit = request.rootUnit;
+      var rootUnit = request.rootUnit;
+      request.requestContext =
         null !== rootUnit
-          ? unitStorage.run(rootUnit, performWork, request)
-          : requestStorage.run(request, performWork, request);
+          ? captureUnitContext(rootUnit)
+          : captureRequestContext(request);
+      scheduleMicrotask(function () {
+        return runInRequestContext(request, performFirstPass);
       });
       setImmediate(function () {
         request.status === OPENING && (request.status = 11);
       });
+    }
+    function performFirstPass(request) {
+      performWork(request);
+    }
+    function runInRequestContext(request, callback) {
+      var requestContext = request.requestContext;
+      null !== requestContext
+        ? requestContext(callback, request)
+        : callback(request);
     }
     function enqueueFlush(request) {
       !1 !== request.flushScheduled ||
@@ -4567,9 +4599,12 @@
         (null === request.destination && null === request.debugDestination) ||
         ((request.flushScheduled = !0),
         setImmediate(function () {
-          request.flushScheduled = !1;
-          flushCompletedChunks(request);
+          return runInRequestContext(request, performScheduledFlush);
         }));
+    }
+    function performScheduledFlush(request) {
+      request.flushScheduled = !1;
+      flushCompletedChunks(request);
     }
     function callOnAllReadyIfReady(request) {
       0 === request.abortableTasks.size &&
@@ -6839,7 +6874,7 @@
       PRERENDER = 21,
       NEXT_TWO_CHUNKS_ARE_ATOMIC = Symbol(),
       currentRequest = null,
-      unitStorage = requestStorage,
+      captureUnitContext = captureRequestContext,
       canEmitDebugInfo = !1,
       serializedSize = 0,
       MAX_ROW_SIZE = 3200,

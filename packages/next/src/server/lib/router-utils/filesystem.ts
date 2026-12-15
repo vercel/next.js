@@ -40,6 +40,7 @@ import { pathHasPrefix } from '../../../shared/lib/router/utils/path-has-prefix'
 import { normalizeLocalePath } from '../../../shared/lib/i18n/normalize-locale-path'
 import { removePathPrefix } from '../../../shared/lib/router/utils/remove-path-prefix'
 import { getMiddlewareRouteMatcher } from '../../../shared/lib/router/utils/middleware-route-matcher'
+import { getGoProxyMatcher } from '../native-proxy-matcher'
 import { PageNotFoundError } from '../../../shared/lib/utils'
 import {
   APP_PATH_ROUTES_MANIFEST,
@@ -204,22 +205,22 @@ export async function setupFsCheck(opts: {
   config: NextConfigRuntime
 }) {
   const getItemsLru = !opts.dev
-    ? new LRUCache<FsOutput | typeof notFound>(FS_LRU_MAX_SIZE, function length(
-        value,
-        key
-      ) {
-        const size = FS_LRU_ENTRY_OVERHEAD + key.length
-        if (value === notFound) {
-          // Negative cache entries only retain their key.
-          return size
+    ? new LRUCache<FsOutput | typeof notFound>(
+        FS_LRU_MAX_SIZE,
+        function length(value, key) {
+          const size = FS_LRU_ENTRY_OVERHEAD + key.length
+          if (value === notFound) {
+            // Negative cache entries only retain their key.
+            return size
+          }
+          return (
+            size +
+            (value.fsPath || '').length +
+            value.itemPath.length +
+            value.type.length
+          )
         }
-        return (
-          size +
-          (value.fsPath || '').length +
-          value.itemPath.length +
-          value.type.length
-        )
-      })
+      )
     : undefined
 
   // routes that have _next/data endpoints (SSG/SSP)
@@ -551,7 +552,11 @@ export async function setupFsCheck(opts: {
         middlewareManifest.middleware?.['/']?.matchers
       )
     } else if (functionsConfigManifest?.functions['/_middleware']) {
-      middlewareMatcher = getMiddlewareRouteMatcher(
+      const getMatcher =
+        functionsConfigManifest.functions['/_middleware'].runtime === 'go'
+          ? getGoProxyMatcher
+          : getMiddlewareRouteMatcher
+      middlewareMatcher = getMatcher(
         functionsConfigManifest.functions['/_middleware'].matchers ?? [
           { regexp: '.*', originalSource: '/:path*' },
         ]

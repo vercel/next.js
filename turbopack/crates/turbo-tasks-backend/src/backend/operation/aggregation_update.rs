@@ -101,7 +101,7 @@ use crate::{
                 EdgeSide, EdgeTransition, FollowerCountChange, apply_follower_delta,
                 edge_balance_side, edge_write_side, follower_delta, net_debt,
             },
-            invalidate::make_task_dirty_internal,
+            invalidate::{TasksToSchedule, make_task_dirty_without_scheduling},
         },
         storage_schema::{ActivenessAccessors, TaskStorageAccessors},
     },
@@ -353,6 +353,8 @@ pub fn get_aggregation_number(task: &TaskGuard<'_>) -> u32 {
         .unwrap_or_default()
 }
 
+/// Input for computing how a task's dirty/clean state change affects the aggregated counters of
+/// its upper nodes.
 #[derive(Debug)]
 pub struct ComputeDirtyAndCleanUpdate {
     pub old_dirty_container_count: i32,
@@ -365,6 +367,7 @@ pub struct ComputeDirtyAndCleanUpdate {
     pub new_current_session_self_clean: bool,
 }
 
+/// The computed delta to propagate to the upper nodes in the aggregation tree.
 pub struct ComputeDirtyAndCleanUpdateResult {
     pub dirty_count_update: i32,
     pub current_session_clean_update: i32,
@@ -426,6 +429,8 @@ impl ComputeDirtyAndCleanUpdateResult {
     }
 }
 
+/// Payload of [`AggregationUpdateJob::InnerOfUppersHasNewFollowers`]: notifies the upper nodes
+/// `upper_ids` that one of their inner tasks has the new followers `new_follower_ids`.
 #[derive(Clone, Debug)]
 pub struct InnerOfUppersHasNewFollowersJob {
     pub upper_ids: TaskIdVec,
@@ -438,6 +443,8 @@ impl From<InnerOfUppersHasNewFollowersJob> for AggregationUpdateJob {
     }
 }
 
+/// Payload of [`AggregationUpdateJob::InnerOfUppersLostFollowers`]: notifies the upper nodes
+/// `upper_ids` that one of their inner tasks has lost the followers `lost_follower_ids`.
 #[derive(Clone, Debug)]
 pub struct InnerOfUppersLostFollowersJob {
     pub upper_ids: TaskIdVec,
@@ -450,6 +457,8 @@ impl From<InnerOfUppersLostFollowersJob> for AggregationUpdateJob {
     }
 }
 
+/// Payload of [`AggregationUpdateJob::AggregatedDataUpdate`]: propagates an aggregated data
+/// update to the upper nodes `upper_ids`.
 #[derive(Clone, Debug)]
 pub struct AggregatedDataUpdateJob {
     pub upper_ids: TaskIdVec,
@@ -1212,6 +1221,8 @@ type TestHook = Box<dyn FnOnce(&mut ExecuteContext<'_>) + Send>;
 /// Jobs are processed by priority: `jobs`, aggregation number updates, balancing, edge removals,
 /// optimizations, finding dirty tasks and scheduling them. Work that a job generates is again
 /// processed by this priority, so e.g. the data update of a removal runs before the next removal.
+/// Tasks that jobs invalidate (collectibles dependents) are only handed to the scheduler after the
+/// queue is drained, see `invalidated_tasks`.
 ///
 /// Edge removals (`InnerOf{Upper,Uppers}LostFollower(s)`) wait in `removal_jobs` until all
 /// additions and balancing in the queue are done. When the same edge, or a task reachable through
@@ -1237,6 +1248,13 @@ pub struct AggregationUpdateQueue {
     /// `MAX_OPTIMIZATIONS_PER_QUEUE`.
     optimizations_executed: usize,
     scheduled_tasks: FxHashMap<TaskId, TaskPriority>,
+    /// Tasks this queue invalidated (e.g. collectibles dependents), with their scheduling
+    /// priorities. They are already marked as scheduled, but are only handed to the scheduler
+    /// after the queue is drained, so the queue does not schedule them before it propagates their
+    /// dirty state to the aggregating uppers. [`Self::execute`] schedules them, while
+    /// [`Self::execute_without_scheduling`] returns them to the caller. Activation scheduling
+    /// (`find_and_schedule`) is unchanged.
+    invalidated_tasks: TasksToSchedule,
     /// One-shot interleaving at the unlocked boundary after the debt precheck and before the inner
     /// write. Per-queue (not global), and absent from production builds.
     #[cfg(test)]
@@ -1262,6 +1280,7 @@ impl AggregationUpdateQueue {
             optimize_queue: FxRingSet::default(),
             optimizations_executed: 0,
             scheduled_tasks: FxHashMap::default(),
+            invalidated_tasks: TasksToSchedule::new(),
             #[cfg(test)]
             before_inner_write: None,
             #[cfg(test)]
@@ -1309,6 +1328,7 @@ impl AggregationUpdateQueue {
             optimizations_executed: _,
             done_aggregation_number_updates: _,
             scheduled_tasks,
+            invalidated_tasks,
             #[cfg(test)]
                 before_inner_write: _,
             #[cfg(test)]
@@ -1323,6 +1343,7 @@ impl AggregationUpdateQueue {
             && balance_queue.is_empty()
             && optimize_queue.is_empty()
             && scheduled_tasks.is_empty()
+            && invalidated_tasks.is_empty()
     }
 
     /// Pushes a job to the queue.
@@ -1551,6 +1572,11 @@ impl AggregationUpdateQueue {
                 self.optimize_queue.is_empty(),
                 "a queue built with `new_without_optimizations` must never hold optimize jobs"
             );
+            // Removals can invalidate collectibles dependents. Their dirty state has been
+            // propagated, and they are already marked as scheduled, so hand them to the scheduler
+            // instead of dropping them.
+            self.schedule_invalidated_tasks(ctx);
+            debug_assert!(self.invalidated_tasks.is_empty());
             balance_queue
                 .into_iter()
                 .map(|job| (job.upper_id, job.task_id))
@@ -1844,14 +1870,21 @@ impl AggregationUpdateQueue {
                         // execution hasn't read these collectibles yet and will see the new ones
                         // when it does, so it must be made dirty but not stale.
                         let make_stale = !task.outdated_collectibles_dependencies_contains(&target);
-                        make_task_dirty_internal(
+                        // The queue hands the task to the scheduler only after it is drained,
+                        // when its dirty state has reached the aggregating uppers.
+                        if let Some(parent_priority) = make_task_dirty_without_scheduling(
                             &mut task,
                             make_stale,
                             #[cfg(feature = "task_dirty_cause")]
                             TaskDirtyCause::CollectiblesChange { collectible_type },
                             self,
                             ctx,
-                        );
+                        ) {
+                            self.invalidated_tasks.push((
+                                task_id,
+                                ctx.schedule_task_priority(&task, parent_priority),
+                            ));
+                        }
                     }
                 }
                 AggregationUpdateJob::AdjustParentCount { task_ids, delta } => {
@@ -3690,8 +3723,26 @@ impl AggregationUpdateQueue {
 }
 
 impl AggregationUpdateQueue {
+    /// Drains the queue, then schedules the tasks it invalidated.
     pub fn execute(&mut self, ctx: &mut ExecuteContext<'_>) {
         abort_on_aggregation_panic(|| while !self.process(ctx) {});
+        self.schedule_invalidated_tasks(ctx);
+    }
+
+    /// Drains the queue like [`Self::execute`], but returns its invalidated tasks instead of
+    /// scheduling them. They are already marked as scheduled, so the caller must schedule them.
+    /// Use this to schedule them in one batch with other tasks, after all their dirty state has
+    /// been propagated. Activation scheduling is unaffected.
+    #[must_use]
+    pub fn execute_without_scheduling(&mut self, ctx: &mut ExecuteContext<'_>) -> TasksToSchedule {
+        abort_on_aggregation_panic(|| while !self.process(ctx) {});
+        take(&mut self.invalidated_tasks)
+    }
+
+    fn schedule_invalidated_tasks(&mut self, ctx: &mut ExecuteContext<'_>) {
+        if !self.invalidated_tasks.is_empty() {
+            ctx.schedule_tasks(&take(&mut self.invalidated_tasks));
+        }
     }
 }
 
@@ -6144,6 +6195,52 @@ mod deferred_removal_tests {
         tt.backend().verify_aggregation_edges();
     }
 
+    /// A collectibles dependent that the queue invalidates is held back until the queue is
+    /// drained, so it can't start while the queue still propagates dirty state.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn collectibles_invalidation_is_scheduled_after_drain() {
+        let tt = setup_with_data(&[(1, UPPER), (2, INNER), (READER, 0)], false);
+        emit(&tt, 2);
+        run(&tt, [add(1, 2)]);
+        add_reader(&tt, 1);
+        {
+            // Only active tasks are scheduled when they are invalidated.
+            let mut ctx = ExecuteContext::new(&tt);
+            let mut reader = ctx.task(id(READER), TaskDataCategory::All);
+            reader.set_active_count(1);
+        }
+
+        let mut ctx = ExecuteContext::new(&tt);
+        let mut queue = AggregationUpdateQueue::new_without_optimizations();
+        queue.extend([remove(1, 2)]);
+        let mut held_back = false;
+        while !queue.process(&mut ctx) {
+            if queue
+                .invalidated_tasks
+                .iter()
+                .any(|&(task_id, _)| task_id == id(READER))
+            {
+                held_back = true;
+                assert!(
+                    !queue.is_empty(),
+                    "held back tasks keep the queue non-empty"
+                );
+            }
+        }
+        assert!(held_back, "the reader must be held back during the drain");
+        let to_schedule = queue.execute_without_scheduling(&mut ctx);
+        assert_eq!(
+            to_schedule
+                .iter()
+                .map(|&(task_id, _)| task_id)
+                .collect::<Vec<_>>(),
+            vec![id(READER)]
+        );
+        assert!(queue.is_empty());
+        drop(ctx);
+        assert!(reader_is_dirty(&tt), "the reader must be invalidated");
+    }
+
     /// A removal is only processed when no job, aggregation number update or balancing is pending.
     #[tokio::test(flavor = "multi_thread")]
     async fn removal_waits_for_jobs_and_balance() {
@@ -6409,5 +6506,183 @@ mod overtake_benchmark {
         queue.extend((0..EDGES).map(|i| add(1, i + 2)));
         queue.execute(&mut ctx);
         eprintln!("replace_work {:#?}", queue.stats);
+    }
+}
+
+/// Tests of partially strongly consistent reads: an eventually consistent read of the output of an
+/// aggregating task waits until the aggregated subgraph of the task is clean.
+#[cfg(test)]
+mod partially_consistent_read_tests {
+    use std::time::Duration;
+
+    use turbo_tasks::{
+        RawVc, ReadOutcome, ReadOutputOptions, TaskExecutionReason, TaskPriority, TurboTasks,
+        event::{EventDescription, EventListener},
+    };
+
+    use super::{
+        AggregationUpdateQueue, LEAF_NUMBER,
+        follower_debt_tests::{INNER, UPPER, add, id, run, setup_with_data},
+    };
+    use crate::{
+        backend::{
+            TaskDataCategory, TurboTasksBackend,
+            operation::ExecuteContext,
+            storage_schema::{ActivenessAccessors, TaskStorageAccessors},
+        },
+        data::{Dirtyness, InProgressState, OutputValue},
+    };
+
+    /// The aggregating task that is read.
+    const READ: u32 = 1;
+    /// An inner task of `READ`.
+    const CHILD: u32 = 2;
+    /// The task the output of `READ` points to.
+    const OUTPUT: u32 = 50;
+
+    fn set_dirty(tt: &TurboTasks<TurboTasksBackend>, task: u32, dirty: bool) {
+        let mut ctx = ExecuteContext::new(tt);
+        let job = {
+            let mut task = ctx.task(id(task), TaskDataCategory::All);
+            task.update_dirty_state(dirty.then_some(Dirtyness::Dirty {
+                parent_priority: TaskPriority::leaf(),
+                #[cfg(feature = "task_dirty_cause")]
+                cause: turbo_tasks::TaskDirtyCause::InitialDirty,
+            }))
+        };
+        if let Some(job) = job {
+            let mut queue = AggregationUpdateQueue::new_without_optimizations();
+            queue.push(job);
+            queue.execute(&mut ctx);
+        }
+    }
+
+    fn set_output(tt: &TurboTasks<TurboTasksBackend>, task: u32) {
+        let mut ctx = ExecuteContext::new(tt);
+        let mut task = ctx.task(id(task), TaskDataCategory::All);
+        let _ = task.set_output(OutputValue::Output(id(OUTPUT)));
+    }
+
+    /// Adds an `ActivenessState` to `task`, so a read that waits for it doesn't schedule anything.
+    fn make_active(tt: &TurboTasks<TurboTasksBackend>, task: u32) {
+        let mut ctx = ExecuteContext::new(tt);
+        let mut task_guard = ctx.task(id(task), TaskDataCategory::All);
+        let _ = task_guard.activeness_state_mut_or_insert(id(task));
+    }
+
+    fn has_activeness_state(tt: &TurboTasks<TurboTasksBackend>, task: u32) -> bool {
+        let mut ctx = ExecuteContext::new(tt);
+        let task = ctx.task(id(task), TaskDataCategory::All);
+        task.get_activeness_state().is_some()
+    }
+
+    fn is_active_until_clean(tt: &TurboTasks<TurboTasksBackend>, task: u32) -> bool {
+        let mut ctx = ExecuteContext::new(tt);
+        let task = ctx.task(id(task), TaskDataCategory::All);
+        task.is_active_until_clean()
+    }
+
+    /// Marks `task` as already scheduled, so activating its subgraph doesn't schedule it again.
+    /// The tasks of these tests have no task type and can't be executed.
+    fn mark_scheduled(tt: &TurboTasks<TurboTasksBackend>, task: u32) {
+        let mut ctx = ExecuteContext::new(tt);
+        let mut task = ctx.task(id(task), TaskDataCategory::All);
+        let _ = task.set_in_progress(InProgressState::new_scheduled(
+            TaskExecutionReason::Invalidated,
+            EventDescription::new(|| || "test task".to_string()),
+        ));
+    }
+
+    fn read(tt: &TurboTasks<TurboTasksBackend>, task: u32) -> ReadOutcome<RawVc> {
+        tt.backend()
+            .try_read_task_output(id(task), None, ReadOutputOptions::default(), tt)
+            .unwrap()
+    }
+
+    fn expect_value(outcome: ReadOutcome<RawVc>) {
+        let ReadOutcome::Value(vc) = outcome else {
+            panic!("expected the read to return the output");
+        };
+        assert_eq!(vc, RawVc::task_output(id(OUTPUT)));
+    }
+
+    fn expect_waiting(outcome: ReadOutcome<RawVc>) -> EventListener {
+        match outcome {
+            ReadOutcome::InProgress(listener) => listener,
+            ReadOutcome::Value(_) => {
+                panic!("expected the read to wait, but it returned the output")
+            }
+            ReadOutcome::Scheduled(_) => panic!("expected the read to wait, but it was scheduled"),
+        }
+    }
+
+    /// `READ` (aggregating) with the inner task `CHILD`. Both have no in-progress state.
+    fn setup(read_aggregation_number: u32) -> std::sync::Arc<TurboTasks<TurboTasksBackend>> {
+        let tt = setup_with_data(
+            &[(READ, read_aggregation_number), (CHILD, INNER), (OUTPUT, 0)],
+            false,
+        );
+        run(&tt, [add(READ, CHILD)]);
+        set_output(&tt, READ);
+        tt
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waits_for_dirty_inner_subgraph() {
+        let tt = setup(UPPER);
+        make_active(&tt, READ);
+        mark_scheduled(&tt, CHILD);
+        set_dirty(&tt, CHILD, true);
+
+        let listener = expect_waiting(read(&tt, READ));
+
+        set_dirty(&tt, CHILD, false);
+        tokio::time::timeout(Duration::from_secs(10), listener)
+            .await
+            .expect("the read is notified when the subgraph becomes clean");
+        expect_value(read(&tt, READ));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waits_for_dirty_task_itself() {
+        let tt = setup(UPPER);
+        make_active(&tt, READ);
+        set_dirty(&tt, READ, true);
+
+        let listener = expect_waiting(read(&tt, READ));
+
+        set_dirty(&tt, READ, false);
+        tokio::time::timeout(Duration::from_secs(10), listener)
+            .await
+            .expect("the read is notified when the task becomes clean");
+        expect_value(read(&tt, READ));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clean_aggregating_task_returns_output() {
+        let tt = setup(UPPER);
+        expect_value(read(&tt, READ));
+        assert!(!has_activeness_state(&tt, READ));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn leaf_task_stays_eventually_consistent() {
+        let tt = setup(LEAF_NUMBER - 1);
+        set_dirty(&tt, READ, true);
+        expect_value(read(&tt, READ));
+        assert!(!has_activeness_state(&tt, READ));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn inactive_dirty_subgraph_is_activated() {
+        let tt = setup(UPPER);
+        mark_scheduled(&tt, CHILD);
+        set_dirty(&tt, CHILD, true);
+        assert!(!has_activeness_state(&tt, READ));
+
+        let _listener = expect_waiting(read(&tt, READ));
+
+        // Like a strongly consistent read, the read keeps the subgraph active until it's clean.
+        assert!(is_active_until_clean(&tt, READ));
     }
 }

@@ -1,3 +1,10 @@
+//! Preparation of aggregation numbers before connecting new children.
+//!
+//! [`prepare_new_children`] computes the parent's future aggregation number from the number of
+//! children being added, and enqueues an update when its distance needs to grow. When the parent
+//! stays a leaf node, it also enqueues updates that raise the children's aggregation numbers above
+//! the parent's.
+
 use std::{cmp::max, num::NonZeroU32};
 
 use rustc_hash::FxHashSet;
@@ -12,6 +19,8 @@ use crate::backend::{
 
 const AGGREGATION_NUMBER_BUFFER_SPACE: u32 = 3;
 
+/// Enqueues the aggregation number updates for connecting `new_children` to the parent, and returns
+/// the parent's future aggregation number.
 pub fn prepare_new_children(
     parent_task_id: TaskId,
     parent_task: &mut TaskGuard<'_>,

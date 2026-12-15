@@ -1,0 +1,6 @@
+{
+  "runtime": "Browser",
+  "runtimeType": "Development",
+  "environment": "Browser",
+  "productionChunking": true
+}

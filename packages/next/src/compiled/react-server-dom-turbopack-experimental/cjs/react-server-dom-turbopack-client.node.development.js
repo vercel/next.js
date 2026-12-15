@@ -29,6 +29,33 @@
         }
       }
     }
+    function prepareDestinationForModule(moduleLoading, nonce, metadata) {
+      metadata = metadata[1];
+      if (null !== moduleLoading)
+        for (var i = 0; i < metadata.length; i++) {
+          var chunk = metadata[i];
+          var JSCompiler_inline_result = moduleLoading.crossOrigin;
+          var JSCompiler_temp_const = ReactDOMSharedInternals.d,
+            JSCompiler_temp_const$jscomp$0 = JSCompiler_temp_const.X;
+          JSCompiler_inline_result =
+            "string" === typeof JSCompiler_inline_result
+              ? "use-credentials" === JSCompiler_inline_result
+                ? JSCompiler_inline_result
+                : ""
+              : void 0;
+          JSCompiler_temp_const$jscomp$0.call(
+            JSCompiler_temp_const,
+            moduleLoading.prefix +
+              ("string" === typeof chunk ? chunk : chunk[0]),
+            {
+              crossOrigin: JSCompiler_inline_result,
+              integrity: void 0,
+              fetchPriority: void 0,
+              nonce: nonce
+            }
+          );
+        }
+    }
     function resolveClientReference(bundlerConfig, metadata) {
       if (bundlerConfig) {
         var moduleExports = bundlerConfig[metadata[0]];
@@ -123,34 +150,48 @@
       if (hasOwnProperty.call(moduleExports, metadata[2]))
         return moduleExports[metadata[2]];
     }
-    function prepareDestinationWithChunks(
-      moduleLoading,
-      chunks,
-      nonce$jscomp$0
-    ) {
-      if (null !== moduleLoading)
-        for (var i = 0; i < chunks.length; i++) {
-          var chunk = chunks[i],
-            nonce = nonce$jscomp$0,
-            JSCompiler_temp_const = ReactDOMSharedInternals.d,
-            JSCompiler_temp_const$jscomp$0 = JSCompiler_temp_const.X;
-          chunk =
-            moduleLoading.prefix +
-            ("string" === typeof chunk ? chunk : chunk[0]);
-          var JSCompiler_inline_result = moduleLoading.crossOrigin;
-          JSCompiler_inline_result =
-            "string" === typeof JSCompiler_inline_result
-              ? "use-credentials" === JSCompiler_inline_result
-                ? JSCompiler_inline_result
-                : ""
-              : void 0;
-          JSCompiler_temp_const$jscomp$0.call(JSCompiler_temp_const, chunk, {
-            crossOrigin: JSCompiler_inline_result,
-            integrity: void 0,
-            fetchPriority: void 0,
-            nonce: nonce
-          });
-        }
+    function dispatchHint(code, model) {
+      var dispatcher = ReactDOMSharedInternals.d;
+      switch (code) {
+        case "D":
+          dispatcher.D(model);
+          break;
+        case "C":
+          "string" === typeof model
+            ? dispatcher.C(model)
+            : dispatcher.C(model[0], model[1]);
+          break;
+        case "L":
+          code = model[0];
+          var as = model[1];
+          3 === model.length
+            ? dispatcher.L(code, as, model[2])
+            : dispatcher.L(code, as);
+          break;
+        case "m":
+          "string" === typeof model
+            ? dispatcher.m(model)
+            : dispatcher.m(model[0], model[1]);
+          break;
+        case "X":
+          "string" === typeof model
+            ? dispatcher.X(model)
+            : dispatcher.X(model[0], model[1]);
+          break;
+        case "S":
+          "string" === typeof model
+            ? dispatcher.S(model)
+            : dispatcher.S(
+                model[0],
+                0 === model[1] ? void 0 : model[1],
+                3 === model.length ? model[2] : void 0
+              );
+          break;
+        case "M":
+          "string" === typeof model
+            ? dispatcher.M(model)
+            : dispatcher.M(model[0], model[1]);
+      }
     }
     function getIteratorFn(maybeIterable) {
       if (null === maybeIterable || "object" !== typeof maybeIterable)
@@ -1733,6 +1774,125 @@
           );
       }
     }
+    function createLedgerCell(type) {
+      switch (type.kind) {
+        case 0:
+          return { kind: 0, state: !1 };
+        case 1:
+          return { kind: 1, state: 0 };
+        case 2:
+          return { kind: 2, state: null };
+        case 3:
+          return { kind: 3, state: null };
+        default:
+          return { kind: 4, state: new Set() };
+      }
+    }
+    function readLedgerTotal(total) {
+      var graph = total.graph;
+      if (null !== graph) {
+        var dirty = graph.dirtyUnits;
+        if (null !== dirty) {
+          graph.totals.forEach(function (record) {
+            updateLedgerTotal(record, dirty);
+          });
+          for (var unit = dirty; null !== unit; ) {
+            var next = unit.nextDirty;
+            unit.isQueued = !1;
+            unit.nextDirty = null;
+            unit.newEntries = null;
+            unit = next;
+          }
+          graph.dirtyUnits = null;
+        }
+      }
+      unit = total.cell;
+      null === unit &&
+        ((total.cell = unit = createLedgerCell(total.type)),
+        (total.visitedUnits = new WeakSet()),
+        updateLedgerTotal(total, null));
+      null !== graph &&
+        (graph.closed
+          ? ((total.graph = null), (total.visitedUnits = null))
+          : graph.isTracking || (graph.isTracking = !0));
+      return unit;
+    }
+    function updateLedgerTotal(total, dirty) {
+      var acc = total.cell,
+        visitedUnits = total.visitedUnits;
+      if (null !== acc && null !== visitedUnits) {
+        for (var type = total.type, queue = []; null !== dirty; )
+          visitedUnits.has(dirty) && queue.push(dirty),
+            (dirty = dirty.nextDirty);
+        dirty = queue.length;
+        for (
+          var pendingCaptureUnits = total.pendingCaptureUnits, i = 0;
+          i < pendingCaptureUnits.length;
+          i++
+        ) {
+          var unit = pendingCaptureUnits[i];
+          visitedUnits.has(unit) || (visitedUnits.add(unit), queue.push(unit));
+        }
+        i = function (entry) {
+          var accumulated = acc.state,
+            log = total.entries;
+          null === log
+            ? accumulated.add(entry)
+            : accumulated.has(entry) ||
+              (accumulated.add(entry), log.push(entry));
+        };
+        for (unit = 0; unit < queue.length; unit++) {
+          var _unit = queue[unit],
+            cells = _unit.cells;
+          cells = null === cells ? void 0 : cells.get(type);
+          if (void 0 !== cells)
+            switch (acc.kind) {
+              case 0:
+                acc.state = acc.state || cells.state;
+                break;
+              case 1:
+                acc.state = (acc.state | cells.state) >>> 0;
+                break;
+              case 2:
+                cells = cells.state;
+                var previous = acc.state;
+                null !== cells &&
+                  (null === previous || cells < previous) &&
+                  (acc.state = cells);
+                break;
+              case 3:
+                cells = cells.state;
+                previous = acc.state;
+                null !== cells &&
+                  (null === previous || cells > previous) &&
+                  (acc.state = cells);
+                break;
+              case 4:
+                unit < dirty
+                  ? ((cells = _unit.newEntries),
+                    (cells = null === cells ? void 0 : cells.get(type)),
+                    void 0 !== cells && cells.forEach(i))
+                  : cells.state.forEach(i);
+            }
+          cells = _unit.references;
+          if (null !== cells)
+            for (previous = 0; previous < cells.length; previous++) {
+              var target = cells[previous];
+              visitedUnits.has(target) ||
+                (visitedUnits.add(target), queue.push(target));
+            }
+          _unit = _unit.children;
+          if (null !== _unit)
+            for (cells = 0; cells < _unit.length; cells++)
+              (previous = _unit[cells]),
+                (target = previous.capturedLedgers),
+                (null !== target && -1 !== target.indexOf(type)) ||
+                  visitedUnits.has(previous) ||
+                  (visitedUnits.add(previous), queue.push(previous));
+        }
+        pendingCaptureUnits.length = 0;
+      }
+    }
     function prepareStackTrace(error, structuredStackTrace) {
       error = (error.name || "Error") + ": " + (error.message || "");
       for (var i = 0; i < structuredStackTrace.length; i++)
@@ -1769,6 +1929,9 @@
           break;
         case "resolved_module":
           initializeModuleChunk(chunk);
+          break;
+        case "resolved_ledger":
+          initializeLedgerChunk(chunk);
       }
       switch (chunk.status) {
         case "fulfilled":
@@ -1786,12 +1949,15 @@
       weakResponse = unwrapWeakResponse(weakResponse);
       return getChunk(weakResponse, 0);
     }
-    function createPendingChunk(response) {
+    function retainPendingChunk(response) {
       0 === response._pendingChunks++ &&
         ((response._weakResponse.response = response),
         null !== response._pendingInitialRender &&
           (clearTimeout(response._pendingInitialRender),
           (response._pendingInitialRender = null)));
+    }
+    function createPendingChunk(response) {
+      retainPendingChunk(response);
       return new ReactPromise("pending", null, null);
     }
     function releasePendingChunk(response, chunk) {
@@ -1808,6 +1974,9 @@
       chunk.status = "halted";
       chunk.value = null;
       chunk.reason = null;
+    }
+    function createBlockedChunk() {
+      return new ReactPromise("blocked", null, null);
     }
     function filterDebugInfo(response, value) {
       if (null !== response._debugEndTime) {
@@ -2122,69 +2291,78 @@
         }
       }
     }
-    function initializeModelChunk(chunk) {
-      var prevHandler = initializingHandler,
-        prevChunk = initializingChunk;
+    function beginChunkInitialization(response, chunk) {
       initializingHandler = null;
-      var resolvedModel = chunk.value,
-        response = chunk.reason[RESPONSE_SYMBOL];
       chunk.status = "blocked";
       chunk.value = null;
       chunk.reason = null;
       initializingChunk = chunk;
       initializeDebugChunk(response, chunk);
+      return chunk;
+    }
+    function completeChunkInitialization(response, cyclicChunk, value) {
+      var handler = initializingHandler;
+      if (null !== handler) {
+        if (handler.errored) {
+          "blocked" === cyclicChunk.status &&
+            triggerErrorOnChunk(response, cyclicChunk, handler.reason);
+          return;
+        }
+        handler.value = value;
+        handler.chunk = cyclicChunk;
+      }
+      var listeners = cyclicChunk.value,
+        rejectListeners = cyclicChunk.reason;
+      cyclicChunk.value = null;
+      cyclicChunk.reason = null;
+      if (null !== listeners) {
+        for (
+          var cyclic = null, deferred = null, i = 0;
+          i < listeners.length;
+          i++
+        ) {
+          var listener = listeners[i];
+          "function" !== typeof listener &&
+          null !== resolveBlockedCycle(cyclicChunk, listener)
+            ? (null === cyclic && (cyclic = []),
+              cyclic.push(listener),
+              null !== rejectListeners &&
+                ((listener = rejectListeners.indexOf(listener)),
+                -1 !== listener && rejectListeners.splice(listener, 1)))
+            : (null === deferred && (deferred = []), deferred.push(listener));
+        }
+        null !== deferred &&
+          ((cyclicChunk.value = deferred),
+          (cyclicChunk.reason = rejectListeners));
+        if (null !== cyclic)
+          for (listeners = 0; listeners < cyclic.length; listeners++)
+            fulfillReference(response, cyclic[listeners], value, cyclicChunk);
+      }
+      "blocked" === cyclicChunk.status &&
+        ((null !== handler && 0 < handler.deps) ||
+          initializeBlockedChunk(response, cyclicChunk, value, null));
+    }
+    function initializeModelChunk(chunk) {
+      var prevHandler = initializingHandler,
+        prevChunk = initializingChunk,
+        resolvedModel = chunk.value,
+        response = chunk.reason[RESPONSE_SYMBOL],
+        cyclicChunk = beginChunkInitialization(response, chunk);
       try {
         var value = parseModel(response, resolvedModel);
-        resolvedModel = initializingHandler;
-        if (null !== resolvedModel) {
-          if (resolvedModel.errored) {
-            "blocked" === chunk.status &&
-              triggerErrorOnChunk(response, chunk, resolvedModel.reason);
-            return;
-          }
-          resolvedModel.value = value;
-          resolvedModel.chunk = chunk;
-        }
-        var listeners = chunk.value,
-          rejectListeners = chunk.reason;
-        chunk.value = null;
-        chunk.reason = null;
-        if (null !== listeners) {
-          for (
-            var cyclic = null, deferred = null, i = 0;
-            i < listeners.length;
-            i++
-          ) {
-            var listener = listeners[i];
-            if (
-              "function" !== typeof listener &&
-              null !== resolveBlockedCycle(chunk, listener)
-            ) {
-              if (
-                (null === cyclic && (cyclic = []),
-                cyclic.push(listener),
-                null !== rejectListeners)
-              ) {
-                var rejectionIdx = rejectListeners.indexOf(listener);
-                -1 !== rejectionIdx && rejectListeners.splice(rejectionIdx, 1);
-              }
-            } else
-              null === deferred && (deferred = []), deferred.push(listener);
-          }
-          null !== deferred &&
-            ((chunk.value = deferred), (chunk.reason = rejectListeners));
-          if (null !== cyclic)
-            for (listeners = 0; listeners < cyclic.length; listeners++)
-              fulfillReference(response, cyclic[listeners], value, chunk);
-        }
-        "blocked" !== chunk.status ||
-          (null !== resolvedModel && 0 < resolvedModel.deps) ||
-          initializeBlockedChunk(response, chunk, value, null);
+        completeChunkInitialization(response, cyclicChunk, value);
       } catch (error) {
         (chunk.status = "rejected"), (chunk.reason = error);
       } finally {
         (initializingHandler = prevHandler), (initializingChunk = prevChunk);
       }
+    }
+    function concatListeners(first, second) {
+      return null === first
+        ? second
+        : null === second
+          ? first
+          : first.concat(second);
     }
     function initializeModuleChunk(chunk) {
       try {
@@ -2196,21 +2374,24 @@
         (chunk.status = "rejected"), (chunk.reason = error);
       }
     }
+    function settleChunkOnClose(response, chunk, id, error) {
+      "pending" === chunk.status
+        ? (null !== response._missingChunks && response._missingChunks.add(id),
+          triggerErrorOnChunk(response, chunk, error))
+        : "pending_weak" === chunk.status
+          ? haltChunk(response, chunk)
+          : "fulfilled" === chunk.status &&
+            null !== chunk.reason &&
+            chunk.reason.error(error);
+    }
     function reportGlobalError(weakResponse, error) {
       if (!hasGCedResponse(weakResponse)) {
         var response = unwrapWeakResponse(weakResponse);
         response._closed = !0;
         response._closedReason = error;
+        resolveLedgerTotalsAtClose(response);
         response._chunks.forEach(function (chunk, id) {
-          "pending" === chunk.status
-            ? (null !== response._missingChunks &&
-                response._missingChunks.add(id),
-              triggerErrorOnChunk(response, chunk, error))
-            : "pending_weak" === chunk.status
-              ? haltChunk(response, chunk)
-              : "fulfilled" === chunk.status &&
-                null !== chunk.reason &&
-                chunk.reason.error(error);
+          settleChunkOnClose(response, chunk, id, error);
         });
         weakResponse = response._debugChannel;
         void 0 !== weakResponse &&
@@ -2290,6 +2471,97 @@
             }));
       Object.freeze(element.props);
     }
+    function beginElement() {
+      null !== initializingHandler &&
+        (initializingHandler = {
+          parent: initializingHandler,
+          chunk: null,
+          value: null,
+          reason: null,
+          deps: 0,
+          errored: !1
+        });
+    }
+    function createElement(
+      response,
+      type,
+      key,
+      props,
+      owner,
+      stack,
+      validated
+    ) {
+      type = {
+        $$typeof: REACT_ELEMENT_TYPE,
+        type: type,
+        key: key,
+        props: props,
+        _owner: void 0 === owner ? null : owner
+      };
+      Object.defineProperty(type, "ref", {
+        enumerable: !1,
+        get: nullRefGetter
+      });
+      type._store = {};
+      Object.defineProperty(type._store, "validated", {
+        configurable: !1,
+        enumerable: !1,
+        writable: !0,
+        value: validated
+      });
+      Object.defineProperty(type, "_debugInfo", {
+        configurable: !1,
+        enumerable: !1,
+        writable: !0,
+        value: null
+      });
+      Object.defineProperty(type, "_debugStack", {
+        configurable: !1,
+        enumerable: !1,
+        writable: !0,
+        value: void 0 === stack ? null : stack
+      });
+      Object.defineProperty(type, "_debugTask", {
+        configurable: !1,
+        enumerable: !1,
+        writable: !0,
+        value: null
+      });
+      if (null !== initializingHandler) {
+        key = initializingHandler;
+        initializingHandler = key.parent;
+        if (key.errored)
+          return (
+            (stack = new ReactPromise("rejected", null, key.reason)),
+            initializeElement(response, type, null),
+            (response = {
+              name: getComponentNameFromType(type.type) || "",
+              owner: type._owner
+            }),
+            (response.debugStack = type._debugStack),
+            supportsCreateTask && (response.debugTask = type._debugTask),
+            (stack._debugInfo = [response]),
+            createLazyChunkWrapper(stack, validated)
+          );
+        if (0 < key.deps)
+          return (
+            (stack = createBlockedChunk()),
+            (key.value = type),
+            (key.chunk = stack),
+            (validated = createLazyChunkWrapper(stack, validated)),
+            (response = initializeElement.bind(
+              null,
+              response,
+              type,
+              validated
+            )),
+            stack.then(response, response),
+            validated
+          );
+      }
+      initializeElement(response, type, null);
+      return type;
+    }
     function readChunkAndTransferValidation(store, payload) {
       payload = readChunk(payload);
       if (store.validated && "object" === typeof payload && null !== payload) {
@@ -2360,6 +2632,12 @@
             handler.reason
           );
       }
+    }
+    function isElementFields(parentObject) {
+      return (
+        parentObject === ELEMENT_FIELDS ||
+        parentObject[0] === REACT_ELEMENT_TYPE
+      );
     }
     function fulfillReference(response, reference, value, fulfilledChunk) {
       var handler = reference.handler,
@@ -2456,10 +2734,12 @@
           }
         }
         var mappedValue = map(response, value, parentObject, key);
-        "__proto__" !== key && (parentObject[key] = mappedValue);
+        "__proto__" !== key &&
+          parentObject !== ELEMENT_FIELDS &&
+          (parentObject[key] = mappedValue);
         "" === key && null === handler.value && (handler.value = mappedValue);
         if (
-          parentObject[0] === REACT_ELEMENT_TYPE &&
+          isElementFields(parentObject) &&
           "object" === typeof handler.value &&
           null !== handler.value &&
           handler.value.$$typeof === REACT_ELEMENT_TYPE
@@ -2531,7 +2811,7 @@
           (void 0 !== response._debugChannel &&
             response._debugChannel.hasReadable) ||
           "pending" !== referencedChunk.status ||
-          parentObject[0] !== REACT_ELEMENT_TYPE ||
+          !isElementFields(parentObject) ||
           ("4" !== key && "5" !== key)
         )
       )
@@ -2626,12 +2906,14 @@
             bound,
             response._encodeFormAction
           );
-          "__proto__" !== key && (parentObject[key] = resolvedValue);
+          "__proto__" !== key &&
+            parentObject !== ELEMENT_FIELDS &&
+            (parentObject[key] = resolvedValue);
           "" === key &&
             null === handler.value &&
             (handler.value = resolvedValue);
           if (
-            parentObject[0] === REACT_ELEMENT_TYPE &&
+            isElementFields(parentObject) &&
             "object" === typeof handler.value &&
             null !== handler.value &&
             handler.value.$$typeof === REACT_ELEMENT_TYPE
@@ -2730,7 +3012,7 @@
       reference = getChunk(response, id);
       if (
         response._closed &&
-        parentObject[0] === REACT_ELEMENT_TYPE &&
+        isElementFields(parentObject) &&
         ("4" === key || "5" === key)
       ) {
         var missingChunks = response._missingChunks;
@@ -2853,10 +3135,7 @@
             break;
           }
           response = map(response, id, parentObject, key);
-          if (
-            parentObject[0] !== REACT_ELEMENT_TYPE ||
-            ("4" !== key && "5" !== key)
-          )
+          if (!isElementFields(parentObject) || ("4" !== key && "5" !== key))
             isInitializingDebugInfo ||
               transferReferencedDebugInfo(initializingChunk, reference);
           return response;
@@ -2982,19 +3261,7 @@
     function parseModelString(response, parentObject, key, value) {
       if ("$" === value[0]) {
         if ("$" === value)
-          return (
-            null !== initializingHandler &&
-              "0" === key &&
-              (initializingHandler = {
-                parent: initializingHandler,
-                chunk: null,
-                value: null,
-                reason: null,
-                deps: 0,
-                errored: !1
-              }),
-            REACT_ELEMENT_TYPE
-          );
+          return "0" === key && beginElement(), REACT_ELEMENT_TYPE;
         switch (value[1]) {
           case "$":
             return value.slice(1);
@@ -3027,6 +3294,19 @@
             );
           case "S":
             return Symbol.for(value.slice(2));
+          case "y":
+            response = getResponseLedgers(response).totals.get(
+              parseInt(value.slice(2), 16)
+            );
+            if (void 0 !== response)
+              return (
+                (response = response.chunk),
+                null !== initializingChunk &&
+                  isArrayImpl(initializingChunk._children) &&
+                  initializingChunk._children.push(response),
+                response
+              );
+            return;
           case "h":
             var ref = value.slice(2);
             return getOutlinedModel(
@@ -3220,6 +3500,7 @@
       this._closedReason = null;
       this._allowPartialStream = allowPartialStream;
       this._tempRefs = temporaryReferences;
+      this._readerContext = this._ledgers = null;
       this._timeOrigin = 0;
       this._pendingInitialRender = null;
       this._pendingChunks = 0;
@@ -3364,6 +3645,16 @@
             chunk.then(response, response))
           : addAsyncInfo(chunk, response));
     }
+    function resolveText(response, id, text, streamState) {
+      var chunks = response._chunks,
+        chunk = chunks.get(id);
+      chunk && "pending" !== chunk.status
+        ? chunk.reason.enqueueValue(text)
+        : (chunk && releasePendingChunk(response, chunk),
+          (text = new ReactPromise("fulfilled", text, null)),
+          resolveChunkDebugInfo(response, streamState, text),
+          chunks.set(id, text));
+    }
     function resolveBuffer(response, id, buffer, streamState) {
       var chunks = response._chunks,
         chunk = chunks.get(id);
@@ -3392,21 +3683,30 @@
         response._bundlerConfig,
         clientReferenceMetadata
       );
-      prepareDestinationWithChunks(
-        response._moduleLoading,
-        clientReferenceMetadata[1],
-        response._nonce
-      );
-      if ((model = preloadModule(clientReference))) {
+      model = response._readerContext;
+      null === model
+        ? prepareDestinationForModule(
+            response._moduleLoading,
+            response._nonce,
+            clientReferenceMetadata
+          )
+        : model(
+            prepareDestinationForModule.bind(
+              null,
+              response._moduleLoading,
+              response._nonce,
+              clientReferenceMetadata
+            )
+          );
+      if ((clientReferenceMetadata = preloadModule(clientReference))) {
         if (chunk) {
           releasePendingChunk(response, chunk);
           var blockedChunk = chunk;
           blockedChunk.status = "blocked";
         } else
-          (blockedChunk = new ReactPromise("blocked", null, null)),
-            chunks.set(id, blockedChunk);
+          (blockedChunk = createBlockedChunk()), chunks.set(id, blockedChunk);
         resolveChunkDebugInfo(response, streamState, blockedChunk);
-        model.then(
+        clientReferenceMetadata.then(
           function () {
             return resolveModuleChunk(response, blockedChunk, clientReference);
           },
@@ -3513,8 +3813,8 @@
                   (previousBlockedChunk = chunk));
             } else {
               chunk = previousBlockedChunk;
-              var _chunk4 = createPendingChunk(response);
-              _chunk4.then(
+              var _chunk5 = createPendingChunk(response);
+              _chunk5.then(
                 function (v) {
                   return controller.enqueue(v);
                 },
@@ -3522,11 +3822,11 @@
                   return controller.error(e);
                 }
               );
-              previousBlockedChunk = _chunk4;
+              previousBlockedChunk = _chunk5;
               chunk.then(function () {
-                previousBlockedChunk === _chunk4 &&
+                previousBlockedChunk === _chunk5 &&
                   (previousBlockedChunk = null);
-                resolveModelChunk(response, _chunk4, json);
+                resolveModelChunk(response, _chunk5, json);
               });
             }
           },
@@ -3733,6 +4033,79 @@
       response.name = name;
       response.environmentName = env;
       return response;
+    }
+    function getResponseLedgers(response) {
+      var ledgers = response._ledgers;
+      null === ledgers &&
+        (response._ledgers = ledgers =
+          {
+            totals: new Map(),
+            types: new Map(),
+            units: new Map(),
+            isTracking: !1,
+            dirtyUnits: null,
+            closed: !1
+          });
+      return ledgers;
+    }
+    function resolveLedgerTotalsAtClose(response) {
+      var ledgers = response._ledgers;
+      null !== ledgers &&
+        ((ledgers.closed = !0),
+        ledgers.totals.forEach(function (record) {
+          var chunk = record.chunk;
+          if ("pending" === chunk.status) {
+            releasePendingChunk(response, chunk);
+            var resolveListeners = chunk.value,
+              rejectListeners = chunk.reason;
+            chunk.status = "resolved_ledger";
+            chunk.value = record;
+            chunk.reason = response;
+            null !== resolveListeners
+              ? (initializeLedgerChunk(chunk),
+                wakeChunkIfInitialized(
+                  response,
+                  chunk,
+                  resolveListeners,
+                  rejectListeners
+                ))
+              : null !== record.cell && initializeLedgerChunk(chunk);
+          }
+        }));
+    }
+    function initializeLedgerChunk(chunk) {
+      var response = chunk.reason;
+      var state = readLedgerTotal(chunk.value);
+      state = 4 === state.kind ? new Set(state.state) : state.state;
+      state = null === state ? void 0 : state;
+      chunk.status = "fulfilled";
+      chunk.value = state;
+      chunk.reason = null;
+      null !== response &&
+        (filterDebugInfo(response, chunk),
+        moveDebugInfoFromChunkToInnerValue(chunk, state));
+    }
+    function getOrCreateUnit(ledgers, id) {
+      var unit = ledgers.units.get(id);
+      void 0 === unit &&
+        ((unit = {
+          children: null,
+          capturedLedgers: null,
+          cells: null,
+          references: null,
+          isQueued: !1,
+          nextDirty: null,
+          newEntries: null
+        }),
+        ledgers.units.set(id, unit));
+      return unit;
+    }
+    function markUnitDirty(ledgers, unit) {
+      ledgers.isTracking &&
+        !unit.isQueued &&
+        ((unit.isQueued = !0),
+        (unit.nextDirty = ledgers.dirtyUnits),
+        (ledgers.dirtyUnits = unit));
     }
     function createFakeFunction(
       name,
@@ -4035,18 +4408,18 @@
                 ),
                 (response._blockedConsole = blockedChunk));
         else {
-          var _chunk5 = createPendingChunk(response);
-          _chunk5.then(
+          var _chunk6 = createPendingChunk(response);
+          _chunk6.then(
             function (v) {
               return replayConsoleWithCallStackInDEV(response, v);
             },
             function () {}
           );
-          response._blockedConsole = _chunk5;
+          response._blockedConsole = _chunk6;
           var unblock = function () {
-            response._blockedConsole === _chunk5 &&
+            response._blockedConsole === _chunk6 &&
               (response._blockedConsole = null);
-            resolveModelChunk(response, _chunk5, json);
+            resolveModelChunk(response, _chunk6, json);
           };
           blockedChunk.then(unblock, unblock);
         }
@@ -4890,71 +5263,28 @@
           break;
         case 72:
           id = row[0];
-          streamState = row.slice(1);
-          response = parseModel(response, streamState);
-          streamState = ReactDOMSharedInternals.d;
-          switch (id) {
-            case "D":
-              streamState.D(response);
-              break;
-            case "C":
-              "string" === typeof response
-                ? streamState.C(response)
-                : streamState.C(response[0], response[1]);
-              break;
-            case "L":
-              id = response[0];
-              row = response[1];
-              3 === response.length
-                ? streamState.L(id, row, response[2])
-                : streamState.L(id, row);
-              break;
-            case "m":
-              "string" === typeof response
-                ? streamState.m(response)
-                : streamState.m(response[0], response[1]);
-              break;
-            case "X":
-              "string" === typeof response
-                ? streamState.X(response)
-                : streamState.X(response[0], response[1]);
-              break;
-            case "S":
-              "string" === typeof response
-                ? streamState.S(response)
-                : streamState.S(
-                    response[0],
-                    0 === response[1] ? void 0 : response[1],
-                    3 === response.length ? response[2] : void 0
-                  );
-              break;
-            case "M":
-              "string" === typeof response
-                ? streamState.M(response)
-                : streamState.M(response[0], response[1]);
-          }
+          var model = row.slice(1);
+          model = parseModel(response, model);
+          response = response._readerContext;
+          null === response
+            ? dispatchHint(id, model)
+            : response(dispatchHint.bind(null, id, model));
           break;
         case 69:
-          tag = response._chunks;
-          var chunk = tag.get(id);
+          model = response._chunks;
+          tag = model.get(id);
           row = JSON.parse(row);
           var error = resolveErrorDev(response, row);
           error.digest = row.digest;
-          chunk
-            ? (resolveChunkDebugInfo(response, streamState, chunk),
-              triggerErrorOnChunk(response, chunk, error))
+          tag
+            ? (resolveChunkDebugInfo(response, streamState, tag),
+              triggerErrorOnChunk(response, tag, error))
             : ((row = new ReactPromise("rejected", null, error)),
               resolveChunkDebugInfo(response, streamState, row),
-              tag.set(id, row));
+              model.set(id, row));
           break;
         case 84:
-          tag = response._chunks;
-          (chunk = tag.get(id)) && "pending" !== chunk.status
-            ? chunk.reason.enqueueValue(row)
-            : (chunk && releasePendingChunk(response, chunk),
-              (row = new ReactPromise("fulfilled", row, null)),
-              resolveChunkDebugInfo(response, streamState, row),
-              tag.set(id, row));
+          resolveText(response, id, row, streamState);
           break;
         case 78:
           response._timeOrigin = +row - performance.timeOrigin;
@@ -4966,19 +5296,20 @@
             "halted" !== id.status &&
             "blocked" !== id.status &&
             "resolved_module" !== id.status &&
-            ((streamState = id._debugChunk),
-            (tag = createResolvedModelChunk(response, row)),
-            (tag._debugChunk = streamState),
-            (id._debugChunk = tag),
+            "resolved_ledger" !== id.status &&
+            ((model = id._debugChunk),
+            (streamState = createResolvedModelChunk(response, row)),
+            (streamState._debugChunk = model),
+            (id._debugChunk = streamState),
             initializeDebugChunk(response, id),
-            "blocked" !== tag.status ||
+            "blocked" !== streamState.status ||
               (void 0 !== response._debugChannel &&
                 response._debugChannel.hasReadable) ||
               '"' !== row[0] ||
               "$" !== row[1] ||
-              ((streamState = row.slice(2, row.length - 1).split(":")),
-              (streamState = parseInt(streamState[0], 16)),
-              "pending" === getChunk(response, streamState).status &&
+              ((model = row.slice(2, row.length - 1).split(":")),
+              (model = parseInt(model[0], 16)),
+              "pending" === getChunk(response, model).status &&
                 (id._debugChunk = null)));
           break;
         case 74:
@@ -5006,23 +5337,168 @@
               (response._weakResponse.response = null),
             id.reason.close("" === row ? '"$undefined"' : row));
           break;
+        case 75:
+          a: {
+            switch (row.charCodeAt(0)) {
+              case 48:
+                model = 0;
+                break;
+              case 49:
+                model = 1;
+                break;
+              case 50:
+                model = 2;
+                break;
+              case 51:
+                model = 3;
+                break;
+              case 52:
+                model = 4;
+                break;
+              default:
+                break a;
+            }
+            getResponseLedgers(response).types.set(id, { kind: model });
+          }
+          break;
+        case 89:
+          row = parseInt(row, 16);
+          model = getResponseLedgers(response);
+          row = model.types.get(row);
+          void 0 !== row &&
+            ((response = createPendingChunk(response)),
+            (row = {
+              chunk: response,
+              type: row,
+              pendingCaptureUnits: [],
+              graph: model,
+              cell: null,
+              visitedUnits: null,
+              entries: null
+            }),
+            model.totals.set(id, row),
+            (response.$$typeof = REACT_LEDGER_TOTAL_TYPE),
+            (response.total = row));
+          break;
+        case 81:
+          model = parseModel(response, row);
+          response = getResponseLedgers(response);
+          row = response.units;
+          id = getOrCreateUnit(response, id);
+          streamState = model[0];
+          null !== streamState &&
+            ((row = row.get(parseInt(streamState, 16))),
+            void 0 !== row &&
+              ((streamState = row.children),
+              null === streamState && (row.children = streamState = []),
+              streamState.push(id),
+              markUnitDirty(response, row)));
+          model = model[1];
+          if (0 !== model.length) {
+            row = response.totals;
+            streamState = [];
+            for (tag = 0; tag < model.length; tag++)
+              (error = row.get(parseInt(model[tag], 16))),
+                void 0 !== error &&
+                  (streamState.push(error.type),
+                  error.pendingCaptureUnits.push(id));
+            id.capturedLedgers = streamState;
+          }
+          markUnitDirty(response, id);
+          break;
+        case 90:
+          streamState = parseModel(response, row);
+          response = getResponseLedgers(response);
+          id = response.units.get(id);
+          if (
+            void 0 !== id &&
+            ((row = response.types.get(parseInt(streamState[0], 16))),
+            void 0 !== row)
+          )
+            switch (
+              (markUnitDirty(response, id),
+              (tag = id.cells),
+              null === tag && (id.cells = tag = new Map()),
+              (response = tag.get(row)),
+              void 0 === response &&
+                tag.set(row, (response = createLedgerCell(row))),
+              response.kind)
+            ) {
+              case 0:
+                response.state = !0;
+                break;
+              case 1:
+                response.state = (response.state | streamState[1]) >>> 0;
+                break;
+              case 2:
+                id = streamState[1];
+                model = response.state;
+                if (null === model || id < model) response.state = id;
+                break;
+              case 3:
+                id = streamState[1];
+                model = response.state;
+                if (null === model || id > model) response.state = id;
+                break;
+              default:
+                for (
+                  streamState = streamState[1],
+                    response = response.state,
+                    id.isQueued &&
+                      ((tag = id.newEntries),
+                      null === tag && (id.newEntries = tag = new Map()),
+                      (model = tag.get(row)),
+                      void 0 === model && tag.set(row, (model = []))),
+                    id = 0;
+                  id < streamState.length;
+                  id++
+                )
+                  (row = streamState[id]),
+                    void 0 === model
+                      ? response.add(row)
+                      : response.has(row) ||
+                        (response.add(row), model.push(row));
+            }
+          break;
+        case 70:
+          model = parseModel(response, row);
+          response = getResponseLedgers(response);
+          row = response.units.get(id);
+          if (void 0 !== row)
+            for (
+              markUnitDirty(response, row),
+                id = row.references,
+                null === id && (row.references = id = []),
+                row = 0;
+              row < model.length;
+              row++
+            )
+              (streamState = getOrCreateUnit(
+                response,
+                parseInt(model[row], 16)
+              )),
+                id.push(streamState);
+          break;
         default:
           "" === row
-            ? ((streamState = response._chunks),
-              (row = streamState.get(id)) ||
-                streamState.set(id, (row = createPendingChunk(response))),
+            ? ((model = response._chunks),
+              (row = model.get(id)) ||
+                model.set(id, (row = createPendingChunk(response))),
               ("pending" !== row.status &&
                 "pending_weak" !== row.status &&
                 "blocked" !== row.status) ||
                 haltChunk(response, row))
-            : ((tag = response._chunks),
-              (chunk = tag.get(id))
-                ? (resolveChunkDebugInfo(response, streamState, chunk),
-                  resolveModelChunk(response, chunk, row))
+            : ((model = response._chunks),
+              (tag = model.get(id))
+                ? (resolveChunkDebugInfo(response, streamState, tag),
+                  resolveModelChunk(response, tag, row))
                 : ((row = createResolvedModelChunk(response, row)),
                   resolveChunkDebugInfo(response, streamState, row),
-                  tag.set(id, row)));
+                  model.set(id, row)));
       }
+    }
+    function setReaderContext(weakResponse, runInReaderContext) {
+      unwrapWeakResponse(weakResponse)._readerContext = runInReaderContext;
     }
     function processBinaryChunk(weakResponse, streamState, chunk) {
       if (!hasGCedResponse(weakResponse)) {
@@ -5126,6 +5602,98 @@
         streamState._rowLength = rowLength;
       }
     }
+    function processStringChunk(weakResponse, streamState, chunk) {
+      if (!hasGCedResponse(weakResponse)) {
+        weakResponse = unwrapWeakResponse(weakResponse);
+        var i = 0,
+          rowState = streamState._rowState,
+          rowID = streamState._rowID,
+          rowTag = streamState._rowTag,
+          rowLength = streamState._rowLength,
+          buffer = streamState._buffer,
+          chunkLength = chunk.length;
+        for (
+          incrementChunkDebugInfo(streamState, chunkLength);
+          i < chunkLength;
+
+        ) {
+          var lastIdx = -1;
+          switch (rowState) {
+            case 0:
+              lastIdx = chunk.charCodeAt(i++);
+              58 === lastIdx
+                ? (rowState = 1)
+                : (rowID =
+                    (rowID << 4) |
+                    (96 < lastIdx ? lastIdx - 87 : lastIdx - 48));
+              continue;
+            case 1:
+              rowState = chunk.charCodeAt(i);
+              84 === rowState ||
+              65 === rowState ||
+              79 === rowState ||
+              111 === rowState ||
+              85 === rowState ||
+              83 === rowState ||
+              115 === rowState ||
+              76 === rowState ||
+              108 === rowState ||
+              71 === rowState ||
+              103 === rowState ||
+              77 === rowState ||
+              109 === rowState ||
+              86 === rowState
+                ? ((rowTag = rowState), (rowState = 2), i++)
+                : (64 < rowState && 91 > rowState) ||
+                    114 === rowState ||
+                    120 === rowState
+                  ? ((rowTag = rowState), (rowState = 3), i++)
+                  : ((rowTag = 0), (rowState = 3));
+              continue;
+            case 2:
+              lastIdx = chunk.charCodeAt(i++);
+              44 === lastIdx
+                ? (rowState = 4)
+                : (rowLength =
+                    (rowLength << 4) |
+                    (96 < lastIdx ? lastIdx - 87 : lastIdx - 48));
+              continue;
+            case 3:
+              lastIdx = chunk.indexOf("\n", i);
+              break;
+            case 4:
+              if (84 !== rowTag)
+                throw Error(
+                  "Binary RSC chunks cannot be encoded as strings. This is a bug in the wiring of the React streams."
+                );
+              if (rowLength < chunk.length || chunk.length > 3 * rowLength)
+                throw Error(
+                  "String chunks need to be passed in their original shape. Not split into smaller string chunks. This is a bug in the wiring of the React streams."
+                );
+              lastIdx = chunk.length;
+          }
+          if (-1 < lastIdx) {
+            if (0 < buffer.length)
+              throw Error(
+                "String chunks need to be passed in their original shape. Not split into smaller string chunks. This is a bug in the wiring of the React streams."
+              );
+            i = chunk.slice(i, lastIdx);
+            processFullStringRow(weakResponse, streamState, rowID, rowTag, i);
+            i = lastIdx;
+            3 === rowState && i++;
+            rowLength = rowID = rowTag = rowState = 0;
+            buffer.length = 0;
+          } else if (chunk.length !== i)
+            throw Error(
+              "String chunks need to be passed in their original shape. Not split into smaller string chunks. This is a bug in the wiring of the React streams."
+            );
+        }
+        streamState._rowState = rowState;
+        streamState._rowID = rowID;
+        streamState._rowTag = rowTag;
+        streamState._rowLength = rowLength;
+      }
+    }
     function parseModel(response, json) {
       json = JSON.parse(json);
       return reviveModel(response, json, { "": json }, "");
@@ -5139,82 +5707,21 @@
       if (isArrayImpl(value)) {
         for (var i = 0; i < value.length; i++)
           value[i] = reviveModel(response, value[i], value, "" + i);
-        if (value[0] === REACT_ELEMENT_TYPE) {
-          if (value[0] === REACT_ELEMENT_TYPE)
-            b: {
-              key = value[4];
-              parentObject = value[5];
-              i = value[6];
-              value = {
-                $$typeof: REACT_ELEMENT_TYPE,
-                type: value[1],
-                key: value[2],
-                props: value[3],
-                _owner: void 0 === key ? null : key
-              };
-              Object.defineProperty(value, "ref", {
-                enumerable: !1,
-                get: nullRefGetter
-              });
-              value._store = {};
-              Object.defineProperty(value._store, "validated", {
-                configurable: !1,
-                enumerable: !1,
-                writable: !0,
-                value: i
-              });
-              Object.defineProperty(value, "_debugInfo", {
-                configurable: !1,
-                enumerable: !1,
-                writable: !0,
-                value: null
-              });
-              Object.defineProperty(value, "_debugStack", {
-                configurable: !1,
-                enumerable: !1,
-                writable: !0,
-                value: void 0 === parentObject ? null : parentObject
-              });
-              Object.defineProperty(value, "_debugTask", {
-                configurable: !1,
-                enumerable: !1,
-                writable: !0,
-                value: null
-              });
-              if (null !== initializingHandler) {
-                key = initializingHandler;
-                initializingHandler = key.parent;
-                if (key.errored) {
-                  parentObject = new ReactPromise("rejected", null, key.reason);
-                  initializeElement(response, value, null);
-                  response = {
-                    name: getComponentNameFromType(value.type) || "",
-                    owner: value._owner
-                  };
-                  response.debugStack = value._debugStack;
-                  supportsCreateTask && (response.debugTask = value._debugTask);
-                  parentObject._debugInfo = [response];
-                  response = createLazyChunkWrapper(parentObject, i);
-                  break b;
-                }
-                if (0 < key.deps) {
-                  parentObject = new ReactPromise("blocked", null, null);
-                  key.value = value;
-                  key.chunk = parentObject;
-                  i = createLazyChunkWrapper(parentObject, i);
-                  response = initializeElement.bind(null, response, value, i);
-                  parentObject.then(response, response);
-                  response = i;
-                  break b;
-                }
-              }
-              initializeElement(response, value, null);
-              response = value;
-            }
-          else response = value;
-          return response;
-        }
-        return value;
+        return value[0] === REACT_ELEMENT_TYPE
+          ? ((response =
+              value[0] === REACT_ELEMENT_TYPE
+                ? createElement(
+                    response,
+                    value[1],
+                    value[2],
+                    value[3],
+                    value[4],
+                    value[5],
+                    value[6]
+                  )
+                : value),
+            response)
+          : value;
       }
       for (i in value)
         hasOwnProperty.call(value, i) &&
@@ -5226,11 +5733,16 @@
                 : delete value[i]));
       return value;
     }
+    function resolveLedgerTotals(weakResponse) {
+      hasGCedResponse(weakResponse) ||
+        resolveLedgerTotalsAtClose(unwrapWeakResponse(weakResponse));
+    }
     function close(weakResponse) {
       if (!hasGCedResponse(weakResponse)) {
         var response = unwrapWeakResponse(weakResponse);
         response._allowPartialStream
           ? ((response._closed = !0),
+            resolveLedgerTotalsAtClose(response),
             response._chunks.forEach(function (chunk, id) {
               "pending" === chunk.status || "pending_weak" === chunk.status
                 ? (null !== response._missingChunks &&
@@ -5248,6 +5760,68 @@
                 debugChannelRegistry.unregister(response)))
           : reportGlobalError(weakResponse, Error("Connection closed."));
       }
+    }
+    function failTee(tee, error) {
+      if (!tee._failed) {
+        tee._failed = !0;
+        try {
+          reportGlobalError(tee._response, error);
+        } catch (x) {}
+        endTee(tee);
+      }
+    }
+    function endTee(tee) {
+      tee._ended ||
+        ((tee._ended = !0), tee._read && setReaderContext(tee._response, null));
+    }
+    function failCurrentRow(tee, error) {
+      var rows = tee._rows;
+      0 < rows.length
+        ? ((tee = rows[rows.length - 1]),
+          tee.errored || ((tee.errored = !0), (tee.error = error)))
+        : failTee(tee, error);
+    }
+    function createTee$1(response) {
+      var readerTasks = [],
+        tee = {
+          _version: "19.3.0-experimental-a1612768-20261130",
+          _dispatcher: teeDispatcher,
+          _elementFields: ELEMENT_FIELDS,
+          _response: response,
+          _retainedResponse: unwrapWeakResponse(response),
+          _streamState: createStreamState(response, null),
+          _connected: !1,
+          _read: !1,
+          _readerTasks: readerTasks,
+          _rows: [],
+          _failed: !1,
+          _ended: !1,
+          _rowsByValue: 0
+        };
+      setReaderContext(response, function (task) {
+        readerTasks.push(task);
+      });
+      return tee;
+    }
+    function createFromTee$1(flightTee, runInReaderContext) {
+      if (flightTee._read)
+        throw Error(
+          "A Flight tee can only be read once. Read any later copies from the stream."
+        );
+      if (!flightTee._connected)
+        throw Error(
+          "The tee has not been passed to a render. Pass it as the `tee` option of a Flight render before reading it."
+        );
+      flightTee._read = !0;
+      flightTee._retainedResponse = null;
+      var readerTasks = flightTee._readerTasks;
+      flightTee._readerTasks = null;
+      flightTee._ended ||
+        setReaderContext(flightTee._response, runInReaderContext);
+      if (null !== readerTasks)
+        for (var i = 0; i < readerTasks.length; i++)
+          runInReaderContext(readerTasks[i]);
+      return getRoot(flightTee._response);
     }
     function noServerCall$1() {
       throw Error(
@@ -5301,110 +5875,22 @@
         "Server Functions cannot be called during initial render. This would create a fetch waterfall. Try to use a Server Component to pass data to Client Components instead."
       );
     }
-    function startReadingFromStream(response$jscomp$0, stream, onEnd) {
-      var streamState = createStreamState(response$jscomp$0, stream);
+    function startReadingFromStream(response, stream, onEnd) {
+      var streamState = createStreamState(response, stream);
       stream.on("data", function (chunk) {
-        if ("string" === typeof chunk) {
-          if (!hasGCedResponse(response$jscomp$0)) {
-            var response = unwrapWeakResponse(response$jscomp$0),
-              i = 0,
-              rowState = streamState._rowState,
-              rowID = streamState._rowID,
-              rowTag = streamState._rowTag,
-              rowLength = streamState._rowLength,
-              buffer = streamState._buffer,
-              chunkLength = chunk.length;
-            for (
-              incrementChunkDebugInfo(streamState, chunkLength);
-              i < chunkLength;
-
-            ) {
-              var lastIdx = -1;
-              switch (rowState) {
-                case 0:
-                  lastIdx = chunk.charCodeAt(i++);
-                  58 === lastIdx
-                    ? (rowState = 1)
-                    : (rowID =
-                        (rowID << 4) |
-                        (96 < lastIdx ? lastIdx - 87 : lastIdx - 48));
-                  continue;
-                case 1:
-                  rowState = chunk.charCodeAt(i);
-                  84 === rowState ||
-                  65 === rowState ||
-                  79 === rowState ||
-                  111 === rowState ||
-                  85 === rowState ||
-                  83 === rowState ||
-                  115 === rowState ||
-                  76 === rowState ||
-                  108 === rowState ||
-                  71 === rowState ||
-                  103 === rowState ||
-                  77 === rowState ||
-                  109 === rowState ||
-                  86 === rowState
-                    ? ((rowTag = rowState), (rowState = 2), i++)
-                    : (64 < rowState && 91 > rowState) ||
-                        114 === rowState ||
-                        120 === rowState
-                      ? ((rowTag = rowState), (rowState = 3), i++)
-                      : ((rowTag = 0), (rowState = 3));
-                  continue;
-                case 2:
-                  lastIdx = chunk.charCodeAt(i++);
-                  44 === lastIdx
-                    ? (rowState = 4)
-                    : (rowLength =
-                        (rowLength << 4) |
-                        (96 < lastIdx ? lastIdx - 87 : lastIdx - 48));
-                  continue;
-                case 3:
-                  lastIdx = chunk.indexOf("\n", i);
-                  break;
-                case 4:
-                  if (84 !== rowTag)
-                    throw Error(
-                      "Binary RSC chunks cannot be encoded as strings. This is a bug in the wiring of the React streams."
-                    );
-                  if (rowLength < chunk.length || chunk.length > 3 * rowLength)
-                    throw Error(
-                      "String chunks need to be passed in their original shape. Not split into smaller string chunks. This is a bug in the wiring of the React streams."
-                    );
-                  lastIdx = chunk.length;
-              }
-              if (-1 < lastIdx) {
-                if (0 < buffer.length)
-                  throw Error(
-                    "String chunks need to be passed in their original shape. Not split into smaller string chunks. This is a bug in the wiring of the React streams."
-                  );
-                i = chunk.slice(i, lastIdx);
-                processFullStringRow(response, streamState, rowID, rowTag, i);
-                i = lastIdx;
-                3 === rowState && i++;
-                rowLength = rowID = rowTag = rowState = 0;
-                buffer.length = 0;
-              } else if (chunk.length !== i)
-                throw Error(
-                  "String chunks need to be passed in their original shape. Not split into smaller string chunks. This is a bug in the wiring of the React streams."
-                );
-            }
-            streamState._rowState = rowState;
-            streamState._rowID = rowID;
-            streamState._rowTag = rowTag;
-            streamState._rowLength = rowLength;
-          }
-        } else processBinaryChunk(response$jscomp$0, streamState, chunk);
+        "string" === typeof chunk
+          ? processStringChunk(response, streamState, chunk)
+          : processBinaryChunk(response, streamState, chunk);
       });
       stream.on("error", function (error) {
-        reportGlobalError(response$jscomp$0, error);
+        reportGlobalError(response, error);
       });
       stream.on("end", onEnd);
     }
-    var util = require("util"),
-      ReactDOM = require("react-dom"),
+    var async_hooks = require("async_hooks"),
+      util = require("util"),
       React = require("react"),
+      ReactDOM = require("react-dom"),
       decoderOptions = { stream: !0 },
       bind$1 = Function.prototype.bind,
       hasConfirmedEval = !1,
@@ -5516,6 +6002,9 @@
             break;
           case "resolved_module":
             initializeModuleChunk(this);
+            break;
+          case "resolved_ledger":
+            initializeLedgerChunk(this);
         }
         var resolveCallback = resolve,
           rejectCallback = reject,
@@ -5558,6 +6047,7 @@
       initializingHandler = null,
       initializingChunk = null,
       isInitializingDebugInfo = !1,
+      ELEMENT_FIELDS = Object.freeze({}),
       EMPTY_REFERENCE_PATH = [],
       mightHaveStaticConstructor = /\bclass\b.*\bstatic\b/,
       MIN_CHUNK_SIZE = 65536,
@@ -5657,7 +6147,205 @@
       replayConsoleWithCallStackInDEV =
         replayConsoleWithCallStack.react_stack_bottom_frame.bind(
           replayConsoleWithCallStack
-        );
+        ),
+      teeDispatcher = Object.freeze({
+        c: function (flightTee) {
+          return flightTee._connected ? !1 : (flightTee._connected = !0);
+        },
+        b: function (flightTee, id) {
+          if (flightTee._failed) return null;
+          try {
+            a: {
+              var weakResponse = flightTee._response;
+              if (hasGCedResponse(weakResponse)) var row = null;
+              else {
+                var response = unwrapWeakResponse(weakResponse),
+                  chunks = response._chunks,
+                  chunk = chunks.get(id);
+                weakResponse = "pending";
+                if (chunk)
+                  if (
+                    "pending" === chunk.status ||
+                    "pending_weak" === chunk.status
+                  )
+                    (weakResponse = chunk.status),
+                      releasePendingChunk(response, chunk);
+                  else {
+                    row = null;
+                    break a;
+                  }
+                else (chunk = createBlockedChunk()), chunks.set(id, chunk);
+                var resolveListeners = chunk.value,
+                  rejectListeners = chunk.reason;
+                chunks = initializingHandler;
+                var prevChunk = initializingChunk;
+                row = {
+                  chunk: beginChunkInitialization(response, chunk),
+                  prevStatus: weakResponse,
+                  id: id,
+                  resolveListeners: resolveListeners,
+                  rejectListeners: rejectListeners,
+                  prevHandler: chunks,
+                  prevChunk: prevChunk,
+                  errored: !1,
+                  error: null
+                };
+              }
+            }
+          } catch (x) {
+            return failTee(flightTee, x), null;
+          }
+          null !== row && flightTee._rows.push(row);
+          return row;
+        },
+        f: function (flightTee, row, value) {
+          flightTee._rows.pop();
+          flightTee._rowsByValue++;
+          try {
+            var streamState = flightTee._streamState,
+              response = unwrapWeakResponse(flightTee._response),
+              chunk = row.chunk;
+            try {
+              if (row.errored) throw row.error;
+              completeChunkInitialization(response, chunk, value);
+            } catch (error) {
+              "blocked" === chunk.status
+                ? triggerErrorOnChunk(response, chunk, error)
+                : ((chunk.status = "rejected"), (chunk.reason = error));
+            } finally {
+              (initializingHandler = row.prevHandler),
+                (initializingChunk = row.prevChunk);
+            }
+            null !== row.resolveListeners &&
+              wakeChunkIfInitialized(
+                response,
+                chunk,
+                row.resolveListeners,
+                row.rejectListeners
+              );
+            resolveChunkDebugInfo(response, streamState, chunk);
+          } catch (x) {
+            failTee(flightTee, x);
+          }
+        },
+        a: function (flightTee, row) {
+          flightTee._rows.pop();
+          try {
+            var weakResponse = flightTee._response,
+              chunk = row.chunk;
+            initializingHandler = row.prevHandler;
+            initializingChunk = row.prevChunk;
+            if ("blocked" === chunk.status) {
+              chunk.status = row.prevStatus;
+              chunk.value = concatListeners(row.resolveListeners, chunk.value);
+              chunk.reason = concatListeners(row.rejectListeners, chunk.reason);
+              var response = unwrapWeakResponse(weakResponse);
+              "pending" === row.prevStatus && retainPendingChunk(response);
+              response._closed &&
+                settleChunkOnClose(
+                  response,
+                  chunk,
+                  row.id,
+                  response._closedReason
+                );
+            }
+          } catch (x) {}
+        },
+        e: function () {
+          beginElement();
+        },
+        m: function (flightTee, type, key, props, owner, stack, validated) {
+          try {
+            return createElement(
+              unwrapWeakResponse(flightTee._response),
+              type,
+              key,
+              props,
+              owner,
+              stack,
+              validated
+            );
+          } catch (x) {
+            return failCurrentRow(flightTee, x), null;
+          }
+        },
+        d: function (flightTee, parent, key, value) {
+          try {
+            return parseModelString(
+              unwrapWeakResponse(flightTee._response),
+              parent,
+              key,
+              value
+            );
+          } catch (x) {
+            return failCurrentRow(flightTee, x), null;
+          }
+        },
+        w: function (flightTee, row) {
+          if (!flightTee._failed)
+            try {
+              processStringChunk(
+                flightTee._response,
+                flightTee._streamState,
+                row
+              );
+            } catch (x) {
+              failTee(flightTee, x);
+            }
+        },
+        t: function (flightTee, id, text) {
+          if (!flightTee._failed)
+            try {
+              var weakResponse = flightTee._response,
+                streamState = flightTee._streamState;
+              if (!hasGCedResponse(weakResponse)) {
+                var response = unwrapWeakResponse(weakResponse);
+                incrementChunkDebugInfo(streamState, text.length);
+                resolveText(response, id, text, streamState);
+              }
+            } catch (x) {
+              failTee(flightTee, x);
+            }
+        },
+        y: function (flightTee, id, tag, bytes) {
+          if (!flightTee._failed)
+            try {
+              var weakResponse = flightTee._response,
+                streamState = flightTee._streamState;
+              if (!hasGCedResponse(weakResponse)) {
+                var response = unwrapWeakResponse(weakResponse);
+                incrementChunkDebugInfo(streamState, bytes.byteLength);
+                var copy = bytes.slice();
+                98 === tag
+                  ? resolveBuffer(response, id, copy, streamState)
+                  : processFullBinaryRow(
+                      response,
+                      streamState,
+                      id,
+                      tag,
+                      [],
+                      copy
+                    );
+              }
+            } catch (x) {
+              failTee(flightTee, x);
+            }
+        },
+        C: function (flightTee) {
+          if (!flightTee._failed) {
+            try {
+              close(flightTee._response);
+            } catch (x) {
+              failTee(flightTee, x);
+              return;
+            }
+            endTee(flightTee);
+          }
+        },
+        X: function (flightTee, error) {
+          failTee(flightTee, error);
+        }
+      });
     exports.createFromFetch = function (promiseForResponse, options) {
       var response = createResponseFromOptions(options);
       promiseForResponse.then(
@@ -5676,7 +6364,15 @@
               options.debugChannel.readable,
               handleDone
             );
-            startReadingFromStream$1(response, r.body, handleDone, r);
+            startReadingFromStream$1(
+              response,
+              r.body,
+              function () {
+                resolveLedgerTotals(response);
+                handleDone();
+              },
+              r
+            );
           } else
             startReadingFromStream$1(
               response,
@@ -5718,16 +6414,15 @@
         options ? options.unstable_requestId : void 0
       );
       if (options && options.debugChannel) {
-        var streamEndedCount = 0;
-        serverConsumerManifest = function () {
-          2 === ++streamEndedCount && close(response);
-        };
-        startReadingFromStream(
-          response,
-          options.debugChannel,
-          serverConsumerManifest
-        );
-        startReadingFromStream(response, stream, serverConsumerManifest);
+        var streamEndedCount = 0,
+          handleEnd = function () {
+            2 === ++streamEndedCount && close(response);
+          };
+        startReadingFromStream(response, options.debugChannel, handleEnd);
+        startReadingFromStream(response, stream, function () {
+          resolveLedgerTotals(response);
+          handleEnd();
+        });
       } else
         startReadingFromStream(response, stream, close.bind(null, response));
       return getRoot(response);
@@ -5744,7 +6439,15 @@
           options.debugChannel.readable,
           handleDone
         );
-        startReadingFromStream$1(response, stream, handleDone, stream);
+        startReadingFromStream$1(
+          response,
+          stream,
+          function () {
+            resolveLedgerTotals(response);
+            handleDone();
+          },
+          stream
+        );
       } else
         startReadingFromStream$1(
           response,
@@ -5754,8 +6457,42 @@
         );
       return getRoot(response);
     };
+    exports.createFromTee = function (tee) {
+      if ("function" === typeof async_hooks.AsyncLocalStorage.snapshot) {
+        var snapshot = async_hooks.AsyncLocalStorage.snapshot();
+        return createFromTee$1(tee, function (task) {
+          return snapshot(task);
+        });
+      }
+      var runInReaderContext = async_hooks.AsyncResource.bind(function (task) {
+        return task();
+      });
+      return createFromTee$1(tee, runInReaderContext);
+    };
     exports.createServerReference = function (id) {
       return createServerReference$1(id, noServerCall$1);
+    };
+    exports.createTee = function (serverConsumerManifest, options) {
+      serverConsumerManifest = createResponse(
+        serverConsumerManifest.moduleMap,
+        serverConsumerManifest.serverModuleMap,
+        serverConsumerManifest.moduleLoading,
+        noServerCall,
+        options ? options.encodeFormAction : void 0,
+        options && "string" === typeof options.nonce ? options.nonce : void 0,
+        void 0,
+        options && options.unstable_allowPartialStream
+          ? options.unstable_allowPartialStream
+          : !1,
+        options && options.findSourceMapURL ? options.findSourceMapURL : void 0,
+        options ? !0 === options.replayConsoleLogs : !1,
+        options && options.environmentName ? options.environmentName : void 0,
+        options && null != options.startTime ? options.startTime : void 0,
+        options && null != options.endTime ? options.endTime : void 0,
+        void 0,
+        options ? options.unstable_requestId : void 0
+      );
+      return createTee$1(serverConsumerManifest);
     };
     exports.createTemporaryReferenceSet = function () {
       return new Map();

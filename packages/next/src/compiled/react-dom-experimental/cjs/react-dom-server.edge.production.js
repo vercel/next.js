@@ -3603,8 +3603,17 @@ function hasSuspenseyContent(hoistableState, flushingInShell) {
 }
 var bind = Function.prototype.bind,
   supportsRequestStorage = "function" === typeof AsyncLocalStorage,
-  requestStorage = supportsRequestStorage ? new AsyncLocalStorage() : null,
-  REACT_CLIENT_REFERENCE = Symbol.for("react.client.reference");
+  requestStorage = supportsRequestStorage ? new AsyncLocalStorage() : null;
+function captureRequestContext(request) {
+  return "function" === typeof AsyncLocalStorage.snapshot
+    ? requestStorage.run(request, function () {
+        return AsyncLocalStorage.snapshot();
+      })
+    : function (callback, req, arg) {
+        return requestStorage.run(request, callback, req, arg);
+      };
+}
+var REACT_CLIENT_REFERENCE = Symbol.for("react.client.reference");
 function getComponentNameFromType(type) {
   if (null == type) return null;
   if ("function" === typeof type)
@@ -4551,6 +4560,9 @@ function RequestInstance(
   this.onFatalError = void 0 === onFatalError ? noop : onFatalError;
   this.renderLifetimeController = null;
   this.formState = void 0 === formState ? null : formState;
+  this.requestContext = supportsRequestStorage
+    ? captureRequestContext(this)
+    : null;
 }
 function createRequest(
   children,
@@ -4768,10 +4780,10 @@ function pingTask(request, task) {
     ((request.flushScheduled = null !== request.destination),
     null !== request.trackedPostpones || 10 === request.status
       ? scheduleMicrotask(function () {
-          return performWork(request);
+          return runInRequestContext(request, performWork, null);
         })
       : setTimeout(function () {
-          return performWork(request);
+          return runInRequestContext(request, performWork, null);
         }, 0));
 }
 function createSuspenseBoundary(
@@ -8009,24 +8021,20 @@ function flushCompletedQueues(request, destination) {
 }
 function startWork(request) {
   request.flushScheduled = null !== request.destination;
-  supportsRequestStorage
-    ? scheduleMicrotask(function () {
-        return requestStorage.run(request, performWork, request);
-      })
-    : scheduleMicrotask(function () {
-        return performWork(request);
-      });
+  scheduleMicrotask(function () {
+    return runInRequestContext(request, performWork, null);
+  });
   setTimeout(function () {
     10 === request.status && (request.status = 11);
     null === request.trackedPostpones &&
-      (supportsRequestStorage
-        ? requestStorage.run(
-            request,
-            enqueueEarlyPreloadsAfterInitialWork,
-            request
-          )
-        : enqueueEarlyPreloadsAfterInitialWork(request));
+      runInRequestContext(request, enqueueEarlyPreloadsAfterInitialWork, null);
   }, 0);
+}
+function runInRequestContext(request, callback, arg) {
+  var requestContext = request.requestContext;
+  null !== requestContext
+    ? requestContext(callback, request, arg)
+    : callback(request, arg);
 }
 function enqueueEarlyPreloadsAfterInitialWork(request) {
   safelyEmitEarlyPreloads(request, 0 === request.pendingRootTasks);
@@ -8037,11 +8045,14 @@ function enqueueFlush(request) {
     null !== request.destination &&
     ((request.flushScheduled = !0),
     setTimeout(function () {
-      var destination = request.destination;
-      destination
-        ? flushCompletedQueues(request, destination)
-        : (request.flushScheduled = !1);
+      return runInRequestContext(request, performScheduledFlush, null);
     }, 0));
+}
+function performScheduledFlush(request) {
+  var destination = request.destination;
+  destination
+    ? flushCompletedQueues(request, destination)
+    : (request.flushScheduled = !1);
 }
 function startFlowing(request, destination) {
   if (12 === request.status)
@@ -8115,7 +8126,7 @@ function abort(request, reason) {
       return abortTask(task, request);
     });
     setTimeout(function () {
-      return finishAbort(request, abortableTasks);
+      return runInRequestContext(request, finishAbort, abortableTasks);
     }, 0);
   }
 }
@@ -8181,11 +8192,11 @@ function getPostponedState(request) {
 }
 function ensureCorrectIsomorphicReactVersion() {
   var isomorphicReactPackageVersion = React.version;
-  if ("19.3.0-experimental-89d7b2b4-20261123" !== isomorphicReactPackageVersion)
+  if ("19.3.0-experimental-a1612768-20261130" !== isomorphicReactPackageVersion)
     throw Error(
       'Incompatible React versions: The "react" and "react-dom" packages must have the exact same version. Instead got:\n  - react:      ' +
         (isomorphicReactPackageVersion +
-          "\n  - react-dom:  19.3.0-experimental-89d7b2b4-20261123\nLearn more: https://react.dev/warnings/version-mismatch")
+          "\n  - react-dom:  19.3.0-experimental-a1612768-20261130\nLearn more: https://react.dev/warnings/version-mismatch")
     );
 }
 ensureCorrectIsomorphicReactVersion();
@@ -8388,4 +8399,4 @@ exports.resumeAndPrerender = function (children, postponedState, options) {
     startWork(request);
   });
 };
-exports.version = "19.3.0-experimental-89d7b2b4-20261123";
+exports.version = "19.3.0-experimental-a1612768-20261130";

@@ -64,7 +64,7 @@ async fn reading_an_error_chain_into_a_collected_task_does_not_panic() {
 
     // Session 1: `outer` fails with the chain `[middle, inner]`.
     let tt = reopen_tt_with_gc(&dir);
-    let outer_vc = turbo_tasks::run_once(tt.clone(), async {
+    let selector_vc = turbo_tasks::run_once(tt.clone(), async {
         let selector_vc = create_selector(false)
             .resolve()
             .strongly_consistent()
@@ -74,10 +74,16 @@ async fn reading_an_error_chain_into_a_collected_task_does_not_panic() {
             .await
             .expect_err("outer should fail");
         assert!(format!("{error:?}").contains("inner 1 failed"), "{error:?}");
-        anyhow::Ok(outer(*selector_vc))
+        anyhow::Ok(selector_vc)
     })
     .await
     .unwrap();
+    // Get a `Vc` of `outer` without connecting it to a top-level task, which would make it a root.
+    // An eventually consistent read of an aggregating task (e.g. a root) waits until it is clean,
+    // which recomputes it instead of reading its stale output.
+    let outer_vc = turbo_tasks::run(tt.clone(), async move { anyhow::Ok(outer(*selector_vc)) })
+        .await
+        .unwrap();
     tt.stop_and_wait().await;
 
     // Session 2: nothing connects `outer`, so it isn't active. `middle` stops calling `inner`,

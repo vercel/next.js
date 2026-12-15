@@ -7,36 +7,62 @@ import {
   type AppPageRouteHandlerContext,
   type DevRenderContext,
   type RouteMatch,
-} from '../../server/route-modules/app-page/module.compiled' with { 'turbopack-transition': 'next-ssr' }
-import { createDevRenderContext } from '../../server/route-modules/app-page/dev-render-context' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/route-modules/app-page/module.compiled' with {
+  'turbopack-transition': 'next-ssr',
+}
+import { createDevRenderContext } from '../../server/route-modules/app-page/dev-render-context' with {
+  'turbopack-transition': 'next-server-utility',
+}
 
-import { RouteKind } from '../../server/route-kind' with { 'turbopack-transition': 'next-server-utility' }
+import { RouteKind } from '../../server/route-kind' with {
+  'turbopack-transition': 'next-server-utility',
+}
 
-import { getRevalidateReason } from '../../server/instrumentation/utils' with { 'turbopack-transition': 'next-server-utility' }
+import { getRevalidateReason } from '../../server/instrumentation/utils' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import {
   getTracer,
   SpanStatusCode,
   type Span,
-} from '../../server/lib/trace/tracer' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/lib/trace/tracer' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import type { RequestMeta } from '../../server/request-meta'
 import {
   addRequestMeta,
   getRequestMeta,
   setRequestMeta,
-} from '../../server/request-meta' with { 'turbopack-transition': 'next-server-utility' }
-import { BaseServerSpan } from '../../server/lib/trace/constants' with { 'turbopack-transition': 'next-server-utility' }
-import { stripFlightHeaders } from '../../server/app-render/strip-flight-headers' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/request-meta' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { BaseServerSpan } from '../../server/lib/trace/constants' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { stripFlightHeaders } from '../../server/app-render/strip-flight-headers' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import {
   parseRequestHeaders,
   type ParsedRequestHeaders,
-} from '../../server/route-modules/app-page/parse-request-headers' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/route-modules/app-page/parse-request-headers' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import {
   NodeNextRequest,
   NodeNextResponse,
-} from '../../server/base-http/node' with { 'turbopack-transition': 'next-server-utility' }
-import { isRSCRequestHeader } from '../../server/lib/is-rsc-request' with { 'turbopack-transition': 'next-server-utility' }
-import { isNonHtmlSecFetchDest } from '../../server/lib/is-non-html-sec-fetch-dest' with { 'turbopack-transition': 'next-server-utility' }
-import { UNDERSCORE_NOT_FOUND_ROUTE } from '../../shared/lib/entry-constants' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/base-http/node' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { isRSCRequestHeader } from '../../server/lib/is-rsc-request' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { isNonHtmlSecFetchDest } from '../../server/lib/is-non-html-sec-fetch-dest' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { UNDERSCORE_NOT_FOUND_ROUTE } from '../../shared/lib/entry-constants' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import {
   getFallbackRouteParams,
   getPlaceholderFallbackRouteParams,
@@ -44,12 +70,24 @@ import {
   buildDynamicSegmentPlaceholder,
   createOpaqueFallbackRouteParams,
   type OpaqueFallbackRouteParams,
-} from '../../server/request/fallback-params' with { 'turbopack-transition': 'next-server-utility' }
-import { setManifestsSingleton } from '../../server/app-render/manifests-singleton' with { 'turbopack-transition': 'next-server-utility' }
-import { shouldServeStreamingMetadata } from '../../server/lib/streaming-metadata' with { 'turbopack-transition': 'next-server-utility' }
-import { normalizeAppPath } from '../../shared/lib/router/utils/app-paths' with { 'turbopack-transition': 'next-server-utility' }
-import { parseNormalizedAppRoute } from '../../shared/lib/router/routes/app' with { 'turbopack-transition': 'next-server-utility' }
-import { getServerActionRequestMetadata } from '../../server/lib/server-action-request-meta' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/request/fallback-params' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { setManifestsSingleton } from '../../server/app-render/manifests-singleton' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { shouldServeStreamingMetadata } from '../../server/lib/streaming-metadata' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { normalizeAppPath } from '../../shared/lib/router/utils/app-paths' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { parseNormalizedAppRoute } from '../../shared/lib/router/routes/app' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { getServerActionRequestMetadata } from '../../server/lib/server-action-request-meta' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import {
   RSC_HEADER,
   NEXT_PRELUDE_METADATA_HEADER,
@@ -60,23 +98,32 @@ import {
   NEXT_IS_PRERENDER_HEADER,
   NEXT_DID_POSTPONE_HEADER,
   RSC_CONTENT_TYPE_HEADER,
-} from '../../client/components/app-router-headers' with { 'turbopack-transition': 'next-server-utility' }
-import { getBotType } from '../../shared/lib/router/utils/is-bot' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../client/components/app-router-headers' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { getBotType } from '../../shared/lib/router/utils/is-bot' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import {
   CachedRouteKind,
   IncrementalCacheKind,
   type CachedAppPageValue,
   type ResponseCacheEntry,
   type ResponseGenerator,
-} from '../../server/response-cache' with { 'turbopack-transition': 'next-server-utility' }
-import { toResponseCacheEntry } from '../../server/response-cache/utils' with { 'turbopack-transition': 'next-server-utility' }
-import {
-  FallbackMode,
-  parseFallbackField,
-} from '../../lib/fallback' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/response-cache' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { toResponseCacheEntry } from '../../server/response-cache/utils' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { FallbackMode, parseFallbackField } from '../../lib/fallback' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import RenderResult, {
   type PrerenderFailure,
-} from '../../server/render-result' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/render-result' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import {
   CACHE_ONE_YEAR_SECONDS,
   HTML_CONTENT_TYPE_HEADER,
@@ -84,28 +131,60 @@ import {
   NEXT_NAV_DEPLOYMENT_ID_HEADER,
   NEXT_RESUME_HEADER,
   NEXT_RESUME_STATE_LENGTH_HEADER,
-} from '../../lib/constants' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../lib/constants' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import type { CacheControl } from '../../server/lib/cache-control'
-import { ENCODED_TAGS } from '../../server/stream-utils/encoded-tags' with { 'turbopack-transition': 'next-server-utility' }
-import { sendRenderResult } from '../../server/send-payload' with { 'turbopack-transition': 'next-server-utility' }
-import { NoFallbackError } from '../../shared/lib/no-fallback-error.external' with { 'turbopack-transition': 'next-server-utility' }
-import { isRouteCacheOwner } from '../../server/lib/route-cache-key' with { 'turbopack-transition': 'next-server-utility' }
-import { getRscPrerenderCompleteness } from '../../server/lib/prerender-rsc-completeness' with { 'turbopack-transition': 'next-server-utility' }
-import { parseMaxPostponedStateSize } from '../../shared/lib/size-limit' with { 'turbopack-transition': 'next-server-utility' }
+import { ENCODED_TAGS } from '../../server/stream-utils/encoded-tags' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { sendRenderResult } from '../../server/send-payload' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { NoFallbackError } from '../../shared/lib/no-fallback-error.external' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { isRouteCacheOwner } from '../../server/lib/route-cache-key' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { getRscPrerenderCompleteness } from '../../server/lib/prerender-rsc-completeness' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { parseMaxPostponedStateSize } from '../../shared/lib/size-limit' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import {
   getMaxPostponedStateSize,
   getPostponedStateExceededErrorMessage,
   readBodyWithSizeLimit,
-} from '../../server/lib/postponed-request-body' with { 'turbopack-transition': 'next-server-utility' }
-import { parseUrl } from '../../lib/url' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/lib/postponed-request-body' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { parseUrl } from '../../lib/url' with {
+  'turbopack-transition': 'next-server-utility',
+}
 
-import * as entryBase from '../../server/app-render/entry-base' with { 'turbopack-transition': 'next-server-utility' }
-import { RedirectStatusCode } from '../../client/components/redirect-status-code' with { 'turbopack-transition': 'next-server-utility' }
-import { InvariantError } from '../../shared/lib/invariant-error' with { 'turbopack-transition': 'next-server-utility' }
-import { scheduleOnNextTick } from '../../lib/scheduler' with { 'turbopack-transition': 'next-server-utility' }
-import { getSegmentParam } from '../../shared/lib/router/utils/get-segment-param' with { 'turbopack-transition': 'next-server-utility' }
-import { createTurbopackBootstrapStreamForPage } from '../../server/app-render/turbopack-bootstrap-script' with { 'turbopack-transition': 'next-server-utility' }
-import { getScriptNonceFromHeaders } from '../../server/app-render/get-script-nonce-from-header' with { 'turbopack-transition': 'next-server-utility' }
+import * as entryBase from '../../server/app-render/entry-base' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { RedirectStatusCode } from '../../client/components/redirect-status-code' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { InvariantError } from '../../shared/lib/invariant-error' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { scheduleOnNextTick } from '../../lib/scheduler' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { getSegmentParam } from '../../shared/lib/router/utils/get-segment-param' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { createTurbopackBootstrapStreamForPage } from '../../server/app-render/turbopack-bootstrap-script' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { getScriptNonceFromHeaders } from '../../server/app-render/get-script-nonce-from-header' with {
+  'turbopack-transition': 'next-server-utility',
+}
 
 type AppPageRenderOperation = 'render' | 'prerender'
 
@@ -547,29 +626,23 @@ export function createAppPageEntrypoint({
     // An empty string requests a dynamic render without cached postponed state.
     const hasPostponedState = typeof minimalPostponed === 'string'
 
-    const staticPrefetchDataRoute = prerenderedRoute?.prefetchDataRoute
     const prerenderManifestEntry =
       prerenderedRoute ?? prerenderInfo ?? undefined
     const isEnsureStaticPage =
       prerenderManifestEntry?._isEnsureStaticPage === true
-    const rscPrerenderCompleteness = getRscPrerenderCompleteness(
-      prerenderManifestEntry
-    )
-    const shouldBlockOnPrerender =
-      rscPrerenderCompleteness === 'complete' ||
-      isEnsureStaticPage ||
-      prerenderManifestEntry?.compute === 'blocking'
 
     const isDynamicRSCRequest =
       isPPREnabled &&
       isRSCRequest &&
       !isStaticPrefetchRequest &&
       // In minimal mode, supplied postponed state takes precedence over
-      // `staticPrefetchDataRoute`. The build sets that value when it emits a
+      // `prerenderedRoute?.prefetchDataRoute`. The build sets that value when it emits a
       // complete RSC file. Revalidation can produce a partial result for the
       // same route. The supplied postponed state then requires a dynamic RSC
       // render despite the complete build-time output.
-      (isMinimalMode ? hasPostponedState : !staticPrefetchDataRoute) &&
+      (isMinimalMode
+        ? hasPostponedState
+        : !Boolean(prerenderedRoute?.prefetchDataRoute)) &&
       // Do not serve `ensureStatic = "navigation"` with a dynamic response,
       // (we want to do a blocking prerender instead)
       // TODO(ensure-static): express this in a cleaner way
@@ -609,7 +682,7 @@ export function createAppPageEntrypoint({
       (prerenderInfo ||
         isPrerendered ||
         prerenderManifest.routes[normalizedSrcPage]) &&
-        !shouldForceDynamicPPRRender
+      !shouldForceDynamicPPRRender
     )
 
     // In development, we always want to generate dynamic HTML.
@@ -1105,8 +1178,6 @@ export function createAppPageEntrypoint({
               durableUseCacheEntries: Boolean(
                 nextConfig.experimental.durableUseCacheEntries
               ),
-              cachedNavigations:
-                nextConfig.experimental.cachedNavigations ?? false,
               clientTraceMetadata:
                 nextConfig.experimental.clientTraceMetadata || [],
               clientParamParsingOrigins:
@@ -1482,7 +1553,7 @@ export function createAppPageEntrypoint({
                         // We don't have a prior entry for this param-specific shell.
                         null,
                         hasResolved,
-                        ctx.waitUntil
+                        { waitUntil: ctx.waitUntil }
                       )
                       if (result !== null && 'error' in result) {
                         throw result.error
@@ -1547,6 +1618,14 @@ export function createAppPageEntrypoint({
               }
             )
 
+            const rscPrerenderCompleteness = getRscPrerenderCompleteness(
+              prerenderManifestEntry
+            )
+            const shouldBlockOnPrerender =
+              rscPrerenderCompleteness === 'complete' ||
+              isEnsureStaticPage ||
+              prerenderManifestEntry?.compute === 'blocking'
+
             // The blocking policy applies when cached output is missing or
             // expired. The response cache coalesces concurrent prerenders for
             // this key.
@@ -1566,7 +1645,7 @@ export function createAppPageEntrypoint({
                   (c) => responseGenerator({ ...c, forceStaticRender: true }),
                   null,
                   hasResolved,
-                  ctx.waitUntil
+                  { waitUntil: ctx.waitUntil }
                 )
               if (result !== null && 'error' in result) {
                 return result
@@ -1651,7 +1730,7 @@ export function createAppPageEntrypoint({
                     // change this request's revalidation mode.
                     null,
                     hasResolved,
-                    ctx.waitUntil
+                    { waitUntil: ctx.waitUntil }
                   )
                   if (result !== null && 'error' in result) {
                     throw result.error
@@ -2170,14 +2249,24 @@ export function createAppPageEntrypoint({
           if (bootstrapScript) result.push(bootstrapScript)
         }
 
-        // Set the build ID header for RSC navigation requests when deploymentId is configured. This
-        // corresponds with maybeAppendBuildIdToRSCPayload in app-render.tsx which omits the build ID
-        // from the RSC payload when deploymentId is set (relying on this header instead). Server
-        // actions are excluded here because action redirect responses get the deployment ID header
-        // from the pre-fetched redirect target (via createRedirectRenderResult in action-handler.ts
-        // which copies headers from the internal RSC fetch).
+        // Set the build ID header for RSC navigation and Server Action responses when deploymentId
+        // is configured. This corresponds with maybeAppendBuildIdToRSCPayload in app-render.tsx which
+        // omits the build ID from the RSC payload when deploymentId is set (relying on this header
+        // instead), so without it the client can't detect that the response came from a different
+        // deployment.
+        // Don't set it on Server Action redirect responses. Their RSC payload is the pre-fetched
+        // redirect target, which may be served by a different deployment (e.g. another zone), and
+        // createRedirectRenderResult in action-handler.ts already copied the target's own header.
+        // A target without deploymentId sends no header and carries its build ID in the payload
+        // instead, which the client falls back to, so stamping this deployment's ID would hide the
+        // mismatch.
         // For static prerenders served from CDN, routes-manifest.json adds a header.
-        if (isRSCRequest && !isPossibleServerAction && deploymentId) {
+        if (
+          deploymentId &&
+          (isPossibleServerAction
+            ? !res.getHeader('x-action-redirect')
+            : isRSCRequest)
+        ) {
           res.setHeader(NEXT_NAV_DEPLOYMENT_ID_HEADER, deploymentId)
         }
 
@@ -2470,17 +2559,18 @@ export function createAppPageEntrypoint({
             // Server Error" page.
             if (routeModule.isDev === true) {
               throw new Error(
-                `The Navigation Inspector was active, but you attempted to load a blocking route. Reload the page to reset the inspector.\n\n` +
-                  `To identify why this route is blocking, refer to the Instant Navigation docs: https://preview.nextjs.org/docs/app/guides/instant-navigation`
+                `This route has no static shell to display while navigations are paused. Next.js has released the pause.\n\n` +
+                  `Reload the page without pausing navigations in the Navigation Inspector. In a Playwright test, open the route outside \`instant()\` from @next/playwright. Check the terminal or browser for details about what blocked the route.\n\n` +
+                  `Learn more: https://nextjs.org/docs/app/guides/instant-navigation#fixing-a-navigation-that-blocks`
               )
             }
 
             const recoveryHtml =
               `<!DOCTYPE html><html><head><meta charSet="utf-8"/></head><body>` +
               `<script>document.cookie="${NEXT_INSTANT_TEST_COOKIE}=; Path=/; Max-Age=0"</script>` +
-              `<p>The Navigation Inspector was active, but you attempted to load a blocking route. Reload the page to reset the inspector.</p>` +
-              `<p>To identify why this route is blocking, refer to the ` +
-              `<a href="https://preview.nextjs.org/docs/app/guides/instant-navigation">Instant Navigation docs</a>.</p>` +
+              `<p>This route has no static shell to display while navigations are paused. Next.js has released the pause. Reload the page to continue.</p>` +
+              `<p>For help finding what blocks the route, see ` +
+              `<a href="https://nextjs.org/docs/app/guides/instant-navigation#fixing-a-navigation-that-blocks">Fixing a navigation that blocks</a>.</p>` +
               `</body></html>`
 
             return sendRenderResult({
