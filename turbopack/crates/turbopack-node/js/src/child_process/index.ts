@@ -2,7 +2,7 @@ import { closeSync, openSync } from 'node:fs'
 import { Socket } from 'node:net'
 import { devNull } from 'node:os'
 import { Writable } from 'node:stream'
-import { structuredError } from '../error'
+import { errorMessage } from '../evaluate-core'
 import { PacketReader } from './packet-reader'
 
 export type Ipc<TIncoming, TOutgoing> = {
@@ -121,10 +121,7 @@ function createIpc<TIncoming, TOutgoing>(): Ipc<TIncoming, TOutgoing> {
     async sendError(error: Error): Promise<never> {
       let failed = false
       try {
-        await send({
-          type: 'error',
-          ...structuredError(error),
-        })
+        await send(errorMessage(error))
       } catch (err) {
         // There's nothing we can do about errors that happen after this point, we can't tell anyone
         // about them.
