@@ -129,6 +129,20 @@ describe('native-layout-go', () => {
   )
 
   it(
+    'propagates Set-Cookie from the Go layout to the response',
+    async () => {
+      const response = await next.fetch('/?go=setcookie')
+      expect(response.status).toBe(200)
+      const setCookie = response.headers.get('set-cookie') ?? ''
+      expect(setCookie).toContain('go_set=from-go')
+      expect(setCookie).toContain('Max-Age=60')
+      expect(setCookie).toContain('HttpOnly')
+      expect(await response.text()).toContain('TS Page')
+    },
+    coldGoBuildTimeout
+  )
+
+  it(
     'hoists TSX page metadata into the Go-rendered head',
     async () => {
       const response = await next.fetch('/')

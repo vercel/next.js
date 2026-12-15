@@ -1,6 +1,10 @@
 package layout
 
-import "nextjs.org/go/layout"
+import (
+	"net/http"
+
+	"nextjs.org/go/layout"
+)
 
 func Layout(ctx *layout.Context, props layout.Props) layout.Node {
 	if ctx.Request.URL.Query().Get("go") == "redirect" {
@@ -8,6 +12,15 @@ func Layout(ctx *layout.Context, props layout.Props) layout.Node {
 	}
 	if ctx.Request.URL.Query().Get("go") == "notfound" {
 		ctx.NotFound()
+	}
+	if ctx.Request.URL.Query().Get("go") == "setcookie" {
+		ctx.SetCookie(&http.Cookie{
+			Name:     "go_set",
+			Value:    "from-go",
+			Path:     "/",
+			MaxAge:   60,
+			HttpOnly: true,
+		})
 	}
 
 	headerValue := ctx.Header("x-go-layout")
