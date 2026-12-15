@@ -1551,7 +1551,12 @@ export async function fetchSegmentOnCacheMiss(
   // are usually the same, but the canonical URL will be different if the route
   // tree response was redirected. To avoid an extra waterfall on every segment
   // request, we pass the redirected URL instead of the original one.
-  const url = new URL(route.canonicalUrl, routeKey.href)
+  //
+  // The origin is prepended as a string. `new URL(canonicalUrl, href)` would
+  // treat the canonical URL as a relative reference, and one that starts with
+  // `//` is scheme-relative: it names another host, not a path with a
+  // repeated slash.
+  const url = new URL(location.origin + route.canonicalUrl)
   const nextUrl = routeKey.nextUrl
 
   const requestKey = tree.requestKey
@@ -1659,7 +1664,9 @@ export async function fetchSegmentPrefetchesUsingDynamicRequest(
   dynamicRequestTree: FlightRouterState,
   spawnedEntries: Map<SegmentCacheKey, PendingSegmentCacheEntry>
 ): Promise<PrefetchSubtaskResult<null> | null> {
-  const url = new URL(route.canonicalUrl, task.key.href)
+  // The origin is prepended as a string so that a canonical URL that starts
+  // with `//` stays a path; see fetchSegmentOnCacheMiss.
+  const url = new URL(location.origin + route.canonicalUrl)
   const nextUrl = task.key.nextUrl
   const headers: RequestHeaders = {
     [RSC_HEADER]: '1',
