@@ -1,4 +1,5 @@
 import Counter from './counter'
+import './styles.css'
 
 export const metadata = { description: 'from-tsx-page' }
 

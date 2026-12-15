@@ -173,6 +173,12 @@ describe('native-page-go', () => {
 
       const notFound = await next.fetch('/go?go=notfound')
       expect(notFound.status).toBe(404)
+      const notFoundHtml = await notFound.text()
+      expect(notFoundHtml).toContain('data-custom-not-found')
+      expect(notFoundHtml).toContain('Custom Not Found')
+      // The fallback renders inside the TSX root layout (serialized in the
+      // Flight payload rather than the initial HTML shell).
+      expect(notFoundHtml).toContain('data-tsx-root')
 
       const cookie = await next.fetch('/go?go=setcookie')
       expect(cookie.status).toBe(200)

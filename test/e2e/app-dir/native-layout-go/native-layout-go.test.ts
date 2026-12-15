@@ -173,6 +173,17 @@ describe('native-layout-go', () => {
   )
 
   it(
+    'injects TSX page CSS into the Go-rendered head',
+    async () => {
+      const response = await next.fetch('/')
+      const html = await response.text()
+      // Dev inlines CSS content; production links the stylesheet chunk.
+      expect(html).toMatch(/go-fixture-marker|rel="stylesheet"/)
+    },
+    coldGoBuildTimeout
+  )
+
+  it(
     'hoists TSX page metadata into the Go-rendered head',
     async () => {
       const response = await next.fetch('/')
