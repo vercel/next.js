@@ -294,6 +294,68 @@ function isFunctionNameAt(
   return end < source.length && /[(=:\s]/.test(source[end])
 }
 
+// The head of an anonymous function expression up to and including the `(`
+// of its parameters, e.g. `async function(`.
+const ANONYMOUS_FUNCTION_HEAD_UP_TO_PARAMS =
+  /^(?:async\s*)?function\s*\*?\s*\($/
+
+function isIdentifierChar(char: string | undefined): boolean {
+  return char !== undefined && /[\w$]/.test(char)
+}
+
+/**
+ * Whether the function starting at `functionStart` is an anonymous function
+ * expression assigned to a variable named `name`, e.g.
+ * `let a=async function(){}`. V8 infers the function's name from the binding.
+ */
+function isFunctionBoundToName(
+  source: string,
+  lineOffset: number,
+  functionStart: number,
+  name: string
+): boolean {
+  let end = functionStart
+  while (end > lineOffset && /\s/.test(source[end - 1])) {
+    end--
+  }
+  // `=`, but not `==`, `!=`, `<=`, `+=`, etc.
+  if (source[end - 1] !== '=' || /[=!<>+\-*/%&|^?]/.test(source[end - 2])) {
+    return false
+  }
+  end--
+  while (end > lineOffset && /\s/.test(source[end - 1])) {
+    end--
+  }
+  const nameStart = end - name.length
+  if (nameStart < lineOffset || !source.startsWith(name, nameStart)) {
+    return false
+  }
+  // A property assignment (`x.a=`) or a longer identifier isn't the binding.
+  const before = source[nameStart - 1]
+  return (
+    nameStart === lineOffset || (!isIdentifierChar(before) && before !== '.')
+  )
+}
+
+/**
+ * Whether `namePosition` is where Turbopack maps the original name of an
+ * anonymous function expression: right after the `(` of its parameters.
+ * If the first parameter is a plain identifier (e.g. `function(a)`), a
+ * mapping there may be the parameter's own name, so that's rejected.
+ */
+function isAnonymousFunctionNameSlot(
+  source: string,
+  functionStart: number,
+  namePosition: number
+): boolean {
+  return (
+    !isIdentifierChar(source[namePosition]) &&
+    ANONYMOUS_FUNCTION_HEAD_UP_TO_PARAMS.test(
+      source.slice(functionStart, namePosition)
+    )
+  )
+}
+
 // Upper bound for the length of the function head before the name, e.g.
 // `async function ` is 15 characters.
 const MAX_ENCLOSING_POSITION_TO_NAME_DISTANCE = 24
@@ -337,6 +399,11 @@ function findOriginalFunctionName(
   if (lineOffset === -1) {
     return null
   }
+  const functionStart = lineOffset + enclosingColumn0
+  // Minifiers turn some named functions into anonymous function expressions
+  // assigned to the (minified) name, e.g. `let a=async function(){}`. The
+  // original name is then mapped inside the function head instead.
+  let isBoundToName: boolean | undefined
   // Some minifiers also map keywords such as `async` to a name, so skip
   // mappings until one is at the function's (minified) name.
   for (let i = low; i < lineEntries.length; i++) {
@@ -347,15 +414,29 @@ function findOriginalFunctionName(
     ) {
       break
     }
+    const namePosition = lineOffset + candidate.column
     if (
       isFunctionNameAt(
         generatedSource,
-        lineOffset + enclosingColumn0,
-        lineOffset + candidate.column,
+        functionStart,
+        namePosition,
         generatedName
       )
     ) {
       return candidate.name
+    }
+    if (
+      isAnonymousFunctionNameSlot(generatedSource, functionStart, namePosition)
+    ) {
+      isBoundToName ??= isFunctionBoundToName(
+        generatedSource,
+        lineOffset,
+        functionStart,
+        generatedName
+      )
+      // Only the first mapping in the name slot can be the function's name;
+      // later ones are e.g. for its parameters.
+      return isBoundToName ? candidate.name : null
     }
   }
   return null
@@ -868,7 +949,13 @@ function getSourcemappedFrameIfPossible(
   // The name the source map has at the frame's position is usually not the
   // enclosing function's name (it's the callee or a variable at that column),
   // so look up the name at the start of the enclosing function instead.
-  if (methodName && enclosingPosition !== undefined) {
+  // Ignore-listed frames aren't printed unless explicitly requested, and their
+  // (often large framework) source maps would be costly to index, so skip them.
+  if (
+    methodName &&
+    enclosingPosition !== undefined &&
+    (!ignored || process.env.__NEXT_SHOW_IGNORE_LISTED === 'true')
+  ) {
     methodName = deobfuscateMethodName(
       methodName,
       sourceMapCacheEntry,
