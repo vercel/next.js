@@ -296,12 +296,18 @@ describe('imageOptimizerTransform', () => {
     expect(result.buffer.toString()).toContain('<svg')
   })
 
-  it('does not generate blur placeholders for bypassed images', async () => {
-    const source = await getImage('test.svg')
-    const result = await transformInDevelopment('test.svg')
-    expect(result.buffer).toEqual(source)
-    expect(result.contentType).toBe('image/svg+xml')
-  })
+  it.each([
+    ['test.svg', 'image/svg+xml'],
+    ['test.tiff', 'image/tiff'],
+  ])(
+    'does not generate blur placeholders for %s',
+    async (filename, contentType) => {
+      const source = await getImage(filename)
+      const result = await transformInDevelopment(filename)
+      expect(result.buffer).toEqual(source)
+      expect(result.contentType).toBe(contentType)
+    }
+  )
 
   it('reuses a previous cache entry without generating a blur placeholder', async () => {
     const previousBuffer = Buffer.from('previous image')
@@ -320,12 +326,27 @@ describe('imageOptimizerTransform', () => {
     expect(result.maxAge).toBe(90)
   })
 
-  it('bypasses svg buffers', async () => {
-    const source = await getImage('test.svg')
-    const result = await transform('test.svg')
-    expect(result.buffer).toEqual(source)
-    expect(result.contentType).toBe('image/svg+xml')
-    expect(result.optimized).toBe(false)
+  it.each([
+    ['test.svg', 'image/svg+xml'],
+    ['test.tiff', 'image/tiff'],
+  ])('bypasses %s buffers', async (filename, contentType) => {
+    const source = await getImage(filename)
+    const result = await transform(filename)
+    expect(result).toMatchObject({
+      buffer: source,
+      contentType,
+      maxAge: 120,
+      etag: 'source-etag',
+      upstreamEtag: 'source-etag',
+      optimized: false,
+    })
+    expect(result.error).toBeUndefined()
+  })
+
+  it('blocks tiff loading in sharp', async () => {
+    const sharp = getSharp(1, false)
+    const source = await getImage('test.tiff')
+    await expect(sharp(source).metadata()).rejects.toThrow()
   })
 
   it('bypasses animated buffers', async () => {

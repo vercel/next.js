@@ -17,6 +17,7 @@ import {
   JXL,
   PNG,
   SVG,
+  TIFF,
   WEBP,
 } from './image-type'
 import { getImageEtag } from './extract-etag'
@@ -31,7 +32,7 @@ export { getMaxAge }
 export { getSharp }
 
 const ANIMATABLE_TYPES = [WEBP, PNG, GIF]
-const BYPASS_TYPES = [SVG, ICO, ICNS, BMP, JXL, HEIC]
+const BYPASS_TYPES = [SVG, ICO, ICNS, BMP, JXL, HEIC, TIFF]
 
 export interface ImageUpstream {
   buffer: Buffer
