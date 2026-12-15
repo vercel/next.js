@@ -56,4 +56,5 @@ The returned tree is built with the SDK's typed builders (`page.Html`, `page.Div
 ## Limitations
 
 - Server-rendered (dynamic) pages only; no static prerendering of Go pages.
+- One Go page per route: a `page.go` inside a parallel slot (e.g. `@modal/page.go`) alongside a main-segment `page.go` is not supported, since page descriptors are keyed by route.
 - Turbopack and `experimental.goRoutes: true` are required; the Edge Runtime and adapter deployments are not supported.
