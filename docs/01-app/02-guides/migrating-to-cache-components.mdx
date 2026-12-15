@@ -339,7 +339,7 @@ export default async function ProductsPage() {
 
 With Partial Prefetching, a stale time of at least five minutes lets the client router [reuse cached content after the first navigation](/docs/app/guides/optimizing-prefetching#wait-for-the-navigation).
 
-If you set [`staleTimes.static`](/docs/app/api-reference/config/next-config-js/staleTimes), use `cacheLife({ stale: … })` for scopes that need a custom reuse window. Set [`cacheLife.default.stale`](/docs/app/api-reference/functions/cacheLife#overriding-the-default-cache-profiles) if those scopes need a shared default. Then remove the `static` override and test static and fully prefetched routes with the five-minute global fallback.
+If you set [`experimental.staleTimes.static`](/docs/app/api-reference/config/next-config-js/staleTimes), use `cacheLife({ stale: … })` for scopes that need a custom reuse window. Set [`cacheLife.default.stale`](/docs/app/api-reference/functions/cacheLife#overriding-the-default-cache-profiles) if those scopes need a shared default. Then remove the `static` override and test static and fully prefetched routes with the five-minute global fallback.
 
 ## `fetchCache`
 
