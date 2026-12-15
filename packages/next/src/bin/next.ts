@@ -2,6 +2,7 @@
 
 import '../server/require-hook'
 
+import { existsSync } from 'fs'
 import os from 'os'
 import path from 'path'
 import {
@@ -513,6 +514,11 @@ program
       }
       setupProfilesDir(directory || process.cwd())
       const portSource = _optionValueSources.port
+      // Enable the Node.js compile cache before loading the dev CLI. The
+      // forked dev server process enables it on its own.
+      ;(
+        require('../server/lib/enable-compile-cache') as typeof import('../server/lib/enable-compile-cache')
+      ).enableCompileCache()
       import('../cli/next-dev.js').then((mod) =>
         mod.nextDev(options, portSource, directory)
       )
@@ -1072,5 +1078,16 @@ internal
     }
   )
   .usage('[directory] [options]')
+
+// Handle the removed command before dev parses its legacy options. An existing
+// path named lint can still be the directory argument for the default command.
+if (process.argv[2] === 'lint' && !existsSync('lint')) {
+  program.error(
+    'error: The next lint command has been removed in Next.js 16.\n' +
+      'Run ESLint directly (for example, npx eslint .) or migrate your scripts with:\n' +
+      '  npx @next/codemod@canary next-lint-to-eslint-cli .\n' +
+      'Read more: https://nextjs.org/docs/app/guides/upgrading/version-16#next-lint-command'
+  )
+}
 
 program.parse(process.argv)

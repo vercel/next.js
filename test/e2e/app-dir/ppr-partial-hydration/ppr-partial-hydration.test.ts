@@ -5,7 +5,6 @@
 // no shell + streaming metadata
 
 import { nextTestSetup } from 'e2e-utils'
-import { retry } from 'next-test-utils'
 
 // TODO(deploy-test-completion): Re-enable this suite in deploy mode.
 // the file-patching strategy we use for synchronizing the test doesn't work
@@ -51,51 +50,31 @@ describe('PPR - partial hydration', () => {
         waitUntil: 'commit', // do not wait for "load", we want to inspect the page as it streams in
       })
 
-      // Initially, only the shell should be visible
-      await retry(
-        async () => {
-          // The shell should be hydrated as soon as possible,
-          // without waiting for the dynamic content
-          expect(
-            await browser
-              .elementByCssInstant('#shell-hydrated')
-              .getAttribute('data-is-hydrated')
-          ).toBe('true')
-
-          // The dynamic content hasn't streamed in yet, we should only see the fallback
-          expect(
-            await browser.elementByCssInstant('#dynamic-fallback').text()
-          ).toContain('Loading...')
-        },
-        // This can take a while? It's unclear why... The delay appears pretty
-        // random.
-        /* duration */ 15_000 // ms
+      // Wait for hydration without waiting for the load event. The server
+      // cannot finish the response until we write the marker below.
+      const streaming = { waitUntil: false } as const
+      await browser.waitForElementByCss(
+        '#shell-hydrated[data-is-hydrated="true"]',
+        streaming
       )
+      expect(
+        await browser.elementByCss('#dynamic-fallback', streaming).text()
+      ).toContain('Loading...')
 
-      // Then, the slow content should stream in and hydrate (once
-      // `slowComponentReady` is written)
       await next.patchFile('slowComponentReady', 'marker file', async () => {
-        await retry(
-          async () => {
-            // The shell is already hydrated, this shouldn't change
-            expect(
-              await browser
-                .elementByCssInstant('#shell-hydrated')
-                .getAttribute('data-is-hydrated')
-            ).toBe('true')
-
-            // The dynamic content should be visible and hydrated
-            expect(
-              await browser.elementByCssInstant('#dynamic').text()
-            ).toMatch(/Random value: \d+/)
-            expect(
-              await browser
-                .elementByCssInstant('#dynamic-hydrated')
-                .getAttribute('data-is-hydrated')
-            ).toBe('true')
-          },
-          /* duration */ 10_000 // ms
+        await browser.waitForElementByCss(
+          '#dynamic-hydrated[data-is-hydrated="true"]',
+          streaming
         )
+        expect(
+          await browser.elementByCss('#dynamic', streaming).text()
+        ).toMatch(/Random value: \d+/)
+        // The shell should still be hydrated after the dynamic content arrives.
+        expect(
+          await browser
+            .elementByCss('#shell-hydrated', streaming)
+            .getAttribute('data-is-hydrated')
+        ).toBe('true')
       })
 
       // If the HTML and RSC streams were interleaved correctly, we shouldn't be in quirks mode

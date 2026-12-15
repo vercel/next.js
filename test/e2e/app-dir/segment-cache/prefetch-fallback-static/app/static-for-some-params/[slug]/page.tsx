@@ -32,12 +32,11 @@ async function ParamsDependent({
 }) {
   const { slug } = await params
   console.log(`rendering page for slug ${slug}`)
-  if (slug.includes('not-prerendered')) {
-    // TODO(isr-fallbacks): it seems like in `next start` the initial /_tree request
-    // already kicks off an ISR prerender. We're trying to test the client router's
-    // handling of ISR fallbacks, so we need to make sure that the prerender does not finish
-    // before the page itself is requested (because then we'd serve a concrete
-    // prerender instead of a fallback)
+  if (
+    process.env.NEXT_TEST_MODE !== 'start' &&
+    slug.includes('not-prerendered')
+  ) {
+    // Deployments don't use the fixture's local ISR cache handler.
     await cachedDelay(500, slug)
   }
   return (

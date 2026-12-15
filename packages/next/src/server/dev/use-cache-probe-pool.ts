@@ -80,16 +80,17 @@ export function installUseCacheProbe(options: InstallOptions): void {
     if (pool) {
       return pool
     }
-    // The worker is shipped as four pre-bundled dev-only artifacts —
-    // {webpack,turbopack} × {stable,experimental} — so the bundler aliases and
-    // react-server layer resolve correctly at Next-build time. Pick the
-    // matching artifact from runtime env. `needsExperimentalReact` is the same
-    // predicate `define-env.ts` uses to wire `__NEXT_EXPERIMENTAL_REACT` for
-    // the user's bundle, so the worker stays in lockstep.
-    const turbo = process.env.TURBOPACK ? '-turbo' : ''
+    // The worker is shipped as two pre-bundled dev-only artifacts, one per
+    // vendored React channel (stable, experimental), so the react-server layer
+    // resolves correctly at Next-build time. `needsExperimentalReact` is the
+    // same predicate `define-env.ts` uses to wire `__NEXT_EXPERIMENTAL_REACT`
+    // for the user's bundle, so the worker stays in lockstep. The bundle serves
+    // both bundlers: it reads `process.env.TURBOPACK`, which the worker inherits
+    // from this process (`lib/worker` passes the parent env to child processes
+    // and worker threads alike).
     const channel = needsExperimentalReact(nextConfig) ? '-experimental' : ''
     const workerPath = require.resolve(
-      `next/dist/compiled/next-server/use-cache-probe-worker${turbo}${channel}.runtime.dev.js`
+      `next/dist/compiled/next-server/use-cache-probe-worker${channel}.runtime.dev.js`
     )
     const worker = new Worker(workerPath, {
       workerName: "Next.js 'use cache' probe worker",
