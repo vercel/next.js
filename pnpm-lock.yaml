@@ -200,7 +200,7 @@ overrides:
   react-is: 19.3.0-canary-a1612768-20261130
   scheduler: 0.28.0-canary-a1612768-20261130
 
-packageExtensionsChecksum: sha256-kX1zOZCW412fdbsu9Bt1kGS+RKsizVtIZbp2hqLS7U8=
+packageExtensionsChecksum: sha256-H2T+4uBUuhGhfEOqbKmCiG2CBLF5PqkPCbBnMV3QyA4=
 
 patchedDependencies:
   '@modelcontextprotocol/sdk': 680fe4edb7abd1de29d08cdf217a22506e815a8cc1c2282201d5d47aa3e5da12
@@ -37101,6 +37101,7 @@ snapshots:
     dependencies:
       mdast-util-mdx: 3.0.0(supports-color@8.1.1)
       micromark-extension-mdxjs: 3.0.0
+      unified: 11.0.5
     transitivePeerDependencies:
       - supports-color
 
@@ -37108,6 +37109,7 @@ snapshots:
     dependencies:
       mdast-util-mdx: 3.0.0(supports-color@9.4.0)
       micromark-extension-mdxjs: 3.0.0
+      unified: 11.0.5
     transitivePeerDependencies:
       - supports-color
 
