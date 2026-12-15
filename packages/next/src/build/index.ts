@@ -232,7 +232,8 @@ import { durationToString, hrtimeDurationToString } from './duration-to-string'
 import { traceGlobals } from '../trace/shared'
 import { runAfterProductionCompile } from './after-production-compile'
 import { generatePreviewKeys } from './preview-key-utils'
-import { handleBuildComplete, loadAdapter } from './adapter/build-complete'
+import { handleBuildComplete } from './adapter/build-complete'
+import { loadAdapter } from './adapter/load-adapter'
 import {
   sortPageObjects,
   sortPages,

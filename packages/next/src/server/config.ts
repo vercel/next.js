@@ -55,7 +55,7 @@ import { validateAndNormalizeCacheLifeProfile } from './use-cache/cache-life-pro
 import { resolveCacheHandlerPathToFilesystem } from '../lib/format-dynamic-import-path'
 import { interopDefault } from '../lib/interop-default'
 import { djb2Hash } from '../shared/lib/hash'
-import type { NextAdapter } from '../build/adapter/build-complete'
+import { loadAdapter } from '../build/adapter/load-adapter'
 import { HardDeprecatedConfigError } from '../shared/lib/errors/hard-deprecated-config-error'
 import { isStableBuild } from '../shared/lib/errors/canary-only-config-error'
 import { NextInstanceErrorState } from './mcp/tools/next-instance-error-state'
@@ -2053,9 +2053,7 @@ async function applyModifyConfig(
   // we always call modify config  and phase can be used to only
   // modify for specific times
   if (config.adapterPath) {
-    const adapterMod = interopDefault(
-      await import(pathToFileURL(require.resolve(config.adapterPath)).href)
-    ) as NextAdapter
+    const adapterMod = await loadAdapter(config.adapterPath)
 
     if (typeof adapterMod.modifyConfig === 'function') {
       if (!silent) {

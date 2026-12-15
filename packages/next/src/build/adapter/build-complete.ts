@@ -1,11 +1,9 @@
 import path from 'path'
 import crypto from 'crypto'
 import fs from 'fs/promises'
-import { pathToFileURL } from 'url'
 import * as Log from '../output/log'
 import { isMiddlewareFilename } from '../utils'
 import { RenderingMode } from '../rendering-mode'
-import { interopDefault } from '../../lib/interop-default'
 import type { RouteHas } from '../../lib/load-custom-routes'
 import { recursiveReadDir } from '../../lib/recursive-readdir'
 import { isDynamicRoute } from '../../shared/lib/router/utils'
@@ -718,12 +716,6 @@ function getRscHeaders(
   const headers = { ...initialHeaders }
   delete headers[NEXT_PRELUDE_METADATA_HEADER]
   return headers
-}
-
-export async function loadAdapter(adapterPath: string): Promise<NextAdapter> {
-  return interopDefault(
-    await import(pathToFileURL(require.resolve(adapterPath)).href)
-  ) as NextAdapter
 }
 
 export async function handleBuildComplete({
