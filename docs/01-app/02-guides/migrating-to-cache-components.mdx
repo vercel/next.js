@@ -335,7 +335,7 @@ export default async function ProductsPage() {
 }
 ```
 
-If you're already using `staleTimes.dynamic` and can't migrate a page yet, the unstable `unstable_dynamicStaleTime` export can temporarily scope the dynamic stale time to that page. The value is a non-negative integer in seconds, and the export can't be combined with `instant` on the same page. Skip this bridge if you can migrate directly. Remove the export once the page's cache scopes control reuse.
+If you need a temporary per-page override before adopting cache scopes, see [`unstable_dynamicStaleTime`](/docs/app/api-reference/file-conventions/route-segment-config#unstable_dynamicstaletime).
 
 ## `fetchCache`
 
