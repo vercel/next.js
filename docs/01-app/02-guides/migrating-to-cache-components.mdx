@@ -710,9 +710,9 @@ async function Post({ params }) {
 }
 ```
 
-Client hooks that read the route follow the same Suspense pattern. When the route's pathname is fully known, they resolve during prerendering and need no boundary. When the pathname depends on dynamic params not yet known, the hooks suspend wherever the component sits. A nav or breadcrumb in a shared layout, for instance, suspends while Next.js generates the static shell for any route below it that has dynamic params. Wrap the component that reads the hook in `<Suspense>` (push the read down to the smallest leaf so the rest stays prerendered), or the build fails:
+Client hooks that read the route follow the same Suspense pattern. When the route's pathname is fully known, they resolve during prerendering and need no boundary. When the pathname depends on dynamic params not yet known, the hooks suspend wherever the component sits. A nav or breadcrumb in a shared layout, for instance, suspends while Next.js generates the static shell for any route below it that has unknown dynamic params. Wrap the component that reads the hook in `<Suspense>` (push the read down to the smallest leaf so the rest stays prerendered), or the build fails:
 
-- [`usePathname`](/docs/app/api-reference/functions/use-pathname)
+- [`usePathname` with Cache Components](/docs/app/api-reference/functions/use-pathname#cache-components)
 - [`useParams`](/docs/app/api-reference/functions/use-params)
 - [`useSelectedLayoutSegment`](/docs/app/api-reference/functions/use-selected-layout-segment)
 - [`useSelectedLayoutSegments`](/docs/app/api-reference/functions/use-selected-layout-segments)
