@@ -11,7 +11,9 @@ When transitioning between pages rendered on the server (e.g. using the `<a href
 
 In addition to traditional page navigations, Next.js also supports client-side transitions for improved performance (using `next/link`). To ensure that client-side transitions are also announced to assistive technology, Next.js includes a route announcer by default.
 
-The Next.js route announcer looks for the page name to announce by first inspecting `document.title`, then the `<h1>` element, and finally the URL pathname. For the most accessible user experience, ensure that each page in your application has a unique and descriptive title.
+In both routers, the route announcer uses `document.title` when it has a value and falls back to the text of the first `<h1>` element when the title is empty. If neither provides text, the App Router uses the URL pathname and the Pages Router uses [`asPath`](/docs/pages/api-reference/functions/use-router#router-object).
+
+For the most accessible user experience, ensure that each page in your application has a unique and descriptive title.
 
 ## Linting
 
