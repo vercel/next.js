@@ -107,6 +107,12 @@ export declare function expandNextJsTemplate(
   imports: Record<string, string | null>
 ): string
 
+/**
+ * Samples how much memory is left to this process and, on Linux, how much
+ * tasks stall waiting on memory. Returns `null` where this isn't supported.
+ */
+export declare function getMemorySample(): NapiMemorySample | null
+
 export declare function getModuleNamedExports(
   resourcePath: string
 ): Promise<string[]>
@@ -343,6 +349,33 @@ export interface NapiIssueSourceRange {
 export interface NapiLocation {
   line: number
   column?: number
+}
+
+/** Memory left under one limit: physical memory, or a cgroup's limit. */
+export interface NapiMemoryHeadroom {
+  /** Bytes still available under `limit`. */
+  available: number
+  /** The limit in bytes. */
+  limit: number
+}
+
+/** See [`TurboMalloc::memory_sample`]. */
+export interface NapiMemorySample {
+  /**
+   * Every limit the process is bound by: physical memory first, then each
+   * cgroup level with a limit below physical memory (Linux only).
+   */
+  headroom: Array<NapiMemoryHeadroom>
+  /**
+   * Percentage of the last 10 seconds in which some tasks were stalled
+   * waiting on memory (Linux pressure stall information).
+   */
+  stallSome?: number
+  /**
+   * Percentage of the last 10 seconds in which all tasks were stalled
+   * waiting on memory (Linux pressure stall information).
+   */
+  stallFull?: number
 }
 
 export interface NapiMiddleware {
@@ -722,6 +755,12 @@ export declare function projectResetServerHmrState(
 
 /**
  * Runs resource cleanup, stops Turbo Tasks, and then flushes the project's exit handlers.
+ *
+ * Stopping persists and drops the turbo-tasks storage, which is most of the process's heap. The
+ * allocator is in eager purge mode meanwhile (see [`TurboMalloc::enter_eager_purge_mode`]), so
+ * that memory is returned to the OS progressively while it's freed, and before resolving, this
+ * also returns the rest (see [`release_freed_memory`]). That way it isn't held while the caller
+ * does other memory-hungry work (e.g. static generation workers), during or after the shutdown.
  *
  * This is used in builds where it's important that we completely persist turbo-tasks to disk, but
  * it's skipped in the development server (`project_on_exit` is used instead with a short timeout),
