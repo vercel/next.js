@@ -1169,6 +1169,7 @@ enum GoEndpointKind {
     Route { page: AppPage },
     Proxy,
     Layout,
+    Page { page: AppPage },
 }
 
 #[turbo_tasks::value(shared)]
@@ -1206,8 +1207,40 @@ pub(crate) fn go_layout_endpoint(
     )
 }
 
+pub(crate) fn go_page_endpoint(
+    project: ResolvedVc<Project>,
+    path: FileSystemPath,
+    page: AppPage,
+) -> Vc<Box<dyn Endpoint>> {
+    Vc::upcast(
+        GoEndpoint {
+            project,
+            path,
+            kind: GoEndpointKind::Page { page },
+        }
+        .cell(),
+    )
+}
+
 /// Renders the Go proxy handler with the configuration that proxy.ts URL
 /// normalization depends on.
+/// The `page.go` module of a loader tree, if its `__PAGE__` segment is Go.
+fn find_go_page_path(tree: &AppPageLoaderTree) -> Option<FileSystemPath> {
+    if &*tree.segment == "__PAGE__" {
+        return tree
+            .modules
+            .page
+            .clone()
+            .filter(|path| path.path.ends_with(".go"));
+    }
+    for child in tree.parallel_routes.values() {
+        if let Some(path) = find_go_page_path(child) {
+            return Some(path);
+        }
+    }
+    None
+}
+
 fn go_proxy_handler_source(skip_proxy_url_normalize: bool, base_path: &str) -> Result<String> {
     let source = include_str!("templates/go_proxy_handler.go");
     let placeholder = "const nextGoSkipProxyURLNormalize = false";
@@ -2097,6 +2130,7 @@ async fn analyze_go_package(
         let (file, suggestion) = match kind {
             GoEndpointKind::Proxy => ("proxy.go", "proxy"),
             GoEndpointKind::Layout => ("layout.go", "layout"),
+            GoEndpointKind::Page { .. } => ("page.go", "page"),
             GoEndpointKind::Route { .. } => ("route.go", "route"),
         };
         let message = format!(
@@ -2125,6 +2159,14 @@ async fn analyze_go_package(
                 "layout.go must declare func Layout(*layout.Context, layout.Props) layout.Node"
                     .to_owned(),
             )
+        }
+        GoEndpointKind::Page { .. }
+            if !analysis
+                .selected_functions
+                .iter()
+                .any(|name| name == "Page") =>
+        {
+            Err("page.go must declare func Page(*page.Context, page.Props) page.Node".to_owned())
         }
         _ => go_entry_config(&analysis.functions, &analysis.values, is_proxy),
     };
@@ -2228,6 +2270,12 @@ async fn generate_go_package_sources(
             include_str!("templates/go_layout_handler.go").to_owned(),
             // Layouts have no HTTP method dispatch; the handler file is the
             // only generated package file that must compile.
+            format!("package {package}\n"),
+        ),
+        GoEndpointKind::Page { page } => (
+            AppPath::from(page.clone()).to_string(),
+            include_str!("templates/go_page_handler.go").to_owned(),
+            // Pages have no HTTP method dispatch either.
             format!("package {package}\n"),
         ),
     };
@@ -2804,6 +2852,12 @@ impl GoEndpoint {
     #[turbo_tasks::function]
     fn output_paths(&self) -> Vc<EndpointOutputPaths> {
         let output_name = match &self.kind {
+            // Page descriptors are addressed by route (AppPath), not by the
+            // full AppPage including its `/page` suffix: the renderer
+            // derives the entry from the normalized pathname.
+            GoEndpointKind::Page { page } => {
+                format!("app{}", AppPath::from(page.clone()))
+            }
             GoEndpointKind::Route { page } => format!("app{page}"),
             GoEndpointKind::Proxy => "middleware".to_owned(),
             GoEndpointKind::Layout => "go-layout".to_owned(),
@@ -2823,6 +2877,7 @@ impl Endpoint for GoEndpoint {
         let project = this.project;
         let is_proxy = matches!(this.kind, GoEndpointKind::Proxy);
         let is_layout = matches!(this.kind, GoEndpointKind::Layout);
+        let is_page = matches!(this.kind, GoEndpointKind::Page { .. });
         let native_failed = |build: Option<turbopack_go::GoBundleResult>| async move {
             Ok::<_, anyhow::Error>(
                 EndpointOutput {
@@ -2845,6 +2900,9 @@ impl Endpoint for GoEndpoint {
                     }
                     GoEndpointKind::Layout => {
                         rcstr!("layout.go requires experimental.goRoutes: true")
+                    }
+                    GoEndpointKind::Page { .. } => {
+                        rcstr!("page.go requires experimental.goRoutes: true")
                     }
                     GoEndpointKind::Route { .. } => {
                         rcstr!("route.go requires experimental.goRoutes: true")
@@ -2891,13 +2949,17 @@ impl Endpoint for GoEndpoint {
                     _ => return native_failed(bundle.build.clone()).await,
                 }
             } else {
-                if is_layout && is_adapter_build(project).await? {
+                if (is_layout || is_page) && is_adapter_build(project).await? {
                     GoRouteIssue {
                         source: None,
                         path: this.path.clone(),
-                        message: rcstr!(
-                            "layout.go is not supported in adapter deployments; use layout.tsx"
-                        ),
+                        message: if is_page {
+                            rcstr!("page.go is not supported in adapter deployments; use page.tsx")
+                        } else {
+                            rcstr!(
+                                "layout.go is not supported in adapter deployments; use layout.tsx"
+                            )
+                        },
                     }
                     .resolved_cell()
                     .emit();
@@ -2955,6 +3017,8 @@ impl Endpoint for GoEndpoint {
                 // Only the entrypoint's listener, authentication and process lifetime differ.
                 let wrapper = if is_layout {
                     include_str!("templates/go_layout_main.go")
+                } else if is_page {
+                    include_str!("templates/go_page_main.go")
                 } else if is_adapter_build(project).await? {
                     generated.insert(
                         RcStr::from(format!("{entrypoint}/zz_next_conditions.go")),
@@ -3024,6 +3088,9 @@ impl Endpoint for GoEndpoint {
                     .hash(no_hash_salt(), HashAlgorithm::Xxh3Hash128Hex)
                     .await?;
                 let output_name = match &this.kind {
+                    GoEndpointKind::Page { page } => {
+                        format!("app{}", AppPath::from(page.clone()))
+                    }
                     GoEndpointKind::Route { page } => format!("app{page}"),
                     GoEndpointKind::Proxy => "middleware".to_owned(),
                     GoEndpointKind::Layout => "go-layout".to_owned(),
@@ -3048,20 +3115,25 @@ impl Endpoint for GoEndpoint {
             };
         let original_name = match &this.kind {
             GoEndpointKind::Route { page } => page.to_string(),
+            GoEndpointKind::Page { page } => AppPath::from(page.clone()).to_string(),
             GoEndpointKind::Proxy | GoEndpointKind::Layout => String::new(),
         };
         let output_name = match &this.kind {
             GoEndpointKind::Proxy => "middleware".to_owned(),
             GoEndpointKind::Layout => "go-layout".to_owned(),
-            GoEndpointKind::Route { .. } => format!("app{original_name}"),
+            GoEndpointKind::Route { .. } | GoEndpointKind::Page { .. } => {
+                format!("app{original_name}")
+            }
         };
         let entry = format!("{output_name}.native.json");
         let mut descriptor = serde_json::json!({ "executable": executable, "goos": go_session.go_context.goos, "goarch": go_session.go_context.goarch, "config": config });
-        if is_proxy || is_layout {
+        if is_proxy || is_layout || is_page {
             descriptor["source"] =
                 serde_json::to_value(project.project_path().await?.get_path_to(&this.path))?;
             if is_layout {
                 descriptor["kind"] = serde_json::Value::String("layout".to_owned());
+            } else if is_page {
+                descriptor["kind"] = serde_json::Value::String("page".to_owned());
             }
         } else {
             descriptor["route"] = serde_json::Value::String(route_id);
@@ -3806,6 +3878,17 @@ impl AppEndpoint {
                     go_layout_endpoint(project.to_resolved().await?, layout_path.clone());
                 let layout_output = layout_endpoint.output().await?;
                 for asset in layout_output.output_assets.await?.iter().copied() {
+                    server_assets.insert(asset);
+                }
+            }
+            // A page.go compiles the same way, with a per-page descriptor at
+            // `server/app<page>.native.json` that the renderer derives from
+            // the page path.
+            if let Some(page_path) = find_go_page_path(&tree) {
+                let page_endpoint =
+                    go_page_endpoint(project.to_resolved().await?, page_path, this.page.clone());
+                let page_output = page_endpoint.output().await?;
+                for asset in page_output.output_assets.await?.iter().copied() {
                     server_assets.insert(asset);
                 }
             }

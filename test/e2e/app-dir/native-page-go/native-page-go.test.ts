@@ -1,0 +1,109 @@
+import { nextTestSetup } from 'e2e-utils'
+import { retry } from 'next-test-utils'
+
+// Native `page.go` (v1) renders pages per request through Go workers
+// outside React's streaming machinery, so it is incompatible with the
+// Cache Components static shell (PPR) in v1. It is also rejected in
+// adapter builds (the Rust page endpoint emits a build error there), and
+// Vercel deployments build through the adapter path, hence `!deploy`.
+// @force-gate turbopack && !cacheComponents && !deploy
+describe('native-page-go', () => {
+  const { next } = nextTestSetup({
+    files: __dirname,
+    env: {
+      WATCHPACK_POLLING: '50',
+      TURBO_ENGINE_IGNORE_DIRTY: '1',
+      TURBO_ENGINE_SNAPSHOT_IDLE_TIMEOUT_MILLIS: '1000',
+      TURBO_ENGINE_SNAPSHOT_MIN_ACTIVE_TIME_MILLIS: '0',
+    },
+  })
+  const coldGoBuildTimeout = 180_000
+
+  it(
+    'serves a Go page inside the TSX root layout',
+    async () => {
+      const response = await next.fetch('/go', {
+        headers: { 'x-go-page': 'hello' },
+      })
+      expect(response.status).toBe(200)
+      const html = await response.text()
+      expect(html).toContain('data-tsx-root="layout"')
+      expect(html).toContain('data-go-page="root"')
+      expect(html).toContain('go-page:root')
+      expect(html).toContain('go-header:hello')
+    },
+    coldGoBuildTimeout
+  )
+
+  it(
+    'passes dynamic params and search params to the Go page',
+    async () => {
+      const response = await next.fetch('/go/abc%20def?q=x%20y')
+      expect(response.status).toBe(200)
+      const html = await response.text()
+      expect(html).toContain('data-go-page="dynamic"')
+      expect(html).toContain('id:abc def')
+      expect(html).toContain('q:x y')
+      expect(html).toContain('data-tsx-root="layout"')
+    },
+    coldGoBuildTimeout
+  )
+
+  it(
+    'hydrates the TSX layout counter on a Go page without mismatches',
+    async () => {
+      await next.fetch('/go')
+      const browser = await next.browser('/go', {
+        pushErrorAsConsoleLog: true,
+      })
+      await retry(async () => {
+        expect(await browser.elementByCss('[data-go-page]').text()).toContain(
+          'go-page:root'
+        )
+      }, 30_000)
+      await retry(async () => {
+        expect(await browser.elementByCss('button').text()).toMatch(
+          /count:\s*0/
+        )
+      }, 30_000)
+      await browser.elementByCss('button').click()
+      await retry(async () => {
+        expect(await browser.elementByCss('button').text()).toMatch(
+          /count:\s*1/
+        )
+      }, 30_000)
+
+      const logs = await browser.log()
+      expect(
+        logs.filter((log) =>
+          /hydrat.*(mismatch|failed|error)|did not match|does not match|react error #(418|423|425)/i.test(
+            log.message
+          )
+        )
+      ).toEqual([])
+    },
+    coldGoBuildTimeout
+  )
+
+  it(
+    'redirects, 404s, and sets cookies from the Go page',
+    async () => {
+      const redirect = await next.fetch('/go?go=redirect', {
+        redirect: 'manual',
+      })
+      expect(redirect.status).toBe(307)
+      expect(redirect.headers.get('location')).toContain('/')
+
+      const notFound = await next.fetch('/go?go=notfound')
+      expect(notFound.status).toBe(404)
+
+      const cookie = await next.fetch('/go?go=setcookie')
+      expect(cookie.status).toBe(200)
+      const setCookie = cookie.headers.get('set-cookie') ?? ''
+      expect(setCookie).toContain('go_page_set=from-go-page')
+      expect(setCookie).toContain('Max-Age=30')
+      expect(setCookie).toContain('HttpOnly')
+    },
+    coldGoBuildTimeout
+  )
+})

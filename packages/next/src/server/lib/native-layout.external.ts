@@ -68,37 +68,39 @@ type Worker = {
   executable: string
 }
 
-const DESCRIPTOR = 'go-layout.native.json'
 /** A layout render that produces no response within this bound is aborted. */
 const RENDER_TIMEOUT_MS = 60_000
 
 class GoLayoutManager {
   private workers = new Map<string, Promise<Worker>>()
-  /** The executable the most recent caller asked for. */
-  private currentExecutable: string | undefined
-  private currentWorker: Worker | undefined
+  /** The executable the most recent caller asked for, per descriptor. */
+  private desiredByEntry = new Map<string, string>()
+  private currentByEntry = new Map<
+    string,
+    { executable: string; worker: Worker }
+  >()
 
   constructor(
     private readonly distDir: string,
     private readonly dev: boolean
   ) {}
 
-  private async readExecutable(): Promise<string> {
+  private async readExecutable(entry: string, kind: string): Promise<string> {
     const descriptor = JSON.parse(
       await fs.readFile(
         /* turbopackIgnore: true */ join(
           /* turbopackIgnore: true */ this.distDir,
           'server',
-          DESCRIPTOR
+          entry
         ),
         'utf8'
       )
     )
     if (
       typeof descriptor?.executable !== 'string' ||
-      descriptor?.kind !== 'layout'
+      descriptor?.kind !== kind
     ) {
-      throw new Error('Invalid Go layout descriptor')
+      throw new Error(`Invalid Go ${kind} descriptor`)
     }
     const goos = process.platform === 'win32' ? 'windows' : process.platform
     const goarch =
@@ -124,13 +126,14 @@ class GoLayoutManager {
     return executable
   }
 
-  private async getWorker(executable: string): Promise<Worker> {
-    // Record the desired generation before waiting for readiness: an older
-    // start that finishes late must not replace a newer worker.
-    this.currentExecutable = executable
+  private async getWorker(entry: string, executable: string): Promise<Worker> {
+    // Record the desired generation for this descriptor before waiting for
+    // readiness: an older start that finishes late must not replace a
+    // newer worker for the same descriptor.
+    this.desiredByEntry.set(entry, executable)
     let pending = this.workers.get(executable)
     if (!pending) {
-      pending = this.launch(executable)
+      pending = this.launch(entry, executable)
       this.workers.set(executable, pending)
       pending.catch(() => {
         if (this.workers.get(executable) === pending) {
@@ -145,19 +148,19 @@ class GoLayoutManager {
       // retire() already evicts, but a worker retired while cached by a
       // concurrent caller can land here first.
       this.evict(worker)
-      return this.getWorker(this.currentExecutable ?? executable)
+      return this.getWorker(entry, this.desiredByEntry.get(entry) ?? executable)
     }
-    if (this.currentExecutable !== executable) {
+    if (this.desiredByEntry.get(entry) !== executable) {
       // Superseded while starting. Retire ours and switch to the desired
       // generation instead of publishing the stale worker.
       this.retire(worker)
-      return this.getWorker(this.currentExecutable)
+      return this.getWorker(entry, this.desiredByEntry.get(entry)!)
     }
-    if (this.currentWorker && this.currentWorker !== worker) {
-      const previous = this.currentWorker
-      this.retire(previous)
+    const previous = this.currentByEntry.get(entry)
+    if (previous && previous.worker !== worker) {
+      this.retire(previous.worker)
     }
-    this.currentWorker = worker
+    this.currentByEntry.set(entry, { executable, worker })
     return worker
   }
 
@@ -192,7 +195,7 @@ class GoLayoutManager {
     worker.child.stdin?.end()
   }
 
-  private async launch(executable: string): Promise<Worker> {
+  private async launch(entry: string, executable: string): Promise<Worker> {
     const token = randomBytes(32).toString('hex')
     const child = spawn(/* turbopackIgnore: true */ executable, [], {
       stdio: ['pipe', 'pipe', 'inherit'],
@@ -268,31 +271,26 @@ class GoLayoutManager {
       worker.agent.destroy()
       // Remove map/current entries only if they still belong to this
       // process: a newer launch may have registered the same executable.
-      const pending = this.workers.get(executable)
-      pending
-        ?.then((current) => {
-          if (current === worker && this.workers.get(executable) === pending) {
-            this.workers.delete(executable)
-          }
-          if (this.currentWorker === worker) {
-            this.currentWorker = undefined
-            if (this.currentExecutable === executable) {
-              this.currentExecutable = undefined
-            }
-          }
-        })
-        .catch(() => {})
+      this.evict(worker)
+      if (this.currentByEntry.get(entry)?.worker === worker) {
+        this.currentByEntry.delete(entry)
+      }
+      if (this.desiredByEntry.get(entry) === executable) {
+        this.desiredByEntry.delete(entry)
+      }
     })
     return worker
   }
 
   async render(
+    entry: string,
+    kind: string,
     payload: GoLayoutRequest,
     signal?: AbortSignal
   ): Promise<GoLayoutResponse> {
     signal?.throwIfAborted()
-    const executable = await this.readExecutable()
-    const worker = await this.getWorker(executable)
+    const executable = await this.readExecutable(entry, kind)
+    const worker = await this.getWorker(entry, executable)
     signal?.throwIfAborted()
     const body = Buffer.from(JSON.stringify({ v: 1, ...payload }), 'utf8')
     worker.active++
@@ -354,16 +352,35 @@ class GoLayoutManager {
 
 const managers = new Map<string, GoLayoutManager>()
 
+function managerFor(distDir: string, dev: boolean): GoLayoutManager {
+  let manager = managers.get(distDir)
+  if (!manager) {
+    manager = new GoLayoutManager(distDir, dev)
+    managers.set(distDir, manager)
+  }
+  return manager
+}
+
 export function renderGoLayout(
   distDir: string,
   dev: boolean,
   payload: GoLayoutRequest,
   signal?: AbortSignal
 ): Promise<GoLayoutResponse> {
-  let manager = managers.get(distDir)
-  if (!manager) {
-    manager = new GoLayoutManager(distDir, dev)
-    managers.set(distDir, manager)
-  }
-  return manager.render(payload, signal)
+  return managerFor(distDir, dev).render(
+    'go-layout.native.json',
+    'layout',
+    payload,
+    signal
+  )
+}
+
+export function renderGoPage(
+  distDir: string,
+  dev: boolean,
+  entry: string,
+  payload: GoLayoutRequest,
+  signal?: AbortSignal
+): Promise<GoLayoutResponse> {
+  return managerFor(distDir, dev).render(entry, 'page', payload, signal)
 }

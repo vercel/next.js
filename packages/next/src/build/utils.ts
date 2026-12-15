@@ -1706,6 +1706,29 @@ export async function copyTracedFiles(
         }
         await handleTraceFiles(`${layoutDescriptor}.nft.json`)
       }
+
+      // Per-page page.go workers: descriptors live at
+      // `server/app<route>.native.json` and are likewise read by path at
+      // request time, so copy each that exists with its executable trace.
+      for (const page of appPageKeys) {
+        const entry = `app${normalizeAppPath(page)}.native.json`
+        const descriptor = path.join(distDir, 'server', entry)
+        const exists = await fs
+          .stat(descriptor)
+          .then(() => true)
+          .catch(() => false)
+        if (!exists) continue
+        for (const file of [`server/${entry}`, `server/${entry}.nft.json`]) {
+          const outputFile = path.join(
+            outputPath,
+            path.relative(tracingRoot, distDir),
+            file
+          )
+          await fs.mkdir(path.dirname(outputFile), { recursive: true })
+          await fs.copyFile(path.join(distDir, file), outputFile)
+        }
+        await handleTraceFiles(`${descriptor}.nft.json`)
+      }
     }
   }
 

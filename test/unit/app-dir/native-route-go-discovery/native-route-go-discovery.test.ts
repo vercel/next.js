@@ -25,14 +25,13 @@ describe('native route discovery', () => {
       expect(matcher.isAppRouterPage(path)).toBe(true)
       expect(matcher.isAppRouterRoute(path)).toBe(true)
     }
-    for (const path of [
-      '/app/page.go',
-      '/app/layout.go',
-      '/app/helper.go',
-      '/app/proxy.go',
-    ]) {
+    for (const path of ['/app/layout.go', '/app/helper.go', '/app/proxy.go']) {
       expect(matcher.isAppRouterPage(path)).toBe(false)
     }
+    // page.go is a (dynamic, SSR-only) page rendered by a Go worker.
+    expect(matcher.isAppRouterPage('/app/page.go')).toBe(true)
+    expect(matcher.isAppRouterPage('/app/nested/page.go')).toBe(true)
+    expect(matcher.isPageFile('/app' + sep + 'page.go')).toBe(true)
     expect(matcher.isPageFile('/pages/api/route.go')).toBe(false)
     // layout.go is a layout (not a page): tracked for watching/layout
     // discovery, rendered by the Go worker at request time.

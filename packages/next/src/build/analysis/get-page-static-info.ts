@@ -662,6 +662,19 @@ export async function getAppPageStaticInfo({
       hadUnsupportedValue: false,
     }
   }
+  if (/(?:^|[\\/])page\.go$/.test(pageFilePath)) {
+    if (!process.env.TURBOPACK)
+      throw new Error('page.go requires Turbopack; remove --webpack')
+    // A Go page renders per request through a Go worker (SSR only).
+    return {
+      type: PAGE_TYPES.APP,
+      config: { dynamic: 'force-dynamic' },
+      runtime: undefined,
+      preferredRegion: undefined,
+      maxDuration: undefined,
+      hadUnsupportedValue: false,
+    }
+  }
   if (/(?:^|[\\/])layout\.go$/.test(pageFilePath)) {
     if (!process.env.TURBOPACK)
       throw new Error('layout.go requires Turbopack; remove --webpack')

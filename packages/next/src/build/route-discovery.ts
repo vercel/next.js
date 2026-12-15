@@ -286,7 +286,9 @@ export async function createPagesMapping({
       let pageKey = getPageFromPath(
         pagePath,
         pagesType === PAGE_TYPES.APP &&
-          (pagePath.endsWith('route.go') || pagePath.endsWith('layout.go'))
+          (pagePath.endsWith('route.go') ||
+            pagePath.endsWith('layout.go') ||
+            pagePath.endsWith('page.go'))
           ? ['go']
           : pageExtensions
       )

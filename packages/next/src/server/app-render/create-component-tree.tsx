@@ -27,6 +27,7 @@ import type {
 } from '../lib/native-layout.external'
 import { interopDefault } from './interop-default'
 import { parseLoaderTree } from '../../shared/lib/router/utils/parse-loader-tree'
+import { normalizeAppPath } from '../../shared/lib/router/utils/app-paths'
 import type { AppRenderContext, GetDynamicParamFromSegment } from './app-render'
 import { createComponentStylesAndScripts } from './create-component-styles-and-scripts'
 import { getLayerAssets } from './get-layer-assets'
@@ -261,6 +262,12 @@ async function createComponentTreeInternal(
     typeof layout?.[1] === 'string' &&
     (layout[1] as string).endsWith('.go')
   const isPage = typeof page !== 'undefined'
+  // A `page.go` arrives like `layout.go`: as a stub module whose tuple path
+  // ends in `.go`. The Go worker renders the page segment per request.
+  const isGoPage =
+    isPage &&
+    typeof page?.[1] === 'string' &&
+    (page[1] as string).endsWith('.go')
   const { mod: layoutOrPageMod, modType } = await getTracer().trace(
     NextNodeServerSpan.getLayoutOrPageModule,
     {
@@ -841,7 +848,51 @@ async function createComponentTreeInternal(
 
     // Assign searchParams to props if this is a page
     let pageElement: React.ReactNode
-    if (isClientComponent) {
+    if (isGoPage) {
+      if (process.env.NEXT_RUNTIME === 'edge') {
+        throw new InvariantError(
+          'page.go is not supported in the Edge Runtime; use page.tsx'
+        )
+      }
+      const { renderGoPage } =
+        require('../lib/native-layout.external') as typeof import('../lib/native-layout.external')
+      const response: GoLayoutResponse = await renderGoPage(
+        ctx.renderOpts.distDir ?? `${dir}/.next`,
+        !!process.env.__NEXT_DEV_SERVER,
+        `app${normalizeAppPath(pagePath)}.native.json`,
+        {
+          method: ctx.requestMethod ?? 'GET',
+          url: `${ctx.url.pathname}${ctx.url.search ?? ''}`,
+          headers: collectGoRequestHeaders(workUnitStore),
+          params: goValues(currentParams, true),
+          searchParams: goValues(ctx.query),
+          slots: [],
+        },
+        'renderSignal' in workUnitStore ? workUnitStore.renderSignal : undefined
+      )
+      applyGoCookies(response, workUnitStore)
+      if (response.redirect) {
+        const status = response.redirect.status ?? 307
+        pageElement = createElement(ThrowGoLayoutControlFlow, {
+          digest: `NEXT_REDIRECT;replace;${response.redirect.url};${status};`,
+          message: `Redirect (${status}): ${response.redirect.url}`,
+          key: cacheNodeKey,
+        })
+      } else if (response.notFound) {
+        pageElement = createElement(ThrowGoLayoutControlFlow, {
+          digest: 'NEXT_HTTP_ERROR_FALLBACK;404',
+          message: 'NEXT_HTTP_ERROR_FALLBACK;404',
+          key: cacheNodeKey,
+        })
+      } else {
+        pageElement = convertGoLayoutNode(
+          response.node!,
+          {},
+          createElement,
+          Fragment
+        )
+      }
+    } else if (isClientComponent) {
       if (cacheComponents) {
         // Params are omitted when Cache Components is enabled
         pageElement = createElement(ClientPageRoot, {
@@ -1066,36 +1117,7 @@ async function createComponentTreeInternal(
       }
       const { renderGoLayout } =
         require('../lib/native-layout.external') as typeof import('../lib/native-layout.external')
-      // Null-prototype maps: a header or param literally named
-      // `constructor`/`toString` must not resolve through the prototype.
-      const headers: Record<string, string[]> = Object.create(null)
-      switch (workUnitStore.type) {
-        case 'request':
-          workUnitStore.headers.forEach((value, name) => {
-            ;(headers[name] ??= []).push(value)
-          })
-          break
-        case 'prerender':
-        case 'prerender-runtime':
-        case 'prerender-legacy':
-        case 'cache':
-        case 'private-cache':
-        case 'prerender-client':
-        case 'validation-client':
-        case 'unstable-cache':
-        case 'build-time-generator':
-          // Prerenders render the Go layout without request headers.
-          break
-        default:
-          workUnitStore satisfies never
-      }
-      const toValues = (record: Record<string, unknown>) => {
-        const out: Record<string, string[]> = Object.create(null)
-        for (const [key, value] of Object.entries(record)) {
-          out[key] = (Array.isArray(value) ? value : [value]).map(String)
-        }
-        return out
-      }
+      const headers = collectGoRequestHeaders(workUnitStore)
       const response: GoLayoutResponse = await renderGoLayout(
         ctx.renderOpts.distDir ?? `${dir}/.next`,
         !!process.env.__NEXT_DEV_SERVER,
@@ -1103,54 +1125,13 @@ async function createComponentTreeInternal(
           method: ctx.requestMethod ?? 'GET',
           url: `${ctx.url.pathname}${ctx.url.search ?? ''}`,
           headers,
-          params: toValues(currentParams),
-          searchParams: toValues(ctx.query),
+          params: goValues(currentParams, true),
+          searchParams: goValues(ctx.query),
           slots: Object.keys(parallelRouteProps),
         },
         'renderSignal' in workUnitStore ? workUnitStore.renderSignal : undefined
       )
-      if (response.setCookies) {
-        switch (workUnitStore.type) {
-          case 'request':
-            for (const cookie of response.setCookies) {
-              workUnitStore.mutableCookies.set({
-                name: cookie.name,
-                value: cookie.value,
-                ...(cookie.path ? { path: cookie.path } : null),
-                ...(cookie.domain ? { domain: cookie.domain } : null),
-                ...(cookie.maxAge !== undefined
-                  ? { maxAge: cookie.maxAge }
-                  : null),
-                ...(cookie.expires !== undefined
-                  ? { expires: new Date(cookie.expires * 1000) }
-                  : null),
-                ...(cookie.httpOnly ? { httpOnly: true } : null),
-                ...(cookie.secure ? { secure: true } : null),
-                ...(cookie.sameSite
-                  ? {
-                      sameSite: cookie.sameSite.toLowerCase() as
-                        | 'lax'
-                        | 'strict'
-                        | 'none',
-                    }
-                  : null),
-              })
-            }
-            break
-          case 'prerender':
-          case 'prerender-runtime':
-          case 'prerender-legacy':
-          case 'cache':
-          case 'private-cache':
-          case 'prerender-client':
-          case 'validation-client':
-          case 'unstable-cache':
-          case 'build-time-generator':
-            break
-          default:
-            workUnitStore satisfies never
-        }
-      }
+      applyGoCookies(response, workUnitStore)
       // Redirect/notFound are deferred into a component Flight renders:
       // throwing during tree construction bypasses the Flight error
       // handling that turns a server component's redirect()/notFound()
@@ -1471,6 +1452,104 @@ type GoCreateElement = (
   props: any,
   ...children: any[]
 ) => React.ReactNode
+
+/**
+ * Collects request headers for a Go worker call. Null-prototype map: a
+ * header or param literally named `constructor`/`toString` must not resolve
+ * through the prototype. Prerenders have no request headers to send.
+ */
+function collectGoRequestHeaders(
+  workUnitStore: WorkUnitStore
+): Record<string, string[]> {
+  const headers: Record<string, string[]> = Object.create(null)
+  switch (workUnitStore.type) {
+    case 'request':
+      workUnitStore.headers.forEach((value, name) => {
+        ;(headers[name] ??= []).push(value)
+      })
+      break
+    case 'prerender':
+    case 'prerender-runtime':
+    case 'prerender-legacy':
+    case 'cache':
+    case 'private-cache':
+    case 'prerender-client':
+    case 'validation-client':
+    case 'unstable-cache':
+    case 'build-time-generator':
+      break
+    default:
+      workUnitStore satisfies never
+  }
+  return headers
+}
+
+function goValues(
+  record: Record<string, unknown>,
+  decode = false
+): Record<string, string[]> {
+  const out: Record<string, string[]> = Object.create(null)
+  for (const [key, value] of Object.entries(record)) {
+    out[key] = (Array.isArray(value) ? value : [value]).map((entry) => {
+      const stringValue = String(entry)
+      if (!decode) return stringValue
+      // Route params arrive percent-encoded in segment keys; TSX pages
+      // receive them decoded, so Go workers get the same values.
+      try {
+        return decodeURIComponent(stringValue)
+      } catch {
+        return stringValue
+      }
+    })
+  }
+  return out
+}
+
+/** Applies cookies a Go layout/page set to the request store, if any. */
+function applyGoCookies(
+  response: GoLayoutResponse,
+  workUnitStore: WorkUnitStore
+): void {
+  if (!response.setCookies) return
+  switch (workUnitStore.type) {
+    case 'request':
+      for (const cookie of response.setCookies) {
+        workUnitStore.mutableCookies.set({
+          name: cookie.name,
+          value: cookie.value,
+          ...(cookie.path ? { path: cookie.path } : null),
+          ...(cookie.domain ? { domain: cookie.domain } : null),
+          ...(cookie.maxAge !== undefined ? { maxAge: cookie.maxAge } : null),
+          ...(cookie.expires !== undefined
+            ? { expires: new Date(cookie.expires * 1000) }
+            : null),
+          ...(cookie.httpOnly ? { httpOnly: true } : null),
+          ...(cookie.secure ? { secure: true } : null),
+          ...(cookie.sameSite
+            ? {
+                sameSite: cookie.sameSite.toLowerCase() as
+                  | 'lax'
+                  | 'strict'
+                  | 'none',
+              }
+            : null),
+        })
+      }
+      break
+    case 'prerender':
+    case 'prerender-runtime':
+    case 'prerender-legacy':
+    case 'cache':
+    case 'private-cache':
+    case 'prerender-client':
+    case 'validation-client':
+    case 'unstable-cache':
+    case 'build-time-generator':
+      break
+    default:
+      workUnitStore satisfies never
+  }
+}
 
 /**
  * Server component that throws a Go layout control-flow signal (redirect /

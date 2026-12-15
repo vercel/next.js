@@ -1,0 +1,59 @@
+---
+title: page.go
+description: API reference for building an experimental Go page with the page.go file convention.
+version: experimental
+---
+
+> **Good to know:** `page.go` is experimental and supports **server-rendered (dynamic) pages only**. It requires `experimental.goRoutes` and Turbopack. The Edge Runtime, adapter deployments, and `output: "export"` are not supported.
+
+`page.go` defines a [Page](/docs/app/api-reference/file-conventions/page) in Go at any segment of the app directory (`app/go/page.go`, `app/go/[id]/page.go`, …). Next.js compiles it to a worker executable; on each request the worker returns a node tree, and Next.js renders it as the page content inside any layouts above it — with normal server rendering and hydration. Layouts above a `page.go` may be `.tsx` (or a root [`layout.go`](/docs/app/api-reference/file-conventions/layout-go)).
+
+```go filename="app/go/[id]/page.go" highlight={7}
+package page
+
+import "nextjs.org/go/page"
+
+func Page(ctx *page.Context, props page.Props) page.Node {
+	return page.Div(
+		page.Attrs{page.A("data-page", "go")},
+		page.Text("id:"+page.Param(props, "id")),
+	)
+}
+```
+
+> **Good to know:** To import `nextjs.org/go/page`, your project needs a Go module (`go mod init example.com/app`). `next dev` and `next build` add the `nextjs.org/go` requirement and a local replacement pointing at the SDK in your installed `next` package, the same way they do for [`route.go`](/docs/app/api-reference/file-conventions/route-go), [`proxy.go`](/docs/app/api-reference/file-conventions/proxy-go), and [`layout.go`](/docs/app/api-reference/file-conventions/layout-go).
+
+## Setup
+
+Enable the experiment in your Next.js configuration (see [`layout.go`](/docs/app/api-reference/file-conventions/layout-go#setup) for the full setup, including the Go toolchain requirement):
+
+```ts filename="next.config.ts" switcher
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  experimental: { goRoutes: true },
+}
+
+export default nextConfig
+```
+
+`page.go` must declare `func Page(*page.Context, page.Props) page.Node`, must not use `package main` (Next.js generates the program entrypoint), and cannot coexist with a `page.tsx` in the same segment.
+
+A Go page always renders dynamically: pages under it are rendered per request, which is how the page reads request headers and cookies.
+
+## Reference
+
+### `Page(ctx, props)`
+
+Both arguments are required. `props.Params` holds route params (catch-all params are slices, like `ParamValues` in `route.go`; use `page.Param(props, "slug")` for the joined form), and `props.SearchParams` is a `url.Values`.
+
+The returned tree is built with the SDK's typed builders (`page.Html`, `page.Div`, …), `page.El(tag, attrs, children...)`, `page.Text("…")` for literal text, and `page.Fragment(...)` — the same builders as [`layout.go`](/docs/app/api-reference/file-conventions/layout-go). Unlike a layout, a page renders only the segment content: do not return `<html>`/`<body>` elements.
+
+### `ctx`
+
+`ctx` is the same request context as in `layout.go`: `ctx.Request` is the incoming `*http.Request`, with `ctx.Header(name)`, `ctx.Cookie(name)`, `ctx.SetCookie(cookie)`, `ctx.Redirect(url)`, and `ctx.NotFound()` helpers. See [`layout.go`](/docs/app/api-reference/file-conventions/layout-go#ctx) for details.
+
+## Limitations
+
+- Server-rendered (dynamic) pages only; no static prerendering of Go pages.
+- Turbopack and `experimental.goRoutes: true` are required; the Edge Runtime and adapter deployments are not supported.

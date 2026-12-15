@@ -395,10 +395,22 @@ async fn get_directory_tree_internal(
                     && !(basename == "layout.go" && !is_root)
                     && (page_extensions_value.iter().any(|e| e == ext)
                         || basename == "route.go"
+                        || basename == "page.go"
                         || (is_root && basename == "layout.go"))
                 {
                     match stem {
-                        "page" => modules.page = Some(file.clone()),
+                        "page" => {
+                            if let Some(existing) = &modules.page
+                                && (ext == "go" || existing.path.ends_with(".go"))
+                            {
+                                DirectoryTreeIssue {
+                                    app_dir: dir.clone(),
+                                    severity: IssueSeverity::Error,
+                                    message: StyledString::Text(format!("Conflicting App Router pages: {} and {}", existing.path, file.path).into()).resolved_cell(),
+                                }.resolved_cell().emit();
+                            }
+                            modules.page = Some(file.clone());
+                        },
                         "layout" => {
                             if let Some(existing) = &modules.layout
                                 && (ext == "go" || existing.path.ends_with(".go"))

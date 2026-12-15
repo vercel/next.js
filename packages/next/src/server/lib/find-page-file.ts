@@ -95,6 +95,8 @@ export function createValidFileMatcher(
 ) {
   const isNativeRoute = (filePath: string) =>
     /(?:^|[\\/])route\.go$/.test(filePath)
+  const isNativePage = (filePath: string) =>
+    /(?:^|[\\/])page\.go$/.test(filePath)
   // Only the root layout may be Go (see app_structure.rs): a nested
   // layout.go is not a convention file for TypeScript discovery either.
   const isNativeLayout = (filePath: string) => {
@@ -158,6 +160,7 @@ export function createValidFileMatcher(
   function isAppRouterPage(filePath: string) {
     return (
       isNativeRoute(filePath) ||
+      isNativePage(filePath) ||
       leafOnlyPageFileRegex.test(filePath) ||
       isMetadataFile(filePath)
     )
@@ -180,7 +183,9 @@ export function createValidFileMatcher(
     return (
       (appDirPath &&
         filePath.startsWith(appDirPath + sep) &&
-        (isNativeRoute(filePath) || isNativeLayout(filePath))) ||
+        (isNativeRoute(filePath) ||
+          isNativePage(filePath) ||
+          isNativeLayout(filePath))) ||
       validExtensionFileRegex.test(filePath) ||
       isMetadataFile(filePath)
     )
