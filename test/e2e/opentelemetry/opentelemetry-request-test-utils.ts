@@ -117,7 +117,7 @@ export function runOpenTelemetryRequestTests({
                   spans: [
                     {
                       attributes: {
-                        'next.clientComponentLoadCount': isNextDev ? 8 : 7,
+                        'next.clientComponentLoadCount': isNextDev ? 9 : 8,
                         'next.span_type':
                           'NextNodeServer.clientComponentLoading',
                       },
@@ -817,7 +817,7 @@ export function runOpenTelemetryRequestTests({
                   spans: [
                     {
                       attributes: {
-                        'next.clientComponentLoadCount': isNextDev ? 12 : 10,
+                        'next.clientComponentLoadCount': isNextDev ? 14 : 12,
                         'next.span_type':
                           'NextNodeServer.clientComponentLoading',
                       },
@@ -950,7 +950,7 @@ export function runOpenTelemetryRequestTests({
                   spans: [
                     {
                       attributes: {
-                        'next.clientComponentLoadCount': isNextDev ? 9 : 8,
+                        'next.clientComponentLoadCount': isNextDev ? 10 : 9,
                         'next.span_type':
                           'NextNodeServer.clientComponentLoading',
                       },

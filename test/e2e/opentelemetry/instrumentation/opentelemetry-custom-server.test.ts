@@ -50,7 +50,7 @@ describe('opentelemetry with custom server', () => {
             spans: [
               {
                 attributes: {
-                  'next.clientComponentLoadCount': isNextDev ? 8 : 7,
+                  'next.clientComponentLoadCount': isNextDev ? 9 : 8,
                   'next.span_type': 'NextNodeServer.clientComponentLoading',
                 },
                 kind: 0,
