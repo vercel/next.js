@@ -163,6 +163,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: ['changes']
     if: ${{ needs.changes.outputs.docs-only == 'false' }}
+    outputs:
+      flakes: ${{ steps.changed-tests.outputs.flakes }}
+      deploy: ${{ steps.changed-tests.outputs.deploy }}
     steps:
       - name: Setup Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
@@ -199,6 +202,10 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install
+
+      - name: Group changed tests
+        id: changed-tests
+        run: node scripts/changed-test-matrix.mjs
 
       - name: Fetch test timings
         run: exec node run-tests.js --timings --write-timings -g 1/1
@@ -526,7 +533,8 @@ jobs:
           --test-pattern '^(test\/(development|e2e))/.*\.test\.(js|jsx|ts|tsx)$' \
           --timings \
           --require-timings \
-          -g ${{ matrix.group }}
+          -g ${{ matrix.group }} \
+          --concurrency 10
       testTimingsArtifact: 'test-timings'
       stepName: 'test-turbopack-dev-react-${{ matrix.react }}-${{ matrix.group }}'
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
@@ -567,7 +575,7 @@ jobs:
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
         export RUST_BACKTRACE=1
 
-        exec node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production
+        exec node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production --concurrency 10
       testTimingsArtifact: 'test-timings'
       stepName: 'test-turbopack-production-react-${{ matrix.react }}-${{ matrix.group }}'
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
@@ -763,8 +771,8 @@ jobs:
     secrets: inherit
 
   # TODO: Remove this once we bump minimum Node.js version to v22
-  test-next-config-ts-native-ts-dev:
-    name: test next-config-ts-native-ts dev
+  test-next-config-ts-native-ts:
+    name: test next-config-ts-native-ts
     needs: ['changes', 'build-next', 'build-native']
     if: ${{ needs.changes.outputs.docs-only == 'false' }}
 
@@ -783,37 +791,12 @@ jobs:
     with:
       nodeVersion: ${{ matrix.node }}
       afterBuild: |
+        set -euo pipefail
         export __NEXT_NODE_NATIVE_TS_LOADER_ENABLED=true
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
-        NEXT_TEST_MODE=dev NODE_OPTIONS=--experimental-transform-types exec node run-tests.js test/e2e/app-dir/next-config-ts-native-ts/**/*.test.ts test/e2e/app-dir/next-config-ts-native-mts/**/*.test.ts
-      stepName: 'test-next-config-ts-native-ts-dev-${{ matrix.node }}'
-
-    secrets: inherit
-
-  # TODO: Remove this once we bump minimum Node.js version to v22
-  test-next-config-ts-native-ts-prod:
-    name: test next-config-ts-native-ts prod
-    needs: ['changes', 'build-next', 'build-native']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        # Playwright hangs on Node 24.16+, we can remove this exact node version
-        # pin once we update to playwright 1.60.0 or newer.
-        node: [22, '24.15.0']
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      nodeVersion: ${{ matrix.node }}
-      afterBuild: |
-        export __NEXT_NODE_NATIVE_TS_LOADER_ENABLED=true
-        export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
-        NEXT_TEST_MODE=start NODE_OPTIONS=--experimental-transform-types exec node run-tests.js test/e2e/app-dir/next-config-ts-native-ts/**/*.test.ts test/e2e/app-dir/next-config-ts-native-mts/**/*.test.ts
-      stepName: 'test-next-config-ts-native-ts-prod-${{ matrix.node }}'
+        export NODE_OPTIONS=--experimental-transform-types
+        exec node scripts/run-native-ts-config-tests.mjs test/e2e/app-dir/next-config-ts-native-{ts,mts}/**/*.test.ts
+      stepName: 'test-next-config-ts-native-ts-${{ matrix.node }}'
 
     secrets: inherit
 
@@ -840,15 +823,15 @@ jobs:
 
     secrets: inherit
 
-  test-new-tests-dev:
-    name: Test new and changed tests for flakes (dev)
-    needs: ['optimize-ci', 'changes', 'build-native', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+  test-new-tests:
+    name: Test new and changed tests for flakes (${{ matrix.mode == 'dev' && 'dev' || 'prod' }}) (${{ matrix.group }})
+    needs: ['optimize-ci', 'fetch-test-timings', 'build-native', 'build-next']
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.fetch-test-timings.outputs.flakes != '[]' }}
 
     strategy:
       fail-fast: false
       matrix:
-        group: [1/5, 2/5, 3/5, 4/5, 5/5]
+        include: ${{ fromJSON(needs.fetch-test-timings.outputs.flakes) }}
 
     permissions:
       contents: read
@@ -859,41 +842,12 @@ jobs:
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
         node scripts/test-new-tests.mjs \
           --flake-detection \
-          --mode dev \
+          --mode ${{ matrix.mode }} \
           --group ${{ matrix.group }}
-      stepName: 'test-new-tests-dev-${{matrix.group}}'
+      stepName: 'test-new-tests-${{ matrix.mode }}-${{ matrix.group }}'
       timeout_minutes: 120 # Increase the default timeout as tests are intentionally run multiple times to detect flakes
       # Each changed suite runs three times concurrently; share one warm Go build cache.
-      goBuildCacheTestMode: dev
-      goBuildCacheTestGroup: ${{ matrix.group }}
-
-    secrets: inherit
-
-  test-new-tests-start:
-    name: Test new and changed tests for flakes (prod)
-    needs: ['optimize-ci', 'changes', 'build-native', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        group: [1/5, 2/5, 3/5, 4/5, 5/5]
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      afterBuild: |
-        export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
-        node scripts/test-new-tests.mjs \
-          --flake-detection \
-          --mode start \
-          --group ${{ matrix.group }}
-      stepName: 'test-new-tests-start-${{matrix.group}}'
-      timeout_minutes: 120 # Increase the default timeout as tests are intentionally run multiple times to detect flakes
-      # Each changed suite runs three times concurrently; share one warm Go build cache.
-      goBuildCacheTestMode: start
+      goBuildCacheTestMode: ${{ matrix.mode }}
       goBuildCacheTestGroup: ${{ matrix.group }}
     secrets: inherit
 
@@ -907,10 +861,10 @@ jobs:
   # do not occupy large runners while the tarballs are still being built.
   wait-for-preview-tarball:
     name: Wait for preview tarball
-    needs: ['optimize-ci', 'changes']
+    needs: ['optimize-ci', 'changes', 'fetch-test-timings']
     # `docs-only` and `is-release` mirror the cases where `build-and-deploy`
     # resolves its deploy target to `skipped` and never publishes a tarball.
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.is-release == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.is-release == 'false' && needs.fetch-test-timings.outputs.deploy != '[]' }}
     runs-on: ubuntu-latest
     # Outer bound only. The script gives up first, so a tarball that never
     # arrives is reported by it rather than by the runner killing the job.
@@ -942,24 +896,13 @@ jobs:
 
   test-new-tests-deploy:
     name: Test new and changed tests when deployed (${{ matrix.cache-components && 'cache components, ' || '' }}${{ matrix.builder }}, ${{ matrix.group }})
-    needs: ['optimize-ci', 'changes', 'wait-for-preview-tarball']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    needs: ['optimize-ci', 'fetch-test-timings', 'wait-for-preview-tarball']
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.fetch-test-timings.outputs.deploy != '[]' }}
 
     strategy:
       fail-fast: false
       matrix:
-        group: [1/5, 2/5, 3/5, 4/5, 5/5]
-        # Deploy with the Next.js adapter (NEXT_ENABLE_ADAPTER=1) and with the
-        # non-adapter builder (NEXT_ENABLE_ADAPTER=0), like the release deploy
-        # tests do.
-        builder: [adapter, non-adapter]
-        # Run without and with cache components (__NEXT_CACHE_COMPONENTS=true).
-        cache-components: [false, true]
-        exclude:
-          # The release deploy tests don't run cache components with the
-          # non-adapter builder.
-          - builder: non-adapter
-            cache-components: true
+        include: ${{ fromJSON(needs.fetch-test-timings.outputs.deploy) }}
 
     permissions:
       contents: read
@@ -1026,7 +969,8 @@ jobs:
           --timings \
           --require-timings \
           -g ${{ matrix.group }} \
-          --type development
+          --type development \
+          --concurrency 10
       testTimingsArtifact: 'test-timings'
       stepName: 'test-dev-react-${{ matrix.react }}-${{ matrix.group }}'
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
@@ -1164,7 +1108,7 @@ jobs:
         export NEXT_TEST_REACT_VERSION="${{ matrix.react }}"
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
 
-        exec node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production
+        exec node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production --concurrency 10
       testTimingsArtifact: 'test-timings'
       stepName: 'test-prod-react-${{ matrix.react }}-${{ matrix.group }}'
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
@@ -1370,8 +1314,7 @@ jobs:
       - validate-bundled-docs
       - check-types-precompiled
       - test-unit
-      - test-next-config-ts-native-ts-dev
-      - test-next-config-ts-native-ts-prod
+      - test-next-config-ts-native-ts
       - test-dev
       - test-prod
       - test-firefox-safari
@@ -1383,8 +1326,7 @@ jobs:
       - test-next-swc-wasm
       - test-next-napi-bindings-wasi
       - test-turbopack-dev
-      - test-new-tests-dev
-      - test-new-tests-start
+      - test-new-tests
       - wait-for-preview-tarball
       - test-new-tests-deploy
       - test-turbopack-production
