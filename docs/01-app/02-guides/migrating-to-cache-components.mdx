@@ -710,14 +710,16 @@ async function Post({ params }) {
 }
 ```
 
-Client hooks that read the route follow the same Suspense pattern. When the route's pathname is fully known, they resolve during prerendering and need no boundary. When the pathname depends on dynamic params not yet known, the hooks suspend wherever the component sits. A nav or breadcrumb in a shared layout, for instance, suspends while Next.js generates the static shell for any route below it that has unknown dynamic params. Wrap the component that reads the hook in `<Suspense>` (push the read down to the smallest leaf so the rest stays prerendered), or the build fails:
+### Read URL data in Client Components
 
-- [`usePathname` with Cache Components](/docs/app/api-reference/functions/use-pathname#cache-components)
-- [`useParams`](/docs/app/api-reference/functions/use-params)
-- [`useSelectedLayoutSegment`](/docs/app/api-reference/functions/use-selected-layout-segment)
-- [`useSelectedLayoutSegments`](/docs/app/api-reference/functions/use-selected-layout-segments)
+With Cache Components, the Suspense requirement depends on which URL data the hook reads and what Next.js knows during prerendering.
 
-The [`useSearchParams`](/docs/app/api-reference/functions/use-search-params) hook always needs a `<Suspense>` boundary, since search params are only known at request time. See [Next.js encountered URL data in a Client Component outside of Suspense](/docs/messages/blocking-prerender-client-hook) for fixes.
+- [`usePathname`](/docs/app/api-reference/functions/use-pathname#cache-components), [`useParams`](/docs/app/api-reference/functions/use-params#cache-components), [`useSelectedLayoutSegment`](/docs/app/api-reference/functions/use-selected-layout-segment#cache-components), and [`useSelectedLayoutSegments`](/docs/app/api-reference/functions/use-selected-layout-segments#cache-components) suspend when the route has an [unknown dynamic param](/docs/app/api-reference/functions/generate-static-params#all-paths-at-build-time). They can resolve without Suspense on static routes and paths with all params supplied by [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params).
+- [`useSearchParams`](/docs/app/api-reference/functions/use-search-params#prerendering) suspends even for a static or generated path because the query comes from the request URL.
+
+For example, a tab bar in the root layout can call `useSelectedLayoutSegment` to highlight the `blog` tab. While prerendering the fallback for `/blog/[slug]`, the hook suspends if `slug` is unknown, even though the tab bar reads the static `blog` segment. Wrap the smallest component that calls the hook, such as an active tab indicator or a breadcrumb, in `<Suspense>` so the rest of the layout can prerender. A hook that suspends outside a boundary can fail the build. See [how to fix the client hook prerender error](/docs/messages/blocking-prerender-client-hook) for examples.
+
+With [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching#what-changes-for-link), links to different slugs share an [App Shell](/docs/app/glossary#app-shell) for `/blog/[slug]`. A prerender for a generated slug can include the hook's output. The shared App Shell needs a fallback for content that requires a specific slug.
 
 ## `cookies`, `headers`, and `searchParams`
 

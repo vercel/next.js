@@ -14,7 +14,7 @@ related:
 
 During build, Partial Prerendering splits each render into two parts:
 
-- The **App Shell**: the generic, reusable part of the page that doesn't depend on URL data
+- The **App Shell**: the part of the page that can be reused when serving unlisted paths
 - The rest of the statically renderable content: the param-specific prerenders for the URLs you list in [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params)
 
 For a visit to a URL whose params were included in `generateStaticParams`, Next.js serves the fully prerendered page from the cache. For a visit to a URL whose params weren't, Next.js serves the App Shell instantly, then upgrades it in the background with the now-known params. Subsequent visits to that URL get the upgraded result from the cache, skipping the App Shell entirely.
