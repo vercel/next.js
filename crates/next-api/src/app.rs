@@ -14,7 +14,7 @@ use next_core::{
     },
     get_edge_resolve_options_context, get_next_package,
     next_app::{
-        AppEntry, AppPage, AppPath, get_app_client_references_chunks,
+        AppEntry, AppPage, AppPath, PageSegment, get_app_client_references_chunks,
         get_app_client_shared_chunk_group, get_app_page_entry, get_app_route_entry,
         get_client_references_chunks_for_hmr, metadata::route::get_app_metadata_route_entry,
     },
@@ -1169,7 +1169,7 @@ enum GoEndpointKind {
     Route { page: AppPage },
     Proxy,
     Layout,
-    Page { page: AppPage },
+    Page { page: AppPage, slot: RcStr },
 }
 
 #[turbo_tasks::value(shared)]
@@ -1211,36 +1211,85 @@ pub(crate) fn go_page_endpoint(
     project: ResolvedVc<Project>,
     path: FileSystemPath,
     page: AppPage,
+    slot: RcStr,
 ) -> Vc<Box<dyn Endpoint>> {
     Vc::upcast(
         GoEndpoint {
             project,
             path,
-            kind: GoEndpointKind::Page { page },
+            kind: GoEndpointKind::Page { page, slot },
         }
         .cell(),
     )
 }
 
-/// Renders the Go proxy handler with the configuration that proxy.ts URL
-/// normalization depends on.
-/// The `page.go` module of a loader tree, if its `__PAGE__` segment is Go.
-fn find_go_page_path(tree: &AppPageLoaderTree) -> Option<FileSystemPath> {
-    if &*tree.segment == "__PAGE__" {
-        return tree
-            .modules
-            .page
-            .clone()
-            .filter(|path| path.path.ends_with(".go"));
+/// Descriptor base name for a Go page, addressed by route + parallel slot:
+/// `app<route>` for the children slot, `app<route>.<slot>` otherwise. The
+/// renderer derives the same name from the normalized pathname and the
+/// slot it is rendering (`create-component-tree.tsx`).
+fn go_page_descriptor_base(page: &AppPage, slot: &str) -> String {
+    // Intercept markers (`(.)photo`, `(..)photo`, `(...)photo`) are not part
+    // of the target route the renderer derives from the pathname.
+    let route = AppPath::from(page.clone())
+        .iter()
+        .map(|segment| {
+            let text = segment.to_string();
+            match text
+                .strip_prefix('(')
+                .and_then(|rest| rest.find(')').map(|end| &rest[end + 1..]))
+            {
+                Some(stripped) if text.starts_with("(..") || text.starts_with("(.)") => {
+                    stripped.to_owned()
+                }
+                _ => text,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    let route = if route.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{route}")
+    };
+    if slot == "children" {
+        format!("app{route}")
+    } else {
+        format!("app{route}.{slot}")
     }
-    for child in tree.parallel_routes.values() {
-        if let Some(path) = find_go_page_path(child) {
-            return Some(path);
-        }
-    }
-    None
 }
 
+/// The parallel slot an endpoint itself belongs to (`"children"` when its
+/// page path has no `@slot` segment).
+fn endpoint_slot(page: &AppPage) -> &str {
+    page.iter()
+        .rev()
+        .find_map(|segment| match segment {
+            PageSegment::Parallel(slot) => Some(slot.as_str()),
+            _ => None,
+        })
+        .unwrap_or("children")
+}
+
+/// All `page.go` modules of a loader tree with their parallel slot
+/// (`"children"` for the main slot), including intercepted pages, which
+/// live in a named slot subtree.
+fn collect_go_pages(tree: &AppPageLoaderTree, slot: &str, out: &mut Vec<(RcStr, FileSystemPath)>) {
+    if &*tree.segment == "__PAGE__"
+        && let Some(path) = &tree.modules.page
+        && path.path.ends_with(".go")
+    {
+        out.push((RcStr::from(slot), path.clone()));
+    }
+    for (key, child) in &tree.parallel_routes {
+        // Slot subtrees nest a `children` key above their `__PAGE__` node;
+        // only a named key replaces the inherited slot.
+        let next_slot = if &**key == "children" { slot } else { key };
+        collect_go_pages(child, next_slot, out);
+    }
+}
+
+/// Renders the Go proxy handler with the configuration that proxy.ts URL
+/// normalization depends on.
 fn go_proxy_handler_source(skip_proxy_url_normalize: bool, base_path: &str) -> Result<String> {
     let source = include_str!("templates/go_proxy_handler.go");
     let placeholder = "const nextGoSkipProxyURLNormalize = false";
@@ -2272,8 +2321,8 @@ async fn generate_go_package_sources(
             // only generated package file that must compile.
             format!("package {package}\n"),
         ),
-        GoEndpointKind::Page { page } => (
-            AppPath::from(page.clone()).to_string(),
+        GoEndpointKind::Page { page, slot } => (
+            go_page_descriptor_base(page, slot),
             include_str!("templates/go_page_handler.go").to_owned(),
             // Pages have no HTTP method dispatch either.
             format!("package {package}\n"),
@@ -2855,9 +2904,7 @@ impl GoEndpoint {
             // Page descriptors are addressed by route (AppPath), not by the
             // full AppPage including its `/page` suffix: the renderer
             // derives the entry from the normalized pathname.
-            GoEndpointKind::Page { page } => {
-                format!("app{}", AppPath::from(page.clone()))
-            }
+            GoEndpointKind::Page { page, slot } => go_page_descriptor_base(page, slot),
             GoEndpointKind::Route { page } => format!("app{page}"),
             GoEndpointKind::Proxy => "middleware".to_owned(),
             GoEndpointKind::Layout => "go-layout".to_owned(),
@@ -3088,9 +3135,7 @@ impl Endpoint for GoEndpoint {
                     .hash(no_hash_salt(), HashAlgorithm::Xxh3Hash128Hex)
                     .await?;
                 let output_name = match &this.kind {
-                    GoEndpointKind::Page { page } => {
-                        format!("app{}", AppPath::from(page.clone()))
-                    }
+                    GoEndpointKind::Page { page, slot } => go_page_descriptor_base(page, slot),
                     GoEndpointKind::Route { page } => format!("app{page}"),
                     GoEndpointKind::Proxy => "middleware".to_owned(),
                     GoEndpointKind::Layout => "go-layout".to_owned(),
@@ -3115,15 +3160,14 @@ impl Endpoint for GoEndpoint {
             };
         let original_name = match &this.kind {
             GoEndpointKind::Route { page } => page.to_string(),
-            GoEndpointKind::Page { page } => AppPath::from(page.clone()).to_string(),
+            GoEndpointKind::Page { page, .. } => AppPath::from(page.clone()).to_string(),
             GoEndpointKind::Proxy | GoEndpointKind::Layout => String::new(),
         };
         let output_name = match &this.kind {
             GoEndpointKind::Proxy => "middleware".to_owned(),
             GoEndpointKind::Layout => "go-layout".to_owned(),
-            GoEndpointKind::Route { .. } | GoEndpointKind::Page { .. } => {
-                format!("app{original_name}")
-            }
+            GoEndpointKind::Route { .. } => format!("app{original_name}"),
+            GoEndpointKind::Page { page, slot } => go_page_descriptor_base(page, slot),
         };
         let entry = format!("{output_name}.native.json");
         let mut descriptor = serde_json::json!({ "executable": executable, "goos": go_session.go_context.goos, "goarch": go_session.go_context.goarch, "config": config });
@@ -3134,6 +3178,7 @@ impl Endpoint for GoEndpoint {
                 descriptor["kind"] = serde_json::Value::String("layout".to_owned());
             } else if is_page {
                 descriptor["kind"] = serde_json::Value::String("page".to_owned());
+                descriptor["route"] = serde_json::Value::String(route_id);
             }
         } else {
             descriptor["route"] = serde_json::Value::String(route_id);
@@ -3864,6 +3909,9 @@ impl AppEndpoint {
         // layout, so dev (ensurePage) and production (before prerender)
         // both emit them without a separate route. Only the Html endpoint
         // carries them; the RscHmr endpoint shares the same output writer.
+        // Each endpoint carries only its own slot's descriptors: parallel
+        // endpoints for the same route share loader trees and would
+        // otherwise emit duplicate descriptors with different content.
         if runtime == NextRuntime::NodeJs
             && let AppEndpointType::Page {
                 ty: AppPageEndpointType::Html,
@@ -3871,7 +3919,9 @@ impl AppEndpoint {
             } = &this.ty
         {
             let tree = loader_tree.await?;
-            if let Some(layout_path) = &tree.modules.layout
+            let own_slot = endpoint_slot(&this.page).to_owned();
+            if own_slot == "children"
+                && let Some(layout_path) = &tree.modules.layout
                 && layout_path.path.ends_with(".go")
             {
                 let layout_endpoint =
@@ -3881,12 +3931,30 @@ impl AppEndpoint {
                     server_assets.insert(asset);
                 }
             }
-            // A page.go compiles the same way, with a per-page descriptor at
-            // `server/app<page>.native.json` that the renderer derives from
-            // the page path.
-            if let Some(page_path) = find_go_page_path(&tree) {
-                let page_endpoint =
-                    go_page_endpoint(project.to_resolved().await?, page_path, this.page.clone());
+            // page.go files compile the same way, with per-page descriptors
+            // at `server/app<route>[.<slot>].native.json` that the renderer
+            // derives from the page path and parallel slot. Every Go page in
+            // the tree (main and parallel slots, including intercepted
+            // pages) gets its own descriptor.
+            let mut go_pages = Vec::new();
+            collect_go_pages(&tree, "children", &mut go_pages);
+            for (slot, page_path) in go_pages {
+                // The canonical endpoint emits every descriptor in its tree
+                // (dev builds only that endpoint when serving the route).
+                // Slot endpoints emit only their own intercepted pages,
+                // which do not appear in the canonical endpoint's tree;
+                // emitting everything everywhere would write duplicate
+                // descriptors with different content.
+                let is_intercepted = page_path.path.contains("/(");
+                if own_slot != "children" && !(&*slot == own_slot && is_intercepted) {
+                    continue;
+                }
+                let page_endpoint = go_page_endpoint(
+                    project.to_resolved().await?,
+                    page_path,
+                    this.page.clone(),
+                    slot,
+                );
                 let page_output = page_endpoint.output().await?;
                 for asset in page_output.output_assets.await?.iter().copied() {
                     server_assets.insert(asset);

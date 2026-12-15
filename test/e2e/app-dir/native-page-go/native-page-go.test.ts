@@ -31,6 +31,9 @@ describe('native-page-go', () => {
       expect(html).toContain('data-go-page="root"')
       expect(html).toContain('go-page:root')
       expect(html).toContain('go-header:hello')
+      // Parallel-slot Go page (@modal) rendered through the TSX segment layout.
+      expect(html).toContain('data-go-page="slot"')
+      expect(html).toContain('go-modal:slot')
     },
     coldGoBuildTimeout
   )
@@ -127,6 +130,34 @@ describe('native-page-go', () => {
       const after = await next.fetch('/go')
       expect(after.status).toBe(200)
       expect(await after.text()).toContain('go-page:root')
+    },
+    coldGoBuildTimeout
+  )
+
+  it(
+    'intercepts /photo/[id] navigation with a Go page, direct load stays TSX',
+    async () => {
+      const direct = await next.fetch('/photo/42')
+      expect(direct.status).toBe(200)
+      const directHtml = await direct.text()
+      expect(directHtml).toMatch(/TSX Photo\s*(<!-- -->)?42/)
+      expect(directHtml).not.toContain('intercepted-photo:')
+
+      await next.fetch('/')
+      const browser = await next.browser('/', {
+        pushErrorAsConsoleLog: true,
+      })
+      await retry(async () => {
+        expect(await browser.elementByCss('a[href="/photo/42"]').text()).toBe(
+          'to photo'
+        )
+      }, 30_000)
+      await browser.elementByCss('a[href="/photo/42"]').click()
+      await retry(async () => {
+        expect(
+          await browser.elementByCss('[data-go-page="intercepted"]').text()
+        ).toContain('intercepted-photo:42')
+      }, 30_000)
     },
     coldGoBuildTimeout
   )

@@ -85,7 +85,10 @@ class GoLayoutManager {
     private readonly dev: boolean
   ) {}
 
-  private async readExecutable(entry: string, kind: string): Promise<string> {
+  private async readExecutable(
+    entry: string,
+    kind: string
+  ): Promise<{ executable: string; route?: string }> {
     const descriptor = JSON.parse(
       await fs.readFile(
         /* turbopackIgnore: true */ join(
@@ -123,7 +126,12 @@ class GoLayoutManager {
     if (localPath.startsWith('..') || isAbsolute(localPath)) {
       throw new Error('Go layout executable is outside the server output')
     }
-    return executable
+    return {
+      executable,
+      ...(typeof descriptor.route === 'string'
+        ? { route: descriptor.route }
+        : null),
+    }
   }
 
   private async getWorker(entry: string, executable: string): Promise<Worker> {
@@ -289,7 +297,7 @@ class GoLayoutManager {
     signal?: AbortSignal
   ): Promise<GoLayoutResponse> {
     signal?.throwIfAborted()
-    const executable = await this.readExecutable(entry, kind)
+    const { executable, route } = await this.readExecutable(entry, kind)
     const worker = await this.getWorker(entry, executable)
     signal?.throwIfAborted()
     const body = Buffer.from(JSON.stringify({ v: 1, ...payload }), 'utf8')
@@ -310,6 +318,9 @@ class GoLayoutManager {
               'content-type': 'application/json',
               'content-length': body.length,
               'x-next-internal-go-token': worker.token,
+              // Present on bundled production page workers, which select
+              // the page handler by route; single-page workers ignore it.
+              ...(route ? { 'x-next-go-page': route } : null),
             },
             signal,
           },

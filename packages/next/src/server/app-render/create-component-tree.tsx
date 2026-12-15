@@ -143,6 +143,7 @@ async function createComponentTreeInternal(
     MetadataOutlet,
     isPrerendering,
     hintTree,
+    parallelRouteKey: slotKey,
   }: {
     loaderTree: LoaderTree
     parentParams: Params
@@ -158,6 +159,7 @@ async function createComponentTreeInternal(
     MetadataOutlet: ComponentType<{ tree: LoaderTree }> | null
     isPrerendering: boolean
     hintTree: PrefetchHints | null
+    parallelRouteKey?: string
   },
   isRoot: boolean,
   workUnitStore: WorkUnitStore
@@ -650,6 +652,10 @@ async function createComponentTreeInternal(
                   : null,
               isPrerendering,
               hintTree: childHintTree,
+              // Slot subtrees nest a `children` key above their `__PAGE__`
+              // node; only a named slot replaces the inherited one.
+              parallelRouteKey:
+                parallelRouteKey === 'children' ? slotKey : parallelRouteKey,
             },
             false,
             workUnitStore
@@ -859,7 +865,7 @@ async function createComponentTreeInternal(
       const response: GoLayoutResponse = await renderGoPage(
         ctx.renderOpts.distDir ?? `${dir}/.next`,
         !!process.env.__NEXT_DEV_SERVER,
-        `app${normalizeAppPath(pagePath)}.native.json`,
+        goPageDescriptorEntry(pagePath, page?.[1], slotKey),
         {
           method: ctx.requestMethod ?? 'GET',
           url: `${ctx.url.pathname}${ctx.url.search ?? ''}`,
@@ -1549,6 +1555,32 @@ function applyGoCookies(
     default:
       workUnitStore satisfies never
   }
+}
+
+/**
+ * Descriptor entry for a `page.go`, mirroring Rust's
+ * `go_page_descriptor_base`: `app<route>[.<slot>].native.json`. The route
+ * comes from the normalized page path with intercept markers (`(.)photo`)
+ * stripped; the slot comes from the rendered parallel slot, falling back
+ * to the `@<slot>` directory in the page's source path (intercepted pages
+ * render through a slot subtree whose key does not survive to the page
+ * segment in every tree shape).
+ */
+function goPageDescriptorEntry(
+  pagePath: string,
+  pageFilePath: string | undefined,
+  slotKey: string | undefined
+): string {
+  const route =
+    normalizeAppPath(pagePath)
+      .split('/')
+      .map((segment) => segment.replace(/^\(.*?\)/, ''))
+      .join('/') || '/'
+  let slot = slotKey && slotKey !== 'children' ? slotKey : undefined
+  if (!slot && pageFilePath) {
+    slot = pageFilePath.match(/[\\/]@([^\\/]+)[\\/]/)?.[1]
+  }
+  return `app${route}${slot ? `.${slot}` : ''}.native.json`
 }
 
 /**
