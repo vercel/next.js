@@ -292,7 +292,7 @@ jobs:
               # container's root user; mark it safe so vergen's `git rev-parse` works.
               git config --global --add safe.directory /build
               apk update
-              apk del llvm
+              apk del llvm clang
               apk add --no-cache libc6-compat pkgconfig dav1d libdav1d dav1d-dev clang20-static llvm20 llvm20-dev
               export PATH="/usr/lib/llvm20/bin:$PATH"
               rustup show
@@ -335,7 +335,7 @@ jobs:
               # container's root user; mark it safe so vergen's `git rev-parse` works.
               git config --global --add safe.directory /build
               apk update
-              apk del llvm
+              apk del llvm clang
               apk add --no-cache libc6-compat pkgconfig dav1d libdav1d dav1d-dev clang20-static llvm20 llvm20-dev
               export PATH="/usr/lib/llvm20/bin:$PATH"
               export JEMALLOC_SYS_WITH_LG_PAGE=16
