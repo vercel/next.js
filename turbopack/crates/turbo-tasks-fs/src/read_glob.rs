@@ -3,11 +3,11 @@ use auto_hash_map::AutoMap;
 use futures::try_join;
 use rustc_hash::FxHashMap;
 use turbo_rcstr::RcStr;
-use turbo_tasks::{Completion, ResolvedVc, TryJoinIterExt, Vc, turbobail};
+use turbo_tasks::{ResolvedVc, TryJoinIterExt, Vc, turbobail};
 
 use crate::{
-    DirectoryContent, DirectoryEntry, FileSystem, FileSystemEntryType, FileSystemPath, LinkContent,
-    glob::Glob,
+    DirectoryContent, DirectoryEntry, FileSystemEntryType, FileSystemPath,
+    GlobCompletionWithTimestamps, LinkContent, glob::Glob,
 };
 
 #[turbo_tasks::value]
@@ -182,97 +182,144 @@ fn check_symlink_directory_recursion(
     Ok(())
 }
 
-/// Traverses all directories that match the given `glob`.
-///
-/// This ensures that the calling task will be invalidated whenever the directories or contents of
-/// the directories change, but unlike [`read_glob`] doesn't accumulate data. Directories are
-/// resolved before physical enumeration, including the initial `directory` and symlinks discovered
-/// during traversal.
-#[turbo_tasks::function(fs)]
-pub async fn track_glob(
-    directory: FileSystemPath,
-    glob: Vc<Glob>,
-    include_dot_files: bool,
-) -> Result<Vc<Completion>> {
-    let directory = resolve_glob_root(directory).await?;
-    track_glob_internal("", directory, glob, include_dot_files).await
+/// An entry of a directory that [`track_glob_with_timestamps`] needs to track. See
+/// [`track_glob_entries`].
+enum TrackGlobEntry {
+    /// A directory in which the glob can match, with its path relative to the glob root.
+    Directory {
+        relative_path: RcStr,
+        path: FileSystemPath,
+    },
+    /// A file that matches the glob.
+    File(FileSystemPath),
+    /// An entry that is neither a file nor a directory and matches the glob.
+    Other(FileSystemPath),
 }
 
-#[turbo_tasks::function(fs)]
-async fn track_glob_inner(
-    prefix: RcStr,
-    directory: FileSystemPath,
-    glob: Vc<Glob>,
-    include_dot_files: bool,
-) -> Result<Vc<Completion>> {
-    track_glob_internal(&prefix, directory, glob, include_dot_files).await
-}
-
-async fn track_glob_internal(
+/// Reads `directory` (subscribing to its entries) and returns the entries that a glob traversal
+/// needs to track, with symlinks resolved. `prefix` is the path of `directory` relative to the glob
+/// root.
+async fn track_glob_entries(
     prefix: &str,
     directory: FileSystemPath,
     glob: Vc<Glob>,
     include_dot_files: bool,
-) -> Result<Vc<Completion>> {
-    let dir = read_dir_for_track_glob(directory.clone(), include_dot_files).await?;
+) -> Result<Vec<TrackGlobEntry>> {
+    let dir = read_dir_for_track_glob(directory, include_dot_files).await?;
     let glob_value = glob.await?;
-    let fs = directory.fs().to_resolved().await?;
-    let mut reads = Vec::new();
-    let mut completions = Vec::new();
-    let mut types = Vec::new();
-    match &*dir {
-        DirectoryContent::Entries(entries) => {
-            for (segment, entry) in entries.iter() {
-                // This is redundant with logic inside of `read_dir` but here we track it separately
-                // so we don't follow symlinks.
-                let entry_path = if prefix.is_empty() {
-                    segment.clone()
-                } else {
-                    format!("{prefix}/{segment}").into()
-                };
+    let mut result = Vec::new();
+    let DirectoryContent::Entries(entries) = &*dir else {
+        return Ok(result);
+    };
+    // DETERMINISM: The entries come from an unordered map. Callers only wait for all of them or
+    // aggregate order-independently.
+    for (segment, entry) in entries.iter() {
+        // This is redundant with logic inside of `read_dir` but here we track it separately so we
+        // don't follow symlinks.
+        let entry_path: RcStr = if prefix.is_empty() {
+            segment.clone()
+        } else {
+            format!("{prefix}/{segment}").into()
+        };
 
-                match resolve_symlink_safely(entry.clone()).await? {
-                    DirectoryEntry::Directory(path) => {
-                        if glob_value.can_match_in_directory(&entry_path) {
-                            completions.push(track_glob_inner(
-                                entry_path,
-                                path.clone(),
-                                glob,
-                                include_dot_files,
-                            ));
-                        }
-                    }
-                    DirectoryEntry::File(path) => {
-                        if glob_value.matches(&entry_path) {
-                            reads.push(fs.read(path.clone()))
-                        }
-                    }
-                    DirectoryEntry::Symlink(symlink_path) => turbobail!(
-                        "resolve_symlink_safely() should have resolved all symlinks or returned \
-                         an error, but found unresolved symlink at path: '{entry_path}'. Found \
-                         path: '{symlink_path}'. Please report this as a bug.",
-                    ),
-                    DirectoryEntry::Other(path) => {
-                        if glob_value.matches(&entry_path) {
-                            types.push(path.get_type())
-                        }
-                    }
-                    // The most likely case of this is actually a symlink resolution error, it is
-                    // fine to ignore since the mere act of attempting to resolve it has triggered
-                    // the ncecessary dependencies.  If this file is actually a dependency we should
-                    // get an error in the actual webpack loader when it reads it.
-                    DirectoryEntry::Error(_) => {}
+        match resolve_symlink_safely(entry.clone()).await? {
+            DirectoryEntry::Directory(path) => {
+                if glob_value.can_match_in_directory(&entry_path) {
+                    result.push(TrackGlobEntry::Directory {
+                        relative_path: entry_path,
+                        path,
+                    });
                 }
             }
+            DirectoryEntry::File(path) => {
+                if glob_value.matches(&entry_path) {
+                    result.push(TrackGlobEntry::File(path));
+                }
+            }
+            DirectoryEntry::Symlink(symlink_path) => turbobail!(
+                "resolve_symlink_safely() should have resolved all symlinks or returned an error, \
+                 but found unresolved symlink at path: '{entry_path}'. Found path: \
+                 '{symlink_path}'. Please report this as a bug.",
+            ),
+            DirectoryEntry::Other(path) => {
+                if glob_value.matches(&entry_path) {
+                    result.push(TrackGlobEntry::Other(path));
+                }
+            }
+            // The most likely case of this is actually a symlink resolution error, it is fine to
+            // ignore since the mere act of attempting to resolve it has triggered the ncecessary
+            // dependencies.  If this file is actually a dependency we should get an error in the
+            // actual webpack loader when it reads it.
+            DirectoryEntry::Error(_) => {}
         }
-        DirectoryContent::NotFound => {}
     }
-    try_join!(
-        reads.iter().try_join(),
+    Ok(result)
+}
+
+/// Traverses all directories that match the given `glob` and tracks the matching files with
+/// [`FileSystem::track_file_with_timestamps`][crate::FileSystem::track_file_with_timestamps].
+///
+/// This ensures that the calling task will be invalidated whenever the directories or contents of
+/// the directories change, but unlike [`read_glob`] doesn't accumulate data. Directories are
+/// resolved before physical enumeration, including the initial `directory` and symlinks discovered
+/// during traversal. Callers can also detect whether a matching file might have changed before its
+/// content subscription was observed. See [`GlobCompletionWithTimestamps::may_have_changed_since`].
+#[turbo_tasks::function(fs)]
+pub async fn track_glob_with_timestamps(
+    directory: FileSystemPath,
+    glob: Vc<Glob>,
+    include_dot_files: bool,
+) -> Result<Vc<GlobCompletionWithTimestamps>> {
+    let directory = resolve_glob_root(directory).await?;
+    track_glob_with_timestamps_internal("", directory, glob, include_dot_files).await
+}
+
+#[turbo_tasks::function(fs)]
+async fn track_glob_with_timestamps_inner(
+    prefix: RcStr,
+    directory: FileSystemPath,
+    glob: Vc<Glob>,
+    include_dot_files: bool,
+) -> Result<Vc<GlobCompletionWithTimestamps>> {
+    track_glob_with_timestamps_internal(&prefix, directory, glob, include_dot_files).await
+}
+
+async fn track_glob_with_timestamps_internal(
+    prefix: &str,
+    directory: FileSystemPath,
+    glob: Vc<Glob>,
+    include_dot_files: bool,
+) -> Result<Vc<GlobCompletionWithTimestamps>> {
+    let mut files = Vec::new();
+    let mut inner = Vec::new();
+    let mut types = Vec::new();
+    for entry in track_glob_entries(prefix, directory, glob, include_dot_files).await? {
+        match entry {
+            TrackGlobEntry::Directory {
+                relative_path,
+                path,
+            } => inner.push(track_glob_with_timestamps_inner(
+                relative_path,
+                path,
+                glob,
+                include_dot_files,
+            )),
+            TrackGlobEntry::File(path) => files.push(path.track_file_with_timestamps()),
+            TrackGlobEntry::Other(path) => types.push(path.get_type()),
+        }
+    }
+    let (files, inner, _) = try_join!(
+        files.iter().try_join(),
+        inner.iter().try_join(),
         types.iter().try_join(),
-        completions.iter().try_join()
     )?;
-    Ok(Completion::new())
+    Ok(GlobCompletionWithTimestamps::new(
+        files
+            .iter()
+            .map(|file| file.unknown_before_timestamp)
+            .chain(inner.iter().map(|inner| inner.unknown_before_timestamp)),
+    )
+    .cell())
 }
 
 // This task shields callers that want to ignore dot files from being invalidated when they change
@@ -310,13 +357,13 @@ pub mod tests {
 
     use turbo_rcstr::{RcStr, rcstr};
     use turbo_tasks::{
-        Completion, Effects, OperationVc, ReadRef, Vc, read_strongly_consistent_and_apply_effects,
-        take_effects,
+        Effects, OperationVc, ReadRef, Vc, read_strongly_consistent_and_apply_effects, take_effects,
     };
     use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
 
     use crate::{
-        DirectoryEntry, DiskFileSystem, FileContent, FileSystem, FileSystemPath, ReadGlobResult,
+        DirectoryEntry, DiskFileSystem, FileContent, FileSystem, FileSystemPath,
+        GlobCompletionWithTimestamps, ReadGlobResult,
         glob::{Glob, GlobOptions},
     };
 
@@ -590,8 +637,8 @@ pub mod tests {
     }
 
     #[turbo_tasks::function(operation, root)]
-    pub fn track_star_star_glob(path: FileSystemPath) -> Vc<Completion> {
-        path.track_glob(Glob::new(rcstr!("**"), GlobOptions::default()), false)
+    pub fn track_star_star_glob(path: FileSystemPath) -> Vc<GlobCompletionWithTimestamps> {
+        path.track_glob_with_timestamps(Glob::new(rcstr!("**"), GlobOptions::default()), false)
     }
 
     #[turbo_tasks::function(operation, root)]
@@ -612,7 +659,7 @@ pub mod tests {
         let root = disk_file_system_root_operation(path)
             .read_strongly_consistent()
             .await?;
-        root.track_glob(Glob::new(glob, GlobOptions::default()), false)
+        root.track_glob_with_timestamps(Glob::new(glob, GlobOptions::default()), false)
             .await?;
         Ok(())
     }
@@ -646,13 +693,13 @@ pub mod tests {
         path: RcStr,
         directory: RcStr,
         glob: RcStr,
-    ) -> anyhow::Result<Vc<Completion>> {
+    ) -> anyhow::Result<Vc<GlobCompletionWithTimestamps>> {
         let root = disk_file_system_root_operation(path)
             .read_strongly_consistent()
             .await?;
         Ok(root
             .join(&directory)?
-            .track_glob(Glob::new(glob, GlobOptions::default()), false))
+            .track_glob_with_timestamps(Glob::new(glob, GlobOptions::default()), false))
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

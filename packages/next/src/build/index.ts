@@ -284,8 +284,7 @@ interface PrerenderManifestClassification {
   htmlSize?: number
 }
 
-export interface PrerenderManifestRoute
-  extends PrerenderManifestClassification {
+export interface PrerenderManifestRoute extends PrerenderManifestClassification {
   dataRoute: string | null
   experimentalBypassFor?: RouteHas[]
 
@@ -351,8 +350,7 @@ export interface PrerenderManifestRoute
   allowHeader: string[]
 }
 
-export interface DynamicPrerenderManifestRoute
-  extends PrerenderManifestClassification {
+export interface DynamicPrerenderManifestRoute extends PrerenderManifestClassification {
   dataRoute: string | null
   dataRouteRegex: string | null
   experimentalBypassFor?: RouteHas[]
@@ -1003,6 +1001,41 @@ async function writeImagesManifest(
 }
 
 const STANDALONE_DIRECTORY = 'standalone' as const
+
+async function traceStandaloneSwitchyard(distDir: string) {
+  const { findSwitchyardBinary, getSwitchyardBinaryName } =
+    require('../server/lib/switchyard-binary') as typeof import('../server/lib/switchyard-binary')
+  const name = getSwitchyardBinaryName(process.platform, process.arch)
+  if (!name) return
+
+  const binary = findSwitchyardBinary({
+    // Do not bake a runtime-only override into the build.
+    env: { NODE_ENV: process.env.NODE_ENV },
+    platform: process.platform,
+    arch: process.arch,
+    exists: existsSync,
+  })
+  if ('error' in binary) return
+
+  const binaryDir = path.join(distDir, 'switchyard')
+  await fs.mkdir(binaryDir, { recursive: true })
+  await fs.copyFile(binary.path, path.join(binaryDir, name))
+
+  // Stage only the executable for the build's platform. This is shared by
+  // both bundlers, and avoids tracing the SWC package or its symlinks.
+  const tracePath = path.join(distDir, 'next-server.js.nft.json')
+  const serverTrace: import('./nft').NftJson = JSON.parse(
+    await fs.readFile(tracePath, 'utf8')
+  )
+  const relativeBinaryPath = `switchyard/${name}`
+  if (!serverTrace.files.includes(relativeBinaryPath)) {
+    // Append without shifting Turbopack's indexed hashes or symlinks.
+    serverTrace.files.push(relativeBinaryPath)
+    serverTrace.fileHashes?.push(null)
+    await fs.writeFile(tracePath, JSON.stringify(serverTrace))
+  }
+}
+
 async function writeStandaloneDirectory(
   nextBuildSpan: Span,
   distDir: string,
@@ -1020,6 +1053,7 @@ async function writeStandaloneDirectory(
   await nextBuildSpan
     .traceChild('write-standalone-directory')
     .traceAsyncFn(async () => {
+      await traceStandaloneSwitchyard(distDir)
       await copyTracedFiles(
         // requiredServerFiles.appDir Refers to the application directory, not App Router.
         requiredServerFiles.appDir,

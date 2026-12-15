@@ -95,6 +95,8 @@ packageExtensions:
       '@babel/plugin-proposal-private-methods': ^7.18.6
 
 patchedDependencies:
+  # Node 20.9 can't load TS 7's extensionless ESM bin. Use the JS entry it imports.
+  typescript@7.0.2: patches/typescript@7.0.2.patch
   webpack-sources@3.2.3: patches/webpack-sources@3.2.3.patch
   stacktrace-parser@0.1.10: patches/stacktrace-parser@0.1.10.patch
   taskr@1.1.0: patches/taskr@1.1.0.patch

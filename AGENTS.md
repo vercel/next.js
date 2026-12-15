@@ -240,9 +240,10 @@ pnpm new-test --args false my-util unit
 ## Linting and Types
 
 ```bash
-pnpm lint              # Full lint (types, prettier, eslint, ast-grep)
+pnpm lint              # Full lint (types, formatting, eslint, ast-grep)
 pnpm lint-fix          # Auto-fix lint issues
-pnpm prettier-fix      # Fix formatting only
+pnpm format-check      # Check formatting only
+pnpm format-fix        # Fix formatting only
 pnpm types             # TypeScript type checking
 ```
 
@@ -439,6 +440,7 @@ Use skills for conditional, deep workflows. Keep baseline iteration/build/test p
 - `$rust-turbopack` - Rust/Turbopack build, test, snapshot, and benchmarking workflow (cargo, nextest, UPDATE=1, clippy, Miri, wasi)
 - `$gate-tests` - `@gate`/`@force-gate` test directives: replacing `it.skip`/fake-green skips, conditions, variant-shard fixtures
 - `$run-tests` - test bootstrap in a fresh checkout, CI env matching, fixture gitignore traps, flaky-test reproduction
+- `$storm-concurrency` - use Storm test traces and sandbox CPU and memory to tune sandbox count and test file concurrency
 - `$authoring-skills` - how to create and maintain skills in `.agents/skills/`
 
 ## Commit and PR Style
@@ -452,7 +454,7 @@ Use skills for conditional, deep workflows. Keep baseline iteration/build/test p
 
 ```bash
 # Run exactly what the pre-commit hook runs on your changed files:
-pnpm prettier --with-node-modules --ignore-path .prettierignore --write <files>
+pnpm exec oxfmt --write --with-node-modules --no-error-on-unmatched-pattern <files>
 npx eslint --config eslint.config.mjs --fix <files>
 ```
 

@@ -1,3 +1,10 @@
+//! Leaf distance recomputation for task scheduling priority.
+//!
+//! The leaf distance is a monotonically increasing metric representing how far a task is from
+//! leaf nodes when following its output dependencies. It is used as the priority for scheduling
+//! invalidated tasks (see `TaskPriority::invalidation`). Updates use a buffer zone to avoid
+//! frequent propagation of small distance changes.
+
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, hash_map::Entry},

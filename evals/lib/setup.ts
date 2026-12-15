@@ -80,7 +80,7 @@ export async function installPlaywright(sandbox: Sandbox): Promise<void> {
   const pkg = JSON.parse(await sandbox.readFile('package.json'))
   const usesPlaywright = Boolean(
     pkg.dependencies?.['@playwright/test'] ??
-      pkg.devDependencies?.['@playwright/test']
+    pkg.devDependencies?.['@playwright/test']
   )
 
   if (!usesPlaywright) return

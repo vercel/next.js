@@ -1,6 +1,6 @@
 {
   "name": "next",
-  "version": "16.6.0-canary.18",
+  "version": "16.6.0-canary.19",
   "description": "The React Framework",
   "main": "./dist/server/next.js",
   "license": "MIT",
@@ -354,7 +354,8 @@
     "text-table": "0.2.0",
     "timers-browserify": "2.0.12",
     "tty-browserify": "0.0.1",
-    "typescript": "6.0.2",
+    "typescript": "npm:@typescript/typescript6@6.0.2",
+    "typescript7": "npm:typescript@7.0.2",
     "ua-parser-js": "1.0.35",
     "unified": "11.0.5",
     "unistore": "3.4.1",

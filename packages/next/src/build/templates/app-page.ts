@@ -1,6 +1,8 @@
 import type { LoaderTree } from '../../server/lib/app-dir-module'
 import { createAppPageEntrypoint } from './app-page-runtime'
-import { interopDefault } from '../../server/app-render/interop-default' with { 'turbopack-transition': 'next-server-utility' }
+import { interopDefault } from '../../server/app-render/interop-default' with {
+  'turbopack-transition': 'next-server-utility',
+}
 
 // Keep this route-specific template small. Turbopack gives every route a
 // distinct module identity, while app-page-runtime is shared across routes.
@@ -32,4 +34,6 @@ export const __next_app__ = entrypoint.__next_app__
 export const routeModule = entrypoint.routeModule
 export const handler = entrypoint.handler
 
-export * from '../../server/app-render/entry-base' with { 'turbopack-transition': 'next-server-utility' }
+export * from '../../server/app-render/entry-base' with {
+  'turbopack-transition': 'next-server-utility',
+}

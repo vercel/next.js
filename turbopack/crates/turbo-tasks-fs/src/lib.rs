@@ -17,6 +17,7 @@
 
 mod canonicalized_path_cache;
 mod cell_rope;
+mod completion_with_timestamps;
 mod content;
 mod created_dirs;
 mod disk;
@@ -52,6 +53,10 @@ use turbo_tasks::{NonLocalValue, ResolvedVc, ValueToString, Vc, turbobail, turbo
 
 pub use crate::{
     cell_rope::{CellRope, CellRopeBuilder, CellRopeSegment, ComposedFile, SkippableRope},
+    completion_with_timestamps::{
+        CompletionWithTimestamps, GlobCompletionWithTimestamps, Mtime, may_have_changed_since,
+        system_time_to_nanos,
+    },
     content::{
         File, FileContent, FileJsonContent, FileLine, FileLinesContent, FileMeta, LinkContent,
         LinkTarget, Permissions, PersistedFileContent, WriteLinkContent, WriteLinkTargetType,
@@ -105,6 +110,28 @@ pub trait FileSystem: ValueToString {
     fn write_link(self: Vc<Self>, fs_path: FileSystemPath, target: Vc<WriteLinkContent>) -> Vc<()>;
     #[turbo_tasks::function]
     fn metadata(self: Vc<Self>, fs_path: FileSystemPath) -> Vc<FileMeta>;
+    /// Tracks a file consumed by an external reader that reports the file only after reading it
+    /// (for example a webpack loader). It depends on the content of the file
+    /// ([`FileSystem::read`]), so it invalidates the calling task when the content changes, and
+    /// returns the error of [`FileSystem::read`] when the file can't be read.
+    ///
+    /// The result also reports until when a change of the file might have gone unnoticed, so that
+    /// the reader can detect whether the file might have changed between its own read and the
+    /// tracking. See [`CompletionWithTimestamps::may_have_changed_since`].
+    ///
+    /// The default implementation only subscribes to the content: a file system that can't change
+    /// behind Turbopack's back can't have a change go unnoticed. [`DiskFileSystem`] overrides it.
+    #[turbo_tasks::function]
+    async fn track_file_with_timestamps(
+        self: Vc<Self>,
+        fs_path: FileSystemPath,
+    ) -> Result<Vc<CompletionWithTimestamps>> {
+        self.read(fs_path).await?;
+        Ok(CompletionWithTimestamps {
+            unknown_before_timestamp: None,
+        }
+        .cell())
+    }
 }
 
 #[derive(Hash, Clone, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]

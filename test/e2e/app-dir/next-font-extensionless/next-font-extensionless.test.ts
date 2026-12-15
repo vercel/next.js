@@ -11,9 +11,8 @@ describe('next/font/google with an extensionless URL', () => {
     files: __dirname,
     skipStart: true,
     env: {
-      NEXT_FONT_GOOGLE_MOCKED_RESPONSES: require.resolve(
-        './google-font-mocked-responses.js'
-      ),
+      NEXT_FONT_GOOGLE_MOCKED_RESPONSES:
+        require.resolve('./google-font-mocked-responses.js'),
     },
   })
 
