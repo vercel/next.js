@@ -85,7 +85,7 @@ module.exports = ({ dev, ...rest }) => {
     },
     module: {
       rules: [
-        { test: /\.m?js$/, loader: `source-map-loader`, enforce: `pre` },
+        { test: /\.m?js$/, extractSourceMap: true },
         {
           test: /\.(ts|tsx)$/,
           exclude: [/node_modules/],
