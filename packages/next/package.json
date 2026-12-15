@@ -88,7 +88,10 @@
   },
   "scripts": {
     "dev": "cross-env NEXT_SERVER_NO_MANGLE=1 taskr",
-    "build": "taskr release",
+    "build": "node taskfile-release.js",
+    "build:docs": "taskr release_docs",
+    "build:devtools": "taskr release_devtools",
+    "build:code": "taskr release_code",
     "types": "tsc --project tsconfig.build.json --declaration --emitDeclarationOnly --stripInternal --declarationDir dist",
     "typescript": "tsc --noEmit",
     "ncc-compiled": "taskr ncc",
