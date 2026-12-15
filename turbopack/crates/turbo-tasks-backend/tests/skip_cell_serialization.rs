@@ -9,9 +9,12 @@ mod util;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::Result;
-use turbo_tasks::{ReadRef, Vc};
+use turbo_tasks::{ReadRef, ResolvedVc, State, Vc};
+use turbo_tasks_testing::{Registration, register, run};
 
 use crate::util::{create_persistence_dir, reopen_tt_with_gc};
+
+static REGISTRATION: Registration = register!();
 
 static INTERNED_EXECUTIONS: AtomicU32 = AtomicU32::new(0);
 static PERSISTED_EXECUTIONS: AtomicU32 = AtomicU32::new(0);
@@ -132,4 +135,86 @@ async fn skipped_cells_are_recomputed_and_share_task_input() {
     assert_eq!(PERSISTED_EXECUTIONS.load(Ordering::SeqCst), 1);
     assert_eq!(INTERNED_READER_EXECUTIONS.load(Ordering::SeqCst), 1);
     assert_eq!(PERSISTED_READER_EXECUTIONS.load(Ordering::SeqCst), 1);
+}
+
+/// A `skip_cell_serialization` task still changes its cells when it re-executes, e.g. after a
+/// state change. Readers must be invalidated and see the new values, including when the number of
+/// cells grows and shrinks, and through the snapshot/evict and restart cycles the harness runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skipped_cells_still_invalidate_readers_on_change() {
+    run(&REGISTRATION, async || {
+        let input_op = changing_input_operation();
+        let input_vc = input_op.resolve().strongly_consistent().await?;
+        let input = input_op.read_strongly_consistent().await?;
+        input.state.set(0);
+
+        let output = sum_of_cells_operation(input_vc);
+        assert_eq!(*output.read_strongly_consistent().await?, summary(1, 0));
+
+        for (value, count, sum) in [(3, 4, 6), (1, 2, 1), (5, 6, 15), (0, 1, 0), (2, 3, 3)] {
+            input.state.set(value);
+            assert_eq!(
+                *output.read_strongly_consistent().await?,
+                summary(count, sum)
+            );
+        }
+
+        anyhow::Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[turbo_tasks::value]
+struct ChangingInput {
+    state: State<u32>,
+}
+
+#[turbo_tasks::function(operation, root)]
+fn changing_input_operation() -> Vc<ChangingInput> {
+    ChangingInput {
+        state: State::new(0),
+    }
+    .cell()
+}
+
+#[turbo_tasks::value(transparent)]
+struct Cells(Vec<ResolvedVc<u32>>);
+
+/// Creates one cell per value in `0..=state`, so the task's cells change in value and in count.
+#[turbo_tasks::function(skip_cell_serialization)]
+async fn state_dependent_cells(input: Vc<ChangingInput>) -> Result<Vc<Cells>> {
+    let n = *input.await?.state.get();
+    let cells = (0..=n)
+        .map(ResolvedVc::cell)
+        .collect::<Vec<ResolvedVc<u32>>>();
+    Ok(Vc::cell(cells))
+}
+
+#[turbo_tasks::value]
+#[derive(Debug)]
+struct Summary {
+    count: u32,
+    sum: u32,
+}
+
+fn summary(count: u32, sum: u32) -> Summary {
+    Summary { count, sum }
+}
+
+/// Returns the number of cells and the sum of their values.
+#[turbo_tasks::function]
+async fn sum_of_cells(input: Vc<ChangingInput>) -> Result<Vc<Summary>> {
+    let cells = state_dependent_cells(input).await?;
+    let mut sum = 0;
+    for cell in cells.iter() {
+        sum += *cell.await?;
+    }
+    Ok(summary(cells.len() as u32, sum).cell())
+}
+
+#[turbo_tasks::function(operation, root)]
+async fn sum_of_cells_operation(input: ResolvedVc<ChangingInput>) -> Result<Vc<Summary>> {
+    let value = sum_of_cells(*input).await?;
+    Ok(summary(value.count, value.sum).cell())
 }
