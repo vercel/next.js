@@ -11,7 +11,7 @@ describe('parallel-routes-and-interception', () => {
     const browser = await next.browser('/')
     // we make sure the page is available through navigating
     expect(await browser.elementByCss('body').text()).toMatch(
-      /This page could not be found/
+      /This page wasn\u2019t found/
     )
 
     // we also check that the #children-slot id is not present
@@ -25,7 +25,7 @@ describe('parallel-routes-and-interception', () => {
       // when cache components is off is a sign we don't have coherent handling of notFound titles
       // This test now asserts the prod client title in next start that would actually be observed
       // by site visitors post hydration.
-      expect(title).toBe('404: This page could not be found.')
+      expect(title).toBe('404: This page wasn\u2019t found.')
     })
   })
 

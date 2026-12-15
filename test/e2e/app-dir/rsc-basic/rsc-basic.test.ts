@@ -324,7 +324,7 @@ describe('app dir - rsc basics', () => {
 
     expect(res.status).toBe(404)
     const html = await res.text()
-    expect(html).toContain('This page could not be found')
+    expect(html).toContain('This page wasn\u2019t found')
   })
 
   it('should suspense next/legacy/image in server components', async () => {

@@ -9,7 +9,7 @@ describe('global-not-found - not-present', () => {
   it('should render default 404 when global-not-found is not defined but enabled', async () => {
     const browser = await next.browser('/does-not-exist')
     const bodyText = await browser.elementByCss('body').text()
-    expect(bodyText).toBe('404\nThis page could not be found.')
+    expect(bodyText).toBe('404\n\nThis page wasn\u2019t found.')
   })
 
   it('should render custom not-found.js boundary when global-not-found is not defined but enabled', async () => {

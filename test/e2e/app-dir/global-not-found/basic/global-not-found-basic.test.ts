@@ -50,7 +50,7 @@ describe('global-not-found - basic', () => {
 
     // There's no not-found boundary in the root layout, show the default not-found.js
     expect(await browser.elementByCss('body').text()).toBe(
-      '404\nThis page could not be found.'
+      '404\n\nThis page wasn\u2019t found.'
     )
   })
 })

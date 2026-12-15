@@ -14,7 +14,7 @@ describe('prefetching-not-found', () => {
 
     await retry(async () => {
       expect(await browser.elementByCss('body').text()).toContain(
-        'This page could not be found.'
+        'This page wasn\u2019t found.'
       )
     })
 
@@ -30,7 +30,7 @@ describe('prefetching-not-found', () => {
     // following a link to the home page.
     browser = await next.browser('/fake-link')
     expect(await browser.elementByCss('body').text()).toContain(
-      'This page could not be found.'
+      'This page wasn\u2019t found.'
     )
 
     await browser.elementByCss("[href='/']").click()

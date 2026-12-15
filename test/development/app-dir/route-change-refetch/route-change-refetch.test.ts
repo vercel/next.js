@@ -85,7 +85,7 @@ describe('route-change-refetch - App Router', () => {
     // not be announced.
     const browser = await next.browser('/zz-added')
     expect(await browser.elementByCss('body').text()).toContain(
-      'This page could not be found'
+      'This page wasn\u2019t found'
     )
 
     try {
@@ -119,7 +119,7 @@ describe('route-change-refetch - App Router', () => {
       await next.renameFile('app/existing/page.tsx', 'app/existing/page.bak')
       await retry(async () => {
         expect(await browser.elementByCss('body').text()).toContain(
-          'This page could not be found'
+          'This page wasn\u2019t found'
         )
       }, 15_000)
       expect(announcements).toEqual(['removedPage /existing'])
@@ -148,7 +148,7 @@ describe('route-change-refetch - App Router', () => {
       await next.renameFile('app/renamed-a', 'app/renamed-b')
       await retry(async () => {
         expect(await browser.elementByCss('body').text()).toContain(
-          'This page could not be found'
+          'This page wasn\u2019t found'
         )
       }, 15_000)
       await retry(async () => {
@@ -170,7 +170,7 @@ describe('route-change-refetch - App Router', () => {
   it('updates a tab showing a 404 when a dynamic route that matches is added', async () => {
     const browser = await next.browser('/docs/abc')
     expect(await browser.elementByCss('body').text()).toContain(
-      'This page could not be found'
+      'This page wasn\u2019t found'
     )
 
     try {
@@ -211,7 +211,7 @@ describe('route-change-refetch - App Router', () => {
   it('updates a tab showing a 404 when a page in a route group is added', async () => {
     const browser = await next.browser('/grouped')
     expect(await browser.elementByCss('body').text()).toContain(
-      'This page could not be found'
+      'This page wasn\u2019t found'
     )
 
     try {

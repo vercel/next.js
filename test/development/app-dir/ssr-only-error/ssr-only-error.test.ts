@@ -34,7 +34,7 @@ describe('ssr-only-error', () => {
     expect(await hasErrorToast(browser)).toBe(false)
 
     const text = await browser.elementByCss('body').text()
-    expect(text).toBe('404\nThis page could not be found.')
+    expect(text).toBe('404\n\nThis page wasn\u2019t found.')
 
     // Assert there's only one console.error from browser itself
     const errorLogs = (await browser.log()).filter(

@@ -10,7 +10,7 @@ describe('app dir - global error - with catch-all route', () => {
   })
 
   it('should render 404 page correctly', async () => {
-    expect(await next.render('/en')).toContain('This page could not be found.')
+    expect(await next.render('/en')).toContain('This page wasn\u2019t found.')
   })
 
   it('should render global error correctly', async () => {

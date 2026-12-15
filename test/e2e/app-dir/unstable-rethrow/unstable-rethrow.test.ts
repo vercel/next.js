@@ -8,7 +8,7 @@ describe('unstable-rethrow', () => {
   it('should correctly trigger the not found page as not found', async () => {
     const browser = await next.browser('/not-found-page')
     expect(await browser.elementByCss('body').text()).toContain(
-      'This page could not be found.'
+      'This page wasn\u2019t found.'
     )
   })
 

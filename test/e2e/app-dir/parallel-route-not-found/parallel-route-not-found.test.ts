@@ -15,7 +15,7 @@ function runParallelRouteNotFoundTests(parallelRouteMetadata: boolean) {
     const browser = await next.browser('/no-bar-slot')
     const logs = await browser.log()
     expect(await browser.elementByCss('body').text()).toContain(
-      'This page could not be found'
+      'This page wasn\u2019t found'
     )
     const warnings = logs.filter((log) => log.source === 'warning')
     if (isNextDev) {
@@ -35,7 +35,7 @@ function runParallelRouteNotFoundTests(parallelRouteMetadata: boolean) {
     const logs = await browser.log()
 
     expect(await browser.elementByCss('body').text()).toContain(
-      'This page could not be found'
+      'This page wasn\u2019t found'
     )
 
     const warnings = logs.filter((log) => log.source === 'warning')
@@ -55,7 +55,7 @@ function runParallelRouteNotFoundTests(parallelRouteMetadata: boolean) {
     const logs = await browser.log()
 
     expect(await browser.elementByCss('body').text()).toContain(
-      'This page could not be found'
+      'This page wasn\u2019t found'
     )
 
     const warnings = logs.filter((log) => log.source === 'warning')
@@ -93,7 +93,7 @@ function runParallelRouteNotFoundTests(parallelRouteMetadata: boolean) {
       // The rendered @bar outlet is outside the children route that owns the
       // custom not-found boundary, so the error reaches the global boundary.
       expect(await browser.elementByCss('body').text()).toContain(
-        'This page could not be found'
+        'This page wasn\u2019t found'
       )
     })
 
@@ -123,7 +123,7 @@ function runParallelRouteNotFoundTests(parallelRouteMetadata: boolean) {
       const browser = await next.browser('/this-page-doesnt-exist')
       const logs = await browser.log()
       expect(await browser.elementByCss('body').text()).toContain(
-        'This page could not be found'
+        'This page wasn\u2019t found'
       )
       const warnings = logs.filter((log) => log.source === 'warning')
       expect(warnings.length).toBe(0)

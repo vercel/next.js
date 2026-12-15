@@ -99,7 +99,7 @@ export function registerStreamingTests({ next, isNextDev }: AppStaticContext) {
       } else {
         expect(res.status).toBe(404)
       }
-      expect(await res.text()).toContain('This page could not be found')
+      expect(await res.text()).toContain('This page wasn\u2019t found')
       await waitFor(500)
     }
   })
@@ -137,7 +137,7 @@ export function registerRoutingTests({
           redirect: 'manual',
         })
         expect(invalidRes.status).toBe(404)
-        expect(await invalidRes.text()).toContain('page could not be found')
+        expect(await invalidRes.text()).toContain('page wasn\u2019t found')
       }
     })
   }
@@ -271,7 +271,7 @@ export function registerRoutingTests({
 
     const html = await res.text()
     expect(html).toInclude('"noindex"')
-    expect(html).toInclude('This page could not be found.')
+    expect(html).toInclude('This page wasn\u2019t found.')
 
     if (process.env.__NEXT_CACHE_COMPONENTS && !isNextDev) {
       expect(res.status).toBe(200)

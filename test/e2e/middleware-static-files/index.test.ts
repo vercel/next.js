@@ -38,7 +38,7 @@ describe('Middleware Runtime', () => {
       })
 
       if (res.status === 404) {
-        expect(await res.text()).toContain('page could not be found')
+        expect(await res.text()).toContain('page wasn\u2019t found')
       } else {
         expect(await res.json()).toEqual({ middleware: true })
       }
@@ -64,7 +64,7 @@ describe('Middleware Runtime', () => {
         })
 
         if (res.status === 404) {
-          expect(await res.text()).toContain('page could not be found')
+          expect(await res.text()).toContain('page wasn\u2019t found')
         } else {
           expect(await res.json()).toEqual({ middleware: true })
         }

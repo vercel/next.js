@@ -243,7 +243,7 @@ export function runParallelRoutes(
             `${next.url}/parallel-tab-bar/view-duration`
           )
           const html = await res.text()
-          expect(html).toContain('page could not be found')
+          expect(html).toContain('page wasn\u2019t found')
         }
       )
 
