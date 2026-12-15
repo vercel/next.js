@@ -594,7 +594,7 @@ pub(crate) async fn custom_evaluate<C: EvaluateContext>(
                 // evaluate message reached it. Fail like an operation whose worker exits while it
                 // runs.
                 emit_operation_failure(&evaluate_context, &err, &pool).await?;
-                return Ok(Vc::cell(None));
+                return Ok((None, C::Output::default()));
             }
             return Err(err);
         }
