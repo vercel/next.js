@@ -131,8 +131,14 @@ impl BaseLoaderTreeBuilder {
                 .rename_as("*.tsx")
                 .into_vc();
             let content = AssetContent::file(
+                // The stub carries `dynamic = 'force-dynamic'` so segment
+                // config derived from the compiled module (build-time
+                // prerender registration) matches the TS static-info
+                // treatment: a Go layout renders per request, never into a
+                // headerless static shell.
                 FileContent::Content(File::from(
-                    "export default function GoLayoutStub() { return null; }\n",
+                    "export const dynamic = 'force-dynamic';\nexport default function \
+                     GoLayoutStub() { return null; }\n",
                 ))
                 .cell(),
             );

@@ -255,6 +255,9 @@ async function createComponentTreeInternal(
   // worker renders the segment instead of the stub component.
   const isGoLayout =
     isLayout &&
+    // Only the root layout may be Go; discovery enforces this, and the
+    // guard keeps a stray nested layout.go from reaching the worker.
+    !rootLayoutIncluded &&
     typeof layout?.[1] === 'string' &&
     (layout[1] as string).endsWith('.go')
   const isPage = typeof page !== 'undefined'
@@ -1063,7 +1066,9 @@ async function createComponentTreeInternal(
       }
       const { renderGoLayout } =
         require('../lib/native-layout.external') as typeof import('../lib/native-layout.external')
-      const headers: Record<string, string[]> = {}
+      // Null-prototype maps: a header or param literally named
+      // `constructor`/`toString` must not resolve through the prototype.
+      const headers: Record<string, string[]> = Object.create(null)
       switch (workUnitStore.type) {
         case 'request':
           workUnitStore.headers.forEach((value, name) => {
@@ -1085,7 +1090,7 @@ async function createComponentTreeInternal(
           workUnitStore satisfies never
       }
       const toValues = (record: Record<string, unknown>) => {
-        const out: Record<string, string[]> = {}
+        const out: Record<string, string[]> = Object.create(null)
         for (const [key, value] of Object.entries(record)) {
           out[key] = (Array.isArray(value) ? value : [value]).map(String)
         }
@@ -1095,13 +1100,14 @@ async function createComponentTreeInternal(
         ctx.renderOpts.distDir ?? `${dir}/.next`,
         !!process.env.__NEXT_DEV_SERVER,
         {
-          method: 'GET',
+          method: ctx.requestMethod ?? 'GET',
           url: `${ctx.url.pathname}${ctx.url.search ?? ''}`,
           headers,
           params: toValues(currentParams),
           searchParams: toValues(ctx.query),
           slots: Object.keys(parallelRouteProps),
-        }
+        },
+        'renderSignal' in workUnitStore ? workUnitStore.renderSignal : undefined
       )
       if (response.setCookies) {
         switch (workUnitStore.type) {
@@ -1111,8 +1117,12 @@ async function createComponentTreeInternal(
                 name: cookie.name,
                 value: cookie.value,
                 ...(cookie.path ? { path: cookie.path } : null),
+                ...(cookie.domain ? { domain: cookie.domain } : null),
                 ...(cookie.maxAge !== undefined
                   ? { maxAge: cookie.maxAge }
+                  : null),
+                ...(cookie.expires !== undefined
+                  ? { expires: new Date(cookie.expires * 1000) }
                   : null),
                 ...(cookie.httpOnly ? { httpOnly: true } : null),
                 ...(cookie.secure ? { secure: true } : null),
@@ -1480,7 +1490,17 @@ function convertGoLayoutNode(
     case 'element': {
       const props: Record<string, unknown> = {}
       for (const [name, value] of node.attrs ?? []) {
-        props[name] = value
+        // Go authors write HTML attribute names; React DOM wants props.
+        // `style` in particular must be an object, not a CSS string.
+        if (name === 'class') {
+          props.className = value
+        } else if (name === 'for') {
+          props.htmlFor = value
+        } else if (name === 'style' && typeof value === 'string') {
+          props.style = parseStyleString(value)
+        } else {
+          props[name] = value
+        }
       }
       return createElement(
         node.tag,
@@ -1491,6 +1511,45 @@ function convertGoLayoutNode(
       )
     }
   }
+}
+
+/**
+ * Parses a CSS declaration string (`"color:red; margin-top: 1px"`) into the
+ * style object React DOM requires. Custom properties (`--x`) keep their
+ * name; vendor prefixes camel-case (`-webkit-line-clamp` → `WebkitLineClamp`,
+ * `-ms-transform` → `msTransform`). Declarations without a colon are skipped.
+ */
+function parseStyleString(css: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const declaration of css.split(';')) {
+    const separator = declaration.indexOf(':')
+    if (separator < 0) continue
+    const property = declaration.slice(0, separator).trim()
+    const value = declaration.slice(separator + 1).trim()
+    if (!property || !value) continue
+    let key: string
+    if (property.startsWith('--')) {
+      key = property
+    } else if (property.startsWith('-ms-')) {
+      key =
+        'ms' +
+        property
+          .slice(4)
+          .replace(/-([a-z])/g, (_, char: string) => char.toUpperCase())
+          .replace(/^./, (char) => char.toUpperCase())
+    } else if (property.startsWith('-')) {
+      key = property
+        .slice(1)
+        .replace(/-([a-z])/g, (_, char: string) => char.toUpperCase())
+        .replace(/^./, (char) => char.toUpperCase())
+    } else {
+      key = property.replace(/-([a-z])/g, (_, char: string) =>
+        char.toUpperCase()
+      )
+    }
+    out[key] = value
+  }
+  return out
 }
 
 /**

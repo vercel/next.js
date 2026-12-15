@@ -111,7 +111,8 @@ All paths/line numbers below were read directly from this checkout on 2026-12-15
 - Work unit store (`work-unit-async-storage.external.ts:38-124`): request stores expose
   `url`, `headers`, `cookies`, `mutableCookies` (for Go `Set-Cookie` propagation).
 - Redirect/notFound signals: `packages/next/src/client/components/redirect-error.ts:3,8`
-  digest format ``NEXT_REDIRECT;<type>;<url>;<status>;``; notFound digest `NEXT_NOT_FOUND`.
+  digest format ``NEXT_REDIRECT;<type>;<url>;<status>;``; notFound digest
+  `NEXT_HTTP_ERROR_FALLBACK;404` (`packages/next/src/client/components/not-found.ts:21`).
   A server component throwing these digests is the existing control-flow channel
   (child page `notFound()`/`redirect()` from `next/navigation`).
 

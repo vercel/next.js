@@ -1676,6 +1676,37 @@ export async function copyTracedFiles(
         Log.warn(`Failed to copy traced files for ${pageFile}`, err)
       })
     }
+
+    if (serverConfig.experimental.goRoutes) {
+      // A root layout.go worker is not referenced by any page's JS trace:
+      // the renderer reads its descriptor by path at request time. Copy the
+      // descriptor (and its trace file) explicitly, and its executable via
+      // the descriptor's trace, mirroring native route descriptors above.
+      const layoutDescriptor = path.join(
+        distDir,
+        'server',
+        'go-layout.native.json'
+      )
+      const hasLayoutDescriptor = await fs
+        .stat(layoutDescriptor)
+        .then(() => true)
+        .catch(() => false)
+      if (hasLayoutDescriptor) {
+        for (const file of [
+          'server/go-layout.native.json',
+          'server/go-layout.native.json.nft.json',
+        ]) {
+          const outputFile = path.join(
+            outputPath,
+            path.relative(tracingRoot, distDir),
+            file
+          )
+          await fs.mkdir(path.dirname(outputFile), { recursive: true })
+          await fs.copyFile(path.join(distDir, file), outputFile)
+        }
+        await handleTraceFiles(`${layoutDescriptor}.nft.json`)
+      }
+    }
   }
 
   if (hasInstrumentationHook) {

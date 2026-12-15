@@ -32,7 +32,10 @@ export type GoLayoutCookie = {
   name: string
   value: string
   path?: string
+  domain?: string
   maxAge?: number
+  /** Unix seconds. */
+  expires?: number
   httpOnly?: boolean
   secure?: boolean
   sameSite?: string
@@ -65,10 +68,14 @@ type Worker = {
 }
 
 const DESCRIPTOR = 'go-layout.native.json'
+/** A layout render that produces no response within this bound is aborted. */
+const RENDER_TIMEOUT_MS = 60_000
 
 class GoLayoutManager {
   private workers = new Map<string, Promise<Worker>>()
+  /** The executable the most recent caller asked for. */
   private currentExecutable: string | undefined
+  private currentWorker: Worker | undefined
 
   constructor(
     private readonly distDir: string,
@@ -117,6 +124,9 @@ class GoLayoutManager {
   }
 
   private async getWorker(executable: string): Promise<Worker> {
+    // Record the desired generation before waiting for readiness: an older
+    // start that finishes late must not replace a newer worker.
+    this.currentExecutable = executable
     let pending = this.workers.get(executable)
     if (!pending) {
       pending = this.launch(executable)
@@ -129,21 +139,30 @@ class GoLayoutManager {
     }
     const worker = await pending
     if (worker.retired) throw new Error('Go layout process exited')
-    if (this.currentExecutable && this.currentExecutable !== executable) {
-      const previous = this.workers.get(this.currentExecutable)
-      this.workers.delete(this.currentExecutable)
-      previous?.then((value) => this.retire(value)).catch(() => {})
+    if (this.currentExecutable !== executable) {
+      // Superseded while starting. Retire ours and switch to the desired
+      // generation instead of publishing the stale worker.
+      this.retire(worker)
+      return this.getWorker(this.currentExecutable)
     }
-    this.currentExecutable = executable
+    if (this.currentWorker && this.currentWorker !== worker) {
+      const previous = this.currentWorker
+      this.retire(previous)
+    }
+    this.currentWorker = worker
     return worker
   }
 
   private retire(worker: Worker) {
     worker.retired = true
-    worker.agent.destroy()
     if (worker.active === 0) {
-      worker.child.stdin?.end()
+      this.finishRetire(worker)
     }
+  }
+
+  private finishRetire(worker: Worker) {
+    worker.agent.destroy()
+    worker.child.stdin?.end()
   }
 
   private async launch(executable: string): Promise<Worker> {
@@ -219,24 +238,41 @@ class GoLayoutManager {
     child.once('exit', () => {
       worker.retired = true
       worker.agent.destroy()
-      if (this.currentExecutable === executable) {
-        this.currentExecutable = undefined
-      }
-      if (this.workers.get(executable)) {
-        this.workers.delete(executable)
-      }
+      // Remove map/current entries only if they still belong to this
+      // process: a newer launch may have registered the same executable.
+      const pending = this.workers.get(executable)
+      pending
+        ?.then((current) => {
+          if (current === worker && this.workers.get(executable) === pending) {
+            this.workers.delete(executable)
+          }
+          if (this.currentWorker === worker) {
+            this.currentWorker = undefined
+            if (this.currentExecutable === executable) {
+              this.currentExecutable = undefined
+            }
+          }
+        })
+        .catch(() => {})
     })
     return worker
   }
 
-  async render(payload: GoLayoutRequest): Promise<GoLayoutResponse> {
+  async render(
+    payload: GoLayoutRequest,
+    signal?: AbortSignal
+  ): Promise<GoLayoutResponse> {
+    signal?.throwIfAborted()
     const executable = await this.readExecutable()
     const worker = await this.getWorker(executable)
+    signal?.throwIfAborted()
     const body = Buffer.from(JSON.stringify({ v: 1, ...payload }), 'utf8')
     worker.active++
     try {
       const chunks: Buffer[] = []
       const status = await new Promise<number>((resolve, reject) => {
+        const onAbort = () =>
+          req.destroy(signal?.reason ?? new Error('Go layout render aborted'))
         const req = request(
           {
             hostname: '127.0.0.1',
@@ -249,6 +285,7 @@ class GoLayoutManager {
               'content-length': body.length,
               'x-next-internal-go-token': worker.token,
             },
+            signal,
           },
           (res) => {
             res.on('data', (chunk: Buffer) => chunks.push(chunk))
@@ -257,6 +294,13 @@ class GoLayoutManager {
           }
         )
         req.on('error', reject)
+        req.setTimeout(RENDER_TIMEOUT_MS, () => {
+          req.destroy(
+            new Error(`Go layout render timed out after ${RENDER_TIMEOUT_MS}ms`)
+          )
+        })
+        signal?.addEventListener('abort', onAbort, { once: true })
+        req.once('close', () => signal?.removeEventListener('abort', onAbort))
         req.end(body)
       })
       const parsed = JSON.parse(
@@ -273,7 +317,9 @@ class GoLayoutManager {
       return parsed
     } finally {
       worker.active--
-      if (worker.retired) this.retire(worker)
+      if (worker.retired && worker.active === 0) {
+        this.finishRetire(worker)
+      }
     }
   }
 }
@@ -283,12 +329,13 @@ const managers = new Map<string, GoLayoutManager>()
 export function renderGoLayout(
   distDir: string,
   dev: boolean,
-  payload: GoLayoutRequest
+  payload: GoLayoutRequest,
+  signal?: AbortSignal
 ): Promise<GoLayoutResponse> {
   let manager = managers.get(distDir)
   if (!manager) {
     manager = new GoLayoutManager(distDir, dev)
     managers.set(distDir, manager)
   }
-  return manager.render(payload)
+  return manager.render(payload, signal)
 }

@@ -388,11 +388,13 @@ async fn get_directory_tree_internal(
                     continue;
                 }
                 if let Some((stem, ext)) = basename.split_once('.')
+                    // Only the root layout may be a Go module in v1. Nested
+                    // layout.go files are ignored even when `go` is a
+                    // configured page extension, like other non-convention
+                    // .go files.
+                    && !(basename == "layout.go" && !is_root)
                     && (page_extensions_value.iter().any(|e| e == ext)
                         || basename == "route.go"
-                        // Only the root layout may be a Go module in v1. Nested
-                        // layout.go files are ignored, like other non-convention
-                        // .go files.
                         || (is_root && basename == "layout.go"))
                 {
                     match stem {

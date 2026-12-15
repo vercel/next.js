@@ -9,7 +9,7 @@ import {
 import { createPagesMapping } from 'next/dist/build/route-discovery'
 import { getPossibleMiddlewareFilenames } from 'next/dist/build/utils'
 import { PAGE_TYPES } from 'next/dist/lib/page-types'
-import { join } from 'path'
+import { join, sep } from 'path'
 import { normalizePathSep } from 'next/dist/shared/lib/page-path/normalize-path-sep'
 const {
   findPagePathData,
@@ -39,7 +39,7 @@ describe('native route discovery', () => {
     expect(matcher.isAppLayoutPage('/app/layout.go')).toBe(true)
     expect(matcher.isAppLayoutPage('app\\layout.go')).toBe(true)
     expect(matcher.isAppLayoutPage('/app/page.go')).toBe(false)
-    expect(matcher.isPageFile('/app/layout.go')).toBe(true)
+    expect(matcher.isPageFile('/app' + sep + 'layout.go')).toBe(true)
   })
   it('maps grouped Go routes without changing page extensions', async () => {
     const mapped = await createPagesMapping({

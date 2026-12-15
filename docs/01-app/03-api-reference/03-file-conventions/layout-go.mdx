@@ -63,7 +63,7 @@ The returned tree is built with the SDK's typed builders (`layout.Html`, `layout
 | --- | --- |
 | `ctx.Header(name)` | First value of a request header, or `""`. |
 | `ctx.Cookie(name)` | The named request cookie, delegating to `http.Request.Cookie`. |
-| `ctx.SetCookie(cookie)` | Records a cookie for Next.js to set on the response. |
+| `ctx.SetCookie(cookie)` | Records a cookie for Next.js to set on the response. `Path`, `Domain`, `MaxAge`, `Expires`, `HttpOnly`, `Secure`, and `SameSite` are preserved; set `MaxAge` (seconds) or `Expires` to give the cookie a lifetime. |
 | `ctx.Redirect(url)` | Aborts the layout with a `307` redirect to `url`. Does not return. |
 | `ctx.NotFound()` | Aborts the layout with a 404 (`notFound()` semantics). Does not return. |
 

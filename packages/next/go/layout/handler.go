@@ -27,14 +27,16 @@ type redirectJSON struct {
 }
 
 // cookieJSON is one collected SetCookie call. Name and Value are always
-// present; Path, MaxAge (seconds), HttpOnly, Secure and SameSite are
-// omitted when unset (MaxAge 0 means no Max-Age; SameSite is "Lax",
-// "Strict" or "None" when set). Expires and Domain are not part of the IPC.
+// present; Path, Domain, MaxAge (seconds), Expires (unix seconds), HttpOnly,
+// Secure and SameSite are omitted when unset (MaxAge 0 means no Max-Age;
+// SameSite is "Lax", "Strict" or "None" when set).
 type cookieJSON struct {
 	Name     string `json:"name"`
 	Value    string `json:"value"`
 	Path     string `json:"path,omitempty"`
+	Domain   string `json:"domain,omitempty"`
 	MaxAge   int64  `json:"maxAge,omitempty"`
+	Expires  int64  `json:"expires,omitempty"`
 	HttpOnly bool   `json:"httpOnly,omitempty"`
 	Secure   bool   `json:"secure,omitempty"`
 	SameSite string `json:"sameSite,omitempty"`
@@ -198,15 +200,20 @@ func (c *Context) collectedCookies() []cookieJSON {
 		if cookie == nil {
 			continue
 		}
-		cookies = append(cookies, cookieJSON{
+		entry := cookieJSON{
 			Name:     cookie.Name,
 			Value:    cookie.Value,
 			Path:     cookie.Path,
+			Domain:   cookie.Domain,
 			MaxAge:   int64(cookie.MaxAge),
 			HttpOnly: cookie.HttpOnly,
 			Secure:   cookie.Secure,
 			SameSite: sameSiteString(cookie.SameSite),
-		})
+		}
+		if !cookie.Expires.IsZero() {
+			entry.Expires = cookie.Expires.Unix()
+		}
+		cookies = append(cookies, entry)
 	}
 	if len(cookies) == 0 {
 		return nil

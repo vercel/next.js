@@ -13,7 +13,7 @@ import (
 
 func Layout(ctx *layout.Context, props layout.Props) layout.Node {
     return layout.Html(layout.Attrs{layout.A("lang", "en")},
-        layout.Head(),
+        layout.Head(layout.Attrs{}),
         layout.Body(layout.Attrs{}, layout.Div(layout.Attrs{layout.A("class", "shell")}, props.Children)),
     )
 }
@@ -61,7 +61,7 @@ func Layout(ctx *layout.Context, props layout.Props) layout.Node {
   - `200 {"node": <Node>}` — success.
   - `200 {"redirect":{"url":"/login","status":307}}` — from `layout.Redirect`.
   - `200 {"notFound":true}` — from `layout.NotFound`.
-  - Any of the above may include `"setCookies":[{"name","value","path","maxAge","httpOnly","secure","sameSite"}]`.
+  - Any of the above may include `"setCookies":[{"name","value","path","domain","maxAge","expires" (unix seconds),"httpOnly","secure","sameSite"}]`.
   - `500 {"error":"..."}` — panic/other error (Node surfaces as a render error).
 
 ## Node tree JSON (`<Node>`)
@@ -84,7 +84,7 @@ Attr values: string, or `true` for boolean attributes. `false`/empty-string attr
 - Boundary: `create-component-tree.tsx` layout branch, when the loader-tree layout tuple
   path ends `.go`: convert JSON → elements via `ctx.componentMod.createElement`,
   substituting `Slot(name)` with `parallelRouteProps[name]`; throw digest errors for
-  redirect (`NEXT_REDIRECT;replace;<url>;<status>;`) / notFound (`NEXT_NOT_FOUND`);
+  redirect (`NEXT_REDIRECT;replace;<url>;<status>;`) / notFound (`NEXT_HTTP_ERROR_FALLBACK;404`);
   apply `setCookies` to the request store's `mutableCookies` when present;
   synthesize `<head></head>` as first child of a root `<html>` that lacks one.
 - Rust: `GoEndpointKind::Layout`; generated handler template calls

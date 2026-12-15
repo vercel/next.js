@@ -3,9 +3,10 @@ import { retry } from 'next-test-utils'
 
 // Native root `layout.go` (v1) renders the document shell through the Go
 // worker outside React's streaming machinery, so it is incompatible with
-// the Cache Components static shell (PPR) in v1. Adapter deployments are
-// likewise unsupported in v1, hence `!deploy`.
-// @force-gate turbopack && (!vercel || adapter) && !cacheComponents && !deploy
+// the Cache Components static shell (PPR) in v1. It is also rejected in
+// adapter builds (the Rust layout endpoint emits a build error there), and
+// Vercel deployments build through the adapter path, hence `!deploy`.
+// @force-gate turbopack && !cacheComponents && !deploy
 describe('native-layout-go', () => {
   const { next } = nextTestSetup({
     files: __dirname,
@@ -71,7 +72,13 @@ describe('native-layout-go', () => {
       }, 30_000)
 
       const logs = await browser.log()
-      expect(logs.filter((log) => /hydrat/i.test(log.message))).toEqual([])
+      // Production React reports hydration mismatches as minified errors
+      // (#418 text, #423/#425 hydration), which do not contain "hydrat".
+      expect(
+        logs.filter((log) =>
+          /hydrat|react error #(418|423|425)/i.test(log.message)
+        )
+      ).toEqual([])
     },
     coldGoBuildTimeout
   )
