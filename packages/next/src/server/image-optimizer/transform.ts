@@ -23,6 +23,7 @@ import {
 import { getImageEtag } from './extract-etag'
 import { getMaxAge } from './get-max-age'
 import { ImageError } from './image-error'
+import { validatePngChunks } from './validate-png-chunks'
 import { getSharp, optimizeImage } from './sharp'
 import { nsioOptimizeImage } from './nsio'
 import { DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS } from '../../shared/lib/image-optimizer-constants'
@@ -146,6 +147,9 @@ export async function imageOptimizerTransform(
       400,
       '"url" parameter is valid but image type is not allowed'
     )
+  }
+  if (upstreamType === PNG) {
+    validatePngChunks(upstreamBuffer)
   }
   if (ANIMATABLE_TYPES.includes(upstreamType) && isAnimated(upstreamBuffer)) {
     opts.logger?.warnOnce(
