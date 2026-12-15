@@ -126,7 +126,6 @@ export function WarningIcon() {
       height="32"
       viewBox="-0.2 -1.5 32 32"
       fill="none"
-      aria-hidden="true"
       style={errorStyles.icon}
     >
       <path

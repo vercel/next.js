@@ -31,11 +31,10 @@ describe('app dir - default error page UI', () => {
 
     // In production mode, verify the client error page UI elements
 
-    // Check that the SVG icon is present (32x32 size) and decorative
+    // Check that the SVG icon is present (32x32 size)
     const svgIcon = await browser.elementByCss('svg')
     expect(await svgIcon.getAttribute('width')).toBe('32')
     expect(await svgIcon.getAttribute('height')).toBe('32')
-    expect(await svgIcon.getAttribute('aria-hidden')).toBe('true')
 
     // Check semantic landmark and head metadata for client errors
     expect(await browser.elementByCss('html').getAttribute('lang')).toBe('en')
