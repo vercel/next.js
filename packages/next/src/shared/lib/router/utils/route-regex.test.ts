@@ -240,6 +240,18 @@ describe('getNamedRouteRegex', () => {
     `)
   })
 
+  it('should build a valid regex for optional catch-all segments with a prefix and includePrefix', () => {
+    // Regression test: the leading `/` strip used to remove the `(` of the
+    // optional group, producing an invalid RegExp ("Unmatched ')'").
+    const regex = getNamedRouteRegex('/a/pre[[...x]]', {
+      includePrefix: true,
+    })
+
+    expect(regex.re.test('/a/pre')).toBe(true)
+    expect('/a/pre/foo/bar'.match(regex.re)?.slice(1)).toEqual(['foo/bar'])
+    expect(regex.re.test('/a/other')).toBe(false)
+  })
+
   it('should not remove extra parts in front of the param segments', () => {
     const regex = getNamedRouteRegex(
       '/[locale]/about.segments/$dname$d[name].segment.rsc',

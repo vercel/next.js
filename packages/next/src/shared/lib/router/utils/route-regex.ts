@@ -119,8 +119,9 @@ function getParametrizedRoute(
 
       let s = repeat ? (optional ? '(?:/(.+?))?' : '/(.+?)') : '/([^/]+?)'
 
-      // Remove the leading slash if includePrefix already added it.
-      if (includePrefix && paramMatches[1]) {
+      // Remove the leading slash if includePrefix already added it. Optional
+      // catch-alls start with `(?:` rather than `/`, so only strip an actual slash.
+      if (includePrefix && paramMatches[1] && s.startsWith('/')) {
         s = s.substring(1)
       }
 
@@ -338,7 +339,7 @@ function getNamedParametrizedRoute(
 
       // Remove the leading slash if includePrefix already added it.
       let s = pattern
-      if (includePrefix && paramMatches[1]) {
+      if (includePrefix && paramMatches[1] && s.startsWith('/')) {
         s = s.substring(1)
       }
 
