@@ -8,7 +8,7 @@ use bincode::{Decode, Encode};
 use indexmap::IndexSet;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    Completion, NonLocalValue, ResolvedVc, ValueToString, ValueToStringRef, Vc, turbobail, turbofmt,
+    NonLocalValue, ResolvedVc, ValueToString, ValueToStringRef, Vc, turbobail, turbofmt,
 };
 use turbo_unix_path::{
     get_parent_path, get_relative_path_to, get_relative_request_to, join_path, normalize_path,
@@ -19,7 +19,7 @@ use crate::{
     FileJsonContent, FileMeta, FileSystem, FileSystemEntryType, GlobCompletionWithTimestamps,
     LinkContent, RawDirectoryContent, RawDirectoryEntry, ReadGlobResult, WriteLinkContent,
     glob::Glob,
-    read_glob::{read_glob, track_glob, track_glob_with_timestamps},
+    read_glob::{read_glob, track_glob_with_timestamps},
 };
 
 #[derive(Debug, Clone, Hash)]
@@ -311,16 +311,13 @@ impl FileSystemPath {
         read_glob(self.clone(), glob)
     }
 
-    // Tracks all files and directories matching the glob using the filesystem watcher. Follows
-    // symlinks as though they were part of the original hierarchy. The returned [`Vc`] will be
-    // invalidated if a file or directory changes.
-    pub fn track_glob(&self, glob: Vc<Glob>, include_dot_files: bool) -> Vc<Completion> {
-        track_glob(self.clone(), glob, include_dot_files)
-    }
-
-    /// Like [`FileSystemPath::track_glob`], but also reports until when a change of a matching
-    /// file might have gone unnoticed, based on when its content subscription was observed and its
-    /// modification time. See [`GlobCompletionWithTimestamps`].
+    /// Tracks all files and directories matching the glob using the filesystem watcher. Follows
+    /// symlinks as though they were part of the original hierarchy. The returned [`Vc`] will be
+    /// invalidated if a file or directory changes.
+    ///
+    /// It also reports until when a change of a matching file might have gone unnoticed, based on
+    /// when its content subscription was observed and its modification time. See
+    /// [`GlobCompletionWithTimestamps`].
     pub fn track_glob_with_timestamps(
         &self,
         glob: Vc<Glob>,
