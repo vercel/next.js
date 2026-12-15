@@ -38,19 +38,32 @@ const HEADER = [
   '',
 ]
 const doc = (...body) => [...HEADER, ...body, ''].join('\n')
+// A category with one theme line and the given PR Details items.
+const category = (name, owners, ...items) => [
+  `- **${name}** (${owners})`,
+  '  - Theme',
+  '  - PR Details',
+  ...items,
+]
 
 // A complete document with every kind of entry.
 const good = doc(
   '- **Config** (@b)',
-  `  - :merged: New \`baz\` option ${link(4)}`,
-  '    - ☑️ Off by default, as agreed in review',
-  `    - 📊 ${link(4)}: −10% build time (large app, cold; stacked on [#900](${url(900)}))`,
-  `  - :pull-request: 💥 Removes the deprecated \`foo\` option; use \`bar\` instead ${link(3)}`,
-  '    - ❓ Ship in the next minor, or wait for the major?',
+  '  - 💥 The deprecated `foo` option goes away; use `bar` instead',
+  '  - New opt-in `baz` option, 10% faster builds on a large app',
+  '  - ❓ Ship the removal in the next minor, or wait for the major?',
+  '  - PR Details',
+  `    - :merged: New \`baz\` option ${link(4)}`,
+  '      - ☑️ Off by default, as agreed in review',
+  `      - 📊 ${link(4)}: −10% build time (large app, cold; stacked on [#900](${url(900)}))`,
+  `    - :pull-request: 💥 Removes the deprecated \`foo\` option; use \`bar\` instead ${link(3)}`,
+  '      - ❓ Ship in the next minor, or wait for the major?',
   '- **Dev server** (@a)',
-  `  - :merged: Faster startup ${link(1)}`,
-  `    - 📊 #1: warm start 261 → 213 ms`,
-  `  - :pr-draft: Internal: cache cleanup ${link(2)}`
+  '  - Faster startup',
+  '  - PR Details',
+  `    - :merged: Faster startup ${link(1)}`,
+  `      - 📊 #1: warm start 261 → 213 ms`,
+  `    - :pr-draft: Internal: cache cleanup ${link(2)}`
 )
 
 test('accepts a complete document and warns about missing 📊 lines', () => {
@@ -65,10 +78,13 @@ test('reports missing PRs, wrong status, wrong owner, duplicates and bad links',
   const text = checkSummary(
     data,
     doc(
-      '- **Dev server** (@b)',
-      `  - :merged: Other [#9](${url(9)}), more [#4](https://example.com/4)`,
-      `  - :merged: Again ${link(4)}, skipped ${link(8)}`,
-      `  - :pull-request: Something ${link(1)}`
+      ...category(
+        'Dev server',
+        '@b',
+        `    - :merged: Other [#9](${url(9)}), more [#4](https://example.com/4)`,
+        `    - :merged: Again ${link(4)}, skipped ${link(8)}`,
+        `    - :pull-request: Something ${link(1)}`
+      )
     )
   ).errors.join('\n')
   assert.match(text, /#1 is merged, flagged :pull-request:/)
@@ -103,18 +119,21 @@ test('rejects emoji statuses, headings, numbered lists, stray text and bad inden
         '1. Other category (@b)',
         'Some paragraph',
         '- **Dev server**',
-        `  - :merged: x ${link(1)}`,
-        `      - too deep`,
-        '  - Not a PR item',
-        `  - ✅ Old status emoji ${link(1)}`,
+        `    - :merged: x ${link(1)}`,
+        `        - too deep`,
+        '- **Other** (@a)',
+        '  - Theme',
+        '  - PR Details',
+        '    - Not a PR item',
+        `    - ✅ Old status emoji ${link(1)}`,
       ].join('\n')
   ).errors.join('\n')
   assert.match(text, /use a top-level .* not a heading/)
   assert.match(text, /not numbered lists/)
   assert.match(text, /text outside of a list item/)
   assert.match(text, /top-level items must be/)
-  assert.match(text, /PR item outside of a category/)
-  assert.match(text, /indented by 0, 2 or 4 spaces/)
+  assert.match(text, /PR items go under a "PR Details" item/)
+  assert.match(text, /indented by 0, 2, 4 or 6 spaces/)
   assert.match(
     text,
     /must start with :merged:, :pull-request: or :pr-draft:.*Not a PR/
@@ -125,16 +144,127 @@ test('rejects emoji statuses, headings, numbered lists, stray text and bad inden
   )
 })
 
+test('every category has 1–4 themes without PR numbers, then a last "PR Details" item', () => {
+  const pr = (n, status = ':merged:') => `    - ${status} x ${link(n)}`
+  const text = (...body) => checkSummary(data, doc(...body)).errors.join('\n')
+
+  // No theme, and no PR Details.
+  const missing = text(
+    '- **A** (@a)',
+    '  - PR Details',
+    pr(1),
+    pr(2, ':pr-draft:'),
+    '- **B** (@b)',
+    '  - Theme'
+  )
+  assert.match(missing, /"A" needs at least one theme line/)
+  assert.match(missing, /"B" needs a "PR Details" item as its last item/)
+
+  // Themes after PR Details, a second PR Details, PR numbers in themes.
+  const misplaced = text(
+    '- **A** (@a)',
+    `  - Faster startup ${link(1)}`,
+    '  - Smaller output (#2)',
+    `  - See [this update](${url(1)})`,
+    '  - PR Details',
+    pr(1),
+    '  - Late theme',
+    '  - PR Details',
+    pr(2, ':pr-draft:')
+  )
+  assert.match(misplaced, /"PR Details" must be the last item of "A"/)
+  assert.match(misplaced, /"A" has a second "PR Details" item/)
+  assert.equal(misplaced.match(/without PR numbers/g).length, 3)
+
+  // An empty PR Details item.
+  const empty = text(
+    ...category('A', '@a', pr(1), pr(2, ':pr-draft:')),
+    '- **B** (@b)',
+    '  - Theme',
+    '  - PR Details'
+  )
+  assert.match(empty, /"B" has no PR items under "PR Details"/)
+
+  // PR items at the theme level, and too many themes.
+  const flat = text(
+    '- **A** (@a)',
+    '  - One',
+    '  - Two',
+    '  - Three',
+    '  - Four',
+    '  - Five',
+    `  - :merged: x ${link(1)}`,
+    '  - PR Details',
+    pr(2, ':pr-draft:')
+  )
+  assert.match(flat, /PR items go under "PR Details", indented by 4 spaces/)
+  assert.match(flat, /"A" has 5 theme lines, at most 4/)
+})
+
+test('💥 and ❓ in PR details need a matching theme line, and the other way around', () => {
+  const body = (themes, items) =>
+    checkSummary(
+      data,
+      doc(
+        '- **Config** (@b)',
+        ...themes,
+        '  - PR Details',
+        ...items,
+        ...category(
+          'Dev',
+          '@a',
+          `    - :merged: x ${link(1)}`,
+          `    - :pr-draft: y ${link(2)}`
+        )
+      )
+    ).errors.join('\n')
+  const items = [
+    `    - :merged: 💥 Removes \`foo\` ${link(4)}`,
+    `    - :pull-request: z ${link(3)}`,
+    '      - ❓ Next minor or major?',
+  ]
+  const missing = body(['  - Config cleanup'], items)
+  assert.match(
+    missing,
+    /a breaking change \(💥\) in its PR details but no 💥 theme/
+  )
+  assert.match(
+    missing,
+    /an open decision \(❓\) in its PR details but no ❓ theme/
+  )
+
+  const extra = body(
+    ['  - 💥 Removes `foo`', '  - ❓ Next minor or major?'],
+    [
+      `    - :merged: Removes \`foo\` ${link(4)}`,
+      `    - :pull-request: z ${link(3)}`,
+    ]
+  )
+  assert.match(extra, /a 💥 theme line but no 💥 in its PR details/)
+  assert.match(extra, /a ❓ theme line but no ❓ in its PR details/)
+
+  assert.equal(
+    body(['  - 💥 Removes `foo`; ❓ next minor or major?'], items),
+    ''
+  )
+})
+
 test('items in a category go merged, then open, then draft', () => {
   const text = checkSummary(
     data,
     doc(
-      '- **Dev server** (@a)',
-      `  - :pr-draft: Internal ${link(2)}`,
-      `  - :merged: Faster startup ${link(1)}`,
-      '- **Config** (@b)',
-      `  - :pull-request: x ${link(3)}`,
-      `  - :merged: y ${link(4)}`
+      ...category(
+        'Dev server',
+        '@a',
+        `    - :pr-draft: Internal ${link(2)}`,
+        `    - :merged: Faster startup ${link(1)}`
+      ),
+      ...category(
+        'Config',
+        '@b',
+        `    - :pull-request: x ${link(3)}`,
+        `    - :merged: y ${link(4)}`
+      )
     )
   ).errors
   assert.equal(
@@ -149,17 +279,19 @@ test('each PR link follows its own description', () => {
   const shared = { ...data, prs: data.prs.map((p) => ({ ...p, author: 'a' })) }
   const body = (item) =>
     doc(
-      '- **Dev** (@a)',
-      `  - :merged: ${item}`,
-      `  - :pull-request: z ${link(3)}`,
-      `  - :pr-draft: w ${link(2)}`
+      ...category(
+        'Dev',
+        '@a',
+        `    - :merged: ${item}`,
+        `    - :pull-request: z ${link(3)}`,
+        `    - :pr-draft: w ${link(2)}`
+      )
     )
   const bad = [
     `Faster startup, smaller output ${link(1)} ${link(4)}`,
     `Faster startup, smaller output ${link(1)}, ${link(4)}`,
     `Faster startup ${link(1)} and ${link(4)}`,
     `${link(1)} Faster startup, ${link(4)} smaller output`,
-    `💥 ${link(1)} Faster startup, smaller output ${link(4)}`,
   ]
   for (const item of bad) {
     assert.match(
@@ -176,17 +308,22 @@ test('details must belong to a PR item and benchmarks to its PRs', () => {
   const r = checkSummary(
     data,
     doc(
-      '    - 📊 #1: orphan before any item',
+      '      - 📊 #1: orphan before any item',
       '- **Dev server** (@a)',
-      '    - 📊 #1: orphan before any item in the category',
-      `  - :merged: Faster startup ${link(1)}`,
-      `    - 📊 #2: belongs to another item`,
-      `    - 📊 [#1](https://example.com/1): wrong URL`,
-      '    - 📊 no PR number',
-      `  - :pr-draft: Internal ${link(2)}`,
-      '- **Config** (@b)',
-      `  - :merged: y ${link(4)}`,
-      `  - :pull-request: x ${link(3)}`
+      '  - Theme',
+      '  - PR Details',
+      '      - 📊 #1: orphan before any item in the category',
+      `    - :merged: Faster startup ${link(1)}`,
+      `      - 📊 #2: belongs to another item`,
+      `      - 📊 [#1](https://example.com/1): wrong URL`,
+      '      - 📊 no PR number',
+      `    - :pr-draft: Internal ${link(2)}`,
+      ...category(
+        'Config',
+        '@b',
+        `    - :merged: y ${link(4)}`,
+        `    - :pull-request: x ${link(3)}`
+      )
     )
   )
   const text = r.errors.join('\n')
@@ -203,15 +340,18 @@ test('details must belong to a PR item and benchmarks to its PRs', () => {
 
 test('allows two owners and enforces a valid line limit', () => {
   const shared = doc(
-    '- **Shared** (@a, @b)',
-    `  - :merged: x ${link(1)}, y ${link(4)}`,
-    `  - :pull-request: z ${link(3)}`,
-    `  - :pr-draft: w ${link(2)}`
+    ...category(
+      'Shared',
+      '@a, @b',
+      `    - :merged: x ${link(1)}, y ${link(4)}`,
+      `    - :pull-request: z ${link(3)}`,
+      `    - :pr-draft: w ${link(2)}`
+    )
   )
   assert.deepEqual(checkSummary(data, shared).errors, [])
   assert.match(
     checkSummary(data, shared, { maxLines: 5 }).errors.join('\n'),
-    /9 lines, the limit is 5/
+    /11 lines, the limit is 5/
   )
   for (const maxLines of [NaN, 0, -1, 1.5, 201]) {
     assert.throws(() => checkSummary(data, shared, { maxLines }), /maxLines/)

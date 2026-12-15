@@ -14,11 +14,14 @@
 //                                              must match prs.json
 //
 //   - **<Category>** (@owner)                  category: top level, 1–2 owners
-//     - :merged: <change> [#1](<url>), <change> [#2](<url>)
+//     - 💥 <theme>                              themes: 1–4 lines, no PR links;
+//                                              💥 / ❓ when a PR below has them
+//     - PR Details                             last item of every category
+//       - :merged: <change> [#1](<url>), <change> [#2](<url>)
 //                                              PR item: status, then each change
 //                                              followed by its own link; merged,
 //                                              then open, then draft items
-//       - 📊 #1: <benchmark>                    details: 📊 / ❓ / ☑️ / free text
+//         - 📊 #1: <benchmark>                  details: 📊 / ❓ / ☑️ / free text
 //
 // The checker can't verify judgement calls: whether something is really
 // breaking, whether a decision is real, or whether two owners share a PR.
@@ -36,10 +39,13 @@ const STATUS = {
 }
 const RANK = { merged: 0, open: 1, draft: 2 }
 const CATEGORY_RE = /^- \*\*(.+?)\*\* \((@[\w-]+(?:, @[\w-]+)?)\)\s*$/
-const PR_ITEM_RE = /^ {2}- (:merged:|:pull-request:|:pr-draft:) (.*)$/
-const DETAIL_RE = /^ {4}- \S/
+const THEME_RE = /^ {2}- \S/
+const DETAILS_HEADER = '  - PR Details'
+export const MAX_THEMES = 4
+const PR_ITEM_RE = /^ {4}- (:merged:|:pull-request:|:pr-draft:) (.*)$/
+const DETAIL_RE = /^ {6}- \S/
 const LINK_RE = /\[#(\d+)\]\(([^)\s]+)\)/g
-const BENCH_RE = /^ {4}- 📊 \[?#(\d+)\b/
+const BENCH_RE = /^ {6}- 📊 \[?#(\d+)\b/
 const TOTALS_RE =
   /\*\*Totals:\*\* (\d+) :merged: · (\d+) :pull-request: · (\d+) :pr-draft:/
 // Two PR links with nothing but punctuation between them.
@@ -109,6 +115,50 @@ export function checkSummary(data, doc, { maxLines = HARD_MAX_LINES } = {}) {
   let rank = 0 // highest status rank seen so far in the current category
   let item = null // PR numbers of the current PR item
   let inBody = false // past the first category
+  let category = null // state of the current category, see newCategory()
+
+  const newCategory = (at, name) => ({
+    at,
+    name,
+    themes: 0,
+    themeMarks: new Set(), // 💥 / ❓ used in theme lines
+    prMarks: new Set(), // 💥 / ❓ used in PR items and their details
+    details: false, // past the "PR Details" item
+    prItems: 0, // PR items under "PR Details"
+  })
+  const closeCategory = () => {
+    if (!category) return
+    const { at, name } = category
+    if (category.themes === 0) {
+      errors.push(`${at}: "${name}" needs at least one theme line`)
+    }
+    if (category.themes > MAX_THEMES) {
+      errors.push(
+        `${at}: "${name}" has ${category.themes} theme lines, at most ${MAX_THEMES}`
+      )
+    }
+    if (!category.details) {
+      errors.push(`${at}: "${name}" needs a "PR Details" item as its last item`)
+    } else if (category.prItems === 0) {
+      errors.push(`${at}: "${name}" has no PR items under "PR Details"`)
+    }
+    for (const [mark, what] of [
+      ['💥', 'a breaking change'],
+      ['❓', 'an open decision'],
+    ]) {
+      if (category.prMarks.has(mark) && !category.themeMarks.has(mark)) {
+        errors.push(
+          `${at}: "${name}" has ${what} (${mark}) in its PR details but no ${mark} theme line`
+        )
+      }
+      if (!category.prMarks.has(mark) && category.themeMarks.has(mark)) {
+        errors.push(
+          `${at}: "${name}" has a ${mark} theme line but no ${mark} in its PR details`
+        )
+      }
+    }
+    category = null
+  }
 
   const checkLink = (at, num, url) => {
     const pr = prs.get(num)
@@ -141,6 +191,7 @@ export function checkSummary(data, doc, { maxLines = HARD_MAX_LINES } = {}) {
       inBody = true
       item = null
       rank = 0
+      closeCategory()
       const m = line.match(CATEGORY_RE)
       if (!m) {
         errors.push(
@@ -150,11 +201,60 @@ export function checkSummary(data, doc, { maxLines = HARD_MAX_LINES } = {}) {
         return
       }
       owners = m[2].split(', ').map((o) => o.slice(1))
+      category = newCategory(at, m[1])
       return
     }
 
     if (/^ {2}[-*+] /.test(line)) {
       item = null
+      if (!category) {
+        errors.push(`${at}: item outside of a category`)
+        return
+      }
+      if (line.trimEnd() === DETAILS_HEADER) {
+        if (category.details) {
+          errors.push(
+            `${at}: "${category.name}" has a second "PR Details" item`
+          )
+        }
+        category.details = true
+        return
+      }
+      if (category.details) {
+        errors.push(
+          `${at}: "PR Details" must be the last item of "${category.name}"`
+        )
+        return
+      }
+      if (PR_ITEM_RE.test(`  ${line}`)) {
+        errors.push(
+          `${at}: PR items go under "PR Details", indented by 4 spaces`
+        )
+        return
+      }
+      if (!THEME_RE.test(line)) {
+        errors.push(`${at}: theme lines must start with "  - "`)
+        return
+      }
+      category.themes++
+      // Plain "#123", links "[#123](…)" and bare PR URLs all match.
+      if (/#\d+\b|\/pull\/\d+/.test(line)) {
+        errors.push(
+          `${at}: theme lines describe the change without PR numbers; put PRs under "PR Details"`
+        )
+      }
+      for (const mark of ['💥', '❓']) {
+        if (line.includes(mark)) category.themeMarks.add(mark)
+      }
+      return
+    }
+
+    if (/^ {4}[-*+] /.test(line)) {
+      item = null
+      if (!category || !category.details) {
+        errors.push(`${at}: PR items go under a "PR Details" item`)
+        return
+      }
       const status = line.match(PR_ITEM_RE)
       if (!status) {
         errors.push(
@@ -166,6 +266,7 @@ export function checkSummary(data, doc, { maxLines = HARD_MAX_LINES } = {}) {
         errors.push(`${at}: PR item outside of a category`)
         return
       }
+      category.prItems++
       const itemRank = RANK[STATUS[status[1]]]
       if (itemRank < rank) {
         errors.push(
@@ -178,6 +279,7 @@ export function checkSummary(data, doc, { maxLines = HARD_MAX_LINES } = {}) {
         errors.push(`${at}: PR item without a PR link`)
         return
       }
+      if (status[2].includes('💥')) category.prMarks.add('💥')
       if (/^(?:💥\s*)?\[#\d+\]/.test(status[2]) || LINK_RUN_RE.test(line)) {
         errors.push(
           `${at}: put each PR link right after the description of that PR`
@@ -218,6 +320,7 @@ export function checkSummary(data, doc, { maxLines = HARD_MAX_LINES } = {}) {
       for (const [, n, url] of line.matchAll(LINK_RE)) {
         checkLink(at, Number(n), url)
       }
+      if (line.startsWith('      - ❓')) category.prMarks.add('❓')
       const bench = line.match(BENCH_RE)
       if (bench) {
         const num = Number(bench[1])
@@ -228,16 +331,17 @@ export function checkSummary(data, doc, { maxLines = HARD_MAX_LINES } = {}) {
         } else {
           benchmarked.add(num)
         }
-      } else if (line.startsWith('    - 📊')) {
+      } else if (line.startsWith('      - 📊')) {
         errors.push(`${at}: 📊 lines must start with the PR number: "📊 #N:"`)
       }
       return
     }
 
     errors.push(
-      `${at}: list items must be indented by 0, 2 or 4 spaces: ${line.slice(0, 80)}`
+      `${at}: list items must be indented by 0, 2, 4 or 6 spaces: ${line.slice(0, 80)}`
     )
   })
+  closeCategory()
 
   for (const pr of data.prs) {
     if (!seen.has(pr.number)) {
