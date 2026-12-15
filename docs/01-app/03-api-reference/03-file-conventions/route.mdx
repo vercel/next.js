@@ -680,6 +680,44 @@ export async function GET() {
 }
 ```
 
+### Compressed Responses
+
+Next.js removes the `Content-Encoding`, `Content-Length`, and `Transfer-Encoding` headers from Route Handler responses. A response body may have already been decoded, for example when you forward a response from `fetch`, which decompresses the body but keeps the original headers. Sending those headers with the decoded body would produce an invalid response.
+
+This means you should not compress the body yourself. If a Route Handler returns gzipped bytes with a `Content-Encoding: gzip` header, the header is removed and clients receive the compressed bytes as if they were plain content.
+
+Instead, return the uncompressed body and let the server compress it. When using `next start`, Next.js compresses responses based on the client's `Accept-Encoding` header (see [`compress`](/docs/app/api-reference/config/next-config-js/compress)). When deploying to a hosting provider, compression may be handled by the provider instead.
+
+```ts filename="app/feed.xml/route.ts" switcher
+export async function GET() {
+  // Return the uncompressed body. Do not set `Content-Encoding`.
+  return new Response(
+    '<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"></rss>',
+    {
+      headers: {
+        'Content-Type': 'text/xml',
+      },
+    }
+  )
+}
+```
+
+```js filename="app/feed.xml/route.js" switcher
+export async function GET() {
+  // Return the uncompressed body. Do not set `Content-Encoding`.
+  return new Response(
+    '<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"></rss>',
+    {
+      headers: {
+        'Content-Type': 'text/xml',
+      },
+    }
+  )
+}
+```
+
+If you need to forward a response from another server with its original compressed bytes, use [`rewrites`](/docs/app/api-reference/config/next-config-js/rewrites) to an external URL instead of proxying it through a Route Handler.
+
 ### Segment Config Options
 
 Route Handlers use the same [route segment configuration](/docs/app/api-reference/file-conventions/route-segment-config) as pages and layouts.
