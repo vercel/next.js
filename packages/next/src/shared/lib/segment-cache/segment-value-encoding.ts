@@ -61,17 +61,38 @@ export function appendSegmentRequestKeyPart(
 // by default for compactness, and for easier debugging.
 const simpleParamValueRegex = /^[a-zA-Z0-9\-_@]+$/
 
+const textEncoder = new TextEncoder()
+
+// btoa() accepts only code points up to U+00FF, so a segment containing any other
+// character (an Arabic or Cyrillic slug, for example) throws an
+// InvalidCharacterError and takes the whole build down with it. Encode those to
+// UTF-8 bytes first. Values that btoa() already accepts are passed through
+// unchanged, so the keys we generate today keep their exact form.
+function encodeToBase64Url(value: string): string {
+  let binary = value
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) > 0xff) {
+      const bytes = textEncoder.encode(value)
+      binary = ''
+      for (let j = 0; j < bytes.length; j++) {
+        binary += String.fromCharCode(bytes[j])
+      }
+      break
+    }
+  }
+  return btoa(binary)
+    .replace(/\+/g, '-') // Replace '+' with '-'
+    .replace(/\//g, '_') // Replace '/' with '_'
+    .replace(/=+$/, '') // Remove trailing '='
+}
+
 function encodeToFilesystemAndURLSafeString(value: string) {
   if (simpleParamValueRegex.test(value)) {
     return value
   }
   // If there are any unsafe characters, base64url-encode the entire value.
   // We also add a ! prefix so it doesn't collide with the simple case.
-  const base64url = btoa(value)
-    .replace(/\+/g, '-') // Replace '+' with '-'
-    .replace(/\//g, '_') // Replace '/' with '_'
-    .replace(/=+$/, '') // Remove trailing '='
-  return '!' + base64url
+  return '!' + encodeToBase64Url(value)
 }
 
 export function convertSegmentPathToStaticExportFilename(
