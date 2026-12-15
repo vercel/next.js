@@ -29,7 +29,6 @@ const loader = async function (content) {
   }
   if (resourceName === 'native-build-dependency.ts') {
     // Model a native addon already loaded by Node outside the project's watched roots.
-    const { Module } = require('node:module')
     const filename = process.env.NATIVE_BUILD_DEPENDENCY
     const nativeModule = new Module(filename, module)
     nativeModule.filename = filename

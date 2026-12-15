@@ -438,6 +438,12 @@ describe('webpack-loader-file-dependencies', () => {
           }
         })
       } finally {
+        if (fileName.startsWith('tracking/node_modules/')) {
+          rmSync(join(next.testDir, 'tracking', 'node_modules'), {
+            recursive: true,
+            force: true,
+          })
+        }
         await next.start()
       }
     }

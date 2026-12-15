@@ -613,9 +613,43 @@ async fn track_build_module_request(
         .filter(|stem| !stem.is_empty() && !stem.ends_with('/'));
 
     let primary_request = stripped.unwrap_or(request);
+    let parsed_primary = Request::parse(Pattern::Constant(RcStr::from(primary_request)));
+    if let Request::Module {
+        module: Pattern::Constant(module),
+        ..
+    } = &*parsed_primary.await?
+    {
+        // Turbopack's `resolve` merges all ancestor `node_modules/{module}` directories as
+        // alternatives, so a nearer package with a different internal layout would fall through to
+        // `expected_realpath`. Ensure the nearest existing package directory contains
+        // `expected_realpath` and subscribe to absent nearer candidates.
+        let mut directory = lookup_path.clone();
+        loop {
+            if directory.file_name() != "node_modules" {
+                let candidate = directory.join(&format!("node_modules/{module}"))?;
+                if let Some(package_dir) = resolve_tracked_realpath(&candidate).await?
+                    && matches!(
+                        &*package_dir.get_type().await?,
+                        FileSystemEntryType::Directory
+                    )
+                {
+                    if !expected_realpath.is_inside_ref(&package_dir) {
+                        Completion::session_dependent().await?;
+                        return Ok(());
+                    }
+                    break;
+                }
+            }
+            if directory.is_root() {
+                break;
+            }
+            directory = directory.parent();
+        }
+    }
+
     if resolve_matches_expected(
         lookup_path.clone(),
-        Request::parse(Pattern::Constant(RcStr::from(primary_request))),
+        parsed_primary,
         options,
         &expected_realpath,
     )
