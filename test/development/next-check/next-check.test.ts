@@ -92,6 +92,8 @@ describe('next check', () => {
     )
     // A clean result is not a cue to build.
     expect(result.cliOutput).not.toContain('next build')
+    // Nothing to skip: the browser was not used.
+    expect(result.cliOutput).not.toContain('add --no-browser')
   })
 
   it('after a failed check, says which command to run again', async () => {

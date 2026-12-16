@@ -92,8 +92,9 @@ export type CheckResult = {
 const DEV_SERVER_DISCOVERY_TIMEOUT_MS = 1000
 const DEV_SERVER_START_TIMEOUT_MS = 60_000
 const ROUTE_TIMEOUT_MS = 60_000
-const SETTLE_INTERVAL_MS = 750
-const SETTLE_READS = 12
+// Nine seconds at most, read often: the wait ends on a signal, not on a fixed time.
+const SETTLE_INTERVAL_MS = 250
+const SETTLE_READS = 36
 const STATIC_PARAMS_TIMEOUT_MS = 10_000
 const BROWSER_TIMEOUT_MS = 20_000
 
@@ -397,8 +398,10 @@ const errorKey = (error: ServerError) =>
 
 /**
  * Dev validation finishes after its response. Wait for the requests still
- * validating within the settle budget. Also give errors from other requests
- * time to arrive, including on dev servers without validation status.
+ * validating within the settle budget. When the dev server says validation
+ * has completed for every request, that is the signal the wait ends on.
+ * Without it (no validation status, or a request it has none for) errors
+ * from other requests get time to arrive: two reads that agree.
  */
 async function settledErrors(
   devServerUrl: URL,
@@ -419,7 +422,15 @@ async function settledErrors(
       (!latest ||
         (previous !== undefined && errorKey(latest) === errorKey(previous)))
     errors = next
-    if (settled && i > 0) break
+    const completed =
+      waitForValidation &&
+      validationRequestIds !== undefined &&
+      validationRequestIds.length > 0 &&
+      validationRequestIds.every((id) => {
+        const status = next.validation?.[id]
+        return status !== undefined && status !== 'pending'
+      })
+    if (settled && (completed || i > 0)) break
   }
   return errors
 }
@@ -867,6 +878,11 @@ function printResult(result: CheckResult, command: string) {
       ? green('\nNo errors found.')
       : red(`\nErrors found. Fix them and run ${command} again.`)
   )
+  if (result.browser === 'checked') {
+    console.log(
+      'Each route was also loaded in a headless browser. When a change cannot affect the browser (server-only code, data, config), add --no-browser: it is faster and still reports server errors and validation.'
+    )
+  }
   if (result.browser === 'not found') {
     console.log(
       'No browser found: hydration and client errors were not checked. Install Chrome or set CHROME_PATH.'

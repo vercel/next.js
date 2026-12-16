@@ -672,7 +672,7 @@ program
   .option('--json', 'Output the result as JSON.')
   .option(
     '--no-browser',
-    'Skips loading each route in a headless browser, which reports hydration errors, client errors and console warnings.'
+    'Skips loading each route in a headless browser, which reports hydration errors, client errors and console warnings. Faster, and enough when a change cannot affect the browser.'
   )
   .action((args: string[], options: NextCheckOptions) => {
     // `next check /a /b ./app-dir`: an argument that is not a path of the app
@@ -920,9 +920,8 @@ internal
   )
   .action(
     async (directory: string | undefined, options: { logFile?: string }) => {
-      const { browserWarningsCli } = await import(
-        '../cli/internal/browser-warnings.js'
-      )
+      const { browserWarningsCli } =
+        await import('../cli/internal/browser-warnings.js')
       await browserWarningsCli(directory, options.logFile)
     }
   )
