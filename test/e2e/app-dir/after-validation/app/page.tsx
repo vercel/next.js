@@ -1,31 +1,22 @@
 import { Suspense } from 'react'
 import { after } from 'next/server'
 
-async function readUpstream() {
-  'use cache: remote'
-
-  const response = await fetch(
-    `http://localhost:${process.env.PORT}/upstream`,
-    { cache: 'no-store' }
-  )
-  if (!response.ok) {
-    throw new Error(`Upstream returned ${response.status}`)
-  }
-  return response.text()
+// A failed cache fill forces a validation rerender on each request.
+async function failToLoad() {
+  'use cache'
+  throw new Error('Failed to load')
 }
 
 async function Content() {
-  let result: string
   try {
-    result = await readUpstream()
+    await failToLoad()
+    return null
   } catch {
-    // Neither the component nor the callback reads the clock.
     after(() => {
       console.log('[after-validation] after callback ran')
     })
-    result = 'Upstream failed; fallback rendered.'
+    return <p>Fallback rendered.</p>
   }
-  return <p id="result">{result}</p>
 }
 
 export default function Page() {

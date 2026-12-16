@@ -28,7 +28,7 @@ describe('after() in validation renders', () => {
 
       const res = await next.fetch('/')
       expect(res.status).toBe(200)
-      expect(await res.text()).toContain('Upstream failed; fallback rendered.')
+      expect(await res.text()).toContain('Fallback rendered.')
 
       await waitForValidation('/', getOutput)
 
