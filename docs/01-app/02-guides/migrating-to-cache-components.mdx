@@ -104,6 +104,12 @@ You don't have to migrate every route at once. `instant = false` lets you get th
 
 ## Following validation
 
+<AgentsOnly>
+
+> After changing a route, run [`next check`](/docs/app/api-reference/cli/next#next-check-options) with its path. It reports the same validation as the dev overlay and how the route rendered (static, partial prerender or dynamic), one route at a time, without a production build.
+
+</AgentsOnly>
+
 Cache Components validates your routes in development and surfaces errors and insights in the dev overlay. Some look like this, naming the affected component and pointing at a fix:
 
 <FixCardGrid>
