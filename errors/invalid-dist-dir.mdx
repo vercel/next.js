@@ -16,6 +16,11 @@ Pointing `distDir` elsewhere _inside_ the workspace is supported when the output
 contain the application. For example, an application at `apps/web` may use
 `distDir: '../.next'`.
 
+Separately, `distDir` may not overlap a directory that Next.js serves over HTTP, because
+the build output would be downloadable. See
+[Cannot output to /public](/docs/messages/can-not-output-to-public) and
+[Cannot output to /static](/docs/messages/can-not-output-to-static).
+
 ## Possible Ways to Fix It
 
 Point `distDir` at a dedicated directory inside the application or workspace:

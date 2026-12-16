@@ -71,6 +71,8 @@ The following options are available when running `next dev`:
 | `--custom-webpack`                       | Use [project-installed webpack](/docs/app/guides/custom-webpack) for development.                                                                    |
 | `-p` or `--port <port>`                  | Specify a port number on which to start the application. Default: 3000, env: PORT                                                                    |
 | `-H` or `--hostname <hostname>`          | Specify a hostname on which to start the application. Useful for making the application available for other devices on the network. Default: 0.0.0.0 |
+| `--disable-source-maps`                  | Start the development server without the Node.js `--enable-source-maps` flag.                                                                        |
+| `--no-server-fast-refresh`               | Disable server-side Fast Refresh for App Router routes that use Turbopack and the Node.js runtime.                                                   |
 | `--experimental-https`                   | Starts the server with HTTPS and generates a self-signed certificate.                                                                                |
 | `--experimental-https-key <path>`        | Path to a HTTPS key file.                                                                                                                            |
 | `--experimental-https-cert <path>`       | Path to a HTTPS certificate file.                                                                                                                    |
