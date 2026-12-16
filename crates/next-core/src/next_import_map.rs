@@ -399,18 +399,7 @@ pub async fn get_next_edge_import_map(
 
     // https://github.com/vercel/next.js/blob/786ef25e529e1fb2dda398aebd02ccbc8d0fb673/packages/next/src/build/webpack-config.ts#L815-L861
 
-    // Alias next/dist imports to next/dist/esm assets
-    insert_wildcard_alias_map(
-        &mut import_map,
-        project_path.clone(),
-        fxindexmap! {rcstr!("next/dist/build/") => rcstr!("next/dist/esm/build/*"),
-        rcstr!("next/dist/client/") => rcstr!("next/dist/esm/client/*"),
-        rcstr!("next/dist/shared/") => rcstr!("next/dist/esm/shared/*"),
-        rcstr!("next/dist/pages/") => rcstr!("next/dist/esm/pages/*"),
-        rcstr!("next/dist/lib/") => rcstr!("next/dist/esm/lib/*"),
-        rcstr!("next/dist/server/") => rcstr!("next/dist/esm/server/*"),
-        rcstr!("next/dist/api/") => rcstr!("next/dist/esm/api/*"),},
-    );
+    insert_next_edge_esm_aliases(&mut import_map, project_path.clone());
 
     // Alias the usage of next public APIs
     insert_exact_alias_map(
@@ -740,18 +729,17 @@ async fn insert_next_server_special_aliases(
         NextRuntime::Edge => request_to_import_mapping(context_dir, request),
         NextRuntime::NodeJs => external_request_to_cjs_import_mapping(context_dir, request),
     };
-    let external_esm_if_node = move |context_dir: FileSystemPath, request: RcStr| match runtime {
-        NextRuntime::Edge => request_to_import_mapping(context_dir, request),
-        NextRuntime::NodeJs => external_request_to_esm_import_mapping(context_dir, request),
-    };
-
-    import_map.insert_exact_alias(
-        rcstr!("next/dist/compiled/@vercel/og/index.node.js"),
-        external_esm_if_node(
-            project_path.clone(),
+    if matches!(runtime, NextRuntime::NodeJs) {
+        // Edge already aliases this to the edge bundle. Don't overwrite that
+        // mapping with a self-alias, which would bypass the package-relative lookup.
+        import_map.insert_exact_alias(
             rcstr!("next/dist/compiled/@vercel/og/index.node.js"),
-        ),
-    );
+            external_request_to_esm_import_mapping(
+                project_path.clone(),
+                rcstr!("next/dist/compiled/@vercel/og/index.node.js"),
+            ),
+        );
+    }
 
     import_map.insert_exact_alias(
         rcstr!("next/dist/server/ReactDOMServerPages"),
@@ -1202,6 +1190,7 @@ async fn insert_next_shared_aliases(
     import_map.insert_singleton_alias(rcstr!("@swc/helpers"), next_package.clone());
     import_map.insert_singleton_alias(rcstr!("styled-jsx"), next_package.clone());
     import_map.insert_singleton_alias(rcstr!("next"), project_path.clone());
+    insert_next_dist_alias(import_map, next_package)?;
     import_map.insert_singleton_alias(rcstr!("react"), project_path.clone());
     import_map.insert_singleton_alias(rcstr!("react-dom"), project_path.clone());
     let react_client_package = get_react_client_package(next_config).await?;
@@ -1495,6 +1484,28 @@ fn insert_wildcard_alias_map(
     }
 }
 
+fn insert_next_edge_esm_aliases(import_map: &mut ImportMap, project_path: FileSystemPath) {
+    insert_wildcard_alias_map(
+        import_map,
+        project_path,
+        fxindexmap! {rcstr!("next/dist/build/") => rcstr!("next/dist/esm/build/*"),
+        rcstr!("next/dist/client/") => rcstr!("next/dist/esm/client/*"),
+        rcstr!("next/dist/shared/") => rcstr!("next/dist/esm/shared/*"),
+        rcstr!("next/dist/pages/") => rcstr!("next/dist/esm/pages/*"),
+        rcstr!("next/dist/lib/") => rcstr!("next/dist/esm/lib/*"),
+        rcstr!("next/dist/server/") => rcstr!("next/dist/esm/server/*"),
+        rcstr!("next/dist/api/") => rcstr!("next/dist/esm/api/*"),},
+    );
+}
+
+fn insert_next_dist_alias(import_map: &mut ImportMap, next_package: FileSystemPath) -> Result<()> {
+    // Let exact aliases and more specific rewrites (e.g. Edge's ESM aliases)
+    // run first. Anchor their final next/dist/* lookup to the selected package
+    // rather than doing another package search that includes ancestor copies.
+    insert_package_alias(import_map, "next/dist/", next_package.join("dist")?);
+    Ok(())
+}
+
 /// Inserts an alias to an alternative of import mappings into an import map.
 fn insert_alias_to_alternatives<'a>(
     import_map: &mut ImportMap,
@@ -1782,37 +1793,64 @@ mod tests {
     use super::*;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn rsc_boundary_alias_ignores_an_incomplete_ancestor_next_package() -> Result<()> {
+    async fn next_dist_aliases_ignore_an_incomplete_ancestor_next_package() -> Result<()> {
         let scratch = tempfile::tempdir()?;
         let root = scratch.path().canonicalize()?;
-        let stub = "dist/compiled/client-only/index.js";
+        let cases = [
+            ("client-only", false, "dist/compiled/client-only/index.js"),
+            ("react", false, "dist/compiled/react/index.js"),
+            ("next/link", false, "dist/client/app-dir/link.js"),
+            ("next/link", true, "dist/esm/client/app-dir/link.js"),
+        ];
         let app_next = root.join("app/node_modules/next");
         let ancestor_next = root.join("node_modules/next");
         for package in [&app_next, &ancestor_next] {
-            let stub = package.join(stub);
-            fs::create_dir_all(stub.parent().unwrap())?;
+            fs::create_dir_all(package)?;
             fs::write(package.join("package.json"), r#"{"name":"next"}"#)?;
+            for (_, _, path) in cases {
+                fs::create_dir_all(package.join(path).parent().unwrap())?;
+            }
         }
-        fs::write(app_next.join(stub), "")?;
-        symlink("missing.js", ancestor_next.join(stub))?;
+        for (_, _, path) in cases {
+            fs::write(app_next.join(path), "")?;
+            symlink("missing.js", ancestor_next.join(path))?;
+        }
 
         #[turbo_tasks::function(operation, root)]
-        async fn resolve_client_only(root: RcStr) -> Result<Vc<ResolveResult>> {
+        async fn resolve_next_alias(root: RcStr, request: RcStr, edge: bool) -> Result<Vc<RcStr>> {
             let fs = DiskFileSystem::new(rcstr!("test"), Vc::cell(root));
             let app = fs.root().owned().await?.join("app")?;
+            let next_package = get_next_package(app.clone()).await?;
             let mut import_map = ImportMap::empty();
+            insert_next_dist_alias(&mut import_map, next_package.clone())?;
             insert_rsc_boundary_aliases(
                 &mut import_map,
-                get_next_package(app.clone()).await?,
+                next_package,
                 rcstr!("./dist/compiled/server-only/index.js"),
                 rcstr!("./dist/compiled/client-only/index.js"),
             );
-            Ok(resolve(
+            if edge {
+                insert_next_edge_esm_aliases(&mut import_map, app.clone());
+            }
+            insert_exact_alias_map(
+                &mut import_map,
+                app.clone(),
+                fxindexmap! {
+                    rcstr!("react") => rcstr!("next/dist/compiled/react"),
+                    rcstr!("next/link") => rcstr!("next/dist/client/app-dir/link"),
+                },
+            );
+            let result = resolve(
                 app,
                 ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined),
-                Request::parse(Pattern::Constant(rcstr!("client-only"))),
+                Request::parse(Pattern::Constant(request.clone())),
                 node_cjs_resolve_options().with_extended_import_map(import_map.cell()),
-            ))
+            )
+            .await?;
+            let source = result
+                .first_source()
+                .with_context(|| format!("{request} did not resolve"))?;
+            Ok(Vc::cell(source.ident().await?.path.path.clone()))
         }
 
         let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
@@ -1821,14 +1859,12 @@ mod tests {
         ));
         let root = RcStr::from(root.to_str().unwrap());
         tt.run_once(async move {
-            let result = resolve_client_only(root).read_strongly_consistent().await?;
-            let source = result
-                .first_source()
-                .context("client-only did not resolve")?;
-            assert_eq!(
-                source.ident().await?.path.path.as_str(),
-                "app/node_modules/next/dist/compiled/client-only/index.js"
-            );
+            for (request, edge, path) in cases {
+                let result = resolve_next_alias(root.clone(), request.into(), edge)
+                    .read_strongly_consistent()
+                    .await?;
+                assert_eq!(result.as_str(), format!("app/node_modules/next/{path}"));
+            }
             Ok(())
         })
         .await
