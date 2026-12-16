@@ -628,6 +628,7 @@ async fn compute_split_module_graph(
             module: ResolvedVc<Box<dyn Module>>,
             splittable: ResolvedVc<Box<dyn SplittableModule>>,
             export_demand: FxHashMap<RcStr, Bitset>,
+            eval_demand: Bitset,
             all_demand: Bitset,
             total_demand: Bitset,
         }
@@ -732,8 +733,12 @@ async fn compute_split_module_graph(
                 let module = node_to_module[u];
 
                 // Pure in-memory pre-filters before any async turbo-task calls.
+                // Allow 1-export modules too: if `eval_demand` is strictly wider than the single
+                // export's demand (e.g. a default-exported module evaluated via a non-sideEffect-
+                // free barrel on all routes, whose export is only used on one route), splitting
+                // separates the tiny init/eval part from the export body.
                 let has_splittable_usage = match used_exports_map.get(&module) {
-                    Some(ModuleExportUsageInfo::Exports(names)) => names.len() >= 2,
+                    Some(ModuleExportUsageInfo::Exports(names)) => !names.is_empty(),
                     Some(ModuleExportUsageInfo::All) => true,
                     _ => false,
                 };
@@ -836,6 +841,7 @@ async fn compute_split_module_graph(
                             module,
                             splittable,
                             export_demand,
+                            eval_demand,
                             all_demand,
                             total_demand,
                         });
@@ -911,6 +917,7 @@ async fn compute_split_module_graph(
                                 sef_ref,
                                 unused_ref,
                                 &cand.export_demand,
+                                &cand.eval_demand,
                                 &cand.all_demand,
                                 &cand.total_demand,
                             )
@@ -1029,6 +1036,7 @@ async fn try_partition_and_split(
         FxHashSet<ResolvedVc<Box<dyn Module>>>,
     >,
     export_demand: &FxHashMap<RcStr, Bitset>,
+    eval_demand: &Bitset,
     all_demand: &Bitset,
     total_demand: &Bitset,
 ) -> Result<Option<SplitRecord>> {
@@ -1219,7 +1227,11 @@ async fn try_partition_and_split(
         }
     }
 
-    if by_bitset.len() < 2 {
+    let drops_pure_eval = !initializes
+        && by_bitset.len() == 1
+        && !bitset_is_empty(eval_demand)
+        && by_bitset.keys().next().is_some_and(|bs| bs != total_demand);
+    if by_bitset.len() < 2 && !drops_pure_eval {
         return Ok(None);
     }
 

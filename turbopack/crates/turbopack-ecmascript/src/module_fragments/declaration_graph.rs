@@ -1304,7 +1304,7 @@ pub(crate) fn build_declaration_layout(
         }
     }
 
-    if units.len() < 2 {
+    if units.is_empty() {
         return None;
     }
 
@@ -1661,7 +1661,7 @@ pub(crate) fn build_declaration_layout(
     }
     exports.sort_by(|a, b| a.0.cmp(&b.0));
 
-    if exports.len() < 2 {
+    if exports.is_empty() {
         return None;
     }
 
