@@ -1190,7 +1190,7 @@ function printResult(result: CheckResult, command: string) {
   if (!result.ok) return
   console.log('\nNext:')
   console.log(
-    `  Interactions, layout and focus: a check only reports errors, it does not show how a page looks or behaves. Test that on next dev, not on next start, in a browser you drive, such as agent-browser or Playwright. See ${BROWSER_DOC}`
+    `  Interactions, layout and focus: a check only reports errors, it does not show how a page looks or behaves. Test that on next dev, not on next start, in a browser you drive, such as Playwright. See ${BROWSER_DOC}`
   )
   if (result.routes.some((r) => r.validation !== undefined)) {
     console.log(
