@@ -302,6 +302,7 @@ export const installTemplate = async ({
       dev: "next dev",
       build: "next build",
       start: "next start",
+      check: "next check",
       ...(eslint && { lint: "eslint" }),
       ...(biome && { lint: "biome check", format: "biome format --write" }),
     },

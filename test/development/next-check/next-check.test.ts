@@ -41,19 +41,65 @@ describe('next check', () => {
       /✓ \/blog\/\[slug\] \(\/blog\/hello\) {2}200/
     )
     expect(result.cliOutput).toMatch(/- \/users\/\[id\] {2}skipped/)
-    expect(result.cliOutput).toMatch(
-      /Use next build when you need a production build/
+    expect(result.cliOutput).toContain(
+      'Errors found. Fix them and run next check --all again.'
     )
+    // Every route was checked, and the next steps follow a clean check.
+    expect(result.cliOutput).not.toContain('Not checked:')
+    expect(result.cliOutput).not.toContain('Next:')
   })
 
   it('without a route, says what to pass and when a production build is useful', async () => {
     const result = await next.runCommand(['check'])
 
     expect(result.code).toBe(1)
-    expect(result.cliOutput).toContain('Pass the routes to check')
-    expect(result.cliOutput).toMatch(
-      /Use next build when you need a production build/
+    expect(result.cliOutput).toContain(
+      'Pass the routes your change can affect, in one command'
     )
+    expect(result.cliOutput).toContain(
+      'run it once, when all your changes are done, not after each check'
+    )
+  })
+
+  it('after a clean check, lists the routes it left out and what to do next', async () => {
+    const result = await next.runCommand([
+      'check',
+      '/streaming',
+      '/blog/hello',
+      '--no-browser',
+    ])
+
+    expect(result.code).toBe(0)
+    // A path given for a dynamic route covers its pattern.
+    expect(result.cliOutput).toContain(
+      'Not checked: /, /blocking, /client-error, /console-warning, /hydration, /throws, /users/[id].' +
+        ' Check the ones your change can affect, in one command, such as next check / /blocking.'
+    )
+    expect(result.cliOutput).toContain('Next:')
+    expect(result.cliOutput).toContain('Interactions, layout and focus:')
+    expect(result.cliOutput).toContain('instant() from @next/playwright')
+    expect(result.cliOutput).toContain(
+      'Production build: next check renders routes in development.'
+    )
+    expect(result.cliOutput).toContain(
+      'run it once, when all your changes are done, not after each check'
+    )
+  })
+
+  it('after a failed check, says which command to run again', async () => {
+    const result = await next.runCommand([
+      'check',
+      '/streaming',
+      '/throws',
+      '--no-browser',
+    ])
+
+    expect(result.code).toBe(1)
+    expect(result.cliOutput).toContain(
+      'Errors found. Fix them and run next check /streaming /throws again.'
+    )
+    expect(result.cliOutput).toContain('Not checked: /, /blocking,')
+    expect(result.cliOutput).not.toContain('Next:')
   })
 
   it('checks the routes it is given', async () => {
@@ -109,6 +155,16 @@ describe('next check', () => {
       ],
       otherErrors: [],
       browser: 'skipped',
+      notChecked: [
+        '/',
+        '/blocking',
+        '/blog/[slug]',
+        '/client-error',
+        '/console-warning',
+        '/hydration',
+        '/throws',
+        '/users/[id]',
+      ],
     })
   })
 

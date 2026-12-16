@@ -85,6 +85,8 @@ export type CheckResult = {
   otherErrors: CheckError[]
   /** `not found`: no browser to load the pages in. */
   browser: 'checked' | 'skipped' | 'not found'
+  /** The app's other pages, which this check did not request. */
+  notChecked: string[]
 }
 
 const DEV_SERVER_DISCOVERY_TIMEOUT_MS = 1000
@@ -95,14 +97,18 @@ const SETTLE_READS = 12
 const STATIC_PARAMS_TIMEOUT_MS = 10_000
 const BROWSER_TIMEOUT_MS = 20_000
 
+const NOT_CHECKED_SHOWN = 8
+
 const BUILD_REMINDER =
-  'Development checks are usually enough while you iterate. Use next build when you need a production build for final verification or to reproduce a production-only issue.'
+  'next check renders routes in development. next build compiles for production, type-checks and prerenders every route: run it once, when all your changes are done, not after each check.'
 
 /**
  * `next check [routes...]`: requests the given routes from the dev server,
  * loads each in a headless browser and reports what was recorded for each.
  * Uses the running dev server of the project, or starts one for the duration
- * of the check. The result describes when a production build is useful.
+ * of the check. The result ends with what was left out and what to do next:
+ * the app's other routes, what a check does not cover and when a production
+ * build is useful.
  * Requesting every route from a dev server compiles them one by one,
  * so that is opt-in (`--all`).
  */
@@ -113,7 +119,7 @@ export async function nextCheck(
 ): Promise<void> {
   if (routes.length === 0 && !options.all) {
     return printAndExit(
-      `Pass the routes to check, such as next check /dashboard. ${BUILD_REMINDER}`
+      `Pass the routes your change can affect, in one command, such as next check /dashboard /settings. ${BUILD_REMINDER}`
     )
   }
   const projectDir = getProjectDir(directory)
@@ -125,6 +131,7 @@ export async function nextCheck(
   for (
     const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS;
     !devServerUrl && Date.now() < deadline;
+
   ) {
     await new Promise((resolve) => setTimeout(resolve, 50))
     devServerUrl = await findDevServer(projectDir)
@@ -151,7 +158,10 @@ export async function nextCheck(
   if (options.json) {
     console.log(JSON.stringify(result, null, 2))
   } else {
-    printResult(result)
+    printResult(
+      result,
+      options.all ? 'next check --all' : `next check ${routes.join(' ')}`
+    )
   }
   process.exit(result.ok ? 0 : 1)
 }
@@ -322,6 +332,16 @@ async function checkRoutes(
 
   const buildErrors = (errors.buildErrors ?? []).map((e) => e.message)
   const configErrors = errors.configErrors ?? []
+  // A path given for a dynamic route covers the route's pattern.
+  const notChecked = only
+    ? (await listRoutes(devServerUrl)).filter(
+        (route) =>
+          !only.some(
+            (asked) =>
+              pathnameOf(asked) === route || matchesPattern(route, asked)
+          )
+      )
+    : []
   return {
     ok:
       buildErrors.length === 0 &&
@@ -338,12 +358,17 @@ async function checkRoutes(
     routes: results,
     buildErrors,
     configErrors,
+    notChecked,
     otherErrors,
     browser: browser === null ? 'skipped' : browser ? 'checked' : 'not found',
   }
 }
 
 /** Whether `pathname` is a path of the dynamic route `pattern`. */
+/** `/dashboard/?tab=1` and `/dashboard` are the same page. */
+const pathnameOf = (asked: string) =>
+  asked.split(/[?#]/)[0].replace(/(?<=.)\/$/, '')
+
 function matchesPattern(pattern: string, pathname: string): boolean {
   if (!pattern.includes('[')) return false
   const source = pattern
@@ -793,7 +818,7 @@ function errorText(error: CheckError): string {
   return `${message}\n${error.stack.trimEnd()}`
 }
 
-function printResult(result: CheckResult) {
+function printResult(result: CheckResult, command: string) {
   const line = (mark: string, text: string) => console.log(`${mark} ${text}`)
   console.log(bold('\nnext check'))
   for (const r of result.routes) {
@@ -834,12 +859,37 @@ function printResult(result: CheckResult) {
   console.log(
     result.ok
       ? green('\nNo errors found.')
-      : red('\nErrors found. Fix them and run next check again.')
+      : red(`\nErrors found. Fix them and run ${command} again.`)
   )
   if (result.browser === 'not found') {
     console.log(
       'No browser found: hydration and client errors were not checked. Install Chrome or set CHROME_PATH.'
     )
   }
-  console.log(BUILD_REMINDER)
+  if (result.notChecked.length > 0) {
+    const shown = result.notChecked.slice(0, NOT_CHECKED_SHOWN)
+    const more = result.notChecked.length - shown.length
+    // A pattern is not a path to request: the example names pages as they are.
+    const example = result.notChecked
+      .filter((r) => !r.includes('['))
+      .slice(0, 2)
+    console.log(
+      `\nNot checked: ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}.` +
+        ' Check the ones your change can affect, in one command' +
+        (example.length > 0
+          ? `, such as next check ${example.join(' ')}.`
+          : '.')
+    )
+  }
+  if (!result.ok) return
+  console.log('\nNext:')
+  console.log(
+    '  Interactions, layout and focus: keep next dev running and use a browser, such as agent-browser or Playwright.'
+  )
+  if (result.routes.some((r) => r.validation !== undefined)) {
+    console.log(
+      '  Instant navigation: assert it with instant() from @next/playwright.'
+    )
+  }
+  console.log(`  Production build: ${BUILD_REMINDER}`)
 }
