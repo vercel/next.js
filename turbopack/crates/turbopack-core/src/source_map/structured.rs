@@ -19,8 +19,10 @@ use std::{borrow::Cow, sync::LazyLock};
 
 use anyhow::Result;
 use bincode::{Decode, Encode};
+use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use serde_json::value::RawValue;
+use smallvec::SmallVec;
 use turbo_tasks::NonLocalValue;
 use turbo_tasks_fs::rope::{Rope, RopeBuilder};
 use turbo_tasks_hash::{DeterministicHash, DeterministicHasher};
@@ -378,6 +380,101 @@ impl StructuredSourceMap {
         Ok(result)
     }
 
+    /// Replaces `sourcesContent` entries with the byte-identical entries that `donors` hold for
+    /// the same source, so that a map composed from other maps (e.g. the map of minified code,
+    /// composed with the map of the code before minification) shares their source text instead
+    /// of holding its own copy.
+    ///
+    /// Only entries whose escaped JSON value is byte-identical to a donor's are replaced, so the
+    /// serialized map keeps the same JSON values (only insignificant whitespace between the
+    /// entries of a raw `sourcesContent` array can change). Donors whose `sourcesContent` is not
+    /// held as individual entries are ignored.
+    pub fn share_sources_content_from<'a>(
+        &mut self,
+        donors: impl IntoIterator<Item = &'a StructuredSourceMap>,
+    ) {
+        if let Some(shared) = self.shared_sources_content(donors) {
+            self.sources_content = Some(SourcesContentField::Escaped(shared));
+        }
+    }
+
+    /// The `sourcesContent` entries for [`Self::share_sources_content_from`], or `None` if no
+    /// entry can be shared.
+    fn shared_sources_content<'a>(
+        &self,
+        donors: impl IntoIterator<Item = &'a StructuredSourceMap>,
+    ) -> Option<Vec<Rope>> {
+        let sources_content = self.sources_content.as_ref()?;
+        let sources = self.parsed_sources()?;
+
+        // The candidate contents of each source. Usually one, but nothing prevents donors from
+        // disagreeing about the content of a source.
+        let donor_sources = donors
+            .into_iter()
+            .filter_map(|donor| match &donor.sources_content {
+                Some(SourcesContentField::Escaped(contents)) => {
+                    Some((donor.parsed_sources()?, contents))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let mut candidates: FxHashMap<&str, SmallVec<[&Rope; 1]>> = FxHashMap::default();
+        for (sources, contents) in &donor_sources {
+            for (source, content) in sources.iter().zip(contents.iter()) {
+                if let Some(source) = source {
+                    candidates.entry(source.as_str()).or_default().push(content);
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return None;
+        }
+
+        // The current entries, as escaped JSON values.
+        let raw_bytes;
+        let entries: Vec<Cow<'_, [u8]>> = match sources_content {
+            SourcesContentField::Escaped(contents) => {
+                contents.iter().map(|content| content.to_bytes()).collect()
+            }
+            SourcesContentField::Raw(raw) => {
+                raw_bytes = raw.to_bytes();
+                serde_json::from_slice::<Vec<&RawValue>>(&raw_bytes)
+                    .ok()?
+                    .into_iter()
+                    .map(|entry| Cow::Borrowed(entry.get().as_bytes()))
+                    .collect()
+            }
+        };
+
+        let mut shared_any = false;
+        let shared: Vec<Rope> = entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let donor = sources
+                    .get(index)
+                    .and_then(|source| source.as_deref())
+                    .and_then(|source| candidates.get(source))
+                    .and_then(|candidates| {
+                        candidates.iter().find(|content| {
+                            content.len() == entry.len() && content.to_bytes() == *entry
+                        })
+                    });
+                match donor {
+                    Some(&content) => {
+                        shared_any = true;
+                        content.clone()
+                    }
+                    None => match sources_content {
+                        SourcesContentField::Escaped(contents) => contents[index].clone(),
+                        SourcesContentField::Raw(_) => Rope::from(entry.to_vec()),
+                    },
+                }
+            })
+            .collect();
+        shared_any.then_some(shared)
+    }
+
     /// Omits source text from analyzer maps without copying their mappings.
     pub fn without_sources_content(mut self) -> Self {
         self.sources_content = None;
@@ -680,6 +777,100 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&rewritten.to_rope().to_bytes())?;
         assert_eq!(json["sources"][0], "file:///root/a.js");
         assert_eq!(json["sourcesContent"][0], "text");
+        Ok(())
+    }
+    /// A map with two sources whose content (escaped, `a.js` with characters that need
+    /// escaping) is held as individual entries, like the maps of generated module code.
+    fn donor(b_content: &'static str) -> Result<StructuredSourceMap> {
+        let mut builder = swc_sourcemap::SourceMapBuilder::new(None);
+        let src_a = builder.add_source("turbopack:///[project]/a.js".into());
+        let src_b = builder.add_source("turbopack:///[project]/b.js".into());
+        let src_c = builder.add_source("turbopack:///[project]/c.js".into());
+        builder.set_source_contents(src_a, Some("let a = \"\u{1F980}\\n\";".into()));
+        builder.set_source_contents(src_b, Some(b_content.into()));
+        builder.set_source_contents(src_c, None);
+        builder.add_raw(0, 0, 0, 0, Some(src_a), None, false);
+        builder.add_raw(1, 0, 0, 0, Some(src_b), None, false);
+        builder.add_raw(2, 0, 0, 0, Some(src_c), None, false);
+        StructuredSourceMap::from_swc_map(builder.into_sourcemap())
+    }
+
+    /// Composes `original` with a map that moves every line up by one, the way the map of
+    /// minified code is composed with the map of the code before minification: the result holds
+    /// a fresh copy of `original`'s `sourcesContent`.
+    fn composed(original: &StructuredSourceMap) -> Result<StructuredSourceMap> {
+        let bytes = original.to_rope().to_bytes().into_owned();
+        let mut map = swc_sourcemap::lazy::decode(&bytes)?.into_source_map()?;
+        let mut adjustment = swc_sourcemap::SourceMapBuilder::new(None);
+        for line in 0..3 {
+            adjustment.add_raw(line, 0, line + 1, 0, None, None, false);
+        }
+        map.adjust_mappings(adjustment.into_sourcemap());
+        StructuredSourceMap::from_serialize(&map.into_raw_sourcemap())
+    }
+
+    fn contents(map: &StructuredSourceMap) -> &[Rope] {
+        match &map.sources_content {
+            Some(SourcesContentField::Escaped(contents)) => contents,
+            other => panic!("expected individual entries, got {other:?}"),
+        }
+    }
+
+    /// Whether two single-chunk ropes share their bytes.
+    fn same_bytes(a: &Rope, b: &Rope) -> bool {
+        a.to_bytes().as_ptr() == b.to_bytes().as_ptr()
+    }
+
+    #[test]
+    fn share_sources_content_from_donor() -> Result<()> {
+        let original = donor("let b = 2;")?;
+        let mut map = composed(&original)?;
+        let expected = map.to_rope();
+
+        map.share_sources_content_from([&original]);
+
+        assert_eq!(map.to_rope(), expected);
+        let shared = contents(&map);
+        let original_contents = contents(&original);
+        assert_eq!(shared.len(), 3);
+        for (shared, original) in shared.iter().zip(original_contents) {
+            assert!(same_bytes(shared, original));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn share_sources_content_keeps_entries_that_differ() -> Result<()> {
+        let original = donor("let b = 2;")?;
+        let other = donor("let b = 3;")?;
+        let mut map = composed(&original)?;
+        let expected = map.to_rope();
+
+        map.share_sources_content_from([&other]);
+
+        assert_eq!(map.to_rope(), expected);
+        let shared = contents(&map);
+        let other_contents = contents(&other);
+        // `a.js` and the `null` content of `c.js` are the same in `other`, `b.js` is not.
+        assert!(same_bytes(&shared[0], &other_contents[0]));
+        assert!(!same_bytes(&shared[1], &other_contents[1]));
+        assert_eq!(shared[1].to_bytes().as_ref(), br#""let b = 2;""#);
+        Ok(())
+    }
+
+    #[test]
+    fn share_sources_content_without_match_leaves_map_unchanged() -> Result<()> {
+        let original = donor("let b = 2;")?;
+        let mut map = composed(&original)?;
+        let before = map.clone();
+
+        map.share_sources_content_from([]);
+        assert_eq!(map, before);
+
+        // A donor whose contents are a raw JSON value is not split into entries.
+        let raw_donor = StructuredSourceMap::from_json(&original.to_rope())?;
+        map.share_sources_content_from([&raw_donor]);
+        assert_eq!(map, before);
         Ok(())
     }
 }
