@@ -115,7 +115,7 @@ const BROWSER_DOC = `${DOCS}/guides/ai-agents/index.md`
 const INSTANT_DOC = `${DOCS}/guides/testing/playwright.md`
 
 const BUILD_REMINDER =
-  'Run next build once before you finish, after your last change: only a build compiles for production, type-checks and prerenders every route, and some behavior, such as link prefetching, only runs in production (check it with next start). Until then next check is enough, so do not build after each change or check.'
+  'Run next build once before you finish, after your last change: only a build compiles for production, type-checks and prerenders every route, and some behavior, such as link prefetching, only runs in production (check it with next start). Until then stay on next dev: next check for errors, a browser for interactions, instant() for navigations. Do not build after each change or check, or to test interactions.'
 
 /**
  * `next check [routes...]`: requests the given routes from the dev server,
@@ -930,7 +930,7 @@ function printResult(result: CheckResult, command: string) {
   if (!result.ok) return
   console.log('\nNext:')
   console.log(
-    `  Interactions, layout and focus: keep next dev running and use a browser, such as agent-browser or Playwright. See ${BROWSER_DOC}`
+    `  Interactions, layout and focus: test them on next dev, not on next start, with a browser such as agent-browser or Playwright. See ${BROWSER_DOC}`
   )
   if (result.routes.some((r) => r.validation !== undefined)) {
     console.log(
