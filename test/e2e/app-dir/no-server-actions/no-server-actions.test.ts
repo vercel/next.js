@@ -1,4 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
+import { retry } from 'next-test-utils'
 
 describe('app-dir - no server actions', () => {
   const missingActionId = '0'.repeat(42)
@@ -36,7 +37,7 @@ describe('app-dir - no server actions', () => {
 
       // Runtime logs and custom headers are not forwarded to the client when deployed.
       if (!isNextDeploy) {
-        expect(next.cliOutput).toContain(expectedError)
+        await retry(async () => expect(next.cliOutput).toContain(expectedError))
       }
     }
   )
@@ -58,9 +59,11 @@ describe('app-dir - no server actions', () => {
 
     // Runtime logs are not available when deployed.
     if (!isNextDeploy) {
-      expect(next.cliOutput).toContain(
-        'Failed to find Server Action. This request might be from an older or newer deployment.\nRead more: https://nextjs.org/docs/messages/failed-to-find-server-action'
-      )
+      await retry(async () => {
+        expect(next.cliOutput).toContain(
+          'Failed to find Server Action. This request might be from an older or newer deployment.\nRead more: https://nextjs.org/docs/messages/failed-to-find-server-action'
+        )
+      })
     }
   })
 })

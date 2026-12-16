@@ -17,6 +17,7 @@ export type IpcInfoMessage =
       loadedBuildFilePaths?: string[]
       buildModulePaths?: string[]
       loaderResolutions?: Array<[string[], string, string]>
+      buildModuleRequests?: Array<[string, string, string]>
     }
   | {
       type: 'emittedError'

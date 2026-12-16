@@ -1432,6 +1432,7 @@ impl<'e> ExecuteContext<'e> {
 
 /// A factory for an [`ExecuteContext`] used on another thread, created by
 /// [`ExecuteContext::child_context`].
+#[derive(Clone, Copy)]
 pub struct ChildExecuteContext<'e> {
     turbo_tasks: &'e TurboTasks<TurboTasksBackend>,
     /// The priority of the task that created this context, resolved on its thread (see
@@ -1798,8 +1799,10 @@ impl<'a> TaskGuard<'a> {
         // We implement this here instead of in the generated code to optimize how mutations are
         // tracked
         self.check_access(SpecificTaskDataCategory::Data);
-        if matches!(persistence, ValueTypePersistence::Persistable(..)) {
-            // Unconditional track when persistable: an insert always changes the data snapshot
+        if matches!(persistence, ValueTypePersistence::Persistable(..))
+            && !self.typed().skip_cell_serialization()
+        {
+            // Unconditional track when persisted: an insert always changes the data snapshot
             // (a fresh cell, or a replaced value). No no-op to undo.
             let _ = self.track_modification(SpecificTaskDataCategory::Data, "cell_data");
         }
@@ -1823,11 +1826,13 @@ impl<'a> TaskGuard<'a> {
         persistence: &ValueTypePersistence,
     ) -> Option<SharedReference> {
         self.check_access(SpecificTaskDataCategory::Data);
-        // Track only when a persistable entry is actually removed (Skip/HashOnly cells contribute
-        // nothing to the data snapshot). Track BEFORE mutating (snapshot mode clones pre-mutation
-        // state), then undo if the entry turned out not to be present — avoiding a redundant
-        // `cell_data_contains` probe.
-        let outcome = if matches!(persistence, ValueTypePersistence::Persistable(..)) {
+        // Track only when a persisted entry is actually removed (Skip/HashOnly cells and cells of
+        // `skip_cell_serialization` tasks contribute nothing to the data snapshot). Track BEFORE
+        // mutating (snapshot mode clones pre-mutation state), then undo if the entry turned out
+        // not to be present — avoiding a redundant `cell_data_contains` probe.
+        let outcome = if matches!(persistence, ValueTypePersistence::Persistable(..))
+            && !self.typed().skip_cell_serialization()
+        {
             self.track_modification(SpecificTaskDataCategory::Data, "cell_data")
         } else {
             TrackOutcome::NoChange
@@ -2055,7 +2060,10 @@ pub use self::{
     },
     connect_child::connect_child,
     connect_children::connect_children,
-    invalidate::{invalidate, invalidate_without_scheduling, make_task_dirty_internal},
+    invalidate::{
+        TasksToSchedule, invalidate, invalidate_without_scheduling,
+        make_task_dirty_without_scheduling,
+    },
     leaf_distance_update::{LeafDistanceUpdateQueue, compute_leaf_distance_update},
     prepare_new_children::prepare_new_children,
     update_cell::update_cell,
@@ -2789,6 +2797,7 @@ mod task_by_type_tests {
             "turbo-tasks-backend::task_by_type_tests::test_fn",
             ArgMeta::new::<(i32,)>(),
             &into_task_fn(test_fn),
+            false,
             false,
             false,
         )

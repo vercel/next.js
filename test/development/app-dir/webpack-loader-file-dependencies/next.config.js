@@ -81,6 +81,8 @@ const nextConfig = {
     },
   },
   webpack: (config) => {
+    // This fixture only tests persistent caching under Turbopack.
+    config.cache = false
     config.resolve.alias['build-dependency-package'] = path.resolve(
       __dirname,
       './aliased-build-dependency.js'
