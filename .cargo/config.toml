@@ -48,23 +48,30 @@ rustflags = [
 
 [target.aarch64-unknown-linux-musl]
 linker = "aarch64-linux-musl-gcc"
-# Config need to be mirrowed to .github/workflows/build_and_deploy.yml
+# scripts/docker-native-build.sh reads these flags and adds the flags for
+# cross-compilation. `-Zunstable-options` is needed by the
+# `-Clinker-flavor=gnu-lld-cc` it adds.
 rustflags = [
   "--cfg",
   "tokio_unstable",
   "-Zshare-generics=y",
+  "-Zthreads=8",
+  "-Zunstable-options",
   "-Csymbol-mangling-version=v0",
   "-Ctarget-feature=-crt-static",
   "-Clink-arg=-lgcc",
 ]
 
 [target.x86_64-unknown-linux-musl]
-# Config need to be mirrowed to .github/workflows/build_and_deploy.yml
+# scripts/docker-native-build.sh reads these flags and adds the flags for
+# cross-compilation. `-Zunstable-options` is needed by the
+# `-Clinker-flavor=gnu-lld-cc` it adds.
 rustflags = [
   "--cfg",
   "tokio_unstable",
   "-Zshare-generics=y",
   "-Zthreads=8",
+  "-Zunstable-options",
   "-Csymbol-mangling-version=v0",
   "-Ctarget-feature=-crt-static",
 ]
