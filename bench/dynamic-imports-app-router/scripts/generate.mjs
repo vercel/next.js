@@ -20,8 +20,11 @@
 //   components, and awaits `--page-imports` first-layer server-lazy modules. Lazy targets are
 //   also picked with a Zipf distribution, so popular ones are shared by many pages.
 //
-// Every lazy client component sets `data-lazy-loaded` once mounted, and renders its own dynamic
-// children, so loading a page in a browser walks the whole client tree.
+// Every lazy module runs all of its dynamic imports, but renders only the ones that aren't rendered
+// on the page yet (`lazy/claim.ts`). So `import()` cycles terminate, each reachable lazy module
+// renders once per page, and every dynamic import reachable from a page runs. Every lazy client
+// component sets `data-lazy-loaded` once mounted, so loading a page in a browser walks the whole
+// client import graph.
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -227,30 +230,56 @@ const lazyLayers = clientGraph.layerList
 const clientCycleEdges = clientGraph.cycleEdges
 let clientDynamicImports = 0
 
+// Shared by the client and the server tree: keeps the items whose id isn't rendered on the page yet,
+// and marks them as rendered.
+write(
+  'lazy/claim.ts',
+  `export function claim<T>(rendered: Set<string>, ids: string[], items: T[]): T[] {
+  return items.filter((_, n) => {
+    if (rendered.has(ids[n])) return false
+    rendered.add(ids[n])
+    return true
+  })
+}
+
+export type ServerLazyModule = {
+  default: (props: { rendered: Set<string> }) => Promise<React.ReactNode>
+}
+`
+)
+// The ids of the lazy client components rendered on the page, provided by the page's client entry.
+write(
+  'lazy/rendered.ts',
+  `import { createContext } from 'react'
+
+export const Rendered = createContext<Set<string>>(new Set())
+`
+)
+
 function clientLoader(targets, prefix) {
-  return `const loaders: Array<() => Promise<{ default: ComponentType }>> = [
+  return `const ids = [${targets.map((t) => `'z${t}'`).join(', ')}]
+const loaders: Array<() => Promise<{ default: ComponentType }>> = [
 ${targets.map((t) => `  () => import('${prefix}/z${t}'),`).join('\n')}
 ]`
 }
 
-const clientRenderer = `function useLazy(
-  loaders: Array<() => Promise<{ default: ComponentType }>>
-): ComponentType[] {
+// Runs every dynamic import, then renders the components that aren't rendered on the page yet.
+const clientRenderer = `function useLazy(rendered: Set<string>): ComponentType[] {
   const [loaded, setLoaded] = useState<ComponentType[]>([])
   useEffect(() => {
     let active = true
     Promise.all(loaders.map((load) => load())).then((modules) => {
-      if (active) setLoaded(modules.map((m) => m.default))
+      if (active) {
+        setLoaded(claim(rendered, ids, modules).map((m) => m.default))
+      }
     })
     return () => {
       active = false
     }
-  }, [])
+  }, [rendered])
   return loaded
 }`
 
-// Each lazy component renders its children only below a depth limit, so cycles terminate at
-// runtime. The imports themselves are still emitted for every target.
 for (let i = 0; i < LAZY; i++) {
   const libs = libImports(randInt(2, 5))
   const targets = clientGraph.targetsOf[i]
@@ -259,19 +288,21 @@ for (let i = 0; i < LAZY; i++) {
     `lazy/z${i}.tsx`,
     `'use client'
 
-import { useEffect, useState, type ComponentType } from 'react'
+import { useContext, useEffect, useState, type ComponentType } from 'react'
+import { claim } from './claim'
+import { Rendered } from './rendered'
 ${libImportLines(libs, '@/lib')}
 
 ${clientLoader(targets, '.')}
 
 ${clientRenderer}
 
-export default function Z${i}({ level = 0 }: { level?: number }) {
-  const children = useLazy(level < ${DEPTH + 1} ? loaders : [])
+export default function Z${i}() {
+  const children = useLazy(useContext(Rendered))
   return (
     <div data-lazy-loaded="z${i}" data-value={${libSum(libs)}}>
       {children.map((Child, n) => (
-        <Child key={n} level={level + 1} />
+        <Child key={n} />
       ))}
     </div>
   )
@@ -293,20 +324,19 @@ for (let i = 0; i < SERVER_LAZY; i++) {
     `server-lazy/s${i}.tsx`,
     `${libImportLines(libs, '@/lib')}
 import { describe${libs[0]} } from '@/lib/l${libs[0]}'
+import { claim, type ServerLazyModule } from '@/lazy/claim'
 
-export default async function S${i}({ level = 0 }: { level?: number }) {
-  const children =
-    level < ${DEPTH + 1}
-      ? await Promise.all([
-${targets.map((t) => `          import('./s${t}'),`).join('\n')}
-        ])
-      : []
+export default async function S${i}({ rendered }: { rendered: Set<string> }) {
+  const modules: ServerLazyModule[] = await Promise.all([
+${targets.map((t) => `    import('./s${t}'),`).join('\n')}
+  ])
+  const children = claim(rendered, [${targets.map((t) => `'s${t}'`).join(', ')}], modules)
   return (
     <section data-server-lazy="s${i}" title={describe${libs[0]}(${i})}>
       {${libSum(libs)}}
       {children.map((m, n) => {
         const Child = m.default
-        return <Child key={n} level={level + 1} />
+        return <Child key={n} rendered={rendered} />
       })}
     </section>
   )
@@ -356,6 +386,8 @@ for (let k = 0; k < PAGES; k++) {
     `'use client'
 
 import { useEffect, useState, type ComponentType } from 'react'
+import { claim } from '@/lazy/claim'
+import { Rendered } from '@/lazy/rendered'
 ${libImportLines(entryLibs, '@/lib')}
 
 ${clientLoader(clientTargets, '@/lazy')}
@@ -363,12 +395,15 @@ ${clientLoader(clientTargets, '@/lazy')}
 ${clientRenderer}
 
 export default function Entry() {
-  const children = useLazy(loaders)
+  const [rendered] = useState(() => new Set<string>())
+  const children = useLazy(rendered)
   return (
     <main data-entry="p${k}" data-value={${libSum(entryLibs)}}>
-      {children.map((Child, n) => (
-        <Child key={n} />
-      ))}
+      <Rendered.Provider value={rendered}>
+        {children.map((Child, n) => (
+          <Child key={n} />
+        ))}
+      </Rendered.Provider>
     </main>
   )
 }
@@ -377,18 +412,21 @@ export default function Entry() {
   write(
     `app/p${k}/page.tsx`,
     `${libImportLines(pageLibs, '@/lib')}
+import { claim, type ServerLazyModule } from '@/lazy/claim'
 import Entry from './entry'
 
 export default async function Page() {
-  const lazy = await Promise.all([
+  const rendered = new Set<string>()
+  const modules: ServerLazyModule[] = await Promise.all([
 ${serverTargets.map((t) => `    import('@/server-lazy/s${t}'),`).join('\n')}
   ])
+  const lazy = claim(rendered, [${serverTargets.map((t) => `'s${t}'`).join(', ')}], modules)
   return (
     <>
       <h1 data-value={${libSum(pageLibs)}}>p${k}</h1>
       {lazy.map((m, n) => {
         const Child = m.default
-        return <Child key={n} />
+        return <Child key={n} rendered={rendered} />
       })}
       <Entry />
     </>

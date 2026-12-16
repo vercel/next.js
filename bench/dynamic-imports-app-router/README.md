@@ -6,7 +6,8 @@ A generated App Router app that stresses Turbopack's async chunking: many dynami
 
 - 600 pages. Each page renders a client entry that dynamically imports 6 lazy client components, and awaits 6 lazy server modules.
 - 900 lazy client components and 600 lazy server modules, in 4 layers. Each lazy module in the first 3 layers dynamically imports 3 modules of the next layer, so the forward import tree under a page is 4 levels deep.
-- About 5% of the lazy modules that are imported by other lazy modules also import one of their ancestors, creating `import()` cycles that lead back to earlier layers. Rendering stops at a fixed depth, so cycles terminate at runtime.
+- About 5% of the lazy modules that are imported by other lazy modules also import one of their ancestors, creating `import()` cycles that lead back to earlier layers.
+- Every lazy module runs all of its dynamic imports, but only renders the ones not yet rendered on the page. So cycles terminate at runtime, each reachable lazy module renders once per page, and every dynamic import reachable from a page runs.
 - 1,000 shared library modules (about 0.7 KB each), imported statically by pages and lazy modules.
 - Lazy targets and library modules are picked with a Zipf distribution, so popular ones are shared by many pages, and pages overlap partially in what they have already loaded.
 
@@ -27,7 +28,7 @@ node scripts/measure-downloads.mjs --every 20
 
 `TURBO_CACHE=0` turns off the persistent cache. `ASYNC_CHUNKING` and `SERVER_ASYNC_CHUNKING` set `experimental.turbopackChunking.asyncChunkingMode` and `serverAsyncChunkingMode`.
 
-Every lazy client component mounts its dynamic children, so loading a page walks the whole client import tree. `measure-downloads.mjs`:
+Loading a page runs every client dynamic import reachable from it. `measure-downloads.mjs`:
 
 - starts `next start` on 127.0.0.1, on a port picked by the OS (or `--port`);
 - loads every 20th page in headless Chromium, each in a fresh browser context;
