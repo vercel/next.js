@@ -1,16 +1,22 @@
 import type {
   ArrayExpression,
+  ArrayPattern,
+  AssignmentPattern,
+  AssignmentPatternProperty,
   BooleanLiteral,
   ExportDeclaration,
   Identifier,
+  KeyValuePatternProperty,
   KeyValueProperty,
   Module,
   Node,
   NullLiteral,
   NumericLiteral,
   ObjectExpression,
+  ObjectPattern,
   Pattern,
   RegExpLiteral,
+  RestElement,
   StringLiteral,
   TemplateLiteral,
   TsAsExpression,
@@ -58,6 +64,34 @@ function isObjectExpression(node: Node): node is ObjectExpression {
 
 function isKeyValueProperty(node: Node): node is KeyValueProperty {
   return node.type === 'KeyValueProperty'
+}
+
+function isArrayPattern(node: Node): node is ArrayPattern {
+  return node.type === 'ArrayPattern'
+}
+
+function isObjectPattern(node: Node): node is ObjectPattern {
+  return node.type === 'ObjectPattern'
+}
+
+function isAssignmentPattern(node: Node): node is AssignmentPattern {
+  return node.type === 'AssignmentPattern'
+}
+
+function isRestElement(node: Node): node is RestElement {
+  return node.type === 'RestElement'
+}
+
+function isKeyValuePatternProperty(
+  node: Node
+): node is KeyValuePatternProperty {
+  return node.type === 'KeyValuePatternProperty'
+}
+
+function isAssignmentPatternProperty(
+  node: Node
+): node is AssignmentPatternProperty {
+  return node.type === 'AssignmentPatternProperty'
 }
 
 function isRegExpLiteral(node: Node): node is RegExpLiteral {
@@ -236,39 +270,29 @@ function extractValue(node: Node, path?: string[]): ExtractValueResult {
 export function getDestructuredBindingNames(pattern: Pattern): string[] {
   const names: string[] = []
 
+  // Patterns nest (arrays, objects, defaults, rest), so walk them depth-first
+  // and in source order.
   const collect = (current: Pattern): void => {
-    switch (current.type) {
-      case 'Identifier':
-        names.push(current.value)
-        return
-      case 'ArrayPattern':
-        for (const element of current.elements) {
-          if (element) collect(element)
+    if (isIdentifier(current)) {
+      names.push(current.value)
+    } else if (isArrayPattern(current)) {
+      for (const element of current.elements) {
+        if (element) collect(element)
+      }
+    } else if (isObjectPattern(current)) {
+      for (const property of current.properties) {
+        if (isKeyValuePatternProperty(property)) {
+          collect(property.value)
+        } else if (isAssignmentPatternProperty(property)) {
+          collect(property.key)
+        } else if (isRestElement(property)) {
+          collect(property.argument)
         }
-        return
-      case 'ObjectPattern':
-        for (const property of current.properties) {
-          switch (property.type) {
-            case 'KeyValuePatternProperty':
-              collect(property.value)
-              break
-            case 'AssignmentPatternProperty':
-              collect(property.key)
-              break
-            case 'RestElement':
-              collect(property.argument)
-              break
-          }
-        }
-        return
-      case 'AssignmentPattern':
-        collect(current.left)
-        return
-      case 'RestElement':
-        collect(current.argument)
-        return
-      default:
-        return
+      }
+    } else if (isAssignmentPattern(current)) {
+      collect(current.left)
+    } else if (isRestElement(current)) {
+      collect(current.argument)
     }
   }
 
