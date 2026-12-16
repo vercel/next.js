@@ -90,6 +90,7 @@ import {
   getReactCompilerLoader,
 } from './get-babel-loader-config'
 import {
+  getClientEntryPath,
   INSTRUMENTATION_INJECT_STUB_PATH,
   NEXT_PROJECT_ROOT,
   NEXT_PROJECT_ROOT_DIST_CLIENT,
@@ -732,45 +733,25 @@ export default async function getBaseWebpackConfig(
               [CLIENT_STATIC_FILES_RUNTIME_REACT_REFRESH]: reactRefreshEntry,
             }
           : {}),
-        [CLIENT_STATIC_FILES_RUNTIME_MAIN]:
-          `./` +
-          path
-            .relative(
-              dir,
-              path.join(
-                NEXT_PROJECT_ROOT_DIST_CLIENT,
-                dev ? `next-dev.js` : 'next.js'
-              )
-            )
-            .replace(/\\/g, '/'),
+        [CLIENT_STATIC_FILES_RUNTIME_MAIN]: getClientEntryPath(
+          dir,
+          path.join(
+            NEXT_PROJECT_ROOT_DIST_CLIENT,
+            dev ? 'next-dev.js' : 'next.js'
+          )
+        ),
         ...(hasAppDir
           ? {
-              [CLIENT_STATIC_FILES_RUNTIME_MAIN_APP]: dev
-                ? [
-                    reactRefreshEntry,
-                    `./` +
-                      path
-                        .relative(
-                          dir,
-                          path.join(
-                            NEXT_PROJECT_ROOT_DIST_CLIENT,
-                            'app-next-dev.js'
-                          )
-                        )
-                        .replace(/\\/g, '/'),
-                  ]
-                : [
-                    `./` +
-                      path
-                        .relative(
-                          dir,
-                          path.join(
-                            NEXT_PROJECT_ROOT_DIST_CLIENT,
-                            'app-next.js'
-                          )
-                        )
-                        .replace(/\\/g, '/'),
-                  ],
+              [CLIENT_STATIC_FILES_RUNTIME_MAIN_APP]: [
+                ...(dev ? [reactRefreshEntry] : []),
+                getClientEntryPath(
+                  dir,
+                  path.join(
+                    NEXT_PROJECT_ROOT_DIST_CLIENT,
+                    dev ? 'app-next-dev.js' : 'app-next.js'
+                  )
+                ),
+              ],
             }
           : {}),
       } satisfies ClientEntries)
