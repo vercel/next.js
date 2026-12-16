@@ -154,20 +154,6 @@ These scripts refer to the different stages of developing an application:
 - `next start`: Starts the production server.
 - `eslint`: Runs ESLint.
 
-{/* shared-agent-note: next-check */}
-
-<AgentsOnly>
-
-> **For coding agents**
->
-> - **Check route errors.** Check changed routes together with [`next check`](/docs/app/api-reference/cli/next#next-check-options), for example `next check /cart /checkout`. It reuses the [dev server](/docs/app/guides/ai-agents#runtime-visibility) or starts a temporary one for the check. It opens each route in headless Chromium when available. Use `--no-browser` for server-only checks.
-> - **Test user flows in development.** Keep `next dev` running while you check responsive layouts, keyboard focus, and interactions with [`agent-browser`](/docs/app/guides/ai-agents#browser-inspection-with-agent-browser) or Playwright. For mutations, check pending and success states, then simulate a failed request and verify that retrying applies the change only once.
-> - **Verify instant navigation and prefetching.** With Cache Components enabled, use [`instant()` from `@next/playwright`](/docs/app/guides/testing/playwright#testing-instant-navigations) on `next dev`. Check the initial shell and the prefetched UI on a link click while dynamic content is paused. Check the final UI after it resumes.
-> - **Diagnose slowdowns.** If [Request Insights](/docs/app/guides/request-insights#cli-for-scripts-and-coding-agents) is enabled, use it to trace slow or repeated fetches. Use [React introspection](/docs/app/guides/ai-agents/react-introspection) to inspect components and Suspense boundaries.
-> - **Verify production when needed.** Browser interactions and `instant()` checks usually don't need a build. If final verification or a production-only issue requires [`next build`](/docs/app/api-reference/cli/next#next-build-options), test related flows together with [`next start`](/docs/app/api-reference/cli/next#next-start-options). Reuse the build until changes to code or configuration affect it.
-
-</AgentsOnly>
-
 Turbopack is now the default bundler. To use Webpack run `next dev --webpack` or `next build --webpack`. See the [Turbopack docs](/docs/app/api-reference/turbopack) for configuration details.
 
 <AppOnly>
