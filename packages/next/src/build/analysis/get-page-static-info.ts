@@ -176,7 +176,15 @@ export function getRSCModuleInformation(
 function checkExports(
   ast: any,
   expectedExports: string[],
-  page: string
+  page: string,
+  /**
+   * Route segment config names this caller covers that are not keys of
+   * `expectedExports`: a pages-style `config` object in an app entry is read
+   * separately, and `experimental_ppr` is only read by the other bundler's
+   * reader. They feed the destructuring report alone, so they never enter
+   * `exports` and cannot reach a config schema.
+   */
+  extraDestructuredExports: string[] = []
 ): {
   getStaticProps?: boolean
   getServerSideProps?: boolean
@@ -252,7 +260,10 @@ function checkExports(
           }
 
           for (const name of getDestructuredBindingNames(id)) {
-            if (expectedExports.includes(name)) {
+            if (
+              expectedExports.includes(name) ||
+              extraDestructuredExports.includes(name)
+            ) {
               destructuredExports.add(name)
             }
           }
@@ -657,6 +668,43 @@ function warnAboutUnsupportedValue(
   }
 }
 
+/**
+ * Route segment configs bound by a destructuring pattern are invisible to the
+ * readings in the functions below, while the runtime still reads the exported
+ * value — so the config would silently take effect without being validated.
+ * Report them instead, one line per name, so a pattern hiding several configs
+ * reports all of them.
+ *
+ * The Turbopack reader reports these itself
+ * (`crates/next-core/src/segment_config.rs`), so this is limited to the webpack
+ * build and dev server, which do not run that reader.
+ */
+function reportDestructuredSegmentConfigs(
+  destructuredExports: Set<string> | undefined,
+  isDev: boolean
+) {
+  if (process.env.TURBOPACK || !destructuredExports?.size) {
+    return
+  }
+
+  const lines = [...destructuredExports].map((name) => {
+    const replacement =
+      name === 'config'
+        ? 'export const config = { ... }'
+        : `export const ${name} = ...`
+    return `Route segment config "${name}" cannot be destructured. Use \`${replacement}\` instead.`
+  })
+
+  // A build has to fail; the dev server keeps serving and reports instead.
+  if (isDev) {
+    for (const line of lines) {
+      Log.error(line)
+    }
+  } else {
+    throw new Error(lines.join('\n'))
+  }
+}
+
 type GetPageStaticInfoParams = {
   pageFilePath: string
   nextConfig: Partial<NextConfig>
@@ -710,8 +758,14 @@ export async function getAppPageStaticInfo({
     generateImageMetadata,
     generateSitemaps,
     exports,
+    destructuredExports,
     directives,
-  } = checkExports(ast, AppSegmentConfigSchemaKeys, page)
+  } = checkExports(ast, AppSegmentConfigSchemaKeys, page, [
+    'config',
+    'experimental_ppr',
+  ])
+
+  reportDestructuredSegmentConfigs(destructuredExports, isDev)
 
   const exportedConfig: Record<string, unknown> = {}
   if (exports) {
@@ -881,25 +935,9 @@ export async function getPagesPageStaticInfo({
 
   // A destructured route segment config is invisible to the readings below
   // while the runtime still reads the exported value, so it would silently be
-  // ignored. Report it instead of ignoring the config, one line per name so
-  // that a pattern hiding several configs reports all of them.
-  if (destructuredExports && destructuredExports.size > 0) {
-    const lines = [...destructuredExports].map((name) => {
-      const replacement =
-        name === 'config'
-          ? 'export const config = { ... }'
-          : `export const ${name} = ...`
-      return `Route segment config "${name}" cannot be destructured. Use \`${replacement}\` instead.`
-    })
-
-    if (isDev) {
-      for (const line of lines) {
-        Log.error(line)
-      }
-    } else {
-      throw new Error(lines.join('\n'))
-    }
-  }
+  // ignored. Report it instead, one line per name so that a pattern hiding
+  // several configs reports all of them.
+  reportDestructuredSegmentConfigs(destructuredExports, isDev)
 
   const exportedConfig: Record<string, unknown> = {}
   if (exports) {
