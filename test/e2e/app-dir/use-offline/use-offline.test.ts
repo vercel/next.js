@@ -116,14 +116,33 @@ describe('useOffline', () => {
     }, 15_000)
     expect(await browser.elementById('offline-status').text()).toBe('offline')
 
+    // Repeated events must share one in-flight check, or each one would leave
+    // behind its own polling loop. Retried in case a check is already running.
+    await retry(async () => {
+      const checks = await page!.evaluate(() => {
+        const originalFetch = window.fetch
+        let count = 0
+        window.fetch = (...args) => {
+          count++
+          return originalFetch(...args)
+        }
+        for (let i = 0; i < 20; i++) {
+          document.dispatchEvent(new Event('visibilitychange'))
+        }
+        window.fetch = originalFetch
+        return count
+      })
+      expect(checks).toBe(1)
+    })
+
     await page!.unroute('**/*')
-    await page!.evaluate(() =>
-      document.dispatchEvent(new Event('visibilitychange'))
-    )
 
     // Shorter than the pending backoff, so only an immediate check can pass.
     await retry(
       async () => {
+        await page!.evaluate(() =>
+          document.dispatchEvent(new Event('visibilitychange'))
+        )
         expect(await browser.elementById('offline-status').text()).toBe(
           'online'
         )
