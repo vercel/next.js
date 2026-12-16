@@ -266,6 +266,7 @@ Freshness becomes a property of the cache configuration, not the data source. Th
 - Variables captured from the surrounding scope are automatically bound as part of the cache key. That keeps cached entries per-value, but it also means a wide closure can balloon the key surface. Prefer passing the dependencies you care about as function arguments so the contract is explicit.
 - The `"use cache"` directive runs on the server. It can't wrap a function that uses runtime APIs such as [`cookies()`](/docs/app/api-reference/functions/cookies) or [`headers()`](/docs/app/api-reference/functions/headers). Read those outside the cached scope and pass the values as arguments, or use [`"use cache: private"`](/docs/app/api-reference/directives/use-cache-private).
 - The default in-memory cache is per-server-instance. If the upstream call is expensive and you want a shared cache across instances, use [`"use cache: remote"`](/docs/app/api-reference/directives/use-cache-remote) instead. It trades a network roundtrip for a single cache shared by all servers.
+- If this error appears in some builds and not others, look for a promise stored in a module-level variable and filled during a render, such as `promise ??= readFile(...)`. Adding `"use cache"` behind that variable doesn't fix it. Read the data with top-level `await` instead, or call the cached function on every render. See [Sharing promises across renders](/docs/app/getting-started/caching#sharing-promises-across-renders).
 
 ## Allow blocking route
 
