@@ -141,7 +141,7 @@ const BUILD_DOC = `${DOCS}/api-reference/cli/next.md`
 
 // What works on next dev and what only a build shows. The same list, with
 // the reason for each line, is in the CLI docs under next check.
-const BUILD_REMINDER = `While developing, stay on next dev: next check for errors and how a route renders, a browser for interactions and layout, a second request to see what "use cache" caches, instant() for navigations. Run next build once at the end, after the last change, for what only a build shows: the project-wide type check, every route prerendered, and production-only behavior such as link prefetching (next start). A build after each change or check is not needed. See ${BUILD_DOC}`
+const BUILD_REMINDER = `While developing, stay on next dev: next check for errors and how a route renders, a browser for interactions and layout, a second request to see what "use cache" caches, instant() for navigations with Cache Components. Run next build once at the end, after the last change, for what only a build shows: the project-wide type check, every route prerendered, and production-only behavior such as link prefetching (next start). A build after each change or check is not needed. See ${BUILD_DOC}`
 
 /**
  * `next check [routes...]`: requests the given routes from the dev server,
@@ -184,8 +184,15 @@ export async function nextCheck(
       (await projectConfig(projectDir)).webpack
     )
     started = child
-    // An error ends the process without running the `finally` below.
+    // An error ends the process without running the `finally` below, and so
+    // does a signal, such as the one a timeout sends.
     process.once('exit', () => child.kill())
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+      process.once(signal, () => {
+        child.kill()
+        process.exit(signal === 'SIGINT' ? 130 : 143)
+      })
+    }
     devServerUrl = await waitForDevServer(projectDir, started)
   }
 
@@ -293,13 +300,26 @@ async function checkRoutes(
     // One at a time, so the errors of one request are not attributed to another.
     const started = Date.now()
     const requestId = randomBytes(4).toString('hex')
-    const response = await request(pathname, requestId)
+    let requested = pathname
+    let response = await request(requested, requestId)
+    // `trailingSlash` redirects a path to the same page with or without its
+    // final slash: that is still this route, so it is followed.
+    if (response?.location) {
+      const to = new URL(response.location, devServerUrl)
+      if (
+        to.origin === devServerUrl.origin &&
+        pathnameOf(to.pathname) === pathnameOf(basePath + pathname)
+      ) {
+        requested = to.pathname.slice(basePath.length) + to.search
+        response = await request(requested, requestId)
+      }
+    }
     const result: RouteResult = {
       route,
       status: response?.status ?? null,
       errors: [],
     }
-    if (pathname !== route) result.path = pathname
+    if (requested !== route) result.path = requested
     // A redirect answers without rendering the route: say where it went
     // instead of reporting a page nobody looked at as passed.
     if (response?.location) result.redirect = response.location
@@ -984,7 +1004,12 @@ function projectConfig(projectDir: string): Promise<ProjectConfig> {
       .then(({ loaded, webpack }) => ({
         lockfile: path.join(projectDir, loaded.distDir, 'lock'),
         basePath: loaded.basePath ?? '',
-        webpack,
+        // A `webpack` hook with no Turbopack config is a project that runs
+        // `next dev --webpack`: Turbopack does not start on it.
+        webpack:
+          webpack ||
+          (typeof loaded.webpack === 'function' &&
+            Object.keys(loaded.turbopack ?? {}).length === 0),
       }))
     projectConfigs.set(projectDir, config)
   }
