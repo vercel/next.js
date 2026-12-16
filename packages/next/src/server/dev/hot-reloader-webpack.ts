@@ -103,16 +103,19 @@ import {
   type ReactDebugChannelForBrowser,
 } from './debug-channel'
 import {
+  getPendingVersionInfo,
   getVersionInfo,
   matchNextPageBundleRequest,
 } from './hot-reloader-shared-utils'
 import { getMcpMiddleware } from '../mcp/get-mcp-middleware'
 import { setStackFrameResolver } from '../mcp/tools/utils/format-errors'
+import { clearServerRuntimeErrors } from '../mcp/tools/next-instance-error-state'
 import { recordMcpTelemetry } from '../mcp/mcp-telemetry-tracker'
 import { getFileLogger } from './browser-logs/file-logger'
 import { createAtomicManifestOutputFileSystem } from './atomic-manifest-output-fs'
 import type { ServerCacheStatus } from '../../next-devtools/dev-overlay/cache-indicator'
 import type { Lockfile } from '../../build/lockfile'
+import formatWebpackMessages from '../../shared/lib/format-webpack-messages'
 import {
   sendSerializedErrorsToClient,
   sendSerializedErrorsToClientForHtmlRequest,
@@ -141,6 +144,8 @@ export async function renderScriptError(
     'no-cache, no-store, max-age=0, must-revalidate'
   )
 
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   if ((error as any).code === 'ENOENT') {
     return { finished: undefined }
   }
@@ -257,10 +262,10 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
   protected appDir?: string
   private telemetry: Telemetry
   private resetFetch: () => void
-  private versionInfo: VersionInfo = {
-    staleness: 'unknown',
-    installed: '0.0.0',
-  }
+  // Resolves once the registry lookup settles, with the placeholder info if it
+  // fails. Never awaited during start-up so a slow registry cannot delay the
+  // dev server or the dev overlay.
+  private versionInfo!: Promise<VersionInfo>
   private devtoolsFrontendUrl: string | undefined
   private reloadAfterInvalidation: boolean = false
   private isSrcDir: boolean
@@ -684,7 +689,14 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
       client.on('close', () => {
         this.webpackHotMiddleware?.deleteClient(client, htmlRequestId)
 
-        if (htmlRequestId) {
+        // Unless a different socket is currently registered for the document,
+        // because it reconnected. No registered socket is expected here: the
+        // hot middleware's own close listener has already removed this one.
+        if (
+          htmlRequestId &&
+          (this.webpackHotMiddleware?.getClient(htmlRequestId) ?? client) ===
+            client
+        ) {
           deleteReactDebugChannelForHtmlRequest(htmlRequestId)
         }
       })
@@ -879,7 +891,13 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
     const startSpan = this.hotReloaderSpan.traceChild('start')
     startSpan.stop() // Stop immediately to create an artificial parent span
 
-    this.versionInfo = await this.tracedGetVersionInfo(startSpan)
+    // Not awaited, so a slow registry doesn't delay startup. The catch is
+    // attached right away: nothing subscribes to this promise until the hot
+    // middleware is created.
+    this.versionInfo = this.tracedGetVersionInfo(startSpan).catch((error) => {
+      console.error(error)
+      return getPendingVersionInfo()
+    })
 
     const inspectorURLRaw = inspector.url()
     if (inspectorURLRaw !== undefined) {
@@ -1463,6 +1481,34 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
       )
     )
 
+    // Clear the recorded server errors once a rebuild for changed files is
+    // done, not when the change is detected: until then the old code serves
+    // requests and records the errors again. The multi-compiler's stats keep
+    // compilers that did not run again, so note the changes per compilation.
+    // On-demand builds that only add an entry have no changed files.
+    const compilersWithChangedFiles = new Set<webpack.Compiler>()
+    for (const compiler of this.multiCompiler.compilers) {
+      // Before the multi-compiler's own tap, which calls its `done` hook once
+      // the last compiler is done.
+      compiler.hooks.done.tap(
+        { name: 'NextjsHotReloaderForMcp', before: 'MultiCompiler' },
+        () => {
+          if (
+            (compiler.modifiedFiles?.size ?? 0) > 0 ||
+            (compiler.removedFiles?.size ?? 0) > 0
+          ) {
+            compilersWithChangedFiles.add(compiler)
+          }
+        }
+      )
+    }
+    this.multiCompiler.hooks.done.tap('NextjsHotReloaderForMcp', () => {
+      if (compilersWithChangedFiles.size > 0) {
+        compilersWithChangedFiles.clear()
+        clearServerRuntimeErrors()
+      }
+    })
+
     // This plugin watches for changes to _document.js and notifies the client side that it should reload the page
     this.multiCompiler.compilers[1].hooks.failed.tap(
       'NextjsHotReloaderForServer',
@@ -1733,6 +1779,10 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
               sendHmrMessage: (message) => this.send(message),
               getActiveConnectionCount: () =>
                 this.webpackHotMiddleware?.getClientCount() ?? 0,
+              // Build errors for the MCP `get_errors` tool, formatted like the
+              // build errors shown in the browser.
+              getCompilationErrors: async () =>
+                this.getFormattedCompilationErrors(),
               getDevServerUrl: () => process.env.__NEXT_PRIVATE_ORIGIN,
               // compile_route is Turbopack-only; intentionally omitted here.
             }),
@@ -1791,6 +1841,39 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
     } else {
       return []
     }
+  }
+
+  /**
+   * All current compilation errors across the client, server and edge server
+   * compilers, formatted like the build errors shown in the browser.
+   */
+  private getFormattedCompilationErrors(): string[] {
+    const errors: string[] = []
+    for (const error of [this.clientError, this.serverError]) {
+      if (error) {
+        errors.push(error.message)
+      }
+    }
+    for (const stats of [
+      this.clientStats,
+      this.serverStats,
+      this.edgeServerStats,
+    ]) {
+      if (stats?.hasErrors()) {
+        const { errors: statsErrors = [] } = stats.toJson({
+          all: false,
+          errors: true,
+          moduleTrace: true,
+        })
+        errors.push(
+          // `verbose` keeps all errors; otherwise a syntax error in one route
+          // would hide the errors of every other compiled route.
+          ...formatWebpackMessages({ errors: statsErrors, warnings: [] }, true)
+            .errors
+        )
+      }
+    }
+    return errors
   }
 
   public send(message: HmrMessageSentToBrowser): void {

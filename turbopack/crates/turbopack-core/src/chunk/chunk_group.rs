@@ -4,18 +4,22 @@ use anyhow::{Context, Result, bail};
 use bincode::{Decode, Encode};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
-use tracing::Instrument;
 use turbo_rcstr::rcstr;
-use turbo_tasks::{FxIndexSet, JoinIterExt, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, Vc};
+use turbo_tasks::{
+    FxIndexSet, JoinIterExt, OrderedAutoSet, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, Vc,
+};
 
 use super::{
-    ChunkItemWithAsyncModuleInfo, ChunkingContext, availability_info::AvailabilityInfo,
+    ChunkItem, ChunkItemWithAsyncModuleInfo, ChunkingContext, availability_info::AvailabilityInfo,
     chunking::make_chunks,
 };
 use crate::{
     chunk::{
-        ChunkGroupContent, ChunkGroupContentInner, ChunkableModule, ChunkingType, Chunks,
+        AsyncLoaderAvailabilityMap, ChunkGroupContent, ChunkGroupContentInner, ChunkableModule,
+        ChunkingType, Chunks,
         chunk_item_batch::{ChunkItemBatchGroup, ChunkItemOrBatchWithAsyncModuleInfo},
+        shared_worker_cycle::is_cyclic_shared_worker,
+        worker_type::WorkerType,
     },
     emit_collect::CollectingModule,
     module::{Module, Modules},
@@ -36,6 +40,8 @@ pub struct MakeChunkGroupResult {
     pub chunks: ResolvedVc<Chunks>,
     pub references: Vec<ResolvedVc<Box<dyn OutputAssetsReference>>>,
     pub availability_info: AvailabilityInfo,
+    /// The availability the async loaders of this chunk group were created with.
+    pub async_loader_availability: ResolvedVc<AsyncLoaderAvailabilityMap>,
 }
 
 /// Creates one chunk group from `chunk_groups`, chunking all of them together.
@@ -73,6 +79,7 @@ pub async fn make_chunk_group(
         batch_groups,
         async_modules,
         collecting_modules,
+        worker_modules,
     } = &*inner;
 
     let async_module_info = module_graph.async_module_info();
@@ -119,12 +126,7 @@ pub async fn make_chunk_group(
                     .as_chunk_item(*module_graph, *chunking_context, *entry_chunk_group)
                     .to_resolved()
                     .await?;
-                let chunk_type = chunk_item
-                    .into_trait_ref()
-                    .await?
-                    .ty()
-                    .to_resolved()
-                    .await?;
+                let chunk_type = chunk_item.ty().await?.to_resolved().await?;
                 Ok(ChunkItemOrBatchWithAsyncModuleInfo::ChunkItem(
                     ChunkItemWithAsyncModuleInfo {
                         chunk_item,
@@ -145,7 +147,7 @@ pub async fn make_chunk_group(
         } else {
             availability_info
         };
-    let async_loaders = async_modules
+    let async_loaders_with_availability = async_modules
         .iter()
         .copied()
         .map(async |module| {
@@ -154,22 +156,28 @@ pub async fn make_chunk_group(
             let availability_info = async_availability_info
                 .canonicalize_for_async_loader(module_graph, ResolvedVc::upcast(module))
                 .await?;
-            chunking_context
+            let async_loader = chunking_context
                 .async_loader_chunk_item(*module, *module_graph, availability_info)
                 .to_resolved()
-                .await
+                .await?;
+            Ok((module, availability_info, async_loader))
         })
         .try_join()
         .await?;
+    let async_loader_availability = ResolvedVc::<AsyncLoaderAvailabilityMap>::cell(
+        async_loaders_with_availability
+            .iter()
+            .map(|&(module, availability_info, _)| (module, availability_info))
+            .collect::<FxHashMap<_, _>>(),
+    );
+    let async_loaders = async_loaders_with_availability
+        .into_iter()
+        .map(|(_, _, async_loader)| async_loader)
+        .collect::<Vec<_>>();
     let async_loader_chunk_items = async_loaders
         .iter()
         .map(async |&chunk_item| {
-            let chunk_type = chunk_item
-                .into_trait_ref()
-                .await?
-                .ty()
-                .to_resolved()
-                .await?;
+            let chunk_type = chunk_item.ty().await?.to_resolved().await?;
             Ok(ChunkItemOrBatchWithAsyncModuleInfo::ChunkItem(
                 ChunkItemWithAsyncModuleInfo {
                     chunk_item,
@@ -184,6 +192,110 @@ pub async fn make_chunk_group(
 
     chunk_items.extend(async_loader_chunk_items);
 
+    // Insert worker loaders for every worker module.
+    //
+    // A worker that spawns itself is rediscovered while chunking its own chunk group. For both
+    // worker types that raises the same two hazards: the nested `worker_loader_chunk_item` call
+    // must not create a new task per nesting level, and the loader's code must not depend on the
+    // content of the chunk it is placed in (`chunk content -> chunk path -> chunk content`). The
+    // two types avoid them differently because their loaders embed different things.
+    //
+    // A web worker loader embeds the paths of *all* chunks of the worker's chunk group, and
+    // those paths may be content hashes. So a self-spawning web worker must not list its own
+    // chunks again: a worker started *inside* another worker inherits the enclosing worker's
+    // availability, the self-reference is then available and bottoms out, and the child worker
+    // re-imports the enclosing worker's already-loaded chunks at runtime (see `createWorker`).
+    // A worker started by a page needs a self-contained chunk group instead, because page module
+    // factories cannot be transferred to the worker runtime. Set the flag on either path so
+    // subsequent worker references can distinguish that case.
+    //
+    // A SharedWorker is different: its instance is identified by its URL, which embeds the
+    // worker's chunk list, and *any* creator with the same URL attaches to it. So its chunk group
+    // must not depend on the creator, and it always gets a self-contained chunk group (and no
+    // preload list, see `createWorker`), even when created inside another worker. Nested
+    // workers created inside the shared worker inherit its availability as usual. Without the
+    // inherited availability, a SharedWorker that constructs itself (directly or through
+    // anything it loads or starts) would list its own chunks again and never terminate. Such
+    // cycles are reported as an error by `is_cyclic_shared_worker`, and no loader is created for
+    // a cyclic SharedWorker inside a web worker, which cuts the cycle.
+    //
+    // A Node worker thread loader embeds only the path of the worker's entry chunk, which is
+    // derived from the module ident and passed explicitly to `root_entry_chunk_group`. It does
+    // not depend on any chunk content, so there is no content cycle. It gets
+    // `AvailabilityInfo::root()`:
+    //
+    // - Its entry chunk must stay self-contained. The Node.js `createWorker` has no equivalent of
+    //   the browser preload list, so pruning already-available modules would leave the worker
+    //   thread without module factories.
+    // - It keeps the arguments of the `worker_loader_chunk_item` task — and therefore its
+    //   memoization key — independent of nesting depth, so the rediscovery lands on the *same*
+    //   task. This has to happen here, before the task call: arguments are hashed to find the
+    //   cached cell, so normalizing inside the task body would be too late.
+    //
+    //   Availability cannot be used to *detect* that recursion either: for
+    //   `new Worker(__filename)` the target module is the module containing the call, so the
+    //   enclosing chunk group already lists it as its own entry and it looks "available" even
+    //   on the first, non-recursive call.
+    //
+    // If the Node worker entry path ever became content-hashed, this approach would no longer
+    // avoid the content cycle.
+    //
+    // The referring module references the `createWorker` helper and passes it to the loader
+    // at runtime. No origin or helper lookup is needed here — worker entry modules need only be
+    // chunkable (and evaluatable for Node worker threads), even when wrapped in a facade.
+    let worker_loaders = worker_modules
+        .iter()
+        .copied()
+        .map(async |(module, worker_type)| {
+            let availability_info = match worker_type {
+                WorkerType::WebWorker => if availability_info.is_in_web_worker() {
+                    new_availability_info
+                } else {
+                    AvailabilityInfo::root()
+                }
+                .in_web_worker(),
+                WorkerType::SharedWebWorker => {
+                    if availability_info.is_in_web_worker()
+                        && *is_cyclic_shared_worker(*module_graph, *ResolvedVc::upcast(module))
+                            .await?
+                    {
+                        return Ok(None);
+                    }
+                    AvailabilityInfo::root().in_web_worker()
+                }
+                WorkerType::NodeWorkerThread => AvailabilityInfo::root(),
+            };
+            Ok(Some(
+                chunking_context
+                    .worker_loader_chunk_item(
+                        *module,
+                        worker_type,
+                        *module_graph,
+                        availability_info,
+                    )
+                    .to_resolved()
+                    .await?,
+            ))
+        })
+        .try_flat_join()
+        .await?;
+    let worker_loader_chunk_items = worker_loaders
+        .iter()
+        .map(async |&chunk_item| {
+            let chunk_type = chunk_item.ty().await?.to_resolved().await?;
+            Ok(ChunkItemOrBatchWithAsyncModuleInfo::ChunkItem(
+                ChunkItemWithAsyncModuleInfo {
+                    chunk_item,
+                    chunk_type,
+                    module: None,
+                    async_info: None,
+                },
+            ))
+        })
+        .try_join()
+        .await?;
+    chunk_items.extend(worker_loader_chunk_items);
+
     // Pass chunk items to chunking algorithm
     let chunks = make_chunks(
         *module_graph,
@@ -195,10 +307,14 @@ pub async fn make_chunk_group(
     .to_resolved()
     .await?;
 
+    let mut all_references: Vec<ResolvedVc<Box<dyn OutputAssetsReference>>> =
+        ResolvedVc::upcast_vec(async_loaders);
+    all_references.extend(ResolvedVc::upcast_vec(worker_loaders));
     Ok(MakeChunkGroupResult {
         chunks,
-        references: ResolvedVc::upcast_vec(async_loaders),
+        references: all_references,
         availability_info: new_availability_info,
+        async_loader_availability,
     })
 }
 
@@ -305,15 +421,17 @@ async fn chunk_group_content_operation(
     struct TraverseState {
         unsorted_items: ModuleToChunkableMap,
         chunkable_items: FxIndexSet<ChunkableModuleOrBatch>,
-        async_modules: FxIndexSet<ResolvedVc<Box<dyn ChunkableModule>>>,
-        collecting_modules: FxIndexSet<ResolvedVc<Box<dyn CollectingModule>>>,
+        async_modules: OrderedAutoSet<ResolvedVc<Box<dyn ChunkableModule>>>,
+        collecting_modules: OrderedAutoSet<ResolvedVc<Box<dyn CollectingModule>>>,
+        worker_modules: OrderedAutoSet<(ResolvedVc<Box<dyn ChunkableModule>>, WorkerType)>,
     }
 
     let mut state = TraverseState {
         unsorted_items: FxHashMap::default(),
         chunkable_items: FxIndexSet::default(),
-        async_modules: FxIndexSet::default(),
-        collecting_modules: FxIndexSet::default(),
+        async_modules: OrderedAutoSet::default(),
+        collecting_modules: OrderedAutoSet::default(),
+        worker_modules: OrderedAutoSet::default(),
     };
 
     let chunk_group_info = module_graph.chunk_group_info();
@@ -322,7 +440,20 @@ async fn chunk_group_content_operation(
         .map(async |chunk_group| chunk_group_info.get_index_of(chunk_group.key()).await)
         .try_join()
         .await?;
-    let chunk_group_info = chunk_group_info.await?;
+    // Only the registered chunk groups being chunked, so this doesn't depend on other chunk
+    // groups (or on the whole `ChunkGroupInfo`).
+    let registered_chunk_groups = {
+        let all_chunk_groups = chunk_group_info.chunk_groups().keyed_reader().await?;
+        chunk_group_indices
+            .iter()
+            .map(|&index| {
+                all_chunk_groups
+                    .get(&index)
+                    .cloned()
+                    .with_context(|| format!("chunk group index {index} is out of range"))
+            })
+            .collect::<Result<SmallVec<[_; 1]>>>()?
+    };
     let available_chunk_groups = match availability_info.available_chunk_groups() {
         Some(available_chunk_groups) => {
             let available_chunk_groups = available_chunk_groups.await?;
@@ -336,15 +467,16 @@ async fn chunk_group_content_operation(
         .as_ref()
         .map(|available| available.chunk_groups(module_graph))
         .transpose()?;
-    let module_chunk_groups = chunk_group_info.module_chunk_groups.await?;
-    let async_loader_chunk_groups = chunk_group_info.async_loader_chunk_groups.await?;
+    let module_chunk_groups = chunk_group_info.module_chunk_groups().await?;
+    let async_loader_chunk_groups = chunk_group_info.async_loader_chunk_groups().await?;
 
     // The ordered entries of all groups, in list order. An entry shared by several groups is
     // traversed once.
-    let entries = chunk_group_indices
-        .iter()
-        .flat_map(|&index| module_batches_graph.get_ordered_entries(&chunk_group_info, index))
-        .collect::<FxIndexSet<_>>()
+    let mut ordered_entries = FxIndexSet::default();
+    for (&index, chunk_group) in chunk_group_indices.iter().zip(&registered_chunk_groups) {
+        ordered_entries.extend(module_batches_graph.get_ordered_entries(chunk_group, index)?);
+    }
+    let entries = ordered_entries
         .into_iter()
         .map(|entry| module_batches_graph.get_entry_index(entry))
         .try_join()
@@ -366,6 +498,36 @@ async fn chunk_group_content_operation(
             active_page_entries.as_ref(),
             &mut state,
             |parent_info, &node, state| {
+                // A worker edge points straight at the worker's entry module. Record it (with
+                // the worker type from the edge) so `make_chunk_group` can create the real
+                // `WorkerLoaderModule` from it with this chunk group's availability info, then
+                // exclude it: the worker's own modules belong to the worker's chunk group, not
+                // this one.
+                //
+                // The `createWorker` runtime helper the loader's generated code requires is
+                // *not* discovered through this edge — `WorkerAssetReference` declares it as a
+                // separate reference on the module containing the `new Worker(...)` call, so it
+                // is chunked into this group by normal parallel traversal.
+                if let Some((
+                    _,
+                    ModuleBatchesGraphEdge {
+                        ty: ChunkingType::Worker { ty },
+                        module,
+                        ..
+                    },
+                )) = parent_info
+                {
+                    let worker_entry =
+                        module.context("Module in worker chunking edge is missing")?;
+                    let Some(worker_entry) =
+                        ResolvedVc::try_downcast::<Box<dyn ChunkableModule>>(worker_entry)
+                    else {
+                        bail!("worker entry module must be chunkable");
+                    };
+                    state.worker_modules.insert((worker_entry, *ty));
+                    return Ok(GraphTraversalAction::Exclude);
+                }
+
                 if matches!(node, ModuleOrBatch::None(_)) {
                     return Ok(GraphTraversalAction::Continue);
                 }
@@ -479,6 +641,11 @@ async fn chunk_group_content_operation(
                         // TODO currently not implemented
                         GraphTraversalAction::Exclude
                     }
+                    ChunkingType::Worker { .. } => {
+                        // Handled above, before the chunkable downcast, so the worker's entry
+                        // module can be recorded off the edge and excluded from this group.
+                        unreachable!("worker edges return early");
+                    }
                 })
             },
             |_, node, state| {
@@ -500,32 +667,43 @@ async fn chunk_group_content_operation(
 
     let chunkable_items = if let Some((merged_modules, merged_modules_ref)) = &should_merge_modules
     {
-        state
-            .chunkable_items
-            .into_iter()
-            .map(async |chunkable_module| match chunkable_module {
-                ChunkableModuleOrBatch::Module(module) => {
-                    let module = match merged_modules_ref
-                        .should_replace_module(ResolvedVc::upcast(module))
-                        .await?
-                    {
-                        Some(None) => return Ok(None),
-                        Some(Some(replacement)) => replacement,
-                        None => module,
-                    };
-
-                    Ok(Some(ChunkableModuleOrBatch::Module(module)))
+        // Look up every module in one keyed read of the replacements (instead of one keyed read
+        // per module), so this only depends on the entries of the modules in this chunk group.
+        let mut items = Vec::with_capacity(state.chunkable_items.len());
+        let mut batches = Vec::new();
+        {
+            let replacements = merged_modules_ref.replacements.keyed_reader().await?;
+            let _span = tracing::trace_span!("replace with merged modules").entered();
+            for chunkable_module in state.chunkable_items {
+                match chunkable_module {
+                    ChunkableModuleOrBatch::Module(module) => {
+                        match replacements.get(&ResolvedVc::upcast::<Box<dyn Module>>(module)) {
+                            // Already included in another merged module.
+                            Some(None) => {}
+                            Some(Some(replacement)) => {
+                                items.push(ChunkableModuleOrBatch::Module(*replacement))
+                            }
+                            None => items.push(ChunkableModuleOrBatch::Module(module)),
+                        }
+                    }
+                    ChunkableModuleOrBatch::Batch(batch) => {
+                        batches.push((items.len(), batch));
+                        // Placeholder, replaced by the mapped batch below.
+                        items.push(ChunkableModuleOrBatch::Batch(batch));
+                    }
+                    ChunkableModuleOrBatch::None(i) => items.push(ChunkableModuleOrBatch::None(i)),
                 }
-                ChunkableModuleOrBatch::Batch(batch) => Ok(Some(ChunkableModuleOrBatch::Batch(
-                    map_module_batch(*merged_modules, *batch)
-                        .to_resolved()
-                        .await?,
-                ))),
-                ChunkableModuleOrBatch::None(i) => Ok(Some(ChunkableModuleOrBatch::None(i))),
-            })
-            .try_flat_join()
-            .instrument(tracing::trace_span!("replace with merged modules"))
-            .await?
+            }
+        }
+        let mapped_batches = batches
+            .iter()
+            .map(|&(_, batch)| map_module_batch(*merged_modules, *batch).to_resolved())
+            .try_join()
+            .await?;
+        for ((position, _), batch) in batches.into_iter().zip(mapped_batches) {
+            items[position] = ChunkableModuleOrBatch::Batch(batch);
+        }
+        items
     } else {
         state.chunkable_items.into_iter().collect()
     };
@@ -552,6 +730,7 @@ async fn chunk_group_content_operation(
         batch_groups,
         async_modules: state.async_modules,
         collecting_modules: state.collecting_modules,
+        worker_modules: state.worker_modules,
     }
     .cell())
 }
@@ -592,7 +771,7 @@ async fn map_module_batch(
 
     if modified.into_inner() {
         Ok(ModuleBatch::new(
-            ResolvedVc::deref_vec(modules),
+            modules.into_boxed_slice(),
             batch_ref.chunk_groups.clone(),
         ))
     } else {
@@ -655,15 +834,209 @@ mod tests {
     use anyhow::Result;
     use smallvec::smallvec;
     use turbo_rcstr::rcstr;
-    use turbo_tasks::{Completion, ResolvedVc, Vc};
+    use turbo_tasks::{Completion, OperationVc, ResolvedVc, Vc};
     use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
     use turbo_tasks_fs::{File, FileContent, FileSystem, VirtualFileSystem};
 
     use super::{dedup_chunk_groups, entry_group_modules};
     use crate::{
-        asset::AssetContent, module::Module, module_graph::chunk_group_info::ChunkGroup,
-        raw_module::RawModule, source::Source, virtual_source::VirtualSource,
+        asset::{Asset, AssetContent},
+        chunk::{ChunkGroupContentInner, ChunkItem, ChunkableModule, ChunkingContext},
+        ident::AssetIdent,
+        module::{Module, ModuleSideEffects},
+        module_graph::{ModuleGraph, chunk_group_info::ChunkGroup},
+        raw_module::RawModule,
+        source::{OptionSource, Source},
+        virtual_source::VirtualSource,
     };
+
+    /// A [`ChunkableModule`] that is only used for its identity.
+    #[turbo_tasks::value]
+    struct TestChunkableModule {
+        path: turbo_tasks_fs::FileSystemPath,
+    }
+
+    #[turbo_tasks::value_impl]
+    impl Asset for TestChunkableModule {
+        #[turbo_tasks::function]
+        fn content(&self) -> Vc<AssetContent> {
+            panic!("TestChunkableModule::content shouldn't be called")
+        }
+    }
+
+    #[turbo_tasks::value_impl]
+    impl Module for TestChunkableModule {
+        #[turbo_tasks::function]
+        fn ident(&self) -> Vc<AssetIdent> {
+            AssetIdent::from_path(self.path.clone()).into_vc()
+        }
+
+        #[turbo_tasks::function]
+        fn source(&self) -> Vc<OptionSource> {
+            Vc::cell(None)
+        }
+
+        #[turbo_tasks::function]
+        fn side_effects(self: Vc<Self>) -> Vc<ModuleSideEffects> {
+            ModuleSideEffects::SideEffectful.cell()
+        }
+    }
+
+    #[turbo_tasks::value_impl]
+    impl ChunkableModule for TestChunkableModule {
+        #[turbo_tasks::function]
+        fn as_chunk_item(
+            self: Vc<Self>,
+            _module_graph: Vc<ModuleGraph>,
+            _chunking_context: Vc<Box<dyn ChunkingContext>>,
+        ) -> Vc<Box<dyn ChunkItem>> {
+            panic!("TestChunkableModule::as_chunk_item shouldn't be called")
+        }
+    }
+
+    async fn test_chunkable_module(name: &str) -> Result<ResolvedVc<Box<dyn ChunkableModule>>> {
+        let root = VirtualFileSystem::new_with_name(rcstr!("chunk-group-test"))
+            .root()
+            .await?;
+        Ok(ResolvedVc::upcast(
+            TestChunkableModule {
+                path: root.join(name)?,
+            }
+            .resolved_cell(),
+        ))
+    }
+
+    #[turbo_tasks::function(operation, root)]
+    async fn chunk_group_content_equality_operation() -> Result<Vc<Completion>> {
+        let a = test_chunkable_module("a.js").await?;
+        let b = test_chunkable_module("b.js").await?;
+        let content =
+            |async_modules: [ResolvedVc<Box<dyn ChunkableModule>>; 2]| ChunkGroupContentInner {
+                chunkable_items: vec![],
+                batch_groups: vec![],
+                async_modules: async_modules.into_iter().collect(),
+                collecting_modules: Default::default(),
+                worker_modules: Default::default(),
+            };
+        assert!(content([a, b]) == content([a, b]));
+        // The order is the order of the chunk items, so a reorder must not compare equal.
+        assert!(content([a, b]) != content([b, a]));
+        Ok(Completion::new())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chunk_group_content_equality_is_order_sensitive() {
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        tt.run_once(async {
+            chunk_group_content_equality_operation()
+                .read_strongly_consistent()
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[turbo_tasks::value(transparent)]
+    struct ContentStep(turbo_tasks::State<u32>);
+
+    #[turbo_tasks::function(operation, root)]
+    fn content_step_operation() -> Vc<ContentStep> {
+        ContentStep(turbo_tasks::State::new(0)).cell()
+    }
+
+    #[turbo_tasks::value(transparent)]
+    struct TestModules(Vec<ResolvedVc<Box<dyn ChunkableModule>>>);
+
+    #[turbo_tasks::function(operation, root)]
+    async fn content_test_modules_operation() -> Result<Vc<TestModules>> {
+        Ok(Vc::cell(vec![
+            test_chunkable_module("a.js").await?,
+            test_chunkable_module("b.js").await?,
+        ]))
+    }
+
+    /// Step 1 and 2 produce the same content, step 3 reorders it.
+    #[turbo_tasks::function(operation, root)]
+    async fn content_by_step_operation(
+        step: ResolvedVc<ContentStep>,
+        modules: ResolvedVc<TestModules>,
+    ) -> Result<Vc<ChunkGroupContentInner>> {
+        let step = *step.await?.get();
+        let modules = modules.await?;
+        let (a, b) = (modules[0], modules[1]);
+        let async_modules = if step >= 3 { [b, a] } else { [a, b] };
+        Ok(ChunkGroupContentInner {
+            chunkable_items: vec![],
+            batch_groups: vec![],
+            async_modules: async_modules.into_iter().collect(),
+            collecting_modules: Default::default(),
+            worker_modules: Default::default(),
+        }
+        .cell())
+    }
+
+    static CONTENT_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    #[turbo_tasks::value]
+    struct ContentReadResult {
+        execution: usize,
+        first_async_module: ResolvedVc<Box<dyn ChunkableModule>>,
+    }
+
+    /// Stands in for the chunking of a chunk group: reads its content and counts executions.
+    #[turbo_tasks::function(operation, root)]
+    async fn read_content_operation(
+        content: OperationVc<ChunkGroupContentInner>,
+    ) -> Result<Vc<ContentReadResult>> {
+        let content = content.connect().await?;
+        Ok(ContentReadResult {
+            execution: CONTENT_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+            first_async_module: *content.async_modules.iter().next().unwrap(),
+        }
+        .cell())
+    }
+
+    /// A recomputed chunk group content that compares equal doesn't invalidate its readers, a
+    /// reordered one does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chunk_group_content_is_compared_on_update() {
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        tt.run_once(async {
+            let step_op = content_step_operation();
+            let step_vc = step_op.resolve().strongly_consistent().await?;
+            let step = step_op.read_strongly_consistent().await?;
+            step.set(1);
+            let modules_op = content_test_modules_operation();
+            let modules = modules_op.read_strongly_consistent().await?;
+            let modules_vc = modules_op.resolve().strongly_consistent().await?;
+            let content = content_by_step_operation(step_vc, modules_vc);
+            let read = read_content_operation(content);
+
+            let read1 = read.read_strongly_consistent().await?;
+            assert_eq!(read1.first_async_module, modules[0]);
+
+            // Recomputed, but equal: the reader isn't recomputed.
+            step.set(2);
+            let read2 = read.read_strongly_consistent().await?;
+            assert_eq!(read2.execution, read1.execution);
+
+            // Reordered: the reader is recomputed and sees the new order.
+            step.set(3);
+            let read3 = read.read_strongly_consistent().await?;
+            assert_ne!(read3.execution, read2.execution);
+            assert_eq!(read3.first_async_module, modules[1]);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
 
     async fn test_module(name: &str) -> Result<ResolvedVc<Box<dyn Module>>> {
         let root = VirtualFileSystem::new_with_name(rcstr!("chunk-group-test"))

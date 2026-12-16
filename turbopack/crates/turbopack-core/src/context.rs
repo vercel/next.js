@@ -47,7 +47,7 @@ impl ProcessResult {
         Ok(Vc::cell(match self {
             ProcessResult::Module(module) => Some(*module),
             ProcessResult::Unknown(source) => {
-                emit_unknown_module_type_error(**source).await?;
+                emit_unknown_module_type_error(**source, None).await?;
                 None
             }
             ProcessResult::Ignore => None,
@@ -71,8 +71,13 @@ pub trait AssetContext {
     #[turbo_tasks::function]
     fn resolve_options(self: Vc<Self>, origin_path: FileSystemPath) -> Vc<ResolveOptions>;
 
-    /// Resolves an request to an [ModuleResolveResult].
-    #[turbo_tasks::function]
+    /// Resolves a request to a [ModuleResolveResult].
+    ///
+    /// This is a plain function rather than a task: it would be keyed on `origin_path`, the
+    /// importing file, so it would create one task per import and deduplicate nothing, yet each one
+    /// would persist the full path. The tasks it calls (`resolve` and `process_resolve_result`)
+    /// cache the work.
+    #[turbo_tasks::plain_function]
     fn resolve_asset(
         self: Vc<Self>,
         origin_path: FileSystemPath,

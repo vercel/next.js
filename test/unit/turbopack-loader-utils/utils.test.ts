@@ -170,7 +170,7 @@ describe('webpack loader utils', () => {
         const input = Buffer.alloc(random() % 4096)
         for (let i = 0; i < input.length; i++) input[i] = random() >>> 24
         const actual = createHash(algorithm)
-        for (let offset = 0; offset < input.length; ) {
+        for (let offset = 0; offset < input.length;) {
           const end = Math.min(input.length, offset + 1 + (random() % 97))
           actual.update(input.subarray(offset, end))
           offset = end

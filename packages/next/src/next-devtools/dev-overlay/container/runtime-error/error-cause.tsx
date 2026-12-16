@@ -8,10 +8,10 @@ import type { ReadyErrorCause } from '../../utils/get-error-by-type'
 
 type ErrorCauseProps = {
   cause: ReadyErrorCause
-  dialogResizerRef: React.RefObject<HTMLDivElement | null>
+  isPossibleCause?: boolean
 }
 
-export function ErrorCause({ cause, dialogResizerRef }: ErrorCauseProps) {
+export function ErrorCause({ cause, isPossibleCause }: ErrorCauseProps) {
   const frames = React.use(cause.frames())
   const trimmedMessage = cause.error.message.trim()
 
@@ -29,7 +29,9 @@ export function ErrorCause({ cause, dialogResizerRef }: ErrorCauseProps) {
     <div data-nextjs-error-cause>
       <div className="error-cause-header">
         <span className="error-cause-label">
-          Caused by: {cause.error.name || 'Error'}
+          {isPossibleCause
+            ? 'Possible cause'
+            : `Caused by: ${cause.error.name || 'Error'}`}
         </span>
       </div>
       {trimmedMessage ? (
@@ -45,22 +47,12 @@ export function ErrorCause({ cause, dialogResizerRef }: ErrorCauseProps) {
         />
       )}
 
-      {frames.length > 0 && (
-        <ErrorOverlayCallStack
-          dialogResizerRef={dialogResizerRef}
-          frames={frames}
-        />
-      )}
+      {frames.length > 0 && <ErrorOverlayCallStack frames={frames} />}
 
-      {cause.cause && (
-        <ErrorCause cause={cause.cause} dialogResizerRef={dialogResizerRef} />
-      )}
+      {cause.cause && <ErrorCause cause={cause.cause} />}
 
       {'aggregateErrors' in cause && cause.aggregateErrors !== null && (
-        <ErrorAggregateErrors
-          errors={cause.aggregateErrors}
-          dialogResizerRef={dialogResizerRef}
-        />
+        <ErrorAggregateErrors errors={cause.aggregateErrors} />
       )}
     </div>
   )

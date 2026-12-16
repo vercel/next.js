@@ -2,7 +2,7 @@ use anyhow::Result;
 use bincode::{Decode, Encode};
 use bitfield::bitfield;
 use turbo_rcstr::RcStr;
-use turbo_tasks::{ResolvedVc, Vc};
+use turbo_tasks::{ResolvedVc, ShrinkToFit, Vc};
 
 use crate::{
     chunk::available_chunk_groups::AvailableChunkGroups,
@@ -20,6 +20,7 @@ bitfield! {
     pub struct AvailabilityFlags(u8);
     impl Debug;
     pub is_in_async_module, set_is_in_async_module: 0;
+    pub is_in_web_worker, set_is_in_web_worker: 1;
 }
 
 #[turbo_tasks::task_input]
@@ -82,7 +83,6 @@ impl AvailabilityInfo {
             return Ok(false);
         };
         let available_chunk_groups = available_chunk_groups.await?;
-        let chunk_group_info = module_graph.chunk_group_info().await?;
         let module = match item {
             ChunkableModuleOrBatch::Module(module) => ResolvedVc::upcast(module),
             // All modules of a batch have the same chunk groups, so the first one is
@@ -94,10 +94,13 @@ impl AvailabilityInfo {
             ChunkableModuleOrBatch::None(_) => return Ok(false),
         };
         let available = available_chunk_groups.chunk_groups(module_graph)?;
-        Ok(chunk_group_info
-            .module_chunk_groups
-            .await?
+        // A keyed read of the one module's chunk groups, so this neither depends on the whole
+        // `ChunkGroupInfo` nor on the chunk groups of other modules.
+        Ok(module_graph
+            .chunk_group_info()
+            .module_chunk_groups()
             .get(&module)
+            .await?
             .is_some_and(|groups| !groups.is_disjoint(available)))
     }
 
@@ -113,6 +116,20 @@ impl AvailabilityInfo {
 
     pub fn is_in_async_module(&self) -> bool {
         self.flags.is_in_async_module()
+    }
+
+    pub fn in_web_worker(self) -> Self {
+        let mut flags = self.flags;
+        flags.set_is_in_web_worker(true);
+        Self {
+            flags,
+            available_chunk_groups: self.available_chunk_groups,
+            entry_group: self.entry_group,
+        }
+    }
+
+    pub fn is_in_web_worker(&self) -> bool {
+        self.flags.is_in_web_worker()
     }
 
     pub fn with_entry_group(self, entry_group: ResolvedVc<Modules>) -> Self {
@@ -171,11 +188,14 @@ impl AvailabilityInfo {
         let available_chunk_groups = match self.available_chunk_groups {
             Some(available_chunk_groups) => {
                 let available_chunk_groups = available_chunk_groups.await?;
-                let canonical =
+                let mut canonical =
                     relevant.canonicalize(available_chunk_groups.chunk_groups(module_graph)?);
                 if canonical.is_zero() {
                     None
                 } else {
+                    // The set is stored as a task input, but the set operations in `canonicalize`
+                    // can leave leading and trailing zero blocks.
+                    canonical.shrink_to_fit();
                     Some(
                         AvailableChunkGroups::from_chunk_groups(*module_graph, canonical)
                             .to_resolved()
@@ -194,6 +214,24 @@ impl AvailabilityInfo {
                 None
             },
         })
+    }
+
+    /// Like [`AvailabilityInfo::ident`], but identifies the available modules instead of the
+    /// available chunk groups. See [`AvailableChunkGroups::modules_hash`].
+    pub async fn modules_ident(&self) -> Result<Option<RcStr>> {
+        Ok(
+            if let Some(available_chunk_groups) = self.available_chunk_groups {
+                Some(
+                    available_chunk_groups
+                        .modules_hash()
+                        .await?
+                        .to_string()
+                        .into(),
+                )
+            } else {
+                None
+            },
+        )
     }
 
     pub async fn ident(&self) -> Result<Option<RcStr>> {

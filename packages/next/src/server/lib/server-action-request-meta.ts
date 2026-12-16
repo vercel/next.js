@@ -12,7 +12,10 @@ export type ServerActionRequestMetadata = {
 }
 
 export function getServerActionRequestMetadata(
-  req: IncomingMessage | BaseNextRequest | NextRequest
+  req: Pick<
+    IncomingMessage | BaseNextRequest | NextRequest,
+    'headers' | 'method'
+  >
 ): ServerActionRequestMetadata {
   let actionId: string | null
   let contentType: string | null
@@ -36,8 +39,8 @@ export function getServerActionRequestMetadata(
   )
   const isFetchAction = Boolean(
     actionId !== undefined &&
-      typeof actionId === 'string' &&
-      req.method === 'POST'
+    typeof actionId === 'string' &&
+    req.method === 'POST'
   )
 
   const isPossibleServerAction = Boolean(

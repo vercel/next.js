@@ -3,14 +3,17 @@ import type {
   RequestInsightFetch,
   RequestInsightSpan,
 } from '../../../shared/request-insights'
+import { getFetchUrlPresentation } from './fetch-label'
 
 export type TraceItem = {
   id: string
   spanId?: string
   parentSpanId?: string
   spanType?: string
-  category: 'nextjs' | 'application'
+  category: RequestInsightSpan['category']
   label: string
+  attributeLabel?: string
+  fullLabel?: string
   startTime: number
   durationMs?: number
   status: 'ok' | 'error' | 'pending'
@@ -23,16 +26,56 @@ export type TraceRange = {
   durationMs: number
 }
 
+export function getTraceNavigationIndex(
+  currentIndex: number,
+  itemCount: number,
+  key: string
+): number | undefined {
+  if (itemCount <= 0) {
+    return undefined
+  }
+
+  const lastIndex = itemCount - 1
+  const safeCurrentIndex = Math.min(Math.max(currentIndex, 0), lastIndex)
+
+  switch (key) {
+    case 'ArrowDown':
+      return Math.min(safeCurrentIndex + 1, lastIndex)
+    case 'ArrowUp':
+      return Math.max(safeCurrentIndex - 1, 0)
+    case 'Home':
+      return 0
+    case 'End':
+      return lastIndex
+    default:
+      return undefined
+  }
+}
+
 type UnnestedTraceItem = Omit<TraceItem, 'depth'>
 
 const FETCH_SPAN_TYPE = 'AppRender.fetch'
+const LOAD_COMPONENTS_SPAN_TYPE = 'LoadComponents.loadComponents'
+const MIDDLEWARE_SPAN_TYPE = 'Middleware.execute'
+const ATTRIBUTE_LABEL_KEYS = [
+  'db.query.summary',
+  'http.route',
+  'db.operation.name',
+  'rpc.method',
+  'messaging.destination.name',
+  'gen_ai.request.model',
+  'code.function.name',
+  'graphql.operation.name',
+] as const
 const DEFAULT_VISIBLE_SPAN_TYPES = new Set([
   'BaseServer.handleRequest',
-  'Middleware.execute',
-  'NextNodeServer.matchRoute',
+  MIDDLEWARE_SPAN_TYPE,
   'DevBundlerService.ensurePage',
   'BaseServer.render',
-  'LoadComponents.loadComponents',
+  LOAD_COMPONENTS_SPAN_TYPE,
+  'LoadComponents.loadRouteModule',
+  'RouteModule.prepare',
+  'AppRouteRouteModule.loadUserland',
   'AppRender.prepareAppPageResponse',
   'AppRender.initializeRender',
   'AppRender.getBodyResult',
@@ -45,6 +88,9 @@ const DEFAULT_VISIBLE_SPAN_TYPES = new Set([
   'AppRender.instantInsights',
   'AppRender.instantInsights.prepareValidation',
   'AppRender.instantInsights.runValidation',
+  'AppRender.instantInsights.warmup',
+  'AppRender.instantInsights.staticShell',
+  'AppRender.instantInsights.validate',
   FETCH_SPAN_TYPE,
   'NextNodeServer.waitForFirstResponseChunk',
   'NextNodeServer.startResponse',
@@ -73,7 +119,8 @@ const SPAN_WORD_CASE: Record<string, string> = {
 
 export function getTraceItems(
   request: RequestInsight,
-  verbose: boolean
+  verbose: boolean,
+  currentOrigin?: string
 ): TraceItem[] {
   const fetchSpansByIndex = new Map<number, RequestInsightSpan>()
 
@@ -107,7 +154,7 @@ export function getTraceItems(
   request.fetches.forEach((fetch, index) => {
     const matchingSpan =
       fetch.index === undefined ? undefined : fetchSpansByIndex.get(fetch.index)
-    const item = getFetchTraceItem(fetch, index, matchingSpan)
+    const item = getFetchTraceItem(fetch, index, matchingSpan, currentOrigin)
     if (item) {
       items.push(item)
     }
@@ -158,8 +205,9 @@ function getSpanTraceItem(
     spanId: span.spanId,
     parentSpanId: span.parentSpanId,
     spanType: typeof type === 'string' ? type : undefined,
-    category: getSpanCategory(span),
+    category: span.category,
     label: getSpanLabel(span),
+    attributeLabel: getSpanAttributeLabel(span),
     startTime: span.startTime,
     durationMs: span.durationMs,
     status: span.status ?? 'pending',
@@ -170,20 +218,25 @@ function getSpanTraceItem(
 function getFetchTraceItem(
   fetch: RequestInsightFetch,
   index: number,
-  matchingSpan: RequestInsightSpan | undefined
+  matchingSpan: RequestInsightSpan | undefined,
+  currentOrigin: string | undefined
 ): UnnestedTraceItem | null {
   const startTime = fetch.startTime ?? matchingSpan?.startTime
   if (startTime === undefined) {
     return null
   }
 
+  const method = fetch.method ?? 'GET'
+  const url = getFetchUrlPresentation(fetch.url, currentOrigin)
+
   return {
     id: `fetch:${matchingSpan?.spanId ?? fetch.index ?? index}:${startTime}`,
     spanId: matchingSpan?.spanId,
     parentSpanId: matchingSpan?.parentSpanId,
     spanType: FETCH_SPAN_TYPE,
-    category: matchingSpan ? getSpanCategory(matchingSpan) : 'application',
-    label: `${fetch.method ?? 'GET'} ${getUrlPath(fetch.url)}`,
+    category: matchingSpan?.category ?? 'application',
+    label: `${method} ${url.path}${currentOrigin ? ` · ${url.originLabel}` : ''}`,
+    fullLabel: `${method} ${url.fullUrl}`,
     startTime,
     durationMs: fetch.durationMs ?? matchingSpan?.durationMs,
     status:
@@ -325,22 +378,43 @@ function getFetchIndex(span: RequestInsightSpan): number | undefined {
   return typeof index === 'number' ? index : undefined
 }
 
-function getSpanCategory(span: RequestInsightSpan): 'nextjs' | 'application' {
-  const category = span.attributes?.['next.span_category']
-  if (category === 'nextjs' || category === 'application') {
-    return category
+function getSpanAttributeLabel(span: RequestInsightSpan): string | undefined {
+  if (span.category !== 'opentelemetry') {
+    return undefined
   }
 
-  if (span.attributes?.['next.span_type'] === FETCH_SPAN_TYPE) {
-    return 'application'
+  const flag = getNormalizedStringAttribute(span, 'feature_flag.key')
+  if (flag) {
+    const variant = getNormalizedStringAttribute(
+      span,
+      'feature_flag.result.variant'
+    )
+    return variant ? `${flag} = ${variant}` : flag
   }
 
-  return typeof span.attributes?.['next.span_type'] === 'string'
-    ? 'nextjs'
-    : 'application'
+  for (const key of ATTRIBUTE_LABEL_KEYS) {
+    const value = getNormalizedStringAttribute(span, key)
+    if (value) {
+      return value
+    }
+  }
+  return undefined
+}
+
+function getNormalizedStringAttribute(
+  span: RequestInsightSpan,
+  key: string
+): string | undefined {
+  const value = span.attributes?.[key]
+  return typeof value === 'string'
+    ? value.replace(/\s+/g, ' ').trim() || undefined
+    : undefined
 }
 
 function getSpanLabel(span: RequestInsightSpan): string {
+  // SDK span names are free-form, not Next.js span identifiers.
+  if (span.category === 'opentelemetry') return span.name
+
   const explicitName = span.attributes?.['next.span_name']
   const name =
     typeof explicitName === 'string' && explicitName.trim().length > 0
@@ -349,6 +423,17 @@ function getSpanLabel(span: RequestInsightSpan): string {
   const displayName = name
     .replace(FIZZ_WORD, 'HTML')
     .replace(FLIGHT_WORD, 'RSC')
+
+  if (span.attributes?.['next.span_type'] === LOAD_COMPONENTS_SPAN_TYPE) {
+    return 'load code'
+  }
+
+  if (span.attributes?.['next.span_type'] === MIDDLEWARE_SPAN_TYPE) {
+    const method = span.attributes['http.method']
+    return typeof method === 'string' && method.length > 0
+      ? `proxy ${method}`
+      : displayName.replace(/^middleware\b/i, 'proxy')
+  }
 
   if (displayName === 'resolve segment modules') {
     return 'resolve segment'
@@ -383,17 +468,4 @@ function getSpanLabel(span: RequestInsightSpan): string {
   }
 
   return words.join(' ')
-}
-
-function getUrlPath(url: string | undefined): string {
-  if (!url) {
-    return 'Unknown URL'
-  }
-
-  try {
-    const parsedUrl = new URL(url, 'http://localhost')
-    return `${parsedUrl.pathname}${parsedUrl.search}`
-  } catch {
-    return url
-  }
 }

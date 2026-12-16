@@ -6,14 +6,15 @@ use turbopack_core::{
     chunk::ChunkingContext,
     code_builder::{Code, CodeBuilder},
     output::OutputAsset,
-    source_map::{GenerateSourceMap, SourceMapAsset},
+    source_map::{GenerateSourceMap, SourceMapAsset, SourceMapType},
     version::{MergeableVersionedContent, Version, VersionedContent, VersionedContentMerger},
 };
 use turbopack_ecmascript::{
     chunk::{
-        ChunkMinification, EcmascriptChunkContent, EcmascriptChunkContentEntries,
+        EcmascriptChunkContent, EcmascriptChunkContentEntries, chunk_item_minify_options,
         strict_chunk_wrapper, strict_factory_mode, write_module_factories,
     },
+    emit_options::EcmascriptEmitOptions,
     hmr::{
         EcmascriptHmrChunkContent, merger::EcmascriptChunkContentMerger,
         version::EcmascriptChunkVersion,
@@ -54,12 +55,13 @@ impl EcmascriptNodeChunkContent {
 impl EcmascriptNodeChunkContent {
     #[turbo_tasks::function]
     async fn code(&self) -> Result<Vc<Code>> {
-        let source_maps = *self
-            .chunking_context
-            .reference_chunk_source_maps(*ResolvedVc::upcast(self.chunk))
-            .await?;
-
-        let mut code = CodeBuilder::new(true, *self.chunking_context.debug_ids_enabled().await?);
+        let mut code = CodeBuilder::new(
+            *self.chunking_context.debug_ids_enabled().await?,
+            *self
+                .chunking_context
+                .source_map_generation_options()
+                .await?,
+        );
         let supports_arrow_functions = *self
             .chunking_context
             .environment()
@@ -67,10 +69,16 @@ impl EcmascriptNodeChunkContent {
             .supports_arrow_functions()
             .await?;
         let content = self.content.await?;
-        let minification =
-            ChunkMinification::for_chunking_context(Vc::upcast(*self.chunking_context)).await?;
+        let emit_source_maps = self
+            .chunking_context
+            .emitted_source_map_type()
+            .await?
+            .is_some();
+        let minify = chunk_item_minify_options(Vc::upcast(*self.chunking_context))
+            .await?
+            .map(|options| *options);
         let chunk_items = content
-            .chunk_item_code_module_ids_and_paths(minification, source_maps)
+            .chunk_item_code_module_ids_and_paths(minify, emit_source_maps)
             .await?;
         let strict_factory_mode = strict_factory_mode(&chunk_items, supports_arrow_functions);
         let strict_chunk_wrapper =
@@ -92,17 +100,15 @@ impl EcmascriptNodeChunkContent {
             code += suffix;
         }
 
-        let code = minification.finish_chunk(code.build(), source_maps)?;
-
-        Ok(code.cell())
+        Ok(code.build().cell())
     }
 }
 
 #[turbo_tasks::value_impl]
 impl GenerateSourceMap for EcmascriptNodeChunkContent {
     #[turbo_tasks::function]
-    fn generate_source_map(self: Vc<Self>) -> Vc<FileContent> {
-        self.code().generate_source_map()
+    fn generate_source_map(self: Vc<Self>, ty: SourceMapType) -> Vc<FileContent> {
+        self.code().generate_source_map(ty)
     }
 }
 
@@ -114,7 +120,10 @@ impl VersionedContent for EcmascriptNodeChunkContent {
         Ok(AssetContent::file(
             FileContent::Content(File::from(
                 self.code()
-                    .to_rope_with_magic_comments(|| *this.source_map)
+                    .to_rope_with_magic_comments(
+                        *this.chunking_context.emitted_source_map_type().await?,
+                        || *this.source_map,
+                    )
                     .await?,
             ))
             .cell(),
@@ -136,11 +145,13 @@ impl EcmascriptHmrChunkContent for EcmascriptNodeChunkContent {
 
     #[turbo_tasks::function]
     async fn ecmascript_chunk_version(&self) -> Result<Vc<EcmascriptChunkVersion>> {
+        let emit_options =
+            EcmascriptEmitOptions::get_vc_or_default(Vc::upcast(*self.chunking_context)).await?;
         Ok(EcmascriptChunkVersion::new(
             self.chunking_context.output_root().owned().await?,
             self.chunk.path().owned().await?,
             *self.content,
-            *self.chunking_context.minify_type().await?,
+            emit_options,
         ))
     }
 }

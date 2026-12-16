@@ -12,6 +12,120 @@ const cwd = process.cwd()
 const dryRun = process.argv.includes('--dry-run')
 const maxPublishAttempts = 4
 const publishRetryDelaySeconds = 15
+// npm's metadata can lag a few minutes behind a publish, so pnpm may not see
+// a package published by an earlier attempt yet. Wait longer before retrying
+// the workspace publish to give it time to catch up.
+const workspacePublishRetryDelaySeconds = 60
+// Lets tests (test/unit/publish-release.test.ts) skip the retry delays.
+const retryDelayOverrideMs =
+  process.env.__NEXT_PUBLISH_RETRY_DELAY_MS !== undefined
+    ? Number(process.env.__NEXT_PUBLISH_RETRY_DELAY_MS)
+    : undefined
+
+// npm rejects publishing a version that already exists with one of these
+// messages. The 409 "staged" variant is returned for a version that was
+// accepted but is not (yet) visible in the registry metadata.
+const alreadyPublishedErrors = [
+  'cannot publish over the previously published versions',
+  'cannot publish over previously staged version',
+]
+
+/**
+ * pnpm prints publish errors in a box and wraps them, splitting the messages
+ * above across lines, e.g.:
+ *
+ *   × Failed to publish package @next/swc-darwin-x64@16.5.0-rc.3 (status 403
+ *   │ Forbidden): {"success":false,"error":"You cannot publish over the
+ *   │ previously published versions: 16.5.0-rc.3."}
+ *
+ * Remove ANSI escapes and the box characters, collapse whitespace and
+ * lowercase the output so the messages can be matched wherever it wraps.
+ *
+ * @param {string} output
+ */
+const normalizePublishOutput = (output) =>
+  output
+    // eslint-disable-next-line no-control-regex -- strips ANSI color escapes
+    .replace(/\u001b\[[0-9;]*m/g, '')
+    .replace(/[│×]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+
+/**
+ * @param {string} output
+ */
+const isAlreadyPublishedOutput = (output) => {
+  const normalizedOutput = normalizePublishOutput(output)
+  return alreadyPublishedErrors.some((message) =>
+    normalizedOutput.includes(message)
+  )
+}
+
+/**
+ * Returns the packages that a failed `pnpm publish` reported as already
+ * published or staged at `version`. pnpm reports each failure as
+ * "Failed to publish package <name>@<version> (status ...): <npm error>".
+ *
+ * @param {string} output
+ * @param {string} version
+ * @returns {string[]}
+ */
+const findAlreadyPublishedPackages = (output, version) => {
+  const packageNames = []
+  const failures = normalizePublishOutput(output)
+    .split('failed to publish package ')
+    .slice(1)
+  for (const failure of failures) {
+    const match = /^(\S+)@(\S+) \(status /.exec(failure)
+    if (
+      match !== null &&
+      match[2] === version.toLowerCase() &&
+      alreadyPublishedErrors.some((message) => failure.includes(message))
+    ) {
+      packageNames.push(match[1])
+    }
+  }
+  return packageNames
+}
+
+const publishSummaryPath = path.join(cwd, 'pnpm-publish-summary.json')
+
+/**
+ * `pnpm publish --report-summary` overwrites `pnpm-publish-summary.json` on
+ * every successful invocation, and doesn't write it at all when an invocation
+ * fails, even if some packages were published before the failure. Collect
+ * the packages from the summary and from pnpm's "Published package" output,
+ * and write a summary listing everything this run published.
+ *
+ * @param {Map<string, { name: string, version: string }>} publishedPackages
+ * @param {string} output
+ */
+const mergePublishSummary = async (publishedPackages, output) => {
+  const publishedPattern = /published package (\S+)@(\S+)/g
+  for (const [, name, version] of normalizePublishOutput(output).matchAll(
+    publishedPattern
+  )) {
+    publishedPackages.set(`${name}@${version}`, { name, version })
+  }
+  try {
+    const summary = JSON.parse(await fs.readFile(publishSummaryPath, 'utf-8'))
+    for (const pkg of summary.publishedPackages ?? []) {
+      publishedPackages.set(`${pkg.name}@${pkg.version}`, pkg)
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.warn('Failed to read pnpm publish summary', error)
+    }
+  }
+  await fs.writeFile(
+    publishSummaryPath,
+    JSON.stringify(
+      { publishedPackages: [...publishedPackages.values()] },
+      null,
+      2
+    )
+  )
+}
 
 ;(async function () {
   if (dryRun) {
@@ -56,7 +170,14 @@ const publishRetryDelaySeconds = 15
 
   console.log(`Publishing as "${npmDistTag}" dist tag...`)
 
-  const publish = async (label, args, attempt = 1) => {
+  /**
+   * Runs `pnpm <args>`, streaming its output and capturing it for inspection.
+   *
+   * @param {string[]} args
+   * @returns {Promise<{ error: unknown, output: string }>} `error` is
+   *   `undefined` when the command succeeded.
+   */
+  const runPnpm = async (args) => {
     let output = ''
     try {
       await publishSema.acquire()
@@ -67,33 +188,120 @@ const publishRetryDelaySeconds = 15
       }
       child.stdout?.on('data', handleData('stdout'))
       child.stderr?.on('data', handleData('stderr'))
-      // Return here to avoid retry logic
-      return await child
-    } catch (err) {
-      console.error(
-        `Failed to publish ${label} (attempt ${attempt} of ${maxPublishAttempts})`,
-        err
-      )
-
-      if (
-        output.includes('cannot publish over the previously published versions')
-      ) {
-        console.error('Ignoring already published error', label)
-        return
-      }
-
-      if (attempt >= maxPublishAttempts) {
-        throw err
-      }
+      await child
+      return { error: undefined, output }
+    } catch (error) {
+      return { error, output }
     } finally {
       publishSema.release()
     }
-    // Recursive call need to be outside of the publishSema
-    console.log(`retrying ${label} in ${publishRetryDelaySeconds}s`)
-    await new Promise((resolve) =>
-      setTimeout(resolve, publishRetryDelaySeconds * 1000)
+  }
+
+  /** @param {number} seconds */
+  const sleep = (seconds) =>
+    new Promise((resolve) =>
+      setTimeout(resolve, retryDelayOverrideMs ?? seconds * 1000)
     )
-    await publish(label, args, attempt + 1)
+
+  /**
+   * Publishes a single package, retrying failures. "Version already exists"
+   * errors are treated as success, so a re-run skips packages that an earlier
+   * run already published or staged.
+   *
+   * @param {string} label
+   * @param {string[]} args
+   */
+  const publish = async (label, args) => {
+    for (let attempt = 1; ; attempt++) {
+      const { error, output } = await runPnpm(args)
+      if (error === undefined) {
+        return
+      }
+      console.error(
+        `Failed to publish ${label} (attempt ${attempt} of ${maxPublishAttempts})`,
+        error
+      )
+      if (isAlreadyPublishedOutput(output)) {
+        console.error('Ignoring already published error', label)
+        return
+      }
+      if (attempt >= maxPublishAttempts) {
+        throw error
+      }
+      console.log(`retrying ${label} in ${publishRetryDelaySeconds}s`)
+      await sleep(publishRetryDelaySeconds)
+    }
+  }
+
+  /**
+   * Publishes all public packages under `./packages` with
+   * `pnpm publish --recursive`, which keeps the topological publish order.
+   *
+   * pnpm skips packages whose version it finds on the registry, but npm's
+   * metadata can lag behind a publish, and a staged version may not show up
+   * at all. pnpm then publishes the package again, npm rejects it as already
+   * published/staged, and `--recursive` stops at that package. In that case
+   * the package is excluded and the publish re-run right away, without
+   * counting as a failed attempt. Any other failure is retried after a delay,
+   * up to `maxPublishAttempts` times.
+   */
+  const publishWorkspace = async () => {
+    /** @type {Set<string>} */
+    const excludedPackages = new Set()
+    /** @type {Map<string, { name: string, version: string }>} */
+    const publishedPackages = new Map()
+    // Start from a clean summary so only packages published by this run are
+    // reported.
+    await fs.rm(publishSummaryPath, { force: true })
+
+    for (let attempt = 1; ;) {
+      const { error, output } = await runPnpm([
+        '--filter',
+        './packages/**',
+        ...[...excludedPackages].flatMap((name) => ['--filter', `!${name}`]),
+        'publish',
+        '--recursive',
+        '--access',
+        'public',
+        '--no-git-checks',
+        '--ignore-scripts',
+        '--report-summary',
+        '--tag',
+        npmDistTag,
+        ...(dryRun ? ['--dry-run'] : []),
+      ])
+      await mergePublishSummary(publishedPackages, output)
+      if (error === undefined) {
+        return
+      }
+
+      // Only exclude packages that weren't excluded yet, so this can't loop
+      // forever.
+      const alreadyPublishedPackages = findAlreadyPublishedPackages(
+        output,
+        version
+      ).filter((name) => !excludedPackages.has(name))
+      if (alreadyPublishedPackages.length > 0) {
+        for (const name of alreadyPublishedPackages) {
+          console.log(
+            `Skipping ${name}@${version}: already published or staged`
+          )
+          excludedPackages.add(name)
+        }
+        continue
+      }
+
+      console.error(
+        `Failed to publish workspace (attempt ${attempt} of ${maxPublishAttempts})`,
+        error
+      )
+      if (attempt >= maxPublishAttempts) {
+        throw error
+      }
+      attempt++
+      console.log(`retrying workspace in ${workspacePublishRetryDelaySeconds}s`)
+      await sleep(workspacePublishRetryDelaySeconds)
+    }
   }
 
   // Copy binaries to package folders, update version, and publish
@@ -101,6 +309,22 @@ const publishRetryDelaySeconds = 15
   const platforms = (await fs.readdir(nativePackagesDir)).filter(
     (name) => !name.startsWith('.')
   )
+  /**
+   * @type {{
+   *   binaryName: string
+   *   goArch: Record<string, string>
+   *   targets: Array<{ os: string; arch: string }>
+   * } | null}
+   */
+  const switchyardTargets =
+    platforms.length > 0
+      ? JSON.parse(
+          await fs.readFile(
+            path.join(cwd, 'packages/next/src/server/switchyard/targets.json'),
+            { encoding: 'utf-8' }
+          )
+        )
+      : null
 
   const nativeResults = await Promise.allSettled(
     platforms.map(async (platform) => {
@@ -118,6 +342,42 @@ const publishRetryDelaySeconds = 15
           return
         }
         throw error
+      }
+
+      if (switchyardTargets) {
+        const [os, arch] = platform.split('-')
+        const goarch = switchyardTargets.goArch[arch]
+        const hasSwitchyard =
+          goarch &&
+          switchyardTargets.targets.some(
+            (target) => target.os === os && target.arch === goarch
+          )
+        if (hasSwitchyard) {
+          const switchyardBinaryName = switchyardTargets.binaryName
+            .replace('{os}', os)
+            .replace('{arch}', goarch)
+          const destPath = path.join(
+            nativePackagesDir,
+            platform,
+            switchyardBinaryName
+          )
+          try {
+            await fs.cp(
+              path.join(cwd, 'packages/next-swc/native', switchyardBinaryName),
+              destPath
+            )
+            // GitHub Actions artifact zip extraction strips Unix executable bits.
+            await fs.chmod(destPath, 0o755)
+          } catch (error) {
+            if (dryRun) {
+              console.warn(
+                `Binary ${switchyardBinaryName} not found, but ignoring due to dry run`
+              )
+            } else {
+              throw error
+            }
+          }
+        }
       }
 
       const pkgDir = path.join(nativePackagesDir, platform)
@@ -277,20 +537,7 @@ const publishRetryDelaySeconds = 15
     }
   }
 
-  await publish('workspace', [
-    '--filter',
-    './packages/**',
-    'publish',
-    '--recursive',
-    '--access',
-    'public',
-    '--no-git-checks',
-    '--ignore-scripts',
-    '--report-summary',
-    '--tag',
-    npmDistTag,
-    ...(dryRun ? ['--dry-run'] : []),
-  ])
+  await publishWorkspace()
 })().catch((err) => {
   console.error(err)
   process.exit(1)

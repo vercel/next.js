@@ -1287,6 +1287,8 @@ export function upgradeToPendingSegment(
   stage: AppStage,
   completeness: Completeness
 ): PendingSegmentCacheEntry {
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   const pendingEntry: PendingSegmentCacheEntry = emptyEntry as any
   pendingEntry.status = EntryStatus.Pending
   pendingEntry.stage = stage
@@ -1547,6 +1549,8 @@ export function fulfillRouteCacheEntry(
   supportsPerSegmentPrefetching: boolean
 ): FulfilledRouteCacheEntry {
   const tree = root.tree
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   const fulfilledEntry: FulfilledRouteCacheEntry = entry as any
   fulfilledEntry.status = EntryStatus.Fulfilled
   fulfilledEntry.root = createRootRouteTree(
@@ -1623,6 +1627,8 @@ function fulfillSegmentCacheEntry(
   stage: AppStage,
   completeness: Completeness
 ): FulfilledSegmentCacheEntry {
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   const fulfilledEntry: FulfilledSegmentCacheEntry = segmentCacheEntry as any
   fulfilledEntry.status = EntryStatus.Fulfilled
   fulfilledEntry.rsc = rsc
@@ -1656,6 +1662,8 @@ function rejectRouteCacheEntry(
   entry: PendingRouteCacheEntry,
   staleAt: number
 ): void {
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   const rejectedEntry: RejectedRouteCacheEntry = entry as any
   rejectedEntry.status = EntryStatus.Rejected
   rejectedEntry.staleAt = staleAt
@@ -1666,6 +1674,8 @@ function rejectSegmentCacheEntry(
   entry: PendingSegmentCacheEntry,
   staleAt: number
 ): void {
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   const rejectedEntry: RejectedSegmentCacheEntry = entry as any
   rejectedEntry.status = EntryStatus.Rejected
   rejectedEntry.staleAt = staleAt
@@ -1848,7 +1858,11 @@ export async function fetchRouteOnCacheMiss(
   }
 
   try {
-    const url = new URL(pathname + search, location.origin)
+    // The origin is prepended as a string. `new URL(pathname + search, origin)`
+    // would treat the pathname as a relative reference, and one that starts
+    // with `//` is scheme-relative: it names another host, not a path with a
+    // repeated slash.
+    const url = new URL(location.origin + pathname + search)
     let response
     let urlAfterRedirects
     if (isOutputExportMode) {
@@ -2197,7 +2211,10 @@ async function fetchAndWritePerSegmentPrefetchResponse(
   // are usually the same, but the canonical URL will be different if the route
   // tree response was redirected. To avoid an extra waterfall on every segment
   // request, we pass the redirected URL instead of the original one.
-  const url = new URL(route.canonicalUrl, location.origin)
+  //
+  // The origin is prepended as a string so that a canonical URL that starts
+  // with `//` stays a path; see fetchRouteOnCacheMiss.
+  const url = new URL(location.origin + route.canonicalUrl)
   const nextUrl = routeKey.nextUrl
 
   let normalizedRequestKey: SegmentRequestKey
@@ -2607,7 +2624,9 @@ export async function fetchSegmentPrefetchesUsingRuntimeRequest(
   spawnedEntries: Map<SegmentRequestKey, PendingSegmentCacheEntry>
 ): Promise<PrefetchSubtaskResult<null> | null> {
   const key = task.key
-  const url = new URL(route.canonicalUrl, location.origin)
+  // The origin is prepended as a string so that a canonical URL that starts
+  // with `//` stays a path; see fetchRouteOnCacheMiss.
+  const url = new URL(location.origin + route.canonicalUrl)
   const nextUrl = key.nextUrl
 
   // When the request tree was derived from a predicted route entry, pass the
@@ -2717,10 +2736,7 @@ export async function fetchSegmentPrefetchesUsingRuntimeRequest(
       // need to buffer them. Use the incremental version to allow data to be
       // processed as it arrives. We only keep their bytes with Cached
       // Navigations.
-      if (
-        process.env.__NEXT_CACHE_COMPONENTS &&
-        process.env.__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS
-      ) {
+      if (process.env.__NEXT_CACHE_COMPONENTS) {
         responseChunks = []
       }
       const prefetchStream = createIncrementalPrefetchResponseStream(
@@ -3939,11 +3955,7 @@ export async function bufferAndWriteNavigationResponse(
         undefined
       )
     }
-  } else if (
-    process.env.__NEXT_CACHE_COMPONENTS &&
-    process.env.__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS &&
-    !isResponsePartial
-  ) {
+  } else if (process.env.__NEXT_CACHE_COMPONENTS && !isResponsePartial) {
     prefetchResponse = response
     isPartial = false
     staleAt = await resolveStaleAt(now, response.s)

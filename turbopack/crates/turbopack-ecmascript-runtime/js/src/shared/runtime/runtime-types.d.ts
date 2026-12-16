@@ -54,10 +54,17 @@ type GetChunkRelativeURL = (
   basePath?: string
 ) => ChunkUrl
 
+/**
+ * The paths of the JS chunks whose module factories are installed in this
+ * runtime, in registration order.
+ */
+type GetLoadedJsChunkPaths = () => ChunkPath[]
+
 type CommonJsRequire = (moduleId: ModuleId) => Exports
 type RuntimeRequire = (request: string) => Exports
 type ModuleContextFactory = (
-  map: ModuleContextMap | ModuleContextIds
+  ids: ModuleContextIds,
+  mode?: ModuleContextMode
 ) => ModuleContext
 type EsmImport = (
   moduleId: ModuleId,
@@ -171,6 +178,7 @@ interface TurbopackBaseContext<M> {
   l: LoadChunk
   L: LoadChunkByUrl
   h: GetChunkRelativeURL
+  G: GetLoadedJsChunkPaths
   w: string
   P: ResolveAbsolutePath
   F: ResolveFileUrl

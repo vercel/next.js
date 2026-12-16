@@ -237,6 +237,8 @@ export function createWebpackAliases({
         }),
 
     // disable typechecker, webpack5 allows aliases to be set to false to create a no-op module
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     'private-next-empty-module': false as any,
 
     [DOT_NEXT_ALIAS]: distDir,
@@ -385,10 +387,12 @@ type ReactAliases = {
   // Edge Runtime does not use next-server runtime.
   // This means we rely on rewritten import sources in compiled React.
   // We need to alias those rewritten import sources.
-  [K in
-    | `next/dist/compiled/react${BundledReactChannel}$`
-    | `next/dist/compiled/react${BundledReactChannel}/${ReactEntrypoint}$`
-    | `next/dist/compiled/react-dom${BundledReactChannel}$`]?: string
+  [
+    K in
+      | `next/dist/compiled/react${BundledReactChannel}$`
+      | `next/dist/compiled/react${BundledReactChannel}/${ReactEntrypoint}$`
+      | `next/dist/compiled/react-dom${BundledReactChannel}$`
+  ]?: string
 }
 
 export function createVendoredReactAliases(
@@ -602,27 +606,20 @@ export function createVendoredReactAliases(
 export function getOptimizedModuleAliases(): CompilerAliases {
   return {
     unfetch: require.resolve('next/dist/build/polyfills/fetch/index.js'),
-    'isomorphic-unfetch': require.resolve(
-      'next/dist/build/polyfills/fetch/index.js'
-    ),
-    'whatwg-fetch': require.resolve(
-      'next/dist/build/polyfills/fetch/whatwg-fetch.js'
-    ),
-    'object-assign': require.resolve(
-      'next/dist/build/polyfills/object-assign.js'
-    ),
-    'object.assign/auto': require.resolve(
-      'next/dist/build/polyfills/object.assign/auto.js'
-    ),
-    'object.assign/implementation': require.resolve(
-      'next/dist/build/polyfills/object.assign/implementation.js'
-    ),
-    'object.assign/polyfill': require.resolve(
-      'next/dist/build/polyfills/object.assign/polyfill.js'
-    ),
-    'object.assign/shim': require.resolve(
-      'next/dist/build/polyfills/object.assign/shim.js'
-    ),
+    'isomorphic-unfetch':
+      require.resolve('next/dist/build/polyfills/fetch/index.js'),
+    'whatwg-fetch':
+      require.resolve('next/dist/build/polyfills/fetch/whatwg-fetch.js'),
+    'object-assign':
+      require.resolve('next/dist/build/polyfills/object-assign.js'),
+    'object.assign/auto':
+      require.resolve('next/dist/build/polyfills/object.assign/auto.js'),
+    'object.assign/implementation':
+      require.resolve('next/dist/build/polyfills/object.assign/implementation.js'),
+    'object.assign/polyfill':
+      require.resolve('next/dist/build/polyfills/object.assign/polyfill.js'),
+    'object.assign/shim':
+      require.resolve('next/dist/build/polyfills/object.assign/shim.js'),
     url: require.resolve('next/dist/compiled/native-url'),
   }
 }
