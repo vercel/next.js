@@ -1,0 +1,3 @@
+.unused {
+  --css-module-pruning-unused: 1;
+}

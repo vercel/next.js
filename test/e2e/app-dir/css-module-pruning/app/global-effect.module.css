@@ -1,0 +1,5 @@
+@property --css-module-pruning-global {
+  syntax: '<color>';
+  inherits: false;
+  initial-value: red;
+}
