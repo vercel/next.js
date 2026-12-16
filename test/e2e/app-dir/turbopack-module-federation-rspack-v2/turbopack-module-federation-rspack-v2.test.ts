@@ -78,7 +78,7 @@ async function buildRspack(
 }
 
 describeTurbopack('Turbopack host and Rspack v2 remote', () => {
-  const { next } = nextTestSetup({
+  const { next, isNextDev } = nextTestSetup({
     files: join(__dirname, '../turbopack-module-federation-webpack-remote'),
     dependencies: rspackDependencies,
     skipStart: true,
@@ -88,6 +88,17 @@ describeTurbopack('Turbopack host and Rspack v2 remote', () => {
   let remoteOrigin: string
   let remoteOutput: string
   let sharedPackage: string
+
+  function rejectedRemoteEntry(runtime: 'nodejs' | 'edge') {
+    const pathname = `/server-federation-${runtime}`
+    return {
+      pathname,
+      file: `app${pathname}/route.js`,
+      source: `import { message } from 'catalog/message'
+        export const runtime = '${runtime}'
+        export function GET() { return new Response(message) }`,
+    }
+  }
 
   beforeAll(async () => {
     const port = await findPort()
@@ -126,6 +137,20 @@ describeTurbopack('Turbopack host and Rspack v2 remote', () => {
     remoteServer = await startStaticServer(remoteOutput, undefined, port)
     process.env.MF_REMOTE_ORIGIN = remoteOrigin
     process.env.NEXT_PUBLIC_MF_REMOTE_ORIGIN = remoteOrigin
+    await next.patchFile(
+      'node_modules/shared-value/package.json',
+      JSON.stringify({ name: 'shared-value', version: '1.2.0', main: 'index.js' })
+    )
+    await next.patchFile(
+      'node_modules/shared-value/index.js',
+      'exports.value = "Turbopack host sharing"'
+    )
+    if (isNextDev) {
+      for (const runtime of ['nodejs', 'edge'] as const) {
+        const { file, source } = rejectedRemoteEntry(runtime)
+        await next.patchFile(file, source)
+      }
+    }
     await next.start()
   })
 
@@ -226,20 +251,25 @@ export { remoteShared }
   })
 
   it('rejects imports in Node and Edge server code', async () => {
-    expect((await next.fetch('/server-import')).status).toBe(500)
-    await retry(() => {
-      expect(next.cliOutput).toContain(
-        'External script loading is only supported in browser client code'
-      )
-    })
-
-    const outputBeforeEdge = next.cliOutput.length
-    expect((await next.fetch('/edge-import')).status).toBe(500)
-    await retry(() => {
-      expect(next.cliOutput.slice(outputBeforeEdge)).toContain(
-        'Failed to load federated module catalog/message:'
-      )
-    })
+    const diagnostic =
+      'Module Federation remotes are only supported in browser client code'
+    for (const runtime of ['nodejs', 'edge'] as const) {
+      const { pathname, file, source } = rejectedRemoteEntry(runtime)
+      if (isNextDev) {
+        const outputStart = next.cliOutput.length
+        expect((await next.fetch(pathname)).status).toBe(500)
+        await retry(() => {
+          expect(next.cliOutput.slice(outputStart)).toContain(diagnostic)
+        })
+      } else {
+        await next.patchFile(file, source, async () => {
+          await next.stop()
+          const build = await next.build()
+          expect(build.exitCode).not.toBe(0)
+          expect(build.cliOutput).toContain(diagnostic)
+        })
+      }
+    }
   })
 })
 
