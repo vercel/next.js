@@ -99,6 +99,13 @@ const BROWSER_TIMEOUT_MS = 20_000
 
 const NOT_CHECKED_SHOWN = 8
 
+// The docs that ship with the installed version, which an agent can read
+// offline. Each next step names the page it comes from.
+const DOCS = 'node_modules/next/dist/docs/app'
+const BROWSER_DOC = `${DOCS}/guides/ai-agents/index.md`
+const INSTANT_DOC = `${DOCS}/guides/testing/playwright.md`
+const BUILD_DOC = `${DOCS}/api-reference/cli/next.md`
+
 const BUILD_REMINDER =
   'next check renders routes in development. next build compiles for production, type-checks and prerenders every route: run it once, when all your changes are done, not after each check.'
 
@@ -884,12 +891,12 @@ function printResult(result: CheckResult, command: string) {
   if (!result.ok) return
   console.log('\nNext:')
   console.log(
-    '  Interactions, layout and focus: keep next dev running and use a browser, such as agent-browser or Playwright.'
+    `  Interactions, layout and focus: keep next dev running and use a browser, such as agent-browser or Playwright. See ${BROWSER_DOC}`
   )
   if (result.routes.some((r) => r.validation !== undefined)) {
     console.log(
-      '  Instant navigation: assert it with instant() from @next/playwright.'
+      `  Instant navigation: assert it with instant() from @next/playwright. See ${INSTANT_DOC}`
     )
   }
-  console.log(`  Production build: ${BUILD_REMINDER}`)
+  console.log(`  Production build: ${BUILD_REMINDER} See ${BUILD_DOC}`)
 }

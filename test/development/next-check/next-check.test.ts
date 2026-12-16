@@ -78,6 +78,16 @@ describe('next check', () => {
     expect(result.cliOutput).toContain('Next:')
     expect(result.cliOutput).toContain('Interactions, layout and focus:')
     expect(result.cliOutput).toContain('instant() from @next/playwright')
+    // Each next step names the bundled docs page it comes from.
+    expect(result.cliOutput).toContain(
+      'See node_modules/next/dist/docs/app/guides/ai-agents/index.md'
+    )
+    expect(result.cliOutput).toContain(
+      'See node_modules/next/dist/docs/app/guides/testing/playwright.md'
+    )
+    expect(result.cliOutput).toContain(
+      'See node_modules/next/dist/docs/app/api-reference/cli/next.md'
+    )
     expect(result.cliOutput).toContain(
       'Production build: next check renders routes in development.'
     )

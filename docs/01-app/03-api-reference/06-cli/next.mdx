@@ -225,7 +225,7 @@ To ensure `next-env.d.ts` is present before type-checking run `next typegen`. Th
 next check /dashboard /settings
 ```
 
-Use `next check` on changed routes as you iterate. It includes warnings from the development server, such as incompatible settings in `next.config`. A warning alone does not cause the command to fail. The result ends with what to do next: the application's other routes, which were not checked, what a check does not cover, and when to build. Use `next build` once, when your changes are done, to compile for production, type-check and prerender every route.
+Use `next check` on changed routes as you iterate. It includes warnings from the development server, such as incompatible settings in `next.config`. A warning alone does not cause the command to fail. The result ends with what to do next: the application's other routes, which were not checked, what a check does not cover, and when to build, each with the page of the bundled docs it comes from. Use `next build` once, when your changes are done, to compile for production, type-check and prerender every route.
 
 For App Router pages with Cache Components, `next check` reports the development validation result when the dev server has one for the request. A check can report that validation passed, failed, was skipped, or is still running when the command stops waiting. For example, bypassing the server caches skips validation. See [Instant Navigation validation](/docs/app/guides/instant-navigation#validate-instant-navigation).
 
