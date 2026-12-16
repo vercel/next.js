@@ -186,6 +186,7 @@ describe('next check', () => {
       notChecked: [
         '/',
         '/blocking',
+        '/blocking-allowed',
         '/blog/[slug]',
         '/client-error',
         '/console-warning',
