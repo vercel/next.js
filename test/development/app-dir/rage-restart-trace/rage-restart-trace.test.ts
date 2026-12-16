@@ -1,7 +1,6 @@
 import { rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { execSync } from 'node:child_process'
-import { getCacheDirectory } from 'next/dist/lib/helpers/get-cache-directory'
 import { nextTestSetup } from 'e2e-utils'
 import {
   expectTraceEventContract,
@@ -25,8 +24,29 @@ describe('rage restart trace attributes', () => {
     return
   }
 
-  const getDevStateFilePath = () =>
-    join(getCacheDirectory('nextjs-nodejs'), 'dev-state.json')
+  // Concurrent copies of this suite must not clear or overwrite one another's
+  // dev-state.json. Keep both sessions in the same fixture-local cache.
+  const getCacheRoot = () => join(next.testDir, '.dev-state-cache')
+
+  const start = () => {
+    const cacheRoot = getCacheRoot()
+    const env: Record<string, string> =
+      process.platform === 'darwin'
+        ? { HOME: cacheRoot }
+        : process.platform === 'win32'
+          ? { LOCALAPPDATA: cacheRoot }
+          : { XDG_CACHE_HOME: cacheRoot }
+    return next.start({ env })
+  }
+
+  const getDevStateFilePath = () => {
+    const cacheRoot = getCacheRoot()
+    const cacheDir =
+      process.platform === 'darwin'
+        ? join(cacheRoot, 'Library', 'Caches')
+        : cacheRoot
+    return join(cacheDir, 'nextjs-nodejs', 'dev-state.json')
+  }
 
   beforeEach(async () => {
     // Ensure each test starts from a clean stopped state with no prior session.
@@ -47,7 +67,7 @@ describe('rage restart trace attributes', () => {
   }
 
   it('should not set rage-restart on first start', async () => {
-    await next.start()
+    await start()
     await next.render$('/')
     await next.stop('SIGTERM')
 
@@ -58,14 +78,14 @@ describe('rage restart trace attributes', () => {
 
   it('should set rage-restart when restarted within threshold', async () => {
     // First session: establish a prior stop time.
-    await next.start()
+    await start()
     await next.render$('/')
     await next.stop('SIGTERM')
     const firstSession = parseTraceFile(getTracePath()).events
     const firstSessionId = firstSession[0].traceId
 
     // Second session: restart immediately — should be detected as a rage restart.
-    await next.start()
+    await start()
     await next.render$('/')
     await next.stop('SIGTERM')
 
@@ -85,7 +105,7 @@ describe('rage restart trace attributes', () => {
 
   it('should set missing-next-dir when .next is deleted before restart', async () => {
     // First session: establish a prior stop time.
-    await next.start()
+    await start()
     await next.render$('/')
     await next.stop('SIGTERM')
 
@@ -93,7 +113,7 @@ describe('rage restart trace attributes', () => {
     rmSync(join(next.testDir, '.next'), { recursive: true, force: true })
 
     // Second session: restart — should detect both rage restart and missing .next.
-    await next.start()
+    await start()
     await next.render$('/')
     await next.stop('SIGTERM')
 
@@ -127,7 +147,7 @@ describe('rage restart trace attributes', () => {
     // Start the server — the current branch ("current-test-branch") differs
     // from the stored one ("previous-branch"), so this should NOT be flagged
     // as a rage restart.
-    await next.start()
+    await start()
     await next.render$('/')
     await next.stop('SIGTERM')
 
