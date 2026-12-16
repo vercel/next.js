@@ -42,9 +42,6 @@ describe('static Go config', () => {
   })
 
   for (const kind of ['has', 'missing']) {
-    // The hosting platform evaluates Proxy matchers in deploy mode, so this
-    // case only runs against the Next.js server.
-    // @gate !vercel
     it(`tests every value of a repeated query key for a ${kind} condition`, async () => {
       for (const query of [
         'resource=private',

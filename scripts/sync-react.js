@@ -746,7 +746,6 @@ Or run this command again without the --no-install flag to do both automatically
   }
 
   if (errors.length) {
-    // eslint-disable-next-line no-undef -- Defined in Node.js
     throw new AggregateError(errors)
   }
 
@@ -844,7 +843,6 @@ Or run this command again without the --no-install flag to do both automatically
       (result) => result.status === 'rejected'
     )
     if (failures.length > 0) {
-      // eslint-disable-next-line no-undef -- Defined in Node.js
       throw new AggregateError(
         failures.map((failure) => failure.reason),
         `${failures.length} of ${finalizeResults.length} requests to finalize the Pull Request failed.`

@@ -13,7 +13,7 @@ async function postProcessHTML(
   const postProcessors: Array<PostProcessorFunction> = [
     process.env.NEXT_RUNTIME !== 'edge' && renderOpts.optimizeCss
       ? async (html: string) => {
-          // eslint-disable-next-line import/no-extraneous-dependencies
+          // oxlint-disable-next-line import-js/no-extraneous-dependencies
           const Critters = require('critters') as typeof import('critters')
           // @ts-expect-error -- interopRequireDefault
           const cssOptimizer = new Critters({
