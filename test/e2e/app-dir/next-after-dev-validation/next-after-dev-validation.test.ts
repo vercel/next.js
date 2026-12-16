@@ -28,7 +28,9 @@ describe('after() in validation renders', () => {
 
       const { browser, response } = await next.browserWithResponse('/')
       expect(response.status()).toBe(200)
-      expect(await browser.elementByCss('p').text()).toBe('Fallback rendered.')
+      expect(await browser.elementByCss('p#content').text()).toBe(
+        'Fallback rendered.'
+      )
 
       await waitForValidation('/', getOutput)
       await waitForNoErrorToast(browser, { waitInMs: 500 })
