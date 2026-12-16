@@ -116,6 +116,49 @@ describe('Trace', () => {
       ])
     })
 
+    it.each(['sync', 'async'])(
+      'preserves the original %s trace error',
+      async (mode) => {
+        const tmpDir = await makeTmpDir()
+        setGlobal('distDir', tmpDir)
+        setGlobal('phase', 'anything')
+
+        const error = new Error()
+        Object.defineProperty(error, 'message', {
+          get() {
+            throw new Error('Cannot read the error message')
+          },
+        })
+        const fail = (span: Span) => {
+          span.setAttribute('before-error', true)
+          throw error
+        }
+
+        const span = trace('failed-span')
+        let received: unknown
+        try {
+          if (mode === 'sync') {
+            span.traceFn(fail)
+          } else {
+            await span.traceAsyncFn(async (child) => fail(child))
+          }
+        } catch (caught) {
+          received = caught
+        }
+        // Compare identity without asking Jest to format the unreadable error.
+        expect(received === error).toBe(true)
+
+        span.setAttribute('late', true)
+        expect(getTraceEvents()).toMatchObject([
+          { name: 'failed-span', tags: { failed: true, late: true } },
+        ])
+        flushAllTraces()
+        expect(readSpans(join(tmpDir, 'trace'))).toMatchObject([
+          { name: 'failed-span', tags: { failed: true, 'before-error': true } },
+        ])
+      }
+    )
+
     it('traces a block of code', async () => {
       const tmpDir = await makeTmpDir()
       setGlobal('distDir', tmpDir)
