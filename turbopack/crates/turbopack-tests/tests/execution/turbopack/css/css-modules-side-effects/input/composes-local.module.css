@@ -1,0 +1,4 @@
+.unused-composition {
+  composes: unused-composed from './composed-local.module.css';
+  color: purple;
+}

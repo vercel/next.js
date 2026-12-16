@@ -4,6 +4,7 @@ import unused from './local-binding.module.css'
 import './global-effect.module.css'
 import './imports-global.module.css'
 import './composes-global.module.css'
+import './composes-local.module.css'
 import { readCssChunks } from '../../../__helpers__/css.js'
 
 it('drops only CSS Modules with no used exports or global effects', () => {
@@ -14,6 +15,8 @@ it('drops only CSS Modules with no used exports or global effects', () => {
   expect(css).toContain(`.${styles.used} {`)
   expect(css).not.toContain('_unused-bare')
   expect(css).not.toContain('_unused-binding')
+  expect(css).not.toContain('_unused-composition')
+  expect(css).not.toContain('_unused-composed')
   expect(css).toContain('--css-module-global-effect: 1')
   expect(css).toContain('--css-module-composed-global-effect: 1')
   expect(css).toContain('_composition')
