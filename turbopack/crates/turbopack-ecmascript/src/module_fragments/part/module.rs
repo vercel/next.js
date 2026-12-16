@@ -436,7 +436,11 @@ impl EvaluatableAsset for EcmascriptModulePartAsset {}
 async fn only_effects(
     module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
 ) -> Result<Vc<Box<dyn EcmascriptChunkPlaceable>>> {
-    if let Some(module) = ResolvedVc::try_downcast_type::<EcmascriptModuleAsset>(module) {
+    if let Some(module) = ResolvedVc::try_downcast_type::<EcmascriptModuleAsset>(module)
+        // A module that isn't split (e.g. CommonJS) has no evaluation fragment: its side effects
+        // are the whole module.
+        && matches!(*split_module(*module).await?, SplitResult::Ok { .. })
+    {
         let module =
             EcmascriptModulePartAsset::new_with_resolved_part(*module, ModulePart::evaluation());
         return Ok(Vc::upcast(module));
