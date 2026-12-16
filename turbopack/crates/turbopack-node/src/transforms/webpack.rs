@@ -244,16 +244,30 @@ impl Asset for WebpackLoadersProcessedAsset {
 
 #[turbo_tasks::value_impl]
 impl OutputAssetsReference for WebpackLoadersProcessedAsset {
-    /// Files emitted by the loaders, including those of an inner loader chain.
+    /// Files emitted by the loaders, including those of an inner loader chain and any
+    /// `importModule` subgraphs.
     #[turbo_tasks::function]
     async fn references(self: Vc<Self>) -> Result<Vc<OutputAssetsWithReferenced>> {
         let this = self.await?;
-        emitted_files_output_assets(
+        let processed = self.process().await?;
+        let own = emitted_files_output_assets(
             this.source,
-            &self.process().await?.emitted_files,
+            &processed.emitted_files,
             this.transform.await?.emitted_files_location,
         )
-        .await
+        .await?;
+        if processed.imported_emitted_assets.is_empty() {
+            return Ok(own);
+        }
+        let own = own.await?;
+        let mut assets = own.assets.owned().await?;
+        assets.extend(processed.imported_emitted_assets.iter().copied());
+        Ok(OutputAssetsWithReferenced {
+            assets: ResolvedVc::cell(assets),
+            referenced_assets: own.referenced_assets,
+            references: own.references,
+        }
+        .cell())
     }
 }
 
@@ -270,6 +284,7 @@ struct ProcessWebpackLoadersResult {
     content: ResolvedVc<AssetContent>,
     source_map: ResolvedVc<FileContent>,
     emitted_files: Vec<ResolvedVc<EmittedFile>>,
+    imported_emitted_assets: Vec<ResolvedVc<Box<dyn OutputAsset>>>,
 }
 
 #[turbo_tasks::function]
@@ -1031,6 +1046,7 @@ impl WebpackLoadersProcessedAsset {
                         .resolved_cell(),
                     source_map: FileContent::NotFound.resolved_cell(),
                     emitted_files: Vec::new(),
+                    imported_emitted_assets: Vec::new(),
                 }
                 .cell());
             };
@@ -1054,17 +1070,14 @@ impl WebpackLoadersProcessedAsset {
                 Either::Left(str) => File::from(str),
                 Either::Right(bytes) => File::from(bytes.binary),
             };
-            let mut emitted_files = evaluated.imported_emitted_files.clone();
-            emitted_files.extend(loader_emitted_assets_to_files(
-                processed.assets,
-                resource_fs_path,
-            )?);
+            let emitted_files = loader_emitted_assets_to_files(processed.assets, resource_fs_path)?;
 
             let content =
                 AssetContent::File(FileContent::Content(file).resolved_cell()).resolved_cell();
             Ok(ProcessWebpackLoadersResult {
                 content,
                 emitted_files,
+                imported_emitted_assets: evaluated.imported_emitted_assets.clone(),
                 source_map: if let Some(source_map) = source_map {
                     FileContent::Content(File::from(source_map)).resolved_cell()
                 } else {
@@ -1081,7 +1094,7 @@ impl WebpackLoadersProcessedAsset {
 #[turbo_tasks::value]
 pub(super) struct EvaluateWebpackLoaderResult {
     pub(super) result: Option<RcStr>,
-    pub(super) imported_emitted_files: Vec<ResolvedVc<EmittedFile>>,
+    pub(super) imported_emitted_assets: Vec<ResolvedVc<Box<dyn OutputAsset>>>,
 }
 
 /// Runs the loaders. Returns `result: None` when the transformed source doesn't exist or when an
@@ -1090,10 +1103,10 @@ pub(super) struct EvaluateWebpackLoaderResult {
 pub(super) async fn evaluate_webpack_loader(
     webpack_loader_context: WebpackLoaderContext,
 ) -> Result<Vc<EvaluateWebpackLoaderResult>> {
-    let (result, imported_emitted_files) = custom_evaluate(webpack_loader_context).await?;
+    let (result, imported_emitted_assets) = custom_evaluate(webpack_loader_context).await?;
     Ok(EvaluateWebpackLoaderResult {
         result,
-        imported_emitted_files,
+        imported_emitted_assets,
     }
     .cell())
 }
@@ -1122,7 +1135,7 @@ pub(super) struct WebpackLoaderState {
     logs: Vec<LogInfo>,
     /// When the loader execution started, in nanoseconds since the Unix epoch.
     evaluation_started: Option<u64>,
-    imported_emitted_files: Vec<ResolvedVc<EmittedFile>>,
+    imported_emitted_assets: Vec<ResolvedVc<Box<dyn OutputAsset>>>,
 }
 
 #[derive(Deserialize, Debug, PartialEq, Eq, Encode, Decode)]
@@ -1286,7 +1299,7 @@ impl EvaluateContext for WebpackLoaderContext {
     type RequestMessage = RequestMessage;
     type ResponseMessage = ResponseMessage;
     type State = WebpackLoaderState;
-    type Output = Vec<ResolvedVc<EmittedFile>>;
+    type Output = Vec<ResolvedVc<Box<dyn OutputAsset>>>;
 
     fn pool(&self) -> OperationVc<EvaluatePool> {
         get_evaluate_pool(
@@ -1653,10 +1666,8 @@ impl EvaluateContext for WebpackLoaderContext {
 
                 let mut chunks = Vec::new();
                 for asset in all_assets {
-                    if let Some(emitted) =
-                        ResolvedVc::try_downcast_type::<EmittedOutputAsset>(asset)
-                    {
-                        state.imported_emitted_files.push(emitted.await?.file);
+                    if ResolvedVc::try_downcast_type::<EmittedOutputAsset>(asset).is_some() {
+                        state.imported_emitted_assets.push(asset);
                         continue;
                     }
                     let asset_path = asset.path().owned().await?;
@@ -1747,7 +1758,7 @@ impl EvaluateContext for WebpackLoaderContext {
             .resolved_cell()
             .emit();
         }
-        Ok(state.imported_emitted_files)
+        Ok(state.imported_emitted_assets)
     }
 }
 

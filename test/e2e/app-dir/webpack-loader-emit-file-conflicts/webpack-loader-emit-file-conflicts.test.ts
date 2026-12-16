@@ -57,6 +57,38 @@ describe('webpack-loader-emit-file-conflicts', () => {
     )
   })
 
+  // Conflicting assets cannot produce a deployment.
+  // @force-gate !deploy
+  it('rejects separate modules loaded via importModule emitting different contents at the same path', async () => {
+    const message = isTurbopack
+      ? conflict
+      : 'Conflict: Multiple assets emit different content to the same filename'
+    const outputStart = next.cliOutput.length
+    if (!isNextDev) {
+      await next.stop()
+    }
+    await next.patchFile(
+      'fixtures/import-b.imported',
+      'imported-different\n',
+      async () => {
+        if (isNextDev) {
+          await retry(async () => {
+            expect((await next.fetch('/')).status).toBe(500)
+            expect(next.cliOutput.slice(outputStart)).toContain(message)
+            expect(next.cliOutput.slice(outputStart)).toContain(
+              'imported-shared.txt'
+            )
+          })
+        } else {
+          const { exitCode, cliOutput } = await next.build()
+          expect(exitCode).toBe(1)
+          expect(cliOutput).toContain(message)
+          expect(cliOutput).toContain('imported-shared.txt')
+        }
+      }
+    )
+  })
+
   // Webpack's compilers each write their own copy, so the last one silently wins.
   // @force-gate !deploy
   it('rejects different compilers emitting different contents at the same path in Turbopack', async () => {

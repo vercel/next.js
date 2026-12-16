@@ -31,6 +31,14 @@ const nextConfig: NextConfig = {
         loaders: [{ loader: './route-loader.js', options: { outputPath } }],
         as: '*.js',
       },
+      '*.importer': {
+        loaders: ['./importer-loader.js'],
+        as: '*.js',
+      },
+      '*.imported': {
+        loaders: [{ loader: './imported-loader.js', options: { outputPath } }],
+        as: '*.js',
+      },
       '*.per-compiler': [
         {
           condition: 'browser',
@@ -62,6 +70,8 @@ const nextConfig: NextConfig = {
       'per-compiler',
       'route',
       'name',
+      'importer',
+      'imported',
     ]) {
       config.module.rules.push({
         test: new RegExp(`\\.${extension}$`),

@@ -112,20 +112,21 @@ pub async fn emitted_files_output_assets(
         })
         .try_flat_join()
         .await?;
-    let mut by_path = FxIndexMap::default();
+    let own_by_path: FxIndexMap<_, _> = own.into_iter().collect();
+    let mut assets = Vec::new();
     for asset in inner.all_assets().await?.iter() {
-        by_path.insert(asset.path().owned().await?, *asset);
+        if !own_by_path.contains_key(&*asset.path().await?) {
+            assets.push(*asset);
+        }
     }
-    by_path.extend(own);
-    Ok(OutputAssetsWithReferenced::from_assets(Vc::cell(
-        by_path.into_values().collect(),
-    )))
+    assets.extend(own_by_path.into_values());
+    Ok(OutputAssetsWithReferenced::from_assets(Vc::cell(assets)))
 }
 
 #[turbo_tasks::value]
 pub struct EmittedOutputAsset {
     path: FileSystemPath,
-    pub file: ResolvedVc<EmittedFile>,
+    file: ResolvedVc<EmittedFile>,
 }
 
 #[turbo_tasks::value_impl]

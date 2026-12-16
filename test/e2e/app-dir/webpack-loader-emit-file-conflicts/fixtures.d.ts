@@ -18,3 +18,7 @@ declare module '*.second' {
   const value: string
   export default value
 }
+declare module '*.importer' {
+  const value: string
+  export default value
+}
