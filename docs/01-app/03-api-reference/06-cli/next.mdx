@@ -240,7 +240,7 @@ After the routes, the result lists the application's other routes, which were no
 The command waits for the development server to report that it is done, within a limit, rather than for a fixed time:
 
 - After requesting a route, until validation has completed for that request.
-- In the browser, until the document has been received in full, so every Suspense boundary of the initial load has its content.
+- In the browser, until the document has been received in full, so every Suspense boundary of the initial load has its content. Up to four routes load in the browser at the same time.
 
 A route that waits on slow data takes that long to check.
 
@@ -259,6 +259,7 @@ With `--json`, the result is a single JSON object:
 | `notChecked`          | The application's routes that were not checked.                                                                                                                              |
 | `browser`             | `checked`, `skipped` or `not found`.                                                                                                                                         |
 | `browserFindings`     | How many errors and warnings the browser returned. `0` means the next check of the same routes can use `--no-browser` when only the server errors and validation are needed. |
+| `browserMs`           | How long the browser took, in milliseconds.                                                                                                                                  |
 
 The following options are available for the `next check` command:
 

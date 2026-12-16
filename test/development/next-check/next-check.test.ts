@@ -291,6 +291,30 @@ describe('next check', () => {
     // One browser start per route.
   }, 240_000)
 
+  it('loads several routes in the browser at the same time', async () => {
+    const result = await next.runCommand(
+      ['check', '/client-error', '/hydration', '/streaming', '--json'],
+      {
+        // The test app has no Playwright of its own.
+        env: { CHROME_PATH: require('playwright').chromium.executablePath() },
+      }
+    )
+    const output = JSON.parse(result.cliOutput)
+    const route = (name: string) =>
+      output.routes.find((r: { route: string }) => r.route === name)
+    // Each finding belongs to the page it came from.
+    expect(route('/client-error').errors).toEqual([
+      expect.objectContaining({ message: 'Thrown in the browser' }),
+    ])
+    expect(route('/hydration').errors).toEqual([
+      expect.objectContaining({
+        message: expect.stringContaining('Hydration failed'),
+      }),
+    ])
+    expect(route('/streaming')).toMatchObject({ errors: [], warnings: [] })
+    expect(output.browserMs).toBeGreaterThan(0)
+  }, 240_000)
+
   it('does not request a path that resolves to another host', async () => {
     const result = await next.runCommand([
       'check',

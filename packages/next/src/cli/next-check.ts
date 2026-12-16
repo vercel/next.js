@@ -110,6 +110,8 @@ export type CheckResult = {
    * only a browser shows; `0` means the browser added nothing.
    */
   browserFindings?: number
+  /** How long the browser pass took, in milliseconds, when it ran. */
+  browserMs?: number
   /** The app's other pages, which this check did not request. */
   notChecked: string[]
 }
@@ -122,6 +124,9 @@ const SETTLE_INTERVAL_MS = 250
 const SETTLE_READS = 36
 const STATIC_PARAMS_TIMEOUT_MS = 10_000
 const BROWSER_TIMEOUT_MS = 20_000
+// Pages loaded in the browser at the same time: a route that waits on data
+// then costs the wait once per group, not once per route.
+const BROWSER_PAGES = 4
 
 const NOT_CHECKED_SHOWN = 8
 
@@ -294,27 +299,56 @@ async function checkRoutes(
 
   const validationRequestIds = requests.map(({ requestId }) => requestId)
   let browserFindings = 0
+  let browserMs = 0
   if (browser) {
     // After the server's own findings have settled, so that what a page load
     // adds is the browser's.
     await settledErrors(devServerUrl, validationRequestIds)
-    for (const result of results) {
-      // A redirect would load another page under this route's name.
-      if (
-        result.skipped !== undefined ||
-        result.status === null ||
-        result.redirect !== undefined
-      )
-        continue
-      const found = await checkInBrowser(
-        browser,
+    const browserStarted = Date.now()
+    const browserPath = browser
+    const logFile = path.join(distDir, 'logs', 'next-development.log')
+    // A redirect would load another page under this route's name.
+    const pages = results.filter(
+      (result) =>
+        result.skipped === undefined &&
+        result.status !== null &&
+        result.redirect === undefined
+    )
+    const load = (group: RouteResult[]) =>
+      checkInBrowser(
+        browserPath,
         devServerUrl,
-        result.path ?? result.route,
-        path.join(distDir, 'logs', 'next-development.log')
+        group.map((result) => result.path ?? result.route),
+        logFile
       )
+    const assign = (
+      result: RouteResult,
+      found: Pick<RouteResult, 'errors' | 'warnings'>
+    ) => {
       browserFindings += found.errors.length + (found.warnings?.length ?? 0)
       Object.assign(result, found)
     }
+    for (let i = 0; i < pages.length; i += BROWSER_PAGES) {
+      const group = pages.slice(i, i + BROWSER_PAGES)
+      const found = group.length > 1 ? await load(group) : undefined
+      // The dev server's log does not say which page a console warning came
+      // from, and an older dev server does not say which page has loaded:
+      // then the pages are loaded one at a time.
+      if (found === undefined || found.warnings.length > 0 || !found.perPage) {
+        for (const result of group) {
+          const single = await load([result])
+          assign(result, {
+            errors: single.errors[0],
+            warnings: single.warnings,
+          })
+        }
+      } else {
+        group.forEach((result, index) =>
+          assign(result, { errors: found.errors[index], warnings: [] })
+        )
+      }
+    }
+    browserMs = Date.now() - browserStarted
   }
 
   const errors = await settledErrors(
@@ -419,7 +453,7 @@ async function checkRoutes(
     notChecked,
     otherErrors,
     browser: browser === null ? 'skipped' : browser ? 'checked' : 'not found',
-    ...(browser && { browserFindings }),
+    ...(browser && { browserFindings, browserMs }),
   }
 }
 
@@ -488,130 +522,170 @@ async function settledErrors(
 }
 
 /**
- * Loads one path in a headless browser and returns what only a browser
- * shows: the errors of the dev overlay (hydration, client errors) and the
- * console warnings the dev server logged for the page.
+ * Loads the paths in headless browsers, at the same time, and returns what
+ * only a browser shows: for each path the errors of the dev overlay
+ * (hydration, client errors), and the console warnings the dev server logged
+ * while they loaded. `perPage` is false when the dev server did not say which
+ * page had loaded, so several pages could not be told apart.
  */
 async function checkInBrowser(
   browser: string,
   devServerUrl: URL,
-  pathname: string,
+  pathnames: string[],
   logFile: string
-): Promise<Pick<RouteResult, 'errors' | 'warnings'>> {
+): Promise<{
+  errors: RouteResult['errors'][]
+  warnings: string[]
+  perPage: boolean
+}> {
   const logOffset = existsSync(logFile) ? statSync(logFile).size : 0
-  const profile = mkdtempSync(path.join(os.tmpdir(), 'next-check-'))
-  const child = spawn(
-    browser,
-    [
-      // Not `--headless=new`: a headless shell only knows this form.
-      '--headless',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-gpu',
-      // A throwaway profile: never ask the OS keychain for a password store.
-      '--use-mock-keychain',
-      '--password-store=basic',
-      `--user-data-dir=${profile}`,
-      // Chromium's sandbox does not start in most containers and CI runners,
-      // which is why Playwright launches without it too. The only pages
-      // loaded are the project's own, from its dev server.
-      ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
-      new URL(pathname, devServerUrl).href,
-    ],
-    { stdio: ['ignore', 'ignore', 'pipe'] }
-  )
-  const exited = new Promise((resolve) => child.once('exit', resolve))
-  // Kept to say why the browser did not start. Reading also drains the pipe.
-  let browserOutput = ''
-  child.stderr?.on('data', (chunk) => {
-    browserOutput = (browserOutput + chunk).slice(-2000)
-  })
-  child.once('error', (error) => {
-    browserOutput = error.message
+  let stopping = false
+  const pages = pathnames.map((pathname) => {
+    const profile = mkdtempSync(path.join(os.tmpdir(), 'next-check-'))
+    const child = spawn(
+      browser,
+      [
+        // Not `--headless=new`: a headless shell only knows this form.
+        '--headless',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-gpu',
+        // A throwaway profile: never ask the OS keychain for a password store.
+        '--use-mock-keychain',
+        '--password-store=basic',
+        `--user-data-dir=${profile}`,
+        // Chromium's sandbox does not start in most containers and CI runners,
+        // which is why Playwright launches without it too. The only pages
+        // loaded are the project's own, from its dev server.
+        ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+        new URL(pathname, devServerUrl).href,
+      ],
+      { stdio: ['ignore', 'ignore', 'pipe'] }
+    )
+    const state = {
+      // A path can be given with a query: the page is still that path.
+      page: pathnameOf(pathname),
+      profile,
+      child,
+      exited: new Promise((resolve) => {
+        child.once('exit', resolve)
+        // A browser that could not be started never exits.
+        child.once('error', resolve)
+      }),
+      // Kept to say why the browser did not start. Reading also drains the pipe.
+      output: '',
+      // The browser went away before it was asked to.
+      died: false,
+      errors: [] as RouteResult['errors'],
+      loaded: false,
+      previous: '',
+      unchanged: 0,
+    }
+    child.stderr?.on('data', (chunk) => {
+      state.output = (state.output + chunk).slice(-2000)
+    })
+    child.once('error', (error) => {
+      state.output = error.message
+      state.died = true
+    })
+    child.once('exit', () => {
+      if (!stopping) state.died = true
+    })
+    return state
   })
 
-  const errors: RouteResult['errors'] = []
-  // A path can be given with a query: the page is still that path.
-  const page = pathnameOf(pathname)
   let connected = false
-  let loaded = false
-  let previous = ''
-  let unchanged = 0
+  let perPage = true
   const deadline = Date.now() + BROWSER_TIMEOUT_MS
   try {
-    // The page says when its document has finished loading: the HTML stream
+    // A page says when its document has finished loading: the HTML stream
     // has ended, so every Suspense boundary has its content. Hydration and
     // its errors follow, and nothing says when they are done: from then on,
     // read until the findings stop changing. A dev server that does not
     // report the load is read a little longer.
     let settledReads = 3
-    while (Date.now() < deadline && unchanged < settledReads) {
+    while (
+      Date.now() < deadline &&
+      pages.some((page) => page.unchanged < settledReads)
+    ) {
       await new Promise((resolve) => setTimeout(resolve, 300))
       const state = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
       connected ||= state.browserConnected === true
       if (!connected) continue
-      if (state.loadedPages !== undefined) {
-        settledReads = 2
-        loaded ||= state.loadedPages.some((url) => pathnameOf(url) === page)
+      if (state.loadedPages !== undefined) settledReads = 2
+      else if (pages.length > 1) {
+        perPage = false
+        break
       }
-      // Still streaming: keep what was found so far, but it is not settled.
-      const streaming = state.loadedPages !== undefined && !loaded
-      const session = (state.sessionErrors ?? []).filter(
-        (e) => pathnameOf(e.url) === page
-      )
-      const current =
-        JSON.stringify(session) +
-        (existsSync(logFile) ? statSync(logFile).size : 0)
-      unchanged = current === previous && !streaming ? unchanged + 1 : 0
-      previous = current
-      errors.length = 0
-      for (const { buildError, runtimeErrors } of session) {
-        if (buildError)
-          errors.push({ name: 'Build error', message: buildError })
-        for (const e of runtimeErrors) {
-          const stack = e.stack
-            ?.map(
-              ({ methodName, file, line, column }) =>
-                `    at ${methodName} (${file}${line == null ? '' : `:${line}`}${column == null ? '' : `:${column}`})`
-            )
-            .join('\n')
-          errors.push({
-            name: e.errorName,
-            message: e.message,
-            ...(stack && { stack }),
-          })
+      const logSize = existsSync(logFile) ? statSync(logFile).size : 0
+      for (const page of pages) {
+        page.loaded ||=
+          state.loadedPages?.some((url) => pathnameOf(url) === page.page) ??
+          false
+        // Still streaming: keep what was found so far, but it is not settled.
+        const streaming = state.loadedPages !== undefined && !page.loaded
+        const session = (state.sessionErrors ?? []).filter(
+          (e) => pathnameOf(e.url) === page.page
+        )
+        const current = JSON.stringify(session) + logSize
+        page.unchanged =
+          current === page.previous && !streaming ? page.unchanged + 1 : 0
+        page.previous = current
+        page.errors = []
+        for (const { buildError, runtimeErrors } of session) {
+          if (buildError)
+            page.errors.push({ name: 'Build error', message: buildError })
+          for (const e of runtimeErrors) {
+            const stack = e.stack
+              ?.map(
+                ({ methodName, file, line, column }) =>
+                  `    at ${methodName} (${file}${line == null ? '' : `:${line}`}${column == null ? '' : `:${column}`})`
+              )
+              .join('\n')
+            page.errors.push({
+              name: e.errorName,
+              message: e.message,
+              ...(stack && { stack }),
+            })
+          }
         }
       }
     }
   } finally {
-    child.kill()
-    await exited
-    try {
-      // Chromium subprocesses can still write to the profile after the
-      // main process exits.
-      rmSync(profile, { recursive: true, force: true, maxRetries: 5 })
-    } catch (error) {
-      // Preserve the browser findings if profile cleanup still fails.
-      console.warn(
-        `Could not remove the temporary Chromium profile: ${String(error)}`
-      )
-    }
-  }
-  if (!connected) {
-    const reason = browserOutput.trim().split('\n').pop()
-    return {
-      errors: [
-        {
-          name: 'Error',
-          message: `The page did not load in the browser.${reason ? ` ${reason}` : ''}`,
-        },
-      ],
-      warnings: [],
-    }
+    stopping = true
+    await Promise.all(
+      pages.map(async (page) => {
+        page.child.kill()
+        await page.exited
+        try {
+          // Chromium subprocesses can still write to the profile after the
+          // main process exits.
+          rmSync(page.profile, { recursive: true, force: true, maxRetries: 5 })
+        } catch (error) {
+          // Preserve the browser findings if profile cleanup still fails.
+          console.warn(
+            `Could not remove the temporary Chromium profile: ${String(error)}`
+          )
+        }
+      })
+    )
   }
 
+  const errors = pages.map((page) => {
+    // No page connected, or this page's browser went away before its page
+    // loaded.
+    if (connected && (page.loaded || !page.died)) return page.errors
+    const reason = page.output.trim().split('\n').pop()
+    return [
+      {
+        name: 'Error',
+        message: `The page did not load in the browser.${reason ? ` ${reason}` : ''}`,
+      },
+    ]
+  })
+
   const warnings = new Set<string>()
-  if (existsSync(logFile)) {
+  if (connected && existsSync(logFile)) {
     for (const line of readFileSync(logFile, 'utf8')
       .slice(logOffset)
       .split('\n')) {
@@ -623,7 +697,7 @@ async function checkInBrowser(
       } catch {}
     }
   }
-  return { errors, warnings: [...warnings] }
+  return { errors, warnings: [...warnings], perPage }
 }
 
 /**
@@ -960,7 +1034,7 @@ function printResult(result: CheckResult, command: string) {
   // leaves the choice: a change to any component can cause a hydration error.
   if (result.browser === 'checked' && result.browserFindings === 0) {
     console.log(
-      `The headless browser found no hydration errors, client errors or console warnings on these routes. When you only need the server errors and validation again, ${command} --no-browser is faster.`
+      `The headless browser took ${Math.max(1, Math.round((result.browserMs ?? 0) / 1000))} s and found no hydration errors, client errors or console warnings on these routes. When you only need the server errors and validation again, ${command} --no-browser skips it.`
     )
   }
   if (result.browser === 'not found') {
