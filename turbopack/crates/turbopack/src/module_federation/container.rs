@@ -32,6 +32,9 @@ pub async fn module_federation_container_source(
     }
     let mut registrations = Vec::new();
     for shared in &config.shared {
+        if shared.request.ends_with('/') {
+            continue;
+        }
         let Some(import) = &shared.import else {
             continue;
         };
