@@ -29,21 +29,17 @@ DEALINGS IN THE SOFTWARE.
 use anyhow::Context;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
-use swc_core::{
-    base::{config::JsMinifyOptions, try_with_handler},
-    common::{FileName, GLOBALS, errors::ColorConfig},
-};
+use next_minify::MinifyOptions;
 
-use crate::{get_compiler, util::MapErr};
+use crate::util::MapErr;
 
 pub struct MinifyTask {
-    c: swc_core::base::Compiler,
     code: Option<String>,
-    opts: JsMinifyOptions,
+    opts: MinifyOptions,
 }
 
-// Same as the swc_core::base::TransformOutput, but using our napi-rs v2's derived #[napi], while
-// swc is already on napi-rs v3.
+/// The result of `minify`. The `output` and `diagnostics` fields of SWC's `TransformOutput`
+/// are kept for compatibility, and are always empty.
 #[napi_derive::napi(object)]
 #[derive(Debug)]
 pub struct TransformOutput {
@@ -54,13 +50,13 @@ pub struct TransformOutput {
     pub diagnostics: std::vec::Vec<String>,
 }
 
-impl From<swc_core::base::TransformOutput> for TransformOutput {
-    fn from(other: swc_core::base::TransformOutput) -> Self {
+impl From<next_minify::MinifyOutput> for TransformOutput {
+    fn from(other: next_minify::MinifyOutput) -> Self {
         Self {
             code: other.code,
             map: other.map,
-            output: other.output,
-            diagnostics: other.diagnostics,
+            output: None,
+            diagnostics: Vec::new(),
         }
     }
 }
@@ -74,23 +70,9 @@ impl Task for MinifyTask {
     fn compute(&mut self) -> napi::Result<Self::Output> {
         let code = self.code.take().unwrap_or_default();
 
-        try_with_handler(
-            self.c.cm.clone(),
-            swc_core::base::HandlerOpts {
-                color: ColorConfig::Never,
-                skip_filename: true,
-            },
-            |handler| {
-                GLOBALS.set(&Default::default(), || {
-                    let fm = self.c.cm.new_source_file(FileName::Anon.into(), code);
-
-                    self.c.minify(fm, handler, &self.opts, Default::default())
-                })
-            },
-        )
-        .map(TransformOutput::from)
-        .map_err(|e| e.to_pretty_error())
-        .convert_err()
+        next_minify::minify(&code, &self.opts)
+            .map(TransformOutput::from)
+            .convert_err()
     }
 
     fn resolve(&mut self, _: napi::Env, output: Self::Output) -> napi::Result<Self::JsValue> {
@@ -98,6 +80,8 @@ impl Task for MinifyTask {
     }
 }
 
+/// Minifies a JavaScript file with SWC Next. `opts` is a JSON object with a subset of SWC's
+/// `JsMinifyOptions`, see `next_minify::MinifyOptions`.
 #[napi]
 pub fn minify(
     input: Buffer,
@@ -109,10 +93,7 @@ pub fn minify(
         .convert_err()?;
     let opts = serde_json::from_slice(&opts)?;
 
-    let c = get_compiler();
-
     let task = MinifyTask {
-        c,
         code: Some(code),
         opts,
     };
@@ -125,25 +106,9 @@ pub fn minify_sync(input: Buffer, opts: Buffer) -> napi::Result<TransformOutput>
     let code = String::from_utf8(input.into())
         .context("failed to convert input to string")
         .convert_err()?;
-    let opts = serde_json::from_slice(&opts)?;
+    let opts: MinifyOptions = serde_json::from_slice(&opts)?;
 
-    let c = get_compiler();
-
-    let fm = c.cm.new_source_file(FileName::Anon.into(), code);
-
-    try_with_handler(
-        c.cm.clone(),
-        swc_core::base::HandlerOpts {
-            color: ColorConfig::Never,
-            skip_filename: true,
-        },
-        |handler| {
-            GLOBALS.set(&Default::default(), || {
-                c.minify(fm, handler, &opts, Default::default())
-            })
-        },
-    )
-    .map(TransformOutput::from)
-    .map_err(|e| e.to_pretty_error())
-    .convert_err()
+    next_minify::minify(&code, &opts)
+        .map(TransformOutput::from)
+        .convert_err()
 }

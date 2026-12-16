@@ -206,6 +206,10 @@ export declare const enum MemoryEvictionMode {
   Full = 'full',
 }
 
+/**
+ * Minifies a JavaScript file with SWC Next. `opts` is a JSON object with a subset of SWC's
+ * `JsMinifyOptions`, see `next_minify::MinifyOptions`.
+ */
 export declare function minify(
   input: Buffer,
   opts: Buffer,
@@ -1019,6 +1023,10 @@ export declare function transform(
   signal?: AbortSignal | undefined | null
 ): Promise<unknown>
 
+/**
+ * The result of `minify`. The `output` and `diagnostics` fields of SWC's `TransformOutput`
+ * are kept for compatibility, and are always empty.
+ */
 export interface TransformOutput {
   code: string
   map?: string

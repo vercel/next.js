@@ -4371,6 +4371,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "next-minify"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "swc_next_allocator",
+ "swc_next_ecma_ast",
+ "swc_next_ecma_codegen",
+ "swc_next_ecma_minifier",
+ "swc_next_ecma_parser",
+ "swc_sourcemap",
+]
+
+[[package]]
 name = "next-napi-bindings"
 version = "0.0.0"
 dependencies = [
@@ -4393,6 +4408,7 @@ dependencies = [
  "next-code-frame",
  "next-core",
  "next-custom-transforms",
+ "next-minify",
  "next-taskless",
  "owo-colors",
  "rand 0.10.1",

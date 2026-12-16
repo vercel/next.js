@@ -1,0 +1,23 @@
+[package]
+name = "next-minify"
+version = "0.0.1"
+description = "JavaScript minification with SWC Next for the minify bindings of Next.js"
+license = "MIT"
+edition = "2024"
+
+[lib]
+bench = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+swc_next_allocator = { workspace = true }
+swc_next_ecma_ast = { workspace = true }
+swc_next_ecma_codegen = { workspace = true }
+swc_next_ecma_minifier = { workspace = true }
+swc_next_ecma_parser = { workspace = true }
+swc_sourcemap = { workspace = true }
