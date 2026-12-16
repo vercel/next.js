@@ -3025,14 +3025,13 @@ export async function experimental_testmode(task, opts) {
     .target('dist/experimental/testmode')
 }
 
-function clearDistExceptDocs() {
-  const distDir = join(__dirname, 'dist')
-  return fs.readdir(distDir).then(
+function clearDirExcept(dir, keep) {
+  return fs.readdir(dir).then(
     (entries) =>
       Promise.all(
         entries
-          .filter((entry) => entry !== 'docs')
-          .map((entry) => rmrf(join(distDir, entry)))
+          .filter((entry) => !keep.includes(entry))
+          .map((entry) => rmrf(join(dir, entry)))
       ),
     (err) => {
       if (err && err.code === 'ENOENT') return
@@ -3041,28 +3040,37 @@ function clearDistExceptDocs() {
   )
 }
 
+function clearDistForCode() {
+  const distDir = join(__dirname, 'dist')
+  return Promise.all([
+    clearDirExcept(distDir, ['docs', 'compiled']),
+    clearDirExcept(join(distDir, 'compiled'), ['next-devtools']),
+  ])
+}
+
 export async function release(task) {
-  // Direct package builds have no Turbo prerequisites. Run docs off the main
-  // Taskr event loop in parallel with code compilation.
+  // Direct package builds have no Turbo prerequisites. Run the three tasks in
+  // parallel, keeping CPU-bound MDX and DevTools off the main event loop.
+  const run = (name) =>
+    execa(nodeProcess.execPath, [require.resolve('taskr/cli'), name], {
+      stdio: 'inherit',
+    })
   await Promise.all([
-    execa(
-      nodeProcess.execPath,
-      [require.resolve('taskr/cli'), 'release_docs'],
-      { stdio: 'inherit' }
-    ),
+    run('release_docs'),
+    run('release_devtools'),
     task.start('release_code'),
   ])
 }
 
 export async function release_code(task) {
-  await clearDistExceptDocs()
+  await clearDistForCode()
   await task.parallel([...precompileTasks, 'next_compile'])
   // Taskr shares the current source/target chain. Do not start a second
   // source() after yielding while other tasks are still compiling.
   await task.start('copy_instructions')
   await task.parallel(compiledAssets)
   // Both consume the compiled tree, but neither consumes the other's output.
-  await task.parallel(['generate_types', 'next_bundle'])
+  await task.parallel(['generate_types', 'next_bundle'], { skipDevtools: true })
 }
 
 // The `app` and `pages` runtime bundles serve both Turbopack and webpack
@@ -3223,8 +3231,13 @@ export async function next_bundle_flight_dev_experimental(task, opts) {
   })
 }
 
+export async function release_devtools(task) {
+  await rmrf(join(__dirname, 'dist/compiled/next-devtools'))
+  await task.start('next_bundle_devtools')
+}
+
 export async function next_bundle_devtools(task, opts) {
-  await task.source('dist').webpack({
+  await task.source('src/next-devtools/entrypoint.ts').webpack({
     watch: opts.dev,
     config: require('./next-devtools.webpack-config')({
       dev: opts.dev,
@@ -3256,7 +3269,7 @@ export async function next_bundle(task, opts) {
       'next_bundle_app_worker_dev',
       'next_bundle_app_worker_dev_experimental',
       // devtools
-      'next_bundle_devtools',
+      ...(opts.skipDevtools ? [] : ['next_bundle_devtools']),
     ],
     opts
   )
