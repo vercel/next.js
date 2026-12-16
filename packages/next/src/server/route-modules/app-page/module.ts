@@ -11,6 +11,7 @@ import {
   renderToHTMLOrFlight,
   runValidationInDevFromSnapshot,
   type AppSharedContext,
+  type DevValidationFacts,
 } from '../../app-render/app-render'
 import type { DevValidationWorkerMessage } from '../../app-render/dev-validation-worker-globals'
 import {
@@ -256,9 +257,15 @@ export class AppPageRouteModule extends RouteModule<
   public runValidationInDev(
     componentMod: AppPageModule,
     message: DevValidationWorkerMessage,
-    abortSignal: AbortSignal
+    abortSignal: AbortSignal,
+    facts?: DevValidationFacts
   ): Promise<Array<unknown> | undefined> {
-    return runValidationInDevFromSnapshot(message, componentMod, abortSignal)
+    return runValidationInDevFromSnapshot(
+      message,
+      componentMod,
+      abortSignal,
+      facts
+    )
   }
 
   public pathCouldBeIntercepted(

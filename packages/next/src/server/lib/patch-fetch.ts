@@ -16,7 +16,10 @@ import {
   NEXT_CACHE_TAG_MAX_ITEMS,
   NEXT_CACHE_TAG_MAX_LENGTH,
 } from '../../lib/constants'
-import { markCurrentScopeAsDynamic } from '../app-render/dynamic-rendering'
+import {
+  markCurrentScopeAsDynamic,
+  trackDynamicDataInDynamicRender,
+} from '../app-render/dynamic-rendering'
 import { makeDynamicHangingPromise } from '../dynamic-rendering-utils'
 import type { FetchMetric } from '../base-http'
 import { createDedupeFetch } from './dedupe-fetch'
@@ -68,8 +71,8 @@ function shouldProcessFetchConfigForWorkUnit(
     case 'request':
       return Boolean(
         process.env.NODE_ENV === 'development' &&
-          process.env.__NEXT_CACHE_COMPONENTS &&
-          workUnitStore.stagedRendering
+        process.env.__NEXT_CACHE_COMPONENTS &&
+        workUnitStore.stagedRendering
       )
     case 'prerender-runtime':
     case 'validation-client':
@@ -659,7 +662,7 @@ export function createPatchedFetcher(
 
         let autoNoCache = Boolean(
           (hasUnCacheableHeader || isUnCacheableMethod) &&
-            revalidateStore?.revalidate === 0
+          revalidateStore?.revalidate === 0
         )
 
         let isImplicitBuildTimeCache = false
@@ -792,6 +795,35 @@ export function createPatchedFetcher(
           }
         } else if (!cacheReason) {
           cacheReason = `revalidate: ${finalRevalidate}`
+        }
+
+        if (
+          process.env.__NEXT_DEV_SERVER &&
+          workUnitStore &&
+          finalRevalidate === 0 &&
+          !autoNoCache &&
+          !workStore.forceStatic
+        ) {
+          switch (workUnitStore.type) {
+            case 'request':
+              // An uncached fetch makes the page dynamic in a build. A request
+              // render has nothing to bail out of, so track it for dev to say
+              // the same.
+              trackDynamicDataInDynamicRender(workUnitStore)
+              break
+            case 'prerender':
+            case 'prerender-client':
+            case 'validation-client':
+            case 'prerender-runtime':
+            case 'prerender-legacy':
+            case 'cache':
+            case 'private-cache':
+            case 'unstable-cache':
+            case 'build-time-generator':
+              break
+            default:
+              workUnitStore satisfies never
+          }
         }
 
         if (

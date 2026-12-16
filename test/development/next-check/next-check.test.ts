@@ -72,7 +72,7 @@ describe('next check', () => {
     expect(result.code).toBe(0)
     // A path given for a dynamic route covers its pattern.
     expect(result.cliOutput).toContain(
-      'Not checked: /, /blocking, /client-error, /console-warning, /hydration, /throws, /users/[id].' +
+      'Not checked: /, /blocking, /blocking-allowed, /client-error, /console-warning, /hydration, /throws, /users/[id].' +
         ' Check the ones your change can affect, in one command, such as next check / /blocking.'
     )
     expect(result.cliOutput).toContain('Next:')
@@ -124,7 +124,13 @@ describe('next check', () => {
 
     expect(result.code).toBe(1)
     expect(JSON.parse(result.cliOutput).routes).toEqual([
-      { route: '/streaming', status: 200, errors: [], validation: 'passed' },
+      {
+        route: '/streaming',
+        status: 200,
+        errors: [],
+        rendering: 'partial-prerender',
+        validation: 'passed',
+      },
       {
         route: '/throws',
         status: 500,
@@ -138,7 +144,13 @@ describe('next check', () => {
           },
         ],
       },
-      { route: '/blog/hello', status: 200, errors: [], validation: 'passed' },
+      {
+        route: '/blog/hello',
+        status: 200,
+        errors: [],
+        rendering: 'static',
+        validation: 'passed',
+      },
     ])
   })
 
@@ -155,7 +167,13 @@ describe('next check', () => {
       ok: true,
       devServer: 'running',
       routes: [
-        { route: '/streaming', status: 200, errors: [], validation: 'passed' },
+        {
+          route: '/streaming',
+          status: 200,
+          errors: [],
+          rendering: 'partial-prerender',
+          validation: 'passed',
+        },
       ],
       buildErrors: [],
       configErrors: [
@@ -200,7 +218,13 @@ describe('next check', () => {
 
     expect(result.code).toBe(0)
     expect(JSON.parse(result.cliOutput).routes).toEqual([
-      { route: '/users/1', status: 200, errors: [], validation: 'passed' },
+      {
+        route: '/users/1',
+        status: 200,
+        errors: [],
+        rendering: 'partial-prerender',
+        validation: 'passed',
+      },
     ])
   })
 
@@ -297,7 +321,13 @@ describe('next check', () => {
     )
     expect(output.otherErrors).toEqual([])
     expect(output.routes).toEqual([
-      { route: '/streaming', status: 200, errors: [], validation: 'passed' },
+      {
+        route: '/streaming',
+        status: 200,
+        errors: [],
+        rendering: 'partial-prerender',
+        validation: 'passed',
+      },
       {
         route: '/rewritten',
         status: 500,
@@ -324,7 +354,7 @@ describe('next check', () => {
     ])
 
     expect(result.code).toBe(1)
-    expect(JSON.parse(result.stdout).routes).toEqual([
+    expect(JSON.parse(result.stdout).routes).toMatchObject([
       { route: '/streaming', status: 200, errors: [], validation: 'passed' },
       {
         route: '/streaming?bypass=1',
@@ -356,5 +386,27 @@ describe('next check', () => {
       /- \/moved {2}307 redirects to \/streaming, not checked/
     )
     expect(result.cliOutput).not.toMatch(/✓ \/moved/)
+  })
+
+  it('says how each page rendered, as the route table of next build would', async () => {
+    const result = await next.runCommand([
+      'check',
+      '/',
+      '/streaming',
+      '/throws',
+      '/blocking-allowed',
+      '--no-browser',
+    ])
+
+    // The whole page is in the static shell.
+    expect(result.cliOutput).toMatch(/✓ \/ {2}200 {2}○ Static/)
+    // A static shell, and content behind Suspense that streams in.
+    expect(result.cliOutput).toMatch(
+      /✓ \/streaming {2}200 {2}◐ Partial Prerender/
+    )
+    // No static shell at all, which the page allows with `instant = false`.
+    expect(result.cliOutput).toMatch(/✓ \/blocking-allowed {2}200 {2}ƒ Dynamic/)
+    // A page that threw did not render: nothing is said about it.
+    expect(result.cliOutput).toMatch(/✗ \/throws {2}500\n/)
   })
 })
