@@ -109,14 +109,56 @@ describe('react-performance-track', () => {
     )
   })
 
-  it('should show draftMode', async () => {
+  it('should not record I/O for draftMode', async () => {
     const browser = await next.browser('/draftMode', { extraHTTPHeaders })
     await browser.elementByCss('[data-react-server-requests-done]', {
       state: 'attached',
     })
 
-    const track = await browser.eval('window.reactServerRequests.getSnapshot()')
-    expect(track).toEqual([])
+    // The browser's Server Requests track includes work from other components,
+    // such as Next.js metadata. Flight's debug rows retain the component owner.
+    const flight = await browser.eval(() => {
+      const prefix = 'self.__next_f.push('
+      return Array.from(document.scripts, ({ text }) => {
+        if (!text.startsWith(prefix + '[1,')) {
+          return ''
+        }
+        const [, chunk] = JSON.parse(text.slice(prefix.length, -1)) as [
+          1,
+          string,
+        ]
+        return chunk
+      }).join('')
+    })
+
+    const rows = Array.from(
+      flight.matchAll(/^([a-f0-9]+):([DJ]?)(\{.*\})$/gm),
+      ([, id, tag, json]) => ({
+        id,
+        tag,
+        info: JSON.parse(json) as {
+          name?: string
+          owner?: string
+          awaited?: string
+        },
+      })
+    )
+
+    const page = rows.find(
+      ({ tag, info }) => tag === '' && info.name === 'DraftModePage'
+    )
+    if (!page) {
+      throw new Error('Missing Flight debug info for DraftModePage')
+    }
+
+    const requests = rows
+      .filter(
+        ({ tag, info }) =>
+          info.owner === `$${page.id}` &&
+          (tag === 'J' || (tag === 'D' && info.awaited !== undefined))
+      )
+      .map(({ info }) => info)
+    expect(requests).toEqual([])
   })
 
   // React's IO tracking does not consider setImmediate callbacks to be IO.
