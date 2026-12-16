@@ -18,12 +18,15 @@ export const MARKDOWN_CONTENT_TYPE = MARKDOWN_CONTENT_TYPE_HEADER
 export const MARKDOWN_SUFFIX = '.md'
 
 /**
- * Path of a page's prerendered alternate, relative to `distDir`. Kept outside
+ * Directory of prerendered alternates, relative to `distDir`. Kept outside
  * `server/app`, where a user route such as `app/notes.md/route.ts` owns the
  * `notes.md` directory.
  */
+export const MARKDOWN_ARTIFACT_DIRECTORY = 'server/markdown'
+
+/** Path of a page's prerendered alternate, relative to `distDir`. */
 export function getMarkdownArtifactPath(pathname: string): string {
-  return `server/markdown${normalizePagePath(pathname)}${MARKDOWN_SUFFIX}`
+  return `${MARKDOWN_ARTIFACT_DIRECTORY}${normalizePagePath(pathname)}${MARKDOWN_SUFFIX}`
 }
 
 /**

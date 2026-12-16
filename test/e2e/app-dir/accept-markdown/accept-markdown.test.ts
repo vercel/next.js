@@ -44,7 +44,12 @@ const isGenerated = (r: ManifestRewrite) =>
   r.has?.some((h) => h.type === 'header' && h.key === 'accept')
 
 // `experimental.acceptMarkdown` doesn't generate content with Cache Components
-// (covered separately below), and deployments aren't tested by this spike.
+// (covered separately below). Deployments are excluded because the deploy
+// paths don't serve the alternates yet: the non-adapter Vercel builder only
+// emits prerender outputs listed in `prerender-manifest.json` (`.html`/`.rsc`),
+// which doesn't include the `.md` artifacts, so generated rewrites would point
+// at missing outputs. The adapter path receives them as ordinary prerender
+// outputs, but serving them is unverified on a deployment.
 // Static and lazy conditions are separate pragmas so the static `!deploy`
 // skips the fixture deployment, which a combined (lazy) condition doesn't.
 // @force-gate !deploy
@@ -321,6 +326,11 @@ describe('accept-markdown', () => {
     const res = await get('/mdx-custom', 'text/markdown')
     expect(res.headers.get('content-type')).toBe(MD)
     expect(await res.text()).toBe('# Authored markdown\n')
+
+    // A destructured export is an authored export too.
+    const destructured = await get('/mdx-destructured', 'text/markdown')
+    expect(destructured.headers.get('content-type')).toBe(MD)
+    expect(await destructured.text()).toBe('# Destructured markdown\n')
   })
 
   it('only exports MDX source from page files', async () => {
@@ -379,6 +389,7 @@ describe('accept-markdown', () => {
           ['/literal/%252F', '/literal/%252F.md'],
           ['/mdx', '/mdx.md'],
           ['/mdx-custom', '/mdx-custom.md'],
+          ['/mdx-destructured', '/mdx-destructured.md'],
           ['/overridden', '/overridden.md'],
           ['/posts/first', '/posts/first.md'],
           ['/posts/second', '/posts/second.md'],
@@ -688,6 +699,81 @@ describe('accept-markdown build', () => {
       const direct = await next.fetch('/base/static.md')
       expect(direct.headers.get('content-type')).toBe(MD)
       expect(await direct.text()).toBe('# Base path page\n')
+    })
+  })
+
+  describe('trailingSlash', () => {
+    const { next } = nextTestSetup({
+      files: {
+        app: new FileRef(path.join(__dirname, 'fixtures/adapter/app')),
+        'app/layout.tsx': layout,
+        'next.config.js': config(`trailingSlash: true,`),
+      },
+    })
+
+    it('varies the HTML and serves Markdown at the trailing-slash URL', async () => {
+      const html = await next.fetch('/static/')
+      expect(html.headers.get('content-type')).toMatch(/text\/html/)
+      expect(varyIncludesAccept(html)).toBe(true)
+
+      const negotiated = await next.fetch('/static/', {
+        headers: { accept: 'text/markdown' },
+      })
+      expect(negotiated.headers.get('content-type')).toBe(MD)
+      expect(varyIncludesAccept(negotiated)).toBe(true)
+      expect(await negotiated.text()).toBe('# Adapter page\n')
+
+      const direct = await next.fetch('/static.md')
+      expect(direct.headers.get('content-type')).toBe(MD)
+      expect(await direct.text()).toBe('# Adapter page\n')
+
+      // Requests are redirected to the trailing-slash URL, which the
+      // strictly-matched source must name.
+      const manifest = JSON.parse(
+        await next.readFile('.next/routes-manifest.json')
+      )
+      expect(
+        manifest.rewrites.beforeFiles
+          .filter(isGenerated)
+          .map((r: ManifestRewrite) => [r.source, r.destination])
+      ).toEqual([['/static/', '/static.md']])
+    })
+  })
+
+  // i18n only applies to the Pages Router; the app also has App Router pages.
+  describe('i18n with a mixed App and Pages Router app', () => {
+    const { next } = nextTestSetup({
+      files: {
+        app: new FileRef(path.join(__dirname, 'fixtures/i18n/app')),
+        pages: new FileRef(path.join(__dirname, 'fixtures/i18n/pages')),
+        'app/layout.tsx': layout,
+        'next.config.js': config(
+          `i18n: { locales: ['en', 'fr'], defaultLocale: 'en' },`
+        ),
+      },
+    })
+
+    it('serves App Router alternates despite the inferred locale', async () => {
+      const html = await next.fetch('/static')
+      expect(html.headers.get('content-type')).toMatch(/text\/html/)
+      expect(varyIncludesAccept(html)).toBe(true)
+
+      const negotiated = await next.fetch('/static', {
+        headers: { accept: 'text/markdown' },
+      })
+      expect(negotiated.headers.get('content-type')).toBe(MD)
+      expect(await negotiated.text()).toBe('# i18n app page\n')
+
+      const direct = await next.fetch('/static.md')
+      expect(direct.headers.get('content-type')).toBe(MD)
+      expect(await direct.text()).toBe('# i18n app page\n')
+
+      // Pages Router pages are unaffected.
+      const legacy = await next.fetch('/fr/legacy', {
+        headers: { accept: 'text/markdown' },
+      })
+      expect(legacy.headers.get('content-type')).toMatch(/text\/html/)
+      expect(await legacy.text()).toContain('Legacy page')
     })
   })
 
