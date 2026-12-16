@@ -532,11 +532,9 @@ pub(crate) struct ImportMap {
     /// Indices of references created by `import defer * as ns from "m"` declarations
     /// ([TC39 proposal-defer-import-eval](https://github.com/tc39/proposal-defer-import-eval)).
     /// The referenced module is loaded with the importer, but only evaluated on first access of a
-    /// property of the namespace.
-    ///
-    /// A reference is only deferred when the same module isn't also imported eagerly by this
-    /// module (by an `import` or `export ... from` declaration), as the eager import would
-    /// evaluate it anyway.
+    /// property of the namespace. Includes the references re-exporting the namespace
+    /// (`export { ns }`), and also applies when the same module is imported eagerly as well: the
+    /// eager import evaluates it at its own position.
     deferred_references: FxHashSet<usize>,
 
     /// For the binding references of a deferred import, the index of the evaluation reference
@@ -964,12 +962,7 @@ impl ImportMap {
             state: Default::default(),
             program_decl_usage: Default::default(),
             current_module_item_order: 0,
-            eagerly_imported_paths: Default::default(),
         };
-
-        // References created by `import defer` declarations, and the module paths that are also
-        // imported eagerly. Combined into `deferred_references` after the analysis.
-        let mut deferred_candidates: FxHashSet<usize> = FxHashSet::default();
 
         // A prepass to detect imports to be able to rewrite import+export pairs to true reexports
         if let Program::Module(m) = m {
@@ -983,11 +976,6 @@ impl ImportMap {
                         analyzer.data.has_imports = true;
                         let first_new_reference = analyzer.data.references.len();
                         let is_deferred = import.phase == ImportPhase::Defer;
-                        if !is_deferred {
-                            analyzer
-                                .eagerly_imported_paths
-                                .insert(import.src.value.clone());
-                        }
                         let annotations = ImportAnnotations::parse(import.with.as_deref());
                         let internal_symbol = parse_with(import.with.as_deref());
                         let evaluation_reference = if internal_symbol.is_none() {
@@ -1068,7 +1056,7 @@ impl ImportMap {
                                     }
                                 }
                             }
-                            deferred_candidates.extend(new_references);
+                            analyzer.data.deferred_references.extend(new_references);
                         }
                     }
                     // We need to call ensure_reference in this loop to ensure that the reference
@@ -1077,9 +1065,6 @@ impl ImportMap {
                         if export.type_only {
                             continue;
                         }
-                        analyzer
-                            .eagerly_imported_paths
-                            .insert(export.src.value.clone());
                         let annotations = ImportAnnotations::parse(export.with.as_deref());
                         analyzer.ensure_reference(
                             export.span,
@@ -1093,7 +1078,6 @@ impl ImportMap {
                             continue;
                         }
                         if let Some(ref src) = export.src {
-                            analyzer.eagerly_imported_paths.insert(src.value.clone());
                             let annotations = ImportAnnotations::parse(export.with.as_deref());
                             let internal_symbol = parse_with(export.with.as_deref());
                             if internal_symbol.is_none() || export.specifiers.is_empty() {
@@ -1113,16 +1097,7 @@ impl ImportMap {
 
         m.visit_with(&mut analyzer);
 
-        let eagerly_imported_paths = std::mem::take(&mut analyzer.eagerly_imported_paths);
         data.import_usage = analyzer.program_decl_usage.compute_import_usage();
-
-        // A module that is also imported eagerly by this module is evaluated anyway, so deferring
-        // it would only add overhead.
-        data.deferred_references = deferred_candidates
-            .iter()
-            .copied()
-            .filter(|&i| !eagerly_imported_paths.contains(&data.references[i].module_path))
-            .collect();
 
         data
     }
@@ -1372,10 +1347,6 @@ struct Analyzer<'a> {
 
     /// Index of the top-level module item currently being analyzed.
     current_module_item_order: usize,
-
-    /// Module paths that are imported eagerly, which prevents `import defer` of the same module
-    /// from being deferred.
-    eagerly_imported_paths: FxHashSet<Wtf8Atom>,
 
     state: analyzer_state::AnalyzerState,
 }
