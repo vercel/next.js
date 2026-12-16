@@ -1,6 +1,6 @@
 import { nextTestSetup } from 'e2e-utils'
 import { waitForValidation } from 'e2e-utils/instant-validation'
-import { retry } from 'next-test-utils'
+import { retry, waitForNoErrorToast, waitForNoRedbox } from 'next-test-utils'
 
 const CALLBACK_LOG = '[next-after-dev-validation] after callback ran'
 
@@ -12,7 +12,7 @@ function countCallbackRuns(output: string): number {
 }
 
 // Only `next dev` rerenders the page for background validation.
-// @force-gate dev && !deploy
+// @force-gate dev
 describe('after() in validation renders', () => {
   const { next } = nextTestSetup({
     files: __dirname,
@@ -26,19 +26,17 @@ describe('after() in validation renders', () => {
       const outputIndex = next.cliOutput.length
       const getOutput = () => next.cliOutput.slice(outputIndex)
 
-      const res = await next.fetch('/')
-      expect(res.status).toBe(200)
-      expect(await res.text()).toContain('Fallback rendered.')
+      const { browser, response } = await next.browserWithResponse('/')
+      expect(response.status()).toBe(200)
+      expect(await browser.elementByCss('p').text()).toBe('Fallback rendered.')
 
       await waitForValidation('/', getOutput)
+      await waitForNoErrorToast(browser, { waitInMs: 500 })
+      await waitForNoRedbox(browser, { waitInMs: 0 })
 
       await retry(() => {
-        expect(countCallbackRuns(getOutput())).toBeGreaterThan(0)
+        expect(countCallbackRuns(getOutput())).toBe(1)
       })
-
-      const output = getOutput()
-      expect(countCallbackRuns(output)).toBe(1)
-      expect(output).not.toContain('`Date.now()`')
     }
   })
 })
