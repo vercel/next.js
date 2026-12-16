@@ -7,7 +7,8 @@
 // new lazy component has mounted for `--idle` ms. Then records the number and decoded
 // (uncompressed) size of the JavaScript files fetched from `/_next/static/`. Prints a summary and,
 // with `--json <file>`, writes the per-page results. Exits with an error when a page doesn't
-// settle within `--timeout` ms or a response can't be read.
+// settle within `--timeout` ms, a page or static JS response has an HTTP error status, or a response
+// can't be read. Stops the server when it exits, including on SIGINT and SIGTERM.
 //
 // Usage: node scripts/measure-downloads.mjs [--every 20] [--idle 1500] [--timeout 60000]
 //          [--port 0] [--json results.json]
@@ -78,6 +79,27 @@ server.stdout.on('data', (d) => (serverLog += d))
 server.stderr.on('data', (d) => (serverLog += d))
 server.on('exit', () => (serverExited = true))
 
+// `next start` runs in its own process group, so stop the whole group whenever this script exits,
+// including when it is interrupted.
+function stopServer() {
+  if (serverExited) return
+  try {
+    process.kill(-server.pid)
+  } catch (err) {
+    if (err.code !== 'ESRCH') throw err
+  }
+}
+process.on('exit', stopServer)
+for (const [signal, code] of [
+  ['SIGINT', 130],
+  ['SIGTERM', 143],
+]) {
+  process.on(signal, () => {
+    stopServer()
+    process.exit(code)
+  })
+}
+
 // Waits until our own `next start` reports that it is ready, and returns the URL it printed.
 async function waitForServer() {
   const deadline = Date.now() + 60_000
@@ -108,6 +130,8 @@ try {
       let inFlight = 0
       let failedReads = 0
       let failedRequests = 0
+      // Static JS responses with an HTTP error status.
+      let errorResponses = 0
       const isStaticJs = (url) => {
         const { pathname } = new URL(url)
         return pathname.startsWith('/_next/static/') && pathname.endsWith('.js')
@@ -122,6 +146,7 @@ try {
       page.on('response', (response) => {
         if (!isStaticJs(response.url())) return
         const { pathname } = new URL(response.url())
+        if (!response.ok()) errorResponses++
         response.body().then(
           (body) => {
             files.set(pathname, body.length)
@@ -133,7 +158,10 @@ try {
           }
         )
       })
-      await page.goto(`${origin}/p${k}`, { waitUntil: 'load' })
+      const navigation = await page.goto(`${origin}/p${k}`, {
+        waitUntil: 'load',
+      })
+      const status = navigation ? navigation.status() : null
       // Wait until the number of mounted lazy components hasn't changed for `IDLE` ms and no
       // static JS request is in flight.
       const deadline = Date.now() + TIMEOUT
@@ -165,6 +193,7 @@ try {
       )
       const result = {
         page: `p${k}`,
+        status,
         jsFiles: files.size,
         jsBytes: [...files.values()].reduce((a, b) => a + b, 0),
         mounted: last,
@@ -172,9 +201,17 @@ try {
         failedReads,
         pendingReads,
         failedRequests,
+        errorResponses,
         timedOut,
       }
-      if (timedOut || failedReads || pendingReads || failedRequests) {
+      if (
+        !navigation?.ok() ||
+        timedOut ||
+        failedReads ||
+        pendingReads ||
+        failedRequests ||
+        errorResponses
+      ) {
         failed = true
         console.error(`incomplete measurement: ${JSON.stringify(result)}`)
       }
@@ -185,7 +222,7 @@ try {
     await browser.close()
   }
 } finally {
-  if (!serverExited) process.kill(-server.pid)
+  stopServer()
 }
 
 const sum = (key) => results.reduce((a, r) => a + r[key], 0)
