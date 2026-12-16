@@ -578,6 +578,8 @@ jobs:
         exec node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production --concurrency 10
       testTimingsArtifact: 'test-timings'
       stepName: 'test-turbopack-production-react-${{ matrix.react }}-${{ matrix.group }}'
+      # Compile the Go standard library once before native routes build in parallel.
+      goBuildCacheTestMode: start
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
     secrets: inherit
 

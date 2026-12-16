@@ -28,6 +28,7 @@ Called before Next.js creates the adapter outputs to declare what the deployment
 
 - `supportsHtmlLimitedBotPrerenders`: The deployment target honors the configured [`htmlLimitedBots`](/docs/app/api-reference/config/next-config-js/htmlLimitedBots) pattern when serving prerendered pages, so matching user agents receive complete metadata in the initial HTML `<head>`. Next.js then omits the user agent condition from `config.bypassFor` on [prerender outputs](/docs/app/api-reference/adapters/output-types#prerenders-outputsprerenders).
 - `supportsPrerenderMethodBypass`: The deployment target supports HTTP method conditions in prerender cache bypass rules. Next.js then replaces the Server Action header and multipart conditions in `config.bypassFor` with one `{ type: 'method', value: 'POST' }` condition.
+- `minimalModeOnly`: The deployment target always serves the build in minimal mode, where the platform handles routing, caching and revalidation instead of the Next.js server. This allows Next.js to create fewer and smaller files in the build outputs.
 
 ## `async onBuildComplete(context)`
 
