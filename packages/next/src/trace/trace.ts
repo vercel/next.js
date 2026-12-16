@@ -1,24 +1,15 @@
-import { getTimestamp, toHrTime } from '../server/lib/trace/utils'
-import { reporter } from './report'
 import {
-  createRecordingSpan,
-  LocalRecordingSpan,
-  type LocalSpanOptions,
-  recordSpan as recordSpanCallback,
-} from '../server/lib/trace/local-span-recorder'
+  runSpan,
+  runSpanAsync,
+  SpanLifecycle,
+} from '../shared/lib/span-lifecycle'
+import { reporter } from './report'
 import type { SpanId, TraceEvent, TraceState } from './types'
-import type { Span as OpenTelemetrySpan } from 'next/dist/compiled/@opentelemetry/api'
-export { normalizeTraceAttributes } from '../server/lib/trace/span-attributes'
 
 const NUM_OF_MICROSEC_IN_NANOSEC = BigInt('1000')
-const NUM_OF_SEC_IN_NANOSEC = BigInt('1000000000')
 const NUM_OF_MILLISEC_IN_NANOSEC = BigInt('1000000')
 
 let count = 0
-const getId = () => {
-  count++
-  return count
-}
 let defaultParentSpanId: SpanId | undefined
 let shouldSaveTraceEvents: boolean | undefined
 let savedTraceEvents: TraceEvent[] = []
@@ -31,61 +22,74 @@ interface Attributes {
   [key: string]: unknown
 }
 
-type RecordedTraceEvent = TraceEvent & { tags: Attributes }
-
 export enum SpanStatus {
   Started = 'started',
   Stopped = 'stopped',
 }
 
 export class Span {
-  readonly recorder: LocalRecordingSpan
+  readonly name: string
+  private readonly id: SpanId
+  private readonly parentId?: SpanId
+  private readonly attrs: Attributes
+  private readonly startTime: bigint
+  private readonly wallStartTimeMs: number
+  private readonly lifecycle = new SpanLifecycle()
 
   constructor({
     name,
     parentId,
-    parent,
     attrs,
     startTime,
     wallStartTimeMs,
   }: {
     name: string
     parentId?: SpanId
-    parent?: Span
     attrs?: Attributes
+    // Monotonic nanoseconds, paired with an independent wall-clock timestamp.
     startTime?: bigint
     wallStartTimeMs?: number
   }) {
-    this.recorder = createTraceSpan({
-      name,
-      parent: parent?.recorder ?? parentId,
-      attributes: attrs,
-      monotonicStartTime: startTime,
-      wallStartTimeMs,
-    })
-  }
-
-  get name(): string {
-    return getTraceSpanSource(this.recorder)!.event?.name ?? this.recorder.name
+    this.name = name
+    this.id = ++count
+    this.parentId = parentId ?? defaultParentSpanId
+    this.attrs = { ...attrs }
+    this.startTime = startTime ?? process.hrtime.bigint()
+    this.wallStartTimeMs = wallStartTimeMs ?? Date.now()
   }
 
   stop(stopTime?: bigint): void {
-    const source = getTraceSpanSource(this.recorder)!
-    this.recorder.end(
-      stopTime === undefined
-        ? undefined
-        : toHrTime(
-            stopTime -
-              source.startTime +
-              epochMillisecondsToNanoseconds(source.wallStartTimeMs)
-          )
-    )
+    if (!this.lifecycle.finish()) return
+
+    // The on-disk timestamp and duration are monotonic microseconds. The
+    // independent wall-clock timestamp lets readers reconstruct actual time.
+    const end = stopTime ?? process.hrtime.bigint()
+    const duration = (end - this.startTime) / NUM_OF_MICROSEC_IN_NANOSEC
+    if (duration > Number.MAX_SAFE_INTEGER) {
+      throw new Error(`Duration is too long to express as float64: ${duration}`)
+    }
+
+    if (duration > RECORD_SPAN_THRESHOLD_MS * 1000) {
+      const event: TraceEvent = {
+        name: this.name,
+        id: this.id,
+        parentId: this.parentId,
+        timestamp: Number(this.startTime / NUM_OF_MICROSEC_IN_NANOSEC),
+        duration: Number(duration),
+        startTime: this.wallStartTimeMs,
+        tags: this.attrs,
+      }
+      reporter.report(event)
+      if (shouldSaveTraceEvents) savedTraceEvents.push(event)
+    }
   }
 
   traceChild(name: string, attrs?: Attributes): Span {
-    return new Span({ name, parent: this, attrs })
+    return new Span({ name, parentId: this.id, attrs })
   }
 
+  // The caller supplies epoch nanoseconds; translate to monotonic time once
+  // for both endpoints, preserving the original wall-clock start separately.
   manualTraceChild(
     name: string,
     startTime?: bigint,
@@ -96,7 +100,7 @@ export class Span {
       process.hrtime.bigint() - BigInt(Date.now()) * NUM_OF_MILLISEC_IN_NANOSEC
     const span = new Span({
       name,
-      parent: this,
+      parentId: this.id,
       attrs,
       startTime: startTime === undefined ? undefined : startTime + correction,
       wallStartTimeMs:
@@ -108,175 +112,37 @@ export class Span {
   }
 
   getId(): SpanId {
-    return getTraceSpanSource(this.recorder)!.id
+    return this.id
   }
 
   setAttribute(key: string, value: unknown): this {
-    const attributes =
-      getTraceSpanSource(this.recorder)!.event?.tags ?? this.recorder.attributes
-    attributes[key] = value
+    this.attrs[key] = value
     return this
   }
 
+  private markFailed(): void {
+    if (this.lifecycle.isRecording()) this.attrs.failed = true
+  }
+
   traceFn<T>(fn: (span: Span) => T): T {
-    return recordSpanCallback({ span: this.recorder, synchronous: true }, () =>
-      fn(this)
+    return runSpan(
+      () => fn(this),
+      () => this.markFailed(),
+      () => this.stop()
     )
   }
 
   traceAsyncFn<T>(fn: (span: Span) => T | Promise<T>): Promise<T> {
-    return recordSpanCallback({ span: this.recorder }, () => fn(this))
+    return runSpanAsync(
+      () => fn(this),
+      () => this.markFailed(),
+      () => this.stop()
+    )
   }
 }
 
 export const trace = (name: string, parentId?: SpanId, attrs?: Attributes) =>
   new Span({ name, parentId, attrs })
-
-export type LocalSpanTiming = {
-  startTime?: import('next/dist/compiled/@opentelemetry/api').SpanOptions['startTime']
-  monotonicStartTime?: bigint
-  wallStartTimeMs?: number
-}
-
-// Numeric file identity and legacy access after completion.
-export type TraceSpanSource = {
-  id: SpanId
-  parentId?: SpanId
-  startTime: bigint
-  wallStartTimeMs: number
-  event?: RecordedTraceEvent
-}
-
-export function getTraceSpanSource(
-  span: OpenTelemetrySpan
-): TraceSpanSource | undefined {
-  return span instanceof LocalRecordingSpan ? span.traceSource : undefined
-}
-
-export function createTraceSpan(
-  options: Omit<LocalSpanOptions, 'parent'> &
-    LocalSpanTiming & {
-      parent?: OpenTelemetrySpan | SpanId | null
-    }
-): LocalRecordingSpan {
-  const parent = typeof options.parent === 'object' ? options.parent : undefined
-  const ancestor = parent ? getTraceSpanSource(parent) : undefined
-  const source = captureTraceSpanSource(
-    {
-      ...options,
-      parent:
-        typeof options.parent === 'number' || options.parent === null
-          ? options.parent
-          : undefined,
-    },
-    ancestor
-  )
-  const offset =
-    epochMillisecondsToNanoseconds(source.wallStartTimeMs) - source.startTime
-
-  const span = createRecordingSpan(
-    {
-      ...options,
-      parent,
-      startTime: source.wallStartTimeMs,
-      attributes: options.attributes,
-      clock: {
-        start: source.startTime + offset,
-        end: (time) => getTraceSpanEndTime(time, offset),
-      },
-      onError: (recording, error) => {
-        recording.setAttribute('failed', true)
-        recording.recordException(error as Error)
-        recording.setStatus({ code: 2 })
-      },
-    },
-    (recording, end) => {
-      source.event = completeTraceSpan(
-        source,
-        recording.name,
-        recording.attributes,
-        end - offset
-      )
-    }
-  )
-  span.traceSource = source
-  return span
-}
-
-export function captureTraceSpanSource(
-  options: LocalSpanTiming & { parent?: SpanId | null },
-  parent?: TraceSpanSource
-): TraceSpanSource {
-  const epochMs =
-    options.startTime === undefined
-      ? undefined
-      : getTimestamp(options.startTime)
-  const monotonicStartTime =
-    options.monotonicStartTime ??
-    (epochMs === undefined
-      ? process.hrtime.bigint()
-      : epochMillisecondsToNanoseconds(epochMs) +
-        process.hrtime.bigint() -
-        BigInt(Date.now()) * NUM_OF_MILLISEC_IN_NANOSEC)
-  return {
-    id: getId(),
-    parentId:
-      options.parent === null
-        ? undefined
-        : (options.parent ?? parent?.id ?? defaultParentSpanId),
-    startTime: monotonicStartTime,
-    wallStartTimeMs: options.wallStartTimeMs ?? epochMs ?? Date.now(),
-  }
-}
-
-// Multiply integer milliseconds as bigint so epoch magnitudes cannot lose the
-// low nanoseconds before the clock correction is applied.
-function epochMillisecondsToNanoseconds(time: number): bigint {
-  const whole = Math.trunc(time)
-  return (
-    BigInt(whole) * NUM_OF_MILLISEC_IN_NANOSEC +
-    BigInt(Math.trunc((time - whole) * 1_000_000))
-  )
-}
-
-function getTraceSpanEndTime(
-  endTime: Parameters<OpenTelemetrySpan['end']>[0],
-  offset: bigint
-): bigint {
-  if (Array.isArray(endTime)) {
-    return BigInt(endTime[0]) * NUM_OF_SEC_IN_NANOSEC + BigInt(endTime[1])
-  } else if (endTime === undefined) {
-    return process.hrtime.bigint() + offset
-  } else {
-    return epochMillisecondsToNanoseconds(getTimestamp(endTime))
-  }
-}
-
-export function completeTraceSpan(
-  source: TraceSpanSource,
-  name: string,
-  attributes: Attributes,
-  end: bigint
-): RecordedTraceEvent {
-  const duration = (end - source.startTime) / NUM_OF_MICROSEC_IN_NANOSEC
-  if (duration > Number.MAX_SAFE_INTEGER) {
-    throw new Error(`Duration is too long to express as float64: ${duration}`)
-  }
-  const event: RecordedTraceEvent = {
-    name,
-    id: source.id,
-    parentId: source.parentId,
-    timestamp: Number(source.startTime / NUM_OF_MICROSEC_IN_NANOSEC),
-    duration: Number(duration),
-    startTime: source.wallStartTimeMs,
-    tags: attributes,
-  }
-  if (duration > RECORD_SPAN_THRESHOLD_MS * 1000) {
-    reporter.report(event)
-    if (shouldSaveTraceEvents) savedTraceEvents.push(event)
-  }
-  return event
-}
 
 export const flushAllTraces = () => reporter.flushAll()
 
@@ -316,9 +182,7 @@ export function recordTraceEvents(events: TraceEvent[]) {
   }
 }
 
-export const clearTraceEvents = () => {
-  return (savedTraceEvents = [])
-}
+export const clearTraceEvents = () => (savedTraceEvents = [])
 
 /**
  * Converts hrtime (process.hrtime.bigint()) to epoch-based nanoseconds.

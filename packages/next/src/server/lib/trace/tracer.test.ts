@@ -487,6 +487,50 @@ describe('local span recording', () => {
     ])
   })
 
+  it.each([false, true])(
+    'lets the SDK activate its span (local recording: %s)',
+    (recordLocally) => {
+      if (!recordLocally) setSpanRecorderForTest(undefined)
+      context.setGlobalContextManager(new TestContextManager())
+      const parent = sdkSpan()
+      const delegate = sdkSpan('1123456789abcdef')
+      const startSpan = jest.fn(() => delegate)
+      const startActiveSpan = jest.fn((...args: unknown[]) => {
+        const fn = args.at(-1) as (span: Span) => unknown
+        expect(trace.getSpan(context.active())).toBe(parent)
+        return context.with(trace.setSpan(context.active(), delegate), () =>
+          fn(delegate)
+        )
+      })
+      trace.setGlobalTracerProvider({
+        getTracer: () => ({ startSpan, startActiveSpan }),
+      })
+
+      context.with(trace.setSpan(ROOT_CONTEXT, parent), () => {
+        getTracer().trace(NodeSpan.runHandler, (span) => {
+          expect(trace.getSpan(context.active())).toBe(delegate)
+          expect(getTracer().getActiveScopeSpan()).toBe(span)
+          expect(span === delegate).toBe(!recordLocally)
+        })
+        expect(trace.getSpan(context.active())).toBe(parent)
+      })
+
+      expect(startActiveSpan).toHaveBeenCalledTimes(1)
+      expect(startSpan).not.toHaveBeenCalled()
+      expect(getSpanRecords()).toEqual(
+        recordLocally
+          ? [
+              expect.objectContaining({
+                name: NodeSpan.runHandler,
+                spanId: delegate.spanContext().spanId,
+                parentSpanId: parent.spanContext().spanId,
+              }),
+            ]
+          : []
+      )
+    }
+  )
+
   it('does not record or export hidden spans', () => {
     process.env.__NEXT_DEV_SERVER = 'true'
     let receivedSpan: unknown = 'not-called'

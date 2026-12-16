@@ -13,7 +13,6 @@ import { setGlobal } from './shared'
 import {
   clearTraceEvents,
   closeAllTraces,
-  createTraceSpan,
   exportTraceState,
   flushAllTraces,
   getTraceEvents,
@@ -92,28 +91,45 @@ describe('Trace', () => {
   })
 
   describe('Tracer', () => {
-    it('keeps epoch end times separate from monotonic stop times', () => {
-      const start = Date.now()
-      const end = start + 5
-      for (const endTime of [
-        new Date(end),
-        end,
-        end - performance.timeOrigin,
-        [Math.floor(end / 1000), (end % 1000) * 1_000_000] as [number, number],
-      ]) {
-        createTraceSpan({ name: 'epoch', startTime: new Date(start) }).end(
-          endTime
-        )
-      }
+    it('keeps explicit monotonic timing separate from the wall clock', () => {
       const span = new Span({
         name: 'monotonic',
         startTime: BigInt(123_456_789),
-        wallStartTimeMs: start,
+        wallStartTimeMs: 1_800_000_000_000,
       })
       span.stop(BigInt(123_462_788))
-      expect(getTraceEvents().map((event) => event.duration)).toEqual([
-        5000, 5000, 5000, 5000, 5,
+      span.stop()
+      expect(getTraceEvents()).toMatchObject([
+        { timestamp: 123_456, duration: 5, startTime: 1_800_000_000_000 },
       ])
+    })
+
+    it('records a backdated child under its numeric parent', () => {
+      const now = 1_800_000_000_000
+      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now)
+      const clockSpy = jest
+        .spyOn(process.hrtime, 'bigint')
+        .mockReturnValue(BigInt(1_000_000_000))
+      try {
+        const parent = trace('parent')
+        const start = BigInt(now - 10) * BigInt(1_000_000)
+        parent.manualTraceChild('child', start, start + BigInt(5_999), {
+          modules: ['one', 'two'],
+        })
+        expect(getTraceEvents()).toMatchObject([
+          {
+            name: 'child',
+            parentId: parent.getId(),
+            timestamp: 990_000,
+            startTime: now - 10,
+            duration: 5,
+            tags: { modules: ['one', 'two'] },
+          },
+        ])
+      } finally {
+        clockSpy.mockRestore()
+        nowSpy.mockRestore()
+      }
     })
 
     it.each(['sync', 'async'])(

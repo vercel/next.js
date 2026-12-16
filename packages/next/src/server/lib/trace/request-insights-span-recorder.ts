@@ -1,4 +1,3 @@
-import type { LocalSpanDelivery } from './local-span-recorder'
 import { captureLocalSpanRecorder, type SpanStoreRecord } from './span-store'
 
 export type RequestIdentity = ReturnType<typeof getCurrentRequestIdentity>
@@ -13,12 +12,10 @@ export function applyRequestIdentity(
   record.url ??= identity.url
 }
 
-export function captureRequestSpanRecorder(
-  identity: RequestIdentity = getCurrentRequestIdentity()
-): LocalSpanDelivery {
+export function captureRequestSpanRecorder(): (span: SpanStoreRecord) => void {
+  const identity = getCurrentRequestIdentity()
   const deliver = captureLocalSpanRecorder()
-  return (recording, end) => {
-    const span = recording.toSpanStoreRecord(end)
+  return (span) => {
     applyRequestIdentity(span, identity)
     deliver([span])
   }

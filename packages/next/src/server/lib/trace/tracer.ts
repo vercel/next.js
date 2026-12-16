@@ -556,68 +556,51 @@ class NextTracerImpl implements NextTracer {
     rootSpanId: number,
     fn: (span: Span) => T
   ): T {
-    if (tracingEnabled) {
-      if (!localSpanRecordingEnabled) {
-        return getTracerInstance().startActiveSpan(spanName, options, fn)
-      }
-      const localSpan = this.createLocalRecordingSpan(
+    const runLocal = (delegateSpan?: Span) => {
+      const recorder = getLocalSpanRecorder()!
+      const span = this.createLocalRecordingSpan(
         spanName,
         options,
-        context.active(),
+        parentContext,
         parentSpan,
         isolateOpenTelemetry,
-        true
+        delegateSpan
       )
-      const recorder = getLocalSpanRecorder()!
-      const publicSpan = recorder.getOpenTelemetrySpan(localSpan)!
-      return context.with(trace.setSpan(context.active(), publicSpan), () =>
-        recorder.withLocalSpan(
-          localSpan,
-          () => fn(localSpan),
-          publicSpan.spanContext(),
-          rootSpanId
-        )
+      return recorder.withLocalSpan(
+        span,
+        () => fn(span),
+        trace.getSpanContext(context.active()),
+        rootSpanId
       )
     }
 
-    const span = this.createLocalRecordingSpan(
-      spanName,
-      options,
-      parentContext,
-      parentSpan,
-      isolateOpenTelemetry
-    )
-    const localSpanRecorder = getLocalSpanRecorder()!
-    return localSpanRecorder.withLocalSpan(
-      span,
-      () => fn(span),
-      trace.getSpanContext(context.active()),
-      rootSpanId
-    )
+    if (tracingEnabled) {
+      return getTracerInstance().startActiveSpan(
+        spanName,
+        options,
+        localSpanRecordingEnabled ? runLocal : fn
+      )
+    }
+    return runLocal()
   }
 
   private createLocalRecordingSpan(
     name: string,
     options: TracerSpanOptions,
     parentContext: Context,
-    parentSpan?: Span,
-    isolateOpenTelemetry = false,
-    createDelegate = false
+    parentSpan: Span | undefined,
+    isolateOpenTelemetry: boolean,
+    delegateSpan?: Span
   ): Span {
-    const parentSpanContext =
-      parentSpan?.spanContext() ?? trace.getSpanContext(parentContext)
-
+    const publicParentSpan = trace.getSpan(parentContext)
     return getLocalSpanRecorder()!.createLocalSpan({
       name,
       attributes: options.attributes,
       links: options.links,
       startTime: options.startTime,
-      openTelemetry: createDelegate
-        ? { options, context: parentContext }
-        : undefined,
-      publicParentSpan: trace.getSpan(parentContext),
-      traceId: parentSpanContext?.traceId,
-      parent: parentSpan ?? trace.getSpan(parentContext),
+      delegateSpan,
+      publicParentSpan,
+      parent: parentSpan ?? publicParentSpan,
       isolateOpenTelemetry,
     })
   }
@@ -707,10 +690,12 @@ class NextTracerImpl implements NextTracer {
       return getTracerInstance().startSpan(type, options, parentContext)
     }
 
-    const createDelegate =
+    const delegateSpan =
       !localSpanSinkActive &&
       !isolatedParentSpan &&
       this.isOpenTelemetryEnabled()
+        ? getTracerInstance().startSpan(type, options, parentContext)
+        : undefined
 
     return this.createLocalRecordingSpan(
       type,
@@ -718,7 +703,7 @@ class NextTracerImpl implements NextTracer {
       parentContext,
       parentSpan,
       isolatedParentSpan !== undefined || localSpanSinkActive,
-      createDelegate
+      delegateSpan
     )
   }
 

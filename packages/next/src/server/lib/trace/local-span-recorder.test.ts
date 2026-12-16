@@ -277,6 +277,25 @@ describe('local recording span', () => {
     ])
   })
 
+  it('preserves the thrown value when error recording fails', async () => {
+    const original = new Error()
+    Object.defineProperty(original, 'message', {
+      get() {
+        throw new Error('Cannot read the error message')
+      },
+    })
+
+    const result = traceLocalSpan({ name: 'unreadable error' }, () => {
+      throw original
+    })
+    await expect(result.catch((error) => error === original)).resolves.toBe(
+      true
+    )
+    expect(spanRecords).toMatchObject([
+      { name: 'unreadable error', status: 'error' },
+    ])
+  })
+
   it('can start a detached trace inside an active local span', async () => {
     await traceLocalSpan({ name: 'foreground' }, async () => {
       await traceLocalSpan(
