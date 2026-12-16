@@ -1866,9 +1866,17 @@ async function getNthCacheResult(
   return (await split)[i]
 }
 
+const ENCODED_ACTION_FIELD_KEY_RE = /^_\d+_\$ACTION_/
+
 async function encodeFormData(formData: FormData): Promise<string> {
   let result = ''
   for (let [key, value] of formData) {
+    // React's encodeReply() prefixes FormData argument entries with `_<partId>_`.
+    // Ignore React's internal `$ACTION_*` transport fields so hydrated SSR form
+    // submissions derive the same cache key as client navigations and MPA submits.
+    if (ENCODED_ACTION_FIELD_KEY_RE.test(key)) {
+      continue
+    }
     // We don't need this key to be serializable but from a security perspective it should not be
     // possible to generate a string that looks the same from a different structure. To ensure this
     // we need a delimeter between fields but just using a delimeter is not enough since a string
