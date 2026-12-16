@@ -94,7 +94,7 @@ The `eslint-config-next` package includes the `recommended` rule-sets from the f
 
 ### Rules
 
-If `react-hooks/set-state-in-effect` flags a state update that restores `localStorage` preferences, see the migration guidance for your router before changing the rule's severity:
+The `react-hooks/set-state-in-effect` rule flags synchronous state updates in effects because they cause an extra render. For example, it can flag a mount effect that restores preferences from `localStorage`. Before changing the rule's severity, see the migration guidance for your router:
 
 <AppOnly>
 
