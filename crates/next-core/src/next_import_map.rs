@@ -12,6 +12,7 @@ use turbo_tasks_fs::{
     glob::{Glob, GlobOptions},
     to_sys_path,
 };
+use turbopack::module_federation::apply_module_federation_import_map;
 use turbopack_core::{
     asset::AssetContent,
     issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString},
@@ -53,6 +54,70 @@ use crate::{
     util::NextRuntime,
 };
 
+async fn insert_module_federation_aliases(
+    import_map: &mut ImportMap,
+    project_path: &FileSystemPath,
+    next_config: Vc<NextConfig>,
+) -> Result<()> {
+    let config = next_config.turbopack_module_federation().await?;
+    apply_module_federation_import_map(import_map, project_path.clone(), &config);
+    Ok(())
+}
+
+async fn insert_module_federation_server_aliases(
+    import_map: &mut ImportMap,
+    project_path: &FileSystemPath,
+    next_config: Vc<NextConfig>,
+    ty: &ServerContextType,
+) -> Result<()> {
+    let config = next_config.turbopack_module_federation().await?;
+    if config.remotes.is_empty() {
+        return Ok(());
+    }
+
+    const MESSAGE: &str = "Module Federation remotes are only supported in browser client code";
+    let mapping = if matches!(
+        ty,
+        ServerContextType::AppSSR { .. } | ServerContextType::Pages { .. }
+    ) {
+        // SSR compiles client code, including imports deferred to the browser.
+        // Fail on evaluation, without bundling the actual remote loader here.
+        let source = VirtualSource::new(
+            project_path.join(".turbopack-module-federation-browser-only.js")?,
+            AssetContent::file(
+                FileContent::Content(
+                    format!("module.exports = (() => {{ throw new Error({MESSAGE:?}) }})();")
+                        .into(),
+                )
+                .cell(),
+            ),
+        )
+        .to_resolved()
+        .await?;
+        ImportMapping::Direct(ResolveResult::source(ResolvedVc::upcast(source)).resolved_cell())
+    } else {
+        ImportMapping::Error(ResolvedVc::upcast(
+            InvalidImportIssue {
+                title: StyledString::Text(MESSAGE.into()).resolved_cell(),
+                description: Some(
+                    StyledString::Text(rcstr!(
+                        "Load the remote in browser-only code, for example from a Client \
+                         Component using next/dynamic with ssr: false."
+                    ))
+                    .resolved_cell(),
+                ),
+            }
+            .resolved_cell(),
+        ))
+    }
+    .resolved_cell();
+    for remote in &config.remotes {
+        import_map.insert_exact_alias(remote.request.clone(), mapping);
+        import_map.insert_wildcard_alias(format!("{}/", remote.request), mapping);
+    }
+    Ok(())
+}
+
 // Make sure to not add any external requests here.
 /// Computes the Next-specific client import map.
 #[turbo_tasks::function]
@@ -90,6 +155,8 @@ pub async fn get_next_client_import_map(
         ["browser"],
     )
     .await?;
+
+    insert_module_federation_aliases(&mut import_map, &project_path, next_config).await?;
 
     match &ty {
         ClientContextType::Pages { .. } => {
@@ -311,6 +378,9 @@ pub async fn get_next_server_import_map(
     )
     .await?;
 
+    insert_module_federation_server_aliases(&mut import_map, &project_path, next_config, &ty)
+        .await?;
+
     let external = ImportMapping::External(None, ExternalType::CommonJs, ExternalTraced::Traced)
         .resolved_cell();
 
@@ -458,6 +528,9 @@ pub async fn get_next_edge_import_map(
         [],
     )
     .await?;
+
+    insert_module_federation_server_aliases(&mut import_map, &project_path, next_config, &ty)
+        .await?;
 
     match &ty {
         ServerContextType::Pages { .. }

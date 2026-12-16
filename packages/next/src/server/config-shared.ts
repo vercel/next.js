@@ -319,6 +319,41 @@ export interface TurbopackOptions {
   chunkLoadingGlobal?: string
 }
 
+export type TurbopackModuleFederationRemoteConfig =
+  | string
+  | string[]
+  | {
+      external: string | string[]
+      shareScope?: string
+    }
+
+export type TurbopackModuleFederationSharedConfig =
+  | string
+  | {
+      eager?: boolean
+      import?: string | false
+      shareKey?: string
+      shareScope?: string
+      version?: string
+    }
+
+export interface TurbopackModuleFederationOptions {
+  /** Name used when registering this host's shared providers. */
+  name?: string
+  /** Webpack-compatible remote container definitions. */
+  remotes?:
+    | Record<string, TurbopackModuleFederationRemoteConfig>
+    | Array<string | Record<string, TurbopackModuleFederationRemoteConfig>>
+  /** Local modules provided to browser remotes through share scopes. */
+  shared?:
+    | Record<string, TurbopackModuleFederationSharedConfig>
+    | Array<string | Record<string, TurbopackModuleFederationSharedConfig>>
+  /** Default share scope. */
+  shareScope?: string
+  /** Remote transport. Only `script` is currently supported. */
+  remoteType?: 'script'
+}
+
 export interface WebpackConfigContext {
   /** Next.js root directory */
   dir: string
@@ -949,6 +984,13 @@ export interface ExperimentalConfig {
    * true. Only applies to production builds; has no effect in development mode.
    */
   turbopackSharedRuntime?: boolean
+
+  /**
+   * Enables webpack-compatible Module Federation for Turbopack client bundles.
+   *
+   * @experimental
+   */
+  turbopackModuleFederation?: TurbopackModuleFederationOptions
 
   /**
    * (`next --turbopack` only) These options change the assumptions Turbopack makes when
