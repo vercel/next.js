@@ -237,14 +237,20 @@ describe('accept-markdown', () => {
   })
 
   it('matches generated paths literally', async () => {
-    for (const name of ['c(d)', 'e*f']) {
-      const negotiated = await get(`/literal/${name}`, 'text/markdown')
+    for (const name of ['c(d)', 'e*f', 'g h', 'ü']) {
+      // Request the path the way a client sends it: percent-encoded.
+      const segment = encodeURIComponent(name)
+      const negotiated = await get(`/literal/${segment}`, 'text/markdown')
       expect(negotiated.headers.get('content-type')).toBe(MD)
       expect(await negotiated.text()).toBe(`# Literal ${name}\n`)
 
-      const direct = await get(`/literal/${name}.md`)
+      const direct = await get(`/literal/${segment}.md`)
+      expect(direct.headers.get('content-type')).toBe(MD)
       expect(await direct.text()).toBe(`# Literal ${name}\n`)
     }
+    // Percent-escapes match in either case.
+    const lower = await get('/literal/%c3%bc', 'text/markdown')
+    expect(await lower.text()).toBe('# Literal ü\n')
     // Not a pattern: `c(d)` must not match `cd`.
     expect((await get('/literal/cd', 'text/markdown')).status).toBe(404)
   })
@@ -286,6 +292,19 @@ describe('accept-markdown', () => {
     expect(await res.text()).toBe('# Authored markdown\n')
   })
 
+  it('only exports MDX source from page files', async () => {
+    // `app/mdx/snippet.mdx` is imported as a component, so it doesn't get the
+    // source export, and the importing page has no alternate.
+    const html = await get('/mdx-import', BROWSER_ACCEPT)
+    const text = await html.text()
+    expect(text).toContain('Imported snippet')
+    expect(text).toMatch(/id="snippet-has-markdown">false</)
+
+    const md = await get('/mdx-import', 'text/markdown')
+    expect(md.headers.get('content-type')).toMatch(/text\/html/)
+    expect((await get('/mdx-import.md')).status).toBe(404)
+  })
+
   if (isNextStart) {
     it('varies both representations on Accept and the RSC headers', async () => {
       const md = await get('/static', 'text/markdown')
@@ -316,9 +335,12 @@ describe('accept-markdown', () => {
           ['/', '/index.md'],
           ['/empty', '/empty.md'],
           ['/guides/intro/setup', '/guides/intro/setup.md'],
-          // Sources escape pattern characters; destinations percent-encode them.
+          // Sources match the percent-encoded request path and escape pattern
+          // characters; destinations percent-encode both.
           ['/literal/c\\(d\\)', '/literal/c%28d%29.md'],
           ['/literal/e\\*f', '/literal/e%2Af.md'],
+          ['/literal/g%20h', '/literal/g%20h.md'],
+          ['/literal/%C3%BC', '/literal/%C3%BC.md'],
           ['/mdx', '/mdx.md'],
           ['/mdx-custom', '/mdx-custom.md'],
           ['/overridden', '/overridden.md'],

@@ -35,9 +35,10 @@ export function getMarkdownPathname(pathname: string): string {
 }
 
 /**
- * Characters path-to-regexp treats specially. Generated rewrite destinations
- * percent-encode them, since destinations are parsed as URLs (where `\` isn't
- * an escape); `decodeMarkdownPathChars` reverses exactly this encoding.
+ * Characters path-to-regexp treats specially that `encodeURIComponent` leaves
+ * as-is. Generated rewrite destinations percent-encode them, since
+ * destinations are parsed as URLs (where `\` isn't an escape); the router
+ * decodes them along with every other escape.
  */
 const PATTERN_CHARS = /[:()*+{}\\]/g
 
@@ -46,13 +47,6 @@ export function encodeMarkdownPathChars(pathname: string): string {
   return pathname.replace(
     PATTERN_CHARS,
     (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
-  )
-}
-
-/** Inverse of `encodeMarkdownPathChars`. */
-export function decodeMarkdownPathChars(pathname: string): string {
-  return pathname.replace(/%(?:28|29|2A|2B|3A|5C|7B|7D)/gi, (e) =>
-    String.fromCharCode(parseInt(e.slice(1), 16))
   )
 }
 
