@@ -1233,7 +1233,8 @@ const staticWorkerExposedMethods = [
   'exportPages',
   'exportPagesAdaptive',
 ] as const
-export type StaticWorker = typeof import('./worker') & Worker
+// `onNotify` is called by the worker pool, not dispatched from the parent.
+export type StaticWorker = Omit<typeof import('./worker'), 'onNotify'> & Worker
 export function createStaticWorker(
   config: NextConfigComplete,
   options: {

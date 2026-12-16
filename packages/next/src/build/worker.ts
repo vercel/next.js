@@ -30,4 +30,5 @@ export {
   exportPages,
   exportPagesAdaptive,
   getStaticWorkerMemoryUsage,
+  onNotify,
 } from '../export/worker'
