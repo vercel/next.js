@@ -71,7 +71,7 @@ pnpm --filter=next exec taskr <task>
 
 For iterative Next.js source development, default to watch mode plus the explicit test script that matches the mode and bundler being verified.
 
-**Default agent rule:** If you are changing Next.js source, start `pnpm --filter=next dev` in a separate terminal session before making edits (unless it is already running). If you skip this, explicitly state why (for example: docs-only, test-only, read-only investigation, or CI-only analysis).
+**Default agent rule:** If you are changing Next.js source and running tests locally (not offloading to Storm), start `pnpm --filter=next dev` in a separate terminal session before making edits (unless it is already running). If you skip this, explicitly state why (for example: docs-only, test-only, read-only investigation, Storm-offloaded test runs, or CI-only analysis).
 
 **Test-only changes:** When changes are confined to `test/`, do not start `pnpm --filter=next dev` or rebuild Next.js. Run the relevant mode-specific tests directly; the test harness builds test fixtures as needed. This assumes the workspace is already bootstrapped and framework build outputs are current. Missing or stale framework build outputs still require a build.
 
@@ -119,6 +119,25 @@ next dev --webpack          # Dev server with webpack
 There is no `--no-turbopack` flag.
 
 ## Testing
+
+### Cloud Tests with Storm (when available)
+
+This repository includes [Storm](https://storm.playground-vercel.tools/) (`storm.config.mts`, `pnpm test-storm`) for offloading heavy builds and Next.js test runs to 32-vCPU Linux cloud sandboxes directly from a local checkout, including uncommitted edits.
+
+- **Check availability first (once per session):** Run `command -v storm >/dev/null && storm doctor`.
+- **Fallback when unavailable:** If `storm` is not installed or `storm doctor` fails (for example, external contributors or environments without Vercel team access), fall back to the local build and test commands below. Do not attempt interactive logins or treat missing Storm access as a blocker.
+- **When to use Storm vs. local:**
+  - **Use Storm** for Rust/Turbopack changes (warm 32-vCPU Cargo `target/` + `sccache` snapshots instead of local native builds), running multiple isolated e2e/development/production test files in parallel (`--sandboxes <N>`, up to 32), running both `dev` and `start` modes in one build (`--mode dev --mode start`), or CI-parity Linux checks.
+  - **Keep local** for fast unit tests (`pnpm test-unit`) and narrow single-file JS checks (`pnpm test-dev-turbo <file>`) when a local `pnpm --filter=next dev` watch build is already warm.
+- Read `scripts/storm/AGENT_GUIDE.md` before invoking Storm for embedded CLI skills (`storm skills list`), scoping flags, and `pnpm test-storm` / `storm exec` usage.
+
+```bash
+# Run scoped tests in Storm sandboxes (when `storm doctor` succeeds)
+pnpm test-storm --sandboxes 4 --show-failures --test-pattern "^test/e2e/filesystem-cache/"
+pnpm test-storm --show-output --show-failures test/e2e/app-dir/no-duplicate-headers-next-config/no-duplicate-headers-next-config.test.ts
+```
+
+### Local Testing
 
 ```bash
 # Run specific test file (development mode with Turbopack)
@@ -463,7 +482,9 @@ pnpm exec eslint --config eslint.config.mjs --fix <mdx-files>
 
 ## Rebuilding Before Running Tests
 
-Rebuild before running Next.js integration tests when framework source files changed, whether from your own edits or from a branch switch or pull that moved JS or Rust source:
+When running tests via Storm (`pnpm test-storm`), Storm handles incremental JS and Rust/Turbopack builds inside the sandbox from your uncommitted edits—no local rebuild is needed.
+
+When running tests locally, rebuild before running Next.js integration tests when framework source files changed, whether from your own edits or from a branch switch or pull that moved JS or Rust source:
 
 - **Only edited `test/` files, with current framework build outputs?** → No framework rebuild or watch build needed; run the relevant tests directly.
 - **Changed only core Next.js files (`packages/next/**`)?** → `pnpm --filter=next build`
