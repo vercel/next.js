@@ -134,6 +134,7 @@ import {
   recordServerRuntimeError,
 } from '../../mcp/tools/next-instance-error-state'
 import { workAsyncStorage } from '../../app-render/work-async-storage.external'
+import { Bundler } from '../../../lib/bundler'
 
 export type SetupOpts = {
   renderServer: LazyRenderServerInstance
@@ -717,6 +718,7 @@ async function startWatcher(
             require('../../../build/get-static-info-including-layouts') as typeof import('../../../build/get-static-info-including-layouts')
           ).getStaticInfoIncludingLayouts
           const staticInfo = await getStaticInfoIncludingLayouts({
+            dir,
             pageFilePath: fileName,
             config: nextConfig,
             appDir: appDir,
@@ -724,6 +726,11 @@ async function startWatcher(
             isDev: true,
             isInsideAppDir: isAppPath,
             pageExtensions: nextConfig.pageExtensions,
+            bundler: opts?.turbo
+              ? Bundler.Turbopack
+              : process.env.NEXT_RSPACK
+                ? Bundler.Rspack
+                : Bundler.Webpack,
           })
           if (nextConfig.output === 'export') {
             Log.error(
