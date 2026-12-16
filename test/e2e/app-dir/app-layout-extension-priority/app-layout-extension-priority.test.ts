@@ -11,12 +11,26 @@ describe('App Router layout extension priority', () => {
   })
 })
 
-// Cache Components does not support the Edge runtime. The layout-only test above
-// still runs with Cache Components enabled.
+describe('App Router layout extension priority with a custom order', () => {
+  const { next } = nextTestSetup({
+    files: __dirname,
+    nextConfig: { pageExtensions: ['jsx', 'ts', 'tsx'] },
+  })
+
+  it('prefers layout.jsx over the lexically later layout.ts', async () => {
+    const $ = await next.render$('/')
+    expect($('#layout').text()).toBe('jsx')
+  })
+})
+
+// Cache Components does not support runtime exports. Both layout-only tests
+// above still run with Cache Components enabled.
 // @force-gate !cacheComponents
 describe('App Router layout extension priority with runtime exports', () => {
   const { next } = nextTestSetup({
     files: __dirname,
+    // Lazy gates don't skip deployment setup, so start only in the gated test.
+    skipStart: true,
     overrideFiles: {
       'app/layout.ts':
         "export const runtime = 'nodejs'\n" +
@@ -28,6 +42,7 @@ describe('App Router layout extension priority with runtime exports', () => {
   })
 
   it('uses the Node.js runtime from the selected layout, not the discarded layout', async () => {
+    await next.start()
     const $ = await next.render$('/')
     expect({
       layout: $('#layout').text(),
