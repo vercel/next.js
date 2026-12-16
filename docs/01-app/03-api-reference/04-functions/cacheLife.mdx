@@ -428,16 +428,16 @@ export default async function Dashboard() {
 
 #### Without explicit outer cacheLife
 
-If you don't call `cacheLife` in the outer cache, it uses the `default` profile (15 min revalidate). Inner caches with shorter lifetimes can reduce the outer cache's `default` lifetime. Inner caches with longer lifetimes cannot extend it beyond the default.
+If you don't call `cacheLife` in the outer cache, it uses the `default` profile (15 min revalidate). Inner caches with shorter lifetimes can reduce the outer cache's `default` lifetime. Inner caches with longer lifetimes cannot extend it beyond the default. Next.js compares `stale`, `revalidate`, and `expire` separately, so an inner cache can shorten `expire` while `revalidate` stays at the default.
 
 ```tsx filename="app/dashboard/page.tsx"
 import { Widget } from './widget'
 
 export default async function Dashboard() {
   'use cache'
-  // No cacheLife call - uses default (15 min)
-  // If Widget has 5 min → Dashboard becomes 5 min
-  // If Widget has 1 hour → Dashboard stays 15 min
+  // No cacheLife call - uses default (15 min revalidate, never expires)
+  // If Widget uses 'minutes' → revalidate becomes 1 min, expire becomes 1 hour
+  // If Widget uses 'hours' → revalidate stays 15 min, expire becomes 1 day
 
   return (
     <div>
@@ -571,6 +571,8 @@ async function getPostContent(slug: string) {
 ```
 
 This pattern is useful when different outcomes need different cache durations, for example, when an item is missing but is likely to be available later.
+
+Only one `cacheLife` call runs per invocation in this example. If more than one call runs, Next.js uses the shortest `stale`, `revalidate`, and `expire` values across those calls, regardless of their order.
 
 #### Using dynamic cache lifetimes from data
 

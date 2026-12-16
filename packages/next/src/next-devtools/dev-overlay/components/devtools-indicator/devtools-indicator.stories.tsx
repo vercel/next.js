@@ -63,3 +63,28 @@ export const MultipleErrors: Story = {
     }),
   ],
 }
+
+export const EdgePlacement: StoryObj<{
+  position: OverlayState['devToolsPosition']
+  compiling: boolean
+}> = {
+  args: { position: 'bottom-right', compiling: false },
+  argTypes: {
+    position: {
+      control: 'inline-radio',
+      options: ['top-left', 'top-right', 'bottom-left', 'bottom-right'],
+    },
+    compiling: { control: 'boolean' },
+  },
+  decorators: [
+    (Story, { args }) =>
+      withDevOverlayContexts({
+        state: {
+          ...state,
+          devToolsPosition: args.position,
+          buildingIndicator: args.compiling,
+        },
+        totalErrorCount: 11,
+      })(Story),
+  ],
+}

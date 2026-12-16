@@ -2,7 +2,7 @@ import './app-globals'
 import ReactDOMClient from 'react-dom/client'
 import React from 'react'
 // TODO: Explicitly import from client.browser
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import {
   createFromReadableStream as createFromReadableStreamBrowser,
   createFromFetch as createFromFetchBrowser,
@@ -62,7 +62,6 @@ let initialServerDataFlushed = false
 // lets go of the chunks when it's done.
 let initialServerDataChunks: Array<Uint8Array> | null =
   process.env.__NEXT_CACHE_COMPONENTS &&
-  process.env.__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS &&
   !instantTestStaticFetch &&
   // @ts-expect-error
   !window.__NEXT_CLIENT_RESUME

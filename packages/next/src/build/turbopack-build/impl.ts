@@ -17,7 +17,7 @@ import { isCI } from '../../server/ci-info'
 import { backgroundLogCompilationEvents } from '../../shared/lib/turbopack/compilation-events'
 import { getSupportedBrowsers } from '../get-supported-browsers'
 import { printBuildErrors } from '../print-build-errors'
-import { normalizePath } from '../../lib/normalize-path'
+import { getTurbopackProjectPath } from '../../lib/turbopack-root'
 import type { ProjectOptions, RawEntrypoints } from '../swc/types'
 import { Bundler } from '../../lib/bundler'
 import { getStrictRouteMatchingDefaultWarning } from '../../server/lib/router-utils/strict-route-matching-config'
@@ -71,7 +71,7 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
   // Shared options for createProject calls
   const sharedProjectOptions: Omit<ProjectOptions, 'debugBuildPaths'> = {
     rootPath,
-    projectPath: normalizePath(path.relative(rootPath, dir) || '.'),
+    projectPath: getTurbopackProjectPath(rootPath, dir),
     distDir,
     nextConfig: config,
     ensureShallowSourceMaps: NextBuildContext.analyze,
@@ -170,17 +170,13 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
   try {
     printBuildErrors(projectResult, dev)
 
-    // Write an empty file in a known location to signal this was built with Turbopack
-    await fs.writeFile(path.join(distDir, 'turbopack'), '')
+    // The `turbopack` marker file and the `package.json` of the distDir are
+    // written by Turbopack when creating the project.
 
     await fs.mkdir(path.join(distDir, 'server'), { recursive: true })
     await fs.mkdir(path.join(distDir, 'static', buildId), {
       recursive: true,
     })
-    await fs.writeFile(
-      path.join(distDir, 'package.json'),
-      '{"type": "commonjs"}'
-    )
 
     let appDirOnly = NextBuildContext.appDirOnly!
 

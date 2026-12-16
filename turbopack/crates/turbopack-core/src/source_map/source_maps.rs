@@ -1,6 +1,10 @@
 use std::future::Future;
 
 use bincode::{Decode, Encode};
+use futures::{
+    FutureExt, TryFutureExt,
+    future::{Either, lazy},
+};
 use turbo_tasks::NonLocalValue;
 use turbo_tasks_hash::{DeterministicHash, DeterministicHasher};
 
@@ -95,22 +99,62 @@ impl<T: NonLocalValue> SourceMaps<T> {
         })
     }
 
-    pub async fn try_map_async<U: NonLocalValue, E, F>(
+    /// Maps each source map with the async function `f`, one after another, stopping at the first
+    /// error.
+    ///
+    /// Like an `async fn`, the returned future does nothing until it is first polled, and keeps
+    /// `f` until it completes. For [`SourceMaps::Both`], `f` is called for the `shallow` map only
+    /// after the `full` map's future completed successfully.
+    pub fn try_map_async<U: NonLocalValue, E, F>(
         self,
-        mut f: impl FnMut(T) -> F,
-    ) -> Result<SourceMaps<U>, E>
+        f: impl FnMut(T) -> F,
+    ) -> impl Future<Output = Result<SourceMaps<U>, E>>
     where
         F: Future<Output = Result<U, E>>,
     {
-        Ok(match self {
-            Self::None => SourceMaps::None,
-            Self::Full(map) => SourceMaps::Full(f(map).await?),
-            Self::Shallow(map) => SourceMaps::Shallow(f(map).await?),
-            Self::Both { full, shallow } => SourceMaps::Both {
-                full: f(full).await?,
-                shallow: f(shallow).await?,
-            },
-            Self::Shared(map) => SourceMaps::Shared(f(map).await?),
-        })
+        /// Maps a single map. A function, so that all single-map variants share one future type.
+        fn single<T, U: NonLocalValue, E, F: Future<Output = Result<U, E>>>(
+            mut f: impl FnMut(T) -> F,
+            map: T,
+            variant: fn(U) -> SourceMaps<U>,
+        ) -> impl Future<Output = Result<SourceMaps<U>, E>> {
+            // Closures capture (and drop) values in the order they are first mentioned. The
+            // `let`s below make them drop in the same order as the `async fn` this replaced did.
+            lazy(move |_| {
+                let map = map;
+                f(map).map(move |result| {
+                    // Keep `f` until the mapping completes.
+                    let _f = f;
+                    result.map(variant)
+                })
+            })
+            .flatten()
+        }
+
+        let mut f = f;
+        match self {
+            Self::None => Either::Left(lazy(move |_| {
+                drop(f);
+                Ok(SourceMaps::None)
+            })),
+            Self::Full(map) => Either::Right(Either::Left(single(f, map, SourceMaps::Full))),
+            Self::Shallow(map) => Either::Right(Either::Left(single(f, map, SourceMaps::Shallow))),
+            Self::Shared(map) => Either::Right(Either::Left(single(f, map, SourceMaps::Shared))),
+            Self::Both { full, shallow } => Either::Right(Either::Right(
+                lazy(move |_| {
+                    let (full, shallow) = (full, shallow);
+                    f(full).and_then(move |full| {
+                        let shallow = shallow;
+                        f(shallow).map(move |result| {
+                            let full = full;
+                            // Keep `f` until the mapping completes.
+                            let _f = f;
+                            result.map(|shallow| SourceMaps::Both { full, shallow })
+                        })
+                    })
+                })
+                .flatten(),
+            )),
+        }
     }
 }

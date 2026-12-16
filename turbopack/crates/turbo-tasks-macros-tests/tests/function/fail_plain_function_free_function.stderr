@@ -1,0 +1,7 @@
+error: #[turbo_tasks::plain_function] is only supported on methods of a #[turbo_tasks::value_trait] trait and its #[turbo_tasks::value_impl] implementations, use a plain `async fn` instead
+ --> tests/function/fail_plain_function_free_function.rs:7:1
+  |
+7 | #[turbo_tasks::plain_function]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `turbo_tasks::plain_function` (in Nightly builds, run with -Z macro-backtrace for more info)

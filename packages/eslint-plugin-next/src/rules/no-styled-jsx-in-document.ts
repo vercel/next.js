@@ -22,12 +22,10 @@ export default defineRule({
         }
         const { name, dir } = path.parse(document)
 
-        if (
-          !(
-            name.startsWith('_document') ||
-            (dir === '/_document' && name === 'index')
-          )
-        ) {
+        if (!(
+          name.startsWith('_document') ||
+          (dir === '/_document' && name === 'index')
+        )) {
           return
         }
 

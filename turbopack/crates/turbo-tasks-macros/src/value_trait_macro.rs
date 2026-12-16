@@ -7,8 +7,8 @@ use syn::{
 
 use crate::{
     func::{
-        DefinitionContext, FunctionArguments, NativeFn, TurboFn, filter_inline_attributes,
-        get_receiver_style, split_function_attributes,
+        DefinitionContext, NativeFn, TurboFn, filter_inline_attributes, get_receiver_style,
+        split_function_attributes,
     },
     global_name::{global_name_for_trait_method, global_name_for_type},
     ident::{
@@ -179,13 +179,24 @@ pub fn value_trait(args: TokenStream, input: TokenStream) -> TokenStream {
                 .error("trait items cannot be operations")
                 .emit();
         }
+        if default.is_none()
+            && let Some(span) = func_args.skip_cell_serialization
+        {
+            span.unwrap()
+                .error(
+                    "`skip_cell_serialization` on a trait declaration has no task to apply to; \
+                     add it to the implementation instead",
+                )
+                .emit();
+        }
 
         let is_self_used = default.as_ref().map(is_self_used).unwrap_or(false);
         let is_root = func_args.root.is_some();
+        let is_skip_cell_serialization = func_args.skip_cell_serialization.is_some();
         let Some(turbo_fn) = TurboFn::new(
             sig,
             DefinitionContext::ValueTrait,
-            FunctionArguments::default(),
+            func_args.for_trait_item(),
             is_self_used,
         ) else {
             return quote! {
@@ -219,6 +230,7 @@ pub fn value_trait(args: TokenStream, input: TokenStream) -> TokenStream {
                 filter_trait_call_args: turbo_fn.filter_trait_call_args(),
                 is_root: false,
                 is_session_dependent: false,
+                is_skip_cell_serialization,
             };
 
             let native_function_ident = get_trait_default_impl_function_ident(trait_ident, ident);

@@ -5,6 +5,7 @@ import {
   getHeader,
   setCookie,
   setCookieAndRedirect,
+  setCookieAndPermanentRedirect,
 } from './actions'
 import { validator } from './validator'
 
@@ -16,6 +17,7 @@ export default function Page() {
       getHeader={getHeader}
       setCookie={setCookie}
       setCookieAndRedirect={setCookieAndRedirect}
+      setCookieAndPermanentRedirect={setCookieAndPermanentRedirect}
       getAuthedUppercase={validator(async (str) => {
         'use server'
         return prefix + ' ' + str.toUpperCase()

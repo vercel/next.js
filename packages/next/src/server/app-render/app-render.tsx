@@ -1,4 +1,5 @@
 import type { ComponentType, ErrorInfo, JSX, ReactNode } from 'react'
+import { recordServerRuntimeError } from '../mcp/tools/next-instance-error-state'
 import type { PartialTransportData } from '../../shared/lib/rsc-transport'
 import type { RenderOpts, PreloadCallbacks } from './types'
 import type {
@@ -84,7 +85,10 @@ import {
 } from './turbopack-bootstrap-script'
 import { stripInternalQueries } from '../internal-utils'
 import { getRenderedSearch } from '../../shared/lib/router/utils/querystring'
-import { NEXT_ROUTER_STALE_TIME_HEADER } from '../../client/components/app-router-headers'
+import {
+  NEXT_PRELUDE_METADATA_HEADER,
+  NEXT_ROUTER_STALE_TIME_HEADER,
+} from '../../client/components/app-router-headers'
 import { AppStage } from '../../client/components/segment-cache/types'
 import { createMetadataContext } from '../../lib/metadata/metadata-context'
 import {
@@ -127,10 +131,10 @@ import {
   traceLocalSpan,
 } from '../lib/trace/local-span-recorder'
 import {
-  importRequestInsightSpans,
   isRequestInsightsEnabled,
   startRequestInsight,
 } from '../lib/trace/request-insights'
+import { importRequestInsightSpans } from '../lib/trace/import-request-insight-spans'
 import { FlightRenderResult } from './flight-render-result'
 import {
   createReactServerErrorHandler,
@@ -2473,7 +2477,7 @@ type PreparedAppPageRender = {
 
 type GenerateRequestId = (requestUrl: string) => string | Promise<string>
 
-const generateRenderRequestId: GenerateRequestId = () => {
+const generateRenderRequestId = (): string => {
   if (process.env.NEXT_RUNTIME === 'edge') {
     return crypto.randomUUID()
   } else {
@@ -4979,6 +4983,17 @@ function runDevValidationInBackground(
                     }
                   }
 
+                  // The worker printed these; the MCP `get_errors` tool reads
+                  // them from the main process. Their stack is already
+                  // formatted like the terminal output, code frame included.
+                  for (const found of workerResult.errors ?? []) {
+                    recordServerRuntimeError(
+                      Object.assign(new Error(found.message), found),
+                      ctx.workStore.route,
+                      found.stack ?? null
+                    )
+                  }
+
                   const chunks = workerResult.chunks
                   if (!chunks) {
                     return
@@ -5123,12 +5138,15 @@ async function runInstantInsightsWithTracing<T>(
   }
 
   const identity = {
-    requestId: getRequestInsightsIdentity()?.requestId ?? ctx.requestId,
-    kind: 'instant-insights' as const,
+    requestId: generateRenderRequestId(),
     htmlRequestId: ctx.htmlRequestId,
     url: ctx.url.href,
   }
-  startRequestInsight(identity)
+  startRequestInsight({
+    requestId: identity.requestId,
+    parentRequestId: getRequestInsightsIdentity()?.requestId ?? ctx.requestId,
+    route: ctx.pagePath,
+  })
   return runWithRequestInsightsIdentity(identity, () =>
     traceLocalSpan(
       {
@@ -5526,11 +5544,7 @@ function shouldUseCachedNavigations(
   renderOpts: RenderOpts,
   requestStore: RequestStore
 ): boolean {
-  return (
-    renderOpts.cacheComponents &&
-    renderOpts.experimental.cachedNavigations === true &&
-    !requestStore.draftMode.isEnabled
-  )
+  return renderOpts.cacheComponents && !requestStore.draftMode.isEnabled
 }
 
 async function getPrefetchingModeForPage(
@@ -6352,20 +6366,30 @@ async function stagedRenderWithCachesInDev({
           return
         }
 
-        runDevValidationInBackground(
-          prefetchMode,
-          navigationKind,
-          result,
-          requestStore,
-          validationDebugChannel,
-          ctx,
-          fallbackRouteParams,
-          prerenderResumeDataCache,
-          getDevRenderDidError,
-          createRequestStore,
-          getPayload,
-          onError,
-          validationGeneration
+        // Validation runs after the response ends, when the request's
+        // `after()` queue may already be running. Give validation its own
+        // context and exclude its fetches from the request's metrics.
+        const validationWorkStore: WorkStore = {
+          ...ctx.workStore,
+          afterContext: createNoopAfterContext(),
+          shouldTrackFetchMetrics: false,
+        }
+        workAsyncStorage.run(validationWorkStore, () =>
+          runDevValidationInBackground(
+            prefetchMode,
+            navigationKind,
+            result,
+            requestStore,
+            validationDebugChannel,
+            { ...ctx, workStore: validationWorkStore },
+            fallbackRouteParams,
+            prerenderResumeDataCache,
+            getDevRenderDidError,
+            createRequestStore,
+            getPayload,
+            onError,
+            validationGeneration
+          )
         )
       },
       () => {
@@ -6666,6 +6690,11 @@ async function logMessagesAndSendErrorsToBrowser(
     // stack make sense to be "replayed" in the browser.
     if (message instanceof Error) {
       errors.push(message)
+      if (process.env.__NEXT_DEV_SERVER) {
+        // Validation runs after the response, outside of the request's error
+        // handling: expose its findings to the MCP `get_errors` tool too.
+        recordServerRuntimeError(message, ctx.workStore.route)
+      }
     }
   }
 
@@ -6852,25 +6881,30 @@ export function toValidationRenderContext(
 }
 
 /**
- * Rebuilds the `WorkStore` the worker's dev validation runs under from the
- * transported snapshot, carrying only the fields the validation passes read.
- * `after()` callbacks are routed into a throwaway `AfterContext` whose hooks
- * no-op, because the validation render must not repeat those side effects, and
- * `after()` can't affect the rendered output.
+ * Validation only needs the rendered output. Since `onClose` never fires,
+ * `after()` callbacks never run, so validation can't repeat their side effects.
  */
-function buildDevValidationWorkStore(
-  message: DevValidationWorkerMessage
-): WorkStore {
+function createNoopAfterContext(): WorkStore['afterContext'] {
   const { AfterContext } =
     require('../after/after-context') as typeof import('../after/after-context')
 
-  const noopAfterContext = new AfterContext({
+  return new AfterContext({
     waitUntil(promise) {
       promise.catch(() => {})
     },
     onClose() {},
     onTaskError() {},
   })
+}
+
+/**
+ * Rebuilds the `WorkStore` the worker's dev validation runs under from the
+ * transported snapshot, carrying only the fields the validation passes read.
+ */
+function buildDevValidationWorkStore(
+  message: DevValidationWorkerMessage
+): WorkStore {
+  const noopAfterContext = createNoopAfterContext()
 
   return {
     page: message.page,
@@ -8056,7 +8090,8 @@ async function validateInstantConfigs(
                       instantValidationState,
                       err,
                       componentStack,
-                      ctx.reactBrowserBailout
+                      ctx.reactBrowserBailout,
+                      'browser-bailout'
                     )
                   }
                 }
@@ -8103,7 +8138,8 @@ async function validateInstantConfigs(
                       instantValidationState,
                       errorForDisplay,
                       componentStack,
-                      ctx.reactBrowserBailout
+                      ctx.reactBrowserBailout,
+                      'error'
                     )
                   }
                 }
@@ -9088,8 +9124,6 @@ async function prerenderToStream(
     cacheComponents,
   } = renderOpts
 
-  const { cachedNavigations } = renderOpts.experimental
-
   const renderFlightStream = process.env.__NEXT_USE_NODE_STREAMS
     ? renderToNodeFlightStream
     : renderToWebFlightStream
@@ -9773,11 +9807,8 @@ async function prerenderToStream(
         }
       )
 
-      let staleTimeIterable: StaleTimeIterable | undefined
-      if (cachedNavigations) {
-        staleTimeIterable = new StaleTimeIterable()
-        finalServerPayload.s = staleTimeIterable
-      }
+      const staleTimeIterable = new StaleTimeIterable()
+      finalServerPayload.s = staleTimeIterable
 
       // Embed the runtime data access tracking in the payload so
       // collectSegmentData can replay it per stage. Only needed when the
@@ -9813,13 +9844,11 @@ async function prerenderToStream(
         isFallbackUpgradeable: renderOpts.isFallbackUpgradeable === true,
       })
 
-      if (staleTimeIterable !== undefined) {
-        trackStaleTime(
-          finalServerPrerenderStore,
-          staleTimeIterable,
-          selectStaleTime
-        )
-      }
+      trackStaleTime(
+        finalServerPrerenderStore,
+        staleTimeIterable,
+        selectStaleTime
+      )
 
       const streamState = createStreamPendingState()
       // On-demand failures need the chunks emitted when React aborts to
@@ -9953,9 +9982,7 @@ async function prerenderToStream(
           // into the stream. The timing here is important: both were
           // included in the Flight payload, but they can only be serialized
           // at the very end, after all the components have finished.
-          if (staleTimeIterable !== undefined) {
-            staleTimeIterable.close()
-          }
+          staleTimeIterable.close()
           finishPrerenderDataTracking(prerenderDataTracking)
           finishAccumulatingVaryParams(varyParamsAccumulator)
 
@@ -9992,18 +10019,14 @@ async function prerenderToStream(
       reactServerRenderChunks = collectedChunks.allChunks
 
       metadata.flightData = Buffer.concat(
-        cachedNavigations
-          ? prependIsPartialByteToChunks(
-              reactServerResult.asChunks(),
-              resultIsPartial
-            )
-          : reactServerResult.asChunks()
+        prependIsPartialByteToChunks(
+          reactServerResult.asChunks(),
+          resultIsPartial
+        )
       )
 
       // collectSegmentData needs the raw flight data without the marker byte.
-      const flightData = cachedNavigations
-        ? metadata.flightData.subarray(1)
-        : metadata.flightData
+      const flightData = metadata.flightData.subarray(1)
 
       if (process.env.NEXT_PRIVATE_DEBUG_RUNTIME_DATA) {
         const {
@@ -10175,6 +10198,11 @@ async function prerenderToStream(
           serverDynamicTracking,
           allowEmptyStaticShell
         )
+      }
+
+      if (dynamicValidation.hasDynamicMetadata && !preludeIsEmpty) {
+        metadata.headers ??= {}
+        metadata.headers[NEXT_PRELUDE_METADATA_HEADER] = '0'
       }
 
       const getServerInsertedHTML = makeGetServerInsertedHTML({
@@ -10525,7 +10553,7 @@ async function prerenderToStream(
       )
       reactServerPrerenderResultIsDynamic = false
       metadata.flightData = Buffer.concat(
-        cachedNavigations
+        cacheComponents
           ? prependIsPartialByteToChunks(reactServerRenderChunks, false)
           : reactServerRenderChunks
       )
@@ -10811,6 +10839,11 @@ async function prerenderToStream(
           )
           throw new StaticGenBailoutError()
         }
+
+        // The recovery payload omits metadata and viewport from its HTML head.
+        // Bots that require a complete head must bypass this cached shell.
+        metadata.headers ??= {}
+        metadata.headers[NEXT_PRELUDE_METADATA_HEADER] = '0'
 
         const getServerInsertedHTML = makeGetServerInsertedHTML({
           polyfills,
@@ -11434,7 +11467,7 @@ function isBypassingCachesInDev(
 
 function WarnForBypassCachesInDev({ route }: { route: string }) {
   warnOnce(
-    `Route ${route} is rendering with server caches disabled. For this navigation, Component Metadata in React DevTools will not accurately reflect what is statically prerenderable and runtime prefetchable. See more info here: https://nextjs.org/docs/messages/cache-bypass-in-dev`
+    `Route ${route} is rendering with server caches disabled. Next.js skips Instant Navigation validation for this request, so you won't see its errors or insights. Component Metadata in React DevTools cannot reliably show which parts of the route Next.js can prerender or prefetch at runtime. Learn more: https://nextjs.org/docs/messages/cache-bypass-in-dev`
   )
   return null
 }

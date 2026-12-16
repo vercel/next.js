@@ -1,5 +1,5 @@
 use anyhow::{Result, bail};
-use turbo_tasks::{OrderedAutoMap, ReadRef, ResolvedVc, TransientInstance, TryJoinIterExt, Vc};
+use turbo_tasks::{OrderedAutoMap, ResolvedVc, TryJoinIterExt, Vc};
 use turbo_tasks_fs::FileSystemPath;
 use turbopack_core::{
     asset::{Asset, AssetContent},
@@ -15,7 +15,7 @@ use turbopack_ecmascript::chunk_list::{
     version::{ChunkListVersion, compute_chunk_list_version},
 };
 
-use crate::NodeJsChunkingContext;
+use crate::{NodeJsChunkingContext, ecmascript::node::entry::chunk::EcmascriptBuildNodeEntryChunk};
 
 /// Maps each chunk to its `output_root`-relative path and versioned content.
 async fn collect_chunks_contents(
@@ -51,22 +51,17 @@ pub struct EcmascriptBuildNodeChunkListContent {
     pub(super) chunks_contents: OrderedAutoMap<String, ResolvedVc<Box<dyn VersionedContent>>>,
 }
 
+impl EcmascriptBuildNodeChunkListContent {
+    /// The tracked chunks' versioned contents, by `output_root`-relative path.
+    pub fn chunks_contents(
+        &self,
+    ) -> &OrderedAutoMap<String, ResolvedVc<Box<dyn VersionedContent>>> {
+        &self.chunks_contents
+    }
+}
+
 #[turbo_tasks::value_impl]
 impl EcmascriptBuildNodeChunkListContent {
-    #[turbo_tasks::function]
-    pub async fn compute_update_from_version(
-        self: Vc<Self>,
-        from: TransientInstance<ReadRef<ChunkListVersion>>,
-    ) -> Result<Vc<Update>> {
-        let to = self.version();
-        update_chunk_list(
-            &self.await?.chunks_contents,
-            to,
-            ResolvedVc::upcast(ReadRef::resolved_cell((*from).clone())),
-        )
-        .await
-    }
-
     #[turbo_tasks::function]
     pub async fn new(
         chunking_context: ResolvedVc<NodeJsChunkingContext>,
@@ -102,6 +97,14 @@ impl EcmascriptBuildNodeChunkListContent {
         )
         .await?;
 
+        // A worker entry runs in a separate runtime, so this entry's HMR chunk list cannot
+        // update it. Its versioned content is another chunk list; including that entry here
+        // would recursively request this same version when a worker spawns itself. Only
+        // module chunks belong in the parent's HMR version; the worker entry is still
+        // referenced and emitted normally, independently of this version map.
+        let async_chunks = async_chunks.into_iter().filter(|chunk| {
+            ResolvedVc::try_downcast_type::<EcmascriptBuildNodeEntryChunk>(*chunk).is_none()
+        });
         let chunks_contents = collect_chunks_contents(
             &output_root,
             chunks.await?.iter().copied().chain(async_chunks),
@@ -155,12 +158,4 @@ impl VersionedContent for EcmascriptBuildNodeChunkListContent {
         let to_version = self.version();
         update_chunk_list(&this.chunks_contents, to_version, from_version).await
     }
-}
-
-#[turbo_tasks::function(operation, root)]
-pub fn compute_update_from_version_operation(
-    content: ResolvedVc<EcmascriptBuildNodeChunkListContent>,
-    from: TransientInstance<ReadRef<ChunkListVersion>>,
-) -> Vc<Update> {
-    content.compute_update_from_version(from)
 }
