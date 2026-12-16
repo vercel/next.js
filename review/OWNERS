@@ -705,7 +705,8 @@ turbo/**
 lint-staged.config.js
 scripts/format.mjs
 eslint.config.mjs
-eslint.cli.config.mjs
+.oxlintrc.jsonc
+scripts/lint-oxlint.mjs
 sgconfig.yml
 socket.yaml
 vercel.json

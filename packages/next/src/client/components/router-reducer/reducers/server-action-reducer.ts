@@ -18,7 +18,7 @@ import { UnrecognizedActionError } from '../../unrecognized-action-error'
 import { fetch } from '../../segment-cache/fetch'
 
 // TODO: Explicitly import from client.browser
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import {
   createFromFetch as createFromFetchBrowser,
   createFromReadableStream as createFromReadableStreamBrowser,

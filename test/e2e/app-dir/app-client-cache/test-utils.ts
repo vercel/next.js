@@ -42,7 +42,7 @@ export const browserConfigWithFixedTime = {
 
       // Override the Date constructor
       // @ts-ignore
-      // eslint-disable-next-line no-native-reassign
+      // oxlint-disable-next-line eslint-js/no-native-reassign
       Date = class extends Date {
         constructor() {
           super()
@@ -65,7 +65,7 @@ export const fastForwardTo = (ms) => {
 
   // Update the Date constructor to use the new fixed time
   // @ts-ignore
-  // eslint-disable-next-line no-native-reassign
+  // oxlint-disable-next-line eslint-js/no-native-reassign
   Date = class extends Date {
     constructor() {
       super()

@@ -1,4 +1,4 @@
-// eslint-disable-next-line no-unused-vars
+// oxlint-disable-next-line eslint-js/no-unused-vars
 import * as slowModule from '../utils/slow-module'
 
 export default function Page() {

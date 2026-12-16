@@ -1,7 +1,7 @@
 import Link from 'next/link'
 // Leave below import, testing that importing "next"
 // doesn't stall the build
-// eslint-disable-next-line no-unused-vars
+// oxlint-disable-next-line eslint-js/no-unused-vars
 import next from 'next'
 
 // prevent static generation for build trace test

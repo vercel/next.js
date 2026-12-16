@@ -48,7 +48,7 @@ function createDate(originalConstructor: typeof Date): typeof Date {
 }
 
 try {
-  // eslint-disable-next-line no-native-reassign
+  // oxlint-disable-next-line eslint-js/no-native-reassign
   Date = createDate(Date)
 } catch {
   console.error(

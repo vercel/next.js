@@ -84,6 +84,18 @@ describe('require-disable-reason ESLint rule', () => {
         options,
       },
       {
+        code: `
+          // Prints the build summary.
+          // oxlint-disable-next-line no-console
+          console.log(summary)
+        `,
+        options,
+      },
+      {
+        code: `console.log(summary) // oxlint-disable-line no-console -- prints the build summary`,
+        options,
+      },
+      {
         // The marker used for casts that predate the rule.
         code: `
           // TODO(as-any): pre-existing cast, not yet reviewed
@@ -151,10 +163,43 @@ describe('require-disable-reason ESLint rule', () => {
           console.log(summary)
         `,
         options,
-        errors: [{ messageId: 'missingReason', data: { rules: 'no-console' } }],
+        errors: [
+          {
+            messageId: 'missingReason',
+            data: { rules: 'no-console', linter: 'eslint' },
+          },
+        ],
       },
       {
         code: `console.log(summary) // eslint-disable-line no-console`,
+        options,
+        errors: [{ messageId: 'missingReason' }],
+      },
+      {
+        code: `
+          // oxlint-disable-next-line no-alert, no-console
+          alert(console.log(summary))
+        `,
+        options,
+        errors: [
+          {
+            messageId: 'missingReason',
+            data: { rules: 'no-console', linter: 'oxlint' },
+          },
+        ],
+      },
+      {
+        code: `console.log(summary) // oxlint-disable-line no-console -- TODO fix this`,
+        options,
+        errors: [{ messageId: 'vagueReason' }],
+      },
+      {
+        // A tool directive is not a reason, even across linters.
+        code: `
+          // oxlint-disable-next-line no-alert
+          // eslint-disable-next-line no-console
+          console.log(summary)
+        `,
         options,
         errors: [{ messageId: 'missingReason' }],
       },
@@ -165,7 +210,12 @@ describe('require-disable-reason ESLint rule', () => {
           alert(console.log(summary))
         `,
         options,
-        errors: [{ messageId: 'missingReason', data: { rules: 'no-console' } }],
+        errors: [
+          {
+            messageId: 'missingReason',
+            data: { rules: 'no-console', linter: 'eslint' },
+          },
+        ],
       },
       {
         // A directive with no rule list turns off the guarded rules too.
@@ -177,7 +227,7 @@ describe('require-disable-reason ESLint rule', () => {
         errors: [
           {
             messageId: 'missingReason',
-            data: { rules: 'no-console, no-debugger' },
+            data: { rules: 'no-console, no-debugger', linter: 'eslint' },
           },
         ],
       },
@@ -246,6 +296,23 @@ describe('require-disable-reason ESLint rule', () => {
         `,
         options,
         errors: [{ messageId: 'missingReason' }],
+      },
+      {
+        code: `
+          /* oxlint-disable no-console -- prints the build summary */
+          console.log(summary)
+          /* oxlint-enable no-console */
+        `,
+        options,
+        errors: [{ messageId: 'rangeDisable' }],
+      },
+      {
+        code: `
+          // oxlint-disable no-console
+          console.log(summary)
+        `,
+        options,
+        errors: [{ messageId: 'rangeDisable' }],
       },
       {
         code: `

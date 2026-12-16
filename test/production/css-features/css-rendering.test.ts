@@ -245,7 +245,7 @@ describe('CSS Support', () => {
           },
         })
 
-        // eslint-disable-next-line jest/no-identical-title
+        // oxlint-disable-next-line jest-js/no-identical-title
         it('not have intermediary page styles on error rendering', async () => {
           const browser = await next.browser('/')
           await browser.elementByCss('#black-title')

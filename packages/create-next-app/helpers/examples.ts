@@ -1,4 +1,4 @@
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import { Readable } from 'node:stream'
 import { sep, posix } from 'node:path'
 import { pipeline } from 'node:stream/promises'

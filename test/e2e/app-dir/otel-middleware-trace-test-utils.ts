@@ -1,4 +1,3 @@
-/* eslint jest/no-standalone-expect: ["error", { "additionalTestBlockFunctions": ["traceTest"] }] */
 import { randomBytes } from 'crypto'
 import path from 'path'
 import { isNextDeploy, isNextDev, nextTestSetup } from 'e2e-utils'

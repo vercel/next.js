@@ -11,7 +11,6 @@ declare module 'next/dist/compiled/webpack/webpack' {
   export let GraphHelpers: any
   export let sources: any
   export let StringXor: any
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   export type LoaderDefinitionFunction<T> = any
   namespace webpack {
     export type Compiler = any
@@ -26,14 +25,12 @@ declare module 'next/dist/compiled/webpack/webpack' {
     export type ResolvePluginInstance = any
     export type Configuration = any
     export type ResolveOptions = any
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     export type LoaderContext<T> = any
     export type RuleSetUseItem = any
     export type EntryObject = any
     export type Chunk = any
     export type ChunkGroup = any
     export type DefinePlugin = any
-    // eslint-disable-next-line @typescript-eslint/no-shadow
     namespace sources {
       export type RawSource = any
     }
@@ -42,11 +39,8 @@ declare module 'next/dist/compiled/webpack/webpack' {
 }
 
 declare module 'next/dist/compiled/superstruct' {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   export type Struct<T, S> = any
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   export type Infer<T = any> = any
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   export type Describe<T> = any
 }
 

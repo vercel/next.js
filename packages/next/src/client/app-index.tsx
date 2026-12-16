@@ -2,7 +2,7 @@ import './app-globals'
 import ReactDOMClient from 'react-dom/client'
 import React from 'react'
 // TODO: Explicitly import from client.browser
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import {
   createFromReadableStream as createFromReadableStreamBrowser,
   createFromFetch as createFromFetchBrowser,

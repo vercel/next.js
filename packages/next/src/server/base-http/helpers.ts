@@ -15,8 +15,9 @@ import type { WebNextRequest, WebNextResponse } from './web'
  * It's expected that when the runtime environment is the edge runtime, that any
  * base request is a WebNextRequest.
  */
-export const isWebNextRequest = (req: BaseNextRequest): req is WebNextRequest =>
-  process.env.NEXT_RUNTIME === 'edge'
+export const isWebNextRequest = (
+  _req: BaseNextRequest
+): _req is WebNextRequest => process.env.NEXT_RUNTIME === 'edge'
 
 /**
  * Type guard to determine if a response is a WebNextResponse. This does not
@@ -25,8 +26,8 @@ export const isWebNextRequest = (req: BaseNextRequest): req is WebNextRequest =>
  * base response is a WebNextResponse.
  */
 export const isWebNextResponse = (
-  res: BaseNextResponse
-): res is WebNextResponse => process.env.NEXT_RUNTIME === 'edge'
+  _res: BaseNextResponse
+): _res is WebNextResponse => process.env.NEXT_RUNTIME === 'edge'
 
 /**
  * Type guard to determine if a request is a NodeNextRequest. This does not
@@ -35,8 +36,8 @@ export const isWebNextResponse = (
  * base request is a NodeNextRequest.
  */
 export const isNodeNextRequest = (
-  req: BaseNextRequest
-): req is NodeNextRequest => process.env.NEXT_RUNTIME !== 'edge'
+  _req: BaseNextRequest
+): _req is NodeNextRequest => process.env.NEXT_RUNTIME !== 'edge'
 
 /**
  * Type guard to determine if a response is a NodeNextResponse. This does not
@@ -45,5 +46,5 @@ export const isNodeNextRequest = (
  * base response is a NodeNextResponse.
  */
 export const isNodeNextResponse = (
-  res: BaseNextResponse
-): res is NodeNextResponse => process.env.NEXT_RUNTIME !== 'edge'
+  _res: BaseNextResponse
+): _res is NodeNextResponse => process.env.NEXT_RUNTIME !== 'edge'

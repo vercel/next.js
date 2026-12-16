@@ -10,7 +10,7 @@ import {
   getClientReferenceManifest,
   getServerModuleMap,
 } from '../app-render/manifests-singleton'
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import { createFromNodeStream } from 'react-server-dom-webpack/client'
 
 type OgModule = typeof import('next/dist/compiled/@vercel/og')

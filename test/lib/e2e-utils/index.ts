@@ -382,7 +382,7 @@ export function nextTestSetup(
   if (options.skipDeployment) {
     // When the environment is running for deployment tests.
     if (isNextDeploy) {
-      // eslint-disable-next-line jest/no-focused-tests
+      // oxlint-disable-next-line jest-js/no-focused-tests
       it.only('should skip next deploy', () => {})
       // No tests are run.
       skipped = true

@@ -14,14 +14,14 @@ import { workUnitAsyncStorage } from '../app-render/work-unit-async-storage.exte
 import { getServerModuleMap } from '../app-render/manifests-singleton'
 import { createSnapshot } from '../app-render/async-local-storage'
 import { createRequestStore } from '../async-storage/request-store'
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import {
   decodeReply,
   decodeReplyFromAsyncIterable,
   createTemporaryReferenceSet,
 } from 'react-server-dom-webpack/server'
 import type { CacheKeyParts } from '../use-cache/use-cache-wrapper'
-/* eslint-enable import/no-extraneous-dependencies */
+/* oxlint-enable import-js/no-extraneous-dependencies */
 
 // Round-trippable view of `encodedArguments: FormData | string` from
 // `generateCacheEntryImpl`. The flattened `encodeFormData()` string used as a

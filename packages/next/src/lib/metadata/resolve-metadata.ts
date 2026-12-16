@@ -12,7 +12,7 @@ import { workAsyncStorage } from '../../server/app-render/work-async-storage.ext
 import { InvariantError } from '../../shared/lib/invariant-error'
 import type { Params } from '../../server/request/params'
 
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import 'server-only'
 
 import { cache } from 'react'

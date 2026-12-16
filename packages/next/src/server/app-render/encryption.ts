@@ -1,9 +1,9 @@
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import 'server-only'
 
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import { renderToReadableStream } from 'react-server-dom-webpack/server'
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import { createFromReadableStream } from 'react-server-dom-webpack/client'
 
 import { streamToString } from '../stream-utils/node-web-streams-helper'

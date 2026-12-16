@@ -1,4 +1,4 @@
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 const { getJestConfig } = require('@storybook/test-runner')
 
 // The default Jest configuration comes from @storybook/test-runner

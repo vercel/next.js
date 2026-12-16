@@ -818,7 +818,7 @@ export function createPatchedFetcher(
                 // have time to resolve during the validation prerender anyway,
                 // so we leave it hanging. This can cause false negatives in shared parents,
                 // but we accept that for now, because client data fetching is non-idiomatic.
-                // eslint-disable-next-line no-fallthrough
+                // Fall through.
                 case 'validation-client':
                   if (cacheSignal) {
                     cacheSignal.endRead()
