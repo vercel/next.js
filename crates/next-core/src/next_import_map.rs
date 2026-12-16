@@ -216,14 +216,11 @@ pub async fn get_next_client_import_map(
         ClientContextType::Other => {}
     }
 
-    // see https://github.com/vercel/next.js/blob/8013ef7372fc545d49dbd060461224ceb563b454/packages/next/src/build/webpack-config.ts#L1449-L1531
-    insert_exact_alias_map(
+    insert_rsc_boundary_aliases(
         &mut import_map,
-        project_path.clone(),
-        fxindexmap! {rcstr!("server-only") => rcstr!("next/dist/compiled/server-only/index"),
-        rcstr!("client-only") => rcstr!("next/dist/compiled/client-only/index"),
-        rcstr!("next/dist/compiled/server-only") => rcstr!("next/dist/compiled/server-only/index"),
-        rcstr!("next/dist/compiled/client-only") => rcstr!("next/dist/compiled/client-only/index"),},
+        get_next_package(project_path.clone()).await?,
+        rcstr!("./dist/compiled/server-only/index.js"),
+        rcstr!("./dist/compiled/client-only/index.js"),
     );
     insert_next_root_params_mapping(&mut import_map, Either::Right(ty.clone()), None).await?;
 
@@ -803,46 +800,36 @@ async fn insert_next_server_special_aliases(
         }
     }
 
-    // see https://github.com/vercel/next.js/blob/8013ef7372fc545d49dbd060461224ceb563b454/packages/next/src/build/webpack-config.ts#L1449-L1531
-    // Sets runtime aliases for the import to client|server-only. Depends on the
-    // context, it'll resolve to the noop where it's allowed, or aliased into
-    // the error which throws a runtime error. This works with in combination of
-    // build-time error as well, refer https://github.com/vercel/next.js/blob/0060de1c4905593ea875fa7250d4b5d5ce10897d/packages/next-swc/crates/next-core/src/next_server/context.rs#L103
-    match &ty {
-        ServerContextType::Pages { .. } => {
-            insert_exact_alias_map(
-                import_map,
-                project_path.clone(),
-                fxindexmap! {rcstr!("server-only") => rcstr!("next/dist/compiled/server-only/empty"),
-                rcstr!("client-only") => rcstr!("next/dist/compiled/client-only/index"),
-                rcstr!("next/dist/compiled/server-only") => rcstr!("next/dist/compiled/server-only/empty"),
-                rcstr!("next/dist/compiled/client-only") => rcstr!("next/dist/compiled/client-only/index"),},
-            );
-        }
+    // Keep the runtime stubs and the build-time diagnostic specific to each layer.
+    let (server_only, client_only, forbid_client_only) = match &ty {
+        ServerContextType::Pages { .. } => (
+            rcstr!("./dist/compiled/server-only/empty.js"),
+            rcstr!("./dist/compiled/client-only/index.js"),
+            false,
+        ),
         ServerContextType::PagesApi { .. }
         | ServerContextType::AppRSC { .. }
         | ServerContextType::AppRoute { .. }
         | ServerContextType::Middleware { .. }
-        | ServerContextType::Instrumentation { .. } => {
-            insert_exact_alias_map(
-                import_map,
-                project_path.clone(),
-                fxindexmap! {rcstr!("server-only") => rcstr!("next/dist/compiled/server-only/empty"),
-                rcstr!("next/dist/compiled/server-only") => rcstr!("next/dist/compiled/server-only/empty"),
-                rcstr!("next/dist/compiled/client-only") => rcstr!("next/dist/compiled/client-only/error"),},
-            );
-            insert_client_only_error_alias(import_map);
-        }
-        ServerContextType::AppSSR { .. } => {
-            insert_exact_alias_map(
-                import_map,
-                project_path.clone(),
-                fxindexmap! {rcstr!("server-only") => rcstr!("next/dist/compiled/server-only/index"),
-                rcstr!("client-only") => rcstr!("next/dist/compiled/client-only/index"),
-                rcstr!("next/dist/compiled/server-only") => rcstr!("next/dist/compiled/server-only/index"),
-                rcstr!("next/dist/compiled/client-only") => rcstr!("next/dist/compiled/client-only/index"),},
-            );
-        }
+        | ServerContextType::Instrumentation { .. } => (
+            rcstr!("./dist/compiled/server-only/empty.js"),
+            rcstr!("./dist/compiled/client-only/error.js"),
+            true,
+        ),
+        ServerContextType::AppSSR { .. } => (
+            rcstr!("./dist/compiled/server-only/index.js"),
+            rcstr!("./dist/compiled/client-only/index.js"),
+            false,
+        ),
+    };
+    insert_rsc_boundary_aliases(
+        import_map,
+        get_next_package(project_path.clone()).await?,
+        server_only,
+        client_only,
+    );
+    if forbid_client_only {
+        insert_client_only_error_alias(import_map);
     }
 
     insert_next_root_params_mapping(import_map, Either::Left(ty), collected_root_params).await?;
@@ -1603,6 +1590,32 @@ async fn insert_instrumentation_client_alias(
     Ok(())
 }
 
+fn insert_rsc_boundary_aliases(
+    import_map: &mut ImportMap,
+    next_package: FileSystemPath,
+    server_only: RcStr,
+    client_only: RcStr,
+) {
+    // Resolve relative to the selected Next.js package. A bare `next/...` request
+    // also considers ancestor installations, which may be incomplete in a workspace.
+    for (alias, qualified_alias, target) in [
+        (
+            rcstr!("server-only"),
+            rcstr!("next/dist/compiled/server-only"),
+            server_only,
+        ),
+        (
+            rcstr!("client-only"),
+            rcstr!("next/dist/compiled/client-only"),
+            client_only,
+        ),
+    ] {
+        let mapping = request_to_import_mapping(next_package.clone(), target);
+        import_map.insert_exact_alias(alias, mapping);
+        import_map.insert_exact_alias(qualified_alias, mapping);
+    }
+}
+
 fn insert_client_only_error_alias(import_map: &mut ImportMap) {
     import_map.insert_exact_alias(
         rcstr!("client-only"),
@@ -1757,4 +1770,67 @@ fn external_request_to_esm_import_mapping(
         lookup_dir: context_dir,
     }
     .resolved_cell()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{fs, os::unix::fs::symlink};
+
+    use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
+    use turbo_tasks_fs::DiskFileSystem;
+
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rsc_boundary_alias_ignores_an_incomplete_ancestor_next_package() -> Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let root = scratch.path().canonicalize()?;
+        let stub = "dist/compiled/client-only/index.js";
+        let app_next = root.join("app/node_modules/next");
+        let ancestor_next = root.join("node_modules/next");
+        for package in [&app_next, &ancestor_next] {
+            let stub = package.join(stub);
+            fs::create_dir_all(stub.parent().unwrap())?;
+            fs::write(package.join("package.json"), r#"{"name":"next"}"#)?;
+        }
+        fs::write(app_next.join(stub), "")?;
+        symlink("missing.js", ancestor_next.join(stub))?;
+
+        #[turbo_tasks::function(operation, root)]
+        async fn resolve_client_only(root: RcStr) -> Result<Vc<ResolveResult>> {
+            let fs = DiskFileSystem::new(rcstr!("test"), Vc::cell(root));
+            let app = fs.root().owned().await?.join("app")?;
+            let mut import_map = ImportMap::empty();
+            insert_rsc_boundary_aliases(
+                &mut import_map,
+                get_next_package(app.clone()).await?,
+                rcstr!("./dist/compiled/server-only/index.js"),
+                rcstr!("./dist/compiled/client-only/index.js"),
+            );
+            Ok(resolve(
+                app,
+                ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined),
+                Request::parse(Pattern::Constant(rcstr!("client-only"))),
+                node_cjs_resolve_options().with_extended_import_map(import_map.cell()),
+            ))
+        }
+
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        let root = RcStr::from(root.to_str().unwrap());
+        tt.run_once(async move {
+            let result = resolve_client_only(root).read_strongly_consistent().await?;
+            let source = result
+                .first_source()
+                .context("client-only did not resolve")?;
+            assert_eq!(
+                source.ident().await?.path.path.as_str(),
+                "app/node_modules/next/dist/compiled/client-only/index.js"
+            );
+            Ok(())
+        })
+        .await
+    }
 }
