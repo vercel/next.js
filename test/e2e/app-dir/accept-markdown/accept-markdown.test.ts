@@ -237,20 +237,34 @@ describe('accept-markdown', () => {
   })
 
   it('matches generated paths literally', async () => {
-    for (const name of ['c(d)', 'e*f', 'g h', 'ü']) {
+    const names = [
+      'c(d)',
+      'e*f',
+      'g h',
+      'ü',
+      'a/b',
+      'a?b',
+      'a#b',
+      'a\\b',
+      '%2F',
+    ]
+    for (const name of names) {
       // Request the path the way a client sends it: percent-encoded.
       const segment = encodeURIComponent(name)
+      const expected = `# Literal ${JSON.stringify(name)}\n`
       const negotiated = await get(`/literal/${segment}`, 'text/markdown')
-      expect(negotiated.headers.get('content-type')).toBe(MD)
-      expect(await negotiated.text()).toBe(`# Literal ${name}\n`)
+      expect([name, negotiated.headers.get('content-type')]).toEqual([name, MD])
+      expect(await negotiated.text()).toBe(expected)
 
       const direct = await get(`/literal/${segment}.md`)
-      expect(direct.headers.get('content-type')).toBe(MD)
-      expect(await direct.text()).toBe(`# Literal ${name}\n`)
+      expect([name, direct.headers.get('content-type')]).toEqual([name, MD])
+      expect(await direct.text()).toBe(expected)
     }
     // Percent-escapes match in either case.
     const lower = await get('/literal/%c3%bc', 'text/markdown')
-    expect(await lower.text()).toBe('# Literal ü\n')
+    expect(await lower.text()).toBe('# Literal "ü"\n')
+    const lowerDelimiter = await get('/literal/a%2fb.md')
+    expect(await lowerDelimiter.text()).toBe('# Literal "a/b"\n')
     // Not a pattern: `c(d)` must not match `cd`.
     expect((await get('/literal/cd', 'text/markdown')).status).toBe(404)
   })
@@ -341,6 +355,11 @@ describe('accept-markdown', () => {
           ['/literal/e\\*f', '/literal/e%2Af.md'],
           ['/literal/g%20h', '/literal/g%20h.md'],
           ['/literal/%C3%BC', '/literal/%C3%BC.md'],
+          ['/literal/a%2Fb', '/literal/a%2Fb.md'],
+          ['/literal/a%3Fb', '/literal/a%3Fb.md'],
+          ['/literal/a%23b', '/literal/a%23b.md'],
+          ['/literal/a%5Cb', '/literal/a%5Cb.md'],
+          ['/literal/%252F', '/literal/%252F.md'],
           ['/mdx', '/mdx.md'],
           ['/mdx-custom', '/mdx-custom.md'],
           ['/overridden', '/overridden.md'],
