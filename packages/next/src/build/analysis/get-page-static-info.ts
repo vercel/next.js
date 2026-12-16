@@ -4,7 +4,10 @@ import type { RouteHas } from '../../lib/load-custom-routes'
 import { readFileSync } from 'fs'
 import { relative } from 'path'
 import { LRUCache } from '../../server/lib/lru-cache'
-import { extractExportedConstValue } from './extract-const-value'
+import {
+  extractExportedConstValue,
+  getDestructuredBindingNames,
+} from './extract-const-value'
 import { parseModule } from './parse-module'
 import * as Log from '../output/log'
 import {
@@ -184,6 +187,12 @@ function checkExports(
   generateStaticParams?: boolean
   directives?: Set<string>
   exports?: Set<string>
+  /**
+   * Route segment configs bound by a destructuring pattern. The readings below
+   * cannot see the exported value of a pattern, while the runtime still uses
+   * it, so callers report these instead of silently ignoring them.
+   */
+  destructuredExports?: Set<string>
 } {
   const exportsSet = new Set<string>([
     'getStaticProps',
@@ -207,6 +216,7 @@ function checkExports(
     let generateParamMatching = false
     let generateStaticParams = false
     let exports = new Set<string>()
+    const destructuredExports = new Set<string>()
     let directives = new Set<string>()
     let hasLeadingNonDirectiveNode = false
 
@@ -233,8 +243,18 @@ function checkExports(
         node.declaration?.type === 'VariableDeclaration'
       ) {
         for (const declaration of node.declaration?.declarations) {
-          if (expectedExports.includes(declaration.id.value)) {
-            exports.add(declaration.id.value)
+          const id = declaration.id
+          if (id.type !== 'ObjectPattern' && id.type !== 'ArrayPattern') {
+            if (expectedExports.includes(id.value)) {
+              exports.add(id.value)
+            }
+            continue
+          }
+
+          for (const name of getDestructuredBindingNames(id)) {
+            if (expectedExports.includes(name)) {
+              destructuredExports.add(name)
+            }
           }
         }
       }
@@ -328,6 +348,7 @@ function checkExports(
       generateStaticParams,
       directives,
       exports,
+      destructuredExports,
     }
   } catch {}
 
@@ -852,7 +873,33 @@ export async function getPagesPageStaticInfo({
     isDev,
   })
 
-  const { exports } = checkExports(ast, PagesSegmentConfigSchemaKeys, page)
+  const { exports, destructuredExports } = checkExports(
+    ast,
+    PagesSegmentConfigSchemaKeys,
+    page
+  )
+
+  // A destructured route segment config is invisible to the readings below
+  // while the runtime still reads the exported value, so it would silently be
+  // ignored. Report it instead of ignoring the config, one line per name so
+  // that a pattern hiding several configs reports all of them.
+  if (destructuredExports && destructuredExports.size > 0) {
+    const lines = [...destructuredExports].map((name) => {
+      const replacement =
+        name === 'config'
+          ? 'export const config = { ... }'
+          : `export const ${name} = ...`
+      return `Route segment config "${name}" cannot be destructured. Use \`${replacement}\` instead.`
+    })
+
+    if (isDev) {
+      for (const line of lines) {
+        Log.error(line)
+      }
+    } else {
+      throw new Error(lines.join('\n'))
+    }
+  }
 
   const exportedConfig: Record<string, unknown> = {}
   if (exports) {

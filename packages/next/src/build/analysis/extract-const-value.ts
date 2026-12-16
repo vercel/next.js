@@ -9,6 +9,7 @@ import type {
   NullLiteral,
   NumericLiteral,
   ObjectExpression,
+  Pattern,
   RegExpLiteral,
   StringLiteral,
   TemplateLiteral,
@@ -224,6 +225,55 @@ function extractValue(node: Node, path?: string[]): ExtractValueResult {
       path: formatCodePath(path),
     }
   }
+}
+
+/**
+ * Returns the names bound by a destructuring pattern, in source order.
+ *
+ * Property keys are not bindings, so `{ dynamic: local }` yields `local` while
+ * `{ dynamic }` and `{ dynamic = 'auto' }` yield `dynamic`.
+ */
+export function getDestructuredBindingNames(pattern: Pattern): string[] {
+  const names: string[] = []
+
+  const collect = (current: Pattern): void => {
+    switch (current.type) {
+      case 'Identifier':
+        names.push(current.value)
+        return
+      case 'ArrayPattern':
+        for (const element of current.elements) {
+          if (element) collect(element)
+        }
+        return
+      case 'ObjectPattern':
+        for (const property of current.properties) {
+          switch (property.type) {
+            case 'KeyValuePatternProperty':
+              collect(property.value)
+              break
+            case 'AssignmentPatternProperty':
+              collect(property.key)
+              break
+            case 'RestElement':
+              collect(property.argument)
+              break
+          }
+        }
+        return
+      case 'AssignmentPattern':
+        collect(current.left)
+        return
+      case 'RestElement':
+        collect(current.argument)
+        return
+      default:
+        return
+    }
+  }
+
+  collect(pattern)
+  return names
 }
 
 /**

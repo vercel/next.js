@@ -122,6 +122,9 @@ enum RSCErrorKind {
     NextSsrDynamicFalseNotAllowed(Span),
     NextRscErrIncompatibleRouteSegmentConfig(Span, String, NextConfigProperty),
     NextRscErrRequiresRouteSegmentConfig(Span, String, NextConfigProperty),
+    /// A route segment config is bound by a destructuring pattern, so the
+    /// build-time readings of it cannot see which name is exported.
+    NextRscErrDestructuredRouteSegmentConfig(String, Span),
     NextRscErrTaintWithoutConfig((String, Span)),
 }
 
@@ -308,6 +311,60 @@ fn is_in_app_dir(app_dir: &Option<PathBuf>, filepath: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(['/', '\\']))
 }
 
+/// Route segment config exports. Their values are read from the module's
+/// exports at build time, so they must be bound by a single identifier:
+/// a destructuring pattern hides the exported name from the build-time
+/// analyzers while the runtime still reads the value.
+const ROUTE_SEGMENT_CONFIG_EXPORTS: &[&str] = &[
+    "config",
+    "dynamic",
+    "dynamicParams",
+    "ensureStatic",
+    "experimental_ppr",
+    "fetchCache",
+    "instant",
+    "maxDuration",
+    "prefetch",
+    "preferredRegion",
+    "revalidate",
+    "runtime",
+    "unstable_dynamicStaleTime",
+];
+
+fn is_route_segment_config(name: &str) -> bool {
+    ROUTE_SEGMENT_CONFIG_EXPORTS.contains(&name)
+}
+
+/// Collects the names bound by a destructuring pattern, in source order.
+/// Property keys are not bindings, so `{ dynamic: local }` contributes `local`
+/// while `{ dynamic }` contributes `dynamic`.
+fn collect_destructured_bindings(pat: &Pat, found: &mut Vec<(Atom, Span)>) {
+    match pat {
+        Pat::Ident(ident) => found.push((ident.sym.clone(), ident.span)),
+        Pat::Array(array) => {
+            for element in array.elems.iter().flatten() {
+                collect_destructured_bindings(element, found);
+            }
+        }
+        Pat::Object(object) => {
+            for prop in &object.props {
+                match prop {
+                    ObjectPatProp::KeyValue(key_value) => {
+                        collect_destructured_bindings(&key_value.value, found)
+                    }
+                    ObjectPatProp::Assign(assign) => {
+                        found.push((assign.key.sym.clone(), assign.key.span))
+                    }
+                    ObjectPatProp::Rest(rest) => collect_destructured_bindings(&rest.arg, found),
+                }
+            }
+        }
+        Pat::Rest(rest) => collect_destructured_bindings(&rest.arg, found),
+        Pat::Assign(assign) => collect_destructured_bindings(&assign.left, found),
+        _ => {}
+    }
+}
+
 /// Consolidated place to parse, generate error messages for the RSC parsing
 /// errors.
 fn report_error(filepath: &str, error_kind: RSCErrorKind) {
@@ -404,6 +461,12 @@ fn report_error(filepath: &str, error_kind: RSCErrorKind) {
         },
         RSCErrorKind::NextRscErrRequiresRouteSegmentConfig(span, segment, property) => (
             format!("Route segment config \"{segment}\" requires `nextConfig.{property}` to be enabled."),
+            vec![span],
+        ),
+        RSCErrorKind::NextRscErrDestructuredRouteSegmentConfig(segment, span) => (
+            format!(
+                "Route segment config \"{segment}\" cannot be destructured. Use `export const {segment} = ...` instead."
+            ),
             vec![span],
         ),
         RSCErrorKind::NextRscErrTaintWithoutConfig((api_name, span)) => (
@@ -1011,6 +1074,28 @@ impl ReactServerComponentValidator {
                             for decl in &v.decls {
                                 if let Pat::Ident(i) = &decl.name {
                                     collect_possibly_invalid_exports(&i.sym, &i.span);
+                                    continue;
+                                }
+
+                                // A destructuring pattern is not visible to the
+                                // build-time readings of route segment configs,
+                                // while the runtime still reads the exported
+                                // value, so the config would silently take effect
+                                // without being validated.
+                                let mut found = Vec::new();
+                                collect_destructured_bindings(&decl.name, &mut found);
+                                for (name, span) in found {
+                                    if !is_route_segment_config(name.as_str()) {
+                                        continue;
+                                    }
+
+                                    report_error(
+                                        &self.filepath,
+                                        RSCErrorKind::NextRscErrDestructuredRouteSegmentConfig(
+                                            name.to_string(),
+                                            span,
+                                        ),
+                                    );
                                 }
                             }
                         }
