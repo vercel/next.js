@@ -57,7 +57,7 @@ describe('next check', () => {
       'Pass the routes your change can affect, in one command'
     )
     expect(result.cliOutput).toContain(
-      'Run next build once, after your last change'
+      'Run next build once before you finish, after your last change'
     )
   })
 
@@ -89,10 +89,10 @@ describe('next check', () => {
       'See node_modules/next/dist/docs/app/api-reference/cli/next.md'
     )
     expect(result.cliOutput).toContain(
-      'No build yet: Do not run next build after each change or check'
+      'Final build: Run next build once before you finish'
     )
     expect(result.cliOutput).toContain(
-      'Run next build once, after your last change'
+      'Run next build once before you finish, after your last change'
     )
   })
 
