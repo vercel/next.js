@@ -164,7 +164,7 @@ jobs:
           corepack enable
 
       - id: get-store-path
-        run: echo STORE_PATH=$(pnpm store path) >> $GITHUB_OUTPUT
+        uses: ./.github/actions/get-pnpm-store-path
 
       - uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         timeout-minutes: 5
@@ -765,7 +765,7 @@ jobs:
           corepack enable
 
       - id: get-store-path
-        run: echo STORE_PATH=$(pnpm store path) >> $GITHUB_OUTPUT
+        uses: ./.github/actions/get-pnpm-store-path
 
       - uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         timeout-minutes: 5
