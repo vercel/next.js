@@ -1,8 +1,7 @@
 import path from 'path'
 
-const modulePath = require.resolve(
-  '../../turbopack/crates/turbopack-ecmascript-runtime/js/src/shared-node/node-externals-utils.ts'
-)
+const modulePath =
+  require.resolve('../../turbopack/crates/turbopack-ecmascript-runtime/js/src/shared-node/node-externals-utils.ts')
 
 type ToProjectPath = (request: unknown, root: string) => unknown
 
