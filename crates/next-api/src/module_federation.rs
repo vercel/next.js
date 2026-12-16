@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use next_core::app_structure::FileSystemPathVec;
-use turbo_tasks::{Completion, ResolvedVc, Vc};
+use turbo_tasks::{FixintU64, ResolvedVc, Vc};
 use turbopack::module_federation::module_federation_container_source;
 use turbopack_browser::BrowserChunkingContext;
 use turbopack_core::{
@@ -56,7 +56,7 @@ impl ModuleFederationEndpoint {
         .await?;
         Ok(self
             .app_project
-            .client_module_context()
+            .federation_expose_module_context()
             .process(
                 source,
                 ReferenceType::Entry(EntryReferenceSubType::default()),
@@ -129,17 +129,19 @@ impl Endpoint for ModuleFederationEndpoint {
             .resolved_cell(),
             project: this.project,
             first_load_chunks: None,
+            native_build: None,
         }
         .cell())
     }
 
     #[turbo_tasks::function]
-    fn server_changed(self: Vc<Self>) -> Vc<Completion> {
-        Completion::immutable()
+    fn server_changed(self: Vc<Self>) -> Vc<FixintU64> {
+        // A federation container only emits browser assets.
+        Vc::cell(0)
     }
 
     #[turbo_tasks::function]
-    async fn client_changed(self: Vc<Self>) -> Result<Vc<Completion>> {
+    async fn client_changed(self: Vc<Self>) -> Result<Vc<FixintU64>> {
         Ok(self.await?.project.client_changed(self.output_assets()))
     }
 

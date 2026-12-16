@@ -198,9 +198,33 @@ const zTurbopackModuleFederationSharedConfig = z.union([
   }),
 ])
 
+const zTurbopackModuleFederationExposeConfig = z.union([
+  z.string(),
+  z.array(z.string()),
+  z.strictObject({
+    import: z.union([z.string(), z.array(z.string())]),
+    name: z.string().optional(),
+  }),
+])
+
+const zTurbopackModuleFederationFilename = z
+  .string()
+  .refine(
+    (filename) =>
+      filename.length > 0 &&
+      !filename.startsWith('/') &&
+      !filename.startsWith('\\') &&
+      !filename.includes('?') &&
+      !filename.includes('#') &&
+      !filename.includes('://') &&
+      !filename.split(/[\\/]/).some((segment) => !segment || segment === '..'),
+    'Module Federation filename must be a safe relative path without empty or ".." segments'
+  )
+
 const zTurbopackModuleFederationConfig: zod.ZodType<TurbopackModuleFederationOptions> =
   z.strictObject({
     name: z.string().min(1).optional(),
+    filename: zTurbopackModuleFederationFilename.optional(),
     remotes: z
       .union([
         z.record(z.string().min(1), zTurbopackModuleFederationRemoteConfig),
@@ -208,6 +232,17 @@ const zTurbopackModuleFederationConfig: zod.ZodType<TurbopackModuleFederationOpt
           z.union([
             zTurbopackModuleFederationScript,
             z.record(z.string().min(1), zTurbopackModuleFederationRemoteConfig),
+          ])
+        ),
+      ])
+      .optional(),
+    exposes: z
+      .union([
+        z.record(z.string(), zTurbopackModuleFederationExposeConfig),
+        z.array(
+          z.union([
+            z.string(),
+            z.record(z.string(), zTurbopackModuleFederationExposeConfig),
           ])
         ),
       ])
@@ -225,6 +260,14 @@ const zTurbopackModuleFederationConfig: zod.ZodType<TurbopackModuleFederationOpt
       .optional(),
     shareScope: z.string().optional(),
     remoteType: z.literal('script').optional(),
+  }).superRefine((config, context) => {
+    if (config.exposes && !config.name) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['name'],
+        message: 'Module Federation exposes require a non-empty container name',
+      })
+    }
   })
 
 const zTurbopackConfig: zod.ZodType<TurbopackOptions> = z.strictObject({
