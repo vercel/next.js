@@ -1682,12 +1682,13 @@ async function generateCacheEntryImpl(
         // the same error in dev as during prerender. Cleared when
         // pendingCacheResult settles.
         //
-        // Skip the timeout only when the read began in the Dynamic stage, which
-        // mirrors prerender: a cache guarded by e.g. `await connection()` is a
-        // legitimate dynamic hole and isn't executed there. We use the stage
-        // captured at read start, not the current one, because the staged render
-        // may have advanced past it during the yield above.
-        if (stageAtReadStart !== RenderStage.Dynamic) {
+        // Reads that start in either dynamic stage are excluded from prerender.
+        // Use the stage captured at read start because the render may have
+        // advanced during the yield above.
+        if (
+          stageAtReadStart !== RenderStage.Dynamic_cache &&
+          stageAtReadStart !== RenderStage.Dynamic
+        ) {
           const devRenderAbortController = new AbortController()
           const fillTimeoutMs = getUseCacheFillTimeoutMs(
             workStore,

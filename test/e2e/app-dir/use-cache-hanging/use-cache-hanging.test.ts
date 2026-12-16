@@ -158,6 +158,22 @@ describe('use-cache-hanging', () => {
         expect(cliOutput).not.toContain(timeoutErrorMessage)
       })
     })
+    it('allows a slow cache fill after resuming from a short-stale cache', async () => {
+      // Warm only the first cache so the page suspends until Dynamic_cache
+      // before reading the second, cold cache.
+      const warm = await next.fetch('/dynamic-cache/warm')
+      expect(await warm.text()).toBe('short stale')
+
+      const outputIndex = next.cliOutput.length
+      const browser = await next.browser('/dynamic-cache')
+      await expect(browser.elementByCss('#cached').text()).resolves.toBe(
+        'short stale: slow value'
+      )
+
+      expect(next.cliOutput.slice(outputIndex)).not.toContain(
+        timeoutErrorMessage
+      )
+    })
   } else {
     describe('when a "use cache" fill hangs during prerendering', () => {
       it('should fail the build with a timeout error', async () => {
