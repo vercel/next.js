@@ -111,7 +111,7 @@ describe('app-dir - metadata-streaming', () => {
       // Show 404 page
       await retry(async () => {
         expect(await browser.elementByCss('h1').text()).toBe(
-          'This page wasn’t found.'
+          'This page was not found.'
         )
       })
     })

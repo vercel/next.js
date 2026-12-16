@@ -67,7 +67,7 @@ describe('app-root-param-getters - simple', () => {
   it('should render the not found page without errors', async () => {
     const browser = await next.browser('/')
     expect(await browser.elementByCss('main[role="alert"] h1').text()).toBe(
-      'This page wasn\u2019t found.'
+      'This page was not found.'
     )
     if (isNextDev) {
       await waitForNoRedbox(browser)

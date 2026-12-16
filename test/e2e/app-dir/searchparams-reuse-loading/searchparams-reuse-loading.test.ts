@@ -97,7 +97,7 @@ describe('searchparams-reuse-loading', () => {
       })
 
       expect(await browser.elementByCss('main[role="alert"] h1').text()).toBe(
-        'This page wasn\u2019t found.'
+        'This page was not found.'
       )
 
       // The other link would have attempted to use the aliased entry. Ensure the browser ends up on the correct page
@@ -110,7 +110,7 @@ describe('searchparams-reuse-loading', () => {
         expect(await browser.url()).toContain('/non-existent-page?id=2')
       })
       expect(await browser.elementByCss('main[role="alert"] h1').text()).toBe(
-        'This page wasn\u2019t found.'
+        'This page was not found.'
       )
     })
 

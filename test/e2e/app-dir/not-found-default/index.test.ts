@@ -68,7 +68,7 @@ describe('app dir - not found with default 404 page', () => {
     await browser.waitForElementByCss('.next-error-h1')
 
     expect(await browser.elementByCss('main[role="alert"] h1').text()).toBe(
-      'This page wasn\u2019t found.'
+      'This page was not found.'
     )
     expect(await browser.elementByCss('.next-error-h1').text()).toBe('404')
   })
@@ -80,7 +80,7 @@ describe('app dir - not found with default 404 page', () => {
     await browser.waitForElementByCss('.next-error-h1')
 
     expect(await browser.elementByCss('h1').text()).toBe(
-      'This page wasn\u2019t found.'
+      'This page was not found.'
     )
     expect(await browser.elementByCss('.next-error-h1').text()).toBe('404')
   })

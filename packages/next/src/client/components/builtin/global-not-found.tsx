@@ -6,7 +6,7 @@ function GlobalNotFound() {
       <body>
         <HTTPAccessErrorFallback
           status={404}
-          message={'This page wasn\u2019t found.'}
+          message={'This page was not found.'}
         />
       </body>
     </html>

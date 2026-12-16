@@ -1074,7 +1074,7 @@ function registerServerActionsAndFetchTests(
   it('renders the not-found page when `notFound()` is used', async () => {
     const browser = await next.browser('/not-found')
     const text = await browser.elementByCss('main[role="alert"] h1').text()
-    expect(text).toBe('This page wasn\u2019t found.')
+    expect(text).toBe('This page was not found.')
   })
 
   describe('should not read nor write cached data when draft mode is enabled', () => {
