@@ -354,10 +354,10 @@ describe('short-lived cache remedies', () => {
     const card = getCards('static-route', 'short-cache').find(
       (candidate) => candidate.group === 'remove'
     )!
-    const snippet = card.snippets.map((line) => line.text).join('\n')
-    expect(snippet).toContain('- const data = await getData()')
-    expect(snippet).toContain("+ const data = 'Static data'")
-    expect(snippet).not.toContain('cookies()')
+    expect(card.snippets).toEqual([
+      { text: '- const data = await getData()' },
+      { text: "+ const data = 'Static data'", highlight: true },
+    ])
   })
 
   it.each([

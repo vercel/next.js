@@ -1113,7 +1113,7 @@ export function getCards(
           snippets:
             kind === 'static-route' && card.group === 'remove'
               ? [
-                  { text: '- const data = await getData()', highlight: true },
+                  { text: '- const data = await getData()' },
                   { text: "+ const data = 'Static data'", highlight: true },
                 ]
               : card.snippets,
