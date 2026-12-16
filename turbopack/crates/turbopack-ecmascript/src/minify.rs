@@ -53,10 +53,7 @@ pub fn minify(
         "Cannot minify code with incompatible source map variants"
     );
     let generate_debug_id = code.should_generate_debug_id();
-    let sources_content_donors = code
-        .structured_section_maps()
-        .cloned()
-        .collect::<Vec<_>>();
+    let sources_content_donors = code.structured_section_maps().cloned().collect::<Vec<_>>();
     let source_code = BytesStr::from_utf8(code.into_source_code().into_bytes())?;
     minify_source(
         source_code,

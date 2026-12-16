@@ -19,10 +19,10 @@ use std::{borrow::Cow, sync::LazyLock};
 
 use anyhow::Result;
 use bincode::{Decode, Encode};
+use either::Either;
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use smallvec::SmallVec;
 use turbo_tasks::NonLocalValue;
 use turbo_tasks_fs::rope::{Rope, RopeBuilder};
 use turbo_tasks_hash::{DeterministicHash, DeterministicHasher};
@@ -407,72 +407,74 @@ impl StructuredSourceMap {
         let sources_content = self.sources_content.as_ref()?;
         let sources = self.parsed_sources()?;
 
-        // The candidate contents of each source. Usually one, but nothing prevents donors from
-        // disagreeing about the content of a source.
-        let donor_sources = donors
-            .into_iter()
-            .filter_map(|donor| match &donor.sources_content {
-                Some(SourcesContentField::Escaped(contents)) => {
-                    Some((donor.parsed_sources()?, contents))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let mut candidates: FxHashMap<&str, SmallVec<[&Rope; 1]>> = FxHashMap::default();
-        for (sources, contents) in &donor_sources {
-            for (source, content) in sources.iter().zip(contents.iter()) {
-                if let Some(source) = source {
-                    candidates.entry(source.as_str()).or_default().push(content);
+        // This map's entries, as escaped JSON values.
+        let raw_bytes;
+        let entries = match sources_content {
+            SourcesContentField::Escaped(contents) => Either::Left(contents.as_slice()),
+            SourcesContentField::Raw(raw) => {
+                raw_bytes = raw.to_bytes();
+                Either::Right(serde_json::from_slice::<Vec<&RawValue>>(&raw_bytes).ok()?)
+            }
+        };
+        let entry_count = entries.as_ref().either(|entries| entries.len(), Vec::len);
+        let entry = |index: usize| match &entries {
+            Either::Left(contents) => contents[index].to_bytes(),
+            Either::Right(entries) => Cow::Borrowed(entries[index].get().as_bytes()),
+        };
+
+        // The entry of each source. A source listed twice only gets its first entry shared.
+        let mut index_of_source: FxHashMap<&str, usize> = FxHashMap::default();
+        for (index, source) in sources.iter().enumerate().take(entry_count) {
+            if let Some(source) = source {
+                index_of_source.entry(source.as_str()).or_insert(index);
+            }
+        }
+
+        let mut shared: Vec<Option<Rope>> = vec![None; entry_count];
+        let mut shared_any = false;
+        for donor in donors {
+            let Some(SourcesContentField::Escaped(contents)) = &donor.sources_content else {
+                continue;
+            };
+            let Some(donor_sources) = donor.parsed_sources() else {
+                continue;
+            };
+            for (source, content) in donor_sources.iter().zip(contents) {
+                let Some(&index) = source
+                    .as_deref()
+                    .and_then(|source| index_of_source.get(source))
+                else {
+                    continue;
+                };
+                if shared[index].is_none()
+                    && content.len() == entry(index).len()
+                    && content.to_bytes() == entry(index)
+                {
+                    // This is what saves the memory: the donor's rope is a reference-counted
+                    // handle to bytes that the donor keeps alive anyway, so holding it instead of
+                    // this map's own copy lets that copy be freed with the replaced
+                    // `sourcesContent`.
+                    shared[index] = Some(content.clone());
+                    shared_any = true;
                 }
             }
         }
-        if candidates.is_empty() {
+        if !shared_any {
             return None;
         }
 
-        // The current entries, as escaped JSON values.
-        let raw_bytes;
-        let entries: Vec<Cow<'_, [u8]>> = match sources_content {
-            SourcesContentField::Escaped(contents) => {
-                contents.iter().map(|content| content.to_bytes()).collect()
-            }
-            SourcesContentField::Raw(raw) => {
-                raw_bytes = raw.to_bytes();
-                serde_json::from_slice::<Vec<&RawValue>>(&raw_bytes)
-                    .ok()?
-                    .into_iter()
-                    .map(|entry| Cow::Borrowed(entry.get().as_bytes()))
-                    .collect()
-            }
-        };
-
-        let mut shared_any = false;
-        let shared: Vec<Rope> = entries
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| {
-                let donor = sources
-                    .get(index)
-                    .and_then(|source| source.as_deref())
-                    .and_then(|source| candidates.get(source))
-                    .and_then(|candidates| {
-                        candidates.iter().find(|content| {
-                            content.len() == entry.len() && content.to_bytes() == *entry
-                        })
-                    });
-                match donor {
-                    Some(&content) => {
-                        shared_any = true;
-                        content.clone()
-                    }
-                    None => match sources_content {
-                        SourcesContentField::Escaped(contents) => contents[index].clone(),
-                        SourcesContentField::Raw(_) => Rope::from(entry.to_vec()),
-                    },
-                }
-            })
-            .collect();
-        shared_any.then_some(shared)
+        Some(
+            shared
+                .into_iter()
+                .enumerate()
+                .map(|(index, shared)| {
+                    shared.unwrap_or_else(|| match &entries {
+                        Either::Left(contents) => contents[index].clone(),
+                        Either::Right(_) => Rope::from(entry(index).into_owned()),
+                    })
+                })
+                .collect(),
+        )
     }
 
     /// Omits source text from analyzer maps without copying their mappings.
