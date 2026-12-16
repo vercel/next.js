@@ -36,7 +36,7 @@ use turbopack_core::{
     raw_module::RawModule,
     reference_type::{
         CssReferenceSubType, EcmaScriptModulesReferenceSubType, EntryReferenceSubType, InnerAssets,
-        ReferenceType,
+        ReferenceType, TurbopackUseAttributes,
     },
     renamed_source::RenamedSource,
     resolve::{
@@ -728,13 +728,14 @@ async fn process_default_internal(
     // loader (if any) as source transform, rename the source, then apply the module type (if any)
     // directly, overriding the module rules.
     if let ReferenceType::EcmaScriptModules(
-        EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse {
-            ref loader,
-            ref rename_as,
-            ref module_type,
-        },
+        EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse(ref attributes),
     ) = reference_type
     {
+        let TurbopackUseAttributes {
+            loader,
+            rename_as,
+            module_type,
+        } = &**attributes;
         let module_options_context = module_asset_context.module_options_context().await?;
         if let Some(loader) = loader {
             current_source = apply_inline_loader(
