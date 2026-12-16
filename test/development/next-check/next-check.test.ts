@@ -77,7 +77,12 @@ describe('next check', () => {
     )
     expect(result.cliOutput).toContain('Next:')
     expect(result.cliOutput).toContain('Interactions, layout and focus:')
-    expect(result.cliOutput).toContain('instant() from @next/playwright')
+    expect(result.cliOutput).toContain(
+      'assert it on next dev with instant() from @next/playwright'
+    )
+    expect(result.cliOutput).toContain(
+      'such as link prefetching, only runs in production'
+    )
     // Each next step names the bundled docs page it comes from.
     expect(result.cliOutput).toContain(
       'See node_modules/next/dist/docs/app/guides/ai-agents/index.md'

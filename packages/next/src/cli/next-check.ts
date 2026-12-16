@@ -107,7 +107,7 @@ const INSTANT_DOC = `${DOCS}/guides/testing/playwright.md`
 const BUILD_DOC = `${DOCS}/api-reference/cli/next.md`
 
 const BUILD_REMINDER =
-  'Run next build once before you finish, after your last change: only a build compiles for production, type-checks and prerenders every route. Until then next check is enough, so do not build after each change or check.'
+  'Run next build once before you finish, after your last change: only a build compiles for production, type-checks and prerenders every route, and some behavior, such as link prefetching, only runs in production (check it with next start). Until then next check is enough, so do not build after each change or check.'
 
 /**
  * `next check [routes...]`: requests the given routes from the dev server,
@@ -894,7 +894,7 @@ function printResult(result: CheckResult, command: string) {
   )
   if (result.routes.some((r) => r.validation !== undefined)) {
     console.log(
-      `  Instant navigation: assert it with instant() from @next/playwright. See ${INSTANT_DOC}`
+      `  Instant navigation: link prefetching only runs in production, but you do not need a build to check what a navigation shows instantly: assert it on next dev with instant() from @next/playwright. See ${INSTANT_DOC}`
     )
   }
   console.log(`  Final build: ${BUILD_REMINDER} See ${BUILD_DOC}`)
