@@ -134,7 +134,6 @@ import {
   recordServerRuntimeError,
 } from '../../mcp/tools/next-instance-error-state'
 import { workAsyncStorage } from '../../app-render/work-async-storage.external'
-import { Bundler } from '../../../lib/bundler'
 
 export type SetupOpts = {
   renderServer: LazyRenderServerInstance
@@ -714,11 +713,15 @@ async function startWatcher(
         })
 
         if (isMiddlewareFile(rootFile)) {
-          const getStaticInfoIncludingLayouts = (
+          // This source watcher runs independently of Turbopack's endpoint writes, so generated
+          // static info may be missing or stale here.
+          //
+          // TODO switch this over to Turbopack emitted static-info.json once we have solved the
+          // double-watcher race condition situation.
+          const getStaticInfoIncludingLayoutsFromSource = (
             require('../../../build/get-static-info-including-layouts') as typeof import('../../../build/get-static-info-including-layouts')
-          ).getStaticInfoIncludingLayouts
-          const staticInfo = await getStaticInfoIncludingLayouts({
-            dir,
+          ).getStaticInfoIncludingLayoutsFromSource
+          const staticInfo = await getStaticInfoIncludingLayoutsFromSource({
             pageFilePath: fileName,
             config: nextConfig,
             appDir: appDir,
@@ -726,11 +729,6 @@ async function startWatcher(
             isDev: true,
             isInsideAppDir: isAppPath,
             pageExtensions: nextConfig.pageExtensions,
-            bundler: opts?.turbo
-              ? Bundler.Turbopack
-              : process.env.NEXT_RSPACK
-                ? Bundler.Rspack
-                : Bundler.Webpack,
           })
           if (nextConfig.output === 'export') {
             Log.error(
