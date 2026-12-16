@@ -136,7 +136,7 @@ const BUILD_DOC = `${DOCS}/api-reference/cli/next.md`
 
 // What works on next dev and what only a build shows. The same list, with
 // the reason for each line, is in the CLI docs under next check.
-const BUILD_REMINDER = `Stay on next dev while you work: next check for errors and how a route renders, a browser for interactions and layout, a second request for what "use cache" caches, instant() for navigations. Run next build once before you finish, after your last change, for what only a build shows: the project-wide type check, every route prerendered, and production-only behavior such as link prefetching (next start). Do not build after each change or check. See ${BUILD_DOC}`
+const BUILD_REMINDER = `While developing, stay on next dev: next check for errors and how a route renders, a browser for interactions and layout, a second request to see what "use cache" caches, instant() for navigations. Run next build once at the end, after the last change, for what only a build shows: the project-wide type check, every route prerendered, and production-only behavior such as link prefetching (next start). A build after each change or check is not needed. See ${BUILD_DOC}`
 
 /**
  * `next check [routes...]`: requests the given routes from the dev server,

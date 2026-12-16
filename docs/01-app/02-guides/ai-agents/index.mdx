@@ -77,7 +77,7 @@ Next.js makes the bundled documentation discoverable through managed instruction
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 
-After changing a route, run `next check <route>`, not `next build`: it renders the route on the dev server and in a headless browser and reports its errors in seconds. Follow what it prints, and run `next build` once before you finish.
+To verify a change, run `next check <route>` on the routes it affects. It checks them on the dev server, so `next build` is only needed once, at the end.
 
 `next dev` restores this block if you remove it. Commit it with your changes to keep the working tree clean.
 

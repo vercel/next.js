@@ -57,7 +57,7 @@ describe('next check', () => {
       'Pass the routes your change can affect, in one command'
     )
     expect(result.cliOutput).toContain(
-      'Run next build once before you finish, after your last change'
+      'Run next build once at the end, after the last change'
     )
     // The docs page with what works in development and what needs a build.
     expect(result.cliOutput).toContain(
