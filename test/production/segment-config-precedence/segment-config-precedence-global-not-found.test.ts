@@ -17,4 +17,18 @@ describe('global-not-found deployment exports', () => {
     )
     expect(middleware.functions['/_not-found/page']).toBeUndefined()
   })
+
+  it('omits maxDuration from deployment config but still applies render-time revalidation', async () => {
+    const functions = await next.readJSON(
+      '.next/server/functions-config-manifest.json'
+    )
+    const prerender = await next.readJSON('.next/prerender-manifest.json')
+
+    // The ordinary page is a positive control for both manifest fields.
+    expect(functions.functions['/']?.maxDuration).toBe(71)
+    expect(prerender.routes['/']?.initialRevalidateSeconds).toBe(41)
+
+    expect(functions.functions['/_not-found']?.maxDuration).toBeUndefined()
+    expect(prerender.routes['/_not-found']?.initialRevalidateSeconds).toBe(37)
+  })
 })
