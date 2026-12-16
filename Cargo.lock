@@ -323,8 +323,7 @@ dependencies = [
 [[package]]
 name = "ast_node"
 version = "8.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34b122e4595000b5d0ffa612edeb5e56a6d5a5df8f348d6a66b328ac25358ef1"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "quote",
  "swc_macros_common",
@@ -581,8 +580,7 @@ dependencies = [
 [[package]]
 name = "better_scoped_tls"
 version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a3be58af5656af939642a7953f8f890c7038604bb7c8b79ec787f2d531c9d66"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "scoped-tls",
 ]
@@ -608,8 +606,7 @@ dependencies = [
 [[package]]
 name = "binding_macros"
 version = "84.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13a8535829a664bde66a519660eadc7baca29a74c5b6cbe6833ca39e8897eead"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -2258,8 +2255,7 @@ dependencies = [
 [[package]]
 name = "from_variant"
 version = "4.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4bff1743d3da24557b54444a7ac6bb7b5730401a7ce6553d65bfee4665d81cfa"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "swc_macros_common",
  "syn 2.0.104",
@@ -2694,9 +2690,8 @@ dependencies = [
 
 [[package]]
 name = "hstr"
-version = "5.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "931c3fce5dec69eacf7a22bf9f3c7ebf950406b0b0ed942083ddd5af88075cd7"
+version = "5.1.1"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "hashbrown 0.14.5",
  "new_debug_unreachable",
@@ -4269,7 +4264,7 @@ dependencies = [
  "qstring",
  "react_remove_properties",
  "regex",
- "regress",
+ "regress 0.11.1",
  "remove_console",
  "rustc-hash 2.1.1",
  "serde",
@@ -5265,8 +5260,7 @@ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 [[package]]
 name = "preset_env_base"
 version = "12.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5bd013ebda0ea95152be9aa6c09e778599af97eabe036bf3e8af359043c2b372"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "anyhow",
  "browserslist-rs 0.22.0",
@@ -5805,6 +5799,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "158a764437582235e3501f683b93a0a6f8d825d04a789dbe5ed30b8799b8908a"
 dependencies = [
  "hashbrown 0.16.1",
+ "memchr",
+]
+
+[[package]]
+name = "regress"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32eef8b209c3c1c15dbad02c1f30f9539f00dc7253e0cbcdaae442a50a09d7c1"
+dependencies = [
  "memchr",
 ]
 
@@ -6753,8 +6756,7 @@ dependencies = [
 [[package]]
 name = "string_enum"
 version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4a16d4a157a0ad540a3c17dcc5d5c078c58213f095017792db227148d4cb915"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "quote",
  "swc_macros_common",
@@ -6833,8 +6835,7 @@ checksum = "804f44ed3c63152de6a9f90acbea1a110441de43006ea51bcce8f436196a288b"
 [[package]]
 name = "swc"
 version = "84.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23e11047c5a0e9530e02933a6f39f550f0f0733dcfa5d9094eb5f1c032c327da"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -6893,8 +6894,7 @@ dependencies = [
 [[package]]
 name = "swc_allocator"
 version = "6.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c95e61d933ac4c44456f38a17b387fcc3f8c7398d3291cfdc360ebb0d1e02616"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "allocator-api2",
  "bumpalo",
@@ -6904,8 +6904,7 @@ dependencies = [
 [[package]]
 name = "swc_atoms"
 version = "11.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4dc7367819a76b11456cdc06373f393dfb514fd7fb8e10819e17c8592cba9532"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "cbor4ii",
  "hstr",
@@ -6931,8 +6930,7 @@ dependencies = [
 [[package]]
 name = "swc_common"
 version = "28.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4362316d2865a917e6f9915cb32fede122761f5c605d559ea380730e591c0e1e"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "anyhow",
  "ast_node",
@@ -6961,8 +6959,7 @@ dependencies = [
 [[package]]
 name = "swc_compiler_base"
 version = "68.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6482ee2ea8b218d2f870caf5a6d496b3fcd3f61a2950a840b3a00c36a1804913"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -6986,8 +6983,7 @@ dependencies = [
 [[package]]
 name = "swc_config"
 version = "7.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90d3236f524081811d7e6b97d2a515842e8a214b4f39680eecbc8d5a9f285d39"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "anyhow",
  "bytes-str",
@@ -6996,7 +6992,7 @@ dependencies = [
  "indexmap 2.14.0",
  "once_cell",
  "regex",
- "regress",
+ "regress 0.12.0",
  "rustc-hash 2.1.1",
  "serde",
  "serde_json",
@@ -7007,8 +7003,7 @@ dependencies = [
 [[package]]
 name = "swc_config_macro"
 version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41d45cf971042540deca60c09daf6dfad2be616a88291273f16826e592333acb"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7019,8 +7014,7 @@ dependencies = [
 [[package]]
 name = "swc_core"
 version = "87.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84f362629532c726e1ab5466a3c1881fa322a1482f5eaf1dccb183bab40d78b0"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "binding_macros",
  "par-core",
@@ -7052,8 +7046,7 @@ dependencies = [
 [[package]]
 name = "swc_css_ast"
 version = "28.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7eb677d9971ce3202bf2c5435bcc95896774be236afed8f677b0c06a38937d86"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "is-macro",
  "string_enum",
@@ -7064,8 +7057,7 @@ dependencies = [
 [[package]]
 name = "swc_css_codegen"
 version = "28.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d00dbbd049d894cb6c6c0eef2ff6c1e7ef52636b060e649121ef2a9d6d08296d"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "auto_impl",
  "bitflags 2.13.2",
@@ -7081,8 +7073,7 @@ dependencies = [
 [[package]]
 name = "swc_css_codegen_macros"
 version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e66e480311cc311930652b2f1896b64bfa1a175603b00e4d6c58cf312c757fd"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "quote",
  "syn 2.0.104",
@@ -7091,8 +7082,7 @@ dependencies = [
 [[package]]
 name = "swc_css_compat"
 version = "28.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9698297a087e96fe8d3389718a2e6316705a04fa8d537b17019807b1e4a769d1"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "bitflags 2.13.2",
  "serde",
@@ -7106,8 +7096,7 @@ dependencies = [
 [[package]]
 name = "swc_css_minifier"
 version = "28.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56899a71d2627a704615c6874391555feb7852bdfff22804e14e9411dc1b56d1"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "rustc-hash 2.1.1",
  "serde",
@@ -7121,8 +7110,7 @@ dependencies = [
 [[package]]
 name = "swc_css_parser"
 version = "28.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4454f261e8dbdb3158c23ef827e52eee864313130f8683e0d6550d211b01fe2"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "lexical",
  "serde",
@@ -7134,8 +7122,7 @@ dependencies = [
 [[package]]
 name = "swc_css_prefixer"
 version = "35.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c3eff36c2a455f3428a9bfef5cc3265a169284aa7a5093340bd65cd4b69c153"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "once_cell",
  "preset_env_base",
@@ -7152,8 +7139,7 @@ dependencies = [
 [[package]]
 name = "swc_css_utils"
 version = "28.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "168a203863528286c70802ce82952c016b052f4dbc9083b29877946c470ffd1e"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "once_cell",
  "rustc-hash 2.1.1",
@@ -7167,8 +7153,7 @@ dependencies = [
 [[package]]
 name = "swc_css_visit"
 version = "28.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "934a2fd8e9e4d8511557512fbd4da6c4be1225ecb11d2e3a591a6a3983a19db0"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "serde",
  "swc_atoms",
@@ -7180,8 +7165,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_ast"
 version = "31.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e5eb676330c31162ca9841cd402bcfbc02fc515cedcb6142a3bea55749d92e2"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "bitflags 2.13.2",
  "cbor4ii",
@@ -7202,8 +7186,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_codegen"
 version = "34.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ef309fcd6465f67d38dc00637df0a146d3ea7e130835f653cfb5876f20aac92"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "ascii",
  "compact_str",
@@ -7224,8 +7207,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_codegen_macros"
 version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46745e175b2d544dfeaa689c921f91f29239f4b8d7171cfd3d7da85c598907f1"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "proc-macro2",
  "swc_macros_common",
@@ -7235,8 +7217,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_compat_bugfixes"
 version = "59.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d797712b05f2e903ea4802a2171782f7dd4528a4885bfe611637b97ef1da14a"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "rustc-hash 2.1.1",
  "swc_atoms",
@@ -7252,8 +7233,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_compat_common"
 version = "48.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "470b9b8435510ab9d44e0bad47a34c221470c7c0f91df914610c44f6175a28bb"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "swc_common",
  "swc_ecma_ast",
@@ -7264,8 +7244,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_compat_es2015"
 version = "58.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eeeefa02e2df7dc26246bca8a16f89aae6d63d15f0c068a4eacc3e45b225cf2a"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "arrayvec 0.7.6",
  "indexmap 2.14.0",
@@ -7291,8 +7270,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_compat_es2016"
 version = "53.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd14a17ba5debdd2f5ce88ea3ac9c2e9c08ecbeb47065ae1761df0178e2bae28"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "swc_ecma_ast",
  "swc_ecma_transformer",
@@ -7304,8 +7282,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_compat_es2017"
 version = "53.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce28559548edd9d2f75c8d342210e845317722a2bbba5d3fb27c44b325beca6e"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "serde",
  "swc_common",
@@ -7319,8 +7296,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_compat_es2018"
 version = "54.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70a0481dd8afbddb86679f239a1401b2a42cb9756335ad186ec5227e2679504a"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "serde",
  "swc_ecma_ast",
@@ -7333,8 +7309,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_compat_es2019"
 version = "53.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dcd3ccd6681c719d7b56952c69ce12718049eabcf639789e4eadb640cc22d907"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "swc_common",
  "swc_ecma_ast",
@@ -7347,8 +7322,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_compat_es2020"
 version = "56.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1803f78c2895d88754c9f4bfb401b8e9858a019da51c302fd7bcf15934159479"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "serde",
  "swc_common",
@@ -7364,8 +7338,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_compat_es2021"
 version = "53.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8aea130222a54be695918a4ca4b871bd890131f77c747f50ff0606a03cb9a40"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "swc_ecma_ast",
  "swc_ecma_transformer",
@@ -7377,8 +7350,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_compat_es2022"
 version = "56.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eeb7260d3d48d5ce20d04b641987b00d5100d46cdd7c94af8aefefbe0b9975bb"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "rustc-hash 2.1.1",
  "swc_atoms",
@@ -7396,8 +7368,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_compat_regexp"
 version = "11.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "658f871e7d17185fd486ca37fd15439632d31dd4fb3e5269b9739682714b6a60"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "icu_casemap",
  "icu_locale_core",
@@ -7410,8 +7381,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_ext_transforms"
 version = "37.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8197f27904ff3f0d313af3bb44b51edbe3db3b2c163c3af9fd47f2acb10fdfb7"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "phf 0.14.0",
  "swc_common",
@@ -7423,8 +7393,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_hooks"
 version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e37d534ee2286e0d52b567ce5b6a208b112bcb64e2ec6ea8630ad8d2a016fe64"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "swc_atoms",
  "swc_common",
@@ -7435,8 +7404,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_lints"
 version = "39.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a4f227fb8dd2bc3e72ca23316920927b1739b76c65a61bc99508c306a754137"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "auto_impl",
  "dashmap 6.1.0",
@@ -7456,8 +7424,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_loader"
 version = "29.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b8b8a01ed0c87ee4b1f7c91e879cd60312928b60fef4296db12ecce90c0d275"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "anyhow",
  "dashmap 6.1.0",
@@ -7478,8 +7445,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_minifier"
 version = "65.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da2ac1d1918f4b5e626952b19b88a7dbaa209fc4d1260b269244ef293c4e88cd"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "arrayvec 0.7.6",
  "bitflags 2.13.2",
@@ -7513,8 +7479,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_parser"
 version = "48.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b352190f9cd75f6b7fb4eeb3db97d820961f2a7b40390e07080ba6af3dfa87e"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "bitflags 2.13.2",
  "either",
@@ -7533,8 +7498,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_preset_env"
 version = "69.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec93f55a134e7027071ad765e0ce20437627e58be8118e322e9d02649defa912"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "anyhow",
  "indexmap 2.14.0",
@@ -7556,8 +7520,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_quote_macros"
 version = "48.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59621d32a02d03807715118859889c1f2ac30f62240f19666529f9478abcd8f5"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "anyhow",
  "proc-macro2",
@@ -7574,8 +7537,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_react_compiler"
 version = "28.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1120dec152beabb1cae0ce0b09fb081af2295e8f73fd89087789497575f4889c"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "indexmap 2.14.0",
  "rustc-hash 2.1.1",
@@ -7595,11 +7557,10 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_regexp"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a62edd00c54d755dce4aa105ef3cdf2c9e44e2b519605da9faa427f1ae116974"
+version = "1.1.1"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
- "phf 0.11.2",
+ "phf 0.14.0",
  "rustc-hash 2.1.1",
  "swc_atoms",
  "swc_common",
@@ -7612,8 +7573,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_regexp_ast"
 version = "5.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9fb942553a2f69bc3bacf7b84cace637893083f058e53f869227d3d93326cf7"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "bitflags 2.13.2",
  "is-macro",
@@ -7625,14 +7585,12 @@ dependencies = [
 [[package]]
 name = "swc_ecma_regexp_common"
 version = "0.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a0a09a9e4dc09c97f07273695bd4b58e46b99dbb0cb788ce0dad2a181eb1e94"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 
 [[package]]
 name = "swc_ecma_regexp_visit"
 version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f377ce5edb588be3c7dd7b6121dd4ef1bfe5bef06fbae8278d61cb9eaf33ddd"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "serde",
  "swc_atoms",
@@ -7644,8 +7602,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_testing"
 version = "29.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a6e72972f6dbc1e4e291e0eb31df96d159c63be742bbbeb13c53590cf34e3e6"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "anyhow",
  "hex",
@@ -7657,8 +7614,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_transformer"
 version = "24.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9dff8bfe8d227acf5ec39893e56ee933804925fc95943205acebf7038d32d284"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "rustc-hash 2.1.1",
  "swc_atoms",
@@ -7676,8 +7632,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_transforms"
 version = "66.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea942bf03e5204a419d9624281c15c53f03c05bd34ce9d51dba1cec8fd78e724"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "par-core",
  "swc_common",
@@ -7695,8 +7650,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_transforms_base"
 version = "52.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9f7a1a4cd799f6bcdb8dece90c60b7d5031526c119b82fb6c934b1ed5e5c896"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "better_scoped_tls",
  "indexmap 2.14.0",
@@ -7717,8 +7671,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_transforms_classes"
 version = "52.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50ebfcbb1f6cf059ee89edf9d2a550b402acc34a9d11343499090f43b6c41355"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "swc_common",
  "swc_ecma_ast",
@@ -7730,8 +7683,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_transforms_compat"
 version = "60.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "887bcca2f35dba763d77a5b8216d0926da93e3c01c7e1d2d9cdcaabd618c59b3"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "indexmap 2.14.0",
  "par-core",
@@ -7758,8 +7710,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_transforms_macros"
 version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8035b3690bfe07c0545a5ebf3ee1cdc617cd277ea1411fbeb9ed67fff69ea970"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7770,8 +7721,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_transforms_module"
 version = "59.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "889e56510db74969932547d0d31bad899461fb36b829c5be0e8b02017c0f7e3e"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "Inflector",
  "anyhow",
@@ -7798,8 +7748,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_transforms_optimization"
 version = "55.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39f2f92501113285626e390f22f05a94b811f497e9edfdd47747cebebb300393"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "bytes-str",
  "dashmap 6.1.0",
@@ -7823,8 +7772,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_transforms_proposal"
 version = "52.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "98060c796df38cbbbc7f22b5d43c28a764672aa2ffd9f23431204e26d56c3caa"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "either",
  "rustc-hash 2.1.1",
@@ -7841,8 +7789,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_transforms_react"
 version = "58.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81e904e9e75708fb511ac8612d308e98ef125ab47040b0429cc84acc3de7befd"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "base64 0.23.1",
  "bytes-str",
@@ -7866,8 +7813,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_transforms_testing"
 version = "56.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f4e0ba7a208207ba895c195710994a81b04ce1b899c8efdcf632855a0f2939d"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "ansi_term",
  "anyhow",
@@ -7892,8 +7838,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_transforms_typescript"
 version = "58.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f11ef8893bad1cabd307e03bae3bbdc943b390b26fa100f8cf4ba2c562138d0"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "bytes-str",
  "rustc-hash 2.1.1",
@@ -7910,8 +7855,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_utils"
 version = "37.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ad09d7209921e70deafb5d1817f6a14e4b1e004a57488f73711c656756b905b"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "dragonbox_ecma",
  "hashbrown 0.14.5",
@@ -7931,8 +7875,7 @@ dependencies = [
 [[package]]
 name = "swc_ecma_visit"
 version = "31.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4136cfa9751a439b5d229b86d1655efb90eee76fb2b718b235ccd8733ed1d7b8"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "new_debug_unreachable",
  "num-bigint",
@@ -7973,8 +7916,7 @@ dependencies = [
 [[package]]
 name = "swc_eq_ignore_macros"
 version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9de7905c0881b7f3a0d2385a072e1ebb92b290581680bb9ea6f8f7defb900de5"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7984,8 +7926,7 @@ dependencies = [
 [[package]]
 name = "swc_error_reporters"
 version = "30.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28974d739223b596742235c26c9d014b461424de97baa2687bf89589ae1e3597"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "anyhow",
  "miette",
@@ -8162,8 +8103,7 @@ dependencies = [
 [[package]]
 name = "swc_macros_common"
 version = "1.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2012b2e2cbfba9a6ec7c4c8fefbaa01152e08cd4cde61c82b5d898ccaaa81c25"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8173,8 +8113,7 @@ dependencies = [
 [[package]]
 name = "swc_node_comments"
 version = "29.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c513245586d29404675d8b18d5fc9d7383589367970435ff8ab4357cb75e2c17"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "dashmap 6.1.0",
  "rustc-hash 2.1.1",
@@ -8185,8 +8124,7 @@ dependencies = [
 [[package]]
 name = "swc_plugin_backend_wasmtime"
 version = "19.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf5ce6e93879a148fd2f6de1e16f397dca373944b95c9190589fcbe4dd7a30ac"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "anyhow",
  "swc_common",
@@ -8198,8 +8136,7 @@ dependencies = [
 [[package]]
 name = "swc_plugin_macro"
 version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0049e5d266a0ca8de3d63d039d77019adaa7b508452a182c011dfe81302baae9"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8209,8 +8146,7 @@ dependencies = [
 [[package]]
 name = "swc_plugin_proxy"
 version = "32.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b26ce7263169c34b0f45a887e28a844bc171318e9d83ae5e714c8df06f64a22d"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "better_scoped_tls",
  "cbor4ii",
@@ -8223,8 +8159,7 @@ dependencies = [
 [[package]]
 name = "swc_plugin_runner"
 version = "36.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5bdd97ed149cccc44883f2ea69267a0ca50e2395ecb851f0e3b2a14b93950389"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "anyhow",
  "blake3",
@@ -8261,8 +8196,7 @@ dependencies = [
 [[package]]
 name = "swc_sourcemap"
 version = "10.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "875fbc34c856799255b78a1aa9e9d2768e2cda3cd85073bd9dbc63269dc5c7de"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "base64-simd 0.8.0",
  "bitvec",
@@ -8290,8 +8224,7 @@ dependencies = [
 [[package]]
 name = "swc_transform_common"
 version = "22.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db0aaa01c5ede4a5d8ed13069a9ce63e3fc2c65fff05b7c52c961bc50b3d7dc3"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "better_scoped_tls",
  "rustc-hash 2.1.1",
@@ -8302,8 +8235,7 @@ dependencies = [
 [[package]]
 name = "swc_visit"
 version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2590162a5acb3a8c1957cbb3fe560e95fae68d1ace8268ca35b644777ba05004"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "either",
 ]
@@ -8501,8 +8433,7 @@ dependencies = [
 [[package]]
 name = "testing"
 version = "29.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0357f2b1ab1f27548d0a03f1358158eec1b547b64ad46854b5b24ceb33cf28a3"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "cargo_metadata 0.18.1",
  "difference",
@@ -8522,8 +8453,7 @@ dependencies = [
 [[package]]
 name = "testing_macros"
 version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8cd90fd288b2b6d2225ceb2777dfb93849d6d2d2414b06210242eb373fe41caa"
+source = "git+https://github.com/mischnic/swc.git?branch=fleet%2Fturbopack-sourcemap-scopes#e5aa4c2414c24bcbf1ec34baca4b25a4a1a4b342"
 dependencies = [
  "anyhow",
  "glob",
@@ -9161,7 +9091,7 @@ dependencies = [
  "anyhow",
  "bincode",
  "regex",
- "regress",
+ "regress 0.11.1",
  "turbo-tasks",
 ]
 
@@ -9865,6 +9795,7 @@ dependencies = [
  "serde_qs",
  "smallvec",
  "strsim",
+ "swc_compiler_base",
  "swc_core",
  "swc_ecma_react_compiler",
  "swc_fork_react_compiler",
