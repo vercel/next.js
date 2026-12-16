@@ -218,6 +218,7 @@ impl EcmascriptAnalyzable for EcmascriptModuleRenameModule {
             exports: self.get_exports().to_resolved().await?,
             export_registration_mode: None,
             async_module_info,
+            split_part: None,
         }
         .cell())
     }

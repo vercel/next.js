@@ -368,8 +368,8 @@ impl IntoCodeGenReference for RequireContextAssetReference {
 
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub struct RequireContextAssetReferenceCodeGen {
-    path: AstPathId,
-    reference: ResolvedVc<RequireContextAssetReference>,
+    pub(crate) path: AstPathId,
+    pub(crate) reference: ResolvedVc<RequireContextAssetReference>,
 }
 
 impl RequireContextAssetReferenceCodeGen {

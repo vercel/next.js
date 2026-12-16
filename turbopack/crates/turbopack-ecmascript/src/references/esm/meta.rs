@@ -154,7 +154,7 @@ impl From<ImportMetaBinding> for CodeGen {
 /// in the file. But all references refer to the same mutable object.
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub struct ImportMetaRef {
-    ast_path: AstPathId,
+    pub(crate) ast_path: AstPathId,
 }
 
 impl ImportMetaRef {

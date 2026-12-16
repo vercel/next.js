@@ -213,6 +213,7 @@ impl EcmascriptAnalyzable for EcmascriptModuleFacadeModule {
             // referenced modules, so compact registration can preserve its complete import order.
             export_registration_mode: Some(ExportRegistrationMode::Reexport),
             async_module_info,
+            split_part: None,
         }
         .cell())
     }

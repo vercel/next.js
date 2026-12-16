@@ -2,10 +2,11 @@ use std::{cmp::Reverse, collections::hash_map::Entry};
 
 use anyhow::{Context, Result, bail};
 use auto_hash_map::AutoSet;
+use bincode::{Decode, Encode};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::Instrument;
 use turbo_rcstr::RcStr;
-use turbo_tasks::{OperationVc, ResolvedVc, TryJoinIterExt, Vc};
+use turbo_tasks::{NonLocalValue, OperationVc, ResolvedVc, TryJoinIterExt, Vc};
 
 use crate::{
     chunk::chunking_context::UnusedReferences,
@@ -40,15 +41,46 @@ pub struct PartialNamespaceModules(FxHashSet<ResolvedVc<Box<dyn Module>>>);
 #[derive(Debug)]
 pub struct UnusedReferenceEdges(FxHashSet<GraphEdgeIndex>);
 
+/// Where an import of a split module's export (or evaluation) should be redirected during codegen.
+#[turbo_tasks::value(shared)]
+#[derive(Clone, Debug)]
+pub enum SplitModuleTarget {
+    /// The target module was not split.
+    Unchanged,
+    /// Redirect to this split part module.
+    Part(ResolvedVc<Box<dyn Module>>),
+    /// The target module was split with no initialization part, so evaluation-only imports are
+    /// no-ops.
+    Empty,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
+pub struct SplitModuleRedirect {
+    pub init_part: Option<ResolvedVc<Box<dyn Module>>>,
+    pub export_parts: FxHashMap<RcStr, ResolvedVc<Box<dyn Module>>>,
+}
+
+/// Keyed map from split original modules to their per-export/evaluation part targets.
+#[turbo_tasks::value(transparent, cell = "keyed")]
+#[derive(Debug, Default)]
+pub struct SplitModuleRedirects(pub FxHashMap<ResolvedVc<Box<dyn Module>>, SplitModuleRedirect>);
+
+/// Optional handle to [`SplitModuleRedirects`]; `None` when module splitting did not run or split
+/// zero modules so codegen skips keyed lookups completely.
+#[turbo_tasks::value(transparent)]
+#[derive(Debug, Default)]
+pub struct OptionSplitModuleRedirects(pub Option<ResolvedVc<SplitModuleRedirects>>);
+
 #[turbo_tasks::value]
 #[derive(Clone, Default, Debug)]
 pub struct BindingUsageInfo {
-    unused_references: ResolvedVc<UnusedReferences>,
-    unused_references_edges: ResolvedVc<UnusedReferenceEdges>,
+    pub(crate) unused_references: ResolvedVc<UnusedReferences>,
+    pub(crate) unused_references_edges: ResolvedVc<UnusedReferenceEdges>,
 
-    used_exports: ResolvedVc<UsedExportsMap>,
-    export_circuit_breakers: ResolvedVc<ExportCircuitBreakers>,
-    partial_namespace_modules: ResolvedVc<PartialNamespaceModules>,
+    pub(crate) used_exports: ResolvedVc<UsedExportsMap>,
+    pub(crate) export_circuit_breakers: ResolvedVc<ExportCircuitBreakers>,
+    pub(crate) partial_namespace_modules: ResolvedVc<PartialNamespaceModules>,
+    pub(crate) split_redirects: Option<ResolvedVc<SplitModuleRedirects>>,
 }
 
 #[turbo_tasks::value(transparent)]
@@ -98,6 +130,39 @@ impl BindingUsageInfo {
         }
         .cell())
     }
+
+    pub fn split_redirects(&self) -> Option<ResolvedVc<SplitModuleRedirects>> {
+        self.split_redirects
+    }
+
+    pub(super) fn cell_from_split(self) -> Vc<Self> {
+        self.cell()
+    }
+}
+
+/// Directly resolves a split-module redirect via a keyed read on [`SplitModuleRedirects`] without
+/// spawning an intermediate turbo-task.
+pub async fn resolve_split_target(
+    redirects: ResolvedVc<SplitModuleRedirects>,
+    module: ResolvedVc<Box<dyn Module>>,
+    export: Option<&str>,
+) -> Result<SplitModuleTarget> {
+    let Some(redirect) = redirects.get(&module).await? else {
+        return Ok(SplitModuleTarget::Unchanged);
+    };
+    Ok(match export {
+        Some(name) => match redirect.export_parts.get(name) {
+            Some(&part) => SplitModuleTarget::Part(part),
+            // Original module was replaced by its split parts; any export absent from
+            // `export_parts` is unused or statically missing and cannot reference the removed
+            // original module.
+            None => SplitModuleTarget::Empty,
+        },
+        None => match redirect.init_part {
+            Some(part) => SplitModuleTarget::Part(part),
+            None => SplitModuleTarget::Empty,
+        },
+    })
 }
 
 #[turbo_tasks::value_impl]
@@ -452,6 +517,7 @@ pub async fn compute_binding_usage_info(
             used_exports: ResolvedVc::cell(used_exports),
             export_circuit_breakers: ResolvedVc::cell(export_circuit_breakers),
             partial_namespace_modules: ResolvedVc::cell(partial_namespace_modules),
+            split_redirects: None,
         }
         .cell())
     }

@@ -202,7 +202,7 @@ impl Asset for RoutesHashesManifestAsset {
     async fn content(&self) -> Result<Vc<AssetContent>> {
         let hash_salt = no_hash_salt();
         let module_graphs = self.project.whole_app_module_graphs().await?;
-        let base_module_graph = *module_graphs.base;
+        let base_module_graph = *module_graphs.additional_entries_base;
         let full_module_graph = *module_graphs.full;
 
         let mut entrypoint_hashes = FxIndexMap::default();

@@ -6,7 +6,6 @@ use turbopack_core::resolve::ModulePart;
 use crate::{
     EcmascriptModuleAsset,
     chunk::EcmascriptChunkPlaceable,
-    module_fragments::part::module::EcmascriptModulePartAsset,
     references::{FollowExportsResult, follow_reexports},
     rename::module::EcmascriptModuleRenameModule,
     side_effect_optimization::{
@@ -18,7 +17,6 @@ use crate::{
 #[derive(Clone, Debug, Hash, PartialEq, Eq, Encode, Decode)]
 pub enum EcmascriptModuleCanonicalization {
     None,
-    ModuleFragments(ModulePart),
     FollowReexports(Option<ModulePart>),
 }
 
@@ -28,9 +26,6 @@ pub fn canonicalize_ecmascript_module(
 ) -> Vc<Box<dyn EcmascriptChunkPlaceable>> {
     match canonicalization {
         EcmascriptModuleCanonicalization::None => Vc::upcast(module),
-        EcmascriptModuleCanonicalization::ModuleFragments(part) => {
-            EcmascriptModulePartAsset::select_part(module, part)
-        }
         EcmascriptModuleCanonicalization::FollowReexports(part) => {
             canonicalize_following_reexports(module, part)
         }

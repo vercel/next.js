@@ -2609,19 +2609,17 @@ impl NextConfig {
     }
 
     #[turbo_tasks::function]
-    pub fn module_fragments_enabled_for_foreign_code(&self, _is_development: bool) -> Vc<bool> {
-        Vc::cell(matches!(
-            self.experimental.turbopack_module_fragments,
-            Some(true)
-        ))
+    pub fn module_fragments_enabled_for_foreign_code(&self, is_development: bool) -> Vc<bool> {
+        Vc::cell(
+            !is_development && matches!(self.experimental.turbopack_module_fragments, Some(true)),
+        )
     }
 
     #[turbo_tasks::function]
-    pub fn module_fragments_enabled_for_user_code(&self, _is_development: bool) -> Vc<bool> {
-        Vc::cell(matches!(
-            self.experimental.turbopack_module_fragments,
-            Some(true)
-        ))
+    pub fn module_fragments_enabled_for_user_code(&self, is_development: bool) -> Vc<bool> {
+        Vc::cell(
+            !is_development && matches!(self.experimental.turbopack_module_fragments, Some(true)),
+        )
     }
 
     #[turbo_tasks::function]

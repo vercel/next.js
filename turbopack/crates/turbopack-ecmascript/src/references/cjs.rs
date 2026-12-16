@@ -194,8 +194,8 @@ impl IntoCodeGenReference for CjsRequireAssetReference {
 
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub struct CjsRequireAssetReferenceCodeGen {
-    reference: ResolvedVc<CjsRequireAssetReference>,
-    path: AstPathId,
+    pub(crate) reference: ResolvedVc<CjsRequireAssetReference>,
+    pub(crate) path: AstPathId,
 }
 
 impl CjsRequireAssetReferenceCodeGen {
@@ -340,8 +340,8 @@ impl IntoCodeGenReference for CjsRequireResolveAssetReference {
 
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub struct CjsRequireResolveAssetReferenceCodeGen {
-    reference: ResolvedVc<CjsRequireResolveAssetReference>,
-    path: AstPathId,
+    pub(crate) reference: ResolvedVc<CjsRequireResolveAssetReference>,
+    pub(crate) path: AstPathId,
 }
 
 impl CjsRequireResolveAssetReferenceCodeGen {

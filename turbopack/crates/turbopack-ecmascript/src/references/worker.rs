@@ -343,8 +343,8 @@ impl IntoCodeGenReference for WorkerAssetReference {
 
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub struct WorkerAssetReferenceCodeGen {
-    reference: ResolvedVc<WorkerAssetReference>,
-    path: AstPathId,
+    pub(crate) reference: ResolvedVc<WorkerAssetReference>,
+    pub(crate) path: AstPathId,
 }
 
 impl WorkerAssetReferenceCodeGen {
@@ -480,6 +480,10 @@ pub struct WorkerGlobalsReplacementCodeGen {
 impl WorkerGlobalsReplacementCodeGen {
     pub fn new(placeholder: WorkerGlobalPlaceholder, path: AstPathId) -> Self {
         WorkerGlobalsReplacementCodeGen { placeholder, path }
+    }
+
+    pub(crate) fn ast_path(&self) -> AstPathId {
+        self.path
     }
 
     pub async fn code_generation(

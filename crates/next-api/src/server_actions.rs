@@ -15,17 +15,7 @@ use next_core::{
     util::NextRuntime,
 };
 use smallvec::SmallVec;
-use swc_core::{
-    atoms::{Atom, atom},
-    common::comments::Comments,
-    ecma::{
-        ast::{
-            Decl, ExportSpecifier, Id, ModuleDecl, ModuleItem, ObjectLit, Program,
-            PropOrSpread::Prop,
-        },
-        utils::find_pat_ids,
-    },
-};
+use swc_core::{common::comments::Comments, ecma::ast::Program};
 use tracing::Instrument;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
@@ -55,7 +45,6 @@ use turbopack_core::{
     },
     output::{OutputAsset, OutputAssets, OutputAssetsReference},
     reference_type::{EcmaScriptModulesReferenceSubType, ReferenceType},
-    resolve::ModulePart,
     source_map::{OptionSourceMapType, SourceMapGenerationOptions},
     virtual_source::VirtualSource,
 };
@@ -64,7 +53,6 @@ use turbopack_ecmascript::{
     EcmascriptAnalyzable, EcmascriptParsable, EnvVarAccessMode, EnvVarInfo,
     chunk::{EcmascriptChunkItem, EcmascriptChunkItemExt, EcmascriptChunkPlaceable},
     emit_options::EcmascriptEmitOptions,
-    module_fragments::part::module::EcmascriptModulePartAsset,
     parse::ParseResult,
 };
 
@@ -901,18 +889,7 @@ async fn parse_actions(module: ResolvedVc<Box<dyn Module>>) -> Result<Vc<OptionA
         return Ok(Vc::cell(None));
     };
 
-    let original_asset =
-        if let Some(module) = ResolvedVc::try_downcast_type::<EcmascriptModulePartAsset>(module) {
-            let module = module.await?;
-            if matches!(module.part, ModulePart::Evaluation | ModulePart::Facade) {
-                return Ok(Vc::cell(None));
-            }
-            ResolvedVc::upcast(module.full_module)
-        } else {
-            ecmascript_asset
-        };
-
-    let original_parsed = original_asset.failsafe_parse().to_resolved().await?;
+    let original_parsed = ecmascript_asset.failsafe_parse().to_resolved().await?;
 
     let ParseResult::Ok {
         program: original,
@@ -924,25 +901,9 @@ async fn parse_actions(module: ResolvedVc<Box<dyn Module>>) -> Result<Vc<OptionA
         return Ok(Vc::cell(None));
     };
 
-    let Some((mut actions, entry_path, entry_query)) = parse_server_actions(original, comments)
-    else {
+    let Some((actions, entry_path, entry_query)) = parse_server_actions(original, comments) else {
         return Ok(Vc::cell(None));
     };
-
-    // If this is a module-fragment, filter the exports
-    if original_asset != ecmascript_asset {
-        let fragment = ecmascript_asset.failsafe_parse().to_resolved().await?;
-        let ParseResult::Ok {
-            program: fragment, ..
-        } = &*fragment.await?
-        else {
-            // The file might be be parse-able, but this is reported separately.
-            return Ok(Vc::cell(None));
-        };
-
-        let all_exports = all_export_names(fragment);
-        actions.retain(|_, entry| all_exports.iter().any(|export| export == &entry.name));
-    }
 
     // `actions` is a `BTreeMap`, so this is sorted by the action hash.
     Ok(Vc::cell(Some(
@@ -953,88 +914,6 @@ async fn parse_actions(module: ResolvedVc<Box<dyn Module>>) -> Result<Vc<OptionA
         }
         .resolved_cell(),
     )))
-}
-
-fn all_export_names(program: &Program) -> Vec<Atom> {
-    match program {
-        Program::Module(m) => {
-            let mut exports = Vec::new();
-            for item in m.body.iter() {
-                match item {
-                    ModuleItem::ModuleDecl(
-                        ModuleDecl::ExportDefaultExpr(..) | ModuleDecl::ExportDefaultDecl(..),
-                    ) => {
-                        exports.push(atom!("default"));
-                    }
-                    ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(decl)) => match &decl.decl {
-                        Decl::Class(c) => {
-                            exports.push(c.ident.sym.clone());
-                        }
-                        Decl::Fn(f) => {
-                            exports.push(f.ident.sym.clone());
-                        }
-                        Decl::Var(v) => {
-                            let ids: Vec<Id> = find_pat_ids(v);
-                            exports.extend(ids.into_iter().map(|id| id.0));
-                        }
-                        _ => {}
-                    },
-                    ModuleItem::ModuleDecl(ModuleDecl::ExportNamed(decl)) => {
-                        if is_turbopack_internal_var(&decl.with) {
-                            continue;
-                        }
-
-                        for s in decl.specifiers.iter() {
-                            match s {
-                                ExportSpecifier::Named(named) => {
-                                    exports.push(
-                                        named
-                                            .exported
-                                            .as_ref()
-                                            .unwrap_or(&named.orig)
-                                            .atom()
-                                            .into_owned(),
-                                    );
-                                }
-                                ExportSpecifier::Default(_) => {
-                                    exports.push(atom!("default"));
-                                }
-                                ExportSpecifier::Namespace(e) => {
-                                    exports.push(e.name.atom().into_owned());
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            exports
-        }
-
-        _ => {
-            vec![]
-        }
-    }
-}
-
-fn is_turbopack_internal_var(with: &Option<Box<ObjectLit>>) -> bool {
-    with.as_deref()
-        .and_then(|v| {
-            v.props.iter().find_map(|p| match p {
-                Prop(prop) => match &**prop {
-                    swc_core::ecma::ast::Prop::KeyValue(key_value_prop) => {
-                        if key_value_prop.key.as_ident()?.sym == "__turbopack_var__" {
-                            Some(key_value_prop.value.as_lit()?.as_bool()?.value)
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                },
-                _ => None,
-            })
-        })
-        .unwrap_or(false)
 }
 
 /// Action metadata including name and source path

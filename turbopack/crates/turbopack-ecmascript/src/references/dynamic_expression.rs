@@ -18,7 +18,7 @@ enum DynamicExpressionType {
 
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Debug, Hash, Encode, Decode)]
 pub struct DynamicExpression {
-    path: AstPathId,
+    pub(crate) path: AstPathId,
     ty: DynamicExpressionType,
 }
 

@@ -118,7 +118,6 @@ use crate::{
     chunk::CjsStaticExports,
     code_gen::{CodeGen, CodeGens, IntoCodeGenReference},
     errors,
-    module_fragments::{part_of_module, split_module},
     parse::ParseResult,
     references::{
         amd::{
@@ -652,7 +651,6 @@ struct AnalysisState<'a> {
     // There can be many references to __webpack_exports_info__, but only the first should hoist
     // the object allocation.
     first_webpack_exports_info: bool,
-    module_fragments_enabled: bool,
     cjs_tree_shaking: bool,
     cross_module_constants: bool,
     lazy_compilation: bool,
@@ -781,13 +779,7 @@ async fn analyze_ecmascript_module_internal(
         | EcmascriptModuleAssetType::EcmascriptExtensionless => false,
     };
 
-    // Split out our module part if we have one.
-    let parsed = if let Some(part) = &part {
-        let split_data = split_module(*module);
-        part_of_module(split_data, part.clone())
-    } else {
-        module.failsafe_parse()
-    };
+    let parsed = module.failsafe_parse();
 
     let ModuleTypeResult {
         module_type: specified_type,
@@ -1023,7 +1015,6 @@ async fn analyze_ecmascript_module_internal(
             constants_cache: Default::default(),
             first_import_meta: true,
             first_webpack_exports_info: true,
-            module_fragments_enabled: options.module_fragments_enabled,
             cjs_tree_shaking: options.cjs_tree_shaking,
             cross_module_constants: options.cross_module_constants,
             lazy_compilation: options.lazy_compilation,
@@ -1599,8 +1590,7 @@ async fn analyze_ecmascript_module_internal(
                             if matches!(
                                 original_reference.export_name,
                                 None | Some(ModulePart::Exports)
-                            ) && !original_reference.has_internal_binding()
-                                && !eval_context.imports.should_import_all(esm_reference_index)
+                            ) && !eval_context.imports.should_import_all(esm_reference_index)
                                 && let Some(export) = export
                             {
                                 // Rewrite `import * as ns from 'foo'; foo.bar()` to behave like
@@ -1732,11 +1722,7 @@ async fn analyze_ecmascript_module_internal(
     collector.emit(false).await?;
 
     let code_generation = analysis.finalize_code_gens().await?;
-    Ok(analysis.build(
-        import_references,
-        options.follow_reexports && !options.module_fragments_enabled,
-        code_generation,
-    ))
+    Ok(analysis.build(import_references, options.follow_reexports, code_generation))
 }
 
 #[turbo_tasks::function]
@@ -3018,7 +3004,6 @@ where
                         options,
                         issue_source(source, span),
                         state.import_externals,
-                        state.module_fragments_enabled,
                     )
                     .await?
                     .resolved_cell())
@@ -4428,10 +4413,7 @@ async fn handle_free_var_reference(
                             // level function could set ImportUsage properly here
                             import_usage: ImportUsage::TopLevel,
                             import_externals: state.import_externals,
-                            module_fragments_enabled: state.module_fragments_enabled,
                             export_usage_passthrough: None,
-                            evaluation_only: false,
-                            internal_binding: None,
                             resolve_override: None,
                         },
                     )

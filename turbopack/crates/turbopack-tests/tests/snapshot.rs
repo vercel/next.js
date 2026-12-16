@@ -51,6 +51,7 @@ use turbopack_core::{
         GraphEntries, ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
         binding_usage_info::compute_binding_usage_info,
         chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
+        split_modules::split_module_graph,
     },
     output::{OutputAsset, OutputAssets, OutputAssetsReference, OutputAssetsWithReferenced},
     reference_type::{EntryReferenceSubType, ReferenceType, ReferenceTypeCondition},
@@ -563,7 +564,10 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
     );
     let mut module_graph = ModuleGraph::from_graphs(vec![single_graph], None);
 
-    let binding_usage = if options.remove_unused_imports || options.remove_unused_exports {
+    let mut binding_usage = if options.remove_unused_imports
+        || options.remove_unused_exports
+        || options.module_fragments_enabled
+    {
         Some(compute_binding_usage_info(
             module_graph,
             options.remove_unused_imports,
@@ -573,9 +577,16 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
         None
     };
     if options.remove_unused_imports
-        && let Some(binding_usage) = binding_usage
+        && let Some(bu) = binding_usage
     {
-        module_graph = ModuleGraph::from_graphs(vec![single_graph], Some(binding_usage));
+        module_graph = ModuleGraph::from_graphs(vec![single_graph], Some(bu));
+    }
+    if options.module_fragments_enabled
+        && let Some(bu) = binding_usage
+    {
+        let (split_graph, split_bu) = split_module_graph(vec![single_graph], module_graph, bu);
+        module_graph = split_graph;
+        binding_usage = Some(split_bu);
     }
     let module_graph = module_graph.connect();
 

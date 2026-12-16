@@ -38,7 +38,6 @@ use crate::{
         is_unresolved, is_unresolved_id,
     },
     magic_identifier::{MAGIC_IDENTIFIER_DEFAULT_EXPORT, MAGIC_IDENTIFIER_DEFAULT_EXPORT_ATOM},
-    module_fragments::{PartId, find_turbopack_part_id_in_asserts},
     references::{
         cross_module_constants::is_import_name_eligible_for_exports,
         esm::{EsmAssetReference, EsmExport, Liveness, export::LocalBinding},
@@ -496,7 +495,7 @@ pub(crate) struct ImportMap {
     has_exports: bool,
 
     /// True if the module is an ESM module due to top-level await.
-    has_top_level_await: bool,
+    pub(crate) has_top_level_await: bool,
 
     /// True if the module has "use strict"
     pub(crate) strict: bool,
@@ -625,10 +624,6 @@ pub(crate) enum ImportedSymbol {
     ModuleEvaluation,
     Symbol(Atom),
     Exports,
-    ExportsBinding(Atom),
-    Part(u32),
-    PartBinding(u32, Atom),
-    PartEvaluation(u32),
 }
 
 /// Which spelling a module's export registration can use, decided during analysis so that the
@@ -961,35 +956,18 @@ impl ImportMap {
                         }
                         analyzer.data.has_imports = true;
                         let annotations = ImportAnnotations::parse(import.with.as_deref());
-                        let internal_symbol = parse_with(import.with.as_deref());
-                        if internal_symbol.is_none() {
-                            analyzer.ensure_reference(
-                                import.span,
-                                import.src.value.clone(),
-                                ImportedSymbol::ModuleEvaluation,
-                                annotations.clone(),
-                            );
-                        }
+                        analyzer.ensure_reference(
+                            import.span,
+                            import.src.value.clone(),
+                            ImportedSymbol::ModuleEvaluation,
+                            annotations.clone(),
+                        );
 
                         for s in &import.specifiers {
                             if s.is_type_only() {
                                 continue;
                             }
-                            let mut symbol = internal_symbol
-                                .clone()
-                                .unwrap_or_else(|| get_import_symbol_from_import(s));
-                            if let ImportedSymbol::Part(index) = symbol
-                                && let ImportedSymbol::Symbol(name) =
-                                    get_import_symbol_from_import(s)
-                            {
-                                symbol = ImportedSymbol::PartBinding(index, name);
-                            }
-                            if let ImportedSymbol::Exports = symbol
-                                && let ImportedSymbol::Symbol(name) =
-                                    get_import_symbol_from_import(s)
-                            {
-                                symbol = ImportedSymbol::ExportsBinding(name);
-                            }
+                            let symbol = get_import_symbol_from_import(s);
                             let i = analyzer.ensure_reference(
                                 import.span,
                                 import.src.value.clone(),
@@ -1015,16 +993,6 @@ impl ImportMap {
                             };
                             analyzer.data.imports.insert(local, (i, orig_sym));
                         }
-                        if import.specifiers.is_empty()
-                            && let Some(internal_symbol) = internal_symbol
-                        {
-                            analyzer.ensure_reference(
-                                import.span,
-                                import.src.value.clone(),
-                                internal_symbol,
-                                annotations,
-                            );
-                        }
                     }
                     // We need to call ensure_reference in this loop to ensure that the reference
                     // order of all hoisted imports (be it import or reexport) is correct.
@@ -1046,15 +1014,12 @@ impl ImportMap {
                         }
                         if let Some(ref src) = export.src {
                             let annotations = ImportAnnotations::parse(export.with.as_deref());
-                            let internal_symbol = parse_with(export.with.as_deref());
-                            if internal_symbol.is_none() || export.specifiers.is_empty() {
-                                analyzer.ensure_reference(
-                                    export.span,
-                                    src.value.clone(),
-                                    ImportedSymbol::ModuleEvaluation,
-                                    annotations.clone(),
-                                );
-                            }
+                            analyzer.ensure_reference(
+                                export.span,
+                                src.value.clone(),
+                                ImportedSymbol::ModuleEvaluation,
+                                annotations.clone(),
+                            );
                         }
                     }
                     _ => (),
@@ -1110,12 +1075,28 @@ mod analyzer_state {
             name: &Ident,
             visitor: impl FnOnce(&mut Self) -> T,
         ) -> T {
-            let is_top_level_fn = self.state.cur_top_level_decl_name.is_none();
-            if is_top_level_fn {
+            let is_top_level = !self.state.is_in_fn && self.state.cur_top_level_decl_name.is_none();
+            if is_top_level {
                 self.state.cur_top_level_decl_name = Some(name.to_id());
             }
             let result = visitor(self);
-            if is_top_level_fn {
+            if is_top_level {
+                self.state.cur_top_level_decl_name = None;
+            }
+            result
+        }
+
+        pub(super) fn enter_top_level_decl_id<T>(
+            &mut self,
+            id: Id,
+            visitor: impl FnOnce(&mut Self) -> T,
+        ) -> T {
+            let is_top_level = !self.state.is_in_fn && self.state.cur_top_level_decl_name.is_none();
+            if is_top_level {
+                self.state.cur_top_level_decl_name = Some(id);
+            }
+            let result = visitor(self);
+            if is_top_level {
                 self.state.cur_top_level_decl_name = None;
             }
             result
@@ -1425,11 +1406,10 @@ impl Visit for Analyzer<'_> {
 
         let annotations = ImportAnnotations::parse(export.with.as_deref());
 
-        let symbol = parse_with(export.with.as_deref());
         let i = self.ensure_reference(
             export.span,
             export.src.value.clone(),
-            symbol.unwrap_or(ImportedSymbol::Exports),
+            ImportedSymbol::Exports,
             annotations,
         );
         self.data.reexport_namespaces.push(i);
@@ -1446,22 +1426,9 @@ impl Visit for Analyzer<'_> {
 
         if let Some(ref src) = export.src {
             let annotations = ImportAnnotations::parse(export.with.as_deref());
-            let internal_symbol = parse_with(export.with.as_deref());
 
             for spec in export.specifiers.iter() {
-                let mut symbol = internal_symbol
-                    .clone()
-                    .unwrap_or_else(|| get_import_symbol_from_export(spec));
-                if let ImportedSymbol::Part(index) = symbol
-                    && let ImportedSymbol::Symbol(name) = get_import_symbol_from_export(spec)
-                {
-                    symbol = ImportedSymbol::PartBinding(index, name);
-                }
-                if let ImportedSymbol::Exports = symbol
-                    && let ImportedSymbol::Symbol(name) = get_import_symbol_from_export(spec)
-                {
-                    symbol = ImportedSymbol::ExportsBinding(name);
-                }
+                let symbol = get_import_symbol_from_export(spec);
 
                 let i = self.ensure_reference(
                     export.span,
@@ -1527,12 +1494,7 @@ impl Visit for Analyzer<'_> {
                             continue;
                         }
 
-                        // We create mutable exports for fake ESMs generated by module splitting
-                        let is_fake_esm = export
-                            .with
-                            .as_deref()
-                            .map(find_turbopack_part_id_in_asserts)
-                            .is_some();
+                        let is_fake_esm = false;
                         let export = {
                             let imported_binding = if let ModuleExportName::Ident(ident) = orig {
                                 self.data.get_binding(&ident.to_id())
@@ -1659,9 +1621,24 @@ impl Visit for Analyzer<'_> {
         // passes the namespace, so the answer cannot matter.
         if let DefaultDecl::Fn(f) = &n.decl {
             let unresolved_mark = self.unresolved_mark;
-            self.merge_this_usage(id, || function_this_usage(&f.function, unresolved_mark));
+            self.merge_this_usage(id.clone(), || {
+                function_this_usage(&f.function, unresolved_mark)
+            });
         }
-        n.visit_children_with(self);
+        let is_pure = match &n.decl {
+            DefaultDecl::Fn(_) => true,
+            DefaultDecl::Class(c) => {
+                crate::module_fragments::declaration_graph::is_pure_class_decl(&c.class)
+            }
+            DefaultDecl::TsInterfaceDecl(_) => false,
+        };
+        if is_pure {
+            self.enter_top_level_decl_id(id, |this| {
+                n.visit_children_with(this);
+            });
+        } else {
+            n.visit_children_with(self);
+        }
     }
 
     fn visit_export_default_expr(&mut self, n: &ExportDefaultExpr) {
@@ -1946,6 +1923,19 @@ impl Visit for Analyzer<'_> {
         });
     }
 
+    fn visit_class_decl(&mut self, node: &ClassDecl) {
+        if !self.state.is_in_fn()
+            && self.state.cur_top_level_decl_name().is_none()
+            && crate::module_fragments::declaration_graph::is_pure_class_decl(&node.class)
+        {
+            self.enter_top_level_decl(&node.ident, |this| {
+                node.visit_children_with(this);
+            });
+        } else {
+            node.visit_children_with(self);
+        }
+    }
+
     fn visit_decl(&mut self, node: &Decl) {
         match node {
             Decl::Class(c) => {
@@ -1985,7 +1975,18 @@ impl Visit for Analyzer<'_> {
                 }
             }
         }
-        node.visit_children_with(self);
+        if !self.state.is_in_fn()
+            && self.state.cur_top_level_decl_name().is_none()
+            && let Pat::Ident(ident) = &node.name
+            && let Some(init) = &node.init
+            && crate::module_fragments::declaration_graph::is_pure_decl_init_for_usage(init)
+        {
+            self.enter_top_level_decl(&ident.id, |this| {
+                node.visit_children_with(this);
+            });
+        } else {
+            node.visit_children_with(self);
+        }
     }
 
     fn visit_for_in_stmt(&mut self, node: &ForInStmt) {
@@ -2138,16 +2139,6 @@ fn parse_export_names(val: &str) -> SmallVec<[RcStr; 1]> {
     }
 
     SmallVec::new()
-}
-
-fn parse_with(with: Option<&ObjectLit>) -> Option<ImportedSymbol> {
-    find_turbopack_part_id_in_asserts(with?).map(|v| match v {
-        PartId::Internal(index, true) => ImportedSymbol::PartEvaluation(index),
-        PartId::Internal(index, false) => ImportedSymbol::Part(index),
-        PartId::ModuleEvaluation => ImportedSymbol::ModuleEvaluation,
-        PartId::Export(e) => ImportedSymbol::Symbol(e.as_str().into()),
-        PartId::Exports => ImportedSymbol::Exports,
-    })
 }
 
 fn get_import_symbol_from_import(specifier: &ImportSpecifier) -> ImportedSymbol {

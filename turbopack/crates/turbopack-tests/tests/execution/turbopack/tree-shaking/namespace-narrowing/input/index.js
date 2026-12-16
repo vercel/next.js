@@ -10,7 +10,10 @@ it('narrows static dot and string-literal namespace accesses', () => {
   const sources = Array.from(__turbopack_modules__.values())
     .map((factory) => factory.toString())
     .join('\n')
-  expect(sources).not.toContain('UNUSED_' + 'NAMESPACE_EXPORT_MARKER')
+  const marker = ['UNUSED', 'NAMESPACE_EXPORT_MARKER']
+    .map((s) => s)
+    .join('_')
+  expect(sources).not.toContain(marker)
 })
 
 it('preserves module side effects while narrowing namespace accesses', () => {
@@ -20,7 +23,10 @@ it('preserves module side effects while narrowing namespace accesses', () => {
   const sources = Array.from(__turbopack_modules__.values())
     .map((factory) => factory.toString())
     .join('\n')
-  expect(sources).not.toContain('UNUSED_' + 'SIDE_EFFECT_EXPORT_MARKER')
+  const marker = ['UNUSED', 'SIDE_EFFECT_EXPORT_MARKER']
+    .map((s) => s)
+    .join('_')
+  expect(sources).not.toContain(marker)
 })
 
 it('keeps the full namespace when it escapes or is dynamically indexed', () => {

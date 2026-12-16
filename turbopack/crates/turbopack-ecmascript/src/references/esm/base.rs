@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use bincode::{Decode, Encode};
 use either::Either;
@@ -27,13 +27,15 @@ use turbopack_core::{
         analyze::AnalyzeIssue, code_gen::CodeGenerationIssue,
     },
     loader::{ResolvedWebpackLoaderItem, WebpackLoaderItem},
-    module::{Module, ModuleSideEffects},
-    module_graph::binding_usage_info::ModuleExportUsageInfo,
+    module::Module,
+    module_graph::binding_usage_info::{
+        ModuleExportUsageInfo, SplitModuleTarget, resolve_split_target,
+    },
     reference::ModuleReference,
     reference_type::{EcmaScriptModulesReferenceSubType, ReferenceType, TurbopackUseAttributes},
     resolve::{
         BindingUsage, ExportUsage, ExternalType, ImportUsage, ModulePart, ModuleResolveResult,
-        ModuleResolveResultItem, RequestKey, ResolveErrorMode,
+        ModuleResolveResultItem, ResolveErrorMode,
         origin::{ResolveOrigin, ResolveOriginExt},
         parse::Request,
         resolve,
@@ -49,7 +51,6 @@ use crate::{
     code_gen::{CodeGeneration, CodeGenerationHoistedStmt},
     export::Liveness,
     magic_identifier,
-    module_fragments::{TURBOPACK_PART_IMPORT_SOURCE, part::module::EcmascriptModulePartAsset},
     parse::ParseResult,
     references::{
         esm::{
@@ -243,13 +244,56 @@ impl ReferencedAssetIdent {
 }
 
 impl ReferencedAsset {
+    /// Redirects a reference to a split module to the specific split part that owns `export` (or
+    /// the initialization part when `export` is `None`). Returns `ReferencedAsset::None` for an
+    /// evaluation-only reference to a pure split module with no initialization part.
+    pub(crate) async fn resolve_split(
+        self,
+        chunking_context: Vc<Box<dyn ChunkingContext>>,
+        export: Option<RcStr>,
+    ) -> Result<Self> {
+        let ReferencedAsset::Some(asset) = self else {
+            return Ok(self);
+        };
+        let Some(redirects) = *chunking_context.split_redirects().await? else {
+            return Ok(ReferencedAsset::Some(asset));
+        };
+        match resolve_split_target(redirects, ResolvedVc::upcast(asset), export.as_deref()).await? {
+            SplitModuleTarget::Unchanged => Ok(ReferencedAsset::Some(asset)),
+            SplitModuleTarget::Part(part) => {
+                let placeable = ResolvedVc::try_sidecast::<Box<dyn EcmascriptChunkPlaceable>>(part)
+                    .context("split part must implement EcmascriptChunkPlaceable")?;
+                Ok(ReferencedAsset::Some(placeable))
+            }
+            SplitModuleTarget::Empty => Ok(ReferencedAsset::None),
+        }
+    }
+
     pub async fn get_ident(
         &self,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
         export: Option<RcStr>,
         scope_hoisting_context: ScopeHoistingContext<'_>,
     ) -> Result<Option<ReferencedAssetIdent>> {
-        self.get_ident_inner(chunking_context, export, scope_hoisting_context, None)
+        self.get_ident_inner(
+            chunking_context,
+            export,
+            scope_hoisting_context,
+            None,
+            false,
+        )
+        .await
+    }
+
+    /// Same as [`Self::get_ident`], when the caller has already applied [`Self::resolve_split`]
+    /// to `self` (avoiding a duplicate `split_redirects` lookup on the already-redirected part).
+    pub(crate) async fn get_ident_resolved(
+        &self,
+        chunking_context: Vc<Box<dyn ChunkingContext>>,
+        export: Option<RcStr>,
+        scope_hoisting_context: ScopeHoistingContext<'_>,
+    ) -> Result<Option<ReferencedAssetIdent>> {
+        self.get_ident_inner(chunking_context, export, scope_hoisting_context, None, true)
             .await
     }
 
@@ -259,8 +303,29 @@ impl ReferencedAsset {
         export: Option<RcStr>,
         scope_hoisting_context: ScopeHoistingContext<'_>,
         initial: Option<&ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>>,
+        already_split_resolved: bool,
     ) -> Result<Option<ReferencedAssetIdent>> {
-        Ok(match self {
+        let redirected = if !already_split_resolved
+            && let ReferencedAsset::Some(asset) = self
+            && let Some(redirects) = *chunking_context.split_redirects().await?
+        {
+            match resolve_split_target(redirects, ResolvedVc::upcast(*asset), export.as_deref())
+                .await?
+            {
+                SplitModuleTarget::Unchanged => None,
+                SplitModuleTarget::Part(part) => {
+                    let placeable =
+                        ResolvedVc::try_sidecast::<Box<dyn EcmascriptChunkPlaceable>>(part)
+                            .context("split part must implement EcmascriptChunkPlaceable")?;
+                    Some(ReferencedAsset::Some(placeable))
+                }
+                SplitModuleTarget::Empty => Some(ReferencedAsset::None),
+            }
+        } else {
+            None
+        };
+        let resolved = redirected.as_ref().unwrap_or(self);
+        Ok(match resolved {
             ReferencedAsset::Some(asset) => {
                 if let Some(ctxt) = scope_hoisting_context.get_module_syntax_context(*asset)
                     && let Some(export) = &export
@@ -315,6 +380,7 @@ impl ReferencedAsset {
                                     imported,
                                     scope_hoisting_context,
                                     Some(asset),
+                                    false,
                                 ))
                                 .await?
                                 {
@@ -479,7 +545,6 @@ pub struct EsmAssetReference {
     pub export_name: Option<ModulePart>,
     pub import_usage: ImportUsage,
     pub import_externals: bool,
-    pub module_fragments_enabled: bool,
     pub is_pure_import: bool,
     /// Rarely-present, slightly-large fields (import-annotation overrides and a resolve override),
     /// boxed off the common path so the typical reference stays small. `None` whenever every field
@@ -497,14 +562,9 @@ pub struct EsmAssetReferenceOptions {
     pub export_name: Option<ModulePart>,
     pub import_usage: ImportUsage,
     pub import_externals: bool,
-    pub module_fragments_enabled: bool,
     /// Explicit export-usage passthrough mode for syntax-driven forwarding. `Some(false)` forwards
     /// used names without exposing the target namespace's original property names.
     pub export_usage_passthrough: Option<bool>,
-    /// An internal part imported only to preserve evaluation order, without reading its exports.
-    pub evaluation_only: bool,
-    /// The named binding read from an internal fragment, rather than its namespace.
-    pub internal_binding: Option<RcStr>,
     pub resolve_override: Option<ResolvedVc<Box<dyn Module>>>,
 }
 
@@ -530,12 +590,6 @@ struct EsmReferenceExtras {
     /// Whether the importing module's used exports should be forwarded to the target. The boolean
     /// records whether this edge itself exposes the target namespace's original property names.
     export_usage_passthrough: Option<bool>,
-    /// The target is an internal module fragment imported only to run it before this one
-    /// (reported as a required `ExportUsage::Evaluation`, see `BindingUsage::required`).
-    evaluation_only: bool,
-    /// The single binding this edge reads from an internal module fragment or the `exports`
-    /// fragment (reported as `ExportUsage::Named`).
-    internal_binding: Option<RcStr>,
     /// A module to resolve to directly, bypassing resolution (from a matched inner asset).
     resolve_override: Option<ResolvedVc<Box<dyn Module>>>,
 }
@@ -555,8 +609,6 @@ impl EsmReferenceExtras {
     fn new(
         annotations: Option<&ImportAnnotations>,
         export_usage_passthrough: Option<bool>,
-        evaluation_only: bool,
-        internal_binding: Option<RcStr>,
         resolve_override: Option<ResolvedVc<Box<dyn Module>>>,
     ) -> Option<Box<Self>> {
         let extras = EsmReferenceExtras {
@@ -571,8 +623,6 @@ impl EsmReferenceExtras {
                 export_usage_passthrough,
                 annotations.is_some_and(|a| a.export_usage_passthrough()),
             ),
-            evaluation_only,
-            internal_binding,
             resolve_override,
         };
         (extras != EsmReferenceExtras::default()).then(|| Box::new(extras))
@@ -617,10 +667,7 @@ impl EsmAssetReference {
             export_name,
             import_usage,
             import_externals,
-            module_fragments_enabled,
             export_usage_passthrough,
-            evaluation_only,
-            internal_binding,
             resolve_override,
         } = options;
 
@@ -643,13 +690,10 @@ impl EsmAssetReference {
             export_name,
             import_usage,
             import_externals,
-            module_fragments_enabled,
             is_pure_import,
             extras: EsmReferenceExtras::new(
                 annotations.as_ref(),
                 export_usage_passthrough,
-                evaluation_only,
-                internal_binding,
                 resolve_override,
             ),
         })
@@ -679,12 +723,6 @@ impl EsmAssetReference {
         .await
     }
 
-    pub fn has_internal_binding(&self) -> bool {
-        self.extras
-            .as_deref()
-            .is_some_and(|e| e.internal_binding.is_some())
-    }
-
     /// Builds a copy of this reference for a single resolved namespace export
     /// (`import * as ns from 'foo'; ns.bar` → behave like `import { bar } from 'foo'`).
     ///
@@ -703,7 +741,6 @@ impl EsmAssetReference {
             // logic earlier.
             import_usage: self.import_usage.clone(),
             import_externals: self.import_externals,
-            module_fragments_enabled: self.module_fragments_enabled,
             is_pure_import: self.is_pure_import,
             extras: self.extras.clone(),
         }
@@ -794,31 +831,6 @@ impl ModuleReference for EsmAssetReference {
 
         let request = Request::parse(self.request.clone().into());
 
-        if self.module_fragments_enabled {
-            if let Some(ModulePart::Evaluation) = &self.export_name
-                && *self.module.side_effects().await? == ModuleSideEffects::SideEffectFree
-            {
-                return Ok(ModuleResolveResult {
-                    primary: Box::new([(RequestKey::default(), ModuleResolveResultItem::Ignore)]),
-                    affecting_sources: Default::default(),
-                }
-                .cell());
-            }
-
-            if let Request::Module { module, .. } = &*request.await?
-                && module.is_match(TURBOPACK_PART_IMPORT_SOURCE)
-            {
-                if let Some(part) = &self.export_name {
-                    return Ok(*ModuleResolveResult::module(ResolvedVc::upcast(
-                        EcmascriptModulePartAsset::select_part(*self.module, part.clone())
-                            .to_resolved()
-                            .await?,
-                    )));
-                }
-                bail!("export_name is required for part import")
-            }
-        }
-
         let result = esm_resolve(
             *self.origin,
             request,
@@ -869,21 +881,12 @@ impl ModuleReference for EsmAssetReference {
             .extras
             .as_deref()
             .and_then(|extras| extras.export_usage_passthrough);
-        let evaluation_only = self.extras.as_deref().is_some_and(|e| e.evaluation_only);
         BindingUsage {
             import: self.import_usage.clone(),
             export: match (&self.export_name, export_usage_passthrough) {
                 // Evaluation references preserve their side-effect-only semantics even when the
                 // corresponding import forwards export usage.
                 (Some(ModulePart::Evaluation), _) => ExportUsage::Evaluation,
-                _ if evaluation_only => ExportUsage::Evaluation,
-                _ if let Some(binding) = self
-                    .extras
-                    .as_deref()
-                    .and_then(|e| e.internal_binding.as_ref()) =>
-                {
-                    ExportUsage::Named(binding.clone())
-                }
                 (_, Some(namespace_object_may_escape)) => ExportUsage::Passthrough {
                     namespace_object_may_escape,
                 },
@@ -904,12 +907,16 @@ impl ModuleReference for EsmAssetReference {
                 }
                 _ => ExportUsage::All,
             },
-            required: evaluation_only,
+            required: false,
         }
     }
 
     fn source(&self) -> Option<IssueSource> {
         Some(self.issue_source)
+    }
+
+    fn supports_split_module_redirect(&self) -> bool {
+        true
     }
 }
 
@@ -940,7 +947,15 @@ impl EsmAssetReference {
             .is_none_or(|v| v != SpecifiedChunkingType::None)
         {
             let import_externals = this.import_externals;
-            let referenced_asset = self.get_referenced_asset().await?;
+            let split_export = match this.binding_usage().export {
+                ExportUsage::Named(name) => Some(name),
+                _ => None,
+            };
+            let referenced_asset = self
+                .get_referenced_asset()
+                .await?
+                .resolve_split(chunking_context, split_export)
+                .await?;
 
             match &referenced_asset {
                 ReferencedAsset::Unresolvable => {
@@ -989,16 +1004,11 @@ impl EsmAssetReference {
                     } else {
                         'import: {
                             let ident = referenced_asset
-                                .get_ident(
+                                .get_ident_resolved(
                                     chunking_context,
                                     this.export_name
                                         .as_ref()
                                         .and_then(ModulePart::get_export)
-                                        .or_else(|| {
-                                            this.extras
-                                                .as_deref()
-                                                .and_then(|e| e.internal_binding.as_ref())
-                                        })
                                         .cloned(),
                                     scope_hoisting_context,
                                 )

@@ -28,7 +28,7 @@ use turbopack_core::{
     module::Module,
     module_graph::{
         ModuleGraph,
-        binding_usage_info::{BindingUsageInfo, ModuleExportUsage},
+        binding_usage_info::{BindingUsageInfo, ModuleExportUsage, OptionSplitModuleRedirects},
         chunk_group_info::{ChunkGroup, ChunkGroupKey},
     },
     output::{ExpandOutputAssetsInput, OutputAsset, OutputAssets, expand_output_assets},
@@ -1368,6 +1368,15 @@ impl ChunkingContext for BrowserChunkingContext {
             Ok(export_usage.await?.used_exports(module).await?)
         } else {
             Ok(ModuleExportUsage::unknown())
+        }
+    }
+
+    #[turbo_tasks::function]
+    async fn split_redirects(&self) -> Result<Vc<OptionSplitModuleRedirects>> {
+        if let Some(export_usage) = self.export_usage {
+            Ok(Vc::cell(export_usage.await?.split_redirects()))
+        } else {
+            Ok(Vc::cell(None))
         }
     }
 

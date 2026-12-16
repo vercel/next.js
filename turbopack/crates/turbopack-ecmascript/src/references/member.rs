@@ -24,7 +24,7 @@ use crate::{
 pub struct MemberReplacement {
     key: RcStr,
     value: RcStr,
-    path: AstPathId,
+    pub(crate) path: AstPathId,
 }
 
 impl MemberReplacement {

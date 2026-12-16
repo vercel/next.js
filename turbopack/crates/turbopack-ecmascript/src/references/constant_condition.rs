@@ -20,7 +20,7 @@ pub enum ConstantConditionValue {
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Debug, Hash, Encode, Decode)]
 pub struct ConstantConditionCodeGen {
     value: ConstantConditionValue,
-    path: AstPathId,
+    pub(crate) path: AstPathId,
 }
 
 impl ConstantConditionCodeGen {

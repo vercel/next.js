@@ -243,7 +243,7 @@ impl IntoCodeGenReference for ServiceWorkerAssetReference {
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub struct ServiceWorkerAssetReferenceCodeGen {
     scope: RcStr,
-    path: AstPathId,
+    pub(crate) path: AstPathId,
 }
 
 impl ServiceWorkerAssetReferenceCodeGen {

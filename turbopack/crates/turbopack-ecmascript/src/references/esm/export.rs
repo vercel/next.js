@@ -24,11 +24,11 @@ use turbopack_core::{
     module::{Module, ModuleSideEffects},
     module_graph::binding_usage_info::ModuleExportUsageInfo,
     reference::ModuleReference,
-    resolve::ModulePart,
+    resolve::ExportUsage,
 };
 
 use crate::{
-    EcmascriptModuleAsset, ScopeHoistingContext,
+    ScopeHoistingContext,
     analyzer::{
         graph::EvalContext,
         imports::{Export, ExportRegistrationMode},
@@ -36,7 +36,6 @@ use crate::{
     chunk::{EcmascriptChunkPlaceable, EcmascriptExports},
     code_gen::{CodeGeneration, CodeGenerationHoistedStmt},
     magic_identifier::MAGIC_IDENTIFIER_DEFAULT_EXPORT_ATOM,
-    module_fragments::part::module::EcmascriptModulePartAsset,
     references::esm::{
         base::{EsmAssetReference, ImportSource, ReferencedAsset, ReferencedAssetIdent},
         mangle::mangled_export_names,
@@ -322,26 +321,6 @@ async fn find_export_from_reexports(
     module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
     export_name: RcStr,
 ) -> Result<Vc<FindExportFromReexportsResult>> {
-    // TODO why do we need a special case for this?
-    if let Some(module) = ResolvedVc::try_downcast_type::<EcmascriptModulePartAsset>(module)
-        && matches!(module.await?.part, ModulePart::Exports)
-    {
-        let module_part = EcmascriptModulePartAsset::select_part(
-            *module.await?.full_module,
-            ModulePart::export(export_name.clone()),
-        );
-
-        // If we apply this logic to EcmascriptModuleAsset, we will resolve everything in the
-        // target module.
-        if (ResolvedVc::try_downcast_type::<EcmascriptModuleAsset>(
-            module_part.to_resolved().await?,
-        ))
-        .is_none()
-        {
-            return Ok(find_export_from_reexports(module_part, export_name));
-        }
-    }
-
     let all_export_names = get_all_export_names(*module).await?;
     Ok(
         if let Some(esm_export) = all_export_names.esm_exports.get(&export_name) {
@@ -661,6 +640,10 @@ async fn compact_reference_target(
     chunking_context: Vc<Box<dyn ChunkingContext>>,
     scope_hoisting_context: ScopeHoistingContext<'_>,
 ) -> Result<Option<(NamespaceKey, ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>)>> {
+    let export_name = match reference.into_trait_ref().await?.binding_usage().export {
+        ExportUsage::Named(name) => Some(name),
+        _ => None,
+    };
     let referenced_asset =
         ReferencedAsset::from_resolve_result(reference.resolve_reference()).await?;
     let Some(ReferencedAssetIdent::Module {
@@ -672,7 +655,7 @@ async fn compact_reference_target(
             },
         ..
     }) = referenced_asset
-        .get_ident(chunking_context, None, scope_hoisting_context)
+        .get_ident(chunking_context, export_name, scope_hoisting_context)
         .await?
     else {
         return Ok(None);
@@ -1126,6 +1109,9 @@ impl EsmExports {
         chunking_context: Vc<Box<dyn ChunkingContext>>,
         scope_hoisting_context: ScopeHoistingContext<'_>,
         eval_context: &EvalContext,
+        extra_exports_ids: Option<
+            &rustc_hash::FxHashMap<RcStr, (swc_core::ecma::ast::Id, swc_core::common::Span)>,
+        >,
         module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
         export_registration_mode: ExportRegistrationMode,
         synthetic_references: Option<SyntheticReexportReferences<'_>>,
@@ -1276,6 +1262,7 @@ impl EsmExports {
                         .imports
                         .exports_ids
                         .get(exported)
+                        .or_else(|| extra_exports_ids.and_then(|m| m.get(exported)))
                         .map(|(id, _)| id)
                     {
                         Some((local.clone(), *ctxt))
