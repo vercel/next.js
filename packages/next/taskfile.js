@@ -39,8 +39,11 @@ export async function copy_regenerator_runtime(task, opts) {
     .target('src/compiled/regenerator-runtime')
 }
 
+const { recordOutputs } = require('./taskfile-release')
+
 export async function release_docs(task) {
   await task.start('copy_docs', { docsOnly: true })
+  recordOutputs('dist/docs', '.next-build/docs.json')
 }
 
 export async function copy_docs(task, opts) {
@@ -390,9 +393,29 @@ export async function copy_vercel_og(task, opts) {
 
 export async function copy_bundle_analyzer_ui(task, opts) {
   const bundleAnalyzerPath = join(__dirname, '../../apps/bundle-analyzer/dist')
-  await task
-    .source(join(bundleAnalyzerPath, '**/*'))
-    .target('dist/bundle-analyzer')
+  const manifestPath = join(bundleAnalyzerPath, '.files.json')
+  let manifest
+  try {
+    manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'))
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      await task
+        .source(join(bundleAnalyzerPath, '**/*'))
+        .target('dist/bundle-analyzer')
+      return
+    }
+    throw err
+  }
+  const destDir = join(__dirname, 'dist/bundle-analyzer')
+  await rmrf(destDir)
+  await Promise.all(
+    manifest.map((file) => {
+      const dest = join(destDir, file)
+      return fs
+        .mkdir(dirname(dest), { recursive: true })
+        .then(() => fs.copyFile(join(bundleAnalyzerPath, file), dest))
+    })
+  )
 }
 
 externals['anser'] = 'next/dist/compiled/anser'
@@ -3071,6 +3094,9 @@ export async function release_code(task) {
   await task.parallel(compiledAssets)
   // Both consume the compiled tree, but neither consumes the other's output.
   await task.parallel(['generate_types', 'next_bundle'], { skipDevtools: true })
+  recordOutputs('dist', '.next-build/code.json', {
+    exclude: ['docs/', 'compiled/next-devtools/'],
+  })
 }
 
 // The `app` and `pages` runtime bundles serve both Turbopack and webpack
@@ -3234,6 +3260,7 @@ export async function next_bundle_flight_dev_experimental(task, opts) {
 export async function release_devtools(task) {
   await rmrf(join(__dirname, 'dist/compiled/next-devtools'))
   await task.start('next_bundle_devtools')
+  recordOutputs('dist/compiled/next-devtools', '.next-build/devtools.json')
 }
 
 export async function next_bundle_devtools(task, opts) {

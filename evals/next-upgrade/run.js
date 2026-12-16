@@ -185,11 +185,13 @@ function buildStableCandidate(runRoot, destination) {
         fs.statSync(source).isDirectory() ? 'dir' : 'file'
       )
     }
-    for (const name of fs.readdirSync(path.join(root, 'packages'))) {
-      const modules = path.join(root, 'packages', name, 'node_modules')
-      const directory = path.join(checkout, 'packages', name)
-      if (fs.existsSync(modules) && fs.existsSync(directory)) {
-        fs.symlinkSync(modules, path.join(directory, 'node_modules'), 'dir')
+    for (const parent of ['packages', 'apps']) {
+      for (const name of fs.readdirSync(path.join(root, parent))) {
+        const modules = path.join(root, parent, name, 'node_modules')
+        const directory = path.join(checkout, parent, name)
+        if (fs.existsSync(modules) && fs.existsSync(directory)) {
+          fs.symlinkSync(modules, path.join(directory, 'node_modules'), 'dir')
+        }
       }
     }
     const manifestPath = path.join(checkout, 'packages/next/package.json')
@@ -199,7 +201,7 @@ function buildStableCandidate(runRoot, destination) {
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
     const log = fs.openSync(path.join(runRoot, 'stable-build.log'), 'w')
     try {
-      execFileSync('pnpm', ['--filter=next', 'build'], {
+      execFileSync('pnpm', ['build', '--filter=next'], {
         cwd: checkout,
         stdio: ['ignore', log, log],
       })
