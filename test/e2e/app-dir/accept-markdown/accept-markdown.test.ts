@@ -45,7 +45,10 @@ const isGenerated = (r: ManifestRewrite) =>
 
 // `experimental.acceptMarkdown` doesn't generate content with Cache Components
 // (covered separately below), and deployments aren't tested by this spike.
-// @force-gate !cacheComponents && !deploy
+// Static and lazy conditions are separate pragmas so the static `!deploy`
+// skips the fixture deployment, which a combined (lazy) condition doesn't.
+// @force-gate !deploy
+// @force-gate !cacheComponents
 describe('accept-markdown', () => {
   const { next } = nextTestSetup({
     files: {
@@ -62,7 +65,10 @@ describe('accept-markdown', () => {
   const get = (pathname: string, accept?: string, init: RequestInit = {}) =>
     next.fetch(pathname, {
       ...init,
-      headers: { ...(accept ? { accept } : {}), ...(init.headers as any) },
+      headers: {
+        ...(accept ? { accept } : {}),
+        ...Object.fromEntries(new Headers(init.headers)),
+      },
     })
 
   it('serves a string export to markdown requests', async () => {
@@ -406,7 +412,8 @@ describe('accept-markdown flag off', () => {
 
 // `experimental.acceptMarkdown` is unsupported with Cache Components: the
 // build warns and serves HTML only.
-// @force-gate cacheComponents && !deploy
+// @force-gate !deploy
+// @force-gate cacheComponents
 describe('accept-markdown with Cache Components', () => {
   const { next } = nextTestSetup({
     files: {
@@ -439,7 +446,8 @@ describe('accept-markdown with Cache Components', () => {
 })
 
 // Build-time diagnostics and outputs only exist for `next build`.
-// @force-gate start && !cacheComponents
+// @force-gate start
+// @force-gate !cacheComponents
 describe('accept-markdown build', () => {
   const config = (extra = '') =>
     `module.exports = { ${extra} experimental: { acceptMarkdown: true } }`
