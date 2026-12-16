@@ -29,7 +29,7 @@ use turbopack_core::{
     loader::{ResolvedWebpackLoaderItem, WebpackLoaderItem},
     module::Module,
     module_graph::binding_usage_info::{
-        ModuleExportUsageInfo, SplitModuleTarget, resolve_split_target,
+        ModuleExportUsageInfo, SplitModuleTarget, SplitTargetLookup, resolve_split_target,
     },
     reference::ModuleReference,
     reference_type::{EcmaScriptModulesReferenceSubType, ReferenceType, TurbopackUseAttributes},
@@ -244,13 +244,13 @@ impl ReferencedAssetIdent {
 }
 
 impl ReferencedAsset {
-    /// Redirects a reference to a split module to the specific split part that owns `export` (or
-    /// the initialization part when `export` is `None`). Returns `ReferencedAsset::None` for an
-    /// evaluation-only reference to a pure split module with no initialization part.
+    /// Redirects a reference to a split module to the specific split part (or namespace facade)
+    /// requested by `lookup`. Returns `ReferencedAsset::None` for an evaluation-only reference to
+    /// a pure split module with no initialization part.
     pub(crate) async fn resolve_split(
         self,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
-        export: Option<RcStr>,
+        lookup: SplitTargetLookup<'_>,
     ) -> Result<Self> {
         let ReferencedAsset::Some(asset) = self else {
             return Ok(self);
@@ -258,7 +258,7 @@ impl ReferencedAsset {
         let Some(redirects) = *chunking_context.split_redirects().await? else {
             return Ok(ReferencedAsset::Some(asset));
         };
-        match resolve_split_target(redirects, ResolvedVc::upcast(asset), export.as_deref()).await? {
+        match resolve_split_target(redirects, ResolvedVc::upcast(asset), lookup).await? {
             SplitModuleTarget::Unchanged => Ok(ReferencedAsset::Some(asset)),
             SplitModuleTarget::Part(part) => {
                 let placeable = ResolvedVc::try_sidecast::<Box<dyn EcmascriptChunkPlaceable>>(part)
@@ -309,9 +309,11 @@ impl ReferencedAsset {
             && let ReferencedAsset::Some(asset) = self
             && let Some(redirects) = *chunking_context.split_redirects().await?
         {
-            match resolve_split_target(redirects, ResolvedVc::upcast(*asset), export.as_deref())
-                .await?
-            {
+            let lookup = match export.as_deref() {
+                Some(name) => SplitTargetLookup::Named(name),
+                None => SplitTargetLookup::All,
+            };
+            match resolve_split_target(redirects, ResolvedVc::upcast(*asset), lookup).await? {
                 SplitModuleTarget::Unchanged => None,
                 SplitModuleTarget::Part(part) => {
                     let placeable =
@@ -947,14 +949,18 @@ impl EsmAssetReference {
             .is_none_or(|v| v != SpecifiedChunkingType::None)
         {
             let import_externals = this.import_externals;
-            let split_export = match this.binding_usage().export {
-                ExportUsage::Named(name) => Some(name),
-                _ => None,
+            let export_usage = this.binding_usage().export;
+            let lookup = match &export_usage {
+                ExportUsage::Named(name) => SplitTargetLookup::Named(name.as_str()),
+                ExportUsage::Evaluation => SplitTargetLookup::Evaluation,
+                ExportUsage::All
+                | ExportUsage::PartialNamespaceObject(_)
+                | ExportUsage::Passthrough { .. } => SplitTargetLookup::All,
             };
             let referenced_asset = self
                 .get_referenced_asset()
                 .await?
-                .resolve_split(chunking_context, split_export)
+                .resolve_split(chunking_context, lookup)
                 .await?;
 
             match &referenced_asset {

@@ -207,31 +207,34 @@ pub enum CodeGen {
 }
 
 impl CodeGen {
-    /// If this codegen owns a single [`ModuleReference`] at an AST location, return both so
-    /// module splitting can attribute the reference to the declaration unit containing `path`.
-    pub(crate) fn reference_and_ast_path(
+    /// Invoke `f` for every `(ModuleReference, AstPathId)` owned by this codegen so module
+    /// splitting can attribute references to the declaration unit containing `path`.
+    pub(crate) fn for_each_reference_and_ast_path(
         &self,
-    ) -> Option<(ResolvedVc<Box<dyn ModuleReference>>, AstPathId)> {
+        mut f: impl FnMut(ResolvedVc<Box<dyn ModuleReference>>, AstPathId),
+    ) {
         match self {
-            Self::CollectReferenceCodeGen(v) => Some((ResolvedVc::upcast(v.reference), v.path)),
-            Self::CjsRequireAssetReferenceCodeGen(v) => {
-                Some((ResolvedVc::upcast(v.reference), v.path))
-            }
+            Self::CollectReferenceCodeGen(v) => f(ResolvedVc::upcast(v.reference), v.path),
+            Self::CjsRequireAssetReferenceCodeGen(v) => f(ResolvedVc::upcast(v.reference), v.path),
             Self::CjsRequireResolveAssetReferenceCodeGen(v) => {
-                Some((ResolvedVc::upcast(v.reference), v.path))
+                f(ResolvedVc::upcast(v.reference), v.path)
             }
-            Self::EsmAsyncAssetReferenceCodeGen(v) => {
-                Some((ResolvedVc::upcast(v.reference), v.path))
-            }
-            Self::EsmModuleIdAssetReferenceCodeGen(v) => {
-                Some((ResolvedVc::upcast(v.reference), v.path))
-            }
+            Self::EsmAsyncAssetReferenceCodeGen(v) => f(ResolvedVc::upcast(v.reference), v.path),
+            Self::EsmModuleIdAssetReferenceCodeGen(v) => f(ResolvedVc::upcast(v.reference), v.path),
             Self::RequireContextAssetReferenceCodeGen(v) => {
-                Some((ResolvedVc::upcast(v.reference), v.path))
+                f(ResolvedVc::upcast(v.reference), v.path)
             }
-            Self::UrlAssetReferenceCodeGen(v) => Some((ResolvedVc::upcast(v.reference), v.path)),
-            Self::WorkerAssetReferenceCodeGen(v) => Some((ResolvedVc::upcast(v.reference), v.path)),
-            _ => None,
+            Self::UrlAssetReferenceCodeGen(v) => f(ResolvedVc::upcast(v.reference), v.path),
+            Self::WorkerAssetReferenceCodeGen(v) => {
+                f(ResolvedVc::upcast(v.reference), v.path);
+                if let Some(helper) = v.helper_reference {
+                    f(helper, v.path);
+                }
+            }
+            Self::ServiceWorkerAssetReferenceCodeGen(v) => {
+                f(ResolvedVc::upcast(v.reference), v.path)
+            }
+            _ => {}
         }
     }
 

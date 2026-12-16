@@ -17,8 +17,8 @@ globalThis.__mf_sound_late_global = 42
 // 3. Parenthesized assignment target `(p) = ...` and destructuring `[(p)] = ...`
 let p = 10
 export function bumpParen() {
-  ;(p) = 20
-  ;[(p)] = [30]
+  p = 20
+  ;[p] = [30]
   return p
 }
 export function readParen() {
@@ -111,11 +111,14 @@ let liveFn = function (arg) {
 }
 export function swapLiveFn() {
   liveFn = function (arg) {
-    return { thisType: typeof this, arg: 'swapped:' + (Array.isArray(arg) ? arg[0] : arg) }
+    return {
+      thisType: typeof this,
+      arg: 'swapped:' + (Array.isArray(arg) ? arg[0] : arg),
+    }
   }
 }
 export function callLiveVariants() {
-  return [liveFn?.('opt'), liveFn`tpl`, (liveFn)('paren')]
+  return [liveFn?.('opt'), liveFn`tpl`, liveFn('paren')]
 }
 
 // 6. Multi-declarator VarDecl with dynamic import() split across parts

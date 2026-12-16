@@ -791,7 +791,7 @@ async fn build_compact_reexports(
         // An ordinary module gets source order from its analysis-time import map. A synthetic
         // facade has no import map, so its explicit reference list supplies the same ordering.
         let idx = match eval_context.imports.exports.get(exported) {
-            Some(Export::ImportedBinding(idx, _, _)) => Some(*idx),
+            Some(Export::ImportedBinding(idx, _)) => Some(*idx),
             Some(_) => return Ok(None),
             None => None,
         };

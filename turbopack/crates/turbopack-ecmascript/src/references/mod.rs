@@ -2604,18 +2604,22 @@ where
                         };
                         // Include the createWorker runtime code in the caller's graph; codegen
                         // passes its exported function to the late worker loader.
-                        if !tracing_only {
-                            add_create_worker_reference(
-                                analysis,
-                                origin,
-                                if is_shared {
-                                    WorkerType::SharedWebWorker
-                                } else {
-                                    WorkerType::WebWorker
-                                },
+                        let helper_reference = if !tracing_only {
+                            Some(
+                                add_create_worker_reference(
+                                    analysis,
+                                    origin,
+                                    if is_shared {
+                                        WorkerType::SharedWebWorker
+                                    } else {
+                                        WorkerType::WebWorker
+                                    },
+                                )
+                                .await?,
                             )
-                            .await?;
-                        }
+                        } else {
+                            None
+                        };
                         analysis.add_reference_code_gen(
                             WorkerAssetReference::new_web_worker(
                                 origin,
@@ -2624,7 +2628,8 @@ where
                                 error_mode,
                                 tracing_only,
                                 is_shared,
-                            ),
+                            )
+                            .with_helper_reference(helper_reference),
                             analysis.intern_path(ast_path),
                             link_context,
                         );
@@ -2731,10 +2736,18 @@ where
                     };
                     // Include the createWorker runtime code in the caller's graph; codegen
                     // passes its exported function to the late worker loader.
-                    if !tracing_only {
-                        add_create_worker_reference(analysis, origin, WorkerType::NodeWorkerThread)
-                            .await?;
-                    }
+                    let helper_reference = if !tracing_only {
+                        Some(
+                            add_create_worker_reference(
+                                analysis,
+                                origin,
+                                WorkerType::NodeWorkerThread,
+                            )
+                            .await?,
+                        )
+                    } else {
+                        None
+                    };
                     analysis.add_reference_code_gen(
                         WorkerAssetReference::new_node_worker_thread(
                             origin,
@@ -2745,7 +2758,8 @@ where
                             get_issue_source(),
                             error_mode,
                             tracing_only,
-                        ),
+                        )
+                        .with_helper_reference(helper_reference),
                         analysis.intern_path(ast_path),
                         link_context,
                     );
@@ -4507,9 +4521,9 @@ async fn add_create_worker_reference(
     analysis: &mut AnalyzeEcmascriptModuleResultBuilder,
     origin: ResolvedVc<Box<dyn ResolveOrigin>>,
     worker_type: WorkerType,
-) -> Result<()> {
+) -> Result<ResolvedVc<Box<dyn ModuleReference>>> {
     let asset_context = origin.into_trait_ref().await?.asset_context();
-    analysis.add_reference(
+    let reference = ResolvedVc::upcast(
         SingleChunkableModuleReference::new(
             create_worker_module(*asset_context, worker_type),
             rcstr!("createWorker"),
@@ -4518,7 +4532,8 @@ async fn add_create_worker_reference(
         .to_resolved()
         .await?,
     );
-    Ok(())
+    analysis.add_reference(reference);
+    Ok(reference)
 }
 
 async fn analyze_amd_define(

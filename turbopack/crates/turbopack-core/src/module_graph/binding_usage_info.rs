@@ -41,22 +41,31 @@ pub struct PartialNamespaceModules(FxHashSet<ResolvedVc<Box<dyn Module>>>);
 #[derive(Debug)]
 pub struct UnusedReferenceEdges(FxHashSet<GraphEdgeIndex>);
 
-/// Where an import of a split module's export (or evaluation) should be redirected during codegen.
-#[turbo_tasks::value(shared)]
-#[derive(Clone, Debug)]
+/// Where an import of a split module's export (or evaluation/namespace) should be redirected
+/// during codegen.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SplitModuleTarget {
     /// The target module was not split.
     Unchanged,
     /// Redirect to this split part module.
     Part(ResolvedVc<Box<dyn Module>>),
     /// The target module was split with no initialization part, so evaluation-only imports are
-    /// no-ops.
+    /// no-ops (or the requested export was unused/missing).
     Empty,
+}
+
+/// Which view of a split module a reference needs during codegen.
+#[derive(Clone, Copy, Debug)]
+pub enum SplitTargetLookup<'a> {
+    Named(&'a str),
+    Evaluation,
+    All,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
 pub struct SplitModuleRedirect {
     pub init_part: Option<ResolvedVc<Box<dyn Module>>>,
+    pub all_part: Option<ResolvedVc<Box<dyn Module>>>,
     pub export_parts: FxHashMap<RcStr, ResolvedVc<Box<dyn Module>>>,
 }
 
@@ -145,20 +154,24 @@ impl BindingUsageInfo {
 pub async fn resolve_split_target(
     redirects: ResolvedVc<SplitModuleRedirects>,
     module: ResolvedVc<Box<dyn Module>>,
-    export: Option<&str>,
+    lookup: SplitTargetLookup<'_>,
 ) -> Result<SplitModuleTarget> {
     let Some(redirect) = redirects.get(&module).await? else {
         return Ok(SplitModuleTarget::Unchanged);
     };
-    Ok(match export {
-        Some(name) => match redirect.export_parts.get(name) {
+    Ok(match lookup {
+        SplitTargetLookup::Named(name) => match redirect.export_parts.get(name) {
             Some(&part) => SplitModuleTarget::Part(part),
             // Original module was replaced by its split parts; any export absent from
             // `export_parts` is unused or statically missing and cannot reference the removed
             // original module.
             None => SplitModuleTarget::Empty,
         },
-        None => match redirect.init_part {
+        SplitTargetLookup::Evaluation => match redirect.init_part {
+            Some(part) => SplitModuleTarget::Part(part),
+            None => SplitModuleTarget::Empty,
+        },
+        SplitTargetLookup::All => match redirect.all_part {
             Some(part) => SplitModuleTarget::Part(part),
             None => SplitModuleTarget::Empty,
         },

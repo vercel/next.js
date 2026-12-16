@@ -11,6 +11,13 @@ import {
   'b,c' as bcStr,
 } from './lib'
 import { b, inspectExportsInfo } from './exports-info-lib'
+import { snapExt } from './ext-snap-lib'
+import { pureForwardB } from './pure-forward-lib'
+import { protoInst } from './pure-proto-lib'
+import { snapClosure } from './attached-closure-lib'
+import { getMetaB } from './meta-lib'
+import { featB } from './ns-lib'
+import { targetOnlyB } from './scc-target'
 
 export async function runB() {
   swapLiveFn()
@@ -26,5 +33,12 @@ export async function runB() {
     pure: pureB(),
     info: inspectExportsInfo(),
     b,
+    snapExt,
+    pureForwardB,
+    protoInstTagAtCtor: protoInst.tagAtCtor,
+    snapClosure,
+    metaB: getMetaB(),
+    featB: featB(),
+    targetOnlyB: targetOnlyB(),
   }
 }

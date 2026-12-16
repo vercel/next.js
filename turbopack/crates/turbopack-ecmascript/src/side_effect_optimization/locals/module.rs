@@ -11,7 +11,7 @@ use turbopack_core::{
     module_graph::{
         ModuleGraph,
         split_modules::{
-            OptionDeclarationGraph, SplitModuleParts, SplitPartitionSpecs, SplittableModule,
+            OptionDeclarationGraph, SplitModuleParts, SplitPartitionSpec, SplittableModule,
         },
     },
     output::OutputAssetsWithReferenced,
@@ -270,7 +270,16 @@ impl SplittableModule for EcmascriptModuleLocalsModule {
     }
 
     #[turbo_tasks::function]
-    fn split_module(&self, partitions: Vc<SplitPartitionSpecs>) -> Vc<SplitModuleParts> {
-        crate::module_fragments::materialize_ecmascript_split_parts(*self.module, true, partitions)
+    fn split_module(
+        &self,
+        partitions: Vec<SplitPartitionSpec>,
+        create_all_facade: bool,
+    ) -> Vc<SplitModuleParts> {
+        crate::module_fragments::materialize_ecmascript_split_parts(
+            *self.module,
+            true,
+            partitions,
+            create_all_facade,
+        )
     }
 }

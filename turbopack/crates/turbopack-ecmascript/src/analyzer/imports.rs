@@ -393,13 +393,9 @@ impl ProgramDeclUsage {
 #[derive(Debug)]
 pub enum Export {
     /// A local binding that is exported (export { a } or export const a = 1)
-    ///
-    /// Fields: (local_name, is_fake_esm)
-    LocalBinding(RcStr, bool),
+    LocalBinding(RcStr),
     /// An imported binding that is exported (export { a as b } from "...")
-    ///
-    /// Fields: (module_reference, name, is_fake_esm)
-    ImportedBinding(usize, RcStr, bool),
+    ImportedBinding(usize, RcStr),
     /// An imported namespace that is exported (export * from "...")
     ImportedNamespace(usize),
     /// An error occurred while resolving the export
@@ -840,7 +836,7 @@ impl ImportMap {
                 .iter()
                 .map(|(name, value)| {
                     let value = match value {
-                        Export::LocalBinding(local, is_fake_esm) => {
+                        Export::LocalBinding(local) => {
                             let id = self
                                 .exports_ids
                                 .get(name)
@@ -849,15 +845,10 @@ impl ImportMap {
                                     format!("Exported binding {name} not found in exports_ids")
                                 })?
                                 .0;
-                            let liveness = if *is_fake_esm {
-                                // it is likely that these are not always actually mutable.
-                                Liveness::Mutable
-                            } else {
-                                eval_context.imports.get_export_ident_liveness(
-                                    id.clone(),
-                                    eval_context.unresolved_mark,
-                                )
-                            };
+                            let liveness = eval_context.imports.get_export_ident_liveness(
+                                id.clone(),
+                                eval_context.unresolved_mark,
+                            );
                             EsmExport::LocalBinding(LocalBinding {
                                 name: local.clone(),
                                 maybe_uses_this: eval_context
@@ -866,13 +857,11 @@ impl ImportMap {
                                 liveness,
                             })
                         }
-                        Export::ImportedBinding(i, name, is_fake_esm) => {
-                            EsmExport::ImportedBinding(
-                                ResolvedVc::upcast(import_references[*i]),
-                                name.clone(),
-                                *is_fake_esm,
-                            )
-                        }
+                        Export::ImportedBinding(i, name) => EsmExport::ImportedBinding(
+                            ResolvedVc::upcast(import_references[*i]),
+                            name.clone(),
+                            false,
+                        ),
                         Export::ImportedNamespace(i) => {
                             EsmExport::ImportedNamespace(ResolvedVc::upcast(import_references[*i]))
                         }
@@ -1447,10 +1436,9 @@ impl Visit for Analyzer<'_> {
                     }
                     ExportSpecifier::Default(d) => {
                         let name = RcStr::from(d.exported.sym.as_str());
-                        self.data.exports.insert(
-                            name.clone(),
-                            Export::ImportedBinding(i, rcstr!("default"), false),
-                        );
+                        self.data
+                            .exports
+                            .insert(name.clone(), Export::ImportedBinding(i, rcstr!("default")));
                         name
                     }
                     ExportSpecifier::Named(n) => {
@@ -1458,7 +1446,7 @@ impl Visit for Analyzer<'_> {
                             RcStr::from(n.exported.as_ref().unwrap_or(&n.orig).atom().as_str());
                         self.data.exports.insert(
                             name.clone(),
-                            Export::ImportedBinding(i, RcStr::from(n.orig.atom().as_str()), false),
+                            Export::ImportedBinding(i, RcStr::from(n.orig.atom().as_str())),
                         );
                         name
                     }
@@ -1494,7 +1482,6 @@ impl Visit for Analyzer<'_> {
                             continue;
                         }
 
-                        let is_fake_esm = false;
                         let export = {
                             let imported_binding = if let ModuleExportName::Ident(ident) = orig {
                                 self.data.get_binding(&ident.to_id())
@@ -1505,16 +1492,12 @@ impl Visit for Analyzer<'_> {
                                 // This is a export of an imported binding. Rewrite to a true
                                 // reexport.
                                 if let Some(export) = export {
-                                    Export::ImportedBinding(
-                                        index,
-                                        RcStr::from(export.as_str()),
-                                        is_fake_esm,
-                                    )
+                                    Export::ImportedBinding(index, RcStr::from(export.as_str()))
                                 } else {
                                     Export::ImportedNamespace(index)
                                 }
                             } else {
-                                Export::LocalBinding(RcStr::from(orig.atom().as_str()), is_fake_esm)
+                                Export::LocalBinding(RcStr::from(orig.atom().as_str()))
                             }
                         };
                         self.data.exports.insert(
@@ -1535,7 +1518,7 @@ impl Visit for Analyzer<'_> {
                 let name = RcStr::from(n.ident.sym.as_str());
                 self.data
                     .exports
-                    .insert(name.clone(), Export::LocalBinding(name.clone(), false));
+                    .insert(name.clone(), Export::LocalBinding(name.clone()));
                 self.data
                     .exports_ids
                     .insert(name.clone(), (n.ident.to_id(), n.ident.span));
@@ -1547,7 +1530,7 @@ impl Visit for Analyzer<'_> {
                 let name = RcStr::from(n.ident.sym.as_str());
                 self.data
                     .exports
-                    .insert(name.clone(), Export::LocalBinding(name.clone(), false));
+                    .insert(name.clone(), Export::LocalBinding(name.clone()));
                 self.data
                     .exports_ids
                     .insert(name.clone(), (n.ident.to_id(), n.ident.span));
@@ -1561,7 +1544,7 @@ impl Visit for Analyzer<'_> {
                     let name = RcStr::from(id.0.as_str());
                     self.data
                         .exports
-                        .insert(name.clone(), Export::LocalBinding(name.clone(), false));
+                        .insert(name.clone(), Export::LocalBinding(name.clone()));
                     self.data
                         .exports_ids
                         .insert(name.clone(), (id.clone(), n.span));
@@ -1609,7 +1592,7 @@ impl Visit for Analyzer<'_> {
         self.register_assignment_scope(id.clone());
         self.data.exports.insert(
             rcstr!("default"),
-            Export::LocalBinding(RcStr::from(id.0.as_str()), false),
+            Export::LocalBinding(RcStr::from(id.0.as_str())),
         );
         self.data
             .exports_ids
@@ -1651,7 +1634,7 @@ impl Visit for Analyzer<'_> {
 
         self.data.exports.insert(
             rcstr!("default"),
-            Export::LocalBinding(MAGIC_IDENTIFIER_DEFAULT_EXPORT.clone(), false),
+            Export::LocalBinding(MAGIC_IDENTIFIER_DEFAULT_EXPORT.clone()),
         );
         self.data.exports_ids.insert(
             rcstr!("default"),
@@ -2355,8 +2338,8 @@ mod tests {
         let map = map_with(
             1,
             vec![
-                ("local", Export::LocalBinding("local".into(), false)),
-                ("a", Export::ImportedBinding(0, "a".into(), false)),
+                ("local", Export::LocalBinding("local".into())),
+                ("a", Export::ImportedBinding(0, "a".into())),
             ],
             &[],
         );
@@ -2372,8 +2355,8 @@ mod tests {
         let map = map_with(
             2,
             vec![
-                ("a", Export::ImportedBinding(0, "a".into(), false)),
-                ("b", Export::ImportedBinding(1, "b".into(), false)),
+                ("a", Export::ImportedBinding(0, "a".into())),
+                ("b", Export::ImportedBinding(1, "b".into())),
             ],
             &[],
         );
@@ -2390,8 +2373,8 @@ mod tests {
         let map = map_with(
             3,
             vec![
-                ("a", Export::ImportedBinding(1, "a".into(), false)),
-                ("b", Export::ImportedBinding(2, "b".into(), false)),
+                ("a", Export::ImportedBinding(1, "a".into())),
+                ("b", Export::ImportedBinding(2, "b".into())),
             ],
             &[],
         );
@@ -2409,8 +2392,8 @@ mod tests {
         let map = map_with(
             3,
             vec![
-                ("a", Export::ImportedBinding(0, "a".into(), false)),
-                ("c", Export::ImportedBinding(2, "c".into(), false)),
+                ("a", Export::ImportedBinding(0, "a".into())),
+                ("c", Export::ImportedBinding(2, "c".into())),
             ],
             &[],
         );
@@ -2425,11 +2408,7 @@ mod tests {
         // `export { a } from './a'; import './effect'` -- the side-effect-only import carries a
         // reference but no imported symbol, so it is not a re-export source and must not be hoisted
         // away.
-        let mut map = map_with(
-            1,
-            vec![("a", Export::ImportedBinding(0, "a".into(), false))],
-            &[],
-        );
+        let mut map = map_with(1, vec![("a", Export::ImportedBinding(0, "a".into()))], &[]);
         map.ensure_reference(
             ImportMapReference {
                 module_path: "./effect".into(),
@@ -2525,9 +2504,9 @@ mod tests {
             );
         }
         map.exports
-            .insert("a".into(), Export::ImportedBinding(2, "a".into(), false));
+            .insert("a".into(), Export::ImportedBinding(2, "a".into()));
         map.exports
-            .insert("b".into(), Export::ImportedBinding(3, "b".into(), false));
+            .insert("b".into(), Export::ImportedBinding(3, "b".into()));
 
         assert_eq!(
             map.export_registration_mode(),

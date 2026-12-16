@@ -1,6 +1,29 @@
+import { runScc } from './scc-a'
+
 it('preserves JS semantics for all module-fragments soundness edge cases', async () => {
   const modA = await import('./route-a')
   const a = await modA.runA()
+
+  // Verify splitting actually occurred before loading route-b or route-all!
+  const loadedKeysBeforeB = Array.from(__turbopack_modules__.keys())
+  expect(
+    loadedKeysBeforeB.some(
+      (id) => id.includes('/input/lib.js') && id.includes('fragment ')
+    )
+  ).toBe(true)
+  expect(
+    loadedKeysBeforeB.some(
+      (id) => id.includes('/input/ns-lib.js') && id.includes('fragment ')
+    )
+  ).toBe(true)
+  const loadedBeforeB = Array.from(__turbopack_modules__.entries())
+    .filter(([id]) => !id.includes('/input/index.js'))
+    .map(([, f]) => f.toString())
+    .join('\n')
+  const pureBMarker = ['PURE', 'B', 'MARKER'].join('_')
+  const nsFeatBMarker = ['NS', 'FEAT', 'B', 'MARKER'].join('_')
+  expect(loadedBeforeB).not.toContain(pureBMarker)
+  expect(loadedBeforeB).not.toContain(nsFeatBMarker)
 
   // 1. Mutated local snapshots captured value BEFORE init mutation (1, not 2)
   expect(a.snapDirect).toBe(1)
@@ -61,4 +84,34 @@ it('preserves JS semantics for all module-fragments soundness edge cases', async
   expect(b.hoisted).toBe('HOISTED_OK:B')
   expect(b.pure).toBe('PURE_B_MARKER')
   expect(b.info).toEqual({ aUsed: true, bUsed: true })
+
+  // 9. Cross-module eager live-binding snapshot captured 'initial' before route-a mutated it
+  expect(a.extOnlyA).toBe('EXT_A')
+  expect(b.snapExt).toBe('initial')
+
+  // 10. Forward non-hoisted dependency in /*#__PURE__*/ stayed undefined (not 42)
+  expect(a.laterB).toBe(42)
+  expect(b.pureForwardB).toBeUndefined()
+
+  // 11. /*#__PURE__*/ new ProtoClass() ran before later init patched ProtoClass.prototype.tag
+  expect(a.protoTagAfterInit).toBe('patched')
+  expect(b.protoInstTagAtCtor).toBeUndefined()
+
+  // 12. Transitive attached write through closure arg to /*#__PURE__*/ call saw 1, not 2
+  expect(a.objK).toBe(2)
+  expect(b.snapClosure).toBe(1)
+
+  // 13. import.meta maintains single mutable object identity across all exports
+  expect(a.metaA).toBe(b.metaB)
+
+  // 14. Escaping namespace route works alongside split narrow routes
+  expect(a.featA).toBe('NS_FEAT_A_MARKER')
+  expect(b.featB).toBe('NS_FEAT_B_MARKER')
+  const modAll = await import('./route-all')
+  expect(modAll.runAll()).toEqual(['NS_FEAT_A_MARKER', 'NS_FEAT_B_MARKER'])
+
+  // 15. Multi-node SCC containing Async edge preserves downstream split export
+  expect(a.targetOnlyA).toBe('SCC_ONLY_A')
+  expect(b.targetOnlyB).toBe('SCC_ONLY_B')
+  expect(await runScc()).toBe('PING:SCC_TARGET_OK')
 })

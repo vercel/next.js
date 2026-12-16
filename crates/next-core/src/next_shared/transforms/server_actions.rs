@@ -6,7 +6,13 @@ use bincode::{Decode, Encode};
 use next_custom_transforms::transforms::server_actions::{
     Config, LazyGet, LazyValue, ServerActionsMode, server_actions,
 };
-use swc_core::{common::FileName, ecma::ast::Program};
+use swc_core::{
+    common::{
+        DUMMY_SP, FileName, Spanned,
+        comments::{Comment, CommentKind, Comments},
+    },
+    ecma::ast::Program,
+};
 use turbo_rcstr::RcStr;
 use turbo_tasks::{LazyReadRef, ResolvedVc, Vc, VcRead, VcValueType};
 use turbopack::module_options::ModuleRule;
@@ -114,6 +120,24 @@ impl CustomTransformer for NextServerActions {
             ServerActionsMode::Turbopack,
         );
         program.mutate(actions);
+        // Mark transformed server-action / `'use cache'` entry modules with Turbopack's generic
+        // `turbopack: no-split` comment so demand-driven module splitting keeps their module
+        // identity intact for action manifests and loaders.
+        let program_lo = program.span().lo;
+        let is_action_entry = ctx.comments.get_leading(program_lo).is_some_and(|cs| {
+            cs.iter()
+                .any(|c| c.text.contains("__next_internal_action_entry_do_not_use__"))
+        });
+        if is_action_entry {
+            ctx.comments.add_leading(
+                program_lo,
+                Comment {
+                    kind: CommentKind::Block,
+                    span: DUMMY_SP,
+                    text: " turbopack: no-split ".into(),
+                },
+            );
+        }
         Ok(())
     }
 }

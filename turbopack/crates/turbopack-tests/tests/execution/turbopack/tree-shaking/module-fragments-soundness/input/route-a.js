@@ -17,8 +17,18 @@ import {
   'c' as c,
 } from './lib'
 import { a, inspectExportsInfo } from './exports-info-lib'
+import { setExtVal } from './ext-state'
+import { extOnlyA } from './ext-snap-lib'
+import { forwardOnlyA, laterB } from './pure-forward-lib'
+import { protoOnlyA, ProtoClass } from './pure-proto-lib'
+import { closureOnlyA, getObj } from './attached-closure-lib'
+import { getMetaA } from './meta-lib'
+import { featA } from './ns-lib'
+import { targetOnlyA } from './scc-target'
 
 export async function runA() {
+  // Mutate extVal AFTER ext-snap-lib was evaluated on route-a and BEFORE route-b loads snapExt.
+  setExtVal('mutated')
   const dyn = await loadDynA()
   return {
     snapDirect,
@@ -39,5 +49,15 @@ export async function runA() {
     pure: pureA(),
     info: inspectExportsInfo(),
     a,
+    extOnlyA: extOnlyA(),
+    forwardOnlyA: forwardOnlyA(),
+    laterB,
+    protoOnlyA: protoOnlyA(),
+    protoTagAfterInit: ProtoClass.prototype.tag,
+    closureOnlyA: closureOnlyA(),
+    objK: getObj().k,
+    metaA: getMetaA(),
+    featA: featA(),
+    targetOnlyA: targetOnlyA(),
   }
 }

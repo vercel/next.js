@@ -1077,10 +1077,12 @@ impl AppProject {
                 };
 
                 let base_resolved = base.connect().to_resolved().await?;
+                let full_resolved = full.connect().to_resolved().await?;
                 Ok(BaseAndFullModuleGraph {
                     base: base_resolved,
                     additional_entries_base: base_resolved,
-                    full: full.connect().to_resolved().await?,
+                    full: full_resolved,
+                    unsplit_full: full_resolved,
                     binding_usage_info,
                 }
                 .cell())
@@ -3617,6 +3619,7 @@ impl AppEndpoint {
                 NextRuntime::NodeJs => Vc::upcast(this.app_project.rsc_module_context()),
             },
             *module_graphs.full,
+            *module_graphs.unsplit_full,
             project.runtime_chunking_context(process_client_assets, runtime),
         )
         .await?;

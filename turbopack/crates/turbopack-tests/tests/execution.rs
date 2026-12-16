@@ -744,11 +744,13 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
     )
     .source_map_source_type(turbopack_core::chunk::SourceMapSourceType::RelativeUri)
     .module_merging(options.scope_hoisting)
-    .export_usage(if options.remove_unused_exports {
-        Some(binding_usage.unwrap().connect().to_resolved().await?)
-    } else {
-        None
-    });
+    .export_usage(
+        if options.remove_unused_exports || options.module_fragments_enabled {
+            Some(binding_usage.unwrap().connect().to_resolved().await?)
+        } else {
+            None
+        },
+    );
 
     // Production builds assign numeric module ids; the default ident-based ids are strings.
     // Exercising both matters for code that keys off the module cache, since `ModuleId` is

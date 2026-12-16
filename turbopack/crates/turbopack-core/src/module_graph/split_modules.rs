@@ -75,7 +75,8 @@ pub struct OptionDeclarationGraph(pub Option<ResolvedVc<DeclarationGraph>>);
 
 /// Cross-part dependency from a consumer partition to an earlier provider partition
 /// (`provider_partition < consumer_partition`).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, NonLocalValue, Encode, Decode)]
+#[turbo_tasks::task_input]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Encode, Decode)]
 pub struct SplitPartLink {
     pub provider_partition: u32,
     pub evaluate: bool,
@@ -83,7 +84,8 @@ pub struct SplitPartLink {
 }
 
 /// Specification for one partition to materialize from a [`SplittableModule`].
-#[derive(Clone, Debug, PartialEq, Eq, Hash, NonLocalValue, Encode, Decode)]
+#[turbo_tasks::task_input]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Encode, Decode)]
 pub struct SplitPartitionSpec {
     pub is_init: bool,
     pub decls: Vec<u32>,
@@ -92,9 +94,6 @@ pub struct SplitPartitionSpec {
     pub external_references: Vec<ResolvedVc<Box<dyn ModuleReference>>>,
     pub part_links: Vec<SplitPartLink>,
 }
-
-#[turbo_tasks::value(transparent)]
-pub struct SplitPartitionSpecs(pub Vec<SplitPartitionSpec>);
 
 /// Materialized split part returned by [`SplittableModule::split_module`].
 #[derive(Clone, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
@@ -109,6 +108,10 @@ pub struct SplitPartOutput {
 #[turbo_tasks::value(shared)]
 pub struct SplitModuleParts {
     pub parts: Vec<SplitPartOutput>,
+    /// Optional namespace re-export facade re-exporting all public exports from `parts` when at
+    /// least one incoming edge demands the full module namespace (`ExportUsage::All`,
+    /// `PartialNamespaceObject`, or `Passthrough`).
+    pub all_facade: Option<SplitPartOutput>,
 }
 
 /// A [`Module`] that can be split on demand into multiple part modules according to chunk-group
@@ -120,9 +123,14 @@ pub trait SplittableModule: Module {
     fn declaration_graph(self: Vc<Self>) -> Vc<OptionDeclarationGraph>;
 
     /// Materializes the requested partitions (ordered provider-first so cross-part links are
-    /// strictly acyclic).
+    /// strictly acyclic), plus an optional namespace re-export facade when `create_all_facade` is
+    /// true.
     #[turbo_tasks::function]
-    fn split_module(self: Vc<Self>, partitions: Vc<SplitPartitionSpecs>) -> Vc<SplitModuleParts>;
+    fn split_module(
+        self: Vc<Self>,
+        partitions: Vec<SplitPartitionSpec>,
+        create_all_facade: bool,
+    ) -> Vc<SplitModuleParts>;
 }
 
 #[turbo_tasks::value(shared)]
@@ -208,6 +216,7 @@ async fn split_binding_usage_layer(
 
 struct SplitRecord {
     parts: Vec<SplitPartOutput>,
+    all_part: Option<SplitPartOutput>,
     part_demands: Vec<Bitset>,
     /// Inverted index from each external reference to the partition indices that use it.
     ref_to_parts: FxHashMap<ResolvedVc<Box<dyn ModuleReference>>, Vec<usize>>,
@@ -411,28 +420,54 @@ async fn compute_split_module_graph(
         let graph_ref = graph.await?;
         let binding_usage = binding_usage_op.connect().await?;
 
-        // Collect all `traced_modules` AND all endpoints (sources and targets) of any
-        // `ChunkingType::Traced` edge across all layers so NFT/traced modules and edges are
-        // preserved intact without dropping traced files.
+        // Collect all `traced_modules`, direct sources of `ChunkingType::Traced` edges, AND the
+        // entire transitive subgraph reachable from `traced_modules` and `ChunkingType::Traced`
+        // targets so NFT/traced modules and edges are preserved intact without dropping traced
+        // files.
         let mut traced_roots: FxHashSet<ResolvedVc<Box<dyn Module>>> = FxHashSet::default();
+        let mut traced_bfs: std::collections::VecDeque<ResolvedVc<Box<dyn Module>>> =
+            std::collections::VecDeque::new();
         for g in &graph_ref.graphs {
-            traced_roots.extend(g.entries.traced_modules.iter().copied());
+            for &m in &g.entries.traced_modules {
+                if traced_roots.insert(m) {
+                    traced_bfs.push_back(m);
+                }
+            }
             for edge in g.graph.edge_references() {
                 if matches!(edge.weight().chunking_type, ChunkingType::Traced { .. }) {
                     traced_roots.insert(g.graph[edge.source()].module());
-                    traced_roots.insert(g.graph[edge.target()].module());
+                    let target = g.graph[edge.target()].module();
+                    if traced_roots.insert(target) {
+                        traced_bfs.push_back(target);
+                    }
+                }
+            }
+        }
+        while let Some(m) = traced_bfs.pop_front() {
+            if let Ok(entry_idx) = graph_ref.get_entry(m) {
+                for (_, target_idx) in
+                    graph_ref.iter_graphs_neighbors_rev(entry_idx, Direction::Outgoing, true, true)
+                {
+                    if let Ok(target_node) = graph_ref.get_node(target_idx) {
+                        let target_mod = target_node.module();
+                        if traced_roots.insert(target_mod) {
+                            traced_bfs.push_back(target_mod);
+                        }
+                    }
                 }
             }
         }
 
         let t_start = std::time::Instant::now();
         let (
+            unused_references,
             used_exports_map,
             export_circuit_breakers,
             partial_namespace_modules,
             side_effect_free_modules,
             async_module_info,
         ) = futures::try_join!(
+            binding_usage.unused_references.into_future(),
             binding_usage.used_exports.into_future(),
             binding_usage.export_circuit_breakers.into_future(),
             binding_usage.partial_namespace_modules.into_future(),
@@ -509,9 +544,6 @@ async fn compute_split_module_graph(
                 graph_ref.iter_graphs_neighbors_rev(entry_idx, Direction::Outgoing, false, false)
             {
                 let ref_data = graph_ref.get_edge(edge_idx)?.clone();
-                if matches!(ref_data.chunking_type, ChunkingType::Traced { .. }) {
-                    continue;
-                }
                 let target_mod = graph_ref.get_node(target_idx)?.module();
                 forward_edges.push((target_mod, ref_data));
             }
@@ -596,8 +628,22 @@ async fn compute_split_module_graph(
             module: ResolvedVc<Box<dyn Module>>,
             splittable: ResolvedVc<Box<dyn SplittableModule>>,
             export_demand: FxHashMap<RcStr, Bitset>,
+            all_demand: Bitset,
             total_demand: Bitset,
         }
+
+        let is_merged_chunking_type = |ct: &ChunkingType| {
+            matches!(
+                ct,
+                ChunkingType::Isolated {
+                    merge_tag: Some(_),
+                    ..
+                } | ChunkingType::Shared {
+                    merge_tag: Some(_),
+                    ..
+                }
+            )
+        };
 
         for wave in &waves {
             let mut wave_singletons: Vec<usize> = Vec::new();
@@ -606,35 +652,68 @@ async fn compute_split_module_graph(
             for &scc_idx in wave {
                 let scc = &sccs[scc_idx];
                 if scc.len() > 1 {
-                    // Propagate ONLY parallel edges within the cycle until fixed point so
-                    // `IsolatedMerged`/`SharedMerged` edges cannot create unbounded nested parent
-                    // chunk-group IDs.
                     let scc_set: FxHashSet<usize> = scc.iter().copied().collect();
-                    let mut changed = true;
-                    while changed {
-                        changed = false;
-                        for &u in scc {
-                            let parent_groups = node_groups[u].clone();
-                            for (v, ref_data) in &out_edges[u] {
-                                if scc_set.contains(v) && ref_data.chunking_type.is_parallel() {
-                                    changed |= propagate_edge_groups(
-                                        &parent_groups,
-                                        ref_data,
-                                        node_to_module[*v],
-                                        &mut chunk_groups,
-                                        &mut node_groups[*v],
-                                    );
+                    // Phase 1: Propagate all non-merged intra-SCC edges (`Parallel`, `PerEntry`,
+                    // `Async`, `Isolated(None)`, `Worker`, `Shared(None)`, `Emitted`) to fixed
+                    // point. Every key added is drawn from a finite set so this always terminates.
+                    let propagate_non_merged_fixed_point =
+                        |chunk_groups: &mut FxIndexSet<ChunkGroupKey>,
+                         node_groups: &mut [Bitset]| {
+                            let mut changed = true;
+                            while changed {
+                                changed = false;
+                                for &u in scc {
+                                    let parent_groups = node_groups[u].clone();
+                                    for (v, ref_data) in &out_edges[u] {
+                                        if scc_set.contains(v)
+                                            && !is_merged_chunking_type(&ref_data.chunking_type)
+                                        {
+                                            changed |= propagate_edge_groups(
+                                                &parent_groups,
+                                                ref_data,
+                                                node_to_module[*v],
+                                                chunk_groups,
+                                                &mut node_groups[*v],
+                                            );
+                                        }
+                                    }
                                 }
+                            }
+                        };
+
+                    propagate_non_merged_fixed_point(&mut chunk_groups, &mut node_groups);
+
+                    // Phase 2: Propagate merged intra-SCC edges (`IsolatedMerged` / `SharedMerged`)
+                    // at most once so cyclic merged edges cannot nest parent IDs unboundedly. If
+                    // any changed, re-run Phase 1 so the new groups reach every node in the SCC.
+                    let mut merged_changed = false;
+                    let scc_snapshots: Vec<(usize, Bitset)> =
+                        scc.iter().map(|&u| (u, node_groups[u].clone())).collect();
+                    for (u, parent_groups) in scc_snapshots {
+                        for (v, ref_data) in &out_edges[u] {
+                            if scc_set.contains(v)
+                                && is_merged_chunking_type(&ref_data.chunking_type)
+                            {
+                                merged_changed |= propagate_edge_groups(
+                                    &parent_groups,
+                                    ref_data,
+                                    node_to_module[*v],
+                                    &mut chunk_groups,
+                                    &mut node_groups[*v],
+                                );
                             }
                         }
                     }
-                    // Propagate non-parallel intra-SCC edges once, plus all outgoing edges leaving
-                    // the SCC.
+                    if merged_changed {
+                        propagate_non_merged_fixed_point(&mut chunk_groups, &mut node_groups);
+                    }
+
+                    // Phase 3: Now that every node in the SCC has its converged bitset, propagate
+                    // all outgoing edges leaving the SCC.
                     for &u in scc {
                         let parent_groups = node_groups[u].clone();
                         for (v, ref_data) in &out_edges[u] {
-                            let in_scc = scc_set.contains(v);
-                            if !in_scc || !ref_data.chunking_type.is_parallel() {
+                            if !scc_set.contains(v) {
                                 propagate_edge_groups(
                                     &parent_groups,
                                     ref_data,
@@ -653,32 +732,38 @@ async fn compute_split_module_graph(
                 let module = node_to_module[u];
 
                 // Pure in-memory pre-filters before any async turbo-task calls.
+                let has_splittable_usage = match used_exports_map.get(&module) {
+                    Some(ModuleExportUsageInfo::Exports(names)) => names.len() >= 2,
+                    Some(ModuleExportUsageInfo::All) => true,
+                    _ => false,
+                };
                 if !is_root[u]
                     && !has_self_edge[u]
                     && !traced_roots.contains(&module)
                     && node_groups[u].count_ones() >= 2
                     && !export_circuit_breakers.contains(&module)
-                    && !partial_namespace_modules.contains(&module)
                     && !async_module_info.contains(&module)
-                    && let Some(ModuleExportUsageInfo::Exports(used_export_names)) =
-                        used_exports_map.get(&module)
-                    && used_export_names.len() >= 2
+                    && has_splittable_usage
                     && let Some(splittable) =
                         ResolvedVc::try_sidecast::<Box<dyn SplittableModule>>(module)
                     && !in_edges[u].is_empty()
                     && in_edges[u].iter().all(|(_, r)| {
                         r.chunking_type.is_parallel()
                             && match r.binding_usage.export {
-                                ExportUsage::Named(_) => true,
+                                ExportUsage::Named(_)
+                                | ExportUsage::All
+                                | ExportUsage::PartialNamespaceObject(_)
+                                | ExportUsage::Passthrough { .. } => true,
                                 ExportUsage::Evaluation => !r.binding_usage.required,
-                                _ => false,
                             }
                     })
                 {
-                    // Compute per-export and evaluation chunk-group demand from incoming edges
-                    // BEFORE awaiting `supports_split_module_redirect` or `declaration_graph`.
+                    // Compute per-export, namespace (`All`), and evaluation chunk-group demand from
+                    // incoming edges BEFORE awaiting `supports_split_module_redirect` or
+                    // `declaration_graph`.
                     let mut export_demand: FxHashMap<RcStr, Bitset> = FxHashMap::default();
                     let mut eval_demand = Bitset::new();
+                    let mut all_demand = Bitset::new();
                     let mut total_demand = Bitset::new();
 
                     for (parent, ref_data) in &in_edges[u] {
@@ -698,22 +783,34 @@ async fn compute_split_module_graph(
                             ExportUsage::Evaluation => {
                                 eval_demand |= &edge_bs;
                             }
-                            _ => {}
+                            ExportUsage::All
+                            | ExportUsage::PartialNamespaceObject(_)
+                            | ExportUsage::Passthrough { .. } => {
+                                all_demand |= &edge_bs;
+                            }
                         }
                     }
 
                     // Only proceed if live exports (or evaluation vs exports) actually have >= 2
                     // distinct non-empty chunk-group bitsets!
                     let has_distinct_demands = {
-                        let mut first: Option<&Bitset> = None;
+                        let has_all = !bitset_is_empty(&all_demand);
+                        let mut first: Option<Bitset> = has_all.then(|| all_demand.clone());
                         let mut distinct = false;
                         for bs in export_demand.values() {
                             if bitset_is_empty(bs) {
                                 continue;
                             }
-                            match first {
-                                None => first = Some(bs),
-                                Some(f) if f != bs => {
+                            let eff = if has_all {
+                                let mut e = bs.clone();
+                                e |= &all_demand;
+                                e
+                            } else {
+                                bs.clone()
+                            };
+                            match &first {
+                                None => first = Some(eff),
+                                Some(f) if f != &eff => {
                                     distinct = true;
                                     break;
                                 }
@@ -722,7 +819,7 @@ async fn compute_split_module_graph(
                         }
                         if !distinct
                             && !bitset_is_empty(&eval_demand)
-                            && let Some(f) = first
+                            && let Some(f) = &first
                             && f != &total_demand
                         {
                             distinct = true;
@@ -736,6 +833,7 @@ async fn compute_split_module_graph(
                             module,
                             splittable,
                             export_demand,
+                            all_demand,
                             total_demand,
                         });
                     }
@@ -799,6 +897,7 @@ async fn compute_split_module_graph(
                         let out = &out_edges[cand.u];
                         let node_to_module_ref = &node_to_module;
                         let sef_ref = &side_effect_free_modules;
+                        let unused_ref = &unused_references;
                         async move {
                             let decl_graph = decl_graph_vc.await?;
                             try_partition_and_split(
@@ -807,7 +906,9 @@ async fn compute_split_module_graph(
                                 out,
                                 node_to_module_ref,
                                 sef_ref,
+                                unused_ref,
                                 &cand.export_demand,
+                                &cand.all_demand,
                                 &cand.total_demand,
                             )
                             .await
@@ -887,8 +988,13 @@ async fn compute_split_module_graph(
         }
 
         // Step 4: Rewrite `SingleModuleGraph` layers and `BindingUsageInfo`.
-        let (rewritten_graphs, rewritten_binding_usage) =
-            rewrite_graphs_and_binding_usage(&graph_ref, &binding_usage, &splits).await?;
+        let (rewritten_graphs, rewritten_binding_usage) = rewrite_graphs_and_binding_usage(
+            &graph_ref,
+            &binding_usage,
+            &partial_namespace_modules,
+            &splits,
+        )
+        .await?;
         if *PRINT_SPLIT_STATS {
             let t_total = t_start.elapsed();
             eprintln!(
@@ -908,13 +1014,19 @@ async fn compute_split_module_graph(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn try_partition_and_split(
     splittable: ResolvedVc<Box<dyn SplittableModule>>,
     decl_graph: &DeclarationGraph,
     out_edges: &[(usize, RefData)],
     node_to_module: &[ResolvedVc<Box<dyn Module>>],
     side_effect_free_modules: &FxHashSet<ResolvedVc<Box<dyn Module>>>,
+    unused_references: &FxHashMap<
+        ResolvedVc<Box<dyn ModuleReference>>,
+        FxHashSet<ResolvedVc<Box<dyn Module>>>,
+    >,
     export_demand: &FxHashMap<RcStr, Bitset>,
+    all_demand: &Bitset,
     total_demand: &Bitset,
 ) -> Result<Option<SplitRecord>> {
     let decl_count = decl_graph.decl_count as usize;
@@ -941,6 +1053,8 @@ async fn try_partition_and_split(
             .iter()
             .map(|(r, u)| (*r, u))
             .collect();
+    let out_edge_refs: FxHashSet<ResolvedVc<Box<dyn ModuleReference>>> =
+        out_edges.iter().map(|(_, r)| r.reference).collect();
 
     // Determine whether this module requires an initialization part. Check `ref_users_map` FIRST
     // so localized `require('./plugin')` / `import('./polyfill')` calls inside specific
@@ -959,6 +1073,19 @@ async fn try_partition_and_split(
                     has_init_external_edge = true;
                     break;
                 }
+            }
+        }
+    }
+    // Also account for non-graph references (`External`, `Unresolvable`, etc.) recorded as
+    // `Initialization` in `decl_graph.reference_users` that produced no `SingleModuleGraph` edges.
+    if !has_init_external_edge {
+        for (r, users) in &decl_graph.reference_users {
+            if !out_edge_refs.contains(r)
+                && !unused_references.contains_key(r)
+                && matches!(users, ImportDeclUsers::Initialization)
+            {
+                has_init_external_edge = true;
+                break;
             }
         }
     }
@@ -985,6 +1112,26 @@ async fn try_partition_and_split(
         };
         if changed {
             queue.push(d);
+        }
+    }
+
+    let needs_all_facade = !bitset_is_empty(all_demand);
+    if needs_all_facade {
+        for &d in export_to_decl.values() {
+            let d = d as usize;
+            if d >= decl_count {
+                return Ok(None);
+            }
+            let changed = match &mut decl_roots[d] {
+                Some(existing) => existing.union_with(all_demand),
+                slot @ None => {
+                    *slot = Some(all_demand.clone());
+                    true
+                }
+            };
+            if changed {
+                queue.push(d);
+            }
         }
     }
 
@@ -1057,7 +1204,7 @@ async fn try_partition_and_split(
     }
 
     for (name, &d) in &export_to_decl {
-        if export_demand.contains_key(*name)
+        if (needs_all_facade || export_demand.contains_key(*name))
             && let Some(bs) = &decl_roots[d as usize]
             && !bitset_is_empty(bs)
         {
@@ -1166,6 +1313,33 @@ async fn try_partition_and_split(
         }
     }
 
+    // Also distribute non-graph references (`External`, `Empty`, `Ignore`, `Unresolvable`) that
+    // produced no `SingleModuleGraph` edges so split parts still run their code generation and
+    // rewrite their ESM bindings.
+    for (r, users) in &decl_graph.reference_users {
+        if out_edge_refs.contains(r) || unused_references.contains_key(r) {
+            continue;
+        }
+        match users {
+            ImportDeclUsers::Decls(users) => {
+                for &d in users {
+                    if let Some(owner) = decl_owner.get(d as usize).copied().flatten()
+                        && part_ext_refs_set[owner].insert(*r)
+                    {
+                        part_ext_refs_vec[owner].push(*r);
+                    }
+                }
+            }
+            ImportDeclUsers::Initialization => {
+                let init_idx = init_partition_idx
+                    .context("expected init partition for non-graph init reference")?;
+                if part_ext_refs_set[init_idx].insert(*r) {
+                    part_ext_refs_vec[init_idx].push(*r);
+                }
+            }
+        }
+    }
+
     // Build `SplitPartitionSpec`s and materialize parts.
     let mut specs = Vec::with_capacity(part_count);
     let mut part_demands = Vec::with_capacity(part_count);
@@ -1200,10 +1374,12 @@ async fn try_partition_and_split(
     }
 
     let split_parts = splittable
-        .split_module(SplitPartitionSpecs(specs.clone()).cell())
+        .split_module(specs.clone(), needs_all_facade)
         .await?;
 
-    if split_parts.parts.len() != part_count {
+    if split_parts.parts.len() != part_count
+        || (needs_all_facade && split_parts.all_facade.is_none())
+    {
         return Ok(None);
     }
 
@@ -1225,6 +1401,7 @@ async fn try_partition_and_split(
 
     Ok(Some(SplitRecord {
         parts: split_parts.parts.clone(),
+        all_part: split_parts.all_facade.clone(),
         part_demands,
         ref_to_parts,
         init_part,
@@ -1246,15 +1423,16 @@ fn resolve_edge_target(
     match export_usage {
         ExportUsage::Named(name) => record.export_parts.get(name).copied(),
         ExportUsage::Evaluation => record.init_part,
-        // Live reachable edges to a split module are guaranteed to be `Named` or `Evaluation`;
-        // any other edge (e.g. from an unreachable dead module) targeting a split module is dead.
-        _ => None,
+        ExportUsage::All
+        | ExportUsage::PartialNamespaceObject(_)
+        | ExportUsage::Passthrough { .. } => record.all_part.as_ref().map(|p| p.module),
     }
 }
 
 async fn rewrite_graphs_and_binding_usage(
     graph_ref: &ModuleGraph,
     binding_usage: &BindingUsageInfo,
+    orig_partial_ns_modules: &FxHashSet<ResolvedVc<Box<dyn Module>>>,
     splits: &FxHashMap<ResolvedVc<Box<dyn Module>>, SplitRecord>,
 ) -> Result<(
     Vec<Option<ResolvedVc<SingleModuleGraph>>>,
@@ -1267,9 +1445,15 @@ async fn rewrite_graphs_and_binding_usage(
     // Pre-resolve column metadata for all newly materialized split parts in parallel.
     let all_new_parts: Vec<ResolvedVc<Box<dyn Module>>> = splits
         .values()
-        .flat_map(|r| r.parts.iter().map(|p| p.module))
+        .flat_map(|r| {
+            r.parts
+                .iter()
+                .map(|p| p.module)
+                .chain(r.all_part.iter().map(|p| p.module))
+        })
         .collect();
 
+    let false_vc = Vc::<bool>::default().to_resolved().await?;
     let resolved_meta = all_new_parts
         .iter()
         .map(async |&part| {
@@ -1291,7 +1475,7 @@ async fn rewrite_graphs_and_binding_usage(
                 {
                     mergeable.is_mergeable().to_resolved().await?
                 } else {
-                    ResolvedVc::cell(false)
+                    false_vc
                 };
                 Some(m)
             } else {
@@ -1377,7 +1561,7 @@ async fn rewrite_graphs_and_binding_usage(
             };
 
             if let Some(record) = splits.get(&module) {
-                for part_out in &record.parts {
+                for part_out in record.parts.iter().chain(record.all_part.iter()) {
                     let part = part_out.module;
                     let idx = new_di.add_node(SingleModuleGraphNode::Module(part));
                     modules.insert(part, idx);
@@ -1493,6 +1677,11 @@ async fn rewrite_graphs_and_binding_usage(
                         pending_edges.push((part_out.module, new_target, ref_data, false));
                     }
                 }
+                if let Some(all_out) = &record.all_part {
+                    for (ref_data, provider) in &all_out.part_edges {
+                        pending_edges.push((all_out.module, *provider, ref_data.clone(), false));
+                    }
+                }
             } else {
                 for (orig_target, ref_data, is_unused) in forward_edges {
                     if is_unused {
@@ -1529,8 +1718,14 @@ async fn rewrite_graphs_and_binding_usage(
         }
 
         for (src, dst, ref_data, is_unused) in pending_edges {
-            let src_idx = modules[&src];
-            let dst_idx = modules[&dst];
+            let src_idx = modules
+                .get(&src)
+                .copied()
+                .context("missing source module in rewritten split graph")?;
+            let dst_idx = modules
+                .get(&dst)
+                .copied()
+                .context("missing target module in rewritten split graph")?;
             let edge_idx = new_di.add_edge(src_idx, dst_idx, ref_data);
             if is_unused {
                 new_unused_edges.insert(GraphEdgeIndex {
@@ -1566,6 +1761,7 @@ async fn rewrite_graphs_and_binding_usage(
         None => FxHashMap::default(),
     };
 
+    let mut partial_ns_updated: Option<FxHashSet<ResolvedVc<Box<dyn Module>>>> = None;
     for (&orig_module, record) in splits {
         for part_out in &record.parts {
             let usage = if part_out.used_exports.is_empty() {
@@ -1575,21 +1771,36 @@ async fn rewrite_graphs_and_binding_usage(
             };
             used_exports.insert(part_out.module, usage);
         }
+        if let Some(all_out) = &record.all_part {
+            used_exports.insert(all_out.module, ModuleExportUsageInfo::All);
+        }
+        if orig_partial_ns_modules.contains(&orig_module) {
+            let set = partial_ns_updated.get_or_insert_with(|| orig_partial_ns_modules.clone());
+            for part_out in record.parts.iter().chain(record.all_part.iter()) {
+                set.insert(part_out.module);
+            }
+        }
         split_redirects.insert(
             orig_module,
             SplitModuleRedirect {
                 init_part: record.init_part,
+                all_part: record.all_part.as_ref().map(|p| p.module),
                 export_parts: record.export_parts.clone(),
             },
         );
     }
+
+    let partial_namespace_modules = match partial_ns_updated {
+        Some(updated) => ResolvedVc::cell(updated),
+        None => binding_usage.partial_namespace_modules,
+    };
 
     let new_binding_usage = BindingUsageInfo {
         unused_references: binding_usage.unused_references,
         unused_references_edges: ResolvedVc::cell(new_unused_edges),
         used_exports: ResolvedVc::cell(used_exports),
         export_circuit_breakers: binding_usage.export_circuit_breakers,
-        partial_namespace_modules: binding_usage.partial_namespace_modules,
+        partial_namespace_modules,
         split_redirects: Some(ResolvedVc::cell(split_redirects)),
     }
     .cell_from_split()

@@ -323,6 +323,45 @@ impl ValueToString for WorkerAssetReference {
     }
 }
 
+impl WorkerAssetReference {
+    pub fn with_helper_reference(
+        self,
+        helper_reference: Option<ResolvedVc<Box<dyn ModuleReference>>>,
+    ) -> WorkerAssetReferenceWithHelper {
+        WorkerAssetReferenceWithHelper {
+            reference: self,
+            helper_reference,
+        }
+    }
+}
+
+pub struct WorkerAssetReferenceWithHelper {
+    reference: WorkerAssetReference,
+    helper_reference: Option<ResolvedVc<Box<dyn ModuleReference>>>,
+}
+
+impl IntoCodeGenReference for WorkerAssetReferenceWithHelper {
+    fn into_reference(self) -> ResolvedVc<Box<dyn ModuleReference>> {
+        self.reference.into_reference()
+    }
+
+    fn into_code_gen_reference(
+        self,
+        _trie: &AstPathTrieBuilder,
+        path: AstPathId,
+    ) -> (ResolvedVc<Box<dyn ModuleReference>>, CodeGen) {
+        let reference = self.reference.resolved_cell();
+        (
+            ResolvedVc::upcast(reference),
+            CodeGen::WorkerAssetReferenceCodeGen(WorkerAssetReferenceCodeGen {
+                reference,
+                helper_reference: self.helper_reference,
+                path,
+            }),
+        )
+    }
+}
+
 impl IntoCodeGenReference for WorkerAssetReference {
     fn into_reference(self) -> ResolvedVc<Box<dyn ModuleReference>> {
         ResolvedVc::upcast(self.resolved_cell())
@@ -336,7 +375,11 @@ impl IntoCodeGenReference for WorkerAssetReference {
         let reference = self.resolved_cell();
         (
             ResolvedVc::upcast(reference),
-            CodeGen::WorkerAssetReferenceCodeGen(WorkerAssetReferenceCodeGen { reference, path }),
+            CodeGen::WorkerAssetReferenceCodeGen(WorkerAssetReferenceCodeGen {
+                reference,
+                helper_reference: None,
+                path,
+            }),
         )
     }
 }
@@ -344,6 +387,7 @@ impl IntoCodeGenReference for WorkerAssetReference {
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub struct WorkerAssetReferenceCodeGen {
     pub(crate) reference: ResolvedVc<WorkerAssetReference>,
+    pub(crate) helper_reference: Option<ResolvedVc<Box<dyn ModuleReference>>>,
     pub(crate) path: AstPathId,
 }
 

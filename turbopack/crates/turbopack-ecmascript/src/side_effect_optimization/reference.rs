@@ -181,13 +181,24 @@ impl EcmascriptModulePartReference {
         {
             return Ok(CodeGeneration::empty());
         }
-        let split_export = match &this.export_usage {
-            ExportUsage::Named(export) => Some(export.clone()),
-            _ => None,
+        let lookup = match &this.export_usage {
+            ExportUsage::Named(export) => {
+                turbopack_core::module_graph::binding_usage_info::SplitTargetLookup::Named(
+                    export.as_str(),
+                )
+            }
+            ExportUsage::Evaluation => {
+                turbopack_core::module_graph::binding_usage_info::SplitTargetLookup::Evaluation
+            }
+            ExportUsage::All
+            | ExportUsage::PartialNamespaceObject(_)
+            | ExportUsage::Passthrough { .. } => {
+                turbopack_core::module_graph::binding_usage_info::SplitTargetLookup::All
+            }
         };
         let referenced_asset = ReferencedAsset::from_resolve_result(self.resolve_reference())
             .await?
-            .resolve_split(chunking_context, split_export)
+            .resolve_split(chunking_context, lookup)
             .await?;
 
         if matches!(referenced_asset, ReferencedAsset::None) {

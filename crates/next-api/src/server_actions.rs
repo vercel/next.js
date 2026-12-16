@@ -80,6 +80,7 @@ pub(crate) async fn create_server_actions_manifest(
     runtime: NextRuntime,
     rsc_asset_context: Vc<Box<dyn AssetContext>>,
     module_graph: Vc<ModuleGraph>,
+    unsplit_module_graph: Vc<ModuleGraph>,
     chunking_context: Vc<Box<dyn ChunkingContext>>,
 ) -> Result<Vc<ServerActionsManifest>> {
     let project_path = project.project_path().owned().await?;
@@ -98,6 +99,7 @@ pub(crate) async fn create_server_actions_manifest(
             actions,
             chunk_item,
             module_graph,
+            unsplit_module_graph,
             chunking_context,
             project,
         )
@@ -181,6 +183,7 @@ struct ServerActionManifestAsset {
     actions: ResolvedVc<AllActions>,
     chunk_item: ResolvedVc<Box<dyn ChunkItem>>,
     module_graph: ResolvedVc<ModuleGraph>,
+    unsplit_module_graph: ResolvedVc<ModuleGraph>,
     chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
     project: ResolvedVc<Project>,
 }
@@ -195,6 +198,7 @@ impl ServerActionManifestAsset {
         actions: ResolvedVc<AllActions>,
         chunk_item: ResolvedVc<Box<dyn ChunkItem>>,
         module_graph: ResolvedVc<ModuleGraph>,
+        unsplit_module_graph: ResolvedVc<ModuleGraph>,
         chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
         project: ResolvedVc<Project>,
     ) -> Vc<Self> {
@@ -205,6 +209,7 @@ impl ServerActionManifestAsset {
             actions,
             chunk_item,
             module_graph,
+            unsplit_module_graph,
             chunking_context,
             project,
         }
@@ -306,7 +311,7 @@ impl Asset for ServerActionManifestAsset {
                         == ServerReferenceType::UseCache
                 {
                     let data = compute_subtree_content_hash(
-                        *self.module_graph,
+                        *self.unsplit_module_graph,
                         **module,
                         *chunking_context_for_content_hash,
                         hash_salt,
@@ -328,7 +333,7 @@ impl Asset for ServerActionManifestAsset {
                 {
                     Some(
                         collect_root_param_dependencies_from_graph(
-                            *self.module_graph,
+                            *self.unsplit_module_graph,
                             **module,
                             modules_to_ignore
                                 .expect("cache metadata collection requires module exclusions"),

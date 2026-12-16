@@ -30,7 +30,7 @@ use crate::{
     code_gen::{CodeGen, CodeGens},
     magic_identifier::MAGIC_IDENTIFIER_DEFAULT_EXPORT_ATOM,
     parse::ParseResult,
-    references::esm::EsmExport,
+    references::esm::{EsmExport, base::ReferencedAsset},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -346,8 +346,10 @@ fn is_pure_expr(
         Expr::Ident(id) => {
             let ident_id = id.to_id();
             if eval_context.imports.get_binding(&ident_id).is_some() {
-                *eager_import_read = true;
-                true
+                // Unannotated eager top-level reads of imported live bindings can observe
+                // cross-module mutations (e.g. across sibling imports or `import()`) if deferred
+                // to a later split part, so keep them in initialization.
+                false
             } else if let Some(&u) = binding_to_unit.get(&ident_id) {
                 // Earlier local declarations and hoisted `function` declarations are initialized
                 // (no TDZ). Record as an eager top-level read so Pass 4 demotes this unit to
@@ -402,8 +404,7 @@ fn is_pure_expr(
                 Prop::Shorthand(ident) => {
                     let ident_id = ident.to_id();
                     if eval_context.imports.get_binding(&ident_id).is_some() {
-                        *eager_import_read = true;
-                        true
+                        false
                     } else if let Some(&u) = binding_to_unit.get(&ident_id)
                         && (u < current_unit
                             || is_hoisted_fn.get(u as usize).copied().unwrap_or(false))
@@ -538,7 +539,24 @@ fn is_pure_callee(
                 } else {
                     false
                 }
-            } else if id.ctxt == unresolved_ctxt {
+            } else if id.ctxt == unresolved_ctxt
+                && matches!(
+                    id.sym.as_str(),
+                    "Object"
+                        | "Symbol"
+                        | "Array"
+                        | "Math"
+                        | "Number"
+                        | "String"
+                        | "Boolean"
+                        | "BigInt"
+                        | "Map"
+                        | "Set"
+                        | "WeakMap"
+                        | "WeakSet"
+                        | "RegExp"
+                )
+            {
                 *eager_import_read = true;
                 true
             } else {
@@ -909,16 +927,24 @@ impl Visit for NestedVarCollector {
     }
 }
 
-fn has_server_action_comment(span: Span, comments: &dyn Comments) -> bool {
-    let check = |c: &swc_core::common::comments::Comment| {
-        c.text.contains("__next_internal_action_entry_do_not_use__")
-    };
+fn has_no_split_comment(span: Span, comments: &dyn Comments) -> bool {
+    let check = |c: &swc_core::common::comments::Comment| c.text.contains("turbopack: no-split");
     comments
         .get_leading(span.lo)
         .is_some_and(|cs| cs.iter().any(check))
         || comments
             .get_trailing(span.hi)
             .is_some_and(|cs| cs.iter().any(check))
+}
+
+fn is_splittable_directive(value: &str) -> bool {
+    matches!(
+        value,
+        "use strict"
+            | "use turbopack: no side effects"
+            | "use turbopack no side effects"
+            | "use turbopack: constants"
+    )
 }
 
 /// Build the declaration layout for `module`. Returns `None` if the module cannot be safely split.
@@ -928,37 +954,23 @@ pub(crate) fn build_declaration_layout(
     eval_context: &EvalContext,
     locals_only: bool,
 ) -> Option<ModuleDeclarationLayout> {
-    // Reject `"use server"` / `"use cache"` modules (both pre-transform directives and
-    // post-`next-custom-transforms` action markers / `$$RSC_SERVER_*` bindings).
-    if has_server_action_comment(module.span, comments) {
+    // Reject modules explicitly marked `/* turbopack: no-split */` or containing non-standard
+    // directives (including `"use turbopack: no split"` and framework directives).
+    if has_no_split_comment(module.span, comments) {
         return None;
     }
     for item in &module.body {
-        if has_server_action_comment(item.span(), comments) {
-            return None;
-        }
-        if is_directive(item)
-            && let ModuleItem::Stmt(Stmt::Expr(ExprStmt { expr, .. })) = item
-            && let Expr::Lit(Lit::Str(s)) = &**expr
-            && (s.value == "use server"
-                || s.value == "use server-entry"
-                || s.value == "use cache"
-                || s.value
-                    .as_str()
-                    .is_some_and(|v| v.starts_with("use cache:")))
-        {
+        if has_no_split_comment(item.span(), comments) {
             return None;
         }
     }
-    if eval_context
-        .imports
-        .exports_ids
-        .iter()
-        .any(|(name, (id, _))| {
-            name.starts_with("$$RSC_SERVER_") || id.0.starts_with("$$RSC_SERVER_")
-        })
-    {
-        return None;
+    for item in module.body.iter().take_while(|item| is_directive(item)) {
+        if let ModuleItem::Stmt(Stmt::Expr(ExprStmt { expr, .. })) = item
+            && let Expr::Lit(Lit::Str(s)) = &**expr
+            && !s.value.as_str().is_some_and(is_splittable_directive)
+        {
+            return None;
+        }
     }
 
     let unresolved_ctxt = SyntaxContext::empty().apply_mark(eval_context.unresolved_mark);
@@ -1536,13 +1548,32 @@ pub(crate) fn build_declaration_layout(
             }
             let u = u_idx as u32;
             let before_later_init = last_init_unit.is_some_and(|last| u < last);
-            let must_promote = (before_later_init && eager_import_reads[u_idx])
+            let mut must_promote = (before_later_init && eager_import_reads[u_idx])
                 || reads.iter().any(|&dep| {
                     let dep_unit = &units[dep as usize];
                     dep_unit.is_mutated
                         || attached_write_max[dep as usize].is_some_and(|w| w > u)
                         || (before_later_init && !dep_unit.is_primitive_const)
                 });
+            if !must_promote && !reads.is_empty() {
+                // Also walk transitive `dependencies` of eager local reads so closures/aliases
+                // referencing an object with a later attached write (`obj.k = 2`) are promoted
+                // even when `initialization` is otherwise empty.
+                let mut visited = FxHashSet::default();
+                let mut stack: Vec<u32> = reads.clone();
+                while let Some(d) = stack.pop() {
+                    if !visited.insert(d) {
+                        continue;
+                    }
+                    if attached_write_max[d as usize].is_some_and(|w| w > u) {
+                        must_promote = true;
+                        break;
+                    }
+                    for &dep in &dependencies[d as usize] {
+                        stack.push(dep);
+                    }
+                }
+            }
             if must_promote {
                 in_init[u_idx] = true;
                 initialization.push(u);
@@ -1558,6 +1589,7 @@ pub(crate) fn build_declaration_layout(
                 let mut always_impure = false;
                 let mut reads_import_or_non_primitive = false;
                 let mut max_attached_write: Option<u32> = None;
+                let mut max_non_hoisted_dep: Option<u32> = None;
                 while let Some(d) = stack.pop() {
                     if !visited.insert(d) {
                         continue;
@@ -1567,21 +1599,30 @@ pub(crate) fn build_declaration_layout(
                         always_impure = true;
                         break;
                     }
+                    if !is_hoisted_fn[d as usize] {
+                        max_non_hoisted_dep =
+                            Some(max_non_hoisted_dep.map_or(d, |prev| prev.max(d)));
+                    }
                     if let Some(w) = attached_write_max[d as usize] {
                         max_attached_write = Some(max_attached_write.map_or(w, |prev| prev.max(w)));
                     }
-                    if unit.reads_import || (d != callee && !unit.is_primitive_const) {
+                    if unit.reads_import || !unit.is_primitive_const {
                         reads_import_or_non_primitive = true;
                     }
                     for &dep in &dependencies[d as usize] {
                         stack.push(dep);
                     }
                 }
-                if always_impure || reads_import_or_non_primitive || max_attached_write.is_some() {
+                if always_impure
+                    || reads_import_or_non_primitive
+                    || max_attached_write.is_some()
+                    || max_non_hoisted_dep.is_some()
+                {
                     for &caller in callers {
                         if !in_init[caller as usize]
                             && (always_impure
                                 || max_attached_write.is_some_and(|w| w > caller)
+                                || max_non_hoisted_dep.is_some_and(|d| d > caller)
                                 || (reads_import_or_non_primitive
                                     && last_init_unit.is_some_and(|last| caller < last)))
                         {
@@ -1698,17 +1739,43 @@ pub(crate) async fn compute_ecmascript_declaration_graph(
     // Map outgoing `ModuleReference`s to the declaration units that use them via `CodeGens`
     // (`EsmBindings` + reference codegens) and `AstPathTrie`!
     let code_gens = analyze.code_generation.await?;
-    // Bail out on whole-module codegens that inspect all exports (`__webpack_exports_info__`) or
-    // HMR acceptance (`module.hot.accept`).
+    // Bail out on whole-module codegens that inspect all exports (`__webpack_exports_info__`),
+    // HMR acceptance (`module.hot.accept`), or shared per-module `import.meta` object identity.
     if code_gens.code_gens.iter().any(|cg| {
         matches!(
             cg,
-            CodeGen::ExportsInfoBinding(_) | CodeGen::ModuleHotReferenceCodeGen(_)
+            CodeGen::ExportsInfoBinding(_)
+                | CodeGen::ModuleHotReferenceCodeGen(_)
+                | CodeGen::ImportMetaBinding(_)
         )
     }) {
         return Ok(Vc::cell(None));
     }
-    let reference_users = compute_reference_users(&code_gens, &layout);
+    let mut reference_users = compute_reference_users(&code_gens, &layout);
+
+    // Side-effect-only non-graph ESM imports (e.g. `import 'node:fs'` or `import './missing'`
+    // resolving to `External` or `Unresolvable`) have no `EsmBindings` entry and produce no
+    // `SingleModuleGraph` `out_edges`. Record them as `Initialization` so `split_modules`
+    // preserves their code generation (`__turbopack_context__.x(...)` / `MODULE_NOT_FOUND` throw).
+    let seen_refs: FxHashSet<ResolvedVc<Box<dyn ModuleReference>>> =
+        reference_users.iter().map(|(r, _)| *r).collect();
+    let esm_refs = if locals_only {
+        analyze.esm_local_references.await?
+    } else {
+        analyze.esm_references.await?
+    };
+    for &esm_ref in esm_refs.iter() {
+        let trait_ref: ResolvedVc<Box<dyn ModuleReference>> = ResolvedVc::upcast(esm_ref);
+        if seen_refs.contains(&trait_ref) {
+            continue;
+        }
+        if matches!(
+            esm_ref.get_referenced_asset().await?,
+            ReferencedAsset::External(..) | ReferencedAsset::Unresolvable
+        ) {
+            reference_users.push((trait_ref, ImportDeclUsers::Initialization));
+        }
+    }
 
     Ok(Vc::cell(Some(
         DeclarationGraph {
@@ -1768,9 +1835,9 @@ fn compute_reference_users(
                 }
             }
             _ => {
-                if let Some((reference, path)) = cg.reference_and_ast_path() {
+                cg.for_each_reference_and_ast_path(|reference, path| {
                     record(reference, path);
-                }
+                });
             }
         }
     }

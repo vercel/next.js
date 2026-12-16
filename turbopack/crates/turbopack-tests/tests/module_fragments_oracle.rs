@@ -16,14 +16,18 @@ use turbopack::{
     global_module_ids::get_global_module_id_strategy,
     module_options::{EcmascriptOptionsContext, ModuleOptionsContext},
 };
+use turbopack_browser::BrowserChunkingContext;
 use turbopack_core::{
     asset::Asset,
-    chunk::{ChunkingConfig, ChunkingContext, availability_info::AvailabilityInfo},
+    chunk::{
+        ChunkingConfig, ChunkingContext, ChunkingContextExt, availability_info::AvailabilityInfo,
+    },
     compile_time_info::CompileTimeInfo,
     context::AssetContext,
-    environment::{Environment, ExecutionEnvironment, NodeJsEnvironment},
+    environment::{BrowserEnvironment, Environment, ExecutionEnvironment, NodeJsEnvironment},
     file_source::FileSource,
     ident::Layer,
+    module::Module,
     module_graph::{
         GraphEntries, ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
         binding_usage_info::compute_binding_usage_info,
@@ -32,6 +36,7 @@ use turbopack_core::{
     },
     output::{OutputAsset, OutputAssets, OutputAssetsWithReferenced},
     reference_type::ReferenceType,
+    resolve::options::{ImportMap, ImportMapping},
 };
 use turbopack_ecmascript::{chunk::EcmascriptChunkType, emit_options::EcmascriptEmitOptions};
 use turbopack_ecmascript_runtime::RuntimeType;
@@ -356,13 +361,19 @@ main().catch((e) => { console.error(e); process.exit(1); });
     Ok(())
 }
 
+#[turbo_tasks::value(serialization = "skip")]
+struct OracleAppResult {
+    entry: FileSystemPath,
+    split_count: usize,
+}
+
 #[turbo_tasks::function(operation, root)]
 async fn build_oracle_app(
     root_dir: RcStr,
     out_subdir: RcStr,
     module_fragments_enabled: bool,
     scope_hoisting: bool,
-) -> Result<Vc<FileSystemPath>> {
+) -> Result<Vc<OracleAppResult>> {
     let project_fs = DiskFileSystem::new(rcstr!("oracle"), Vc::cell(root_dir));
     let project_root = project_fs.root().owned().await?;
     let entry_path = project_root.join("index.js")?;
@@ -505,12 +516,22 @@ async fn build_oracle_app(
         path.write(content).as_side_effect().await?;
     }
 
-    Ok(entry_chunk.path())
+    let split_count = match binding_usage.connect().await?.split_redirects() {
+        Some(redirects) => redirects.await?.len(),
+        None => 0,
+    };
+
+    Ok(OracleAppResult {
+        entry: entry_chunk.path().owned().await?,
+        split_count,
+    }
+    .cell())
 }
 
 #[turbo_tasks::value(serialization = "skip")]
 struct OracleBuildOutput {
     entry: FileSystemPath,
+    split_count: usize,
     effects: Effects,
 }
 
@@ -527,10 +548,11 @@ async fn build_oracle_app_with_effects(
         module_fragments_enabled,
         scope_hoisting,
     );
-    let entry = op.read_strongly_consistent().await?;
+    let result = op.read_strongly_consistent().await?;
     let effects = take_effects(op).await?;
     Ok(OracleBuildOutput {
-        entry: (*entry).clone(),
+        entry: result.entry.clone(),
+        split_count: result.split_count,
         effects,
     }
     .cell())
@@ -541,14 +563,14 @@ async fn build_and_exec(
     out_subdir: &str,
     module_fragments_enabled: bool,
     scope_hoisting: bool,
-) -> Result<String> {
+) -> Result<(String, usize)> {
     let tt = TurboTasks::new(TurboTasksBackend::new(
         BackendOptions::default(),
         noop_backing_storage(),
     ));
     let root_str: RcStr = dir.to_string_lossy().into_owned().into();
     let out_sub: RcStr = out_subdir.into();
-    let entry_rel: FileSystemPath = tt
+    let (entry_rel, split_count): (FileSystemPath, usize) = tt
         .run_once(async move {
             let op = build_oracle_app_with_effects(
                 root_str,
@@ -557,7 +579,7 @@ async fn build_and_exec(
                 scope_hoisting,
             );
             let out = read_strongly_consistent_and_apply_effects(op, |o| &o.effects).await?;
-            Ok(out.entry.clone())
+            Ok((out.entry.clone(), out.split_count))
         })
         .await?;
 
@@ -574,7 +596,10 @@ async fn build_and_exec(
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    Ok(String::from_utf8(out.stdout)?.trim().to_string())
+    Ok((
+        String::from_utf8(out.stdout)?.trim().to_string(),
+        split_count,
+    ))
 }
 
 #[tokio::test]
@@ -591,7 +616,9 @@ async fn module_fragments_differential_oracle() -> Result<()> {
     let tmp_root = env::temp_dir().join(format!("turbopack-mf-oracle-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp_root);
     fs::create_dir_all(&tmp_root)?;
+    let tmp_root = fs::canonicalize(&tmp_root)?;
 
+    let mut total_splits = 0usize;
     for offset in 0..seeds {
         let seed = start_seed + offset as u64;
         let scope_hoisting = seed % 2 == 1;
@@ -599,12 +626,15 @@ async fn module_fragments_differential_oracle() -> Result<()> {
         fs::create_dir_all(&seed_dir)?;
         generate_graph(seed, &seed_dir)?;
 
-        let baseline = build_and_exec(&seed_dir, "out_base", false, scope_hoisting)
-            .await
-            .with_context(|| format!("baseline failed on seed {seed}"))?;
-        let fragments = build_and_exec(&seed_dir, "out_frag", true, scope_hoisting)
+        let (baseline, baseline_splits) =
+            build_and_exec(&seed_dir, "out_base", false, scope_hoisting)
+                .await
+                .with_context(|| format!("baseline failed on seed {seed}"))?;
+        assert_eq!(baseline_splits, 0);
+        let (fragments, frag_splits) = build_and_exec(&seed_dir, "out_frag", true, scope_hoisting)
             .await
             .with_context(|| format!("fragments failed on seed {seed}"))?;
+        total_splits += frag_splits;
 
         assert_eq!(
             fragments,
@@ -616,6 +646,242 @@ async fn module_fragments_differential_oracle() -> Result<()> {
         let _ = fs::remove_dir_all(&seed_dir);
     }
 
+    assert!(
+        total_splits > 0,
+        "expected module_fragments_differential_oracle to actually split at least one module"
+    );
+
     let _ = fs::remove_dir_all(&tmp_root);
+    Ok(())
+}
+
+#[turbo_tasks::value(serialization = "skip")]
+struct BrowserSplitResult {
+    split_count: usize,
+    chunks: Vec<(RcStr, RcStr)>,
+}
+
+#[turbo_tasks::function(operation, root)]
+async fn build_browser_split_app(root_dir: RcStr) -> Result<Vc<BrowserSplitResult>> {
+    let project_fs = DiskFileSystem::new(rcstr!("browser-split"), Vc::cell(root_dir));
+    let project_root = project_fs.root().owned().await?;
+    let entry_path = project_root.join("index.js")?;
+    let out_root = project_root.join("out")?;
+
+    let env = Environment::new(ExecutionEnvironment::Browser(
+        BrowserEnvironment {
+            dom: true,
+            web_worker: false,
+            service_worker: false,
+            browserslist_query: rcstr!("last 1 Chrome versions"),
+        }
+        .resolved_cell(),
+    ))
+    .to_resolved()
+    .await?;
+    let compile_time_info = CompileTimeInfo::builder(env).cell().await?;
+
+    let mut import_map = ImportMap::empty();
+    import_map.insert_exact_alias(rcstr!("empty-alias"), ImportMapping::Empty.resolved_cell());
+    import_map.insert_exact_alias(
+        rcstr!("ignore-alias"),
+        ImportMapping::Ignore.resolved_cell(),
+    );
+
+    let asset_context: Vc<Box<dyn AssetContext>> = Vc::upcast(ModuleAssetContext::new(
+        Default::default(),
+        compile_time_info,
+        ModuleOptionsContext {
+            ecmascript: EcmascriptOptionsContext {
+                enable_types: false,
+                ..Default::default()
+            },
+            follow_reexports: true,
+            module_fragments_enabled: true,
+            ..Default::default()
+        }
+        .cell(),
+        ResolveOptionsContext {
+            enable_node_modules: Some(project_root.clone()),
+            browser: true,
+            import_map: Some(import_map.resolved_cell()),
+            ..Default::default()
+        }
+        .cell(),
+        Layer::new(rcstr!("browser")),
+    ));
+
+    let entry_module = asset_context
+        .process(
+            Vc::upcast(FileSource::new(entry_path)),
+            ReferenceType::Entry(Default::default()),
+        )
+        .module()
+        .to_resolved()
+        .await?;
+
+    let entry_modules = vec![entry_module];
+    let single_graph = SingleModuleGraph::new_with_entries(
+        GraphEntries::from_chunk_groups(vec![ChunkGroupEntry::Entry {
+            modules: entry_modules.clone(),
+            heuristics: Default::default(),
+        }])
+        .resolved_cell(),
+        ModuleGraphOptions {
+            include_binding_usage: true,
+            include_side_effects: true,
+            include_mergeable: true,
+            include_ident_strings: true,
+            ..Default::default()
+        },
+    );
+
+    let base_graph = ModuleGraph::from_graphs(vec![single_graph], None);
+    let binding_usage = compute_binding_usage_info(base_graph, true, false);
+    let module_graph = ModuleGraph::from_graphs(vec![single_graph], Some(binding_usage));
+    let (split_graph, split_bu) =
+        split_module_graph(vec![single_graph], module_graph, binding_usage);
+    let module_graph = split_graph.connect();
+
+    let chunking_context: Vc<Box<dyn ChunkingContext>> = Vc::upcast(
+        BrowserChunkingContext::builder(
+            project_root.clone(),
+            out_root.clone(),
+            rcstr!("."),
+            out_root.clone(),
+            out_root.clone(),
+            out_root.clone(),
+            env,
+            RuntimeType::Production,
+        )
+        .module_merging(true)
+        .export_usage(Some(split_bu.connect().to_resolved().await?))
+        .unused_references(split_bu.connect().unused_references().to_resolved().await?)
+        .chunking_config(
+            Vc::<EcmascriptChunkType>::default().to_resolved().await?,
+            ChunkingConfig {
+                min_chunk_size: 0,
+                max_chunk_count_per_group: 40,
+                max_merge_chunk_size: 200_000,
+                ..Default::default()
+            },
+        )
+        .build(),
+    );
+
+    let all_assets = chunking_context
+        .evaluated_chunk_group_assets(
+            entry_module.ident(),
+            ChunkGroupKey::Entry(entry_modules),
+            module_graph,
+            OutputAssets::empty(),
+            AvailabilityInfo::root(),
+        )
+        .expand_all_assets()
+        .await?;
+
+    let mut chunks = Vec::new();
+    for asset in all_assets.iter() {
+        let path = asset.path().await?.path.clone();
+        if path.ends_with(".js")
+            && let Some(content) = asset.content().file_content().await?.as_content()
+        {
+            chunks.push((path, RcStr::from(content.content().to_str()?)));
+        }
+    }
+
+    let split_count = match split_bu.connect().await?.split_redirects() {
+        Some(redirects) => redirects.await?.len(),
+        None => 0,
+    };
+
+    Ok(BrowserSplitResult {
+        split_count,
+        chunks,
+    }
+    .cell())
+}
+
+#[tokio::test]
+async fn browser_module_fragments_empty_and_splitting() -> Result<()> {
+    let dir = env::temp_dir().join(format!("turbopack-mf-browser-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir)?;
+    let dir = fs::canonicalize(&dir)?;
+
+    fs::write(
+        dir.join("lib.js"),
+        r#"
+import emptyDefault from 'empty-alias'
+import * as emptyNs from 'empty-alias'
+import ignoredVal from 'ignore-alias'
+
+export function useEmptyA() {
+  return ['BROWSER_A_MARKER', emptyDefault, emptyNs, ignoredVal]
+}
+export function useOnlyB() {
+  return 'BROWSER_B_MARKER'
+}
+"#,
+    )?;
+    fs::write(
+        dir.join("route-a.js"),
+        "import { useEmptyA } from './lib'\nexport const runA = () => useEmptyA()\n",
+    )?;
+    fs::write(
+        dir.join("route-b.js"),
+        "import { useOnlyB } from './lib'\nexport const runB = () => useOnlyB()\n",
+    )?;
+    fs::write(
+        dir.join("index.js"),
+        "export const load = () => Promise.all([import('./route-a'), import('./route-b')])\n",
+    )?;
+
+    let tt = TurboTasks::new(TurboTasksBackend::new(
+        BackendOptions::default(),
+        noop_backing_storage(),
+    ));
+    let root_str: RcStr = dir.to_string_lossy().into_owned().into();
+    let result = tt
+        .run_once(async move {
+            let op = build_browser_split_app(root_str);
+            let out = op.read_strongly_consistent().await?;
+            Ok((out.split_count, out.chunks.clone()))
+        })
+        .await?;
+
+    let (split_count, chunks) = result;
+    assert!(
+        split_count >= 1,
+        "expected lib.js to split under BrowserChunkingContext"
+    );
+
+    let chunk_a = chunks
+        .iter()
+        .find(|(_, code)| code.contains("BROWSER_A_MARKER"))
+        .context("expected chunk containing BROWSER_A_MARKER")?;
+    assert!(
+        !chunk_a.1.contains("BROWSER_B_MARKER"),
+        "route-a chunk must not contain BROWSER_B_MARKER"
+    );
+    // `emptyDefault`, `emptyNs`, and `ignoredVal` must have been rewritten by EsmBindings
+    // (to `void 0` / `{}`), not left behind as unbound identifiers causing ReferenceErrors.
+    assert!(
+        !chunk_a.1.contains("emptyDefault"),
+        "emptyDefault binding was dropped instead of rewritten:\n{}",
+        chunk_a.1
+    );
+    assert!(
+        !chunk_a.1.contains("emptyNs"),
+        "emptyNs binding was dropped instead of rewritten:\n{}",
+        chunk_a.1
+    );
+    assert!(
+        !chunk_a.1.contains("ignoredVal"),
+        "ignoredVal binding was dropped instead of rewritten:\n{}",
+        chunk_a.1
+    );
+
+    let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

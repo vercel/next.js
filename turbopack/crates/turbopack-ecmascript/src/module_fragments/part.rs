@@ -11,7 +11,7 @@ use swc_core::{
     quote,
 };
 use turbo_frozenmap::FrozenMap;
-use turbo_rcstr::RcStr;
+use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{NonLocalValue, ResolvedVc, Vc};
 use turbopack_core::{
     chunk::{
@@ -22,29 +22,35 @@ use turbopack_core::{
     module::{Module, ModuleSideEffects},
     module_graph::{
         ModuleGraph, RefData,
-        split_modules::{SplitModuleParts, SplitPartOutput, SplitPartitionSpecs},
+        split_modules::{SplitModuleParts, SplitPartOutput, SplitPartitionSpec},
     },
     reference::{ModuleReference, ModuleReferences},
     resolve::{ExportUsage, ModulePart},
+    source_map::SourceMapGenerationOptions,
 };
 
 use crate::{
     AnalyzeEcmascriptModuleResult, EcmascriptAnalyzable, EcmascriptAnalyzableExt,
     EcmascriptModuleAsset, EcmascriptModuleContent, EcmascriptModuleContentOptions,
     EcmascriptParsable, EnvVarInfo, MergedEcmascriptModule, ScopeHoistingContext,
+    SpecifiedModuleType,
+    analyzer::imports::ExportRegistrationMode,
     chunk::{
         EcmascriptChunkItemContent, EcmascriptChunkPlaceable, EcmascriptExports,
         ecmascript_chunk_item,
     },
-    code_gen::{CodeGeneration, CodeGenerationHoistedStmt},
+    code_gen::{CodeGeneration, CodeGenerationHoistedStmt, CodeGens},
     export::Liveness,
     module_fragments::declaration_graph::{
         DeclLocation, build_declaration_layout, extract_binding_at_location,
     },
     parse::ParseResult,
-    references::esm::{
-        EsmAssetReference, EsmExport, EsmExports,
-        base::{ReferencedAsset, ReferencedAssetIdent},
+    references::{
+        async_module::{OptionAsyncModule, OptionAsyncModuleOptions},
+        esm::{
+            EsmAssetReference, EsmExport, EsmExports,
+            base::{EsmAssetReferences, ReferencedAsset, ReferencedAssetIdent},
+        },
     },
     side_effect_optimization::reference::EcmascriptModulePartReference,
 };
@@ -258,7 +264,7 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleSplitPart {
     ) -> Result<Vc<EcmascriptChunkItemContent>> {
         let content = self.module_content(chunking_context, async_module_info);
         // Split modules are never async.
-        let async_module_options = Vc::cell(None);
+        let async_module_options = OptionAsyncModuleOptions::none();
 
         Ok(EcmascriptChunkItemContent::new(
             content,
@@ -304,14 +310,207 @@ impl MergeableModule for EcmascriptModuleSplitPart {
 #[turbo_tasks::value_impl]
 impl EvaluatableAsset for EcmascriptModuleSplitPart {}
 
+/// Synthetic namespace re-export facade materialized when a split module has at least one
+/// incoming `ExportUsage::All` / `PartialNamespaceObject` / `Passthrough` edge.
+///
+/// Re-exports every public export from its owning [`EcmascriptModuleSplitPart`] (and evaluates
+/// the `init` part first if present), allowing escaping namespace consumers to keep working
+/// without disabling splitting for routes that only import specific named exports.
+#[turbo_tasks::value]
+#[derive(Clone, Debug, Hash)]
+pub struct EcmascriptModuleSplitAllFacade {
+    pub full_module: ResolvedVc<EcmascriptModuleAsset>,
+    pub locals_only: bool,
+    pub init_reference: Option<ResolvedVc<EcmascriptModulePartReference>>,
+    /// `(export_name, part_reference, liveness)` in deterministic export order.
+    pub export_references: Vec<(RcStr, ResolvedVc<EcmascriptModulePartReference>, Liveness)>,
+}
+
+#[turbo_tasks::value_impl]
+impl Module for EcmascriptModuleSplitAllFacade {
+    #[turbo_tasks::function]
+    async fn ident(&self) -> Result<Vc<AssetIdent>> {
+        let mut ident = self.full_module.ident().owned().await?;
+        if self.locals_only {
+            ident = ident.with_part(ModulePart::locals());
+        }
+        Ok(ident.with_modifier(rcstr!("fragment all")).into_vc())
+    }
+
+    #[turbo_tasks::function]
+    fn source(&self) -> Vc<turbopack_core::source::OptionSource> {
+        Vc::cell(None)
+    }
+
+    #[turbo_tasks::function]
+    fn is_self_async(&self) -> Vc<bool> {
+        Vc::default()
+    }
+
+    #[turbo_tasks::function]
+    fn references(&self) -> Vc<ModuleReferences> {
+        let mut refs: Vec<ResolvedVc<Box<dyn ModuleReference>>> = Vec::with_capacity(
+            self.export_references.len() + usize::from(self.init_reference.is_some()),
+        );
+        if let Some(init_ref) = self.init_reference {
+            refs.push(ResolvedVc::upcast(init_ref));
+        }
+        for (_, part_ref, _) in &self.export_references {
+            refs.push(ResolvedVc::upcast(*part_ref));
+        }
+        Vc::cell(refs)
+    }
+
+    #[turbo_tasks::function]
+    fn side_effects(&self) -> Vc<ModuleSideEffects> {
+        ModuleSideEffects::ModuleEvaluationIsSideEffectFree.cell()
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl EcmascriptAnalyzable for EcmascriptModuleSplitAllFacade {
+    #[turbo_tasks::function]
+    fn analyze(&self) -> Result<Vc<AnalyzeEcmascriptModuleResult>> {
+        bail!("EcmascriptModuleSplitAllFacade::analyze shouldn't be called");
+    }
+
+    #[turbo_tasks::function]
+    fn env_var_info(&self) -> Vc<EnvVarInfo> {
+        EnvVarInfo::empty()
+    }
+
+    #[turbo_tasks::function]
+    fn module_content_without_analysis(&self) -> Result<Vc<EcmascriptModuleContent>> {
+        bail!(
+            "EcmascriptModuleSplitAllFacade::module_content_without_analysis shouldn't be called"
+        );
+    }
+
+    #[turbo_tasks::function]
+    async fn module_content_options(
+        self: ResolvedVc<Self>,
+        chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
+        async_module_info: Option<ResolvedVc<AsyncModuleInfo>>,
+    ) -> Result<Vc<EcmascriptModuleContentOptions>> {
+        let this = self.await?;
+        let mut part_references = Vec::with_capacity(
+            this.export_references.len() + usize::from(this.init_reference.is_some()),
+        );
+        if let Some(init_ref) = this.init_reference {
+            part_references.push(init_ref);
+        }
+        for (_, part_ref, _) in &this.export_references {
+            part_references.push(*part_ref);
+        }
+
+        Ok(EcmascriptModuleContentOptions {
+            parsed: None,
+            module: ResolvedVc::upcast(self),
+            specified_module_type: SpecifiedModuleType::EcmaScript,
+            chunking_context,
+            references: self.references().to_resolved().await?,
+            part_references,
+            esm_references: EsmAssetReferences::empty().to_resolved().await?,
+            code_generation: CodeGens::empty().to_resolved().await?,
+            async_module: OptionAsyncModule::none().to_resolved().await?,
+            source_map_generation_options: SourceMapGenerationOptions::NONE,
+            original_source_map: None,
+            exports: self.get_exports().to_resolved().await?,
+            export_registration_mode: Some(ExportRegistrationMode::Reexport),
+            async_module_info,
+            split_part: None,
+        }
+        .cell())
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl EcmascriptChunkPlaceable for EcmascriptModuleSplitAllFacade {
+    #[turbo_tasks::function]
+    async fn get_exports(&self) -> Result<Vc<EcmascriptExports>> {
+        let mangle_export_names = self.full_module.await?.options.await?.mangle_export_names;
+        let exports: Vec<(RcStr, EsmExport)> = self
+            .export_references
+            .iter()
+            .map(|(name, part_ref, liveness)| {
+                (
+                    name.clone(),
+                    EsmExport::ImportedBinding(
+                        ResolvedVc::upcast(*part_ref),
+                        name.clone(),
+                        *liveness == Liveness::Mutable,
+                    ),
+                )
+            })
+            .collect();
+
+        let esm_exports = EsmExports {
+            exports: FrozenMap::from(exports),
+            star_exports: Vec::new(),
+            mangle_export_names,
+        }
+        .resolved_cell();
+
+        Ok(EcmascriptExports::EsmExports(esm_exports).cell())
+    }
+
+    #[turbo_tasks::function]
+    async fn chunk_item_content(
+        self: Vc<Self>,
+        chunking_context: Vc<Box<dyn ChunkingContext>>,
+        _module_graph: Vc<ModuleGraph>,
+        async_module_info: Option<Vc<AsyncModuleInfo>>,
+        _estimated: bool,
+    ) -> Result<Vc<EcmascriptChunkItemContent>> {
+        let content = self.module_content(chunking_context, async_module_info);
+        let async_module_options = OptionAsyncModuleOptions::none();
+
+        Ok(EcmascriptChunkItemContent::new(
+            content,
+            chunking_context,
+            async_module_options,
+        ))
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl ChunkableModule for EcmascriptModuleSplitAllFacade {
+    #[turbo_tasks::function]
+    fn as_chunk_item(
+        self: ResolvedVc<Self>,
+        module_graph: ResolvedVc<ModuleGraph>,
+        chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
+    ) -> Vc<Box<dyn turbopack_core::chunk::ChunkItem>> {
+        ecmascript_chunk_item(ResolvedVc::upcast(self), module_graph, chunking_context)
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl MergeableModule for EcmascriptModuleSplitAllFacade {
+    #[turbo_tasks::function]
+    async fn merge(
+        &self,
+        modules: Vc<MergeableModulesExposed>,
+        entry_points: Vc<MergeableModules>,
+    ) -> Result<Vc<Box<dyn ChunkableModule>>> {
+        Ok(Vc::upcast(
+            *MergedEcmascriptModule::new(modules, entry_points, self.full_module.await?.options)
+                .await?,
+        ))
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl EvaluatableAsset for EcmascriptModuleSplitAllFacade {}
+
 /// Materialize the requested partitions of `full_module` into [`EcmascriptModuleSplitPart`]s.
 #[turbo_tasks::function]
 pub(crate) async fn materialize_ecmascript_split_parts(
     full_module: ResolvedVc<EcmascriptModuleAsset>,
     locals_only: bool,
-    partitions: Vc<SplitPartitionSpecs>,
+    partitions: Vec<SplitPartitionSpec>,
+    create_all_facade: bool,
 ) -> Result<Vc<SplitModuleParts>> {
-    let partitions = partitions.await?;
     let parsed = full_module.failsafe_parse().await?;
     let ParseResult::Ok {
         program: Program::Module(ast_module),
@@ -358,12 +557,19 @@ pub(crate) async fn materialize_ecmascript_split_parts(
     let mut created_parts: Vec<ResolvedVc<EcmascriptModuleSplitPart>> =
         Vec::with_capacity(partitions.len());
     let mut outputs: Vec<SplitPartOutput> = Vec::with_capacity(partitions.len());
+    let mut init_part: Option<ResolvedVc<EcmascriptModuleSplitPart>> = None;
+    let mut all_facade_exports: Vec<(RcStr, ResolvedVc<EcmascriptModuleSplitPart>, Liveness)> =
+        Vec::new();
 
     for spec in partitions.iter() {
         // Group `spec.decls` into `kept_items: Vec<(body_idx, Option<Vec<decl_idx>>)>`.
         let mut body_items: FxHashMap<u32, Option<Vec<u32>>> = FxHashMap::default();
         for &d in &spec.decls {
-            match layout.units[d as usize].location {
+            let unit = layout
+                .units
+                .get(d as usize)
+                .with_context(|| format!("split declaration index {d} out of bounds"))?;
+            match unit.location {
                 DeclLocation::BodyItem(body_idx) => {
                     body_items.insert(body_idx, None);
                 }
@@ -372,7 +578,7 @@ pub(crate) async fn materialize_ecmascript_split_parts(
                         .entry(body_idx)
                         .or_insert_with(|| Some(Vec::new()))
                         .as_mut()
-                        .expect("BodyItem and VarDeclarator cannot share body_idx")
+                        .context("BodyItem and VarDeclarator cannot share body_idx")?
                         .push(decl_idx);
                 }
             }
@@ -406,7 +612,9 @@ pub(crate) async fn materialize_ecmascript_split_parts(
         // Internal exports exposed by this partition to later consumer partitions.
         let mut internal_exports = Vec::new();
         for &decl_idx in &spec.internal_export_decls {
-            let unit = &layout.units[decl_idx as usize];
+            let unit = layout.units.get(decl_idx as usize).with_context(|| {
+                format!("internal export declaration index {decl_idx} out of bounds")
+            })?;
             let (body_idx, var_decl_idx) = match unit.location {
                 DeclLocation::BodyItem(b) => (b, None),
                 DeclLocation::VarDeclarator { body_idx, decl_idx } => (body_idx, Some(decl_idx)),
@@ -443,7 +651,15 @@ pub(crate) async fn materialize_ecmascript_split_parts(
         let mut part_edges = Vec::new();
 
         for link in &spec.part_links {
-            let provider = created_parts[link.provider_partition as usize];
+            let provider = created_parts
+                .get(link.provider_partition as usize)
+                .copied()
+                .with_context(|| {
+                    format!(
+                        "provider partition index {} out of bounds",
+                        link.provider_partition
+                    )
+                })?;
             let provider_placeable: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>> =
                 ResolvedVc::upcast(provider);
             let provider_mod: ResolvedVc<Box<dyn Module>> = ResolvedVc::upcast(provider);
@@ -472,7 +688,9 @@ pub(crate) async fn materialize_ecmascript_split_parts(
                 link_refs.push(part_ref);
             } else {
                 for &decl_idx in &link.imported_decls {
-                    let unit = &layout.units[decl_idx as usize];
+                    let unit = layout.units.get(decl_idx as usize).with_context(|| {
+                        format!("imported declaration index {decl_idx} out of bounds")
+                    })?;
                     let (body_idx, var_decl_idx) = match unit.location {
                         DeclLocation::BodyItem(b) => (b, None),
                         DeclLocation::VarDeclarator { body_idx, decl_idx } => {
@@ -544,6 +762,17 @@ pub(crate) async fn materialize_ecmascript_split_parts(
             RcStr::from(format!("fragment {first_decl} (shared)"))
         };
 
+        let public_exports_for_facade = if create_all_facade {
+            Some(
+                public_exports
+                    .iter()
+                    .map(|(name, _, liveness)| (name.clone(), *liveness))
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
+
         let part = EcmascriptModuleSplitPart {
             full_module,
             locals_only,
@@ -558,6 +787,15 @@ pub(crate) async fn materialize_ecmascript_split_parts(
         }
         .resolved_cell();
 
+        if spec.is_init {
+            init_part = Some(part);
+        }
+        if let Some(exports_meta) = public_exports_for_facade {
+            for (name, liveness) in exports_meta {
+                all_facade_exports.push((name, part, liveness));
+            }
+        }
+
         created_parts.push(part);
         outputs.push(SplitPartOutput {
             module: ResolvedVc::upcast(part),
@@ -566,7 +804,83 @@ pub(crate) async fn materialize_ecmascript_split_parts(
         });
     }
 
-    Ok(SplitModuleParts { parts: outputs }.cell())
+    let all_facade = if create_all_facade {
+        all_facade_exports.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut facade_edges =
+            Vec::with_capacity(all_facade_exports.len() + usize::from(init_part.is_some()));
+        let init_reference = if let Some(init_part) = init_part {
+            let init_placeable: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>> =
+                ResolvedVc::upcast(init_part);
+            let init_mod: ResolvedVc<Box<dyn Module>> = ResolvedVc::upcast(init_part);
+            let part_ref = EcmascriptModulePartReference::new_normal(
+                *init_placeable,
+                ModulePart::evaluation(),
+                ExportUsage::evaluation(),
+            )
+            .to_resolved()
+            .await?;
+            let trait_ref = ResolvedVc::upcast::<Box<dyn ModuleReference>>(part_ref);
+            let ref_impl = trait_ref.into_trait_ref().await?;
+            facade_edges.push((
+                RefData {
+                    chunking_type: ref_impl.chunking_type().unwrap(),
+                    binding_usage: ref_impl.binding_usage(),
+                    reference: trait_ref,
+                },
+                init_mod,
+            ));
+            Some(part_ref)
+        } else {
+            None
+        };
+
+        let mut export_references = Vec::with_capacity(all_facade_exports.len());
+        for (export_name, owner_part, liveness) in all_facade_exports {
+            let owner_placeable: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>> =
+                ResolvedVc::upcast(owner_part);
+            let owner_mod: ResolvedVc<Box<dyn Module>> = ResolvedVc::upcast(owner_part);
+            let part_ref = EcmascriptModulePartReference::new_normal(
+                *owner_placeable,
+                ModulePart::export(export_name.clone()),
+                ExportUsage::named(export_name.clone()),
+            )
+            .to_resolved()
+            .await?;
+            let trait_ref = ResolvedVc::upcast::<Box<dyn ModuleReference>>(part_ref);
+            let ref_impl = trait_ref.into_trait_ref().await?;
+            facade_edges.push((
+                RefData {
+                    chunking_type: ref_impl.chunking_type().unwrap(),
+                    binding_usage: ref_impl.binding_usage(),
+                    reference: trait_ref,
+                },
+                owner_mod,
+            ));
+            export_references.push((export_name, part_ref, liveness));
+        }
+
+        let facade = EcmascriptModuleSplitAllFacade {
+            full_module,
+            locals_only,
+            init_reference,
+            export_references,
+        }
+        .resolved_cell();
+
+        Some(SplitPartOutput {
+            module: ResolvedVc::upcast(facade),
+            used_exports: AutoSet::default(),
+            part_edges: facade_edges,
+        })
+    } else {
+        None
+    };
+
+    Ok(SplitModuleParts {
+        parts: outputs,
+        all_facade,
+    }
+    .cell())
 }
 
 // ---------------------------------------------------------------------------
@@ -731,7 +1045,7 @@ pub(crate) async fn generate_cross_part_bindings(
 
     for (provider, internal_export_name, local_id, is_live) in cross_part_bindings {
         let Some(ident) = ReferencedAsset::Some(*provider)
-            .get_ident(
+            .get_ident_resolved(
                 chunking_context,
                 Some(internal_export_name.clone()),
                 scope_hoisting_context,
