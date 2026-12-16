@@ -29,6 +29,7 @@ use turbopack_ecmascript::{
 };
 
 use crate::{
+    CssModule,
     process::{CssWithPlaceholderResult, ProcessCss},
     references::{compose::CssModuleComposeReference, internal::InternalCssAssetReference},
 };
@@ -119,10 +120,20 @@ impl Module for EcmascriptCssModule {
     }
 
     #[turbo_tasks::function]
-    fn side_effects(self: Vc<Self>) -> Vc<ModuleSideEffects> {
-        // modules can still effect global styles using `:root` selectors and other similar features
-        // We could do better with some static analysis if we want
-        ModuleSideEffects::SideEffectful.cell()
+    async fn side_effects(self: Vc<Self>) -> Result<Vc<ModuleSideEffects>> {
+        let inner = self
+            .inner(ReferenceType::Css(CssReferenceSubType::Inner))
+            .try_into_module()
+            .await?;
+        if let Some(inner) = *inner
+            && let Some(css) = ResolvedVc::try_downcast_type::<CssModule>(inner)
+        {
+            // This describes only the local stylesheet and wrapper. The graph also checks
+            // stylesheet imports and the wrapper's composition dependencies.
+            Ok(css.side_effects())
+        } else {
+            Ok(ModuleSideEffects::SideEffectful.cell())
+        }
     }
 }
 

@@ -1,0 +1,5 @@
+@layer pruning-first {
+  .never-used {
+    color: green;
+  }
+}

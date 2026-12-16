@@ -1,0 +1,11 @@
+@layer pruning-second {
+  .layer-target {
+    --layer-winner: second;
+  }
+}
+
+@layer pruning-first {
+  .layer-target {
+    --layer-winner: first;
+  }
+}
