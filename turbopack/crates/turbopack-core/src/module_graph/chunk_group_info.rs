@@ -180,14 +180,31 @@ pub struct AsyncLoaderRelevantChunkGroups {
     /// observed here. So [`Self::canonicalize`] only removes chunk groups instead of producing a
     /// canonical value.
     pub reaches_activatable: bool,
-    /// A canonical availability from the chunk groups that are loaded on every path to this async
-    /// chunk group: [`Self::chunk_groups`] without the members of the observed sets that some path
-    /// misses. It doesn't depend on the parent, so the async loader created with it is the same
-    /// from every parent. It can miss a set that every path hits, when each member of that set is
-    /// also in a set some path misses; chunking then emits that set's modules again, which costs
-    /// size but never leaves a module out. `None` with [`Self::reaches_activatable`], when no path
-    /// from a chunk group that isn't async reaches this one, and in a module graph with an
-    /// [`crate::module::ActivatableModule`], whose activation can add parents.
+    /// An availability for the async loader of this chunk group that doesn't depend on which
+    /// parent creates the loader. With it, chunking only skips modules of observed sets that are
+    /// hit on every path to this chunk group.
+    ///
+    /// Different parents can have different chunk groups loaded (available) when they load this
+    /// chunk group. An observed set is *hit* when at least one of its chunk groups is available,
+    /// and only then can chunking skip the modules of that set. This bitset is
+    /// [`Self::chunk_groups`] minus all chunk groups of every observed set that some path to this
+    /// chunk group doesn't hit. It doesn't depend on the parent, so the parents that use it pass
+    /// the same available chunk groups to the async loader instead of each passing their own.
+    ///
+    /// It is conservative. A set that every path hits can still lose all of its chunk groups when
+    /// each of them is also in a set that some path doesn't hit. Chunking then emits that set's
+    /// modules again in this chunk group: more bytes, but never a missing module.
+    ///
+    /// `None` when it can't be computed:
+    /// - with [`Self::reaches_activatable`],
+    /// - when this chunk group is reached neither from an async chunk group that is an entry of
+    ///   the module graph nor from a chunk group that isn't async,
+    /// - when the module graph contains an [`crate::module::ActivatableModule`], whose activation
+    ///   can add parents later.
+    ///
+    /// A parent that can't use this value (see
+    /// [`crate::chunk::availability_info::AvailabilityInfo::guaranteed_for_async_loader`]) passes
+    /// its own availability, reduced with [`Self::canonicalize`], instead.
     pub guaranteed_chunk_groups: Option<Bitset>,
 }
 
