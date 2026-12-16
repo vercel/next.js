@@ -4,6 +4,8 @@ import { isClientReference } from '../../lib/client-and-server-references'
 import { MARKDOWN_CONTENT_TYPE_HEADER } from '../../lib/constants'
 import { normalizePagePath } from '../../shared/lib/page-path/normalize-page-path'
 import { getSegmentParam } from '../../shared/lib/router/utils/get-segment-param'
+import { getRouteMatcher } from '../../shared/lib/router/utils/route-matcher'
+import { getRouteRegex } from '../../shared/lib/router/utils/route-regex'
 
 /**
  * Helpers for `experimental.acceptMarkdown`: App Router pages may export a
@@ -26,7 +28,41 @@ export const MARKDOWN_ARTIFACT_DIRECTORY = 'server/markdown'
 
 /** Path of a page's prerendered alternate, relative to `distDir`. */
 export function getMarkdownArtifactPath(pathname: string): string {
-  return `${MARKDOWN_ARTIFACT_DIRECTORY}${normalizePagePath(pathname)}${MARKDOWN_SUFFIX}`
+  return `${MARKDOWN_ARTIFACT_DIRECTORY}/${getMarkdownArtifactName(pathname)}${MARKDOWN_SUFFIX}`
+}
+
+// Keeps file names well under common 255-byte limits.
+const MAX_ARTIFACT_NAME_LENGTH = 200
+
+/**
+ * A flat, collision-free file name for a page's alternate. Mirroring the path
+ * as directories can't work: `/foo` would need `foo.md` as a file while
+ * `/foo.md/bar` needs it as a directory. Each path is percent-encoded into a
+ * single name instead, including characters that `encodeURIComponent` keeps
+ * but some file systems reject (`*`). Long names keep a readable prefix and
+ * a hash of the full path.
+ */
+function getMarkdownArtifactName(pathname: string): string {
+  const normalized = normalizePagePath(pathname)
+  const name = encodeURIComponent(normalized).replace(
+    /[!'()*~]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+  )
+  if (name.length <= MAX_ARTIFACT_NAME_LENGTH) return name
+  return `${name.slice(0, MAX_ARTIFACT_NAME_LENGTH - 20)}~${hashPathname(normalized)}`
+}
+
+// 64-bit FNV-1a, as hex. Not cryptographic; only needs to tell apart long
+// paths that share a prefix. Kept dependency-free because this module is
+// bundled into the page runtime.
+function hashPathname(value: string): string {
+  let hash = BigInt('0xcbf29ce484222325')
+  const prime = BigInt('0x100000001b3')
+  const mask = BigInt('0xffffffffffffffff')
+  for (const byte of new TextEncoder().encode(value)) {
+    hash = ((hash ^ BigInt(byte)) * prime) & mask
+  }
+  return hash.toString(16).padStart(16, '0')
 }
 
 /**
@@ -178,6 +214,22 @@ export async function isGeneratedParams(
         paramKey(candidate[name]) === paramKey(params[name])
     )
   )
+}
+
+/**
+ * Dev only: the params of `page` (e.g. `/posts/[slug]`) for a request
+ * `pathname`, or `undefined` when the page's route doesn't match it.
+ */
+export function matchPageParams(
+  page: string,
+  pathname: string
+): Params | undefined {
+  try {
+    const params = getRouteMatcher(getRouteRegex(page))(pathname)
+    return params === false ? undefined : params
+  } catch {
+    return undefined
+  }
 }
 
 /**
