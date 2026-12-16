@@ -84,7 +84,9 @@ describe('storm starter cache invalidation', () => {
     const options = { parentSpan: trace('starter') }
 
     beforeAll(async () => {
-      root = fs.realpathSync(makeTempDir('storm-install-'))
+      // Expand Windows 8.3 short paths (e.g. RUNNER~1) so tarballs share a
+      // prefix with fs.promises.realpath in createNextInstall.
+      root = fs.realpathSync.native(makeTempDir('storm-install-'))
       // Like packPackages, supply absolute tarball paths. pnpm writes
       // relative file: resolutions for these in the lockfile.
       const pkgPaths = await Promise.all(
