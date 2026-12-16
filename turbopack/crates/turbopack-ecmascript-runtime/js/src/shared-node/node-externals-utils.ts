@@ -58,13 +58,14 @@ function toProjectPath(request: string, root: string): string {
     path.sep === '\\' ? (p: string) => p.replace(/\\/g, '/') : (p: string) => p
   const withTrailingSlash = (p: string) => (p.endsWith('/') ? p : p + '/')
   const slashRequest = toSlashes(request)
-  const rootPrefix = withTrailingSlash(toSlashes(ABSOLUTE_ROOT))
-  if (withTrailingSlash(slashRequest) === rootPrefix) {
-    return root ? `/ROOT/${root}` : '/ROOT'
-  }
+  const absoluteRoot = toSlashes(ABSOLUTE_ROOT)
+  const rootPrefix = withTrailingSlash(absoluteRoot)
   if (slashRequest.startsWith(rootPrefix)) {
     const rest = slashRequest.slice(rootPrefix.length)
     return root ? `/ROOT/${root}/${rest}` : `/ROOT/${rest}`
+  }
+  if (slashRequest === absoluteRoot) {
+    return root ? `/ROOT/${root}` : '/ROOT/'
   }
   if (!root) {
     // The root is the root of the filesystem, so the request is outside of it.

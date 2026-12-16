@@ -64,8 +64,10 @@ describe('dirname-monorepo-package', () => {
     }
   })
 
-  // The package is outside of the Next.js project directory, which is the root
-  // of the generated code, so this covers requests outside of that root.
+  // The workers are in the workspace package, outside of the Next.js project
+  // directory. The root of the generated code is the workspace root, so these
+  // requests are inside of it; requests outside of the root are covered by
+  // `test/unit/turbopack-runtime-to-project-path.test.ts`.
   it.each(['a', 'b'])(
     'should run workers selected with a path built from __dirname (%s)',
     async (name) => {
