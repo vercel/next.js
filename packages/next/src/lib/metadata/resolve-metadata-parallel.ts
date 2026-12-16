@@ -10,7 +10,7 @@ import type { ParsedUrlQuery } from 'querystring'
 import type { StaticMetadata } from './types/icons'
 import type { Params } from '../../server/request/params'
 import type { IconDescriptor } from './types/metadata-types'
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import 'server-only'
 
 import {

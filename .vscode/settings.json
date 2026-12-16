@@ -8,13 +8,8 @@
   "[rust]": {
     "editor.defaultFormatter": "rust-lang.rust-analyzer"
   },
-  // Linting using ESLint.
-  "eslint.validate": [
-    "javascript",
-    "javascriptreact",
-    "typescript",
-    "typescriptreact"
-  ],
+  // Oxc checks JavaScript and TypeScript. Only ESLint runs the MDX processor.
+  "eslint.validate": ["mdx"],
   "eslint.useFlatConfig": true,
   // Set Jest runMode to on-demand as otherwise it will start running all tests the first time.
   // Equivalent to deprecated option "jest.autoRun": "off"

@@ -1,2 +1,2 @@
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 module.exports = require('is-animated').default

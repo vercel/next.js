@@ -240,7 +240,9 @@ pnpm new-test --args false my-util unit
 ## Linting and Types
 
 ```bash
-pnpm lint              # Full lint (types, formatting, eslint, ast-grep)
+pnpm lint              # Full lint (types, formatting, Oxlint, MDX, ast-grep)
+pnpm lint-oxlint       # JavaScript and TypeScript, including type-aware rules
+pnpm lint-mdx          # ESLint for MDX only
 pnpm lint-fix          # Auto-fix lint issues
 pnpm format-check      # Check formatting only
 pnpm format-fix        # Fix formatting only
@@ -455,7 +457,8 @@ Use skills for conditional, deep workflows. Keep baseline iteration/build/test p
 ```bash
 # Run exactly what the pre-commit hook runs on your changed files:
 pnpm exec oxfmt --write --with-node-modules --no-error-on-unmatched-pattern <files>
-npx eslint --config eslint.config.mjs --fix <files>
+node scripts/lint-oxlint.mjs --staged --fix <js-or-ts-files>
+pnpm exec eslint --config eslint.config.mjs --fix <mdx-files>
 ```
 
 ## Rebuilding Before Running Tests

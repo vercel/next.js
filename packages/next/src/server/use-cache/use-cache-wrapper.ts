@@ -1,5 +1,5 @@
 import type { DeepReadonly } from '../../shared/lib/deep-readonly'
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import {
   renderToReadableStream,
   decodeReply,

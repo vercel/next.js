@@ -5385,7 +5385,7 @@ pub mod tests {
                 let (_, from_p1, ref from_p1_available) = report.narrowed[2];
                 let (_, from_p2, _) = report.narrowed[3];
                 assert_eq!(from_p1, from_p2);
-                assert!(from_p1_available.contains(&"entry p2.js".to_string()));
+                assert!(from_p1_available.iter().any(|i| i == "entry p2.js"));
             }
 
             // The containing target uses the subset filter and keeps the entry group.

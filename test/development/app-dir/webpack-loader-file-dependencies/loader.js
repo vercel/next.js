@@ -1,5 +1,9 @@
 const path = require('node:path')
 const fs = require('node:fs')
+const { Module, createRequire } = require('node:module')
+
+const virtualModule = new Module('virtual', module)
+virtualModule.loaded = true
 
 const loader = async function (content) {
   this.async()
@@ -16,7 +20,39 @@ const loader = async function (content) {
   }
 
   const resourceName = path.basename(this.resourcePath)
+  if (resourceName === 'external-build-dependency.ts') {
+    const value = require(process.env.EXTERNAL_BUILD_DEPENDENCY)
+    return this.callback(
+      null,
+      `export const utilFn = () => ${JSON.stringify(value)};`
+    )
+  }
+  if (resourceName === 'native-build-dependency.ts') {
+    // Model a native addon already loaded by Node outside the project's watched roots.
+    const filename = process.env.NATIVE_BUILD_DEPENDENCY
+    const nativeModule = new Module(filename, module)
+    nativeModule.filename = filename
+    nativeModule.loaded = true
+    require.cache[filename] = nativeModule
+    return this.callback(
+      null,
+      `export const utilFn = () => ${JSON.stringify(fs.readFileSync(filename, 'utf8'))};`
+    )
+  }
+  if (resourceName === 'dynamic-build-dependency.ts') {
+    const dependency = process.env.DYNAMIC_BUILD_DEPENDENCY
+    // Load through an independent require so tracking/dynamic.js is not added to loader.js's
+    // module.children and must be reached via addBuildDependency() -> require.cache.
+    const dynamicRequire = createRequire(path.join(__dirname, 'package.json'))
+    this.addBuildDependency(dynamicRequire.resolve(dependency))
+    const value = dynamicRequire(dependency)
+    return this.callback(
+      null,
+      `export const utilFn = () => ${JSON.stringify(`dynamic: ${value}`)};`
+    )
+  }
   if (resourceName === 'tracking-build-dependency.ts') {
+    const cached = require('./tracking/cached')
     this.addBuildDependency(path.join(__dirname, 'tracking', 'uncached.mjs'))
     const uncached = fs
       .readFileSync(
@@ -26,7 +62,7 @@ const loader = async function (content) {
       .match(/'([^']+)'/)[1]
     return this.callback(
       null,
-      `export const utilFn = () => ${JSON.stringify(`uncached: ${uncached}`)};`
+      `export const utilFn = () => ${JSON.stringify(`${cached}; uncached: ${uncached}; generated at ${Date.now()}`)};`
     )
   }
   if (resourceName === 'unresolved-build-dependency.ts') {
@@ -37,7 +73,6 @@ const loader = async function (content) {
       "export const utilFn = () => 'unresolved dependency warning';"
     )
   }
-
   const directoryBuildDependency =
     resourceName === 'directory-build-dependency.ts'
   const packageDirectoryBuildDependency =
