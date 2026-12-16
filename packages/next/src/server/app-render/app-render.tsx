@@ -6372,9 +6372,12 @@ async function stagedRenderWithCachesInDev({
         // reported as sync IO in the validation render), and the callback
         // would run a second time. Run validation with a copy of the work
         // store whose `after()` calls go nowhere, like other validation paths.
+        // The copy can be taken before the response closes, so also stop it
+        // from recording the validation's fetches into the request's metrics.
         const validationWorkStore: WorkStore = {
           ...ctx.workStore,
           afterContext: createNoopAfterContext(),
+          shouldTrackFetchMetrics: false,
         }
         workAsyncStorage.run(validationWorkStore, () =>
           runDevValidationInBackground(
