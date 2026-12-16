@@ -227,7 +227,7 @@ next check /dashboard /settings
 
 Pass the routes a change can affect. For each route, the result shows:
 
-- **Status and errors.** The response status and the errors recorded while the route rendered on the server and loaded in the browser, with source-mapped stacks when the development server provides them. Warnings, such as an incompatible setting in `next.config`, are listed and do not fail the check.
+- **Status and errors.** The response status and the errors recorded while the route rendered on the server and loaded in the browser, with source-mapped stacks when the development server provides them. A `404` for a path that no route of the application serves fails the check. Warnings, such as an incompatible setting in `next.config`, are listed and do not fail the check.
 - **Validation.** With Cache Components, whether [instant navigation validation](/docs/app/guides/instant-navigation#validate-instant-navigation) passed, failed, was skipped, or was still running when the command stopped waiting. A request that bypasses the server caches skips validation.
 - **Rendering.** How the route rendered: `○ Static`, `◐ Partial Prerender` (with Cache Components) or `ƒ Dynamic`, the same labels as the route table of `next build`.
 

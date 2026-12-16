@@ -179,7 +179,13 @@ export async function nextCheck(
   }
 
   if (!devServerUrl) {
-    started = startDevServer(projectDir)
+    const child = startDevServer(
+      projectDir,
+      (await projectConfig(projectDir)).webpack
+    )
+    started = child
+    // An error ends the process without running the `finally` below.
+    process.once('exit', () => child.kill())
     devServerUrl = await waitForDevServer(projectDir, started)
   }
 
@@ -190,7 +196,8 @@ export async function nextCheck(
       options.all ? undefined : routes,
       started ? 'started' : 'running',
       path.dirname(await lockfilePath(projectDir)),
-      options.browser === false ? null : findBrowser(projectDir)
+      options.browser === false ? null : findBrowser(projectDir),
+      (await projectConfig(projectDir)).basePath
     )
   } finally {
     started?.kill()
@@ -214,11 +221,14 @@ async function checkRoutes(
   devServer: CheckResult['devServer'],
   distDir: string,
   /** `null`: not asked for. `undefined`: none found. */
-  browser: string | null | undefined
+  browser: string | null | undefined,
+  /** The app's `basePath`: routes are named without it. */
+  basePath = ''
 ): Promise<CheckResult> {
-  const routes = only ?? (await listRoutes(devServerUrl))
+  const appRoutes = await listRoutes(devServerUrl)
+  const routes = only ?? appRoutes
   const request = async (pathname: string, requestId?: string) => {
-    const url = new URL(pathname, devServerUrl)
+    const url = new URL(basePath + pathname, devServerUrl)
     // A path such as `//example.com` resolves to another host: only the dev
     // server is ever requested.
     if (url.origin !== devServerUrl.origin) return null
@@ -293,6 +303,23 @@ async function checkRoutes(
     // A redirect answers without rendering the route: say where it went
     // instead of reporting a page nobody looked at as passed.
     if (response?.location) result.redirect = response.location
+    // A 404 for a path no route of the app serves is a mistyped path, not a
+    // page that rendered. A route that answers 404 itself is its own result.
+    if (
+      response?.status === 404 &&
+      // Route handlers are not in the list of pages.
+      !pathname.startsWith('/api') &&
+      !appRoutes.some(
+        (appRoute) =>
+          appRoute === pathnameOf(pathname) ||
+          matchesPattern(appRoute, pathname)
+      )
+    ) {
+      result.errors.push({
+        name: 'Error',
+        message: 'The app has no page at this path.',
+      })
+    }
     results.push(result)
     requests.push({ result, started, requestId })
   }
@@ -318,7 +345,7 @@ async function checkRoutes(
       checkInBrowser(
         browserPath,
         devServerUrl,
-        group.map((result) => result.path ?? result.route),
+        group.map((result) => basePath + (result.path ?? result.route)),
         logFile
       )
     const assign = (
@@ -339,12 +366,15 @@ async function checkRoutes(
           const single = await load([result])
           assign(result, {
             errors: single.errors[0],
-            warnings: single.warnings,
+            warnings: [...single.warnings, ...single.notLoaded[0]],
           })
         }
       } else {
         group.forEach((result, index) =>
-          assign(result, { errors: found.errors[index], warnings: [] })
+          assign(result, {
+            errors: found.errors[index],
+            warnings: found.notLoaded[index],
+          })
         )
       }
     }
@@ -376,7 +406,14 @@ async function checkRoutes(
   for (const result of results) {
     for (const entry of result.errors.splice(0)) add(result.errors, entry)
   }
-  for (const error of errors.serverErrors ?? []) {
+  // The errors that name their request first: an error that does not is then
+  // matched against what its route's requests already hold.
+  const ofRequest = (error: ServerError) =>
+    requests.some((r) => r.requestId === error.requestId)
+  const serverErrors = [...(errors.serverErrors ?? [])].sort(
+    (a, b) => Number(ofRequest(b)) - Number(ofRequest(a))
+  )
+  for (const error of serverErrors) {
     if (before.has(errorKey(error))) continue
     const entry = {
       name: error.name,
@@ -387,15 +424,26 @@ async function checkRoutes(
     // A rewritten path: its errors carry the route it was rewritten to, which
     // matches nothing that was asked for, so they go to the request that was
     // being served when they were recorded.
+    // Several checked paths can be paths of one dynamic route: the error
+    // then belongs to the one that already reported it, or to the request
+    // that was being served when it was recorded.
+    const recorded = Date.parse(error.timestamp)
+    const ofRoute = requests.filter(
+      (r) =>
+        r.result.route === error.route ||
+        (error.route !== null && matchesPattern(error.route, r.result.route))
+    )
     const owner =
       requests.find((r) => r.requestId === error.requestId)?.result ??
-      results.find((r) => r.route === error.route) ??
-      results.find(
-        (r) => error.route !== null && matchesPattern(error.route, r.route)
-      ) ??
+      (
+        ofRoute.find((r) =>
+          r.result.errors.some((e) => e.message === error.message)
+        ) ??
+        ofRoute.findLast((r) => r.started <= recorded) ??
+        ofRoute[0]
+      )?.result ??
       (error.route !== null
-        ? requests.findLast((r) => r.started <= Date.parse(error.timestamp))
-            ?.result
+        ? requests.findLast((r) => r.started <= recorded)?.result
         : undefined)
     add(owner ? owner.errors : otherErrors, entry)
   }
@@ -417,7 +465,9 @@ async function checkRoutes(
       continue
     const pathname = (result.path ?? result.route).split(/[?#]/)[0]
     const entry = renderings.find(
-      (r) => r.pathname === pathname && Date.parse(r.timestamp) >= started
+      (r) =>
+        (r.pathname === pathname || r.pathname === basePath + pathname) &&
+        Date.parse(r.timestamp) >= started
     )
     if (entry) result.rendering = entry.rendering
   }
@@ -426,7 +476,7 @@ async function checkRoutes(
   const configErrors = errors.configErrors ?? []
   // A path given for a dynamic route covers the route's pattern.
   const notChecked = only
-    ? (await listRoutes(devServerUrl)).filter(
+    ? appRoutes.filter(
         (route) =>
           !only.some(
             (asked) =>
@@ -466,16 +516,19 @@ function matchesPattern(pattern: string, pathname: string): boolean {
   if (!pattern.includes('[')) return false
   const source = pattern
     .split('/')
+    .slice(1)
     .map((segment) =>
+      // An optional catch-all also matches the path without it.
       /^\[\[\.\.\..+\]\]$/.test(segment)
-        ? '.*'
-        : /^\[\.\.\..+\]$/.test(segment)
-          ? '.+'
-          : /^\[.+\]$/.test(segment)
-            ? '[^/]+'
-            : segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        ? '(?:/.*)?'
+        : '/' +
+          (/^\[\.\.\..+\]$/.test(segment)
+            ? '.+'
+            : /^\[.+\]$/.test(segment)
+              ? '[^/]+'
+              : segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
     )
-    .join('/')
+    .join('')
   return new RegExp(`^${source}/?$`).test(pathname.split(/[?#]/)[0])
 }
 
@@ -536,6 +589,8 @@ async function checkInBrowser(
 ): Promise<{
   errors: RouteResult['errors'][]
   warnings: string[]
+  /** For each path, what to say when it had not finished loading in time. */
+  notLoaded: string[][]
   perPage: boolean
 }> {
   const logOffset = existsSync(logFile) ? statSync(logFile).size : 0
@@ -596,6 +651,7 @@ async function checkInBrowser(
 
   let connected = false
   let perPage = true
+  let reportsLoad = false
   const deadline = Date.now() + BROWSER_TIMEOUT_MS
   try {
     // A page says when its document has finished loading: the HTML stream
@@ -612,8 +668,10 @@ async function checkInBrowser(
       const state = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
       connected ||= state.browserConnected === true
       if (!connected) continue
-      if (state.loadedPages !== undefined) settledReads = 2
-      else if (pages.length > 1) {
+      if (state.loadedPages !== undefined) {
+        settledReads = 2
+        reportsLoad = true
+      } else if (pages.length > 1) {
         perPage = false
         break
       }
@@ -686,8 +744,10 @@ async function checkInBrowser(
 
   const warnings = new Set<string>()
   if (connected && existsSync(logFile)) {
-    for (const line of readFileSync(logFile, 'utf8')
-      .slice(logOffset)
+    // The offset is in bytes, so it is cut before the text is decoded.
+    for (const line of readFileSync(logFile)
+      .subarray(logOffset)
+      .toString('utf8')
       .split('\n')) {
       try {
         const row = JSON.parse(line)
@@ -697,7 +757,15 @@ async function checkInBrowser(
       } catch {}
     }
   }
-  return { errors, warnings: [...warnings], perPage }
+  // A page still streaming at the time limit was not seen whole.
+  const notLoaded = pages.map((page) =>
+    connected && reportsLoad && !page.loaded && !page.died
+      ? [
+          `The page was still loading in the browser after ${BROWSER_TIMEOUT_MS / 1000} s, so its browser errors may be incomplete.`,
+        ]
+      : []
+  )
+  return { errors, warnings: [...warnings], notLoaded, perPage }
 }
 
 /**
@@ -882,21 +950,49 @@ async function callTool<T>(
 
 // The config is loaded once per project: loading it runs the application's
 // config file, which can be slow or start work of its own.
-const lockfilePaths = new Map<string, Promise<string>>()
+type ProjectConfig = {
+  lockfile: string
+  basePath: string
+  /** The config only loads for webpack: the project runs `next dev --webpack`. */
+  webpack: boolean
+}
+const projectConfigs = new Map<string, Promise<ProjectConfig>>()
 
-function lockfilePath(projectDir: string): Promise<string> {
-  let lockfile = lockfilePaths.get(projectDir)
-  if (!lockfile) {
+function projectConfig(projectDir: string): Promise<ProjectConfig> {
+  let config = projectConfigs.get(projectDir)
+  if (!config) {
+    const load = () =>
+      loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir, { silent: true })
     // Sets the bundler the way `next dev` does, so that options only
     // Turbopack supports are accepted.
     parseBundlerArgs({})
-    lockfile = loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir, {
-      silent: true,
-    }).then((config) => path.join(projectDir, config.distDir, 'lock'))
-    lockfilePaths.set(projectDir, lockfile)
+    config = load()
+      .then(
+        (loaded) => ({ loaded, webpack: false }),
+        async (error) => {
+          // Turbopack was only the default: a config with an option only
+          // webpack supports is loaded the way `next dev --webpack` does.
+          if (process.env.TURBOPACK !== 'auto') throw error
+          delete process.env.TURBOPACK
+          try {
+            return { loaded: await load(), webpack: true }
+          } catch {
+            throw error
+          }
+        }
+      )
+      .then(({ loaded, webpack }) => ({
+        lockfile: path.join(projectDir, loaded.distDir, 'lock'),
+        basePath: loaded.basePath ?? '',
+        webpack,
+      }))
+    projectConfigs.set(projectDir, config)
   }
-  return lockfile
+  return config
 }
+
+const lockfilePath = (projectDir: string) =>
+  projectConfig(projectDir).then((config) => config.lockfile)
 
 async function findDevServer(projectDir: string): Promise<URL | undefined> {
   const content = readLockfileContent(await lockfilePath(projectDir))
@@ -913,12 +1009,21 @@ async function findDevServer(projectDir: string): Promise<URL | undefined> {
   return parseUrl(info.appUrl)
 }
 
-function startDevServer(projectDir: string): ChildProcess {
+function startDevServer(projectDir: string, webpack: boolean): ChildProcess {
   // Port 0: any free port, so the check never collides with another server.
   // Loopback only: the server exists for this check, not for the network.
   return spawn(
     process.execPath,
-    [process.argv[1], 'dev', projectDir, '--port', '0', '-H', '127.0.0.1'],
+    [
+      process.argv[1],
+      'dev',
+      projectDir,
+      '--port',
+      '0',
+      '-H',
+      '127.0.0.1',
+      ...(webpack ? ['--webpack'] : []),
+    ],
     { stdio: ['ignore', 'pipe', 'pipe'], env: process.env }
   )
 }

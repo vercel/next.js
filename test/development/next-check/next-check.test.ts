@@ -291,6 +291,17 @@ describe('next check', () => {
     // One browser start per route.
   }, 240_000)
 
+  it('fails a path that no route of the app serves', async () => {
+    const result = await next.runCommand([
+      'check',
+      '/does-not-exist',
+      '--no-browser',
+    ])
+    expect(result.code).toBe(1)
+    expect(result.cliOutput).toContain('/does-not-exist  404')
+    expect(result.cliOutput).toContain('The app has no page at this path.')
+  })
+
   it('loads several routes in the browser at the same time', async () => {
     const result = await next.runCommand(
       ['check', '/client-error', '/hydration', '/streaming', '--json'],
