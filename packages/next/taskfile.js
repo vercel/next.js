@@ -39,17 +39,11 @@ export async function copy_regenerator_runtime(task, opts) {
     .target('src/compiled/regenerator-runtime')
 }
 
-const { assemble, recordOutputs } = require('./taskfile-release')
-const stagedDocs = '.next-build/docs'
-const stagedDevtools = '.next-build/devtools'
-
 export async function release_docs(task) {
-  await task.start('copy_docs', { outputDir: stagedDocs })
-  recordOutputs(stagedDocs, '.next-build/docs.json')
+  await task.start('copy_docs', { docsOnly: true })
 }
 
 export async function copy_docs(task, opts) {
-  const outputDir = opts.outputDir || 'dist/docs'
   // Copy documentation from repo root into the package, as Markdown: the
   // website's MDX constructs are resolved (see taskfile-docs.js) and files
   // are renamed .mdx → .md so AI agents find them when globbing for *.md.
@@ -109,11 +103,11 @@ export async function copy_docs(task, opts) {
     }
 
   // Do not leave stale pages (including the old numbered tree) on incremental builds.
-  await rmrf(join(__dirname, outputDir))
+  await rmrf(join(__dirname, 'dist/docs'))
   await task
     .source(join(docsSource, '**/*.mdx'))
     .run({ every: true }, asMarkdown(docsSource, ''))
-    .target(outputDir)
+    .target('dist/docs')
 
   // Errors and warnings link to nextjs.org/docs/messages/<name>. Ship those
   // pages too, at the same path under the bundled docs, so the link resolves
@@ -121,13 +115,13 @@ export async function copy_docs(task, opts) {
   await task
     .source(join(errorsSource, '**/*.mdx'))
     .run({ every: true }, asMarkdown(errorsSource, 'messages/'))
-    .target(join(outputDir, 'messages'))
+    .target('dist/docs/messages')
 
   await fs.writeFile(
-    join(__dirname, outputDir, 'llms.txt'),
+    join(__dirname, 'dist/docs/llms.txt'),
     renderDocIndex(index)
   )
-  if (!opts.outputDir) await task.start('copy_instructions')
+  if (!opts.docsOnly) await task.start('copy_instructions')
 }
 
 export async function copy_instructions(task) {
@@ -2489,7 +2483,7 @@ export async function next_compile(task, opts) {
   await task.parallel(
     [
       'cli',
-      ...(opts.staged ? [] : ['copy_bundle_analyzer_ui']),
+      'copy_bundle_analyzer_ui',
       'bin',
       'server',
       'server_esm',
@@ -3031,37 +3025,44 @@ export async function experimental_testmode(task, opts) {
     .target('dist/experimental/testmode')
 }
 
+function clearDistExceptDocs() {
+  const distDir = join(__dirname, 'dist')
+  return fs.readdir(distDir).then(
+    (entries) =>
+      Promise.all(
+        entries
+          .filter((entry) => entry !== 'docs')
+          .map((entry) => rmrf(join(distDir, entry)))
+      ),
+    (err) => {
+      if (err && err.code === 'ENOENT') return
+      throw err
+    }
+  )
+}
+
 export async function release(task) {
-  // Direct package builds have no Turbo prerequisites. Run the same tasks
-  // in parallel, keeping CPU-bound MDX and DevTools off the main event loop.
-  const run = (name) =>
-    execa(nodeProcess.execPath, [require.resolve('taskr/cli'), name], {
-      stdio: 'inherit',
-    })
+  // Direct package builds have no Turbo prerequisites. Run docs off the main
+  // Taskr event loop in parallel with code compilation.
   await Promise.all([
-    run('release_docs'),
-    run('release_devtools'),
+    execa(
+      nodeProcess.execPath,
+      [require.resolve('taskr/cli'), 'release_docs'],
+      { stdio: 'inherit' }
+    ),
     task.start('release_code'),
   ])
-  assemble({ standalone: true })
 }
 
 export async function release_code(task) {
-  await task.clear('dist')
-  // The analyzer and browser polyfills aren't consumed by SWC, Rspack or
-  // declaration emit. Only the final package needs to wait for them.
-  const opts = { staged: true }
-  await task.parallel(
-    ['copy_ncced', 'copy_styled_jsx_assets', 'next_compile'],
-    opts
-  )
+  await clearDistExceptDocs()
+  await task.parallel([...precompileTasks, 'next_compile'])
   // Taskr shares the current source/target chain. Do not start a second
   // source() after yielding while other tasks are still compiling.
   await task.start('copy_instructions')
   await task.parallel(compiledAssets)
   // Both consume the compiled tree, but neither consumes the other's output.
-  await task.parallel(['generate_types', 'next_bundle'], opts)
-  recordOutputs('dist', '.next-build/code.json')
+  await task.parallel(['generate_types', 'next_bundle'])
 }
 
 // The `app` and `pages` runtime bundles serve both Turbopack and webpack
@@ -3222,18 +3223,11 @@ export async function next_bundle_flight_dev_experimental(task, opts) {
   })
 }
 
-export async function release_devtools(task) {
-  await rmrf(stagedDevtools)
-  await task.start('next_bundle_devtools', { outputDir: stagedDevtools })
-  recordOutputs(stagedDevtools, '.next-build/devtools.json')
-}
-
 export async function next_bundle_devtools(task, opts) {
-  await task.source('src/next-devtools/entrypoint.ts').webpack({
+  await task.source('dist').webpack({
     watch: opts.dev,
     config: require('./next-devtools.webpack-config')({
       dev: opts.dev,
-      outputDir: opts.outputDir,
     }),
     name: 'next-bundle-devtools-dev',
   })
@@ -3261,7 +3255,8 @@ export async function next_bundle(task, opts) {
       // builds dev-only worker bundles (use-cache probe, etc.)
       'next_bundle_app_worker_dev',
       'next_bundle_app_worker_dev_experimental',
-      ...(opts.staged ? [] : ['next_bundle_devtools']),
+      // devtools
+      'next_bundle_devtools',
     ],
     opts
   )

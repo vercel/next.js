@@ -88,9 +88,8 @@
   },
   "scripts": {
     "dev": "cross-env NEXT_SERVER_NO_MANGLE=1 taskr",
-    "build": "node taskfile-release.js",
+    "build": "node -e \"const fs = require('node:fs'); if (process.env.TURBO_HASH && fs.existsSync('dist/bin/next') && fs.existsSync('dist/docs/llms.txt')) process.exit(0); require('node:child_process').execFileSync(process.execPath, [require.resolve('taskr/cli'), 'release'], { stdio: 'inherit' })\"",
     "build:docs": "taskr release_docs",
-    "build:devtools": "taskr release_devtools",
     "build:code": "taskr release_code",
     "types": "tsc --project tsconfig.build.json --declaration --emitDeclarationOnly --stripInternal --declarationDir dist",
     "typescript": "tsc --noEmit",
