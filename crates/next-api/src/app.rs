@@ -661,7 +661,7 @@ impl AppProject {
             }
             .cell(),
             self.project().client_compile_time_info(),
-            self.client_module_options_context(),
+            self.federation_expose_module_options_context(),
             resolve_options.cell(),
             Layer::new_with_user_friendly_name(
                 rcstr!("app-client-federation-expose"),
@@ -679,23 +679,6 @@ impl AppProject {
         // compilation proxy chunks. Emit its normal async chunks instead.
         options.ecmascript.lazy_compilation = false;
         Ok(options.cell())
-    }
-
-    #[turbo_tasks::function]
-    pub(crate) async fn federation_expose_module_context(
-        self: Vc<Self>,
-    ) -> Result<Vc<ModuleAssetContext>> {
-        let client = self.client_module_context().await?;
-        Ok(ModuleAssetContext::new(
-            *client.transitions,
-            *client.compile_time_info,
-            self.federation_expose_module_options_context(),
-            *client.resolve_options_context,
-            Layer::new_with_user_friendly_name(
-                rcstr!("app-client-federation-expose"),
-                rcstr!("Federated Client Module"),
-            ),
-        ))
     }
 
     #[turbo_tasks::function]

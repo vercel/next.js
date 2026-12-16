@@ -4,6 +4,7 @@ import { mkdir, readFile, rm, symlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import execa from 'execa'
 import { isNextDeploy, nextTestSetup } from 'e2e-utils'
+import { observeRemoteScripts } from '../../../lib/observe-federation-remote-scripts'
 import {
   fetchViaHTTP,
   findPort,
@@ -172,7 +173,12 @@ describeTurbopack('Turbopack host and Rspack v2 remote', () => {
   })
 
   it('loads exposed JS, React and worker modules with shared versions', async () => {
-    const browser = await next.browser('/')
+    const browser = await next.browser('/', {
+      beforePageLoad: observeRemoteScripts(
+        `${remoteOrigin}/browser/remoteEntry.js`
+      ),
+    })
+    await browser.waitForElementByCss('#remote-message[data-settled="true"]')
     await retry(async () => {
       expect(await browser.elementByCss('#remote-message').text()).toBe(
         'hello from Turbopack host sharing'
@@ -201,9 +207,9 @@ describeTurbopack('Turbopack host and Rspack v2 remote', () => {
       expect(await browser.elementByCss('#worker-message').text()).toBe(
         'hello from webpack fallback'
       )
-      expect(await browser.elementByCss('#remote-script-count').text()).toBe(
-        '1'
-      )
+      expect(
+        await browser.eval('window.__countFederationRemoteScripts()')
+      ).toBe(1)
       expect(await browser.elementByCss('#union-range').text()).toBe(
         'range v1.5.0'
       )
@@ -228,6 +234,7 @@ describeTurbopack('Turbopack host and Rspack v2 remote', () => {
 
   it('loads a rebuilt Rspack remote after a browser reload', async () => {
     const browser = await next.browser('/')
+    await browser.waitForElementByCss('#remote-message[data-settled="true"]')
     await retry(async () => {
       expect(await browser.elementByCss('#remote-message').text()).toBe(
         'hello from Turbopack host sharing'
@@ -249,6 +256,7 @@ export { remoteShared }
       remoteOrigin
     )
     await browser.refresh()
+    await browser.waitForElementByCss('#remote-message[data-settled="true"]')
     await retry(async () => {
       expect(await browser.elementByCss('#remote-message').text()).toBe(
         'updated from Turbopack host sharing'
