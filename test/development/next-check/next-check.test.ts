@@ -81,7 +81,7 @@ describe('next check', () => {
       'assert it on next dev with instant() from @next/playwright'
     )
     expect(result.cliOutput).toContain(
-      'such as link prefetching, only runs in production'
+      'link prefetching only runs in production'
     )
     // Each next step names the bundled docs page it comes from.
     expect(result.cliOutput).toContain(
@@ -90,15 +90,8 @@ describe('next check', () => {
     expect(result.cliOutput).toContain(
       'See node_modules/next/dist/docs/app/guides/testing/playwright.md'
     )
-    expect(result.cliOutput).toContain(
-      'See node_modules/next/dist/docs/app/api-reference/cli/next.md'
-    )
-    expect(result.cliOutput).toContain(
-      'Final build: Run next build once before you finish'
-    )
-    expect(result.cliOutput).toContain(
-      'Run next build once before you finish, after your last change'
-    )
+    // A clean result is not a cue to build.
+    expect(result.cliOutput).not.toContain('next build')
   })
 
   it('after a failed check, says which command to run again', async () => {

@@ -104,7 +104,6 @@ const NOT_CHECKED_SHOWN = 8
 const DOCS = 'node_modules/next/dist/docs/app'
 const BROWSER_DOC = `${DOCS}/guides/ai-agents/index.md`
 const INSTANT_DOC = `${DOCS}/guides/testing/playwright.md`
-const BUILD_DOC = `${DOCS}/api-reference/cli/next.md`
 
 const BUILD_REMINDER =
   'Run next build once before you finish, after your last change: only a build compiles for production, type-checks and prerenders every route, and some behavior, such as link prefetching, only runs in production (check it with next start). Until then next check is enough, so do not build after each change or check.'
@@ -114,8 +113,9 @@ const BUILD_REMINDER =
  * loads each in a headless browser and reports what was recorded for each.
  * Uses the running dev server of the project, or starts one for the duration
  * of the check. The result ends with what was left out and what to do next:
- * the app's other routes, what a check does not cover and when a production
- * build is useful.
+ * the app's other routes and what a check does not cover. A clean result does
+ * not mention building, so it is not read as a cue to build: the one final
+ * build is asked for where no route is given and in AGENTS.md.
  * Requesting every route from a dev server compiles them one by one,
  * so that is opt-in (`--all`).
  */
@@ -897,5 +897,4 @@ function printResult(result: CheckResult, command: string) {
       `  Instant navigation: link prefetching only runs in production, but you do not need a build to check what a navigation shows instantly: assert it on next dev with instant() from @next/playwright. See ${INSTANT_DOC}`
     )
   }
-  console.log(`  Final build: ${BUILD_REMINDER} See ${BUILD_DOC}`)
 }
