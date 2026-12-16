@@ -614,6 +614,83 @@ describe('fetchExternalImage', () => {
     })
   })
 
+  describe('upstream failure', () => {
+    const requestFailed = {
+      statusCode: 502,
+      message: '"url" parameter is valid but upstream request failed',
+    }
+    const summarize = (error: unknown) =>
+      error instanceof ImageError
+        ? { statusCode: error.statusCode, message: error.message }
+        : { statusCode: 'not an ImageError', message: String(error) }
+
+    it('should map a failed DNS lookup to a 502', async () => {
+      jest.mocked(lookupMock).mockRejectedValueOnce(
+        Object.assign(new Error('getaddrinfo ENOTFOUND image.invalid'), {
+          code: 'ENOTFOUND',
+        })
+      )
+
+      const error = await fetchExternalImage(
+        'http://image.invalid/missing-host.jpg',
+        false,
+        MAXIMUM_RESPONSE_BODY
+      ).catch((e) => e)
+
+      expect(summarize(error)).toEqual(requestFailed)
+    })
+
+    it('should map a refused connection to a 502', async () => {
+      const probe = createServer()
+      await new Promise<void>((resolve) =>
+        probe.listen(0, '127.0.0.1', resolve)
+      )
+      const closedPort = (probe.address() as AddressInfo).port
+      await new Promise<void>((resolve) => probe.close(() => resolve()))
+
+      const error = await fetchExternalImage(
+        `http://127.0.0.1:${closedPort}/refused.jpg`,
+        true,
+        MAXIMUM_RESPONSE_BODY
+      ).catch((e) => e)
+
+      expect(summarize(error)).toEqual(requestFailed)
+    })
+
+    it('should map a connection closed during the body to a 502', async () => {
+      handler = (_req, res) => {
+        res.writeHead(200, { 'content-type': 'image/jpeg' })
+        res.write(Buffer.from([0xff, 0xd8]), () => res.socket?.destroy())
+      }
+
+      const error = await fetchExternalImage(
+        `${origin()}/closed-body.jpg`,
+        true,
+        MAXIMUM_RESPONSE_BODY
+      ).catch((e) => e)
+
+      expect(summarize(error)).toEqual(requestFailed)
+    })
+
+    it('should map a body that does not match its content encoding to a 502', async () => {
+      handler = (_req, res) => {
+        res.writeHead(200, {
+          'content-encoding': 'gzip',
+          'content-type': 'image/jpeg',
+        })
+        res.end(Buffer.from([0xff, 0xd8, 0xff]))
+      }
+
+      const error = await fetchExternalImage(
+        `${origin()}/not-gzip.jpg`,
+        true,
+        MAXIMUM_RESPONSE_BODY
+      ).catch((e) => e)
+
+      expect(summarize(error)).toEqual(requestFailed)
+    })
+  })
+
   describe('upstream timeout', () => {
     // The 7s upstream timeout is not configurable, so both phases are covered
     // by one test to avoid waiting for it twice
