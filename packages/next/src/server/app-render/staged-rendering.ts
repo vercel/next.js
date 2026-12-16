@@ -232,7 +232,6 @@ export class StagedRenderingController {
       )
     }
     if (
-      currentStage === RenderStage.Dynamic_cache ||
       currentStage === RenderStage.Dynamic ||
       currentStage === RenderStage.Abandoned
     ) {
@@ -240,7 +239,7 @@ export class StagedRenderingController {
       return
     }
 
-    // Resolve all stages after the current one, up to runtime (excluding dynamic)
+    // Release the remaining stages before Dynamic so caches can fill.
     const nextStageIx = RENDER_STAGE_ADVANCE_ORDER.indexOf(currentStage) + 1
     const dynamicStageIx = RENDER_STAGE_ADVANCE_ORDER.indexOf(
       RenderStage.Dynamic

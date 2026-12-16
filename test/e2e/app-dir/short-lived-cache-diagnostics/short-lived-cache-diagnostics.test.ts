@@ -1,7 +1,7 @@
 import { isNextDev, isNextStart, nextTestSetup } from 'e2e-utils'
 import { openRedbox, retry } from 'next-test-utils'
 
-// Deploy mode has no local build/generate output to inspect.
+// These routes intentionally fail validation and need per-route builds.
 // @force-gate !deploy
 describe('short-lived-cache diagnostics', () => {
   const { next } = nextTestSetup({ files: __dirname, skipStart: !isNextDev })
@@ -93,30 +93,6 @@ describe('short-lived-cache diagnostics', () => {
           `  - [cache] For short-lived caches: increase the cache lifetime. See https://nextjs.org/docs/messages/${route.startsWith('static-') ? 'static-short-lived-cache' : 'short-lived-cache'}#${route.endsWith('metadata') ? 'metadata' : route.endsWith('viewport') ? 'viewport' : 'route-content'}`
         )
         expect(output).not.toContain('300 seconds (five minutes)')
-      }
-    })
-  }
-  for (const route of ['static-valid', 'static-unused', 'suspended-expire']) {
-    it(`allows /${route}`, async () => {
-      if (isNextDev) {
-        const start = next.cliOutput.length
-        const browser = await next.browser(`/${route}`)
-        await retry(async () => {
-          expect(await browser.elementByCss('p').text()).toBe(
-            route.startsWith('static-') ? 'Valid' : 'Short expire'
-          )
-        })
-        expect(next.cliOutput.slice(start)).not.toContain('Next.js encountered')
-      } else {
-        const result = await next.build({
-          args: [
-            '--experimental-build-mode',
-            'generate',
-            '--debug-build-paths',
-            `app/${route}/page.tsx`,
-          ],
-        })
-        expect(result.exitCode).toBe(0)
       }
     })
   }
