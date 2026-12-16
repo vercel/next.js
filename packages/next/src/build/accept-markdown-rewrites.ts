@@ -38,13 +38,44 @@ const MARKDOWN_REWRITE_MISSING: NonNullable<Rewrite['missing']> = [
 const escapeSource = (pathname: string) =>
   pathname.replace(/[:()*?+{}\\]/g, '\\$&')
 
-// Clients may send percent-escapes in either case (`%C3%BC` or `%c3%bc`).
-const caseInsensitiveEscapes = (regex: string) =>
-  regex.replace(/%([0-9A-F])([0-9A-F])/g, (_, a: string, b: string) => {
-    const hex = (c: string) =>
-      /[A-F]/.test(c) ? `[${c}${c.toLowerCase()}]` : c
-    return `%${hex(a)}${hex(b)}`
-  })
+// Punctuation `encodeURIComponent` leaves as-is, which clients may still send
+// percent-encoded (`(` or `%28`).
+const UNESCAPED_PUNCTUATION = "!'()*~"
+
+/**
+ * The rewrite `source` (a path-to-regexp pattern, which `next start` matches
+ * with) and `regex` (which adapters match with) for a percent-encoded path,
+ * matching it literally the way clients may send it: punctuation raw or
+ * percent-encoded, and, in `regex`, percent-escapes in either case
+ * (`%C3%BC` or `%c3%bc`). path-to-regexp patterns are case-insensitive unless
+ * `caseSensitiveRoutes` is set.
+ */
+function encodedPathMatchers(pathname: string): {
+  source: string
+  regex: string
+} {
+  let source = ''
+  let regex = ''
+  const hex = (byte: string) =>
+    byte.replace(/[A-F]/g, (c) => `[${c}${c.toLowerCase()}]`)
+  for (const [token, escape] of pathname.matchAll(
+    /%([0-9A-F]{2})|[!'()*~]|[^%!'()*~]+|%/g
+  )) {
+    if (escape) {
+      source += token
+      regex += `%${hex(escape)}`
+    } else if (UNESCAPED_PUNCTUATION.includes(token)) {
+      const code = token.charCodeAt(0).toString(16).toUpperCase()
+      // An unnamed group: alternatives are regex syntax.
+      source += `(${escapeStringRegexp(token)}|%${code})`
+      regex += `(?:${escapeStringRegexp(token)}|%${hex(code)})`
+    } else {
+      source += escapeSource(token)
+      regex += escapeStringRegexp(token)
+    }
+  }
+  return { source, regex }
+}
 
 /**
  * `experimental.acceptMarkdown`: turns the alternates written while
@@ -120,16 +151,17 @@ export function generateMarkdownRewrites({
     // e.g. `/a%20b` for `/a b`. Paths without params are literal folder
     // names.
     const encode = (p: string) => encodedPathnames.get(p) ?? encodeURIPath(p)
-    const source =
+    const encoded =
       pathname === '/' ? basePath || '/' : `${basePath}${encode(pathname)}`
+    const { source, regex } = encodedPathMatchers(encoded)
     rewrites.push({
-      source: escapeSource(source),
+      source,
       destination: encodeMarkdownPathChars(
         `${basePath}${getMarkdownPathname(encode(pathname))}`
       ),
       // Concrete paths are matched literally rather than as path-to-regexp
       // patterns, like interception rewrites.
-      regex: `^${caseInsensitiveEscapes(escapeStringRegexp(source))}(?:/)?$`,
+      regex: `^${regex}(?:/)?$`,
       internal: true,
       has: [{ type: 'header', key: 'accept', value: ACCEPT_MARKDOWN_PATTERN }],
       missing: MARKDOWN_REWRITE_MISSING,

@@ -265,6 +265,23 @@ describe('accept-markdown', () => {
     expect(await lower.text()).toBe('# Literal "ü"\n')
     const lowerDelimiter = await get('/literal/a%2fb.md')
     expect(await lowerDelimiter.text()).toBe('# Literal "a/b"\n')
+    // Clients may also encode punctuation `encodeURIComponent` leaves as-is.
+    for (const [requested, name] of [
+      ['c%28d%29', 'c(d)'],
+      ['e%2Af', 'e*f'],
+      ['e%2af', 'e*f'],
+    ]) {
+      const negotiated = await get(`/literal/${requested}`, 'text/markdown')
+      expect([requested, negotiated.headers.get('content-type')]).toEqual([
+        requested,
+        MD,
+      ])
+      expect(await negotiated.text()).toBe(
+        `# Literal ${JSON.stringify(name)}\n`
+      )
+      const direct = await get(`/literal/${requested}.md`)
+      expect(await direct.text()).toBe(`# Literal ${JSON.stringify(name)}\n`)
+    }
     // Not a pattern: `c(d)` must not match `cd`.
     expect((await get('/literal/cd', 'text/markdown')).status).toBe(404)
   })
@@ -349,10 +366,10 @@ describe('accept-markdown', () => {
           ['/', '/index.md'],
           ['/empty', '/empty.md'],
           ['/guides/intro/setup', '/guides/intro/setup.md'],
-          // Sources match the percent-encoded request path and escape pattern
-          // characters; destinations percent-encode both.
-          ['/literal/c\\(d\\)', '/literal/c%28d%29.md'],
-          ['/literal/e\\*f', '/literal/e%2Af.md'],
+          // Sources match the percent-encoded request path, with punctuation
+          // raw or percent-encoded; destinations percent-encode both.
+          ['/literal/c(\\(|%28)d(\\)|%29)', '/literal/c%28d%29.md'],
+          ['/literal/e(\\*|%2A)f', '/literal/e%2Af.md'],
           ['/literal/g%20h', '/literal/g%20h.md'],
           ['/literal/%C3%BC', '/literal/%C3%BC.md'],
           ['/literal/a%2Fb', '/literal/a%2Fb.md'],
