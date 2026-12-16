@@ -19,16 +19,10 @@ export function RemoteMessage() {
   const [defaultShared, setDefaultShared] = useState('loading')
   const [workerMessage, setWorkerMessage] = useState('loading')
   const [scriptCount, setScriptCount] = useState('loading')
+  const [providerVersions, setProviderVersions] = useState('loading')
 
   useEffect(() => {
     async function load() {
-      const fallbackModule = await import('local-fallback')
-      setFallback(fallbackModule.value)
-      setMessage('fallback loaded')
-      const defaultSharedModule = await import('default-shared')
-      setDefaultShared(defaultSharedModule.value)
-      setMessage('default loaded')
-
       const remoteEntry = `${process.env.NEXT_PUBLIC_MF_REMOTE_ORIGIN}/browser/remoteEntry.js`
       // Insert the remote entry first. Federation should attach to this in-flight script rather
       // than adding a duplicate tag.
@@ -42,19 +36,40 @@ export function RemoteMessage() {
         document.head.appendChild(script)
       }
 
-      // Import shared keys directly before any remote expose. The host has the higher
-      // `shared-value`, while the remote has the higher `remote-shared`.
-      // @ts-expect-error -- configured as a shared module at runtime
-      const hostSharedModule = await import('shared-value')
+      // Exercise the shared keys before loading the message expose, without
+      // serializing independent dev lazy-compilation requests.
+      const [
+        fallbackModule,
+        defaultSharedModule,
+        hostSharedModule,
+        sharedModule,
+        strictMismatch,
+      ] = await Promise.all([
+        import('local-fallback'),
+        import('default-shared'),
+        // @ts-expect-error -- configured as a shared module at runtime
+        import('shared-value'),
+        // @ts-expect-error -- provided by the remote share scope at runtime
+        import('remote-shared'),
+        // @ts-expect-error -- configured to exercise a strict version mismatch
+        import('strict-remote-shared').then(
+          () => 'strict version unexpectedly accepted',
+          (error: Error) => error.message
+        ),
+      ])
+      setFallback(fallbackModule.value)
+      setDefaultShared(defaultSharedModule.value)
       setHostShared(hostSharedModule.value)
-      // @ts-expect-error -- provided by the remote share scope at runtime
-      const sharedModule = await import('remote-shared')
       setShared(sharedModule.value)
-      setMessage('remote shared loaded')
-      // @ts-expect-error -- provided by Module Federation at runtime
-      const remote = await import('catalog/message')
+      setStrictError(strictMismatch)
+      const [remote, versions] = await Promise.all([
+        // @ts-expect-error -- provided by Module Federation at runtime
+        import('catalog/message'),
+        import('catalog/versions'),
+      ])
       setMessage(remote.message)
       setRemoteShared(remote.remoteShared)
+      setProviderVersions(versions.getProviderVersions().join(';'))
       setScriptCount(
         String(
           Array.from(document.scripts).filter(
@@ -62,12 +77,6 @@ export function RemoteMessage() {
           ).length
         )
       )
-      try {
-        // @ts-expect-error -- configured to exercise a strict version mismatch
-        await import('strict-remote-shared')
-      } catch (error) {
-        setStrictError((error as Error).message)
-      }
     }
     load().catch((error) => setMessage(`error: ${error.stack ?? error}`))
 
@@ -94,6 +103,7 @@ export function RemoteMessage() {
       <p id="default-shared-message">{defaultShared}</p>
       <p id="worker-message">{workerMessage}</p>
       <p id="remote-script-count">{scriptCount}</p>
+      <p id="provider-versions">{providerVersions}</p>
     </>
   )
 }
