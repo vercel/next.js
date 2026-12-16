@@ -29,9 +29,6 @@ describe('repeated-query-matchers', () => {
         expect(res.headers.get('x-matcher-guard')).toBe('executed')
       })
 
-      // The hosting platform evaluates Proxy matchers in deploy mode, so this
-      // case only runs against the Next.js server.
-      // @gate !vercel
       it('runs the guard when a benign duplicate value is appended', async () => {
         const res = await next.fetch(
           `/api/${mode}?resource=private&resource=public`
@@ -94,9 +91,6 @@ describe('repeated-query-matchers', () => {
       expect(res.headers.get('x-matcher-guard')).toBe('executed')
     })
 
-    // The hosting platform evaluates Proxy matchers in deploy mode, so this
-    // case only runs against the Next.js server.
-    // @gate !vercel
     it('runs the guard before the handler authorization when a benign duplicate value is appended', async () => {
       const res = await next.fetch(
         '/api/control?resource=private&resource=public'
