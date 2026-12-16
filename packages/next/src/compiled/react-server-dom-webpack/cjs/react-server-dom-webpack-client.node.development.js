@@ -5161,7 +5161,7 @@
           chunkLength = chunk.length;
         for (
           incrementChunkDebugInfo(streamState, chunkLength);
-          i < chunkLength;
+          i < chunkLength || (rowState === 4 && rowLength === 0);
 
         ) {
           var lastIdx = -1;
