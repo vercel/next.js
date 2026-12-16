@@ -27,7 +27,10 @@ use crate::{
 /// `fs.readFileSync(path.join(__dirname, "data.bin"))`) are traced and exist at that location.
 ///
 /// Otherwise, or when the source file is not in the root filesystem, the placeholder
-/// `/ROOT/<path>` is inlined instead (see [`as_abs_path`]).
+/// `/ROOT/<path>` is inlined instead (see [`as_abs_path`]). For a source file on another disk
+/// filesystem, `import.meta.url` returns a placeholder URL named after that filesystem instead
+/// (see `ImportMetaBinding`). Neither is a real path; `__dirname` keeps the `/ROOT/<path>` form
+/// because the analysis uses it for the keys of the contexts of dynamic requests.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, ValueDebugFormat, NonLocalValue, Encode, Decode)]
 pub struct InputRelativeCodeGen {
     /// The path of the source file (`__filename`) or its directory (`__dirname`).
