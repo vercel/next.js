@@ -672,7 +672,7 @@ program
   .option('--json', 'Output the result as JSON.')
   .option(
     '--no-browser',
-    'Skips loading each route in a headless browser, which reports hydration errors, client errors and console warnings. Faster, and enough when you are not checking browser behavior or looking for errors in the browser.'
+    'Skips loading each route in a headless browser, which reports hydration errors, client errors and console warnings. Faster, and enough when only the server errors and validation are needed again.'
   )
   .action((args: string[], options: NextCheckOptions) => {
     // `next check /a /b ./app-dir`: an argument that is not a path of the app

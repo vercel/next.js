@@ -900,11 +900,11 @@ function printResult(result: CheckResult, command: string) {
       ? green('\nNo errors found.')
       : red(`\nErrors found. Fix them and run ${command} again.`)
   )
-  // Only when the browser added nothing: then the next check of these routes
-  // can do without it, unless the change is to what runs in the browser.
+  // Only when the browser added nothing. It says what the browser is for and
+  // leaves the choice: a change to any component can cause a hydration error.
   if (result.browser === 'checked' && result.browserFindings === 0) {
     console.log(
-      `The headless browser found nothing on these routes. Next time, run ${command} --no-browser: it is faster and still reports server errors and validation. Leave the browser on only after changing what runs in the browser, such as a Client Component.`
+      `The headless browser found nothing on these routes. It is what reports hydration errors, client errors and console warnings. When you only need the server errors and validation again, ${command} --no-browser is faster.`
     )
   }
   if (result.browser === 'not found') {
