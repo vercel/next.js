@@ -956,7 +956,7 @@ function printResult(result: CheckResult, command: string) {
   // leaves the choice: a change to any component can cause a hydration error.
   if (result.browser === 'checked' && result.browserFindings === 0) {
     console.log(
-      `The headless browser found nothing on these routes. It is what reports hydration errors, client errors and console warnings. When you only need the server errors and validation again, ${command} --no-browser is faster.`
+      `The headless browser found nothing on these routes. It only reports errors: hydration errors, client errors and console warnings. When you only need the server errors and validation again, ${command} --no-browser is faster. Either way it does not show how a page looks or behaves: for that, open the page on next dev in a browser you drive, such as agent-browser or Playwright.`
     )
   }
   if (result.browser === 'not found') {
