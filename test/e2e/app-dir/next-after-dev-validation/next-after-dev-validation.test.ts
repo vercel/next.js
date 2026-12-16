@@ -2,7 +2,7 @@ import { nextTestSetup } from 'e2e-utils'
 import { waitForValidation } from 'e2e-utils/instant-validation'
 import { retry } from 'next-test-utils'
 
-const CALLBACK_LOG = '[after-validation] after callback ran'
+const CALLBACK_LOG = '[next-after-dev-validation] after callback ran'
 
 // Count whole log lines only: a code frame in an error message may quote the
 // `console.log` source line.
