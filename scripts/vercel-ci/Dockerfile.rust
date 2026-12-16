@@ -1,0 +1,51 @@
+# Optional pre-baked Rust CI image for Vercel CI.
+# Build and publish to a registry (e.g. ghcr.io/vercel/next-ci-rust:latest)
+# and set VERCEL_CI_RUST_IMAGE in Vercel CI repository environment variables to
+# avoid bootstrapping Rust tools per task.
+FROM rust:bookworm
+
+ARG NODE_MAJOR=24
+ARG COREPACK_VERSION=0.34.7
+ARG NAPI_CLI_VERSION=3.4.1
+ARG NEXTEST_VERSION=0.9.133
+ARG GO_VERSION=1.24.4
+
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    ca-certificates \
+    clang \
+    cmake \
+    curl \
+    git \
+    jq \
+    lld \
+    make \
+    pkg-config \
+    python3 \
+    xz-utils \
+  && rm -rf /var/lib/apt/lists/*
+
+# Install Node.js, corepack, and @napi-rs/cli.
+RUN ARCH="$(uname -m)" && case "$ARCH" in x86_64) NODE_ARCH=x64 ;; aarch64) NODE_ARCH=arm64 ;; *) exit 1 ;; esac \
+  && NODE_VER="$(curl -fsSL https://nodejs.org/dist/index.json | jq -r "[.[] | select(.version | startswith(\"v${NODE_MAJOR}.\"))][0].version" | sed 's/^v//')" \
+  && curl -fsSL "https://nodejs.org/dist/v${NODE_VER}/node-v${NODE_VER}-linux-${NODE_ARCH}.tar.xz" \
+    | tar -xJ -C /usr/local --strip-components=1 \
+  && npm install -g "corepack@${COREPACK_VERSION}" "@napi-rs/cli@${NAPI_CLI_VERSION}" \
+  && corepack enable
+
+# Install Go for nextest integration tests.
+RUN ARCH="$(uname -m)" && case "$ARCH" in x86_64) GO_ARCH=amd64 ;; aarch64) GO_ARCH=arm64 ;; *) exit 1 ;; esac \
+  && curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${GO_ARCH}.tar.gz" | tar -xz -C /usr/local
+ENV PATH="/usr/local/go/bin:${PATH}"
+
+# Pre-install the repository's pinned Rust toolchain and CI tools.
+COPY rust-toolchain.toml /tmp/rust-toolchain.toml
+RUN CHANNEL="$(sed -n 's/^channel = "\(.*\)"/\1/p' /tmp/rust-toolchain.toml)" \
+  && rustup toolchain install "$CHANNEL" --profile minimal --component rustfmt,clippy,miri \
+  && rustup default "$CHANNEL" \
+  && rustup target add wasm32-unknown-unknown wasm32-wasip1-threads \
+  && rm -f /tmp/rust-toolchain.toml
+
+RUN curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash \
+  && cargo binstall --no-confirm --locked "cargo-nextest@${NEXTEST_VERSION}" \
+  && cargo binstall --no-confirm wasm-pack \
+  && cargo binstall --no-confirm --git https://github.com/vercel/sccache sccache
