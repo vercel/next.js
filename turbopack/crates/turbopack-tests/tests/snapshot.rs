@@ -28,12 +28,13 @@ use turbopack::{
         ModuleRuleEffect, RuleCondition, TypescriptTransformOptions,
     },
 };
-use turbopack_browser::BrowserChunkingContext;
+use turbopack_browser::{BrowserChunkingContext, CurrentChunkMethod};
 use turbopack_core::{
     asset::{Asset, AssetContent},
     chunk::{
-        ChunkingConfig, ChunkingContext, ChunkingContextExt, EmitOption, EvaluatableAsset,
-        EvaluatableAssetExt, SourceMapSourceType, availability_info::AvailabilityInfo,
+        AsyncChunkingMode, ChunkingConfig, ChunkingContext, ChunkingContextExt, ContentHashing,
+        EmitOption, EvaluatableAsset, EvaluatableAssetExt, SourceMapSourceType,
+        availability_info::AvailabilityInfo,
     },
     compile_time_defines,
     compile_time_info::{
@@ -111,6 +112,12 @@ struct SnapshotOptions {
     shared_runtime: bool,
     #[serde(default)]
     production_chunking: bool,
+    /// The async chunking mode used with `production_chunking` (default `nested`).
+    #[serde(default)]
+    async_chunking_mode: Option<AsyncChunkingMode>,
+    /// Name browser chunks by a hash of their content, like production builds do.
+    #[serde(default)]
+    chunk_content_hashing: bool,
     #[serde(default)]
     single_chunk: bool,
     #[serde(default)]
@@ -201,6 +208,8 @@ impl Default for SnapshotOptions {
             scope_hoisting: false,
             shared_runtime: false,
             production_chunking: false,
+            async_chunking_mode: None,
+            chunk_content_hashing: false,
             single_chunk: false,
             enable_debug_ids: false,
             source_map_source_type: SourceMapSourceType::default(),
@@ -615,6 +624,13 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
                 builder = builder.single_chunk().await?;
             }
 
+            if options.chunk_content_hashing {
+                // A chunk can't contain its own path when its path is a hash of its content.
+                builder = builder
+                    .chunk_content_hashing(ContentHashing::Direct { length: 13 })
+                    .current_chunk_method(CurrentChunkMethod::DocumentCurrentScript);
+            }
+
             if options.remove_unused_imports {
                 builder = builder.unused_references(
                     binding_usage
@@ -637,7 +653,11 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
                             ..Default::default()
                         },
                     )
-                    .nested_async_availability(true);
+                    .async_chunking_mode(
+                        options
+                            .async_chunking_mode
+                            .unwrap_or(AsyncChunkingMode::Nested),
+                    );
             }
             Vc::upcast(builder.build())
         }
@@ -684,7 +704,11 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
                             ..Default::default()
                         },
                     )
-                    .nested_async_availability(true);
+                    .async_chunking_mode(
+                        options
+                            .async_chunking_mode
+                            .unwrap_or(AsyncChunkingMode::Nested),
+                    );
             }
             Vc::upcast(builder.build())
         }

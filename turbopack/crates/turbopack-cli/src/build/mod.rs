@@ -26,8 +26,8 @@ use turbopack_cli_utils::issue::{ConsoleUi, LogOptions};
 use turbopack_core::{
     asset::Asset,
     chunk::{
-        ChunkingConfig, ChunkingContext, ChunkingContextExt, ContentHashing, EmitOption,
-        EvaluatableAsset, availability_info::AvailabilityInfo,
+        AsyncChunkingMode, ChunkingConfig, ChunkingContext, ChunkingContextExt, ContentHashing,
+        EmitOption, EvaluatableAsset, availability_info::AvailabilityInfo,
     },
     context::AssetContext,
     environment::{BrowserEnvironment, Environment, ExecutionEnvironment, NodeJsEnvironment},
@@ -508,7 +508,7 @@ async fn build_assets(
                         )
                         .chunk_content_hashing(ContentHashing::Direct { length: 13 })
                         .asset_content_hashing(ContentHashing::Direct { length: 13 })
-                        .nested_async_availability(true)
+                        .async_chunking_mode(AsyncChunkingMode::Nested)
                         .module_merging(scope_hoist);
                 }
             }

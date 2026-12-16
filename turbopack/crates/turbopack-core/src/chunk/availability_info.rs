@@ -21,6 +21,7 @@ bitfield! {
     impl Debug;
     pub is_in_async_module, set_is_in_async_module: 0;
     pub is_in_web_worker, set_is_in_web_worker: 1;
+    pub is_in_async_cycle, set_is_in_async_cycle: 2;
 }
 
 #[turbo_tasks::task_input]
@@ -130,6 +131,37 @@ impl AvailabilityInfo {
 
     pub fn is_in_web_worker(&self) -> bool {
         self.flags.is_in_web_worker()
+    }
+
+    /// Marks (or unmarks) the inner variant of an async chunk group that is part of a cycle of
+    /// async chunk groups (see
+    /// [`crate::module_graph::chunk_group_info::AsyncCyclesMap`]).
+    ///
+    /// When chunk paths are hashes of chunk content, an async loader embeds the content hashes of
+    /// the chunks it loads, so two async chunk groups that load each other would make the content
+    /// of their chunks depend on itself. Such async chunk groups are therefore created in two
+    /// variants:
+    /// - The outer variant is loaded from outside the cycle. It contains the async loaders of all
+    ///   members of the cycle, which load the inner variants.
+    /// - The inner variant is loaded from inside the cycle. It contains no async loaders of the
+    ///   members of the cycle: an outer variant has loaded them already.
+    ///
+    /// Async loaders in the cycle only load inner variants, which load no async loaders of the
+    /// cycle, so no chunk depends on its own content.
+    pub fn in_async_cycle(self, in_async_cycle: bool) -> Self {
+        let mut flags = self.flags;
+        flags.set_is_in_async_cycle(in_async_cycle);
+        Self {
+            flags,
+            available_chunk_groups: self.available_chunk_groups,
+            entry_group: self.entry_group,
+        }
+    }
+
+    /// Whether this is the availability of the inner variant of an async chunk group in a cycle,
+    /// see [`AvailabilityInfo::in_async_cycle`].
+    pub fn is_in_async_cycle(&self) -> bool {
+        self.flags.is_in_async_cycle()
     }
 
     pub fn with_entry_group(self, entry_group: ResolvedVc<Modules>) -> Self {
@@ -260,28 +292,38 @@ impl AvailabilityInfo {
     /// Like [`AvailabilityInfo::ident`], but identifies the available modules instead of the
     /// available chunk groups. See [`AvailableChunkGroups::modules_hash`].
     pub async fn modules_ident(&self) -> Result<Option<RcStr>> {
-        Ok(
-            if let Some(available_chunk_groups) = self.available_chunk_groups {
-                Some(
-                    available_chunk_groups
-                        .modules_hash()
-                        .await?
-                        .to_string()
-                        .into(),
-                )
-            } else {
-                None
-            },
-        )
+        let ident = if let Some(available_chunk_groups) = self.available_chunk_groups {
+            Some(
+                available_chunk_groups
+                    .modules_hash()
+                    .await?
+                    .to_string()
+                    .into(),
+            )
+        } else {
+            None
+        };
+        Ok(self.with_async_cycle_marker(ident))
     }
 
     pub async fn ident(&self) -> Result<Option<RcStr>> {
-        Ok(
-            if let Some(available_chunk_groups) = self.available_chunk_groups {
-                Some(available_chunk_groups.hash().await?.to_string().into())
-            } else {
-                None
-            },
-        )
+        let ident = if let Some(available_chunk_groups) = self.available_chunk_groups {
+            Some(available_chunk_groups.hash().await?.to_string().into())
+        } else {
+            None
+        };
+        Ok(self.with_async_cycle_marker(ident))
+    }
+
+    /// Distinguishes the ident of the inner variant of an async chunk group in a cycle from the
+    /// outer variant.
+    fn with_async_cycle_marker(&self, ident: Option<RcStr>) -> Option<RcStr> {
+        if !self.is_in_async_cycle() {
+            return ident;
+        }
+        Some(match ident {
+            Some(ident) => format!("{ident} async cycle").into(),
+            None => "async cycle".into(),
+        })
     }
 }

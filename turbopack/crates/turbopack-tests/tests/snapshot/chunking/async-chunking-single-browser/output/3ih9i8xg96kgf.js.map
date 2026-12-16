@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 3, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/chunking/async-chunking-single-browser/input/a.js"],"sourcesContent":["import { shared } from './shared'\n\nexport function a() {\n  console.log('a', shared)\n  import('./b').then(({ b }) => b())\n  return import('./target').then(({ target }) => target())\n}\n"],"names":["a","console","log","then","b","target"],"mappings":";;;;AAAA;;AAEO,SAASA;IACdC,QAAQC,GAAG,CAAC,KAAK,2OAAM;IACvB,yKAAcC,IAAI,CAAC,CAAC,EAAEC,CAAC,EAAE,GAAKA;IAC9B,OAAO,8KAAmBD,IAAI,CAAC,CAAC,EAAEE,MAAM,EAAE,GAAKA;AACjD"}},
+    {"offset": {"line": 17, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/chunking/async-chunking-single-browser/input/shared.js"],"sourcesContent":["export const shared = 'shared'\n"],"names":["shared"],"mappings":";;;;AAAO,MAAMA,SAAS"}}]
+}

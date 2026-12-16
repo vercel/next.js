@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 3, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/chunking/cycle-3-flat/input/a.js"],"sourcesContent":["export function a() {\n  return Promise.all([import('./b'), import('./c')])\n}\n"],"names":["a","Promise","all"],"mappings":";;;;AAAO,SAASA;IACd,OAAOC,QAAQC,GAAG,CAAC;;;KAA8B;AACnD"}}]
+}

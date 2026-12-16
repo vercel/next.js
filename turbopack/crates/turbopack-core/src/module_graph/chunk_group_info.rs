@@ -18,7 +18,7 @@ use turbo_tasks_hash::Xxh3Hash64Hasher;
 use crate::{
     chunk::{ChunkingType, worker_type::WorkerType},
     emit_collect::CollectingModule,
-    module::{ActivatableModule, Module},
+    module::{ActivatableModule, Module, Modules},
     module_graph::{GraphTraversalAction, ModuleGraph, RefData, collect::CollectedModules},
 };
 
@@ -234,6 +234,24 @@ pub struct AsyncLoaderRelevantChunkGroupsMap(
     FxHashMap<ResolvedVc<Box<dyn Module>>, AsyncLoaderRelevantChunkGroups>,
 );
 
+/// The modules of the async chunk groups of one cycle, see [`AsyncCyclesMap`].
+type AsyncCycle = Vec<ResolvedVc<Box<dyn Module>>>;
+
+type AsyncLoaderRelevantChunkGroupsByModule =
+    FxHashMap<ResolvedVc<Box<dyn Module>>, AsyncLoaderRelevantChunkGroups>;
+
+/// For each module whose async chunk group is part of a cycle of the chunk group graph (async
+/// chunk groups that load each other, directly or through other chunk groups), the modules of all
+/// async chunk groups of that cycle. All members of a cycle share the same [`Modules`] cell, so
+/// comparing the cells tells whether two modules are in the same cycle.
+///
+/// When chunk paths are hashes of chunk content, async loaders inside such a cycle would make the
+/// content of the chunks depend on itself. Chunking uses this to create the async chunk groups of
+/// a cycle in two variants, see
+/// [`crate::chunk::availability_info::AvailabilityInfo::in_async_cycle`].
+#[turbo_tasks::value(transparent, cell = "keyed")]
+pub struct AsyncCyclesMap(FxHashMap<ResolvedVc<Box<dyn Module>>, ResolvedVc<Modules>>);
+
 /// The chunk groups by index, in index order. A keyed cell, so a reader of one chunk group (e.g.
 /// chunking that group) only depends on that entry: adding or changing another chunk group doesn't
 /// invalidate it. Keyed by index, so renumbering the chunk groups changes the affected keys.
@@ -268,6 +286,9 @@ pub struct ChunkGroupInfo {
     /// For each async module, the parts of an availability that chunking its async chunk group
     /// can observe. See [`AsyncLoaderRelevantChunkGroups`].
     pub async_loader_relevant_chunk_groups: ResolvedVc<AsyncLoaderRelevantChunkGroupsMap>,
+    /// For each async module whose async chunk group is part of a cycle, all async modules of
+    /// that cycle. See [`AsyncCyclesMap`].
+    pub async_cycles: ResolvedVc<AsyncCyclesMap>,
     /// The chunk groups by index, see [`ChunkGroupsByIndex`]. Read one chunk group with
     /// [`Vc::get`] (or [`ChunkGroupInfo::get_chunk_group`]) to depend only on that group.
     pub chunk_groups: ResolvedVc<ChunkGroupsByIndex>,
@@ -384,6 +405,13 @@ impl ChunkGroupInfo {
     #[turbo_tasks::function]
     pub fn async_loader_relevant_chunk_groups(&self) -> Vc<AsyncLoaderRelevantChunkGroupsMap> {
         *self.async_loader_relevant_chunk_groups
+    }
+
+    /// The keyed async module -> async cycle map. Read a single entry from it with [`Vc::get`] to
+    /// depend only on that module rather than on all of [`ChunkGroupInfo`].
+    #[turbo_tasks::function]
+    pub fn async_cycles(&self) -> Vc<AsyncCyclesMap> {
+        *self.async_cycles
     }
 
     /// A hash of the identity of every chunk group, indexed like [`ChunkGroupInfo::chunk_groups`]:
@@ -1372,20 +1400,21 @@ pub async fn compute_chunk_group_info(
             }
         }
 
-        let async_loader_relevant_chunk_groups = compute_async_loader_relevant_chunk_groups(
-            &chunk_groups_map,
-            &module_chunk_groups,
-            &async_loader_chunk_groups,
-            &async_references,
-            &shared_references,
-            &web_worker_references,
-            collected_modules,
-            &entry_chunk_group_keys
-                .values()
-                .filter(|key| matches!(key, ChunkGroupKey::Async(_)))
-                .filter_map(|key| chunk_groups_map.get_index_of(key).map(|i| i as u32))
-                .collect::<Bitset>(),
-        )?;
+        let (async_loader_relevant_chunk_groups, async_cycles) =
+            compute_async_loader_relevant_chunk_groups(
+                &chunk_groups_map,
+                &module_chunk_groups,
+                &async_loader_chunk_groups,
+                &async_references,
+                &shared_references,
+                &web_worker_references,
+                collected_modules,
+                &entry_chunk_group_keys
+                    .values()
+                    .filter(|key| matches!(key, ChunkGroupKey::Async(_)))
+                    .filter_map(|key| chunk_groups_map.get_index_of(key).map(|i| i as u32))
+                    .collect::<Bitset>(),
+            )?;
 
         let chunk_group_clusters: Vec<Vec<u16>> = clusters
             .into_iter()
@@ -1398,6 +1427,15 @@ pub async fn compute_chunk_group_info(
             async_loader_chunk_groups: ResolvedVc::cell(async_loader_chunk_groups),
             async_loader_relevant_chunk_groups: ResolvedVc::cell(
                 async_loader_relevant_chunk_groups,
+            ),
+            async_cycles: ResolvedVc::cell(
+                async_cycles
+                    .into_iter()
+                    .flat_map(|members| {
+                        let cycle = ResolvedVc::<Modules>::cell(members.clone());
+                        members.into_iter().map(move |module| (module, cycle))
+                    })
+                    .collect(),
             ),
             chunk_group_keys: chunk_groups_map.keys().cloned().collect(),
             chunk_group_indices: ResolvedVc::cell(
@@ -1508,7 +1546,7 @@ fn compute_async_loader_relevant_chunk_groups<'a>(
     web_worker_references: &FxHashSet<AsyncReference>,
     collected_modules: &ReadRef<CollectedModules>,
     async_roots: &Bitset,
-) -> Result<FxHashMap<ResolvedVc<Box<dyn Module>>, AsyncLoaderRelevantChunkGroups>> {
+) -> Result<(AsyncLoaderRelevantChunkGroupsByModule, Vec<AsyncCycle>)> {
     let _span = tracing::info_span!("compute async loader relevant chunk groups").entered();
 
     let index_of = |key: &ChunkGroupKey| chunk_groups_map.get_index_of(key).map(|i| i as u32);
@@ -1715,6 +1753,25 @@ fn compute_async_loader_relevant_chunk_groups<'a>(
         closure.push((sets, collecting, is_opaque, reaches));
     }
 
+    // The async chunk groups that are part of a cycle of the chunk group graph: a component with
+    // more than one async chunk group, or one that references itself.
+    let async_cycles = components
+        .iter()
+        .filter(|component| reachable.contains(component[0]))
+        .filter_map(|component| {
+            let members = component
+                .iter()
+                .filter_map(|group| match chunk_groups_map.get_index(*group as usize) {
+                    Some((ChunkGroupKey::Async(module), _)) => Some(*module),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let is_cycle = members.len() > 1
+                || (members.len() == 1 && graph.contains_edge(component[0], component[0]));
+            is_cycle.then_some(members)
+        })
+        .collect::<Vec<_>>();
+
     // The sets hit on every path to each async chunk group. Only the observed sets matter, so
     // `members` maps each chunk group to the ids of the observed sets that contain it. An
     // activatable module can gain async references when it activates, which would change these
@@ -1746,48 +1803,51 @@ fn compute_async_loader_relevant_chunk_groups<'a>(
         FxHashMap::default()
     };
 
-    Ok(async_chunk_groups
-        .into_iter()
-        .filter_map(|(index, module)| {
-            let (sets, reaches_collecting_module, is_opaque, reaches_activatable) =
-                &closure[component_of[&index]];
-            if *is_opaque || activatable.contains(index) {
-                return None;
-            }
-            let mut observed_chunk_groups = sets
-                .iter()
-                .map(|set| observed_sets[set as usize].clone())
-                .collect::<Vec<_>>();
-            // Interned ids follow hash map order. Sort by content, so that an entry only changes
-            // when its sets do.
-            observed_chunk_groups.sort_by(|a, b| a.iter().cmp(b.iter()));
-            let mut chunk_groups = Bitset::new();
-            for set in &observed_chunk_groups {
-                chunk_groups |= set;
-            }
-            let guaranteed_chunk_groups = if *reaches_activatable {
-                None
-            } else {
-                guaranteed.get(&index).map(|hit| {
-                    let mut missed = Bitset::new();
-                    for set in sets.iter().filter(|set| !hit.contains(*set)) {
-                        missed |= observed_sets[set as usize];
-                    }
-                    &chunk_groups - &missed
-                })
-            };
-            Some((
-                module,
-                AsyncLoaderRelevantChunkGroups {
-                    observed_chunk_groups,
-                    chunk_groups,
-                    reaches_collecting_module: *reaches_collecting_module,
-                    reaches_activatable: *reaches_activatable,
-                    guaranteed_chunk_groups,
-                },
-            ))
-        })
-        .collect())
+    Ok((
+        async_chunk_groups
+            .into_iter()
+            .filter_map(|(index, module)| {
+                let (sets, reaches_collecting_module, is_opaque, reaches_activatable) =
+                    &closure[component_of[&index]];
+                if *is_opaque || activatable.contains(index) {
+                    return None;
+                }
+                let mut observed_chunk_groups = sets
+                    .iter()
+                    .map(|set| observed_sets[set as usize].clone())
+                    .collect::<Vec<_>>();
+                // Interned ids follow hash map order. Sort by content, so that an entry only
+                // changes when its sets do.
+                observed_chunk_groups.sort_by(|a, b| a.iter().cmp(b.iter()));
+                let mut chunk_groups = Bitset::new();
+                for set in &observed_chunk_groups {
+                    chunk_groups |= set;
+                }
+                let guaranteed_chunk_groups = if *reaches_activatable {
+                    None
+                } else {
+                    guaranteed.get(&index).map(|hit| {
+                        let mut missed = Bitset::new();
+                        for set in sets.iter().filter(|set| !hit.contains(*set)) {
+                            missed |= observed_sets[set as usize];
+                        }
+                        &chunk_groups - &missed
+                    })
+                };
+                Some((
+                    module,
+                    AsyncLoaderRelevantChunkGroups {
+                        observed_chunk_groups,
+                        chunk_groups,
+                        reaches_collecting_module: *reaches_collecting_module,
+                        reaches_activatable: *reaches_activatable,
+                        guaranteed_chunk_groups,
+                    },
+                ))
+            })
+            .collect(),
+        async_cycles,
+    ))
 }
 
 /// For each async chunk group in `async_groups`, the ids of the sets that are hit on every path to

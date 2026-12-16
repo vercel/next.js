@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 2, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/chunking/cycle-3-single/input/index.js"],"sourcesContent":["// `a`, `b` and `c` load each other with `import()`, and each is entered through its own async\n// parent (`p`, `q` and `r`). With content-hashed chunk paths, the outer variant of each of them\n// contains the async loaders of all three, which load the inner variants.\nimport('./p').then(({ p }) => p())\nimport('./q').then(({ q }) => q())\nimport('./r').then(({ r }) => r())\n"],"names":["then","p","q","r"],"mappings":"AAAA,8FAA8F;AAC9F,gGAAgG;AAChG,0EAA0E;AAC1E,0JAAcA,IAAI,CAAC,CAAC,EAAEC,CAAC,EAAE,GAAKA;AAC9B,0JAAcD,IAAI,CAAC,CAAC,EAAEE,CAAC,EAAE,GAAKA;AAC9B,0JAAcF,IAAI,CAAC,CAAC,EAAEG,CAAC,EAAE,GAAKA"}}]
+}

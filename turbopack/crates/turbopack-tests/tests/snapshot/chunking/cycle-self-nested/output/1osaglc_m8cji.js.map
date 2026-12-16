@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 3, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/chunking/cycle-self-nested/input/a.js"],"sourcesContent":["export function a(depth) {\n  return depth > 0 ? import('./a').then(({ a }) => a(depth - 1)) : depth\n}\n"],"names":["a","depth","then"],"mappings":";;;;AAAO,SAASA,EAAEC,KAAK;IACrB,OAAOA,QAAQ,IAAI,6JAAcC,IAAI,CAAC,CAAC,EAAEF,CAAC,EAAE,GAAKA,EAAEC,QAAQ,MAAMA;AACnE"}}]
+}

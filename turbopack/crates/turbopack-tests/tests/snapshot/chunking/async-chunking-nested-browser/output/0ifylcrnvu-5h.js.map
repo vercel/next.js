@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 3, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/chunking/async-chunking-nested-browser/input/shared.js"],"sourcesContent":["export const shared = 'shared'\n"],"names":["shared"],"mappings":";;;;AAAO,MAAMA,SAAS"}},
+    {"offset": {"line": 11, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/chunking/async-chunking-nested-browser/input/target.js"],"sourcesContent":["import { shared } from './shared'\n\nexport function target() {\n  return `target ${shared}`\n}\n"],"names":["target"],"mappings":";;;;AAAA;;AAEO,SAASA;IACd,OAAO,CAAC,OAAO,EAAE,2OAAM,EAAE;AAC3B"}}]
+}

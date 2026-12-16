@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 20, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/chunking/async-chunking-single-node/input/index.js"],"sourcesContent":["// `a` and `b` load each other with `import()`, and both load `target`. With the `single` async\n// chunking mode, `target` (and each of `a` and `b`) gets one async chunk group, shared by all of\n// its parents, even though the parents have loaded different modules.\nimport('./a').then(({ a }) => a())\nimport('./b').then(({ b }) => b())\n"],"names":["then","a","b"],"mappings":"AAAA,+FAA+F;AAC/F,iGAAiG;AACjG,sEAAsE;AACtE,sKAAcA,IAAI,CAAC,CAAC,EAAEC,CAAC,EAAE,GAAKA;AAC9B,sKAAcD,IAAI,CAAC,CAAC,EAAEE,CAAC,EAAE,GAAKA"}}]
+}

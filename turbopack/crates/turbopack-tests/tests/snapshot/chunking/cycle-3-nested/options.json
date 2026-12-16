@@ -1,0 +1,5 @@
+{
+  "productionChunking": true,
+  "asyncChunkingMode": "nested",
+  "chunkContentHashing": true
+}

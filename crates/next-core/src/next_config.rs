@@ -24,7 +24,7 @@ use turbopack::module_options::{
     WebpackRules, module_options_context::MdxTransformOptions,
 };
 use turbopack_core::{
-    chunk::{ChunkingConfig, CrossOrigin},
+    chunk::{AsyncChunkingMode, ChunkingConfig, CrossOrigin},
     issue::{
         IgnoreIssue, IgnoreIssuePattern, Issue, IssueExt, IssueSeverity, IssueStage, StyledString,
     },
@@ -972,6 +972,12 @@ pub struct TurbopackChunkingConfig {
     /// Minimum size, in bytes (default `8000`), for a component chunk to be emitted on its own
     /// when `generate_component_chunks` is enabled.
     min_component_chunk_size: Option<usize>,
+    /// How async chunk groups are created for client chunks (default `flat` in development and
+    /// `nested` in production builds).
+    async_chunking_mode: Option<AsyncChunkingMode>,
+    /// How async chunk groups are created for Node.js server and edge chunks (default `flat` in
+    /// development and `single` in production builds).
+    server_async_chunking_mode: Option<AsyncChunkingMode>,
     /// Avoid creating more than one Node.js server chunk smaller than this size, in bytes
     /// (default `1600`). Doesn't apply to edge chunks.
     min_server_chunk_size: Option<usize>,
@@ -1223,8 +1229,6 @@ pub struct ExperimentalConfig {
     /// string is a literal empty prefix; only `None` falls back to
     /// `assetPrefix`.
     turbopack_worker_asset_prefix: Option<RcStr>,
-    turbopack_client_side_nested_async_chunking: Option<bool>,
-    turbopack_server_side_nested_async_chunking: Option<bool>,
     /// Compile client dynamic import targets when their runtime proxy is first activated.
     /// Development only.
     turbopack_lazy_dynamic_imports: Option<bool>,
@@ -2814,27 +2818,31 @@ impl NextConfig {
         }))
     }
 
+    /// The [`AsyncChunkingMode`] for client chunks (`client_side`), or for Node.js server and edge
+    /// chunks, from `experimental.turbopackChunking.asyncChunkingMode` /
+    /// `experimental.turbopackChunking.serverAsyncChunkingMode`.
     #[turbo_tasks::function]
-    pub async fn turbo_nested_async_chunking(
+    pub async fn turbo_async_chunking_mode(
         &self,
         mode: Vc<NextMode>,
         client_side: bool,
-    ) -> Result<Vc<bool>> {
+    ) -> Result<Vc<AsyncChunkingMode>> {
+        let config = self.experimental.turbopack_chunking.as_ref();
         let option = if client_side {
-            self.experimental
-                .turbopack_client_side_nested_async_chunking
+            config.and_then(|c| c.async_chunking_mode)
         } else {
-            self.experimental
-                .turbopack_server_side_nested_async_chunking
+            config.and_then(|c| c.server_async_chunking_mode)
         };
-        Ok(Vc::cell(if let Some(value) = option {
+        Ok(if let Some(value) = option {
             value
         } else {
             match *mode.await? {
-                NextMode::Development => false,
-                NextMode::Build => client_side,
+                NextMode::Development => AsyncChunkingMode::Flat,
+                NextMode::Build if client_side => AsyncChunkingMode::Nested,
+                NextMode::Build => AsyncChunkingMode::Single,
             }
-        }))
+        }
+        .cell())
     }
 
     #[turbo_tasks::function]

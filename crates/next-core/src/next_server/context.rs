@@ -15,8 +15,8 @@ use turbopack::{
 };
 use turbopack_core::{
     chunk::{
-        AssetSuffix, ChunkingConfig, SourceMapSourceType, UnusedReferences, UrlBehavior,
-        chunk_id_strategy::ModuleIdStrategy,
+        AssetSuffix, AsyncChunkingMode, ChunkingConfig, SourceMapSourceType, UnusedReferences,
+        UrlBehavior, chunk_id_strategy::ModuleIdStrategy,
     },
     compile_time_defines,
     compile_time_info::{CompileTimeDefines, CompileTimeInfo, FreeVarReferences},
@@ -1030,7 +1030,7 @@ pub struct ServerChunkingContextOptions {
     pub source_map_generation_options: Vc<SourceMapGenerationOptions>,
     pub no_mangling: Vc<bool>,
     pub scope_hoisting: Vc<bool>,
-    pub nested_async_chunking: Vc<bool>,
+    pub async_chunking_mode: Vc<AsyncChunkingMode>,
     pub debug_ids: Vc<bool>,
     pub client_root: FileSystemPath,
     pub client_static_folder_name: RcStr,
@@ -1068,7 +1068,7 @@ pub async fn get_server_chunking_context_with_client_assets(
         source_map_generation_options,
         no_mangling,
         scope_hoisting,
-        nested_async_chunking,
+        async_chunking_mode,
         debug_ids,
         client_root,
         client_static_folder_name,
@@ -1120,7 +1120,7 @@ pub async fn get_server_chunking_context_with_client_assets(
     .unused_references(unused_references.to_resolved().await?)
     .debug_ids(*debug_ids.await?)
     .hash_salt(hash_salt)
-    .nested_async_availability(*nested_async_chunking.await?)
+    .async_chunking_mode(*async_chunking_mode.await?)
     // Per-page graphs each see only one page, so none of them can decide what the shared runtime
     // chunk may leave out.
     .shared_runtime_chunk(*per_page_module_graph.await?)
@@ -1189,7 +1189,7 @@ pub async fn get_server_chunking_context(
         source_map_generation_options,
         no_mangling,
         scope_hoisting,
-        nested_async_chunking,
+        async_chunking_mode,
         debug_ids,
         client_root,
         client_static_folder_name,
@@ -1245,7 +1245,7 @@ pub async fn get_server_chunking_context(
     .unused_references(unused_references.to_resolved().await?)
     .debug_ids(*debug_ids.await?)
     .hash_salt(hash_salt)
-    .nested_async_availability(*nested_async_chunking.await?)
+    .async_chunking_mode(*async_chunking_mode.await?)
     // Per-page graphs each see only one page, so none of them can decide what the shared runtime
     // chunk may leave out.
     .shared_runtime_chunk(*per_page_module_graph.await?)

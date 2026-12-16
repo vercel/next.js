@@ -6,8 +6,8 @@ use turbo_tasks_fs::FileSystemPath;
 use turbopack_browser::BrowserChunkingContext;
 use turbopack_core::{
     chunk::{
-        AssetSuffix, ChunkingConfig, ChunkingContext, CrossOrigin, SourceMapSourceType,
-        UnusedReferences, UrlBehavior, chunk_id_strategy::ModuleIdStrategy,
+        AssetSuffix, AsyncChunkingMode, ChunkingConfig, ChunkingContext, CrossOrigin,
+        SourceMapSourceType, UnusedReferences, UrlBehavior, chunk_id_strategy::ModuleIdStrategy,
     },
     compile_time_info::{CompileTimeDefines, CompileTimeInfo, FreeVarReference, FreeVarReferences},
     environment::{EdgeWorkerEnvironment, Environment, ExecutionEnvironment, NodeJsVersion},
@@ -189,7 +189,7 @@ pub struct EdgeChunkingContextOptions {
     pub source_map_generation_options: Vc<SourceMapGenerationOptions>,
     pub no_mangling: Vc<bool>,
     pub scope_hoisting: Vc<bool>,
-    pub nested_async_chunking: Vc<bool>,
+    pub async_chunking_mode: Vc<AsyncChunkingMode>,
     pub client_root: FileSystemPath,
     pub client_static_folder_name: RcStr,
     pub asset_prefix: RcStr,
@@ -221,7 +221,7 @@ pub async fn get_edge_chunking_context_with_client_assets(
         source_map_generation_options,
         no_mangling,
         scope_hoisting,
-        nested_async_chunking,
+        async_chunking_mode,
         client_root,
         client_static_folder_name,
         asset_prefix,
@@ -268,7 +268,7 @@ pub async fn get_edge_chunking_context_with_client_assets(
     .export_usage(*export_usage.await?)
     .unused_references(unused_references.to_resolved().await?)
     .hash_salt(hash_salt)
-    .nested_async_availability(*nested_async_chunking.await?)
+    .async_chunking_mode(*async_chunking_mode.await?)
     .worker_forwarded_globals(worker_forwarded_globals())
     // React needs deterministic function names to work correctly.
     .emit_options(minify_emit_options(turbo_minify, no_mangling, true).await?);
@@ -329,7 +329,7 @@ pub async fn get_edge_chunking_context(
         source_map_generation_options,
         no_mangling,
         scope_hoisting,
-        nested_async_chunking,
+        async_chunking_mode,
         client_root,
         client_static_folder_name,
         asset_prefix,
@@ -394,7 +394,7 @@ pub async fn get_edge_chunking_context(
     .export_usage(*export_usage.await?)
     .unused_references(unused_references.to_resolved().await?)
     .hash_salt(hash_salt)
-    .nested_async_availability(*nested_async_chunking.await?)
+    .async_chunking_mode(*async_chunking_mode.await?)
     .worker_forwarded_globals(worker_forwarded_globals())
     .emit_options(minify_emit_options(turbo_minify, no_mangling, false).await?);
 

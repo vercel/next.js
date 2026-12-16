@@ -388,6 +388,41 @@ pub enum SourceMapSourceType {
     TurbopackUri,
 }
 
+/// How async chunk groups (the chunk groups that `import()` loads) are created when they are
+/// reached through other async chunk groups.
+#[turbo_tasks::value(shared, operation, task_input)]
+#[derive(Debug, Clone, Copy, Hash, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AsyncChunkingMode {
+    /// Only one level of async chunk groups per entry: a nested async chunk group is created with
+    /// the availability of the entry, so a nested `import()` may load modules that are already
+    /// loaded. Fast to compute.
+    #[default]
+    Flat,
+    /// Every async chunk group is a new availability boundary: a nested async chunk group leaves
+    /// out everything its parents have loaded, so each path through `import()`s can get its own
+    /// async chunk groups and an `import()` loads only what it needs. Requires computing all
+    /// possible paths, which can lead to many combinations.
+    Nested,
+    /// Usually one async chunk group per `import()` target, shared by all parents: it is created
+    /// with the chunk groups that are loaded on every path to it (see
+    /// [`crate::chunk::availability_info::AvailabilityInfo::guaranteed_for_async_loader`]), so an
+    /// `import()` may load modules that are already loaded on some paths. Much cheaper to compute
+    /// than [`AsyncChunkingMode::Nested`]. Some targets still get the availability of their
+    /// parent (see `guaranteed_for_async_loader`), and async chunk groups in a cycle get two
+    /// variants when chunk paths are content hashes (see
+    /// [`crate::chunk::availability_info::AvailabilityInfo::in_async_cycle`]).
+    Single,
+}
+
+impl AsyncChunkingMode {
+    /// Whether async chunk groups are availability boundaries, i.e. nested async chunk groups
+    /// leave out the modules their parents have loaded.
+    pub fn is_nested_availability(self) -> bool {
+        matches!(self, AsyncChunkingMode::Nested | AsyncChunkingMode::Single)
+    }
+}
+
 #[turbo_tasks::value(transparent, cell = "keyed")]
 #[allow(clippy::type_complexity)]
 /// For each reference, the targets it resolves to that were dropped as unused. One reference can
@@ -510,28 +545,57 @@ pub trait ChunkingContext {
         })
     }
 
-    /// Whether async modules should create an new availability boundary and therefore nested async
-    /// modules include less modules. Enabling this will lead to better optimized async chunks,
-    /// but it will require to compute all possible paths in the application, which might lead to
-    /// many combinations.
+    /// How async chunk groups are created when they are reached through other async chunk groups.
+    /// See [`AsyncChunkingMode`].
     #[turbo_tasks::function]
-    fn is_nested_async_availability_enabled(self: Vc<Self>) -> Vc<bool> {
-        Vc::cell(false)
+    fn async_chunking_mode(self: Vc<Self>) -> Vc<AsyncChunkingMode> {
+        AsyncChunkingMode::Flat.cell()
+    }
+
+    /// Whether async modules should create an new availability boundary and therefore nested async
+    /// modules include less modules ([`AsyncChunkingMode::Nested`] and
+    /// [`AsyncChunkingMode::Single`]).
+    #[turbo_tasks::function]
+    async fn is_nested_async_availability_enabled(self: Vc<Self>) -> Result<Vc<bool>> {
+        Ok(Vc::cell(
+            self.async_chunking_mode().await?.is_nested_availability(),
+        ))
     }
 
     /// Whether async loaders are created with the availability that is loaded on every path to
     /// their async chunk group, instead of the availability of the chunk group that creates them
     /// (see [`crate::chunk::availability_info::AvailabilityInfo::guaranteed_for_async_loader`]).
     /// Every parent then shares one async chunk group per module, so nested availability no longer
-    /// multiplies the async chunk groups. It needs nested async availability, and async loaders are
-    /// named by their availability, which can't make two of them depend on each other when they
-    /// load each other. Chunk paths that hash chunk content can, so it is limited to Node.js chunk
-    /// loading.
+    /// multiplies the async chunk groups ([`AsyncChunkingMode::Single`]).
     #[turbo_tasks::function]
     async fn is_guaranteed_async_loader_availability_enabled(self: Vc<Self>) -> Result<Vc<bool>> {
+        Ok(Vc::cell(matches!(
+            *self.async_chunking_mode().await?,
+            AsyncChunkingMode::Single
+        )))
+    }
+
+    /// Whether chunk paths are hashes of the chunk content. Async loaders embed the paths of the
+    /// chunks they load, so an async loader that ends up in the chunks it loads (directly or
+    /// through other async loaders) would make a chunk's path depend on itself.
+    #[turbo_tasks::function]
+    fn is_chunk_content_hashing_enabled(self: Vc<Self>) -> Vc<bool> {
+        Vc::cell(false)
+    }
+
+    /// Whether async chunk groups that are part of a cycle of async chunk groups are created in
+    /// two variants, so that no chunk path depends on itself (see
+    /// [`crate::chunk::availability_info::AvailabilityInfo::in_async_cycle`]). Needed with chunk
+    /// content hashing, unless [`AsyncChunkingMode::Nested`] already ends every cycle by making
+    /// the modules of the parents available.
+    #[turbo_tasks::function]
+    async fn is_async_cycle_variants_enabled(self: Vc<Self>) -> Result<Vc<bool>> {
         Ok(Vc::cell(
-            *self.is_nested_async_availability_enabled().await?
-                && matches!(*self.chunk_loading().await?, ChunkLoading::NodeJs),
+            *self.is_chunk_content_hashing_enabled().await?
+                && !matches!(
+                    *self.async_chunking_mode().await?,
+                    AsyncChunkingMode::Nested
+                ),
         ))
     }
 

@@ -1,0 +1,6 @@
+{
+  "runtime": "NodeJs",
+  "environment": "NodeJs",
+  "productionChunking": true,
+  "asyncChunkingMode": "single"
+}

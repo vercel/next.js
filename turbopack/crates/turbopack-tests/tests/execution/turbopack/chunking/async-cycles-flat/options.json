@@ -1,0 +1,4 @@
+{
+  "productionChunking": true,
+  "asyncChunkingMode": "flat"
+}

@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 3, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/chunking/async-chunking-nested-browser/input/b.js"],"sourcesContent":["export function b() {\n  console.log('b')\n  import('./a').then(({ a }) => a())\n  return import('./target').then(({ target }) => target())\n}\n"],"names":["b","console","log","then","a","target"],"mappings":";;;;AAAO,SAASA;IACdC,QAAQC,GAAG,CAAC;IACZ,yKAAcC,IAAI,CAAC,CAAC,EAAEC,CAAC,EAAE,GAAKA;IAC9B,OAAO,8KAAmBD,IAAI,CAAC,CAAC,EAAEE,MAAM,EAAE,GAAKA;AACjD"}}]
+}
