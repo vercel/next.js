@@ -28,6 +28,7 @@ use crate::{
     ast_path_trie::{AstPathId, AstPathTrie},
     chunk::{EcmascriptChunkPlaceable, EcmascriptExports},
     code_gen::{CodeGen, CodeGens},
+    directive::parse_module_turbopack_directives,
     magic_identifier::MAGIC_IDENTIFIER_DEFAULT_EXPORT_ATOM,
     parse::ParseResult,
     references::esm::{EsmExport, base::ReferencedAsset},
@@ -1716,7 +1717,7 @@ pub(crate) async fn compute_ecmascript_declaration_graph(
 
     let parsed = module.failsafe_parse().await?;
     let ParseResult::Ok {
-        program: Program::Module(ast_module),
+        program,
         comments,
         eval_context,
         globals,
@@ -1725,8 +1726,13 @@ pub(crate) async fn compute_ecmascript_declaration_graph(
     else {
         return Ok(Vc::cell(None));
     };
+    let Program::Module(ast_module) = program else {
+        return Ok(Vc::cell(None));
+    };
 
-    if eval_context.imports.has_top_level_await {
+    if eval_context.imports.has_top_level_await
+        || parse_module_turbopack_directives(program).no_split
+    {
         return Ok(Vc::cell(None));
     }
 
@@ -1739,16 +1745,14 @@ pub(crate) async fn compute_ecmascript_declaration_graph(
     // Map outgoing `ModuleReference`s to the declaration units that use them via `CodeGens`
     // (`EsmBindings` + reference codegens) and `AstPathTrie`!
     let code_gens = analyze.code_generation.await?;
-    // Bail out on whole-module codegens that inspect all exports (`__webpack_exports_info__`),
-    // HMR acceptance (`module.hot.accept`), or shared per-module `import.meta` object identity.
-    if code_gens.code_gens.iter().any(|cg| {
-        matches!(
-            cg,
-            CodeGen::ExportsInfoBinding(_)
-                | CodeGen::ModuleHotReferenceCodeGen(_)
-                | CodeGen::ImportMetaBinding(_)
-        )
-    }) {
+    // Bail out on any whole-module codegen without a localized AST path (such as
+    // `ExportsInfoBinding`, `ModuleHotReferenceCodeGen`, `ImportMetaBinding`, or any future
+    // module-wide codegen) so it cannot run redundantly or break identity across split parts.
+    if code_gens
+        .code_gens
+        .iter()
+        .any(|cg| !matches!(cg, CodeGen::EsmBindings(_)) && cg.ast_path().is_none())
+    {
         return Ok(Vc::cell(None));
     }
     let mut reference_users = compute_reference_users(&code_gens, &layout);

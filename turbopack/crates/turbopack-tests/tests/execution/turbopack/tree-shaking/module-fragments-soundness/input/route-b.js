@@ -18,6 +18,8 @@ import { snapClosure } from './attached-closure-lib'
 import { getMetaB } from './meta-lib'
 import { featB } from './ns-lib'
 import { targetOnlyB } from './scc-target'
+import { noSplitCommentB } from './no-split-comment-lib'
+import { noSplitDirectiveB } from './no-split-directive-lib'
 
 export async function runB() {
   swapLiveFn()
@@ -40,5 +42,7 @@ export async function runB() {
     metaB: getMetaB(),
     featB: featB(),
     targetOnlyB: targetOnlyB(),
+    noSplitCommentB: noSplitCommentB(),
+    noSplitDirectiveB: noSplitDirectiveB(),
   }
 }

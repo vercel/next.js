@@ -768,7 +768,10 @@ async fn compute_split_module_graph(
 
                     for (parent, ref_data) in &in_edges[u] {
                         let edge_bs = if let Some(&parent_mod) = split_by_node.get(parent) {
-                            splits[&parent_mod].demand_for_reference(&ref_data.reference)
+                            splits
+                                .get(&parent_mod)
+                                .context("missing split record for split parent node")?
+                                .demand_for_reference(&ref_data.reference)
                         } else {
                             node_groups[*parent].clone()
                         };
@@ -1572,17 +1575,19 @@ async fn rewrite_graphs_and_binding_usage(
                             node_idx: idx,
                         },
                     );
-                    let (id, isa, ids, se, im) = &part_meta[&part];
+                    let (id, isa, ids, se, im) = part_meta
+                        .get(&part)
+                        .context("missing pre-resolved metadata for split part")?;
                     idents.push(*id);
                     is_self_async.push(*isa);
                     if let Some(col) = &mut ident_strings {
-                        col.push(ids.unwrap());
+                        col.push(ids.context("missing ident_string for split part")?);
                     }
                     if let Some(col) = &mut side_effects {
-                        col.push(se.unwrap());
+                        col.push(se.context("missing side_effects for split part")?);
                     }
                     if let Some(col) = &mut is_mergeable {
-                        col.push(im.unwrap());
+                        col.push(im.context("missing is_mergeable for split part")?);
                     }
                 }
             } else {

@@ -16,6 +16,31 @@ it('preserves JS semantics for all module-fragments soundness edge cases', async
       (id) => id.includes('/input/ns-lib.js') && id.includes('fragment ')
     )
   ).toBe(true)
+  // Verify `/* turbopack: no-split */` and `"use turbopack: no split"` opt out of splitting!
+  expect(
+    loadedKeysBeforeB.some(
+      (id) =>
+        id.includes('/input/no-split-comment-lib.js') &&
+        id.includes('fragment ')
+    )
+  ).toBe(false)
+  expect(
+    loadedKeysBeforeB.some(
+      (id) =>
+        id.includes('/input/no-split-directive-lib.js') &&
+        id.includes('fragment ')
+    )
+  ).toBe(false)
+  expect(
+    loadedKeysBeforeB.some((id) =>
+      id.includes('/input/no-split-comment-lib.js')
+    )
+  ).toBe(true)
+  expect(
+    loadedKeysBeforeB.some((id) =>
+      id.includes('/input/no-split-directive-lib.js')
+    )
+  ).toBe(true)
   const loadedBeforeB = Array.from(__turbopack_modules__.entries())
     .filter(([id]) => !id.includes('/input/index.js'))
     .map(([, f]) => f.toString())
@@ -114,4 +139,10 @@ it('preserves JS semantics for all module-fragments soundness edge cases', async
   expect(a.targetOnlyA).toBe('SCC_ONLY_A')
   expect(b.targetOnlyB).toBe('SCC_ONLY_B')
   expect(await runScc()).toBe('PING:SCC_TARGET_OK')
+
+  // 16. `/* turbopack: no-split */` and `"use turbopack: no split"` modules still execute intact
+  expect(a.noSplitCommentA).toBe('NO_SPLIT_COMMENT_A')
+  expect(b.noSplitCommentB).toBe('NO_SPLIT_COMMENT_B')
+  expect(a.noSplitDirectiveA).toBe('NO_SPLIT_DIRECTIVE_A')
+  expect(b.noSplitDirectiveB).toBe('NO_SPLIT_DIRECTIVE_B')
 })

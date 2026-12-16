@@ -25,6 +25,8 @@ import { closureOnlyA, getObj } from './attached-closure-lib'
 import { getMetaA } from './meta-lib'
 import { featA } from './ns-lib'
 import { targetOnlyA } from './scc-target'
+import { noSplitCommentA } from './no-split-comment-lib'
+import { noSplitDirectiveA } from './no-split-directive-lib'
 
 export async function runA() {
   // Mutate extVal AFTER ext-snap-lib was evaluated on route-a and BEFORE route-b loads snapExt.
@@ -59,5 +61,7 @@ export async function runA() {
     metaA: getMetaA(),
     featA: featA(),
     targetOnlyA: targetOnlyA(),
+    noSplitCommentA: noSplitCommentA(),
+    noSplitDirectiveA: noSplitDirectiveA(),
   }
 }

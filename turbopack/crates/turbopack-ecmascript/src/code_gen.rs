@@ -261,7 +261,11 @@ impl CodeGen {
             Self::WorkerAssetReferenceCodeGen(v) => Some(v.path),
             Self::ServiceWorkerAssetReferenceCodeGen(v) => Some(v.path),
             Self::WorkerGlobalsReplacementCodeGen(v) => Some(v.ast_path()),
-            _ => None,
+            Self::EsmBindings(_)
+            | Self::ExportsInfoBinding(_)
+            | Self::CjsExportsDropCodeGen(_)
+            | Self::ImportMetaBinding(_)
+            | Self::ModuleHotReferenceCodeGen(_) => None,
         }
     }
 

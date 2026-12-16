@@ -2608,6 +2608,8 @@ impl NextConfig {
         )
     }
 
+    // Demand-driven post-graph module splitting relies on production-only whole-app binding usage
+    // (`turbopackRemoveUnusedImports`), so it is disabled in `next dev`.
     #[turbo_tasks::function]
     pub fn module_fragments_enabled_for_foreign_code(&self, is_development: bool) -> Vc<bool> {
         Vc::cell(
