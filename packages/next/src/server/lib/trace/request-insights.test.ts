@@ -7,6 +7,7 @@ import {
   recordRequestInsightFetch,
   registerRequestInsightsExporter,
   recordRequestInsightSource,
+  setRequestInsightsMaxRequests,
   startRequestInsight,
   subscribeRequestInsights,
 } from './request-insights'
@@ -477,6 +478,39 @@ describe('request insights', () => {
       expect.arrayContaining(['page', 'rsc', 'api-499'])
     )
     expect(requests.some(({ requestId }) => requestId === 'api-0')).toBe(false)
+  })
+
+  it('applies a configured completed limit without evicting the latest page requests', () => {
+    setRequestInsightsMaxRequests(1)
+    try {
+      for (const [requestId, isRsc] of [
+        ['page', false],
+        ['rsc', true],
+        ['api', undefined],
+      ] as const) {
+        startRequestInsight({ requestId })
+        recordSpan({
+          name: requestId,
+          requestId,
+          startTime: 1,
+          durationMs: 1,
+          attributes:
+            isRsc === undefined
+              ? undefined
+              : {
+                  'next.span_type': 'BaseServer.handleRequest',
+                  'next.rsc': isRsc,
+                },
+        })
+        completeRequestInsight({ requestId })
+      }
+
+      expect(
+        getRequestInsightsSnapshot().requests.map(({ requestId }) => requestId)
+      ).toEqual(['page', 'rsc'])
+    } finally {
+      setRequestInsightsMaxRequests()
+    }
   })
 
   it('closes an untraced request without reopening it when its identity is reused', () => {

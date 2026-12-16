@@ -80,6 +80,7 @@ import {
   recordRequestInsightSource,
   registerRequestInsightsExporter,
   REQUEST_INSIGHTS_DISABLED_ERROR,
+  setRequestInsightsMaxRequests,
 } from './trace/request-insights'
 import {
   NEXT_HTML_REQUEST_ID_HEADER,
@@ -190,9 +191,15 @@ export async function initialize(opts: {
   }
   // Set both ways before workers fork, so they inherit this server's setting
   // rather than one left by an earlier server in this process or the parent.
-  if (opts.dev && config.experimental.requestInsights) {
+  const requestInsights = config.experimental.requestInsights
+  if (opts.dev && requestInsights) {
     delete process.env.__NEXT_REQUEST_INSIGHTS
     registerRequestInsightsExporter()
+    setRequestInsightsMaxRequests(
+      typeof requestInsights === 'object'
+        ? requestInsights.maxRequests
+        : undefined
+    )
   } else {
     process.env.__NEXT_REQUEST_INSIGHTS = 'false'
   }

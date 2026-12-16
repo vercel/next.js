@@ -1,7 +1,7 @@
 import { NEXT_REQUEST_ID_HEADER } from '../components/app-router-headers'
 import { HMR_MESSAGE_SENT_TO_SERVER } from '../../server/dev/hot-reloader-types'
 import type { ReactTimingRecord } from '../../shared/lib/react-debug-timing'
-import { MAX_LIVE_COMPLETED_REQUEST_INSIGHTS } from '../../shared/lib/request-insights'
+import { getMaxLiveCompletedRequestInsights } from '../../shared/lib/request-insights'
 import {
   copyBrowserReactTimingRecord,
   isBrowserReactTimingRecord,
@@ -82,8 +82,8 @@ export function createBrowserReactTiming(
         partial = true
         pendingOverflow = true
         if (requestId && !dropped.has(requestId)) {
-          // shortcut: retain 500 offline markers, revisit if request history grows.
-          if (dropped.size >= MAX_LIVE_COMPLETED_REQUEST_INSIGHTS) {
+          // One offline marker per request the overlay can retain.
+          if (dropped.size >= getMaxLiveCompletedRequestInsights()) {
             const oldest = dropped.keys().next().value
             if (oldest !== undefined) dropped.delete(oldest)
           }

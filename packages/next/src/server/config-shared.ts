@@ -671,9 +671,11 @@ export interface ExperimentalConfig {
    * Request Insights records the local framework spans needed to explain App
    * Router request, render, fetch, and cache behavior during `next dev`
    * without an external OTEL collector. Enabled by default; set to `false` to
-   * disable recording, the dev tools panel, and the CLI endpoint.
+   * disable recording, the dev tools panel, and the CLI endpoint. Pass an
+   * object to keep it enabled and set `maxRequests`, the number of completed
+   * requests retained in memory (default 500).
    */
-  requestInsights?: boolean
+  requestInsights?: boolean | { maxRequests?: number }
   extensionAlias?: Record<string, any>
   allowedRevalidateHeaderKeys?: string[]
   fetchCacheKeyPrefix?: string

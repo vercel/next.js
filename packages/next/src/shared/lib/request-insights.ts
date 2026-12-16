@@ -182,6 +182,15 @@ export function* createRequestInsightWindowDeltas(
 
 export const MAX_LIVE_COMPLETED_REQUEST_INSIGHTS = 500
 
+// Client only; define-env inlines it. The server store takes the config value
+// via setRequestInsightsMaxRequests.
+export function getMaxLiveCompletedRequestInsights(): number {
+  return (
+    Number(process.env.__NEXT_REQUEST_INSIGHTS_MAX_REQUESTS) ||
+    MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
+  )
+}
+
 export function isSameRequestInsightFetch(
   first: RequestInsightFetch,
   second: RequestInsightFetch

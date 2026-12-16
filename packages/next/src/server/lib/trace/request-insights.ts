@@ -99,6 +99,7 @@ class InMemoryRequestInsightsStore {
   private readonly listeners = new Set<RequestInsightsListener>()
   private readonly correlations = new RequestInsightCorrelations()
   private readonly debugRequests = new Map<string, RequestInsightDebugContext>()
+  maxCompletedRequests = MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
 
   startRequest(identity: DebugRequestIdentity): void {
     if (!identity.requestId) {
@@ -480,20 +481,19 @@ class InMemoryRequestInsightsStore {
       this.requestOrder.push(requestId)
     }
 
-    if (
-      this.completedRequestOrder.length <= MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
-    ) {
+    const { maxCompletedRequests } = this
+    if (this.completedRequestOrder.length <= maxCompletedRequests) {
       return
     }
     const retained = getLatestPageRequestIds(
       this.completedRequestOrder.flatMap((id) => this.requests.get(id) ?? [])
     )
-    while (
-      this.completedRequestOrder.length > MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
-    ) {
+    while (this.completedRequestOrder.length > maxCompletedRequests) {
       const evictIndex = this.completedRequestOrder.findIndex(
         (id) => !retained.has(id)
       )
+      // Latest HTML and RSC page requests outlive the cap, matching the overlay.
+      if (evictIndex === -1) break
       const [evictedRequestId] = this.completedRequestOrder.splice(
         evictIndex,
         1
@@ -510,6 +510,12 @@ class InMemoryRequestInsightsStore {
       }
     }
   }
+}
+
+export function setRequestInsightsMaxRequests(
+  maxRequests: number = MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
+): void {
+  getRequestInsightsStore().maxCompletedRequests = maxRequests
 }
 
 export function registerRequestInsightsExporter(): void {
