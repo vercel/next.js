@@ -55,7 +55,7 @@ Before editing or creating files in any subdirectory (e.g., `packages/*`, `crate
 
 ```bash
 # Build the Next.js package
-pnpm --filter=next build
+pnpm build --filter=next
 
 # Build all JS code
 pnpm build
@@ -101,9 +101,9 @@ pnpm test-start-webpack test/path/to/test.ts
 
 **3. When done, kill the background watch process (if you started it).**
 
-**For type errors only:** Use `pnpm --filter=next types` (~10s) instead of `pnpm --filter=next build` (~60s).
+**For type errors only:** Use `pnpm --filter=next types` (~10s) instead of `pnpm build --filter=next` (~60s).
 
-**Bootstrapping a new clone or worktree does not require `pnpm build-all`.** `pnpm install` already pulls in recent published native bindings, so build only what your work changes: `pnpm --filter=next build` when edits are limited to core Next.js files, `pnpm build` when changes span multiple JS packages, and `pnpm build-all` only when changes include Rust/Turbopack code. Test-only changes do not require a framework rebuild before CI push.
+**Bootstrapping a new clone or worktree does not require `pnpm build-all`.** `pnpm install` already pulls in recent published native bindings, so build only what your work changes: `pnpm build --filter=next` when edits are limited to core Next.js files, `pnpm build` when changes span multiple JS packages, and `pnpm build-all` only when changes include Rust/Turbopack code. Test-only changes do not require a framework rebuild before CI push.
 
 **Switching branches or pulling can still require a build** when it moves JS or Rust source relative to your build outputs: rebuild the affected parts before running tests (`pnpm build` for JS, `pnpm build-all` for Rust). If Next.js fails to start afterwards, the published native bindings may lag canary; see [Stale Native Binary](#stale-native-binary).
 
@@ -463,7 +463,7 @@ npx eslint --config eslint.config.mjs --fix <files>
 Rebuild before running Next.js integration tests when framework source files changed, whether from your own edits or from a branch switch or pull that moved JS or Rust source:
 
 - **Only edited `test/` files, with current framework build outputs?** → No framework rebuild or watch build needed; run the relevant tests directly.
-- **Changed only core Next.js files (`packages/next/**`)?** → `pnpm --filter=next build`
+- **Changed only core Next.js files (`packages/next/**`)?** → `pnpm build --filter=next`
 - **Changed JS across multiple packages?** → `pnpm build`
 - **Changed Turbopack or other Rust code?** → `pnpm build-all`
 - **Next.js fails to start with Turbopack errors?** → The published canary native bindings may lag the source; see [Stale Native Binary](#stale-native-binary).

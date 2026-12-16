@@ -439,7 +439,7 @@ pnpm install --frozen-lockfile >/tmp/i-${a.name}.log 2>&1 || (tail -10 /tmp/i-${
   ${a.tgz ? `pnpm run sync-react --version "file:///vercel/sandbox/arm-${a.name}/" >/tmp/s-${a.name}.log 2>&1` : ': # vendored react, no sync'}
   pnpm --filter=@next/font build >/dev/null 2>&1
   echo "PHASE next-build-${a.name} $(date +%s)"
-  pnpm --filter=next build >/tmp/n-${a.name}.log 2>&1
+  pnpm build --filter=next >/tmp/n-${a.name}.log 2>&1
 ) &
 BUILD_${i}=$!`
       )

@@ -41,9 +41,7 @@
       "outputs": ["dist/**", "!dist/docs/**", "!dist/compiled/next-devtools/**"]
     },
     "build": {
-      "dependsOn": ["build:code", "build:docs", "build:devtools"],
-      "inputs": ["taskfile-release.js"],
-      "outputs": []
+      "dependsOn": ["build:code", "build:docs", "build:devtools"]
     }
   }
 }
