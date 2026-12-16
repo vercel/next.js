@@ -5,11 +5,7 @@ use js_sys::JsString;
 use next_custom_transforms::chain_transforms::{TransformOptions, custom_before_pass};
 use rustc_hash::FxHashMap;
 use swc_core::{
-    base::{
-        Compiler,
-        config::{JsMinifyOptions, ParseOptions},
-        try_with_handler,
-    },
+    base::{Compiler, config::ParseOptions, try_with_handler},
     common::{
         FileName, FilePathMapping, GLOBALS, Mark, SourceMap,
         comments::{Comments, SingleThreadedComments},
@@ -26,33 +22,17 @@ fn convert_err(err: impl Debug) -> JsError {
     JsError::new(&format!("{err:?}"))
 }
 
+/// Minifies a JavaScript file with SWC Next. `opts` has a subset of SWC's `JsMinifyOptions`, see
+/// `next_minify::MinifyOptions`.
 #[wasm_bindgen(js_name = "minifySync")]
 pub fn minify_sync(s: JsString, opts: JsValue) -> Result<JsValue, JsValue> {
     console_error_panic_hook::set_once();
 
-    let c = compiler();
+    let opts: next_minify::MinifyOptions = serde_wasm_bindgen::from_value(opts)?;
 
-    let opts: JsMinifyOptions = serde_wasm_bindgen::from_value(opts)?;
-
-    let value = try_with_handler(
-        c.cm.clone(),
-        swc_core::base::HandlerOpts {
-            color: ColorConfig::Never,
-            skip_filename: false,
-        },
-        |handler| {
-            GLOBALS.set(&Default::default(), || {
-                let fm = c.cm.new_source_file(FileName::Anon.into(), String::from(s));
-                let program = c
-                    .minify(fm, handler, &opts, Default::default())
-                    .context("failed to minify file")?;
-
-                Ok(program)
-            })
-        },
-    )
-    .map_err(|e| e.to_pretty_error())
-    .map_err(convert_err)?;
+    let value = next_minify::minify(&String::from(s), &opts)
+        .context("failed to minify file")
+        .map_err(convert_err)?;
 
     Ok(serde_wasm_bindgen::to_value(&value)?)
 }

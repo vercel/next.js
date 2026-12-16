@@ -10877,6 +10877,7 @@ dependencies = [
  "mdxjs",
  "next-code-frame",
  "next-custom-transforms",
+ "next-minify",
  "next-taskless",
  "rustc-hash 2.1.5",
  "serde-wasm-bindgen 0.4.5",
