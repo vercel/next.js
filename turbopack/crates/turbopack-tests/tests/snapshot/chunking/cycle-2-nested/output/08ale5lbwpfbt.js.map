@@ -1,6 +1,0 @@
-{
-  "version": 3,
-  "sources": [],
-  "sections": [
-    {"offset": {"line": 3, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/chunking/cycle-2-nested/input/a.js"],"sourcesContent":["export function a() {\n  return import('./b').then(({ b }) => b())\n}\n"],"names":["a","then","b"],"mappings":";;;;AAAO,SAASA;IACd,OAAO,0JAAcC,IAAI,CAAC,CAAC,EAAEC,CAAC,EAAE,GAAKA;AACvC"}}]
-}

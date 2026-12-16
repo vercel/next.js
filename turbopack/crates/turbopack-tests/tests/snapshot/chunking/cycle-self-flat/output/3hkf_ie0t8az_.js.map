@@ -1,6 +1,0 @@
-{
-  "version": 3,
-  "sources": [],
-  "sections": [
-    {"offset": {"line": 3, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/chunking/cycle-self-flat/input/p.js"],"sourcesContent":["export function p() {\n  return import('./a').then(({ a }) => a(1))\n}\n"],"names":["p","then","a"],"mappings":";;;;AAAO,SAASA;IACd,OAAO,2JAAcC,IAAI,CAAC,CAAC,EAAEC,CAAC,EAAE,GAAKA,EAAE;AACzC"}}]
-}
