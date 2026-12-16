@@ -125,8 +125,8 @@ Once you've answered the prompts, a new project will be created with your chosen
 
 You can create the app in a directory that already has files, for example the current directory with `npx create-next-app@latest .`. `create-next-app` stops only when an existing file or directory conflicts with the selected template. It lists those entries so you can move or remove them. Conflicts are:
 
-- entries the template would create, such as `app/`, `src/` (with `--src-dir`), `public/`, `package.json`, `tsconfig.json`, `next.config.ts`, `AGENTS.md` (with `--agents-md`) or a lockfile, and
-- alternatives that Next.js or the selected tools would also load, such as `pages/` next to `app/` (also as `src/pages/` or `src/app/`), `next.config.js`, `postcss.config.js`, `.babelrc`, `middleware.ts` (also in `src/`), or an `.eslintrc` file when ESLint is selected, and
+- entries the template would create, such as `app/`, `public/`, `package.json`, `tsconfig.json`, `next.config.ts`, `AGENTS.md` (with `--agents-md`) or a lockfile, and
+- alternatives that Next.js or the selected tools would also load, such as `src/` (Next.js also looks for routes there), `pages/` next to `app/`, `next.config.js`, `postcss.config.js`, `.babelrc`, `middleware.ts`, or an `.eslintrc` file when ESLint is selected, and
 - configuration that package managers or Next.js load automatically, such as `.npmrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `bunfig.toml` and `.env` files.
 
 Other existing entries, such as a `tmp/` directory, are left untouched. They are added to the `exclude` list in `tsconfig.json` (or `jsconfig.json`), to the ignores in the generated ESLint config, and to `.gitignore`, so they aren't type-checked, linted or committed. To make one of them part of the app, remove it from those files.
