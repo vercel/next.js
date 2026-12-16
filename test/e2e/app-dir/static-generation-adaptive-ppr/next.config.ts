@@ -5,7 +5,6 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   cacheHandler: require.resolve('./cache-handler.js'),
   experimental: {
-    staticGenerationAdaptive: true,
     cpus: 1,
     staticGenerationMaxConcurrency: 1,
   },

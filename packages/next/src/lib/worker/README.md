@@ -16,7 +16,7 @@ Custom worker pool implementation for Next.js, replacing `jest-worker`.
 ```
 Worker (high-level wrapper, index.ts)
   ├── Handles: timeout/restart, activity tracking, NODE_OPTIONS, color propagation
-  ├── Exposes: named methods from worker modules (e.g. isPageStatic, exportPages)
+  ├── Exposes: named methods from worker modules (e.g. isPageStatic, exportPagesAdaptive)
   └── WorkerPool (low-level pool, worker-pool.ts)
         ├── WorkerHandle — uniform abstraction over ChildProcess / NodeWorker
         ├── Handles: process lifecycle, lazy spawning, task queue, message routing
