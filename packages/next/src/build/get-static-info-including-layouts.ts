@@ -74,7 +74,7 @@ export async function getStaticInfoIncludingLayouts({
     if (process.env.__NEXT_TEST_MODE && process.env.IS_TURBOPACK_TEST) {
       /// In the e2e tests, ensure parity between webpack and Turbopack static info
 
-      let reference = await getStaticInfoIncludingLayoutsFromSource({
+      const reference = await getStaticInfoIncludingLayoutsFromSource({
         isInsideAppDir,
         pageExtensions,
         pageFilePath,
@@ -84,7 +84,9 @@ export async function getStaticInfoIncludingLayouts({
         page,
       })
 
-      let baseline = { ...reference } as any
+      const baseline: Partial<Omit<PageStaticInfo, 'config'>> & {
+        config?: PageStaticInfo['config']
+      } = { ...reference }
       // Excluded in Turbopack info. Already emitted as issue by Turbopack
       delete baseline.hadUnsupportedValue
       // Normalization
@@ -107,17 +109,13 @@ export async function getStaticInfoIncludingLayouts({
       // Return type is Omit<PageStaticInfo, 'config'> anyway
       delete baseline.config
 
-      function sort(v: Record<string, any> | undefined): any {
-        return v
-          ? Object.keys(v)
-              .sort()
-              .reduce((acc, key) => {
-                acc[key] = v[key]
-                return acc
-              }, {} as any)
-          : v
+      function sort(value: object): Record<string, unknown> {
+        const entries: [string, unknown][] = Object.entries(value)
+        return Object.fromEntries(
+          entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        )
       }
-      baseline = sort(baseline)
+      const sortedBaseline = sort(baseline)
 
       let turbopack: PageStaticInfo
       try {
@@ -128,10 +126,10 @@ export async function getStaticInfoIncludingLayouts({
         })
       }
 
-      if (JSON.stringify(baseline) !== JSON.stringify(sort(turbopack))) {
+      if (JSON.stringify(sortedBaseline) !== JSON.stringify(sort(turbopack))) {
         throw new Error(
           `Static info mismatch for ${pageFilePath}: ` +
-            JSON.stringify({ baseline, turbopack }, null, 2)
+            JSON.stringify({ baseline: sortedBaseline, turbopack }, null, 2)
         )
       }
 

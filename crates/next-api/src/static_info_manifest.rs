@@ -136,7 +136,7 @@ impl Asset for StaticInfoManifestAsset {
             #[serde(skip_serializing_if = "Option::is_none")]
             preferred_region: Option<ManifestRegion<'a>>,
             #[serde(skip_serializing_if = "Option::is_none")]
-            max_duration: Option<u32>,
+            max_duration: Option<u64>,
         }
 
         let region = config
