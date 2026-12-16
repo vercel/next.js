@@ -48,7 +48,9 @@ Note that for Next.js projects, you should ensure that the inspector code only r
 
 ```js
 if (typeof window !== "undefined") {
-  inspect({/* options */});
+  inspect({
+    /* options */
+  });
 }
 ```
 

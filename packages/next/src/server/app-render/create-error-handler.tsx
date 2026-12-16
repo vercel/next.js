@@ -125,12 +125,14 @@ export function createReactServerErrorHandler(
     }
 
     // Don't log the suppressed error during export
-    if (!(
-      isBuildTimePrerendering &&
-      err?.message?.includes(
-        'The specific message is omitted in production builds to avoid leaking sensitive details.'
+    if (
+      !(
+        isBuildTimePrerendering &&
+        err?.message?.includes(
+          'The specific message is omitted in production builds to avoid leaking sensitive details.'
+        )
       )
-    )) {
+    ) {
       // Record exception on the provided span if available, otherwise try active span.
       const span = spanToRecordOn ?? getTracer().getActiveScopeSpan()
       if (span) {
@@ -213,12 +215,14 @@ export function createHTMLErrorHandler(
     }
 
     // Don't log the suppressed error during export
-    if (!(
-      isBuildTimePrerendering &&
-      err?.message?.includes(
-        'The specific message is omitted in production builds to avoid leaking sensitive details.'
+    if (
+      !(
+        isBuildTimePrerendering &&
+        err?.message?.includes(
+          'The specific message is omitted in production builds to avoid leaking sensitive details.'
+        )
       )
-    )) {
+    ) {
       // HTML errors contain RSC errors as well, filter them out before reporting
       if (isSSRError) {
         // Record exception on the provided span if available, otherwise try active span.

@@ -137,10 +137,8 @@ export interface NodeFileTraceReason {
   parents: Set<string>
 }
 
-export interface NodeFileTraceReasons extends Map<
-  string,
-  NodeFileTraceReason
-> {}
+export interface NodeFileTraceReasons
+  extends Map<string, NodeFileTraceReason> {}
 
 export interface NodeFileTraceResult {
   fileList: Set<string>

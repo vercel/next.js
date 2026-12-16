@@ -94,19 +94,17 @@ Edit `rspack/crates/binding/Cargo.toml`, update all rspack crate versions:
 
 ```toml
 [dependencies]
-rspack_binding_builder = { version = "=<new crate version>" }
+rspack_binding_builder        = { version = "=<new crate version>" }
 rspack_binding_builder_macros = { version = "=<new crate version>" }
-rspack_core = { version = "=<new crate version>" }
-rspack_error = { version = "=<new crate version>" }
-rspack_hook = { version = "=<new crate version>" }
-rspack_plugin_externals = { version = "=<new crate version>" }
-rspack_regex = { version = "=<new crate version>" }
+rspack_core                   = { version = "=<new crate version>" }
+rspack_error                  = { version = "=<new crate version>" }
+rspack_hook                   = { version = "=<new crate version>" }
+rspack_plugin_externals       = { version = "=<new crate version>" }
+rspack_regex                  = { version = "=<new crate version>" }
 # rspack_sources version is managed separately, may not follow the main version
 
 [target.'cfg(...)'.dependencies]
-rspack_binding_builder = { version = "=<new crate version>", features = [
-  "plugin",
-] }
+rspack_binding_builder = { version = "=<new crate version>", features = ["plugin"] }
 
 [build-dependencies]
 rspack_binding_build = { version = "=<new crate version>" }

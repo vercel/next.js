@@ -418,31 +418,32 @@ export async function getOriginalStackFrames({
   codeFrameOptions?: CodeFrameOptions
 }): Promise<OriginalStackFramesResponse> {
   const frameResponses = await Promise.all(
-    frames.map((frame): Promise<OriginalStackFramesResponse[number]> =>
-      getOriginalStackFrame({
-        isServer,
-        isEdgeServer,
-        isAppDirectory,
-        frame,
-        clientStats,
-        serverStats,
-        edgeServerStats,
-        rootDirectory,
-        codeFrameOptions,
-      }).then(
-        (value) => {
-          return {
-            status: 'fulfilled',
-            value,
+    frames.map(
+      (frame): Promise<OriginalStackFramesResponse[number]> =>
+        getOriginalStackFrame({
+          isServer,
+          isEdgeServer,
+          isAppDirectory,
+          frame,
+          clientStats,
+          serverStats,
+          edgeServerStats,
+          rootDirectory,
+          codeFrameOptions,
+        }).then(
+          (value) => {
+            return {
+              status: 'fulfilled',
+              value,
+            }
+          },
+          (reason) => {
+            return {
+              status: 'rejected',
+              reason: inspect(reason, { colors: false }),
+            }
           }
-        },
-        (reason) => {
-          return {
-            status: 'rejected',
-            reason: inspect(reason, { colors: false }),
-          }
-        }
-      )
+        )
     )
   )
 

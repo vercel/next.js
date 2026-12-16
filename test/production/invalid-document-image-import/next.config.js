@@ -1,1 +1,3 @@
-module.exports = {/* replaceme */}
+module.exports = {
+  /* replaceme */
+}

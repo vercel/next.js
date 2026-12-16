@@ -308,8 +308,9 @@ type BaseRenderOpts = RenderOpts & {
  */
 export interface BaseRequestHandler<
   ServerRequest extends BaseNextRequest | IncomingMessage = BaseNextRequest,
-  ServerResponse extends BaseNextResponse | HTTPServerResponse =
-    BaseNextResponse,
+  ServerResponse extends
+    | BaseNextResponse
+    | HTTPServerResponse = BaseNextResponse,
 > {
   (
     req: ServerRequest,
@@ -1975,8 +1976,8 @@ export default abstract class Server<
       }
     }
 
-    return getSortedRoutes(pathnames).flatMap((pathname) =>
-      references.get(pathname)!
+    return getSortedRoutes(pathnames).flatMap(
+      (pathname) => references.get(pathname)!
     )
   }
 

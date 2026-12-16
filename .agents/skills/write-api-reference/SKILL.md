@@ -38,14 +38,8 @@ Identify which category the API belongs to, then follow the corresponding templa
 
 ````markdown
 ---
-title: { API name }
-description:
-  {
-    API Reference for the,
-    { API name },
-    { function|component|file convention|directive|config option },
-    .,
-  }
+title: {API name}
+description: {API Reference for the {API name} {function|component|file convention|directive|config option}.}
 ---
 
 {One sentence defining what it does and where it's used.}
