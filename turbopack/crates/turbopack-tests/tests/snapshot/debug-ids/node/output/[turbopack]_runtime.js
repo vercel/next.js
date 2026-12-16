@@ -784,7 +784,7 @@ Context.prototype.P = resolveAbsolutePath;
         return root ? `/ROOT/${root}/${rest}` : `/ROOT/${rest}`;
     }
     if (slashRequest === absoluteRoot) {
-        return root ? `/ROOT/${root}` : '/ROOT/';
+        return root ? `/ROOT/${root}` : '/ROOT';
     }
     if (!root) {
         // The root is the root of the filesystem, so the request is outside of it.

@@ -39,7 +39,7 @@ describe('turbopack runtime toProjectPath', () => {
   })
 
   it('maps requests in the root, keeping their segments', () => {
-    expect(toProjectPath(absoluteRoot, '')).toBe('/ROOT/')
+    expect(toProjectPath(absoluteRoot, '')).toBe('/ROOT')
     expect(toProjectPath(absoluteRoot + '/', '')).toBe('/ROOT/')
     expect(toProjectPath(path.join(absoluteRoot, 'a.js'), '')).toBe(
       '/ROOT/a.js'
