@@ -85,6 +85,54 @@ describe('useOffline', () => {
     expect(await browser.elementById('offline-status').text()).toBe('online')
   })
 
+  it('checks connectivity immediately when the tab becomes visible', async () => {
+    let page: Playwright.Page
+    const browser = await next.browser('/', {
+      beforePageLoad(p: Playwright.Page) {
+        page = p
+      },
+    })
+
+    expect(await browser.elementById('offline-status').text()).toBe('online')
+
+    // Block requests with a route instead of setOffline(), so restoring
+    // connectivity doesn't fire the `online` event, which triggers its own check.
+    let failedChecks = 0
+    await page!.route('**/*', (route) => {
+      if (route.request().method() === 'HEAD') {
+        failedChecks++
+      }
+      return route.abort()
+    })
+
+    await browser
+      .elementByCss('input[data-link-accordion="/destination"]')
+      .click()
+    await browser.elementByCss('a[href="/destination"]').click()
+
+    // After the fourth failed check, the next one is a full 3s away.
+    await retry(async () => {
+      expect(failedChecks).toBeGreaterThanOrEqual(4)
+    }, 15_000)
+    expect(await browser.elementById('offline-status').text()).toBe('offline')
+
+    await page!.unroute('**/*')
+    await page!.evaluate(() =>
+      document.dispatchEvent(new Event('visibilitychange'))
+    )
+
+    // Shorter than the pending backoff, so only an immediate check can pass.
+    await retry(
+      async () => {
+        expect(await browser.elementById('offline-status').text()).toBe(
+          'online'
+        )
+      },
+      1500,
+      100
+    )
+  })
+
   it('shows offline indicator even without prefetch data', async () => {
     let page: Playwright.Page
     const browser = await next.browser('/', {

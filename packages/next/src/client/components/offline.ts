@@ -184,4 +184,11 @@ function pingOfflineState() {
 if (typeof window !== 'undefined') {
   window.addEventListener('offline', notifyOffline)
   window.addEventListener('online', pingOfflineState)
+  // Timers don't run while a tab is frozen, so a pending backoff would
+  // otherwise keep the stale offline state around after the tab is resumed.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      pingOfflineState()
+    }
+  })
 }
