@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import * as tar from 'next/dist/compiled/tar'
 import { trace } from 'next/dist/trace'
 import {
   computeStarterInputsHash,
@@ -86,24 +87,26 @@ describe('storm starter cache invalidation', () => {
       root = fs.realpathSync(makeTempDir('storm-install-'))
       // Like packPackages, supply absolute tarball paths. pnpm writes
       // relative file: resolutions for these in the lockfile.
-      const pkgPaths = ['next', '@next/env'].map((name) => {
-        const dir = path.join(root, name)
-        const tarball = path.join(dir, 'packed.tgz')
-        const next = name === 'next'
-        writeFile(
-          dir,
-          'package/package.json',
-          JSON.stringify({
-            name,
-            version: '1.0.0',
-            dependencies: next ? { '@next/env': '1.0.0' } : undefined,
-            bin: next ? { next: 'cli.js' } : undefined,
-          })
-        )
-        if (next) writeFile(dir, 'package/cli.js', '#!/usr/bin/env node\n')
-        execFileSync('tar', ['-czf', tarball, '-C', dir, 'package'])
-        return [name, tarball]
-      })
+      const pkgPaths = await Promise.all(
+        ['next', '@next/env'].map(async (name) => {
+          const dir = path.join(root, name)
+          const tarball = path.join(dir, 'packed.tgz')
+          const next = name === 'next'
+          writeFile(
+            dir,
+            'package/package.json',
+            JSON.stringify({
+              name,
+              version: '1.0.0',
+              dependencies: next ? { '@next/env': '1.0.0' } : undefined,
+              bin: next ? { next: 'cli.js' } : undefined,
+            })
+          )
+          if (next) writeFile(dir, 'package/cli.js', '#!/usr/bin/env node\n')
+          await tar.c({ file: tarball, cwd: dir, gzip: true }, ['package'])
+          return [name, tarball]
+        })
+      )
       jest.replaceProperty(process, 'env', {
         ...process.env,
         NEXT_TEST_DIR: root,
