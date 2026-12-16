@@ -1,6 +1,10 @@
 import type { NextConfig } from 'next'
 import { migrateRemovedNestedAsyncChunkingOptions } from 'next/dist/server/config'
-import { configSchema } from 'next/dist/server/config-schema'
+// Not imported with `import`: the type declarations of `config-schema` reference the compiled zod
+// package, which has no type declarations, and would fail the repository type check.
+const { configSchema } = require('next/dist/server/config-schema') as {
+  configSchema: { safeParse(value: unknown): { success: boolean } }
+}
 
 function migrate(experimental: Record<string, unknown>) {
   const config = { experimental } as NextConfig
