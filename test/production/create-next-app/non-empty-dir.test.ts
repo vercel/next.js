@@ -2,7 +2,14 @@ import execa from 'execa'
 import { existsSync } from 'fs'
 import { mkdir, readFile, symlink, writeFile } from 'fs/promises'
 import { join } from 'path'
-import { resolveNextTgzFilename, run, tryNextDev, useTempDir } from './utils'
+import stripAnsi from 'strip-ansi'
+import {
+  createNextApp,
+  resolveNextTgzFilename,
+  run,
+  tryNextDev,
+  useTempDir,
+} from './utils'
 
 // The first test runs a real `npm install` followed by `next build` and
 // `next start`, which can exceed Jest's default timeout on a cold npm cache.
@@ -549,6 +556,84 @@ describe('create-next-app in a non-empty directory', () => {
       expect(res.exitCode).toBe(1)
       expect(res.stdout).toMatch(/contains files that could conflict/)
       expect(res.stdout).toMatch(/^\s+tmp\/$/m)
+    })
+  })
+
+  // stdin is piped instead of inherited on windows
+  if (process.platform !== 'win32') {
+    it('does not fall back to the default template over a partial example download', async () => {
+      await useTempDir(async (cwd) => {
+        const projectName = 'partial-download'
+        const app = join(cwd, projectName)
+        const res = await run(
+          [
+            projectName,
+            '--ts',
+            '--app',
+            '--no-linter',
+            '--example',
+            '__internal-testing-partial-download',
+            '--skip-install',
+            '--disable-git',
+            ...baseFlags,
+          ],
+          nextTgzFilename,
+          {
+            cwd,
+            input: '\n', // 'Yes' to the default-template fallback
+            stdio: 'pipe',
+            reject: false,
+          }
+        )
+        expect(res.exitCode).toBe(1)
+        expect(res.stdout).toMatch(/contains files that could conflict/)
+        expect(res.stdout).toMatch(/^\s+components\/$/m)
+        expect(existsSync(join(app, 'package.json'))).toBe(false)
+      })
+    })
+  }
+
+  const RECOMMENDED_PROMPT =
+    'Would you like to use the recommended Next.js defaults?'
+
+  // Runs the interactive flow (no flags, CI env cleared) and stops it at the
+  // first option prompt, if it gets there.
+  async function runInteractive(cwd: string, projectName: string) {
+    const child = createNextApp([projectName], { cwd }, nextTgzFilename)
+    let output = ''
+    child.stdout?.on('data', (data) => {
+      output += data
+      if (stripAnsi(output).includes(RECOMMENDED_PROMPT)) child.kill()
+    })
+    const exitCode = await new Promise<number | null>((resolve) => {
+      child.on('exit', (code) => resolve(code))
+    })
+    return { exitCode, output: stripAnsi(output) }
+  }
+
+  it('reports option-independent conflicts before the interactive prompts', async () => {
+    await useTempDir(async (cwd) => {
+      const projectName = 'interactive-conflict'
+      const app = join(cwd, projectName)
+      await createScratchEntries(app)
+      await writeFile(join(app, 'package.json'), '{}\n')
+
+      const { exitCode, output } = await runInteractive(cwd, projectName)
+      expect(output).not.toContain(RECOMMENDED_PROMPT)
+      expect(exitCode).toBe(1)
+      expect(output).toMatch(/^\s+package\.json$/m)
+      expect(output).not.toMatch(/^\s+tmp\/$/m)
+      expect(output).toMatch(/depending on the options/)
+    })
+  })
+
+  it('prompts as usual when only unrelated entries exist', async () => {
+    await useTempDir(async (cwd) => {
+      const projectName = 'interactive-unrelated'
+      await createScratchEntries(join(cwd, projectName))
+
+      const { output } = await runInteractive(cwd, projectName)
+      expect(output).toContain(RECOMMENDED_PROMPT)
     })
   })
 })

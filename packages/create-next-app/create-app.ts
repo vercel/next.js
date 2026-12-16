@@ -10,6 +10,7 @@ import {
   existsInRepo,
   getRepoInfo,
   hasRepo,
+  isInternalTestingExample,
 } from './helpers/examples'
 import type { PackageManager } from './helpers/get-pkg-manager'
 import { tryGitInit } from './helpers/git'
@@ -121,7 +122,7 @@ export async function createApp({
         )
         process.exit(1)
       }
-    } else if (example !== '__internal-testing-retry') {
+    } else if (!isInternalTestingExample(example)) {
       const found = await existsInRepo(example)
 
       if (!found) {
