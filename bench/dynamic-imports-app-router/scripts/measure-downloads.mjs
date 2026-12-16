@@ -14,7 +14,7 @@
 // Usage: node scripts/measure-downloads.mjs [--every 20] [--idle 1500] [--timeout 60000]
 //          [--port 0] [--json results.json]
 
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
@@ -81,9 +81,15 @@ server.stderr.on('data', (d) => (serverLog += d))
 server.on('exit', () => (serverExited = true))
 
 // `next start` runs in its own process group, so stop the whole group whenever this script exits,
-// including when it is interrupted.
+// including when it is interrupted. Windows has no process groups, so kill the process tree there.
 function stopServer() {
   if (serverExited) return
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(server.pid), '/T', '/F'], {
+      stdio: 'ignore',
+    })
+    return
+  }
   try {
     process.kill(-server.pid)
   } catch (err) {
