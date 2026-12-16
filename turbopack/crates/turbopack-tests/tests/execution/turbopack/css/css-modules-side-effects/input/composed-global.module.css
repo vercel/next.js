@@ -1,0 +1,7 @@
+.composed {
+  color: orange;
+}
+
+body {
+  --css-module-composed-global-effect: 1;
+}

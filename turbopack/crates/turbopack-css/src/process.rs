@@ -46,6 +46,7 @@ use turbopack_core::{
 use crate::{
     CssModuleType, LightningCssFeatureFlags,
     lifetime_util::stylesheet_into_static,
+    local_only::rules_are_local_only,
     references::{
         analyze_references,
         url::{UrlAssetReference, replace_url_references, resolve_url_reference},
@@ -189,6 +190,9 @@ pub enum ParseCssResult {
         code: ResolvedVc<FileContent>,
         #[turbo_tasks(unsafe_ignore)]
         stylesheet: StyleSheet<'static>,
+
+        /// A clean CSS Module whose own rules require local names and have no global effects.
+        is_local_only: bool,
 
         references: ResolvedVc<ModuleReferences>,
 
@@ -455,31 +459,34 @@ fn source_pos_for_loc(loc: &lightningcss::error::ErrorLocation, code_had_bom: bo
     }
 }
 
-/// Parse a CSS stylesheet and run CSS module validation.
-///
-/// Does not handle parser warnings — the caller is responsible for configuring
-/// the `warnings` field in `config` and processing collected warnings.
+/// Parse a CSS stylesheet and collect CSS Module validation errors separately from parser warnings.
 fn parse_css_stylesheet<'a>(
     code: &'a str,
     config: ParserOptions<'a>,
     ty: CssModuleType,
-    source: ResolvedVc<Box<dyn Source>>,
-) -> Result<StyleSheet<'a>, lightningcss::error::Error<lightningcss::error::ParserError<'a>>> {
+) -> Result<
+    (StyleSheet<'a>, Vec<CssError>),
+    lightningcss::error::Error<lightningcss::error::ParserError<'a>>,
+> {
     // Lightning CSS tokenizes a leading byte-order mark as content instead of
     // skipping it, which misaligns the parser and rejects the first token.
     let code = strip_bom(code);
     let mut ss = StyleSheet::parse(code, config)?;
-
+    let mut validator = CssValidator { errors: Vec::new() };
     if matches!(ty, CssModuleType::Module) {
-        let mut validator = CssValidator { errors: Vec::new() };
         ss.visit(&mut validator).unwrap();
-
-        for err in validator.errors {
-            err.report(source);
-        }
     }
+    Ok((ss, validator.errors))
+}
 
-    Ok(ss)
+fn can_prove_local_only(
+    stylesheet: &StyleSheet<'_>,
+    ty: CssModuleType,
+    has_diagnostics: bool,
+) -> bool {
+    matches!(ty, CssModuleType::Module)
+        && !has_diagnostics
+        && rules_are_local_only(&stylesheet.rules)
 }
 
 async fn process_content(
@@ -553,7 +560,7 @@ async fn process_content(
         ..Default::default()
     };
 
-    let stylesheet = {
+    let (stylesheet, is_local_only) = {
         let warnings: Arc<RwLock<_>> = Default::default();
 
         match parse_css_stylesheet(
@@ -563,9 +570,17 @@ async fn process_content(
                 ..config.clone()
             },
             ty,
-            source,
         ) {
-            Ok(mut ss) => {
+            Ok((mut ss, validation_errors)) => {
+                // Check the source rules before transforms or reference extraction can hide them.
+                let is_local_only = can_prove_local_only(
+                    &ss,
+                    ty,
+                    !validation_errors.is_empty() || !warnings.read().unwrap().is_empty(),
+                );
+                for err in validation_errors {
+                    err.report(source);
+                }
                 for err in warnings.read().unwrap().iter() {
                     // Unsupported pseudo-classes/elements are common in real-world CSS
                     // (vendor prefixes, custom frameworks) and do not prevent the
@@ -642,15 +657,23 @@ async fn process_content(
                             ..config.clone()
                         },
                         ty,
-                        source,
                     ) {
-                        Ok(fresh) => {
-                            stylesheet_into_static(&fresh, without_warnings(config.clone()))
+                        Ok((fresh, validation_errors)) => {
+                            for err in validation_errors {
+                                err.report(source);
+                            }
+                            (
+                                stylesheet_into_static(&fresh, without_warnings(config.clone())),
+                                false,
+                            )
                         }
                         Err(_) => return Ok(ParseCssResult::Unparsable.cell()),
                     }
                 } else {
-                    stylesheet_into_static(&ss, without_warnings(config.clone()))
+                    (
+                        stylesheet_into_static(&ss, without_warnings(config.clone())),
+                        is_local_only,
+                    )
                 }
             }
             Err(e) => {
@@ -683,6 +706,7 @@ async fn process_content(
     Ok(ParseCssResult::Ok {
         code: content_vc,
         stylesheet,
+        is_local_only,
         references: ResolvedVc::cell(references),
         url_references: ResolvedVc::cell(url_references),
         options: config,
@@ -869,13 +893,48 @@ impl Issue for ParsingIssue {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, RwLock};
+
     use lightningcss::{
         css_modules::Pattern,
         stylesheet::{ParserOptions, StyleSheet},
         visitor::Visit,
     };
 
-    use super::{CssError, CssValidator, source_pos_for_loc, strip_bom};
+    use super::{
+        CssError, CssValidator, can_prove_local_only, parse_css_stylesheet, source_pos_for_loc,
+        strip_bom,
+    };
+    use crate::{CssModuleType, local_only::rules_are_local_only};
+
+    // Lightning CSS currently triggers a Miri Stacked Borrows violation in its string parser.
+    #[cfg(not(miri))]
+    #[test]
+    fn css_module_locality_requires_a_clean_parse() {
+        let warnings: Arc<RwLock<_>> = Default::default();
+        let (sheet, errors) = parse_css_stylesheet(
+            ".local { color: red } div[data- { color: blue }",
+            ParserOptions {
+                css_modules: Some(Default::default()),
+                error_recovery: true,
+                warnings: Some(warnings.clone()),
+                ..Default::default()
+            },
+            CssModuleType::Module,
+        )
+        .unwrap();
+
+        assert!(rules_are_local_only(&sheet.rules));
+        assert!(errors.is_empty());
+        let has_warnings = !warnings.read().unwrap().is_empty();
+        assert!(has_warnings);
+        assert!(!can_prove_local_only(
+            &sheet,
+            CssModuleType::Module,
+            has_warnings
+        ));
+        assert!(!can_prove_local_only(&sheet, CssModuleType::Default, false));
+    }
 
     fn lint_lightningcss(code: &str) -> Vec<CssError> {
         let mut ss = StyleSheet::parse(
@@ -909,7 +968,6 @@ mod tests {
         assert_ne!(lint_lightningcss(code), vec![], "lightningcss: {code}");
     }
 
-    // Lightning CSS currently triggers a Miri Stacked Borrows violation in its string parser.
     #[cfg(not(miri))]
     #[test]
     fn css_module_pure_lint() {

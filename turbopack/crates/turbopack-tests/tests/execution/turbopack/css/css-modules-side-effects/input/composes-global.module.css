@@ -1,0 +1,4 @@
+.composition {
+  composes: composed from './composed-global.module.css';
+  color: purple;
+}

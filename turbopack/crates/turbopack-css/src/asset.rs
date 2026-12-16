@@ -179,9 +179,18 @@ impl Module for CssModule {
         }
     }
     #[turbo_tasks::function]
-    fn side_effects(self: Vc<Self>) -> Vc<ModuleSideEffects> {
-        // global css is always a side effect
-        ModuleSideEffects::SideEffectful.cell()
+    async fn side_effects(self: Vc<Self>) -> Result<Vc<ModuleSideEffects>> {
+        if matches!(self.await?.ty, CssModuleType::Module)
+            && let ParseCssResult::Ok {
+                is_local_only: true,
+                ..
+            } = &*self.parse_css().await?
+        {
+            // The graph still has to account for the effects of dependencies.
+            Ok(ModuleSideEffects::ModuleEvaluationIsSideEffectFree.cell())
+        } else {
+            Ok(ModuleSideEffects::SideEffectful.cell())
+        }
     }
 }
 
