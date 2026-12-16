@@ -327,42 +327,24 @@ export type TurbopackModuleFederationRemoteConfig =
       shareScope?: string
     }
 
-export type TurbopackModuleFederationExposeConfig =
-  | string
-  | string[]
-  | {
-      import: string | string[]
-      name?: string
-    }
-
 export type TurbopackModuleFederationSharedConfig =
   | string
   | {
       eager?: boolean
       import?: string | false
-      packageName?: string
-      requiredVersion?: string | false
       shareKey?: string
       shareScope?: string
-      singleton?: boolean
-      strictVersion?: boolean
-      version?: string | false
+      version?: string
     }
 
 export interface TurbopackModuleFederationOptions {
-  /** Name of this container. Required when exposing modules. */
+  /** Name used when registering this host's shared providers. */
   name?: string
-  /** Remote entry filename, relative to Next.js' static chunks directory. */
-  filename?: string
   /** Webpack-compatible remote container definitions. */
   remotes?:
     | Record<string, TurbopackModuleFederationRemoteConfig>
     | Array<string | Record<string, TurbopackModuleFederationRemoteConfig>>
-  /** Modules exposed by this container. */
-  exposes?:
-    | Record<string, TurbopackModuleFederationExposeConfig>
-    | Array<string | Record<string, TurbopackModuleFederationExposeConfig>>
-  /** Modules provided to and consumed from share scopes. */
+  /** Local modules provided to browser remotes through share scopes. */
   shared?:
     | Record<string, TurbopackModuleFederationSharedConfig>
     | Array<string | Record<string, TurbopackModuleFederationSharedConfig>>

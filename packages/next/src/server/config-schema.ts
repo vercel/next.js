@@ -166,21 +166,24 @@ const zTurbopackRuleConfigCollection: zod.ZodType<TurbopackRuleConfigCollection>
     z.array(z.union([zTurbopackLoaderItem, zTurbopackRuleConfigItem])),
   ])
 
-const zTurbopackModuleFederationRemoteConfig = z.union([
-  z.string(),
-  z.array(z.string()),
-  z.strictObject({
-    external: z.union([z.string(), z.array(z.string())]),
-    shareScope: z.string().optional(),
-  }),
-])
+const zTurbopackModuleFederationScript = z.string().refine((external) => {
+  const separator = external.indexOf('@')
+  return separator > 0 && separator < external.length - 1
+}, 'Module Federation script remotes must use "globalName@url"')
 
-const zTurbopackModuleFederationExposeConfig = z.union([
-  z.string(),
-  z.array(z.string()),
+const zTurbopackModuleFederationScriptList = z
+  .array(zTurbopackModuleFederationScript)
+  .min(1)
+
+const zTurbopackModuleFederationRemoteConfig = z.union([
+  zTurbopackModuleFederationScript,
+  zTurbopackModuleFederationScriptList,
   z.strictObject({
-    import: z.union([z.string(), z.array(z.string())]),
-    name: z.string().optional(),
+    external: z.union([
+      zTurbopackModuleFederationScript,
+      zTurbopackModuleFederationScriptList,
+    ]),
+    shareScope: z.string().optional(),
   }),
 ])
 
@@ -189,81 +192,40 @@ const zTurbopackModuleFederationSharedConfig = z.union([
   z.strictObject({
     eager: z.boolean().optional(),
     import: z.union([z.string(), z.literal(false)]).optional(),
-    packageName: z.string().optional(),
-    requiredVersion: z.union([z.string(), z.literal(false)]).optional(),
     shareKey: z.string().optional(),
     shareScope: z.string().optional(),
-    singleton: z.boolean().optional(),
-    strictVersion: z.boolean().optional(),
-    version: z.union([z.string(), z.literal(false)]).optional(),
+    version: z.string().optional(),
   }),
 ])
 
-const zTurbopackModuleFederationFilename = z
-  .string()
-  .refine(
-    (filename) =>
-      filename.length > 0 &&
-      !filename.startsWith('/') &&
-      !filename.startsWith('\\') &&
-      !filename.includes('?') &&
-      !filename.includes('#') &&
-      !filename.includes('://') &&
-      !filename.split(/[\\/]/).some((segment) => !segment || segment === '..'),
-    'Module Federation filename must be a safe relative path without empty or ".." segments'
-  )
-
 const zTurbopackModuleFederationConfig: zod.ZodType<TurbopackModuleFederationOptions> =
-  z
-    .strictObject({
-      name: z.string().min(1).optional(),
-      filename: zTurbopackModuleFederationFilename.optional(),
-      remotes: z
-        .union([
-          z.record(z.string(), zTurbopackModuleFederationRemoteConfig),
-          z.array(
-            z.union([
-              z.string(),
-              z.record(z.string(), zTurbopackModuleFederationRemoteConfig),
-            ])
-          ),
-        ])
-        .optional(),
-      exposes: z
-        .union([
-          z.record(z.string(), zTurbopackModuleFederationExposeConfig),
-          z.array(
-            z.union([
-              z.string(),
-              z.record(z.string(), zTurbopackModuleFederationExposeConfig),
-            ])
-          ),
-        ])
-        .optional(),
-      shared: z
-        .union([
-          z.record(z.string(), zTurbopackModuleFederationSharedConfig),
-          z.array(
-            z.union([
-              z.string(),
-              z.record(z.string(), zTurbopackModuleFederationSharedConfig),
-            ])
-          ),
-        ])
-        .optional(),
-      shareScope: z.string().optional(),
-      remoteType: z.literal('script').optional(),
-    })
-    .superRefine((config, context) => {
-      if (config.exposes && !config.name) {
-        context.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['name'],
-          message:
-            'Module Federation exposes require a non-empty container name',
-        })
-      }
-    })
+  z.strictObject({
+    name: z.string().min(1).optional(),
+    remotes: z
+      .union([
+        z.record(z.string().min(1), zTurbopackModuleFederationRemoteConfig),
+        z.array(
+          z.union([
+            zTurbopackModuleFederationScript,
+            z.record(z.string().min(1), zTurbopackModuleFederationRemoteConfig),
+          ])
+        ),
+      ])
+      .optional(),
+    shared: z
+      .union([
+        z.record(z.string(), zTurbopackModuleFederationSharedConfig),
+        z.array(
+          z.union([
+            z.string(),
+            z.record(z.string(), zTurbopackModuleFederationSharedConfig),
+          ])
+        ),
+      ])
+      .optional(),
+    shareScope: z.string().optional(),
+    remoteType: z.literal('script').optional(),
+  })
 
 const zTurbopackConfig: zod.ZodType<TurbopackOptions> = z.strictObject({
   rules: z.record(z.string(), zTurbopackRuleConfigCollection).optional(),

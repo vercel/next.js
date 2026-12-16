@@ -53,6 +53,11 @@ const REEXPORTED_OBJECTS = new WeakMap();
 }
 const contextPrototype = Context.prototype;
 contextPrototype.M = moduleFactories;
+contextPrototype.B = {
+    shareScopes: Object.create(null),
+    initScopes: Object.create(null),
+    remoteInitializations: Object.create(null)
+};
 const hasOwnProperty = Object.prototype.hasOwnProperty;
 const toStringTag = typeof Symbol !== 'undefined' && Symbol.toStringTag;
 function defineProp(obj, name, options) {
@@ -907,8 +912,10 @@ function requireChunk(chunkPath, sourceModuleId) {
 }
 contextPrototype.l = loadChunkAsync;
 function loadChunkAsyncByUrl(chunkUrl) {
-    const path1 = url.fileURLToPath(new URL(chunkUrl, RUNTIME_ROOT));
-    return loadChunkAsync.call(this, path1);
+    // Node's chunk loader only reads local files. The browser's optional
+    // load-event flag does not change how Node loads a chunk from disk.
+    const file = new URL(chunkUrl, url.pathToFileURL(RUNTIME_ROOT + path.sep));
+    return loadChunkAsync.call(this, url.fileURLToPath(file));
 }
 contextPrototype.L = loadChunkAsyncByUrl;
 // Shared runtime primitive: the root that on-disk chunk paths are resolved

@@ -1,6 +1,6 @@
 import { join } from 'path'
 import type { Server } from 'http'
-import { isNextDeploy, nextTestSetup } from 'e2e-utils'
+import { nextTestSetup } from 'e2e-utils'
 import { findPort, retry, startStaticServer } from 'next-test-utils'
 
 const webpack = require('next/dist/compiled/webpack/webpack')
@@ -36,7 +36,7 @@ async function buildRemote(
             },
             shared: {
               'shared-value': {
-                singleton: true,
+                strictVersion: true,
                 requiredVersion: '^1.0.0',
               },
             },
@@ -54,17 +54,9 @@ async function buildRemote(
   })
 }
 
-const isTurbopack = Boolean(process.env.IS_TURBOPACK_TEST)
-// This test launches a local webpack server, which deployed fixtures cannot reach.
-// Cache Components runs in an additional experimental mode that does not yet expose
-// Turbopack's project-global federation endpoint.
-const describeTurbopack =
-  isTurbopack && !process.env.__NEXT_CACHE_COMPONENTS && !isNextDeploy
-    ? describe
-    : describe.skip
-
-describeTurbopack('turbopack module federation with a webpack remote', () => {
-  const { next } = nextTestSetup({
+// @force-gate turbopack
+describe('turbopack module federation with a webpack remote', () => {
+  const { next, isNextDev } = nextTestSetup({
     files: __dirname,
     skipStart: true,
     // The separately launched webpack server is not reachable from a deployed fixture.
@@ -91,6 +83,19 @@ describeTurbopack('turbopack module federation with a webpack remote', () => {
     remoteServer = await startStaticServer(remoteOutput, undefined, remotePort)
     process.env.MF_REMOTE_ORIGIN = remoteOrigin
     process.env.NEXT_PUBLIC_MF_REMOTE_ORIGIN = remoteOrigin
+    // Use a package provider so the remote's strict range exercises inference.
+    await next.patchFile(
+      'node_modules/shared-value/package.json',
+      JSON.stringify({
+        name: 'shared-value',
+        version: '1.2.0',
+        main: 'index.js',
+      })
+    )
+    await next.patchFile(
+      'node_modules/shared-value/index.js',
+      'exports.value = "Turbopack host sharing"'
+    )
     await next.start()
   })
 
@@ -120,5 +125,43 @@ describeTurbopack('turbopack module federation with a webpack remote', () => {
         '1'
       )
     })
+  })
+
+  async function expectRejectedRemote(runtime: 'nodejs' | 'edge') {
+    const diagnostic =
+      'Module Federation remotes are only supported in browser client code'
+    const pathname = `/server-federation-${runtime}`
+    await next.patchFile(
+      `app${pathname}/route.js`,
+      `import { message } from 'catalog/message'
+       export const runtime = '${runtime}'
+       export function GET() { return new Response(message) }`,
+      async () => {
+        if (isNextDev) {
+          const outputStart = next.cliOutput.length
+          await retry(async () => {
+            // A newly added route may not be visible until the watcher runs.
+            const response = await next.fetch(pathname)
+            expect(response.status).toBe(500)
+            expect(next.cliOutput.slice(outputStart)).toContain(diagnostic)
+          })
+        } else {
+          await next.stop()
+          const build = await next.build()
+          expect(build.exitCode).not.toBe(0)
+          expect(build.cliOutput).toContain(diagnostic)
+        }
+      }
+    )
+  }
+
+  it('rejects a remote in a Node.js route', async () => {
+    await expectRejectedRemote('nodejs')
+  })
+
+  // Edge Runtime is not supported with Cache Components.
+  // @force-gate !cacheComponents
+  it('rejects a remote in an Edge route', async () => {
+    await expectRejectedRemote('edge')
   })
 })

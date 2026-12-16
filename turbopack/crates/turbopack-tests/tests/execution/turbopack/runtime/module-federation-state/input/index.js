@@ -8,7 +8,7 @@ function createIsolatedRuntime(runtimePath, sourcePath, chunkPath, moduleId) {
   const createRuntime = eval('require')(runtimePath)
   fs.writeFileSync(
     chunkPath,
-    `module.exports = [${JSON.stringify(moduleId)}, function (context, module) { module.exports = context.R }];\n`
+    `module.exports = [${JSON.stringify(moduleId)}, function (context, module) { module.exports = context.B }];\n`
   )
   const runtime = createRuntime(sourcePath)
   runtime.c(chunkPath)
@@ -16,11 +16,15 @@ function createIsolatedRuntime(runtimePath, sourcePath, chunkPath, moduleId) {
 }
 
 it('isolates module federation state between runtimes', () => {
-  const repoRoot = path.resolve(process.cwd(), '../../../../../../../..')
+  // The harness executes from the fixture root and emits this run's runtime in output/.
+  // Keep its original cache entry intact while instantiating independent copies.
   const runtimePath = path.join(
-    repoRoot,
-    'turbopack/crates/turbopack-tests/tests/snapshot/runtime/default_build_runtime/output/[turbopack]_runtime.js'
+    process.cwd(),
+    'output',
+    '[turbopack]_runtime.js'
   )
+  const nativeRequire = eval('require')
+  const originalRuntime = nativeRequire.cache[runtimePath]
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-federation-state-'))
 
   try {
@@ -46,6 +50,28 @@ it('isolates module federation state between runtimes', () => {
     expect(second.initScopes.default).toBeUndefined()
     expect(second.remoteInitializations.catalog).toBeUndefined()
   } finally {
+    if (originalRuntime) nativeRequire.cache[runtimePath] = originalRuntime
+    else delete nativeRequire.cache[runtimePath]
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+it('loads a local chunk through the Node URL loader with the script flag', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-local-script-'))
+  const chunkPath = path.join(tempDir, 'script.js')
+  const relativeUrl = path
+    .relative(__turbopack_runtime_root__, chunkPath)
+    .split(path.sep)
+    .join('/')
+  try {
+    fs.writeFileSync(
+      chunkPath,
+      'globalThis.turbopackLocalScriptLoaded = true; module.exports = [];'
+    )
+    await __turbopack_load_by_url__(relativeUrl, true)
+    expect(globalThis.turbopackLocalScriptLoaded).toBe(true)
+  } finally {
+    delete globalThis.turbopackLocalScriptLoaded
     fs.rmSync(tempDir, { recursive: true, force: true })
   }
 })

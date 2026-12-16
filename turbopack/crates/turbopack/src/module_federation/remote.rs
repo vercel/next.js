@@ -2,6 +2,7 @@ use anyhow::Result;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{ResolvedVc, Vc};
 use turbo_tasks_fs::{FileContent, FileSystemPath};
+use turbo_tasks_hash::hash_xxh3_hash128;
 use turbopack_core::{
     asset::AssetContent,
     resolve::{
@@ -17,17 +18,35 @@ use turbopack_core::{
 };
 use turbopack_ecmascript::utils::StringifyJs;
 
-use crate::module_federation::config::{
-    ModuleFederationConfig, ModuleFederationRemote, ModuleFederationShared,
+use crate::module_federation::{
+    config::{ModuleFederationConfig, ModuleFederationRemote, ModuleFederationShared},
+    provider::infer_provider_version,
 };
 
-fn provider_registrations(shared: &[ModuleFederationShared], host_name: &str) -> Result<String> {
+fn virtual_module_name(kind: &str, remote: &str, exposed: &str) -> String {
+    // Hash the separate fields rather than flattening request separators into the path.
+    let id = hash_xxh3_hash128((remote, exposed));
+    format!(".turbopack-module-federation-{kind}-{id:032x}.js")
+}
+
+async fn provider_registrations(
+    project_path: &FileSystemPath,
+    shared: &[ModuleFederationShared],
+    host_name: &str,
+    share_scope: &str,
+) -> Result<String> {
     let mut registrations = Vec::new();
-    for shared in shared {
+    for shared in shared
+        .iter()
+        .filter(|shared| shared.share_scope == share_scope)
+    {
         let Some(import) = &shared.import else {
             continue;
         };
-        let version = shared.version.as_deref().unwrap_or("0");
+        let version = match &shared.version {
+            Some(version) => version.clone(),
+            None => infer_provider_version(project_path, import.clone()).await?,
+        };
         registrations.push(format!(
             r#"
     const versions_{index} = scope[{key}] ||= Object.create(null);
@@ -38,7 +57,7 @@ fn provider_registrations(shared: &[ModuleFederationShared], host_name: &str) ->
     }};"#,
             index = registrations.len(),
             key = StringifyJs(&shared.share_key),
-            version = StringifyJs(version),
+            version = StringifyJs(&version),
             import = StringifyJs(import),
             host_name = StringifyJs(host_name),
             eager = shared.eager,
@@ -120,7 +139,13 @@ impl ImportMappingReplacement for ModuleFederationRemoteInitReplacer {
             .iter()
             .map(|external| (&*external.global, &*external.url))
             .collect::<Vec<_>>();
-        let registrations = provider_registrations(&this.shared, &this.host_name)?;
+        let registrations = provider_registrations(
+            &this.project_path,
+            &this.shared,
+            &this.host_name,
+            &this.remote.share_scope,
+        )
+        .await?;
         let code = format!(
             r#"
 const candidates = {candidates};
@@ -156,19 +181,6 @@ async function initializeCandidate(index) {{
   return promise;
 }}
 
-export async function initializeAll() {{
-  const containers = [];
-  const failures = [];
-  for (let index = 0; index < candidates.length; index++) {{
-    try {{
-      containers.push(await initializeCandidate(index));
-    }} catch (error) {{
-      failures.push(error);
-    }}
-  }}
-  return {{ containers, failures }};
-}}
-
 export async function get(request, fullRequest) {{
   const failures = [];
   for (let index = 0; index < candidates.length; index++) {{
@@ -194,10 +206,7 @@ export async function get(request, fullRequest) {{
             remote_key = StringifyJs(&this.remote.request),
             share_scope = StringifyJs(&this.remote.share_scope),
         );
-        let virtual_name = format!(
-            ".turbopack-module-federation-init-{}.js",
-            this.remote.request.replace('/', "_")
-        );
+        let virtual_name = virtual_module_name("init", &this.remote.request, "");
         let source = VirtualSource::new(
             this.project_path.join(&virtual_name)?,
             AssetContent::file(FileContent::Content(code.into()).cell()),
@@ -247,11 +256,7 @@ __turbopack_export_namespace__(federatedModule);
             exposed_request_json = StringifyJs(&exposed_request),
             full_request = StringifyJs(&request),
         );
-        let virtual_name = format!(
-            ".turbopack-module-federation-remote-{}-{}.js",
-            this.remote.request.replace('/', "_"),
-            exposed_request.replace('/', "_")
-        );
+        let virtual_name = virtual_module_name("remote", &this.remote.request, &exposed_request);
         let source = VirtualSource::new(
             this.project_path.join(&virtual_name)?,
             AssetContent::file(FileContent::Content(code.into()).cell()),
@@ -262,5 +267,28 @@ __turbopack_export_namespace__(federatedModule);
             ResolveResult::source(ResolvedVc::upcast(source)).resolved_cell(),
         )
         .cell())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::virtual_module_name;
+
+    #[test]
+    fn distinguishes_remote_module_paths() {
+        for (lhs, rhs) in [
+            (("init", "a/b", ""), ("init", "a_b", "")),
+            (
+                ("remote", "catalog", "./a/b"),
+                ("remote", "catalog", "./a_b"),
+            ),
+            (("remote", "ab", "./c-d"), ("remote", "ab-./c", "d")),
+            (("init", "catalog", ""), ("remote", "catalog", "")),
+        ] {
+            assert_ne!(
+                virtual_module_name(lhs.0, lhs.1, lhs.2),
+                virtual_module_name(rhs.0, rhs.1, rhs.2),
+            );
+        }
     }
 }

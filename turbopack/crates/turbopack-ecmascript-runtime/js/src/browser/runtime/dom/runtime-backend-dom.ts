@@ -252,6 +252,12 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
     resolver.registration.reject?.(error)
   }
 
+  function hasChunkLoadCompleted(resolver: ChunkResolver) {
+    // Ordinary JavaScript chunks have to register; a script load event alone
+    // only completes an external script request.
+    return resolver.registration.promise ? resolver.registered : resolver.loaded
+  }
+
   function getChunkLoadRetryDelayMs() {
     const jitter = Math.floor(
       Math.random() * (CHUNK_LOAD_RETRY_MAX_JITTER_MS + 1)
@@ -277,9 +283,14 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
     reload?: () => void
   ) {
     if (
-      !isRetryableChunkLoadError(error) ||
-      resolver.retryAttempts >= CHUNK_LOAD_RETRY_MAX_ATTEMPTS ||
+      hasChunkLoadCompleted(resolver) ||
       chunkResolvers.get(chunkUrl) !== resolver
+    ) {
+      return
+    }
+    if (
+      !isRetryableChunkLoadError(error) ||
+      resolver.retryAttempts >= CHUNK_LOAD_RETRY_MAX_ATTEMPTS
     ) {
       rejectChunkResolver(chunkUrl, resolver, error)
       return
@@ -290,7 +301,10 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
       // if this chunk is being fetched multiple times, and one of those
       // attempts succeeds. or, if this chunk has another resolver
       // mapped to it - it's safe to skip retrying.
-      if (resolver.loaded || chunkResolvers.get(chunkUrl) !== resolver) {
+      if (
+        hasChunkLoadCompleted(resolver) ||
+        chunkResolvers.get(chunkUrl) !== resolver
+      ) {
         return
       }
       if (reload) {
@@ -336,7 +350,21 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
     }
 
     resolver.loadingStarted = true
+    try {
+      startChunkLoad(sourceType, chunkUrl, resolver, resolveOnLoad)
+    } catch (error) {
+      // Synchronous failures must settle the promise and allow another attempt.
+      rejectChunkResolver(chunkUrl, resolver, error as Error)
+    }
+    return promise
+  }
 
+  function startChunkLoad(
+    sourceType: SourceType,
+    chunkUrl: ChunkUrl,
+    resolver: ChunkResolver,
+    resolveOnLoad: boolean
+  ) {
     if (typeof importScripts === 'function') {
       // We're in a classic web worker.
       if (isCss(chunkUrl)) {
@@ -422,7 +450,5 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
     } else {
       throw new Error('chunk loading is not supported in module workers')
     }
-
-    return promise
   }
 })()

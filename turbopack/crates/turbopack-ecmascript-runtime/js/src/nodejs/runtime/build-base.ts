@@ -11,7 +11,7 @@
 createModuleWithDirectionFlag = true
 
 interface TurbopackNodeBuildContext extends TurbopackBaseContext<ModuleWithDirection> {
-  p: ResolvePathFromModule
+  R: ResolvePathFromModule
   x: ExternalRequire
   y: ExternalImport
   C: typeof clearChunkCache
@@ -23,7 +23,7 @@ const nodeContextPrototype = Context.prototype as TurbopackNodeBuildContext
 
 nodeContextPrototype.q = exportUrl
 nodeContextPrototype.c = moduleCache
-nodeContextPrototype.p = resolvePathFromModule
+nodeContextPrototype.R = resolvePathFromModule
 nodeContextPrototype.C = clearChunkCache
 
 function instantiateModule(

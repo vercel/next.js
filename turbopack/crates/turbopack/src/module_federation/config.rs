@@ -244,9 +244,7 @@ pub struct UnnormalizedModuleFederationConfig {
 #[derive(Clone, Debug, Default)]
 pub struct ModuleFederationConfig {
     pub name: Option<RcStr>,
-    pub filename: Option<RcStr>,
     pub remotes: Vec<ModuleFederationRemote>,
-    pub exposes: Vec<ModuleFederationExpose>,
     pub shared: Vec<ModuleFederationShared>,
     pub share_scope: RcStr,
 }
@@ -265,24 +263,13 @@ pub struct ModuleFederationRemoteExternal {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, NonLocalValue)]
-pub struct ModuleFederationExpose {
-    pub request: RcStr,
-    pub imports: Vec<RcStr>,
-    pub chunk_name: Option<RcStr>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, NonLocalValue)]
 pub struct ModuleFederationShared {
     pub request: RcStr,
     pub import: Option<RcStr>,
-    pub package_name: Option<RcStr>,
-    pub required_version: Option<RcStr>,
     pub share_key: RcStr,
     pub share_scope: RcStr,
     pub version: Option<RcStr>,
     pub eager: bool,
-    pub singleton: bool,
-    pub strict_version: bool,
 }
 
 impl UnnormalizedModuleFederationRemotes {
@@ -381,14 +368,10 @@ impl UnnormalizedModuleFederationConfig {
                 config.shared.push(ModuleFederationShared {
                     request: request.clone(),
                     import,
-                    package_name: None,
-                    required_version: None,
                     share_key: options.share_key.unwrap_or_else(|| request.clone()),
                     share_scope: options.share_scope.unwrap_or_else(|| share_scope.clone()),
                     version: options.version,
                     eager: options.eager.unwrap_or(false),
-                    singleton: false,
-                    strict_version: false,
                 });
             }
         }
@@ -400,11 +383,8 @@ impl UnnormalizedModuleFederationConfig {
 
 impl ModuleFederationConfig {
     pub fn validate(&self) -> Result<()> {
-        if !self.exposes.is_empty() && self.name.as_deref().is_none_or(str::is_empty) {
-            bail!("Module Federation exposes require a non-empty container name");
-        }
-        if let Some(filename) = &self.filename {
-            validate_output_filename(filename)?;
+        if self.name.as_deref().is_some_and(str::is_empty) {
+            bail!("Module Federation host name must not be empty");
         }
         for remote in &self.remotes {
             if remote.request.is_empty() {
@@ -437,7 +417,7 @@ impl ModuleFederationConfig {
 
 fn parse_remote_external(external: &str) -> Result<ModuleFederationRemoteExternal> {
     let Some((global, url)) = external.split_once('@') else {
-        bail!("Module Federation script remote must use 'globalName@url', got '{external}'");
+        bail!("Module Federation script remote must use 'globalName@url'");
     };
     Ok(ModuleFederationRemoteExternal {
         global: global.into(),
@@ -445,28 +425,9 @@ fn parse_remote_external(external: &str) -> Result<ModuleFederationRemoteExterna
     })
 }
 
-pub fn validate_output_filename(filename: &str) -> Result<()> {
-    if filename.is_empty()
-        || filename.starts_with('/')
-        || filename.starts_with('\\')
-        || filename.contains('?')
-        || filename.contains('#')
-        || filename.contains("://")
-        || filename
-            .split(['/', '\\'])
-            .any(|segment| segment.is_empty() || segment == "..")
-    {
-        bail!(
-            "Module Federation filename must be a safe relative path without empty or '..' \
-             segments"
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use crate::module_federation::{UnnormalizedModuleFederationConfig, validate_output_filename};
+    use crate::module_federation::UnnormalizedModuleFederationConfig;
 
     #[test]
     fn normalizes_remote_configuration() {
@@ -521,19 +482,20 @@ mod tests {
     }
 
     #[test]
-    fn validates_output_filenames() {
-        assert!(validate_output_filename("remoteEntry.js").is_ok());
-        assert!(validate_output_filename("nested/remoteEntry.js").is_ok());
-        for invalid in [
-            "",
-            "/remoteEntry.js",
-            "../remoteEntry.js",
-            "nested//remoteEntry.js",
-            "https://example.test/remoteEntry.js",
-            "remoteEntry.js?x=1",
-            "remoteEntry.js#fragment",
+    fn rejects_options_that_require_container_or_shared_consumer_support() {
+        for unsupported in [
+            r#"{"filename":"remoteEntry.js"}"#,
+            r#"{"exposes":{"./item":"./item.js"}}"#,
+            r#"{"shared":{"react":{"singleton":true}}}"#,
+            r#"{"shared":{"react":{"strictVersion":true}}}"#,
+            r#"{"shared":{"react":{"packageName":"react"}}}"#,
+            r#"{"shared":{"react":{"requiredVersion":"^19"}}}"#,
+            r#"{"shared":{"react":{"version":false}}}"#,
         ] {
-            assert!(validate_output_filename(invalid).is_err(), "{invalid}");
+            assert!(
+                serde_json::from_str::<UnnormalizedModuleFederationConfig>(unsupported).is_err(),
+                "{unsupported}"
+            );
         }
     }
 }

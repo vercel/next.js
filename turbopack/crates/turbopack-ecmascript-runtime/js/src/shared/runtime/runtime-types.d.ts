@@ -184,8 +184,8 @@ interface TurbopackBaseContext<M> {
   m: Module
   c: ModuleCache<M>
   M: ModuleFactories
-  R: ModuleFederationRuntimeState
-  p: ResolvePathFromModule
+  B: ModuleFederationRuntimeState
+  R: ResolvePathFromModule
   l: LoadChunk
   L: LoadChunkByUrl
   h: GetChunkRelativeURL
