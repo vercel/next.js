@@ -16,6 +16,14 @@ const nextConfig = {
   output: 'export',
   distDir: 'dist',
   reactCompiler: true,
+  turbopack: {
+    resolveAlias: {
+      // Use the analyzer's pinned Next.js, not the workspace copy being built
+      // in parallel. Alias the target so the client/server guard stays intact.
+      'next/dist/compiled/client-only/index':
+        './node_modules/next/dist/compiled/client-only/index.js',
+    },
+  },
   experimental: {
     turbopackRustReactCompiler: true,
   },
