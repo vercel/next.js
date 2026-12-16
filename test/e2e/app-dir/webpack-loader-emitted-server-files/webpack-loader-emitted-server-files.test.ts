@@ -13,8 +13,8 @@ describe('webpack-loader-emitted-server-files', () => {
   })
 
   it.each([
-    ['/emitted', 'app-emitted-content\n'],
-    ['/api/emitted', 'pages-emitted-content\n'],
+    ['/emitted', 'app-emitted-content\nmap:app-emitted-content\n'],
+    ['/api/emitted', 'pages-emitted-content\nmap:pages-emitted-content\n'],
   ])(
     'reads loader-emitted files at runtime from %s',
     async (route, content) => {
@@ -30,11 +30,13 @@ describe('webpack-loader-emitted-server-files', () => {
   // @force-gate !dev && !deploy
   it('includes emitted files only in the traces of routes that emit them', async () => {
     const emitted = (name: string) =>
-      resolve(
-        next.testDir,
-        next.distDir,
-        `server/chunks/loader-output/${name}.txt`
-      ).replace(/\\/g, '/')
+      [`${name}.map`, `${name}.txt`].map((file) =>
+        resolve(
+          next.testDir,
+          next.distDir,
+          `server/chunks/loader-output/${file}`
+        ).replace(/\\/g, '/')
+      )
     const traces: Array<[string, string[]]> = [
       ['app/emitted/route.js', ['app']],
       ['pages/api/emitted.js', ['pages']],
@@ -49,7 +51,11 @@ describe('webpack-loader-emitted-server-files', () => {
           resolve(next.testDir, dirname(tracePath), file).replace(/\\/g, '/')
         )
         .filter((file: string) => file.includes('/loader-output/'))
-      expect({ entry, files }).toEqual({ entry, files: expected.map(emitted) })
+        .sort()
+      expect({ entry, files }).toEqual({
+        entry,
+        files: expected.flatMap(emitted).sort(),
+      })
       for (const name of expected) {
         expect(
           await next.readFile(
@@ -80,10 +86,10 @@ describe('webpack-loader-emitted-server-files', () => {
     )
     try {
       expect(await renderViaHTTP(port, '/emitted')).toBe(
-        'app-emitted-content\n'
+        'app-emitted-content\nmap:app-emitted-content\n'
       )
       expect(await renderViaHTTP(port, '/api/emitted')).toBe(
-        'pages-emitted-content\n'
+        'pages-emitted-content\nmap:pages-emitted-content\n'
       )
     } finally {
       await killApp(server)

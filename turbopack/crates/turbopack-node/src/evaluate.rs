@@ -508,6 +508,8 @@ pub(crate) trait EvaluateContext {
     type RequestMessage: DeserializeOwned;
     type ResponseMessage: Serialize;
     type State: Default;
+    /// Additional Rust-side output returned from [`custom_evaluate`] alongside the JS result
+    /// (e.g. `ResolvedVc`s collected during IPC that shouldn't round-trip through JSON).
     type Output: Default;
 
     fn pool(&self) -> OperationVc<EvaluatePool>;

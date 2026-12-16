@@ -1,16 +1,24 @@
 const path = require('path')
 
 module.exports = function (source) {
-  const name = `${path.basename(this.resourcePath, '.template')}.txt`
+  const base = path.basename(this.resourcePath, '.template')
+  const name = `${base}.txt`
+  const mapName = `${base}.map`
   this.emitFile(`loader-output/${name}`, source)
+  this.emitFile(`loader-output/${mapName}`, `map:${source}`)
   this.emitFile(`loader-output/${name}.excluded`, 'excluded-content\n')
-  const output = this.getOptions().development
-    ? `.next/dev/server/loader-output/${name}`
-    : `.next/server/chunks/loader-output/${name}`
+  const dir = this.getOptions().development
+    ? '.next/dev/server/loader-output'
+    : '.next/server/chunks/loader-output'
+  const output = `${dir}/${name}`
+  const mapOutput = `${dir}/${mapName}`
   return `
     module.exports = function readEmittedFile() {
-      return require('fs').readFileSync(
-        require('path').join(process.cwd(), ${JSON.stringify(output)}), 'utf8'
+      const fs = require('fs')
+      const path = require('path')
+      return (
+        fs.readFileSync(path.join(process.cwd(), ${JSON.stringify(output)}), 'utf8') +
+        fs.readFileSync(path.join(process.cwd(), ${JSON.stringify(mapOutput)}), 'utf8')
       )
     }
   `
