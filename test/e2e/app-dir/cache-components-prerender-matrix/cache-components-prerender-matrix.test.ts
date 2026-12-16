@@ -1,9 +1,9 @@
 import crypto from 'crypto'
 import cheerio from 'cheerio'
 import { nextTestSetup } from 'e2e-utils'
-import { retry } from 'next-test-utils'
+import { gate, retry } from 'next-test-utils'
 
-// The blocking-entry cache-key contract these tests encode is implemented
+// The prerender cache-key contract these tests encode is implemented
 // by Next.js itself (self-hosted serving and the built-in Vercel adapter).
 // The LEGACY (non-adapter) Vercel builder lives in vercel/vercel and does
 // not implement it yet — its blocking entries still key and bake
@@ -41,21 +41,23 @@ type NextInstance = ReturnType<typeof nextTestSetup>['next']
 //   a per-request render (see readBadges).
 //
 //   PARTITION — prime one URL to steady state, then flip a single param to
-//   a never-seen value. A param excluded from the cache key must land on
-//   the SAME entry (identical badge values on the cached region; HIT on
-//   deployed infra). A param included in the key must land on a DIFFERENT
-//   entry (the response renders the flipped value, serves the fallback
-//   entry's generic shell where one exists, and on deployed infra is
-//   PRERENDER or MISS — never HIT). The partition tests
-//   are also the seeding tests: sharing proves the primed traffic seeded
+//   a never-seen value. A param excluded from the cache key must reuse the
+//   SAME prerender data (identical badge values on cached HTML, or an
+//   identical UUID saved in the resume data of an empty shell). A param
+//   included in the key must land on a DIFFERENT entry (the response renders
+//   the flipped value, serves the fallback entry's generic shell where one
+//   exists, and empty-shell markers stabilize independently). These are
+//   also the seeding tests: sharing proves the primed traffic seeded
 //   the entry other URLs consume, separation proves it seeded nothing it
 //   shouldn't have.
 //
-// The tests are identical across self-hosted and deployed runs except for
-// inline `isNextDeploy` x-vercel-cache checks where the cache key itself is
-// the subject: empty entries serve zero distinguishing bytes, so entry
-// sharing and separation on empty-shell trees are directly provable on
-// deployed infra only.
+// Empty shells contribute no HTML, but can retain use-cache results in
+// their resume data. The fixture's marker handler never stores results, so
+// a repeated UUID must come from saved prerender data. This verifies sharing
+// in both self-hosted and deployed runs without mistaking the foreground
+// dynamic response's cache status for the background prerender's status.
+// Deployment headers must be MISS for onMiss empty-shell responses and HIT
+// otherwise, even when both responses reuse the same prerender data.
 //
 // These tests encode the DESIRED behavior for all modes and infra. They
 // were written against two bugs that land fixed alongside them: the
@@ -156,7 +158,7 @@ type CachedRegion =
 function cachedRegion(route: Route): CachedRegion {
   if (route.staticParams === 'fully-static-param') {
     // Every param is prerenderable: any URL may be completed into a full
-    // per-URL static prerender (classic blocking-ISR semantics), so at
+    // per-URL static prerender, so at
     // steady state the whole document is served from the cache.
     return 'everything'
   }
@@ -164,8 +166,9 @@ function cachedRegion(route: Route): CachedRegion {
     // Partial matrix: every entry has the never-prerenderable `id`
     // unresolved, so with no Suspense boundaries every shell is empty.
     // Dynamic matrix: the single entry resolves nothing. Either way the
-    // cached entry contributes zero bytes and every response renders
-    // entirely per request.
+    // cached entry contributes zero HTML bytes and every response renders
+    // entirely per request. The UUID is cached data, not cached HTML, and
+    // its reuse is checked separately.
     return 'nothing'
   }
   if (route.staticParams === 'partial-static-param') {
@@ -183,7 +186,7 @@ function cachedRegion(route: Route): CachedRegion {
 
 function regionLabel(region: CachedRegion): string {
   if (region === 'nothing') {
-    return 'nothing'
+    return 'no HTML'
   }
   if (region === 'everything') {
     return 'the whole document'
@@ -385,23 +388,25 @@ function readBadges(body: string): Record<string, string> {
   return out
 }
 
-// The x-vercel-cache statuses are deterministic for this fixture (deployed
-// infra only; every entry is built with `revalidate: false` so nothing ever
-// goes stale):
+// Cache statuses describe the served response, not all background cache
+// activity. This fixture has no revalidation within a test run:
 //
-//   MISS      — generated blocking; no fallback was available.
+//   MISS      — no cached response was served; depending on `onMiss` behavior, we either:
+//               - serve a blocking prerender (without `onMiss`),
+//               - serve a dynamic response and prerender in the background (with `onMiss`)
 //   PRERENDER — a build-time fallback was served for a never-seen cache key.
 //   HIT       — served from an existing cache entry.
 //
 // Which one a request gets derives from whether the matched entry has a
 // servable fallback (see matchedEntryHasFallback) and whether the request's
 // cache key — the URL minus the params excluded from the key — has been
-// seen before.
+// seen before. Under onMiss, an empty-shell response can remain a MISS even
+// while requests reuse cached resume data. Its UUID proves that reuse.
 //
 // Whether the entry a URL at a given prerender depth matches has a servable
-// fallback file. Two things remove the fallback: the blocking downgrade (an
-// empty-shell tree whose entry still has prerenderable params remaining —
-// the build discards the useless empty shell), and an unresolved ROOT param
+// fallback file. Two things remove the fallback: an empty-shell tree whose
+// entry still has prerenderable params remaining (the build discards that
+// empty fallback), and an unresolved ROOT param
 // (the document itself varies by root param, so the base entry of a
 // with-root branch has nothing servable across branches).
 function matchedEntryHasFallback(
@@ -462,6 +467,30 @@ describe('cache-components-prerender-matrix', () => {
 
   const fetchDocument = createDocumentFetcher(next)
 
+  function readPrerenderMarker(
+    document: Awaited<ReturnType<typeof fetchDocument>>
+  ) {
+    const marker = document.$('#prerender-id').text()
+    expect(marker).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    )
+    return marker
+  }
+
+  it('does not retain marker values outside a prerender', async () => {
+    const first = await next.fetch('/prerender-matrix-marker')
+    expect(first.status).toBe(200)
+    const firstMarker = await first.json()
+    const second = await next.fetch('/prerender-matrix-marker')
+    expect(second.status).toBe(200)
+    const secondMarker = await second.json()
+    expect(firstMarker.key).toBe('control')
+    expect(secondMarker.key).toBe(firstMarker.key)
+    expect(firstMarker.uuid).toEqual(expect.any(String))
+    expect(secondMarker.uuid).toEqual(expect.any(String))
+    expect(secondMarker.uuid).not.toBe(firstMarker.uuid)
+  })
+
   // Fetches a URL twice and, for every badge, requires the value to either
   // repeat exactly (the region was served from a cached render) or change
   // (the region was rendered per request), according to the route's cached
@@ -482,6 +511,10 @@ describe('cache-components-prerender-matrix', () => {
     expect(Object.keys(secondBadges).sort()).toEqual(
       Object.keys(firstBadges).sort()
     )
+
+    if (region === 'nothing') {
+      expect(readPrerenderMarker(second)).toBe(readPrerenderMarker(first))
+    }
 
     const idBadge = `[id] region (${id})`
     expect(firstBadges[idBadge]).toBeTruthy()
@@ -529,8 +562,9 @@ describe('cache-components-prerender-matrix', () => {
 
   // Primes a base URL to steady state: repeat visits must serve
   // the route's expected cached region before any probe runs against the
-  // entry. (For non-empty partial routes this is also what drives the entry
-  // to its specialized shell.)
+  // entry. Empty-shell UUIDs must also stabilize: fresh HTML alone says
+  // nothing about whether a background prerender finished. For non-empty
+  // partial routes this drives the entry to its specialized shell.
   async function primeToSteadyState(
     pathname: string,
     id: string,
@@ -555,34 +589,40 @@ describe('cache-components-prerender-matrix', () => {
     const basePathname = urlFor(route, base)
 
     await primeToSteadyState(basePathname, base.id, region)
+    const expectedCacheStatus =
+      region === 'nothing' &&
+      (await gate((c) => c.vercel && c.adapter && c.onMiss))
+        ? 'MISS'
+        : 'HIT'
 
     await retry(async () => {
       // Captured back-to-back within the attempt so entry revalidation
-      // between the captures can't skew the comparison. Priming already
-      // fetched this URL repeatedly, so its entry exists: HIT exactly.
+      // between the captures can't skew the comparison. Priming requires
+      // stable cached HTML or resume data, not merely fresh dynamic badges.
       const primed = await fetchDocument(basePathname)
       if (isNextDeploy) {
-        expect(primed.response.headers.get('x-vercel-cache')).toBe('HIT')
+        expect(primed.response.headers.get('x-vercel-cache')).toBe(
+          expectedCacheStatus
+        )
       }
 
       // A fresh mutated value on every attempt: if the param is wrongly
       // part of the cache key, every attempt fails — the attempt itself
       // would otherwise prime the very entry it is probing. The mutated
-      // param is excluded from the cache key, so the mutated URL maps to
-      // the SAME (already primed) key: HIT exactly. MISS or PRERENDER
-      // would mean the mutated param partitioned the cache.
+      // param is excluded from the cache key, so the mutated URL must reuse
+      // the primed prerender immediately. Its first response must carry the
+      // same marker, even when onMiss serves dynamic HTML with a MISS header.
       const mutated = { ...base, [mutate]: uniqueValue(mutate) }
       const mutatedPathname = urlFor(route, mutated)
       const first = await fetchDocument(mutatedPathname)
       if (isNextDeploy) {
-        expect(first.response.headers.get('x-vercel-cache')).toBe('HIT')
+        expect(first.response.headers.get('x-vercel-cache')).toBe(
+          expectedCacheStatus
+        )
       }
 
       if (region === 'nothing') {
-        // The shared entry is empty: it serves no distinguishing bytes, so
-        // the deployed cache status above is the only direct sharing proof
-        // (self-hosted, the provenance check below proves per-request
-        // rendering only).
+        expect(readPrerenderMarker(first)).toBe(readPrerenderMarker(primed))
       } else if (region === 'everything-except-id-region') {
         expectSameEntry(
           readBadges(primed.body),
@@ -618,19 +658,25 @@ describe('cache-components-prerender-matrix', () => {
     const basePathname = urlFor(route, base)
 
     await primeToSteadyState(basePathname, base.id, region)
+    const baseMarker =
+      region === 'nothing'
+        ? readPrerenderMarker(await fetchDocument(basePathname))
+        : undefined
 
     await retry(async () => {
       // A fresh mutated value on every attempt, so a wrongly-shared entry
       // fails every attempt.
       const mutated = { ...base, [mutate]: uniqueValue(mutate) }
-      const first = await fetchDocument(urlFor(route, mutated))
+      const mutatedPathname = urlFor(route, mutated)
+      const first = await fetchDocument(mutatedPathname)
 
       // The mutated param is in the cache key, so the mutated URL mints a
       // never-seen key and can't be served from any existing entry: the
-      // matched entry's fallback serves (PRERENDER), or the request blocks
-      // when no fallback exists (MISS). A HIT here would mean the entries
-      // wrongly collapsed. The mutated URL matches the same entry as the
-      // base (the mutation only replaces fresh values with fresh values).
+      // matched entry's fallback serves (PRERENDER), or the request renders
+      // dynamically or blocks without a fallback (MISS). A HIT here would
+      // mean the entries wrongly collapsed. The mutated URL matches the
+      // same fallback entry as the base (the mutation only replaces fresh
+      // values with fresh values).
       if (isNextDeploy) {
         const expectedStatus = matchedEntryHasFallback(
           route,
@@ -650,6 +696,16 @@ describe('cache-components-prerender-matrix', () => {
         // Root params vary the document itself, so a leak of another
         // lang's cached document is observable on the html tag.
         expect(first.$('html').attr('lang')).toBe(mutated.lang)
+      }
+
+      if (region === 'nothing') {
+        // A new foreground UUID alone would not prove separation. Require
+        // the new entry to stabilize, while the old entry keeps its UUID.
+        await primeToSteadyState(mutatedPathname, mutated.id, region)
+        const repeated = await fetchDocument(mutatedPathname)
+        expect(readPrerenderMarker(repeated)).not.toBe(baseMarker)
+        const original = await fetchDocument(basePathname)
+        expect(readPrerenderMarker(original)).toBe(baseMarker)
       }
 
       const marker = fallbackShellMarker(route, mutated)
@@ -685,8 +741,9 @@ describe('cache-components-prerender-matrix', () => {
             // prerenderable params carry freshly-minted values), so the
             // very first response cannot be served from an existing entry:
             // the matched entry's fallback serves (PRERENDER), or the
-            // request blocks when no fallback exists (MISS). Rows whose
-            // key params are all pinned share their key with other tests,
+            // request renders dynamically or blocks without a fallback
+            // (MISS). Rows whose key params are all pinned share their key
+            // with other tests,
             // so no first-response status is knowable there.
             const expectedStatus = matchedEntryHasFallback(
               route,
