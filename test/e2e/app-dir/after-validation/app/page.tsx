@@ -21,7 +21,7 @@ async function Content() {
   } catch {
     // Neither the component nor the callback reads the clock.
     after(() => {
-      console.log('[after-prerender-clock] after callback ran')
+      console.log('[after-validation] after callback ran')
     })
     result = 'Upstream failed; fallback rendered.'
   }
