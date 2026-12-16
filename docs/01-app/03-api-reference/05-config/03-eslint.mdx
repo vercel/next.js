@@ -94,20 +94,6 @@ The `eslint-config-next` package includes the `recommended` rule-sets from the f
 
 ### Rules
 
-The `react-hooks/set-state-in-effect` rule flags synchronous state updates in effects because they cause an extra render. For example, it can flag a mount effect that restores preferences from `localStorage`. Before changing the rule's severity, see the migration guidance for your router:
-
-<AppOnly>
-
-- [React Hooks lint rules in the App Router](/docs/app/guides/upgrading/version-16#react-hooks-lint-rules)
-
-</AppOnly>
-
-<PagesOnly>
-
-- [React Hooks lint rules in the Pages Router](/docs/pages/guides/upgrading/version-16#react-hooks-lint-rules)
-
-</PagesOnly>
-
 The `@next/eslint-plugin-next` rules included are:
 
 | Enabled in recommended config | Rule                                                                                                                     | Description                                                                                                      |
