@@ -481,6 +481,8 @@ async function checkInBrowser(
   })
 
   const errors: RouteResult['errors'] = []
+  // A path can be given with a query: the page is still that path.
+  const page = pathnameOf(pathname)
   let connected = false
   let loaded = false
   let previous = ''
@@ -500,14 +502,12 @@ async function checkInBrowser(
       if (!connected) continue
       if (state.loadedPages !== undefined) {
         settledReads = 2
-        loaded ||= state.loadedPages.some(
-          (url) => url.split(/[?#]/)[0] === pathname
-        )
+        loaded ||= state.loadedPages.some((url) => pathnameOf(url) === page)
       }
       // Still streaming: keep what was found so far, but it is not settled.
       const streaming = state.loadedPages !== undefined && !loaded
       const session = (state.sessionErrors ?? []).filter(
-        (e) => e.url.split(/[?#]/)[0] === pathname
+        (e) => pathnameOf(e.url) === page
       )
       const current =
         JSON.stringify(session) +
