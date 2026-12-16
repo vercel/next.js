@@ -52,11 +52,11 @@ describe('reject-destructured-route-segment-configs from a call expression', () 
   }, 240_000)
 })
 
-// A direct `dynamic` export is intentionally incompatible with Cache Components
-// (`Route segment config "dynamic" is not compatible with
-// nextConfig.cacheComponents`), so this control only holds with the flag off in
-// the fixture. The destructured assertions above cover both variants.
-// @force-gate !cacheComponents
+// A direct export of a reserved route segment config must keep working. The
+// fixture uses `maxDuration` rather than `dynamic` so this control can stay
+// active in every variant: `dynamic` is incompatible with Cache Components,
+// and gating the control would not spare the deploy variant, where the flag
+// comes from the platform config rather than the fixture.
 describe('reject-destructured-route-segment-configs allowed', () => {
   const { next } = nextTestSetup({
     files: __dirname + '/fixtures/allowed',
