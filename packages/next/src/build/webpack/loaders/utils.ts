@@ -55,11 +55,21 @@ export async function getLoaderModuleNamedExports(
   resourcePath: string,
   context: webpack.LoaderContext<any>
 ): Promise<string[]> {
+  return (await getLoaderModuleExports(resourcePath, context)).namedExports
+}
+
+export async function getLoaderModuleExports(
+  resourcePath: string,
+  context: webpack.LoaderContext<any>
+): Promise<{ namedExports: string[]; hasDefaultExport: boolean | undefined }> {
   if (process.env.NEXT_RSPACK) {
     // Currently, the loadModule method is not supported in Rspack.
     // Use getModuleNamedExports (implemented by us using SWC) to extract named exports from the module.
     const binding = require('../../swc') as typeof import('../../swc')
-    return binding.getModuleNamedExports(resourcePath)
+    return {
+      namedExports: await binding.getModuleNamedExports(resourcePath),
+      hasDefaultExport: undefined,
+    }
   }
 
   const mod = await new Promise<webpack.NormalModule>((res, rej) => {
@@ -74,20 +84,27 @@ export async function getLoaderModuleNamedExports(
     )
   })
 
-  const exportNames =
-    mod.dependencies
-      ?.filter((dep) => {
-        return (
-          [
-            'HarmonyExportImportedSpecifierDependency',
-            'HarmonyExportSpecifierDependency',
-          ].includes(dep.constructor.name) &&
-          'name' in dep &&
-          dep.name !== 'default'
-        )
-      })
-      .map((dep: any) => {
-        return dep.name
-      }) || []
-  return exportNames
+  const namedExports: string[] = []
+  // Only ESM lets us rule out a default export without evaluating the module.
+  let hasDefaultExport: boolean | undefined =
+    mod.buildMeta?.exportsType === 'namespace' ? false : undefined
+  for (const dep of mod.dependencies ?? []) {
+    switch (dep.constructor.name) {
+      case 'HarmonyExportExpressionDependency':
+        hasDefaultExport = true
+        break
+      case 'HarmonyExportImportedSpecifierDependency':
+      case 'HarmonyExportSpecifierDependency':
+        if ('name' in dep && typeof dep.name === 'string') {
+          if (dep.name === 'default') {
+            hasDefaultExport = true
+          } else {
+            namedExports.push(dep.name)
+          }
+        }
+        break
+      // no default
+    }
+  }
+  return { namedExports, hasDefaultExport }
 }

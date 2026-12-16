@@ -14,7 +14,6 @@ const nextConfig = {
     useOffline: process.env.__NEXT_TEST_AXIS !== 'A',
     varyParams: true,
     optimisticRouting: true,
-    cachedNavigations: true,
   },
 }
 

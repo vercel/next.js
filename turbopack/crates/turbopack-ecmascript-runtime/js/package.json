@@ -2,7 +2,7 @@
   "name": "@vercel/turbopack-ecmascript-runtime",
   "version": "0.0.0",
   "description": "Turbopack EcmaScript runtime code and utilities",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "private": true,
   "scripts": {
     "typescript": "pnpm check",

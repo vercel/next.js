@@ -1,0 +1,7 @@
+(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["output/1jsg_tests_snapshot_workers_shared-import-not-cycle_input_1ncs1_tq66sfo._.js","[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/shared-import-not-cycle/input/shared-worker.js [test] (ecmascript, worker loader)",((__turbopack_context__) => {
+
+__turbopack_context__.v((createWorker, WorkerConstructor, workerOptions) => createWorker("output/1bw2_tests_snapshot_workers_shared-import-not-cycle_output_0uy0mninb8pht._.js", ["output/0p5q_snapshot_workers_shared-import-not-cycle_input_shared-worker_0qk_szheioj1p.js","output/17f0_snapshot_workers_shared-import-not-cycle_input_shared-worker_20x9-l4duwiwk.js"])(WorkerConstructor, workerOptions));
+}),"[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/shared-import-not-cycle/input/worker.js [test] (ecmascript, worker loader)",((__turbopack_context__) => {
+
+__turbopack_context__.v((createWorker, WorkerConstructor, workerOptions) => createWorker("output/1bw2_tests_snapshot_workers_shared-import-not-cycle_output_0uy0mninb8pht._.js", ["output/1jsg_tests_snapshot_workers_shared-import-not-cycle_input_0aybq8sewomef._.js","output/1ece_tests_snapshot_workers_shared-import-not-cycle_input_worker_0j43b1h5x70sb.js"])(WorkerConstructor, workerOptions));
+})]);

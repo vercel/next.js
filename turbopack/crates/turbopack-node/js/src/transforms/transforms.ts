@@ -14,6 +14,10 @@ export type IpcInfoMessage =
       filePaths?: string[]
       buildFilePaths?: string[]
       buildDependencyRequests?: Array<[string, boolean]>
+      loadedBuildFilePaths?: string[]
+      buildModulePaths?: string[]
+      loaderResolutions?: Array<[string[], string, string]>
+      buildModuleRequests?: Array<[string, string, string]>
     }
   | {
       type: 'emittedError'
@@ -40,6 +44,11 @@ export type IpcRequestMessage =
   | {
       type: 'trackFileRead'
       file: string
+    }
+  | {
+      type: 'trackDirectoryRead'
+      directory: string
+      recursive: boolean
     }
   | {
       type: 'trackFileStat'

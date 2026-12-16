@@ -13,7 +13,7 @@ use rand::{RngExt, SeedableRng, rngs::SmallRng, seq::SliceRandom};
 use tempfile::TempDir;
 use turbo_persistence::{
     ArcBytes, BlockCache, CompactConfig, Compression, DbConfig as TpDbConfig, Entry, EntryValue,
-    FamilyConfig, FamilyKind, MetaEntryFlags, SerialScheduler, StaticSortedFile,
+    FamilyConfig, FamilyKind, KeyHash, MetaEntryFlags, SerialScheduler, StaticSortedFile,
     StaticSortedFileMetaData, TurboPersistence, hash_key, shard::ShardBits,
     write_static_stored_file,
 };
@@ -191,6 +191,8 @@ fn setup_prefilled_db(config: &DbConfig, id: &str) -> Result<(TempDir, Vec<Box<[
     let keys = prefill_database(tempdir.path(), config)?;
     // Measure disk usage of the database and print it for informational purposes.
     let entry_count = scaled(config.entry_count);
+    // This is std::path::Path::read_dir, not turbo_tasks_fs.
+    // ast-grep-ignore: read-dir-determinism-comment
     let db_size = tempdir
         .path()
         .read_dir()?
@@ -208,8 +210,8 @@ fn setup_prefilled_db(config: &DbConfig, id: &str) -> Result<(TempDir, Vec<Box<[
 }
 
 fn prepare_db_for_benchmarking(db: &TurboPersistence<SerialScheduler, 1>) {
+    // SST files stay open: they were opened eagerly in the background when the database opened.
     db.clear_block_caches();
-    db.prepare_all_sst_caches();
 }
 
 fn iter_batched_with_init<'a, T, O>(
@@ -555,8 +557,11 @@ fn bench_read_batch_get(c: &mut Criterion) {
                                 .collect::<Vec<_>>()
                         },
                         |keys| {
-                            let result = db.batch_get(0, &keys).unwrap();
-                            black_box(result)
+                            db.batch_get(0, &keys, |index, value| {
+                                black_box((index, value));
+                                Ok(())
+                            })
+                            .unwrap()
                         },
                         BatchSize::NumBatches(1),
                     );
@@ -585,8 +590,11 @@ fn bench_read_batch_get(c: &mut Criterion) {
                                 .collect::<Vec<_>>()
                         },
                         |keys| {
-                            let result = db.batch_get(0, &keys).unwrap();
-                            black_box(result)
+                            db.batch_get(0, &keys, |index, value| {
+                                black_box((index, value));
+                                Ok(())
+                            })
+                            .unwrap()
                         },
                         BatchSize::NumBatches(1),
                     );
@@ -626,6 +634,7 @@ fn prefill_multi_value_database(
             name: "test",
             kind: FamilyKind::MultiValue,
             compression: Compression::Lz4,
+            key_hash: KeyHash::Xxh3,
             initial_shard_bits: ShardBits::new(0),
         }],
         ..TpDbConfig::new()
@@ -681,6 +690,8 @@ fn setup_prefilled_multi_value_db(
     let tempdir = tempfile::tempdir()?;
     let keys = prefill_multi_value_database(tempdir.path(), config)?;
     let entry_count = scaled(config.entry_count);
+    // This is std::path::Path::read_dir, not turbo_tasks_fs.
+    // ast-grep-ignore: read-dir-determinism-comment
     let db_size = tempdir
         .path()
         .read_dir()?
@@ -703,6 +714,7 @@ fn open_multi_value_db(path: &Path) -> TurboPersistence<SerialScheduler, 1> {
             name: "test",
             kind: FamilyKind::MultiValue,
             compression: Compression::Lz4,
+            key_hash: KeyHash::Xxh3,
             initial_shard_bits: ShardBits::new(0),
         }],
         ..TpDbConfig::new()
@@ -865,6 +877,7 @@ fn bench_family_sharding(c: &mut Criterion) {
                     name,
                     kind: FamilyKind::SingleValue,
                     compression: Compression::Lz4,
+                    key_hash: KeyHash::Xxh3,
                     initial_shard_bits: ShardBits::new(0),
                 }
             }),
@@ -914,11 +927,23 @@ fn bench_family_sharding(c: &mut Criterion) {
     });
     group.bench_function("batch_get/hit_64", |b| {
         let (_, db) = &*db;
-        b.iter(|| black_box(db.batch_get(2, black_box(&batch_hits)).unwrap()))
+        b.iter(|| {
+            db.batch_get(2, black_box(&batch_hits), |index, value| {
+                black_box((index, value));
+                Ok(())
+            })
+            .unwrap()
+        })
     });
     group.bench_function("batch_get/miss_64", |b| {
         let (_, db) = &*db;
-        b.iter(|| black_box(db.batch_get(2, black_box(&batch_misses)).unwrap()))
+        b.iter(|| {
+            db.batch_get(2, black_box(&batch_misses), |index, value| {
+                black_box((index, value));
+                Ok(())
+            })
+            .unwrap()
+        })
     });
     group.finish();
 }
@@ -1051,6 +1076,7 @@ fn bench_write_multi_value(c: &mut Criterion) {
                                 name: "test",
                                 kind: FamilyKind::MultiValue,
                                 compression: Compression::Lz4,
+                                key_hash: KeyHash::Xxh3,
                                 initial_shard_bits: ShardBits::new(0),
                             }],
                             ..TpDbConfig::new()
@@ -1295,6 +1321,7 @@ fn bench_static_sorted_file_lookup(c: &mut Criterion) {
                 &sst_path,
                 MetaEntryFlags::FRESH,
                 Compression::Lz4,
+                KeyHash::Xxh3,
             )
             .unwrap();
 

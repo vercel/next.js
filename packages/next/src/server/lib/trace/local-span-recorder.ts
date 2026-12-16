@@ -1,19 +1,25 @@
 import type {
   AttributeValue,
   Span,
+  SpanContext,
   SpanOptions,
 } from 'next/dist/compiled/@opentelemetry/api'
-import type { AsyncLocalStorage } from 'async_hooks'
-import { SpanStatusCode } from 'next/dist/compiled/@opentelemetry/api'
+import { SpanStatusCode, trace } from 'next/dist/compiled/@opentelemetry/api'
 import {
   isLocalSpanRecordingEnabled,
-  isRequestInsightsEnabled,
-  recordSpan,
+  isLocalSpanSinkActive,
+  captureLocalSpanRecorder,
   type SpanStoreAttributes,
   type SpanStoreEvent,
   type SpanStoreLink,
+  type SpanStoreRecord,
+  type LocalSpanParent,
 } from './span-store'
-import type { RequestInsightKind } from '../../../next-devtools/shared/request-insights'
+import { setRegisteredLocalSpanRecorder } from './local-span-recorder-registry'
+import type { OpenTelemetryReadableSpan } from './request-insights-otel'
+import { getOrCreateGlobalAsyncLocalStorage } from '../../app-render/async-local-storage'
+import { AppRenderSpan } from './constants'
+import type { RequestInsightSpanCategory } from '../../../shared/lib/request-insights'
 
 export { isLocalSpanRecordingEnabled } from './span-store'
 
@@ -31,6 +37,7 @@ type LocalSpanOptions = {
   spanId?: string
   parentSpanId?: string
   delegateSpan?: Span
+  publicParentSpan?: Span
   isolateOpenTelemetry?: boolean
 }
 
@@ -40,6 +47,7 @@ type TraceLocalSpanOptions = Omit<
   | 'spanId'
   | 'parentSpanId'
   | 'delegateSpan'
+  | 'publicParentSpan'
   | 'isolateOpenTelemetry'
 > & {
   parentSpan?: Span | null
@@ -47,13 +55,18 @@ type TraceLocalSpanOptions = Omit<
 
 let lastLocalTraceId = 0
 let lastLocalSpanId = 0
-let localSpanAsyncStorage: AsyncLocalStorage<Span> | undefined
 
-const getLocalTraceId = () =>
-  (++lastLocalTraceId).toString(16).padStart(TRACE_ID_HEX_LENGTH, '0')
+function getLocalTraceId(): string {
+  return (++lastLocalTraceId).toString(16).padStart(TRACE_ID_HEX_LENGTH, '0')
+}
 
-const getLocalSpanId = () =>
-  (++lastLocalSpanId).toString(16).padStart(SPAN_ID_HEX_LENGTH, '0')
+export function createLocalSpanId(excludedId?: string): string {
+  let spanId: string
+  do {
+    spanId = (++lastLocalSpanId).toString(16).padStart(SPAN_ID_HEX_LENGTH, '0')
+  } while (spanId === excludedId)
+  return spanId
+}
 
 export function createLocalSpan({
   name,
@@ -64,6 +77,7 @@ export function createLocalSpan({
   spanId,
   parentSpanId,
   delegateSpan,
+  publicParentSpan,
   isolateOpenTelemetry,
 }: LocalSpanOptions): Span {
   return new LocalRecordingSpan({
@@ -72,16 +86,74 @@ export function createLocalSpan({
     links,
     startTime,
     delegateSpan,
+    publicParentSpan,
     traceId: traceId ?? getLocalTraceId(),
-    spanId: spanId ?? getLocalSpanId(),
+    spanId: spanId ?? createLocalSpanId(),
     parentSpanId,
-    requestIdentity: getCurrentRequestIdentity(),
     isolateOpenTelemetry: isolateOpenTelemetry ?? false,
   })
 }
 
 export function getActiveLocalSpan(): Span | undefined {
-  return localSpanAsyncStorage?.getStore()
+  return getLocalSpanAsyncStorage().getStore()?.span
+}
+
+export function getActiveRootSpanId(): number | undefined {
+  return getLocalSpanAsyncStorage().getStore()?.rootSpanId
+}
+
+export function getLocalParentSpan(
+  publicContext: SpanContext | undefined
+): Span | undefined {
+  const store = getLocalSpanAsyncStorage().getStore()
+  if (!store) return undefined
+  if (isOpenTelemetryIsolatedSpan(store.span)) return store.span
+
+  // An SDK span opened inside this local scope is the nearer parent.
+  if (
+    publicContext?.traceId === store.publicContext?.traceId &&
+    publicContext?.spanId === store.publicContext?.spanId
+  ) {
+    return store.span
+  }
+  return undefined
+}
+
+export function getOpenTelemetrySpan(span: Span): Span | undefined {
+  return span instanceof LocalRecordingSpan ? span.getOpenTelemetrySpan() : span
+}
+
+export function reparentLocalSpans(
+  parent: LocalSpanParent,
+  spans: readonly SpanStoreRecord[]
+): SpanStoreRecord[] {
+  const importedIds = new Map<string, string>()
+  const key = (traceId: string, spanId: string) => `${traceId}:${spanId}`
+  for (const span of spans) {
+    if (span.traceId && span.spanId) {
+      importedIds.set(
+        key(span.traceId, span.spanId),
+        createLocalSpanId(parent.spanId)
+      )
+    }
+  }
+
+  return spans.map((span) => ({
+    ...span,
+    traceId: parent.traceId,
+    spanId:
+      (span.traceId && span.spanId
+        ? importedIds.get(key(span.traceId, span.spanId))
+        : undefined) ?? createLocalSpanId(parent.spanId),
+    parentSpanId:
+      (span.traceId && span.parentSpanId
+        ? importedIds.get(key(span.traceId, span.parentSpanId))
+        : undefined) ?? parent.spanId,
+    links: span.links?.map((link) => {
+      const spanId = importedIds.get(key(link.traceId, link.spanId))
+      return spanId ? { ...link, traceId: parent.traceId, spanId } : link
+    }),
+  }))
 }
 
 export function isLocalRecordingSpan(span: Span): boolean {
@@ -92,8 +164,13 @@ export function isOpenTelemetryIsolatedSpan(span: Span): boolean {
   return span instanceof LocalRecordingSpan && span.isOpenTelemetryIsolated()
 }
 
-export function withLocalSpan<T>(span: Span, fn: () => T): T {
-  return getLocalSpanAsyncStorage().run(span, fn)
+export function withLocalSpan<T>(
+  span: Span,
+  fn: () => T,
+  publicContext?: SpanContext,
+  rootSpanId = getActiveRootSpanId()
+): T {
+  return getLocalSpanAsyncStorage().run({ span, publicContext, rootSpanId }, fn)
 }
 
 /**
@@ -127,52 +204,127 @@ export async function traceLocalSpan<T>(
   })
 }
 
+type RequestSpanFields = Omit<
+  SpanStoreRecord,
+  'timestamp' | keyof RequestIdentity
+> & { url?: string }
+
+function captureRequestSpanRecorder(
+  identity = getCurrentRequestIdentity()
+): (span: RequestSpanFields) => void {
+  const recordSpans = captureLocalSpanRecorder()
+  return ({ url, ...span }) =>
+    recordSpans([
+      {
+        timestamp: getTimestamp(),
+        ...identity,
+        ...span,
+        url: url ?? identity.url,
+      },
+    ])
+}
+
+export function captureOpenTelemetrySpanRecorder():
+  | ((span: OpenTelemetryReadableSpan) => void)
+  | undefined {
+  const identity = getCurrentRequestIdentity()
+  if (!identity.requestId) {
+    return undefined
+  }
+
+  const recordSpan = captureRequestSpanRecorder(identity)
+  return (span) => {
+    const { traceId, spanId } = span.spanContext()
+    const isError = span.status.code === SpanStatusCode.ERROR
+    recordSpan({
+      name: span.name,
+      category: 'opentelemetry',
+      startTime: hrTimeToMilliseconds(span.startTime),
+      durationMs: hrTimeToMilliseconds(span.duration),
+      status: isError ? 'error' : 'ok',
+      traceId,
+      spanId,
+      parentSpanId: span.parentSpanContext?.spanId ?? span.parentSpanId,
+      attributes: cleanSpanStoreAttributes(span.attributes),
+      events: span.events.length
+        ? span.events.map((event) => ({
+            name: event.name,
+            timestamp: hrTimeToMilliseconds(event.time),
+            attributes: cleanSpanStoreAttributes(event.attributes),
+          }))
+        : undefined,
+      links: getSpanStoreLinks(span.links),
+      error:
+        isError && span.status.message
+          ? { message: span.status.message }
+          : undefined,
+    })
+  }
+}
+
 export type LocalSpanRecorder = {
+  captureOpenTelemetrySpanRecorder: typeof captureOpenTelemetrySpanRecorder
   createLocalSpan: typeof createLocalSpan
   getActiveLocalSpan: typeof getActiveLocalSpan
+  getActiveRootSpanId: typeof getActiveRootSpanId
+  getLocalParentSpan: typeof getLocalParentSpan
+  getOpenTelemetrySpan: typeof getOpenTelemetrySpan
   isLocalRecordingSpan: typeof isLocalRecordingSpan
   isOpenTelemetryIsolatedSpan: typeof isOpenTelemetryIsolatedSpan
   isLocalSpanRecordingEnabled: typeof isLocalSpanRecordingEnabled
-  isRequestInsightsEnabled: typeof isRequestInsightsEnabled
+  isLocalSpanSinkActive: typeof isLocalSpanSinkActive
   traceLocalSpan: typeof traceLocalSpan
   withLocalSpan: typeof withLocalSpan
 }
 
-export function registerLocalSpanRecorder(): void {
-  const key = Symbol.for('@next/local-span-recorder')
-  ;(
-    globalThis as typeof globalThis & {
-      [key]?: LocalSpanRecorder
-    }
-  )[key] = {
+function getLocalSpanRecorderApi({
+  sinkOnly,
+}: {
+  sinkOnly: boolean
+}): LocalSpanRecorder {
+  return {
+    captureOpenTelemetrySpanRecorder,
     createLocalSpan,
     getActiveLocalSpan,
+    getActiveRootSpanId,
+    getLocalParentSpan,
+    getOpenTelemetrySpan,
     isLocalRecordingSpan,
     isOpenTelemetryIsolatedSpan,
-    isLocalSpanRecordingEnabled,
-    isRequestInsightsEnabled,
+    isLocalSpanRecordingEnabled: sinkOnly
+      ? isLocalSpanSinkActive
+      : isLocalSpanRecordingEnabled,
+    isLocalSpanSinkActive,
     traceLocalSpan,
     withLocalSpan,
   }
 }
 
-function getLocalSpanAsyncStorage(): AsyncLocalStorage<Span> {
-  if (!localSpanAsyncStorage) {
-    const { createAsyncLocalStorage } =
-      require('../../app-render/async-local-storage') as typeof import('../../app-render/async-local-storage')
-    localSpanAsyncStorage = createAsyncLocalStorage()
-  }
-
-  return localSpanAsyncStorage
+export function registerLocalSpanRecorder({
+  sinkOnly = false,
+}: {
+  sinkOnly?: boolean
+} = {}): void {
+  setRegisteredLocalSpanRecorder(getLocalSpanRecorderApi({ sinkOnly }))
 }
 
-type RequestIdentity = {
-  requestId?: string
-  requestInsightKind?: RequestInsightKind
-  htmlRequestId?: string
-  route?: string
-  url?: string
+function getLocalSpanAsyncStorage() {
+  return getOrCreateGlobalAsyncLocalStorage<{
+    span: Span
+    publicContext: SpanContext | undefined
+    // Mirrors the tracer's OTel root span key, which is lost without a context manager.
+    rootSpanId: number | undefined
+  }>('local-span-storage')
 }
+
+type RequestIdentity = Pick<
+  SpanStoreRecord,
+  | 'requestId'
+  | 'requestInsightSource'
+  | 'requestInsightProxyStatus'
+  | 'htmlRequestId'
+  | 'url'
+>
 
 class LocalRecordingSpan implements Span {
   public name: string
@@ -182,9 +334,11 @@ class LocalRecordingSpan implements Span {
   private readonly spanContextValue: ReturnType<Span['spanContext']>
   private readonly openTelemetryIsolated: boolean
   private delegateSpan?: Span
+  private openTelemetrySpan: Span | undefined
+  private readonly openTelemetrySpanContext: SpanContext | undefined
   private links?: SpanStoreLink[]
   private readonly parentSpanId?: string
-  private requestIdentity: RequestIdentity
+  private recordSpan: ReturnType<typeof captureRequestSpanRecorder> | undefined
   private readonly startTime: number
   private statusCode: number | undefined
   private statusMessage: string | undefined
@@ -202,10 +356,10 @@ class LocalRecordingSpan implements Span {
     links,
     startTime,
     delegateSpan,
+    publicParentSpan,
     traceId,
     spanId,
     parentSpanId,
-    requestIdentity,
     isolateOpenTelemetry,
   }: {
     name: string
@@ -213,16 +367,18 @@ class LocalRecordingSpan implements Span {
     links?: SpanOptions['links']
     startTime?: SpanOptions['startTime']
     delegateSpan?: Span
+    publicParentSpan?: Span
     traceId: string
     spanId: string
     parentSpanId?: string
-    requestIdentity: RequestIdentity
     isolateOpenTelemetry: boolean
   }) {
     this.name = name
     this.attributes = cleanSpanStoreAttributes(attributes)
     this.events = []
     this.delegateSpan = delegateSpan
+    this.openTelemetrySpan = delegateSpan ?? publicParentSpan
+    this.openTelemetrySpanContext = this.openTelemetrySpan?.spanContext()
     this.openTelemetryIsolated = isolateOpenTelemetry
     this.spanContextValue = delegateSpan?.spanContext() ?? {
       traceId,
@@ -231,7 +387,7 @@ class LocalRecordingSpan implements Span {
     }
     this.links = getSpanStoreLinks(links)
     this.parentSpanId = parentSpanId
-    this.requestIdentity = requestIdentity
+    this.recordSpan = captureRequestSpanRecorder()
     this.startTime = getTimestamp(startTime)
     this.statusCode = undefined
     this.statusMessage = undefined
@@ -245,6 +401,15 @@ class LocalRecordingSpan implements Span {
 
   isOpenTelemetryIsolated(): boolean {
     return this.openTelemetryIsolated
+  }
+
+  getOpenTelemetrySpan(): Span | undefined {
+    return (
+      this.openTelemetrySpan ??
+      (this.openTelemetrySpanContext
+        ? trace.wrapSpanContext(this.openTelemetrySpanContext)
+        : undefined)
+    )
   }
 
   setAttribute(key: string, value: AttributeValue): this {
@@ -361,24 +526,19 @@ class LocalRecordingSpan implements Span {
     const recordAttributes =
       Object.keys(this.attributes).length > 0 ? this.attributes : undefined
 
-    recordSpan({
+    this.recordSpan?.({
       name: this.name,
+      category: getLocalSpanCategory(recordAttributes),
       startTime: this.startTime,
       durationMs: Math.max(0, getTimestamp(endTime) - this.startTime),
       status: this.statusCode === SpanStatusCode.ERROR ? 'error' : 'ok',
       traceId: this.spanContextValue.traceId,
       spanId: this.spanContextValue.spanId,
       parentSpanId: this.parentSpanId,
-      requestId: this.requestIdentity.requestId,
-      requestInsightKind: this.requestIdentity.requestInsightKind,
-      htmlRequestId: this.requestIdentity.htmlRequestId,
       route:
         getStringAttribute(recordAttributes, 'next.route') ??
-        getStringAttribute(recordAttributes, 'http.route') ??
-        this.requestIdentity.route,
-      url:
-        getStringAttribute(recordAttributes, 'http.url') ??
-        this.requestIdentity.url,
+        getStringAttribute(recordAttributes, 'http.route'),
+      url: getStringAttribute(recordAttributes, 'http.url'),
       attributes: recordAttributes,
       links: this.links,
       events: this.events.length > 0 ? this.events : undefined,
@@ -394,8 +554,9 @@ class LocalRecordingSpan implements Span {
     this.attributes = {}
     this.events = []
     this.delegateSpan = undefined
+    this.openTelemetrySpan = undefined
     this.links = undefined
-    this.requestIdentity = {}
+    this.recordSpan = undefined
     this.statusMessage = undefined
     this.exception = undefined
   }
@@ -421,7 +582,7 @@ class LocalRecordingSpan implements Span {
 }
 
 function getSpanStoreLinks(
-  links: SpanOptions['links'] | undefined
+  links: SpanOptions['links'] | OpenTelemetryReadableSpan['links'] | undefined
 ): SpanStoreLink[] | undefined {
   const spanStoreLinks = links?.map((link) => ({
     traceId: link.context.traceId,
@@ -456,7 +617,7 @@ function getTimestamp(time?: SpanOptions['startTime']): number {
   }
 
   if (Array.isArray(time)) {
-    return time[0] * 1000 + time[1] / 1_000_000
+    return hrTimeToMilliseconds(time)
   }
 
   if (typeof time === 'number') {
@@ -466,6 +627,29 @@ function getTimestamp(time?: SpanOptions['startTime']): number {
   }
 
   return performance.timeOrigin + performance.now()
+}
+
+function hrTimeToMilliseconds([seconds, nanoseconds]: readonly [
+  number,
+  number,
+]): number {
+  return seconds * 1000 + nanoseconds / 1_000_000
+}
+
+function getLocalSpanCategory(
+  attributes: SpanStoreAttributes | undefined
+): RequestInsightSpanCategory {
+  // Public attribute, so it can only claim Next.js categories; 'opentelemetry'
+  // is set by the span processor alone.
+  const category = attributes?.['next.span_category']
+  if (category === 'nextjs' || category === 'application') {
+    return category
+  }
+
+  const spanType = attributes?.['next.span_type']
+  return typeof spanType === 'string' && spanType !== AppRenderSpan.fetch
+    ? 'nextjs'
+    : 'application'
 }
 
 function getStringAttribute(
@@ -564,10 +748,10 @@ function getCurrentRequestIdentity(): RequestIdentity {
 
     return {
       requestId: requestInsightsIdentity?.requestId ?? workStore?.requestId,
-      requestInsightKind: requestInsightsIdentity?.kind,
+      requestInsightSource: requestInsightsIdentity?.source,
+      requestInsightProxyStatus: requestInsightsIdentity?.proxyStatus,
       htmlRequestId:
         requestInsightsIdentity?.htmlRequestId ?? workStore?.htmlRequestId,
-      route: workStore?.route,
       url: url ? `${url.pathname}${url.search}` : requestInsightsIdentity?.url,
     }
   } catch {

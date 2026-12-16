@@ -13,6 +13,7 @@ import { getProperError } from '../../lib/is-error'
 import { isReactLargeShellError } from './react-large-shell-error'
 import { isInstantValidationError } from './instant-validation/instant-validation-error'
 import { isNextBrowserBailoutError } from '../../shared/lib/lazy-dynamic/react-browser-bailout'
+import { workUnitAsyncStorage } from './work-unit-async-storage.external'
 
 declare global {
   var __next_log_error__: undefined | ((err: unknown) => void)
@@ -124,14 +125,12 @@ export function createReactServerErrorHandler(
     }
 
     // Don't log the suppressed error during export
-    if (
-      !(
-        isBuildTimePrerendering &&
-        err?.message?.includes(
-          'The specific message is omitted in production builds to avoid leaking sensitive details.'
-        )
+    if (!(
+      isBuildTimePrerendering &&
+      err?.message?.includes(
+        'The specific message is omitted in production builds to avoid leaking sensitive details.'
       )
-    ) {
+    )) {
       // Record exception on the provided span if available, otherwise try active span.
       const span = spanToRecordOn ?? getTracer().getActiveScopeSpan()
       if (span) {
@@ -143,7 +142,9 @@ export function createReactServerErrorHandler(
         })
       }
 
-      onReactServerRenderError(err, silenceLog)
+      // Error reporting is not rendering. Telemetry reads must not interrupt
+      // the render or opt it into dynamic rendering.
+      workUnitAsyncStorage.exit(onReactServerRenderError, err, silenceLog)
     }
 
     return err.digest
@@ -212,14 +213,12 @@ export function createHTMLErrorHandler(
     }
 
     // Don't log the suppressed error during export
-    if (
-      !(
-        isBuildTimePrerendering &&
-        err?.message?.includes(
-          'The specific message is omitted in production builds to avoid leaking sensitive details.'
-        )
+    if (!(
+      isBuildTimePrerendering &&
+      err?.message?.includes(
+        'The specific message is omitted in production builds to avoid leaking sensitive details.'
       )
-    ) {
+    )) {
       // HTML errors contain RSC errors as well, filter them out before reporting
       if (isSSRError) {
         // Record exception on the provided span if available, otherwise try active span.
@@ -233,7 +232,8 @@ export function createHTMLErrorHandler(
           })
         }
 
-        onHTMLRenderSSRError(err, errorInfo)
+        // Keep SSR error reporting outside the render scope as well.
+        workUnitAsyncStorage.exit(onHTMLRenderSSRError, err, errorInfo)
       }
     }
 
