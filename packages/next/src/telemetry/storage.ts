@@ -1,4 +1,5 @@
 import type { BinaryLike } from 'crypto'
+import isError from '../lib/is-error'
 import { bold, cyan, magenta } from '../lib/picocolors'
 import Conf from 'next/dist/compiled/conf'
 import { createHash, randomBytes } from 'crypto'
@@ -56,12 +57,26 @@ function createConf(cwd?: string): Conf<any> | null {
   }
 }
 
+function hasTelemetryOptOut(directory: string): boolean {
+  try {
+    // Conf can create directories on initialization. Read its config directly
+    // so checking for an opt-out never writes to the source directory.
+    const config: { telemetry?: { enabled?: boolean } } | null = JSON.parse(
+      fs.readFileSync(path.join(directory, 'config.json'), 'utf8')
+    )
+    return config?.telemetry?.enabled === false
+  } catch (error) {
+    // A missing preference is not an opt-out, but unreadable settings are.
+    return !isError(error) || error.code !== 'ENOENT'
+  }
+}
+
 export class Telemetry {
   readonly sessionId: string
 
   private conf: Conf<any> | null
-  private preferencesConf: Conf<any> | null
-  private consentConfs: (Conf<any> | null)[]
+  private preferencesDirectory: string | undefined
+  private consentDirectories = new Set<string>()
   private distDir: string
   private projectDir: string
   private loadProjectId: undefined | string | Promise<string>
@@ -90,25 +105,15 @@ export class Telemetry {
     this.conf = createConf(storageDirectory)
     // Keep ephemeral identifiers in the output cache, but honor opt-outs
     // saved by `next telemetry disable` in the invoking or target directory.
-    const preferencesDirectory =
-      storageDirectory === undefined
-        ? undefined
-        : path.join(this.projectDir, 'cache')
-    this.preferencesConf =
-      storageDirectory === preferencesDirectory
-        ? this.conf
-        : createConf(preferencesDirectory)
-    this.consentConfs = [this.conf]
-    if (this.preferencesConf !== this.conf) {
-      this.consentConfs.push(this.preferencesConf)
-    }
     if (storageDirectory !== undefined) {
+      const projectCache = path.join(this.projectDir, 'cache')
       const invokingCache = path.join(process.cwd(), 'cache')
-      if (
-        invokingCache !== preferencesDirectory &&
-        invokingCache !== storageDirectory
-      ) {
-        this.consentConfs.push(createConf(invokingCache))
+      if (projectCache !== storageDirectory) {
+        this.preferencesDirectory = projectCache
+        this.consentDirectories.add(projectCache)
+      }
+      if (invokingCache !== storageDirectory) {
+        this.consentDirectories.add(invokingCache)
       }
     }
     this.sessionId = randomBytes(32).toString('hex')
@@ -173,19 +178,22 @@ export class Telemetry {
   private get isDisabled(): boolean {
     return (
       Boolean(this.NEXT_TELEMETRY_DISABLED) ||
-      this.consentConfs.some(
-        (conf) => !conf || conf.get(TELEMETRY_KEY_ENABLED, true) === false
-      )
+      !this.conf ||
+      this.conf.get(TELEMETRY_KEY_ENABLED, true) === false ||
+      [...this.consentDirectories].some(hasTelemetryOptOut)
     )
   }
 
   setEnabled = (_enabled: boolean) => {
     const enabled = !!_enabled
-    this.preferencesConf?.set(TELEMETRY_KEY_ENABLED, enabled)
-    if (this.conf !== this.preferencesConf) {
+    const preferencesConf = this.preferencesDirectory
+      ? createConf(this.preferencesDirectory)
+      : this.conf
+    preferencesConf?.set(TELEMETRY_KEY_ENABLED, enabled)
+    if (this.conf !== preferencesConf) {
       this.conf?.set(TELEMETRY_KEY_ENABLED, enabled)
     }
-    return this.preferencesConf?.path ?? this.conf?.path ?? null
+    return preferencesConf?.path ?? this.conf?.path ?? null
   }
 
   get isEnabled(): boolean {

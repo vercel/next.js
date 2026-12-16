@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from 'fs/promises'
+import { existsSync } from 'fs'
+import { mkdir, mkdtemp, rm } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import Conf from 'next/dist/compiled/conf'
@@ -9,7 +10,6 @@ import { postNextTelemetryPayload } from 'next/dist/telemetry/post-telemetry-pay
 let mockPreferencesDirectory: string
 let mockProjectDirectory: string
 let mockIsCI = false
-let mockPreferencesUnavailable = false
 
 jest.mock('next/dist/compiled/is-docker', () => jest.fn(() => false))
 jest.mock('next/dist/server/ci-info', () => ({
@@ -22,13 +22,6 @@ jest.mock('next/dist/compiled/conf', () => {
   const ActualConf = jest.requireActual('next/dist/compiled/conf')
   return class extends ActualConf {
     constructor(options: { cwd?: string }) {
-      if (
-        mockPreferencesUnavailable &&
-        (options.cwd === undefined ||
-          options.cwd === require('path').join(mockProjectDirectory, 'cache'))
-      ) {
-        throw new Error('Preferences are unavailable')
-      }
       super({ ...options, cwd: options.cwd ?? mockPreferencesDirectory })
     }
   }
@@ -64,7 +57,6 @@ describe('telemetry preference storage', () => {
     invokingDirectory = join(directory, 'invoking')
     cwdSpy = jest.spyOn(process, 'cwd').mockReturnValue(invokingDirectory)
     mockIsCI = false
-    mockPreferencesUnavailable = false
     jest.mocked(isDocker).mockReturnValue(false)
     jest.mocked(postNextTelemetryPayload).mockClear()
     delete process.env.NEXT_TELEMETRY_DISABLED
@@ -172,9 +164,19 @@ describe('telemetry preference storage', () => {
     expect(postNextTelemetryPayload).not.toHaveBeenCalled()
   })
 
-  it('disables telemetry when shared preferences cannot be read', () => {
+  it('does not create source cache directories when checking consent in CI', () => {
+    mockIsCI = true
+
+    expect(telemetry('app/.next').isEnabled).toBe(true)
+    expect(existsSync(join(mockProjectDirectory, 'cache'))).toBe(false)
+    expect(existsSync(join(invokingDirectory, 'cache'))).toBe(false)
+  })
+
+  it('disables telemetry when shared preferences cannot be read', async () => {
     jest.mocked(isDocker).mockReturnValue(true)
-    mockPreferencesUnavailable = true
+    await mkdir(join(mockProjectDirectory, 'cache', 'config.json'), {
+      recursive: true,
+    })
 
     expect(telemetry('app/.next/dev').isEnabled).toBe(false)
   })
