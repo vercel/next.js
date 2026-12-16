@@ -406,6 +406,7 @@ async fn get_directory_tree_internal(
                     }
                     // Directory iteration order must not decide which extension wins.
                     // Match webpack's first configured page extension for each special file.
+                    // This is the configured order, not the longest-suffix order.
                     if module_extension_priorities
                         .get(stem)
                         .is_none_or(|previous| priority < *previous)
