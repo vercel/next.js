@@ -54,14 +54,12 @@ pub async fn make_chunk_group(
     availability_info: AvailabilityInfo,
 ) -> Result<MakeChunkGroupResult> {
     let can_split_async = chunking_context.chunk_loading().await?.can_split_async();
-    let is_nested_async_availability_enabled = *chunking_context
-        .is_nested_async_availability_enabled()
-        .await?;
-    let is_guaranteed_async_loader_availability_enabled = *chunking_context
-        .is_guaranteed_async_loader_availability_enabled()
-        .await?;
-    let is_async_cycle_variants_enabled =
-        *chunking_context.is_async_cycle_variants_enabled().await?;
+    let async_chunking_mode = *chunking_context.async_chunking_mode().await?;
+    let is_nested_async_availability_enabled = async_chunking_mode.is_nested_availability();
+    let is_guaranteed_async_loader_availability_enabled =
+        async_chunking_mode.is_guaranteed_async_loader_availability();
+    let is_async_cycle_variants_enabled = async_chunking_mode
+        .needs_async_cycle_variants(*chunking_context.is_chunk_content_hashing_enabled().await?);
     let should_merge_modules = *chunking_context.is_module_merging_enabled().await?;
     let batching_config = chunking_context.batching_config().to_resolved().await?;
 

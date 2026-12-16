@@ -1263,14 +1263,6 @@ impl ChunkingContext for UseCacheContentHashChunkingContext {
     }
 
     #[turbo_tasks::function]
-    fn is_nested_async_availability_enabled(self: Vc<Self>) -> Result<Vc<bool>> {
-        bail!(
-            "is_nested_async_availability_enabled should not be called in \
-             UseCacheContentHashChunkingContext"
-        )
-    }
-
-    #[turbo_tasks::function]
     fn is_module_merging_enabled(self: Vc<Self>) -> Result<Vc<bool>> {
         bail!(
             "is_module_merging_enabled should not be called in UseCacheContentHashChunkingContext"
