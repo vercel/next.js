@@ -222,14 +222,11 @@ const nextConfig = {
 module.exports = nextConfig
 ```
 
-> **Good to know**: With `'flat'` and `'single'`, client chunks that load each other through a
-> cycle of dynamic imports are emitted in two variants (one that is loaded from outside the cycle,
-> and one that is loaded from inside it), so that chunk file names, which are hashes of the chunk
-> content, never depend on themselves.
-
-> **Good to know**: These options replace `experimental.turbopackClientSideNestedAsyncChunking`
-> and `experimental.turbopackServerSideNestedAsyncChunking`. If you still set one of these, Next.js
-> shows a warning and uses `'nested'` for `true` and `'flat'` for `false`.
+> **Good to know**: In production builds, client chunk file names are hashes of the chunk content.
+> With `asyncChunkingMode: 'flat'` or `'single'`, client chunks that load each other through a
+> cycle of dynamic imports are therefore emitted in two variants (one that is loaded from outside
+> the cycle, and one that is loaded from inside it), so that no chunk file name depends on itself.
+> This doesn't apply to development or to server chunks, whose file names aren't content hashes.
 
 <AppOnly>
 
