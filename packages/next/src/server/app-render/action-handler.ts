@@ -1313,11 +1313,13 @@ export async function handleAction({
         // transport fields in FormData, whereas client navigations omit them
         // and MPA decodeAction() strips them. Normalize FormData arguments
         // here so fetch actions receive consistent entries and cache keys.
-        for (let i = 0; i < boundActionArguments.length; i++) {
-          if (boundActionArguments[i] instanceof FormData) {
-            boundActionArguments[i] = stripActionFieldsFromFormData(
-              boundActionArguments[i] as FormData
-            )
+        if (Array.isArray(boundActionArguments)) {
+          for (let i = 0; i < boundActionArguments.length; i++) {
+            if (boundActionArguments[i] instanceof FormData) {
+              boundActionArguments[i] = stripActionFieldsFromFormData(
+                boundActionArguments[i] as FormData
+              )
+            }
           }
         }
 
