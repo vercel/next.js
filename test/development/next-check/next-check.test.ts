@@ -90,6 +90,12 @@ describe('next check', () => {
     expect(result.cliOutput).toContain(
       'See node_modules/next/dist/docs/app/guides/testing/playwright.md'
     )
+    expect(result.cliOutput).toContain(
+      'Caching: "use cache" entries are reused on next dev too'
+    )
+    expect(result.cliOutput).toContain(
+      'See node_modules/next/dist/docs/app/api-reference/directives/use-cache.md'
+    )
     // A clean result is not a cue to build.
     expect(result.cliOutput).not.toContain('next build')
     // Nothing to skip: the browser was not used.

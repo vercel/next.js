@@ -130,6 +130,7 @@ const NOT_CHECKED_SHOWN = 8
 const DOCS = 'node_modules/next/dist/docs/app'
 const BROWSER_DOC = `${DOCS}/guides/ai-agents/index.md`
 const INSTANT_DOC = `${DOCS}/guides/testing/playwright.md`
+const CACHE_DOC = `${DOCS}/api-reference/directives/use-cache.md`
 
 const BUILD_REMINDER =
   'Run next build once before you finish, after your last change: only a build compiles for production, type-checks and prerenders every route, and some behavior, such as link prefetching, only runs in production (check it with next start). Until then stay on next dev: next check for errors, a browser for interactions, instant() for navigations. Do not build after each change or check, or to test interactions.'
@@ -985,6 +986,9 @@ function printResult(result: CheckResult, command: string) {
     `  Interactions, layout and focus: a check only reports errors, it does not show how a page looks or behaves. Test that on next dev, not on next start, in a browser you drive, such as agent-browser or Playwright. See ${BROWSER_DOC}`
   )
   if (result.routes.some((r) => r.validation !== undefined)) {
+    console.log(
+      `  Caching: "use cache" entries are reused on next dev too, so you can see what is cached there: request the route twice and the cached data is read once. A request sent with Cache-Control: no-cache, such as a hard reload, skips the cache. See ${CACHE_DOC}`
+    )
     console.log(
       `  Instant navigation: link prefetching only runs in production, but you do not need a build to check what a navigation shows instantly: assert it on next dev with instant() from @next/playwright. See ${INSTANT_DOC}`
     )
