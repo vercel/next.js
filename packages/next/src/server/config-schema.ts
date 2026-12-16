@@ -167,7 +167,11 @@ const zTurbopackRuleConfigCollection: zod.ZodType<TurbopackRuleConfigCollection>
   ])
 
 function isJSONSerializable(value: unknown, seen = new Set<object>()): boolean {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+  if (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'boolean'
+  ) {
     return true
   }
   if (typeof value === 'number') return Number.isFinite(value)
@@ -261,64 +265,113 @@ const zTurbopackModuleFederationFilename = z
     'Module Federation filename must be a safe relative path without empty or ".." segments'
   )
 
-const zTurbopackModuleFederationConfig: zod.ZodType<TurbopackModuleFederationOptions> =
+const zTurbopackModuleFederationTsConfigPath = z
+  .string()
+  .refine(
+    (value) =>
+      value.length > 0 &&
+      !value.startsWith('/') &&
+      !value.startsWith('\\') &&
+      !/[\\:\0?#]/.test(value) &&
+      value.split('/').every((segment) => segment !== '' && segment !== '..') &&
+      value.split('/').at(-1) !== '.',
+    'Module Federation dts.generateTypes.tsConfigPath must be a safe relative project path'
+  )
+
+const zTurbopackModuleFederationDts = z.union([
+  z.literal(false),
   z.strictObject({
-    name: z.string().min(1).optional(),
-    filename: zTurbopackModuleFederationFilename.optional(),
-    remotes: z
-      .union([
-        z.record(z.string().min(1), zTurbopackModuleFederationRemoteConfig),
-        z.array(
-          z.union([
-            zTurbopackModuleFederationScript,
-            z.record(z.string().min(1), zTurbopackModuleFederationRemoteConfig),
-          ])
-        ),
-      ])
-      .optional(),
-    exposes: z
-      .union([
-        z.record(z.string(), zTurbopackModuleFederationExposeConfig),
-        z.array(
-          z.union([
-            z.string(),
-            z.record(z.string(), zTurbopackModuleFederationExposeConfig),
-          ])
-        ),
-      ])
-      .optional(),
-    shared: z
-      .union([
-        z.record(z.string(), zTurbopackModuleFederationSharedConfig),
-        z.array(
-          z.union([
-            z.string(),
-            z.record(z.string(), zTurbopackModuleFederationSharedConfig),
-          ])
-        ),
-      ])
-      .optional(),
-    shareScope: z.string().optional(),
-    remoteType: z.literal('script').optional(),
-    shareStrategy: z.enum(['version-first', 'loaded-first']).optional(),
-    implementation: z.string().min(1).optional(),
-    runtimePlugins: z
-      .array(
-        z.union([
-          z.string().min(1),
-          z.tuple([z.string().min(1), z.unknown().refine(isJSONSerializable)]),
+    generateTypes: z.union([
+      z.literal(true),
+      z.strictObject({
+        tsConfigPath: zTurbopackModuleFederationTsConfigPath.optional(),
+        abortOnError: z.boolean().optional(),
+        extractThirdParty: z.boolean().optional(),
+        extractRemoteTypes: z.boolean().optional(),
+      }),
+    ]),
+  }),
+])
+
+const zTurbopackModuleFederationConfig: zod.ZodType<TurbopackModuleFederationOptions> =
+  z
+    .strictObject({
+      name: z.string().min(1).optional(),
+      filename: zTurbopackModuleFederationFilename.optional(),
+      remotes: z
+        .union([
+          z.record(z.string().min(1), zTurbopackModuleFederationRemoteConfig),
+          z.array(
+            z.union([
+              zTurbopackModuleFederationScript,
+              z.record(
+                z.string().min(1),
+                zTurbopackModuleFederationRemoteConfig
+              ),
+            ])
+          ),
         ])
-      )
-      .optional(),
-  }).superRefine((config, context) => {
-    if (config.exposes && !config.name) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['name'],
-        message: 'Module Federation exposes require a non-empty container name',
-      })
-    }
-  })
+        .optional(),
+      exposes: z
+        .union([
+          z.record(z.string(), zTurbopackModuleFederationExposeConfig),
+          z.array(
+            z.union([
+              z.string(),
+              z.record(z.string(), zTurbopackModuleFederationExposeConfig),
+            ])
+          ),
+        ])
+        .optional(),
+      shared: z
+        .union([
+          z.record(z.string(), zTurbopackModuleFederationSharedConfig),
+          z.array(
+            z.union([
+              z.string(),
+              z.record(z.string(), zTurbopackModuleFederationSharedConfig),
+            ])
+          ),
+        ])
+        .optional(),
+      shareScope: z.string().optional(),
+      remoteType: z.literal('script').optional(),
+      shareStrategy: z.enum(['version-first', 'loaded-first']).optional(),
+      implementation: z.string().min(1).optional(),
+      dts: zTurbopackModuleFederationDts.optional(),
+      runtimePlugins: z
+        .array(
+          z.union([
+            z.string().min(1),
+            z.tuple([
+              z.string().min(1),
+              z.unknown().refine(isJSONSerializable),
+            ]),
+          ])
+        )
+        .optional(),
+    })
+    .superRefine((config, context) => {
+      if (config.exposes && !config.name) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['name'],
+          message:
+            'Module Federation exposes require a non-empty container name',
+        })
+      }
+      if (
+        config.dts &&
+        (!config.exposes || Object.keys(config.exposes).length === 0)
+      ) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['dts'],
+          message:
+            'Module Federation dts.generateTypes requires exposed modules',
+        })
+      }
+    })
 
 const zTurbopackConfig: zod.ZodType<TurbopackOptions> = z.strictObject({
   rules: z.record(z.string(), zTurbopackRuleConfigCollection).optional(),

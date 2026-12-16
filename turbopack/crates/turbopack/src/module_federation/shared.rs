@@ -45,7 +45,11 @@ pub async fn shared_provider_version(
     if let Some(version) = &shared.version {
         return Ok(version.clone());
     }
-    let Some(package) = shared.package_name.clone().or_else(|| shared.import.clone()) else {
+    let Some(package) = shared
+        .package_name
+        .clone()
+        .or_else(|| shared.import.clone())
+    else {
         return Ok(rcstr!("0"));
     };
     infer_provider_version(project_path, package).await
