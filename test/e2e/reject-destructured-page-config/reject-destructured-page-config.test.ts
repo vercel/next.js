@@ -60,6 +60,8 @@ describe('reject-destructured-page-config', () => {
     await expect(next.start()).rejects.toThrow()
     expect(next.cliOutput).toContain(message)
     expect(next.cliOutput).toContain(suggestion)
+    // A `let` declaration is reported as well.
+    expect(next.cliOutput).toContain('export const maxDuration = ...')
   }, 240_000)
 })
 

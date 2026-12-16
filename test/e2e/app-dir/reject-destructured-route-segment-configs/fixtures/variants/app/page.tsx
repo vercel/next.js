@@ -32,6 +32,12 @@ export const { experimental_ppr, unstable_dynamicStaleTime } = cfg
 // `config` is the pages-style object, so its message suggests the object form.
 export const { config } = cfg
 
+// A `let` declaration is reported the same way.
+export let { maxDuration = 10 } = cfg
+
+// A comment between `export` and the declaration keyword does not hide it.
+export /* still a route segment config */ const { prefetch = 'auto' } = cfg
+
 export default function Page() {
   return <p>Hello</p>
 }

@@ -69,10 +69,12 @@ describe('reject-destructured-route-segment-configs from a call expression', () 
   }, 240_000)
 })
 
-// Every shape a destructuring pattern can take is rejected: a renamed property
-// (`{ x: dynamic }` still binds `dynamic`), a default value, an array pattern,
-// a pattern binding a config next to a non-config name, two reserved names in
-// one pattern, and the pages-style `config` object.
+// Every shape a destructuring pattern can take is rejected, whatever the
+// declaration kind and any comment between `export` and the keyword: a renamed
+// property (`{ x: dynamic }` still binds `dynamic`), a default value, an array
+// pattern, a pattern binding a config next to a non-config name, two reserved
+// names in one pattern, a `let` declaration, and the pages-style `config`
+// object.
 // @force-gate !dev
 describe('reject-destructured-route-segment-configs binding variants', () => {
   const { next } = nextTestSetup({
@@ -92,6 +94,8 @@ describe('reject-destructured-route-segment-configs binding variants', () => {
       'runtime',
       'experimental_ppr',
       'unstable_dynamicStaleTime',
+      'maxDuration',
+      'prefetch',
     ]) {
       expect(next.cliOutput).toContain(`export const ${name} = ...`)
     }

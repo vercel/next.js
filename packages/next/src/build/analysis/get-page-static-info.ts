@@ -50,8 +50,18 @@ import { normalizeAppPath } from '../../shared/lib/router/utils/app-paths'
 import { normalizePagePath } from '../../shared/lib/page-path/normalize-page-path'
 import { isProxyFile } from '../utils'
 
+/**
+ * Cheap prefilter: a file that cannot contain a route segment config, a special
+ * export or a middleware/proxy config is skipped without parsing it.
+ *
+ * The destructuring alternative has to let through every pattern the
+ * destructuring report needs to see: any declaration kind, and a comment or
+ * extra whitespace between `export` and the keyword. A `{` or `[` binding
+ * pattern must follow the keyword directly, so a direct `export const x = …` is
+ * only matched by the `export const` alternative.
+ */
 const PARSE_PATTERN =
-  /(?<!(_jsx|jsx-))runtime|preferredRegion|getStaticProps|getServerSideProps|generateStaticParams|unstable_paramMatching|unstable_generateParamMatching|export const|generateImageMetadata|generateSitemaps|middleware|proxy/
+  /(?<!(_jsx|jsx-))runtime|preferredRegion|getStaticProps|getServerSideProps|generateStaticParams|unstable_paramMatching|unstable_generateParamMatching|export\s+(?:(?:\/\*[\s\S]*?\*\/|\/\/[^\n]*)\s*)*(?:const|let|var)\s*(?:\{|\[)|export const|generateImageMetadata|generateSitemaps|middleware|proxy/
 
 export type ProxyMatcher = {
   regexp: string
