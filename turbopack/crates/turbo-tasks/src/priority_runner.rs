@@ -1134,47 +1134,83 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_waiting_tasks() {
+        struct TestContext {
+            started: Mutex<Vec<u32>>,
+            finished: Mutex<Vec<u32>>,
+            start_notify: tokio::sync::Notify,
+            finish_gates: Vec<tokio::sync::Notify>,
+        }
+
         struct ExecutorImpl;
 
-        impl Executor<Mutex<Vec<u32>>, u32, u32> for ExecutorImpl {
+        impl Executor<TestContext, u32, u32> for ExecutorImpl {
             const LOWEST_PRIORITY: u32 = 0;
             type Future = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-            fn execute(
-                &self,
-                execute_context: &Arc<Mutex<Vec<u32>>>,
-                task: u32,
-                _priority: u32,
-            ) -> Self::Future {
-                let execute_context = execute_context.clone();
+            fn execute(&self, ctx: &Arc<TestContext>, task: u32, _priority: u32) -> Self::Future {
+                let ctx = ctx.clone();
                 Box::pin(async move {
-                    println!("Executing task {}...", task);
-                    tokio::time::sleep(Duration::from_millis((task as u64 + 1) * 10)).await;
-                    execute_context.lock().push(task);
-                    println!("Finished task {}.", task);
+                    ctx.started.lock().push(task);
+                    ctx.start_notify.notify_one();
+                    ctx.finish_gates[task as usize].notified().await;
+                    ctx.finished.lock().push(task);
                 })
             }
         }
 
-        let executor = ExecutorImpl;
+        let ctx = Arc::new(TestContext {
+            started: Mutex::new(Vec::new()),
+            finished: Mutex::new(Vec::new()),
+            start_notify: tokio::sync::Notify::new(),
+            finish_gates: (0..10).map(|_| tokio::sync::Notify::new()).collect(),
+        });
 
-        let runner: Arc<PriorityRunner<Mutex<Vec<u32>>, u32, u32, _>> =
-            Arc::new(PriorityRunner::new(executor));
-        let results = Arc::new(Mutex::new(Vec::new()));
+        let runner = Arc::new(PriorityRunner::new(ExecutorImpl));
 
-        for i in 0..10 {
-            let results = results.clone();
-            println!("Scheduling task {}...", i);
-            runner.schedule(&results, i, i);
+        for i in 0..10u32 {
+            runner.schedule(&ctx, i, i);
         }
 
-        while results.lock().len() < 10 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let results = results.lock();
-        println!("Results: {:?}", *results);
+        // Wait for all tasks to start. With 2 workers, this requires the PriorityRunner to
+        // free execution capacity when tasks yield (return Poll::Pending).
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if ctx.started.lock().len() == 10 {
+                    break;
+                }
+                ctx.start_notify.notified().await;
+            }
+        })
+        .await
+        .expect("Timed out waiting for all tasks to start");
 
-        assert_eq!(*results, vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        let started = ctx.started.lock().clone();
+        assert_eq!(started.len(), 10);
+
+        // Release all finish gates concurrently. Exact completion order is not asserted.
+        for i in (0..10).rev() {
+            ctx.finish_gates[i].notify_one();
+        }
+
+        // Wait for all tasks to finish.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if ctx.finished.lock().len() == 10 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("Timed out waiting for all tasks to finish");
+
+        let finished = ctx.finished.lock().clone();
+        assert_eq!(finished.len(), 10);
+        // All tasks must have completed; exact order is not guaranteed because finish gates
+        // are released concurrently.
+        let mut sorted = finished.clone();
+        sorted.sort();
+        assert_eq!(sorted, (0..10).collect::<Vec<_>>());
     }
 
     /// Test that verifies priority ordering with mixed CPU-bound and waiting tasks.

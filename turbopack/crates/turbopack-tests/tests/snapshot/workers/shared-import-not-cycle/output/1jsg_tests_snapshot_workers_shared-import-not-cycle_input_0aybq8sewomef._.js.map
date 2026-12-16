@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 3, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/shared-import-not-cycle/input/shared-worker.js"],"sourcesContent":["export const greeting = 'hello'\n\nself.onconnect = (event) => event.ports[0].postMessage(greeting)\n"],"names":["greeting","self","onconnect","event","ports","postMessage"],"mappings":";;;;AAAO,MAAMA,WAAW;AAExBC,KAAKC,SAAS,GAAG,CAACC,QAAUA,MAAMC,KAAK,CAAC,EAAE,CAACC,WAAW,CAACL"}},
+    {"offset": {"line": 12, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/shared-import-not-cycle/input/worker.js"],"sourcesContent":["import { greeting } from './shared-worker.js'\n\nself.postMessage(greeting)\n"],"names":["self","postMessage"],"mappings":";AAAA;;AAEAA,KAAKC,WAAW,CAAC,gPAAQ"}}]
+}

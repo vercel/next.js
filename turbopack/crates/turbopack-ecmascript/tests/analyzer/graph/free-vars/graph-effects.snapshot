@@ -95,7 +95,7 @@
             ),
         ],
         span: 13..24,
-        in_truthiness_context: false,
+        usage: Escapes,
     },
     MemberCall {
         obj: FreeVar(
@@ -117,6 +117,7 @@
                         ),
                     ),
                 ),
+                [],
             ),
         ],
         ast_path: [

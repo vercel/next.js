@@ -1,9 +1,8 @@
 {
-  // Formatting using Prettier by default for all languages
-  "editor.defaultFormatter": "esbenp.prettier-vscode",
-  // Formatting using Prettier for JavaScript, overrides VSCode default.
+  // Use oxfmt by default, including for JavaScript.
+  "editor.defaultFormatter": "oxc.oxc-vscode",
   "[javascript]": {
-    "editor.defaultFormatter": "esbenp.prettier-vscode"
+    "editor.defaultFormatter": "oxc.oxc-vscode"
   },
   // Formatting using Rust-Analyzer for Rust.
   "[rust]": {

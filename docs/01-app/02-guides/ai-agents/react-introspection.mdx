@@ -1,0 +1,66 @@
+---
+title: Inspecting React components with agent-browser
+nav_title: React introspection
+description: Debug a running Next.js app by inspecting React components, listing Suspense boundaries, and recording re-renders with agent-browser.
+related:
+  links:
+    - app/guides/ai-agents
+    - app/guides/streaming
+---
+
+Use React introspection when the DOM shows what changed but you need to find the React component that rendered it. [`agent-browser`](https://agent-browser.dev/react) can read the component tree, list Suspense boundaries, and record which components render after an interaction.
+
+With `--json`, these commands wrap their formatted output in a JSON response. Read the report text for values such as component IDs and render counts.
+
+## Open the route with React inspection
+
+Install [`agent-browser`](https://agent-browser.dev/) and open a route on your running Next.js development server with React inspection enabled. Use the same browser session for the commands that follow.
+
+```bash filename="Terminal"
+export AGENT_BROWSER_SESSION=react-introspection
+agent-browser --enable react-devtools open http://localhost:3000
+```
+
+If your agent is using [`next-dev-loop`](/docs/app/guides/ai-agents#next-dev-loop), reuse the browser session the skill opened.
+
+## Find the component behind a piece of UI
+
+List the current React tree to see component names, IDs, and parent relationships:
+
+```bash filename="Terminal"
+agent-browser react tree --json
+```
+
+Pick the component that renders the part of the page you are investigating. Replace `42` with its ID from the tree to inspect its props, hooks, state, and source location when available:
+
+```bash filename="Terminal"
+agent-browser react inspect 42 --json
+```
+
+## List Suspense boundaries
+
+If a loading fallback is hard to locate, list the Suspense boundaries on the page:
+
+```bash filename="Terminal"
+agent-browser react suspense --json
+```
+
+Use the report to narrow down which fallback to inspect in the source. Add `--only-dynamic` to hide static entries. If a layout shift brought you here, use the [Layout shifts track in Chrome Performance](https://developer.chrome.com/docs/devtools/performance/reference#layout-shifts) to confirm what moved. The boundary list helps you find candidates; it doesn't measure a shift or prove which boundary caused it.
+
+## See what rendered after an interaction
+
+Start recording, then reproduce the interaction once, such as switching a filter or opening a menu:
+
+```bash filename="Terminal"
+agent-browser react renders start
+```
+
+Stop recording after the UI settles:
+
+```bash filename="Terminal"
+agent-browser react renders stop --json
+```
+
+Use the component names and render counts to decide which component to inspect next. After making a change, repeat the same interaction and compare the recordings.
+
+See the [React command reference](https://agent-browser.dev/react#react-commands) for all options or [React Performance Tracks](https://react.dev/reference/dev-tools/react-performance-tracks) to inspect React work alongside browser activity in a performance recording.

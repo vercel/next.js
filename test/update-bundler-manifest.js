@@ -2,7 +2,6 @@ const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
 
-const prettier = require('prettier')
 const execa = require('execa')
 const { bold } = require('kleur')
 const yargs = require('yargs/yargs')
@@ -46,8 +45,17 @@ const { argv } = yargs(hideBin(process.argv))
 const manifestJsonPath = `${__dirname}/${argv.bundler}-${argv.testSuite}-tests-manifest.json`
 
 async function format(text) {
-  const options = await prettier.resolveConfig(__filename)
-  return prettier.format(text, { ...options, parser: 'json' })
+  const { stdout } = await execa(
+    'oxfmt',
+    ['--stdin-filepath', manifestJsonPath],
+    {
+      cwd: path.resolve(__dirname, '..'),
+      input: text,
+      preferLocal: true,
+      stripFinalNewline: false,
+    }
+  )
+  return stdout
 }
 
 function checkSorted(arr, name) {

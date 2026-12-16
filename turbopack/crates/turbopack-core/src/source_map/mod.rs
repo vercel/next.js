@@ -306,7 +306,9 @@ impl SourceMap {
     }
 
     pub fn new_from_rope(content: &Rope) -> Result<Option<Self>> {
-        let Ok(map) = DecodedMap::from_reader(content.read()) else {
+        // Prefer `decode_slice` over `DecodedMap::from_reader`: it is faster, and avoids a
+        // separate monomorphization of the reader-based decoder for `RopeReader`.
+        let Ok(map) = swc_sourcemap::decode_slice(&content.to_bytes()) else {
             return Ok(None);
         };
         Ok(Some(SourceMap::new_decoded(map)))
@@ -798,7 +800,7 @@ impl Encode for CrateMapWrapper {
 impl<Context> Decode<Context> for CrateMapWrapper {
     fn decode<D: Decoder<Context = Context>>(decoder: &mut D) -> Result<Self, DecodeError> {
         let bytes = Vec::<u8>::decode(decoder)?;
-        let map = DecodedMap::from_reader(&*bytes)
+        let map = swc_sourcemap::decode_slice(&bytes)
             .map_err(|e| DecodeError::OtherString(e.to_string()))?;
         Ok(CrateMapWrapper(map))
     }

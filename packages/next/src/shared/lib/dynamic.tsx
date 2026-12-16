@@ -46,14 +46,21 @@ export type LoadableOptions<P = {}> = DynamicOptions<P>
 
 export type LoadableFn<P = {}> = (
   opts: LoadableOptions<P>
-) => React.ComponentType<P>
+) => LoadableComponent<P>
 
-export type LoadableComponent<P = {}> = React.ComponentType<P>
+export type LoadableComponent<P = {}> = React.ComponentType<P> & {
+  /**
+   * Starts loading the component's module, without rendering it. Resolves
+   * once the module has loaded, so a later render doesn't need to wait for it.
+   * Rejects with the loader's error if loading fails.
+   */
+  preload(): Promise<void>
+}
 
 export function noSSR<P = {}>(
   LoadableInitializer: LoadableFn<P>,
   loadableOptions: DynamicOptions<P>
-): React.ComponentType<P> {
+): LoadableComponent<P> {
   // Removing webpack and modules means react-loadable won't try preloading
   delete loadableOptions.webpack
   delete loadableOptions.modules
@@ -65,9 +72,12 @@ export function noSSR<P = {}>(
 
   const Loading = loadableOptions.loading!
   // This will only be rendered on the server side
-  return () => (
+  const ServerLoadingComponent = () => (
     <Loading error={null} isLoading pastDelay={false} timedOut={false} />
   )
+  // The module is never loaded on the server, so there is nothing to preload.
+  ServerLoadingComponent.preload = () => Promise.resolve()
+  return ServerLoadingComponent
 }
 
 /**
@@ -79,7 +89,7 @@ export function noSSR<P = {}>(
 export default function dynamic<P = {}>(
   dynamicOptions: DynamicOptions<P> | Loader<P>,
   options?: DynamicOptions<P>
-): React.ComponentType<P> {
+): LoadableComponent<P> {
   let loadableFn = Loadable as LoadableFn<P>
 
   let loadableOptions: LoadableOptions<P> = {

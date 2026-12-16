@@ -94,8 +94,8 @@ Edit the App Router source, not the Pages Router file.
 ### Step 5: Validate changes
 
 ```bash
-pnpm lint          # Check formatting
-pnpm prettier-fix  # Auto-fix formatting issues
+pnpm lint        # Full lint check
+pnpm format-fix  # Auto-fix formatting issues
 ```
 
 ## Workflow: Scaffold New Feature Documentation
