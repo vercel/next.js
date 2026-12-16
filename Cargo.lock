@@ -4254,6 +4254,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "bincode",
+ "browserslist-rs 0.22.0",
  "either",
  "futures",
  "indexmap 2.14.0",
