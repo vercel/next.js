@@ -11,12 +11,7 @@ function countCallbackRuns(output: string): number {
     .length
 }
 
-// In dev, Cache Components re-renders the page in the background after the
-// response has finished, to validate it. `after()` calls in that validation
-// render must not reach the request's `AfterContext`: they used to read the
-// clock (reported as a `Date.now()` prerender error at the `after()` call
-// site), and their callbacks ran a second time.
-// This only covers the dev-only background validation, and asserts CLI logs.
+// Only `next dev` rerenders the page for background validation.
 // @force-gate dev && !deploy
 describe('after-prerender-clock', () => {
   const { next } = nextTestSetup({
@@ -35,8 +30,6 @@ describe('after-prerender-clock', () => {
       expect(res.status).toBe(200)
       expect(await res.text()).toContain('Upstream failed; fallback rendered.')
 
-      // Wait for the background validation render to finish, so that any
-      // `after()` it scheduled had a chance to run.
       await waitForValidation('/', getOutput)
 
       await retry(() => {

@@ -6366,14 +6366,9 @@ async function stagedRenderWithCachesInDev({
           return
         }
 
-        // Validation runs after the response has finished, so it must not use
-        // the request's `AfterContext`: its callback queue has already started
-        // by then, so scheduling a callback on it would read the clock (and be
-        // reported as sync IO in the validation render), and the callback
-        // would run a second time. Run validation with a copy of the work
-        // store whose `after()` calls go nowhere, like other validation paths.
-        // The copy can be taken before the response closes, so also stop it
-        // from recording the validation's fetches into the request's metrics.
+        // Validation runs after the response ends, when the request's
+        // `after()` queue may already be running. Give validation its own
+        // context and exclude its fetches from the request's metrics.
         const validationWorkStore: WorkStore = {
           ...ctx.workStore,
           afterContext: createNoopAfterContext(),
@@ -6886,11 +6881,8 @@ export function toValidationRenderContext(
 }
 
 /**
- * Creates a throwaway `AfterContext` whose hooks no-op. Validation renders
- * route their `after()` calls into it: they must not repeat the request's side
- * effects, and `after()` can't affect the rendered output. Because `onClose`
- * never fires, its callback queue never starts, so scheduling a callback
- * doesn't read the clock either.
+ * Validation only needs the rendered output. Since `onClose` never fires,
+ * `after()` callbacks never run, so validation can't repeat their side effects.
  */
 function createNoopAfterContext(): WorkStore['afterContext'] {
   const { AfterContext } =
@@ -6908,8 +6900,6 @@ function createNoopAfterContext(): WorkStore['afterContext'] {
 /**
  * Rebuilds the `WorkStore` the worker's dev validation runs under from the
  * transported snapshot, carrying only the fields the validation passes read.
- * `after()` callbacks are routed into a no-op `AfterContext` (see
- * `createNoopAfterContext`).
  */
 function buildDevValidationWorkStore(
   message: DevValidationWorkerMessage
