@@ -45,9 +45,21 @@ jobs:
       - name: Setup pnpm
         run: corepack enable
 
+      # The candidate checkout may predate the local store-path action.
       - name: Get pnpm store directory
         id: store
-        uses: ./.github/actions/get-pnpm-store-path
+        run: |
+          set -euo pipefail
+          store_path="$(pnpm store path)"
+          if [[ -z "$store_path" ]]; then
+            echo '::error::pnpm store path returned an empty path' >&2
+            exit 1
+          fi
+          if [[ "$store_path" == *$'\n'* || "$store_path" == *$'\r'* ]]; then
+            echo '::error::pnpm store path returned more than one line' >&2
+            exit 1
+          fi
+          printf 'STORE_PATH=%s\n' "$store_path" >> "$GITHUB_OUTPUT"
 
       # Use the same exact-lockfile store as the existing build workflow.
       - name: Cache pnpm store
