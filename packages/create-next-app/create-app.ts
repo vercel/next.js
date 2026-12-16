@@ -163,16 +163,19 @@ export async function createApp({
     appName,
     example
       ? undefined
-      : await getTemplateConflictChecker({
-          template: api ? 'app-api' : template,
-          mode,
-          eslint,
-          biome,
-          tailwind,
-          bundler,
-          srcDir,
-          agentsMd,
-        })
+      : await getTemplateConflictChecker(
+          {
+            template: api ? 'app-api' : template,
+            mode,
+            eslint,
+            biome,
+            tailwind,
+            bundler,
+            srcDir,
+            agentsMd,
+          },
+          root
+        )
   )
   if (!ok) {
     process.exit(1)

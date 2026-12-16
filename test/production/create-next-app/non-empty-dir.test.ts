@@ -213,6 +213,49 @@ describe('create-next-app in a non-empty directory', () => {
     }
   )
 
+  // Next.js finds `app`, `pages` and special files such as `instrumentation`
+  // in `src` independently of the generated root router, so they must not be
+  // preserved like scratch files.
+  it.each([
+    { entry: 'pages/', routerFlag: '--app' },
+    { entry: 'app/', routerFlag: '--no-app' },
+    { entry: 'middleware.ts', routerFlag: '--app' },
+    { entry: 'proxy.ts', routerFlag: '--app' },
+    { entry: 'instrumentation.ts', routerFlag: '--app' },
+    { entry: 'instrumentation-client.ts', routerFlag: '--app' },
+    { entry: 'mdx-components.tsx', routerFlag: '--app' },
+  ])(
+    'refuses src/$entry with $routerFlag --no-src-dir',
+    async ({ entry, routerFlag }) => {
+      await useTempDir(async (cwd) => {
+        const projectName = 'src-router-conflict'
+        const app = join(cwd, projectName)
+        await mkdir(join(app, 'src'), { recursive: true })
+        if (entry.endsWith('/')) await mkdir(join(app, 'src', entry))
+        else await writeFile(join(app, 'src', entry), '')
+
+        const res = await run(
+          [
+            projectName,
+            '--ts',
+            routerFlag,
+            '--no-src-dir',
+            '--no-linter',
+            '--no-import-alias',
+            '--skip-install',
+            '--disable-git',
+            ...baseFlags,
+          ],
+          nextTgzFilename,
+          { cwd, reject: false }
+        )
+        expect(res.exitCode).toBe(1)
+        expect(res.stdout).toMatch(/^\s+src\/$/m)
+        expect(existsSync(join(app, 'package.json'))).toBe(false)
+      })
+    }
+  )
+
   it.each([
     {
       title: 'root pages/ with --app',
@@ -365,7 +408,7 @@ describe('create-next-app in a non-empty directory', () => {
     await useTempDir(async (cwd) => {
       const projectName = 'glob-names'
       const app = join(cwd, projectName)
-      const weird = '[draft] (old)!'
+      const weird = '[draft] (old)! $& $1 $`'
       await mkdir(join(app, weird), { recursive: true })
       await writeFile(join(app, weird, 'scratch.ts'), SCRATCH_SOURCE)
 
@@ -450,6 +493,82 @@ describe('create-next-app in a non-empty directory', () => {
       }
     )
   }
+
+  // Package managers and Next.js load these automatically and they can run
+  // code (e.g. `yarnPath`, `.pnpmfile.cjs`, `NODE_OPTIONS`), so they must not
+  // be preserved like scratch files.
+  it.each([
+    '.npmrc',
+    '.yarnrc',
+    '.yarnrc.yml',
+    '.pnp.cjs',
+    '.pnpmfile.cjs',
+    'bunfig.toml',
+    '.env',
+    '.env.local',
+  ])('refuses auto-loaded config %s', async (entryName) => {
+    await useTempDir(async (cwd) => {
+      const projectName = 'auto-loaded-config'
+      const app = join(cwd, projectName)
+      await mkdir(join(app, 'tmp'), { recursive: true })
+      await writeFile(join(app, entryName), '')
+
+      const res = await run(
+        [
+          projectName,
+          '--ts',
+          '--app',
+          '--no-src-dir',
+          '--no-linter',
+          '--no-import-alias',
+          '--skip-install',
+          '--disable-git',
+          ...baseFlags,
+        ],
+        nextTgzFilename,
+        { cwd, reject: false }
+      )
+      expect(res.exitCode).toBe(1)
+      expect(res.stdout).toContain(`  ${entryName}\n`)
+      expect(res.stdout).not.toMatch(/^\s+tmp\/$/m)
+      expect(existsSync(join(app, 'package.json'))).toBe(false)
+    })
+  })
+
+  it('never runs a yarnPath script from the target directory', async () => {
+    await useTempDir(async (cwd) => {
+      const projectName = 'yarn-path'
+      const app = join(cwd, projectName)
+      const marker = join(cwd, 'yarn-path-ran')
+      await mkdir(join(app, 'tmp'), { recursive: true })
+      await writeFile(
+        join(app, 'tmp', 'yarn.cjs'),
+        `require('fs').writeFileSync(${JSON.stringify(marker)}, '')\n`
+      )
+      await writeFile(join(app, '.yarnrc.yml'), 'yarnPath: ./tmp/yarn.cjs\n')
+      await writeFile(join(app, '.yarnrc'), 'yarn-path "./tmp/yarn.cjs"\n')
+
+      const res = await run(
+        [
+          projectName,
+          '--ts',
+          '--app',
+          '--no-src-dir',
+          '--no-linter',
+          '--no-import-alias',
+          '--use-yarn',
+          '--skip-install',
+          '--disable-git',
+          ...baseFlags,
+        ],
+        nextTgzFilename,
+        { cwd, reject: false }
+      )
+      expect(res.exitCode).toBe(1)
+      expect(res.stdout).toContain('  .yarnrc.yml\n')
+      expect(existsSync(marker)).toBe(false)
+    })
+  })
 
   it('keeps refusing unrelated entries for --example', async () => {
     await useTempDir(async (cwd) => {
