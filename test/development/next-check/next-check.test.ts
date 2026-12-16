@@ -93,7 +93,7 @@ describe('next check', () => {
     // A clean result is not a cue to build.
     expect(result.cliOutput).not.toContain('next build')
     // Nothing to skip: the browser was not used.
-    expect(result.cliOutput).not.toContain('add --no-browser')
+    expect(result.cliOutput).not.toContain('The headless browser found nothing')
   })
 
   it('after a failed check, says which command to run again', async () => {
@@ -223,6 +223,9 @@ describe('next check', () => {
     const routes: { route: string; errors: any[]; warnings?: string[] }[] =
       JSON.parse(result.cliOutput).routes
     const route = (name: string) => routes.find((r) => r.route === name)!
+    // What the browser returned is counted: with none, the result says the
+    // next check can skip the browser.
+    expect(JSON.parse(result.cliOutput).browserFindings).toBeGreaterThan(0)
 
     expect(result.code).toBe(1)
     expect(route('/client-error').errors).toEqual([

@@ -87,6 +87,12 @@ export type CheckResult = {
   otherErrors: CheckError[]
   /** `not found`: no browser to load the pages in. */
   browser: 'checked' | 'skipped' | 'not found'
+  /**
+   * How many errors and warnings the browser pass returned, when it ran.
+   * The overlay shows server errors too, so this is an upper bound on what
+   * only a browser shows; `0` means the browser added nothing.
+   */
+  browserFindings?: number
   /** The app's other pages, which this check did not request. */
   notChecked: string[]
 }
@@ -266,6 +272,7 @@ async function checkRoutes(
   }
 
   const validationRequestIds = requests.map(({ requestId }) => requestId)
+  let browserFindings = 0
   if (browser) {
     // After the server's own findings have settled, so that what a page load
     // adds is the browser's.
@@ -278,15 +285,14 @@ async function checkRoutes(
         result.redirect !== undefined
       )
         continue
-      Object.assign(
-        result,
-        await checkInBrowser(
-          browser,
-          devServerUrl,
-          result.path ?? result.route,
-          path.join(distDir, 'logs', 'next-development.log')
-        )
+      const found = await checkInBrowser(
+        browser,
+        devServerUrl,
+        result.path ?? result.route,
+        path.join(distDir, 'logs', 'next-development.log')
       )
+      browserFindings += found.errors.length + (found.warnings?.length ?? 0)
+      Object.assign(result, found)
     }
   }
 
@@ -370,6 +376,7 @@ async function checkRoutes(
     notChecked,
     otherErrors,
     browser: browser === null ? 'skipped' : browser ? 'checked' : 'not found',
+    ...(browser && { browserFindings }),
   }
 }
 
@@ -893,9 +900,11 @@ function printResult(result: CheckResult, command: string) {
       ? green('\nNo errors found.')
       : red(`\nErrors found. Fix them and run ${command} again.`)
   )
-  if (result.browser === 'checked') {
+  // Only when the browser added nothing: then the next check of these routes
+  // can do without it, unless the change is to what runs in the browser.
+  if (result.browser === 'checked' && result.browserFindings === 0) {
     console.log(
-      'Each route was also loaded in a headless browser, for hydration and client errors. When you are not checking browser behavior or looking for errors in the browser, add --no-browser: it is faster and still reports server errors and validation.'
+      `The headless browser found nothing on these routes. Next time, run ${command} --no-browser: it is faster and still reports server errors and validation. Leave the browser on only after changing what runs in the browser, such as a Client Component.`
     )
   }
   if (result.browser === 'not found') {
