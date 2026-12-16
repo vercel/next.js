@@ -1,5 +1,4 @@
 # build output
-/packages/next/.next-build/
 dist
 !.github/actions/*/dist
 .next

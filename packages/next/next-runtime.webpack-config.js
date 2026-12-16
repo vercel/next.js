@@ -539,7 +539,7 @@ module.exports = ({ dev, bundleType, experimental, ...rest }) => {
     },
     module: {
       rules: [
-        { test: /\.m?js$/, extractSourceMap: true },
+        { test: /\.m?js$/, loader: `source-map-loader`, enforce: `pre` },
         {
           include: [
             /[\\/]react-server\.node/,
