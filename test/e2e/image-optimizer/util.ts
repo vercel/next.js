@@ -17,7 +17,9 @@ import { nextTestSetup, isNextDev } from 'e2e-utils'
 import isAnimated from 'next/dist/compiled/is-animated'
 import type { NextInstance } from '../../lib/next-modes/base'
 
-function toQueryString(query: Record<string, any> | null | undefined): string {
+export function toQueryString(
+  query: Record<string, any> | null | undefined
+): string {
   if (!query) return ''
   const params = new URLSearchParams()
   for (const [k, v] of Object.entries(query)) {
@@ -848,21 +850,21 @@ export function runTests(ctx: RunTestsCtx) {
     // FIXME: await expectWidth(res, ctx.w)
   })
 
-  it('should resize relative url with invalid accept header as tiff', async () => {
-    const query = { url: '/test.tiff', w: ctx.w, q: ctx.q }
+  it('should resize relative url with invalid accept header as jpeg', async () => {
+    const query = { url: '/test.jpg', w: ctx.w, q: ctx.q }
     const opts = { headers: { accept: 'image/invalid' } }
     const res = await next.fetch(`/_next/image?${toQueryString(query)}`, opts)
     expect(res.status).toBe(200)
-    expect(res.headers.get('Content-Type')).toBe('image/tiff')
+    expect(res.headers.get('Content-Type')).toBe('image/jpeg')
     expect(res.headers.get('Cache-Control')).toBe(
       `public, max-age=${isDev ? 0 : minimumCacheTTL}, must-revalidate`
     )
     expect(res.headers.get('Vary')).toBe('Accept')
     expect(res.headers.get('etag')).toBeTruthy()
     expect(res.headers.get('Content-Disposition')).toBe(
-      `${contentDispositionType}; filename="test.tiff"`
+      `${contentDispositionType}; filename="test.jpeg"`
     )
-    // FIXME: await expectWidth(res, ctx.w)
+    await expectWidth(res, ctx.w)
   })
 
   it('should resize jpeg', async () => {
@@ -916,21 +918,26 @@ export function runTests(ctx: RunTestsCtx) {
     await expectWidth(res, ctx.w)
   })
 
-  it('should resize tiff', async () => {
-    const query = { url: '/test.tiff', w: ctx.w, q: ctx.q }
+  it('should maintain tiff', async () => {
+    const query = { w: ctx.w, q: ctx.q, url: '/test.tiff' }
     const opts = { headers: { accept: 'image/webp' } }
     const res = await next.fetch(`/_next/image?${toQueryString(query)}`, opts)
     expect(res.status).toBe(200)
-    expect(res.headers.get('Content-Type')).toBe('image/webp')
+    expect(res.headers.get('Content-Type')).toBe('image/tiff')
     expect(res.headers.get('Cache-Control')).toBe(
       `public, max-age=${isDev ? 0 : minimumCacheTTL}, must-revalidate`
     )
     expect(res.headers.get('Vary')).toBe('Accept')
     expect(res.headers.get('etag')).toBeTruthy()
     expect(res.headers.get('Content-Disposition')).toBe(
-      `${contentDispositionType}; filename="test.webp"`
+      `${contentDispositionType}; filename="test.tiff"`
     )
-    await expectWidth(res, ctx.w)
+    const buffer = Buffer.from(await res.arrayBuffer())
+    const expected = await fs.readFile(join(__dirname, 'app/public/test.tiff'))
+    expect(buffer).toEqual(expected)
+    expect(res.headers.get('Content-Length')).toBe(
+      expected.byteLength.toString()
+    )
   })
 
   it('should resize avif', async () => {
@@ -1815,5 +1822,38 @@ export const setupTests = (ctx: SetupTestsCtx) => {
       nextConfigImages: mergedImages,
       nextConfigExperimental: ctx.nextConfigExperimental,
     })
+  })
+}
+
+// These checks inspect local build errors and cannot run against a deployment.
+export function runImageConfigChecks(
+  configChecks: Array<{
+    name: string
+    config: string
+    expected: string | string[]
+  }>
+) {
+  describe('config checks', () => {
+    const { next } = nextTestSetup({
+      files: join(__dirname, 'app'),
+      skipStart: true,
+    })
+
+    for (const { name, config, expected } of configChecks) {
+      it(name, async () => {
+        const outputBefore = next.cliOutput.length
+        await next.patchFile('next.config.js', `module.exports = ${config}`)
+        await next.build()
+        const newOutput = next.cliOutput.slice(outputBefore)
+        const expectations = Array.isArray(expected) ? expected : [expected]
+        for (const exp of expectations) {
+          expect(newOutput).toContain(exp)
+        }
+        await next.patchFile(
+          'next.config.js',
+          '// prettier-ignore\nmodule.exports = {}'
+        )
+      })
+    }
   })
 }

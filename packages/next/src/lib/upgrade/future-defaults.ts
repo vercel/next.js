@@ -21,7 +21,7 @@ export const futureDefaults = [
     availableSince: '16.3.0',
     isAdopted: (config) => config.cacheComponents === true,
     adoptionDoc: [
-      'docs/01-app/02-guides/migrating-to-cache-components.md',
+      'docs/app/guides/migrating-to-cache-components.md',
       'skills/next-cache-components-adoption/SKILL.md',
     ],
     optimizationDoc: ['skills/next-cache-components-optimizer/SKILL.md'],

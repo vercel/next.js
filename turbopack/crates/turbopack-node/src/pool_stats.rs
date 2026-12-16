@@ -1,22 +1,5 @@
 use std::{cmp::max, fmt::Debug, time::Duration};
 
-#[cfg(any(feature = "process_pool", feature = "worker_pool"))]
-use tokio::sync::OwnedSemaphorePermit;
-
-#[cfg(any(feature = "process_pool", feature = "worker_pool"))]
-pub(crate) enum AcquiredPermits {
-    Idle {
-        // This is used for drop
-        _concurrency_permit: OwnedSemaphorePermit,
-    },
-    Fresh {
-        // This is used for drop
-        _concurrency_permit: OwnedSemaphorePermit,
-        // This is used for drop
-        _bootup_permit: OwnedSemaphorePermit,
-    },
-}
-
 #[derive(Default)]
 pub(crate) struct NodeJsPoolStats {
     total_bootup_time: Duration,
@@ -50,12 +33,25 @@ impl NodeJsPoolStats {
 
     #[cfg(any(feature = "process_pool", feature = "worker_pool"))]
     pub(crate) fn remove_worker(&mut self) {
-        self.workers = self.workers.saturating_sub(1);
+        self.remove_workers(1);
+    }
+
+    #[cfg(any(feature = "process_pool", feature = "worker_pool"))]
+    pub(crate) fn remove_workers(&mut self, count: usize) {
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        self.workers = self.workers.saturating_sub(count);
     }
 
     #[allow(unused)]
     pub(crate) fn add_queued_task(&mut self) {
         self.queued_tasks += 1;
+    }
+
+    /// Removes a queued task that ended without running, e.g. because acquiring a worker failed
+    /// or was canceled.
+    #[allow(unused)]
+    pub(crate) fn remove_queued_task(&mut self) {
+        self.queued_tasks = self.queued_tasks.saturating_sub(1);
     }
 
     #[allow(unused)]
@@ -150,7 +146,13 @@ impl NodeJsPoolStats {
         }
     }
 
-    #[cfg(all(test, feature = "process_pool", not(target_family = "wasm")))]
+    #[cfg(all(
+        test,
+        any(
+            all(feature = "process_pool", not(target_family = "wasm")),
+            feature = "worker_pool"
+        )
+    ))]
     pub(crate) fn snapshot(&self) -> PoolStatsSnapshot {
         PoolStatsSnapshot {
             bootup_count: self.bootup_count,
@@ -158,6 +160,10 @@ impl NodeJsPoolStats {
             cold_operation_count: self.cold_process_count,
             workers: self.workers,
             booting_workers: self.booting_workers,
+            queued_tasks: self.queued_tasks,
+            total_bootup_time: self.total_bootup_time,
+            total_cold_operation_time: self.total_cold_process_time,
+            total_warm_operation_time: self.total_warm_process_time,
         }
     }
 }
@@ -182,8 +188,14 @@ impl Debug for NodeJsPoolStats {
     }
 }
 
-/// A snapshot of pool statistics for process-pool tests.
-#[cfg(all(test, feature = "process_pool", not(target_family = "wasm")))]
+/// A snapshot of pool statistics for tests.
+#[cfg(all(
+    test,
+    any(
+        all(feature = "process_pool", not(target_family = "wasm")),
+        feature = "worker_pool"
+    )
+))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PoolStatsSnapshot {
     /// Total number of processes ever successfully booted.
@@ -196,4 +208,12 @@ pub(crate) struct PoolStatsSnapshot {
     pub(crate) workers: u32,
     /// Current number of workers still booting.
     pub(crate) booting_workers: u32,
+    /// Current number of operations that are acquiring a worker or running.
+    pub(crate) queued_tasks: u32,
+    /// Total time spent booting workers successfully.
+    pub(crate) total_bootup_time: Duration,
+    /// Total time of the completed operations that spawned a fresh process.
+    pub(crate) total_cold_operation_time: Duration,
+    /// Total time of the completed operations that reused an idle process.
+    pub(crate) total_warm_operation_time: Duration,
 }

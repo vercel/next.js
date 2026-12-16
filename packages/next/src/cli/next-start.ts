@@ -9,6 +9,7 @@ if (!process.env.NEXT_PRIVATE_START_TIME) {
 
 import '../server/lib/cpu-profile'
 import { saveCpuProfile } from '../server/lib/cpu-profile'
+import { isSwitchyardEnabled } from '../server/lib/switchyard-env'
 import {
   getParsedDebugAddress,
   formatDebugAddress,
@@ -31,6 +32,7 @@ export type NextStartOptions = {
   keepAliveTimeout?: number
   experimentalNextConfigStripTypes?: boolean
   experimentalCpuProf?: boolean
+  experimentalNewServer?: boolean
 }
 
 /**
@@ -40,11 +42,6 @@ export type NextStartOptions = {
  * @param directory The directory to start the server in
  */
 const nextStart = async (options: NextStartOptions, directory?: string) => {
-  const { startServer } =
-    process.env.NODE_ENV === 'production'
-      ? (await import('next/dist/compiled/next-start/start-server.js')).default
-      : await import('../server/lib/start-server.js')
-
   const dir = getProjectDir(directory)
   warnMissingReactDependencies(dir)
   const hostname = options.hostname
@@ -87,7 +84,14 @@ const nextStart = async (options: NextStartOptions, directory?: string) => {
     process.on('SIGINT', () => saveCpuProfile())
   }
 
-  await startServer({
+  const start =
+    options.experimentalNewServer || isSwitchyardEnabled()
+      ? (await import('../server/lib/switchyard.js')).startSwitchyard
+      : process.env.NODE_ENV === 'production'
+        ? (await import('next/dist/compiled/next-start/start-server.js'))
+            .default.startServer
+        : (await import('../server/lib/start-server.js')).startServer
+  await start({
     dir,
     isDev: false,
     hostname,

@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 2, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/workers/nested-from-async-partial-prod/input/index.js"],"sourcesContent":["// Two page-spawned workers load the same async chunk, which spawns a nested\n// worker. The nested worker uses `w2only.js`, which only the second worker has\n// loaded. Created from the first worker, the nested worker must still get it.\nnew Worker(new URL('./w1.js', import.meta.url))\nnew Worker(new URL('./w2.js', import.meta.url))\n"],"names":["Worker"],"mappings":"AAAA,4EAA4E;AAC5E,+EAA+E;AAC/E,8EAA8E;AAC9E,4RAAIA;AACJ,4RAAIA"}}]
+}

@@ -1,7 +1,7 @@
 // Shared setup for the `filesystem-cache-*.test.ts` suites. The suites are
 // split across several files so CI can distribute them across shards; they all
 // use this directory as their fixture.
-import { nextTestSetup, isNextDev } from 'e2e-utils'
+import { nextTestSetup, isNextDev, isNextStart } from 'e2e-utils'
 import { waitFor } from 'next-test-utils'
 import fs from 'fs/promises'
 import path from 'path'
@@ -53,7 +53,18 @@ interface Change {
  * block: it registers the `nextTestSetup` hooks plus hooks that give every
  * test a freshly (re)started server.
  */
-export function setupFilesystemCacheTest(cacheEnabled: boolean) {
+export function setupFilesystemCacheTest(
+  cacheEnabled: boolean,
+  {
+    reuseWarmupServer = false,
+    buildOnlyWarmup = false,
+    flushCacheOnTeardown = true,
+  }: {
+    reuseWarmupServer?: boolean
+    buildOnlyWarmup?: boolean
+    flushCacheOnTeardown?: boolean
+  } = {}
+) {
   beforeAll(() => {
     process.env.NEXT_PUBLIC_ENV_VAR = 'hello world'
   })
@@ -72,9 +83,12 @@ export function setupFilesystemCacheTest(cacheEnabled: boolean) {
     TURBO_ENGINE_SNAPSHOT_MIN_ACTIVE_TIME_MILLIS: '0',
   }
 
+  const warmupWithBuilds = isNextStart && buildOnlyWarmup
   const { next, isTurbopack } = nextTestSetup({
     files: __dirname,
     overrideFiles: getPnpmRealpathWorkaround(),
+    // Defer starting the server when no requests are needed during setup.
+    skipStart: !cacheEnabled || warmupWithBuilds,
     // Pass the cache setting through every harness-managed build and restart.
     env,
   })
@@ -93,7 +107,7 @@ export function setupFilesystemCacheTest(cacheEnabled: boolean) {
   }
 
   async function stop() {
-    if (isNextDev) {
+    if (cacheEnabled && isNextDev) {
       // Give FileSystem Cache time to write to disk
       // Turbopack is configured to wait 1s above.
       // Webpack has an idle timeout (after large changes) of 1s
@@ -113,16 +127,16 @@ export function setupFilesystemCacheTest(cacheEnabled: boolean) {
     )
   }
 
-  // Ensure each test starts with a fresh server and no test leaks a
-  // running server into the next one.
+  let reuseServerForNextTest = false
   beforeEach(async () => {
-    // stop() is a no-op if already stopped; start() rebuilds + starts.
+    if (reuseServerForNextTest) {
+      reuseServerForNextTest = false
+      return
+    }
     await stop()
     await start()
   })
-  afterEach(async () => {
-    await stop()
-  })
+  afterEach(flushCacheOnTeardown ? stop : () => next.stop())
 
   function makeTextCheck(url: string, text: string) {
     return textCheck.bind(null, url, text)
@@ -231,14 +245,30 @@ export function setupFilesystemCacheTest(cacheEnabled: boolean) {
     if (!cacheEnabled || cacheWarmUpRegistered) return
     cacheWarmUpRegistered = true
     beforeAll(async () => {
-      for (const url of ['/', '/unchanged', '/client', '/pages']) {
-        const browser = await next.browser(url)
-        await browser.elementByCss('main').text()
-        await browser.close()
+      if (warmupWithBuilds) {
+        // Production builds already compile the warmup routes. Build twice
+        // before starting the server used by the first test.
+        for (let i = 0; i < 2; i++) {
+          const { exitCode } = await next.build()
+          if (exitCode !== 0) {
+            throw new Error(`next build failed with code/signal ${exitCode}`)
+          }
+        }
+        await start()
+      } else {
+        for (const url of ['/', '/unchanged', '/client', '/pages']) {
+          const browser = await next.browser(url)
+          await browser.elementByCss('main').text()
+          await browser.close()
+        }
+        for (let i = 0; i < 2; i++) {
+          await stop()
+          await start()
+        }
       }
-      for (let i = 0; i < 2; i++) {
-        await restartCycle()
-      }
+      // The last warmup already started a fresh server. Reuse it for the
+      // first test to avoid another production build before its first request.
+      reuseServerForNextTest = reuseWarmupServer && isNextStart
     })
   }
 
@@ -305,7 +335,8 @@ export function setupFilesystemCacheTest(cacheEnabled: boolean) {
           await checkChanged()
           // Some no-op change builds
           for (let i = 0; i < 2; i++) {
-            await restartCycle()
+            await stop()
+            await start()
             await checkChanged()
           }
           await stop()

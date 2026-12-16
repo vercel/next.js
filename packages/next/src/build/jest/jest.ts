@@ -1,8 +1,6 @@
 import { loadEnvConfig } from '@next/env'
 import { resolve, join } from 'path'
-import loadConfig from '../../server/config'
 import { PHASE_TEST } from '../../shared/lib/constants'
-import loadJsConfig from '../load-jsconfig'
 import * as Log from '../output/log'
 import { findPagesDir } from '../../lib/find-pages-dir'
 import { lockfilePatchPromise } from '../swc'
@@ -12,9 +10,10 @@ import type { Config } from '@jest/types'
 
 const DEFAULT_TRANSPILED_PACKAGES: string[] = require('../../lib/default-transpiled-packages.json')
 
-async function getConfig(dir: string) {
-  const conf = await loadConfig(PHASE_TEST, dir)
-  return conf
+function getConfig(dir: string) {
+  const { default: loadConfig } =
+    require('../../server/config') as typeof import('../../server/config')
+  return loadConfig(PHASE_TEST, dir)
 }
 
 /**
@@ -86,6 +85,8 @@ export default function nextJest(options: { dir?: string } = {}) {
         pagesDir = findPagesDirResult.pagesDir
         setUpEnv(resolvedDir)
         // TODO: revisit when bug in SWC is fixed that strips `.css`
+        const { default: loadJsConfig } =
+          require('../load-jsconfig') as typeof import('../load-jsconfig')
         const result = await loadJsConfig(resolvedDir, nextConfig)
         jsConfig = result.jsConfig
         resolvedBaseUrl = result.resolvedBaseUrl

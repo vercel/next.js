@@ -61,12 +61,10 @@ where
         let origin = Vc::upcast_non_strict::<Box<dyn ResolveOrigin>>(self)
             .into_trait_ref()
             .await?;
-        Ok(origin.asset_context().resolve_asset(
-            origin.origin_path(),
-            *request.to_resolved().await?,
-            *options.to_resolved().await?,
-            reference_type,
-        ))
+        origin
+            .asset_context()
+            .resolve_asset(origin.origin_path(), request, options, reference_type)
+            .await
     }
 
     async fn with_transition(
