@@ -1,3 +1,4 @@
+import { mkdir, rm, writeFile } from 'fs/promises'
 import { join } from 'path'
 import type { Server } from 'http'
 import { nextTestSetup } from 'e2e-utils'
@@ -33,17 +34,22 @@ async function buildRemote(
             exposes: {
               './component': './component.js',
               './message': './message.js',
+              './versions': './versions.js',
             },
-            shared: {
-              'shared-value': {
-                strictVersion: true,
-                requiredVersion: '^1.0.0',
-              },
-              'remote-shared': {
-                singleton: true,
-                version: '2.1.0',
-              },
-            },
+            shared: worker
+              ? {}
+              : {
+                  'shared-value': {
+                    import: false,
+                    singleton: true,
+                    strictVersion: true,
+                    requiredVersion: '^1.0.0',
+                  },
+                  'remote-shared': {
+                    singleton: true,
+                    version: '2.1.0',
+                  },
+                },
           }),
         ],
       },
@@ -67,9 +73,24 @@ describe('turbopack module federation with a webpack remote', () => {
     skipDeployment: true,
   })
   let remoteServer: Server
+  let sharedPackage: string
 
   beforeAll(async () => {
     const remotePort = await findPort()
+    sharedPackage = join(next.testDir, 'node_modules', 'default-shared')
+    await mkdir(sharedPackage, { recursive: true })
+    await writeFile(
+      join(sharedPackage, 'package.json'),
+      JSON.stringify({
+        name: 'default-shared',
+        version: '1.0.0',
+        main: 'index.js',
+      })
+    )
+    await writeFile(
+      join(sharedPackage, 'index.js'),
+      `export const value = 'default shared fallback'`
+    )
     const remoteOrigin = `http://localhost:${remotePort}`
     const remoteOutput = join(next.testDir, 'remote-dist')
     const remoteContext = join(next.testDir, 'remote')
@@ -109,6 +130,7 @@ describe('turbopack module federation with a webpack remote', () => {
       // Browser connections can remain open until the Next.js fixture is destroyed.
       remoteServer.closeAllConnections()
     })
+    await rm(sharedPackage, { recursive: true, force: true })
     delete process.env.MF_REMOTE_ORIGIN
     delete process.env.NEXT_PUBLIC_MF_REMOTE_ORIGIN
   })
@@ -125,6 +147,9 @@ describe('turbopack module federation with a webpack remote', () => {
       expect(await browser.elementByCss('#host-shared-message').text()).toBe(
         'Turbopack host sharing'
       )
+      expect(await browser.elementByCss('#provider-versions').text()).toBe(
+        '1.2.0;0;7.0.0'
+      )
       expect(await browser.elementByCss('#shared-message').text()).toBe(
         'webpack remote sharing'
       )
@@ -138,10 +163,10 @@ describe('turbopack module federation with a webpack remote', () => {
         'local fallback sharing'
       )
       expect(await browser.elementByCss('#default-shared-message').text()).toBe(
-        'hoisted shared fallback'
+        'default shared fallback'
       )
       expect(await browser.elementByCss('#worker-message').text()).toBe(
-        'hello from Turbopack host sharing'
+        'hello from webpack fallback'
       )
       expect(await browser.elementByCss('#remote-script-count').text()).toBe(
         '1'
