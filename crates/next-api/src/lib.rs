@@ -13,6 +13,7 @@ mod empty;
 pub mod entrypoints;
 mod font;
 mod go_config;
+mod go_import;
 mod instrumentation;
 mod loadable_manifest;
 mod middleware;

@@ -247,7 +247,7 @@ impl Endpoint for InstrumentationEndpoint {
                 }
                 .resolved_cell(),
                 project: this.project,
-                native_build: None,
+                native_builds: Vec::new(),
                 first_load_chunks: None,
             }
             .cell())

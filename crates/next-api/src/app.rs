@@ -53,7 +53,10 @@ use turbo_tasks_fs::{File, FileContent, FileSystemEntryType, FileSystemPath, to_
 use turbo_tasks_hash::HashAlgorithm;
 use turbopack::{
     ModuleAssetContext,
-    module_options::{ModuleOptionsContext, RuleCondition, transition_rule::TransitionRule},
+    module_options::{
+        ModuleOptionsContext, ModuleRule, ModuleRuleEffect, ModuleType, RuleCondition,
+        transition_rule::TransitionRule,
+    },
     transition::{FullContextTransition, Transition, TransitionOptions},
 };
 use turbopack_core::{
@@ -93,6 +96,7 @@ use crate::{
     dynamic_imports::{NextDynamicChunkAvailability, collect_next_dynamic_chunks},
     font::FontManifest,
     go_config::go_entry_config,
+    go_import::{GoImportModuleType, collect_go_import_builds},
     loadable_manifest::create_react_loadable_manifest,
     module_graph::{ClientReferencesGraphs, NextDynamicGraphs, ServerActionsGraphs},
     nft::{EndpointTraceResult, trace_endpoint},
@@ -232,7 +236,7 @@ impl AppProject {
     #[turbo_tasks::function]
     async fn rsc_module_options_context(self: Vc<Self>) -> Result<Vc<ModuleOptionsContext>> {
         let project = self.project();
-        Ok(get_server_module_options_context(
+        let options = get_server_module_options_context(
             project.project_path().owned().await?,
             project.execution_context(),
             self.rsc_ty().owned().await?,
@@ -244,7 +248,8 @@ impl AppProject {
             project.client_compile_time_info().environment(),
             *project.should_trace().await?,
             project.server_source_map_generation_options(),
-        ))
+        );
+        with_go_imports(options, project).await
     }
 
     #[turbo_tasks::function]
@@ -269,7 +274,7 @@ impl AppProject {
     #[turbo_tasks::function]
     async fn route_module_options_context(self: Vc<Self>) -> Result<Vc<ModuleOptionsContext>> {
         let project = self.project();
-        Ok(get_server_module_options_context(
+        let options = get_server_module_options_context(
             project.project_path().owned().await?,
             project.execution_context(),
             self.route_ty().owned().await?,
@@ -281,7 +286,8 @@ impl AppProject {
             project.client_compile_time_info().environment(),
             *project.should_trace().await?,
             project.server_source_map_generation_options(),
-        ))
+        );
+        with_go_imports(options, project).await
     }
 
     #[turbo_tasks::function]
@@ -1073,6 +1079,23 @@ impl AppProject {
     }
 }
 
+async fn with_go_imports(
+    options: Vc<ModuleOptionsContext>,
+    project: Vc<Project>,
+) -> Result<Vc<ModuleOptionsContext>> {
+    if !*project.next_config().go_imports().await? {
+        return Ok(options);
+    }
+    let mut options = options.owned().await?;
+    options.module_rules.push(ModuleRule::new(
+        RuleCondition::ResourcePathEndsWith(".go".to_string()),
+        vec![ModuleRuleEffect::ModuleType(ModuleType::Custom(
+            ResolvedVc::upcast(GoImportModuleType::new(project).to_resolved().await?),
+        ))],
+    ));
+    Ok(options.cell())
+}
+
 #[turbo_tasks::function]
 pub async fn app_entry_point_to_route(
     app_project: ResolvedVc<AppProject>,
@@ -1383,7 +1406,7 @@ struct GoPackageAlias {
 
 /// Whether Go accepts `element` in an import path, following
 /// `golang.org/x/mod/module.CheckImportPath`.
-fn is_go_import_path_element(element: &str) -> bool {
+pub(crate) fn is_go_import_path_element(element: &str) -> bool {
     let short = element.split('.').next().unwrap_or_default();
     let reserved = short.to_ascii_uppercase();
     !element.is_empty()
@@ -1673,7 +1696,7 @@ async fn go_compiler_issue_source(
 
 /// Emit one issue per diagnostic that points to user code. Return the remaining compiler
 /// output (for example, toolchain errors or diagnostics in generated files) for the caller.
-async fn emit_go_compiler_issues(
+pub(crate) async fn emit_go_compiler_issues(
     project_root: &FileSystemPath,
     module_root: &FileSystemPath,
     message: &RcStr,
@@ -1974,7 +1997,7 @@ fn insert_go_shim<'a>(
 }
 
 /// Session for Go compilation in this project. Framework inputs are translated here.
-async fn go_session(project: ResolvedVc<Project>) -> Result<Vc<GoBuildSession>> {
+pub(crate) async fn go_session(project: ResolvedVc<Project>) -> Result<Vc<GoBuildSession>> {
     let owner = project
         .await?
         .go_sessions
@@ -2792,7 +2815,7 @@ impl Endpoint for GoEndpoint {
                     project,
                     output_assets: OutputAssets::empty().to_resolved().await?,
                     output_paths: self.output_paths().to_resolved().await?,
-                    native_build: build,
+                    native_builds: build.into_iter().collect(),
                     first_load_chunks: None,
                 }
                 .cell(),
@@ -3071,7 +3094,7 @@ impl Endpoint for GoEndpoint {
             project,
             output_assets: Vc::<OutputAssets>::cell(assets).to_resolved().await?,
             output_paths: self.output_paths().to_resolved().await?,
-            native_build: Some(result),
+            native_builds: vec![result],
             first_load_chunks: None,
         }
         .cell())
@@ -3303,6 +3326,15 @@ impl AppEndpoint {
                 )
                 .to_resolved()
                 .await?;
+
+        // The graph is the whole app's under `next build`, and the route's under `next dev`.
+        let native_builds = if *project.next_config().go_imports().await? {
+            collect_go_import_builds(*module_graphs.full)
+                .owned()
+                .await?
+        } else {
+            Vec::new()
+        };
 
         // We only need the client runtime entries for pages not for Route Handlers
         let (
@@ -3976,6 +4008,7 @@ impl AppEndpoint {
                     client_assets,
                     server_dynamic_import_hmr_chunk_list,
                     first_load_chunks,
+                    native_builds,
                 }
             }
         }
@@ -4359,21 +4392,46 @@ impl Endpoint for AppEndpoint {
                 },
             };
 
-            let first_load_chunks = match &*output.await? {
+            let (first_load_chunks, native_builds) = match &*output.await? {
                 AppEndpointOutput::NodeJs {
-                    first_load_chunks, ..
+                    first_load_chunks,
+                    native_builds,
+                    ..
+                } => {
+                    let mut builds = Vec::with_capacity(native_builds.len());
+                    for build in native_builds {
+                        builds.push((*build.await?).clone());
+                    }
+                    (first_load_chunks.clone(), builds)
                 }
-                | AppEndpointOutput::Edge {
+                AppEndpointOutput::Edge {
                     first_load_chunks, ..
-                } => first_load_chunks.clone(),
+                } => (first_load_chunks.clone(), Vec::new()),
+            };
+
+            let mut has_stale_native_build = false;
+            for build in &native_builds {
+                if matches!(build.outcome, GoBuildOutcome::Retry) || !build.is_current().await? {
+                    has_stale_native_build = true;
+                    break;
+                }
+            }
+            let output_assets = if has_stale_native_build {
+                ensure!(
+                    *project.is_watch_enabled().await?,
+                    "Go inputs changed before publication; run the build again"
+                );
+                OutputAssets::empty().to_resolved().await?
+            } else {
+                output_assets.to_resolved().await?
             };
 
             anyhow::Ok(
                 EndpointOutput {
-                    output_assets: output_assets.to_resolved().await?,
+                    output_assets,
                     output_paths: written_endpoint.resolved_cell(),
                     project: project.to_resolved().await?,
-                    native_build: None,
+                    native_builds,
                     first_load_chunks,
                 }
                 .cell(),
@@ -4671,6 +4729,8 @@ enum AppEndpointOutput {
         server_dynamic_import_hmr_chunk_list: Option<ResolvedVc<Box<dyn OutputAsset>>>,
         /// Only set for pages in production builds.
         first_load_chunks: Option<FirstLoadChunks>,
+        /// Go import validation tokens carried to endpoint publication.
+        native_builds: Vec<ResolvedVc<turbopack_go::GoBundleResult>>,
     },
     Edge {
         files: ResolvedVc<OutputAssets>,

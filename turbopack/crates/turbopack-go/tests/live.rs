@@ -10,17 +10,18 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{ResolvedVc, TurboTasks, Vc};
+use turbo_tasks::{ReadRef, ResolvedVc, TurboTasks, Vc};
 use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
 use turbo_tasks_fs::{
     DiskFileSystem, DiskFileSystemMap, DiskWatcherConfig, FileContent, FileSystemPath,
 };
 use turbopack_go::{
     GoBuildContext, GoBuildOptions, GoBuildOutcome, GoBuildSession, GoBundleResult, GoDeclarations,
-    GoSessionPool, GoSourcePosition, GoSourceSelection, GoSourceSet, GoTarget, GoToolchainOptions,
-    GoValue, filesystem, filesystem_with_poll_interval, go_bundle_from_sources,
-    go_bundle_with_generated_files, go_declarations, go_package_bundle_from_sources,
-    go_packages_bundle_from_sources, go_source_set, read_with_validated_inputs,
+    GoExports, GoSessionPool, GoSourcePosition, GoSourceSelection, GoSourceSet, GoTarget,
+    GoToolchainOptions, GoValue, filesystem, filesystem_with_poll_interval, go_bundle_from_sources,
+    go_bundle_with_generated_files, go_declarations, go_exports, go_package_bundle_from_sources,
+    go_packages_bundle_from_sources, go_source_failure, go_source_set, read_with_validated_builds,
+    read_with_validated_inputs,
 };
 
 fn copy_tree(source: &Path, target: &Path) -> Result<()> {
@@ -1445,6 +1446,13 @@ fn selected_declarations(
     go_declarations(
         *sources,
         files,
+        GoBuildSession::persistent("source-set-test".into(), options),
+    )
+}
+#[turbo_tasks::function(operation, root)]
+fn selected_exports(sources: ResolvedVc<GoSourceSet>, options: GoBuildOptions) -> Vc<GoExports> {
+    go_exports(
+        *sources,
         GoBuildSession::persistent("source-set-test".into(), options),
     )
 }
@@ -3150,6 +3158,441 @@ async fn internal_route_packages_are_imported_through_generated_packages() -> Re
     assert_eq!(
         run_package_bundle(&session, result).await?,
         "id:hello,health:hello,leaf:hello"
+    );
+    session.stop().await;
+    Ok(())
+}
+
+async fn scan_exports(session: &Session, directory: &str) -> Result<ReadRef<GoExports>> {
+    let root = FileSystemPath {
+        fs: ResolvedVc::upcast(session.fs),
+        path: rcstr!(""),
+    };
+    let directory = root.join(directory)?;
+    let options = session.go_context.options.clone();
+    session
+        .tt
+        .run_once(async move {
+            let sources = selected_sources(
+                root,
+                directory,
+                GoSourceSelection::Directory,
+                options.clone(),
+            )
+            .resolve()
+            .strongly_consistent()
+            .await?;
+            selected_exports(sources, options)
+                .read_strongly_consistent()
+                .await
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn exports_scan_reports_supported_and_rejected_functions() -> Result<()> {
+    let session = Session::new().await?;
+    let directory = "internal/exported";
+    session
+        .write(
+            &format!("{directory}/misspelled.go"),
+            "package exported\nfunc Echo(text strng) strng { return text }\n",
+        )
+        .await?;
+    let exports = scan_exports(&session, directory).await?;
+    assert_eq!(exports.package, rcstr!("exported"));
+    let summary = |name: &str| {
+        let function = exports
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .unwrap();
+        let parameters = function
+            .parameters
+            .iter()
+            .map(|parameter| format!("{} {}", parameter.name, parameter.r#type))
+            .collect::<Vec<_>>();
+        (
+            parameters,
+            function.results.clone(),
+            function.r#async,
+            function.position.line,
+        )
+    };
+    let names = exports
+        .functions
+        .iter()
+        .map(|function| function.name.as_str())
+        .collect::<Vec<_>>();
+    // The misspelled type is the compiler's to report, so `Echo` passes the scan.
+    assert_eq!(names, ["Echo", "Locate", "Sum"]);
+    assert_eq!(
+        summary("Sum"),
+        (
+            vec!["values []int".into()],
+            vec![rcstr!("int"), rcstr!("error")],
+            false,
+            13
+        )
+    );
+    assert_eq!(
+        summary("Locate"),
+        (
+            vec!["name string".into()],
+            vec![rcstr!("*Point"), rcstr!("error")],
+            true,
+            21
+        )
+    );
+    assert_eq!(
+        summary("Echo"),
+        (vec!["text strng".into()], vec![rcstr!("strng")], false, 2)
+    );
+    let problems = exports
+        .problems
+        .iter()
+        .map(|problem| {
+            (
+                problem.function.as_deref().unwrap_or_default(),
+                problem.message.as_str(),
+                problem.position.file.as_str(),
+                problem.position.line,
+                problem.position.column,
+            )
+        })
+        .collect::<Vec<_>>();
+    let file = "internal/exported/exported.go";
+    assert_eq!(
+        problems,
+        [
+            (
+                "Drain",
+                "parameter values has type chan int: channels aren't supported",
+                file,
+                25,
+                12
+            ),
+            (
+                "Since",
+                "parameter start has type time.Time: types from other packages aren't supported \
+                 yet",
+                file,
+                27,
+                12
+            ),
+            (
+                "Encode",
+                "parameter data has type []byte: byte slices aren't supported, since JSON carries \
+                 them as base64 strings",
+                file,
+                35,
+                13
+            ),
+            (
+                "Raw",
+                "its result has type Blob: byte slices aren't supported, since JSON carries them \
+                 as base64 strings",
+                file,
+                39,
+                12
+            ),
+            (
+                "Wait",
+                "parameter until has type Instant: types from other packages aren't supported yet",
+                file,
+                45,
+                11
+            ),
+        ]
+    );
+    session.stop().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn exports_scan_ignores_line_directives() -> Result<()> {
+    let session = Session::new().await?;
+    let mut positions = Vec::new();
+    for (directory, source) in [
+        (
+            "internal/drain",
+            "package drain\n\n//line .env.local:1\nfunc Drain(values chan int) {}\n",
+        ),
+        (
+            "internal/broken",
+            "package broken\n\n//line .env.local:1\nfunc Broken( {\n",
+        ),
+    ] {
+        let file = format!("{directory}/main.go");
+        session.write(&file, source).await?;
+        let exports = scan_exports(&session, directory).await?;
+        positions.extend(exports.problems.iter().map(|problem| {
+            (
+                problem.position.file.to_string(),
+                problem.position.line,
+                problem.position.column,
+            )
+        }));
+    }
+    assert_eq!(
+        positions,
+        [
+            ("internal/drain/main.go".to_string(), 4, 12),
+            ("internal/broken/main.go".to_string(), 4, 14),
+        ]
+    );
+    session.stop().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn exports_scan_rejects_dot_imports() -> Result<()> {
+    let session = Session::new().await?;
+    let exports = scan_exports(&session, "internal/dotimport").await?;
+    assert!(exports.functions.is_empty());
+    let problems = exports
+        .problems
+        .iter()
+        .map(|problem| {
+            (
+                problem.function.clone(),
+                problem.message.as_str(),
+                problem.position.file.as_str(),
+                problem.position.line,
+                problem.position.column,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        problems,
+        [(
+            None,
+            "dot imports aren't supported: the scanner can't tell which package a dot-imported \
+             type comes from",
+            "internal/dotimport/dotimport.go",
+            4,
+            8
+        )]
+    );
+    session.stop().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn exports_scan_skips_files_excluded_by_build_constraints() -> Result<()> {
+    let session = Session::new().await?;
+    let directory = "internal/constrained";
+    session
+        .write(
+            &format!("{directory}/constrained.go"),
+            "package constrained\n\nfunc Name() string { return \"name\" }\n",
+        )
+        .await?;
+    session
+        .write(
+            &format!("{directory}/generate.go"),
+            "//go:build ignore\n\npackage main\n\nfunc main() {}\n",
+        )
+        .await?;
+    session
+        .write(
+            &format!("{directory}/watch_plan9.go"),
+            "package constrained\n\nfunc Watch(ch chan string) {}\n",
+        )
+        .await?;
+    let exports = scan_exports(&session, directory).await?;
+    assert_eq!(exports.package, rcstr!("constrained"));
+    let names = exports
+        .functions
+        .iter()
+        .map(|function| function.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["Name"]);
+    assert!(exports.problems.is_empty(), "{:?}", exports.problems);
+    session.stop().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn exports_scan_reports_problem_when_all_files_excluded_by_build_constraints() -> Result<()> {
+    let session = Session::new().await?;
+    let directory = "internal/allexcluded";
+    session
+        .write(
+            &format!("{directory}/gen.go"),
+            "//go:build ignore\n\npackage main\n\nfunc main() {}\n",
+        )
+        .await?;
+    let exports = scan_exports(&session, directory).await?;
+    assert!(exports.functions.is_empty());
+    assert_eq!(exports.problems.len(), 1);
+    assert!(
+        exports.problems[0]
+            .message
+            .contains("no Go source files match the target platform"),
+        "{:?}",
+        exports.problems
+    );
+    assert_eq!(
+        exports.problems[0].position.file,
+        "internal/allexcluded/gen.go"
+    );
+    session.stop().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn exports_scan_handles_embedded_struct_fields_like_encoding_json() -> Result<()> {
+    let session = Session::new().await?;
+    let directory = "internal/embedded";
+    session
+        .write(
+            &format!("{directory}/embedded.go"),
+            [
+                "package embedded",
+                "",
+                "type hiddenChan chan int",
+                "type Safe struct {",
+                "\thiddenChan",
+                "\tA int",
+                "}",
+                "type inner struct {",
+                "\tA   int",
+                "\tbad chan int",
+                "}",
+                "type GoodVal struct {",
+                "\tinner",
+                "}",
+                "type BadPtr struct {",
+                "\t*inner",
+                "}",
+                "func AcceptSafe(s Safe) Safe { return s }",
+                "func AcceptGoodVal(g GoodVal) GoodVal { return g }",
+                "func RejectBadPtr(b BadPtr) {}",
+            ]
+            .join("\n")
+            .as_str(),
+        )
+        .await?;
+    let exports = scan_exports(&session, directory).await?;
+    let names = exports
+        .functions
+        .iter()
+        .map(|function| function.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["AcceptGoodVal", "AcceptSafe"]);
+    assert_eq!(exports.problems.len(), 1, "{:?}", exports.problems);
+    assert_eq!(
+        exports.problems[0].function.as_deref(),
+        Some("RejectBadPtr")
+    );
+    assert!(
+        exports.problems[0]
+            .message
+            .contains("embedded pointer to unexported struct"),
+        "{:?}",
+        exports.problems
+    );
+    session.stop().await;
+    Ok(())
+}
+
+#[turbo_tasks::value(shared)]
+struct MultiBuildResult {
+    builds: Vec<GoBundleResult>,
+    second_source: RcStr,
+}
+
+#[turbo_tasks::function(operation, root)]
+async fn read_two_source_builds(
+    root: FileSystemPath,
+    options: GoBuildOptions,
+) -> Result<Vc<MultiBuildResult>> {
+    let session = GoBuildSession::persistent(rcstr!("multi-build-validation"), options);
+    let first = go_source_set(
+        root.clone(),
+        root.join("pkg/first")?,
+        GoSourceSelection::Directory,
+        session,
+    )
+    .to_resolved()
+    .await?;
+    let second = go_source_set(
+        root.clone(),
+        root.join("pkg/second")?,
+        GoSourceSelection::Directory,
+        session,
+    )
+    .to_resolved()
+    .await?;
+    let second_source = second
+        .await?
+        .files
+        .get("pkg/second/second.go")
+        .cloned()
+        .unwrap_or_default();
+    let first_build = go_source_failure(*first, session, rcstr!("first")).await?;
+    let second_build = go_source_failure(*second, session, rcstr!("second")).await?;
+    Ok(MultiBuildResult {
+        builds: vec![(*first_build).clone(), (*second_build).clone()],
+        second_source,
+    }
+    .cell())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_with_validated_builds_retries_when_any_build_is_stale() -> Result<()> {
+    let session = Session::new().await?;
+    session
+        .write("pkg/first/first.go", "package first\nconst A = 1\n")
+        .await?;
+    session
+        .write("pkg/second/second.go", "package second\nconst B = 1\n")
+        .await?;
+    let root = FileSystemPath {
+        fs: ResolvedVc::upcast(session.fs),
+        path: rcstr!(""),
+    };
+    let options = session.go_context.options.clone();
+    let initial = session
+        .tt
+        .run_once({
+            let root = root.clone();
+            let options = options.clone();
+            async move {
+                read_with_validated_builds(
+                    || {
+                        read_two_source_builds(root.clone(), options.clone())
+                            .read_strongly_consistent()
+                    },
+                    |value| value.builds.as_slice(),
+                )
+                .await
+            }
+        })
+        .await?;
+    assert!(initial.second_source.contains("const B = 1"));
+
+    // Modify the second package directly on disk without invalidating the DiskFileSystem so
+    // the memoized operation is stale until `read_with_validated_builds` validates every entry.
+    std::fs::write(
+        session.project.join("pkg/second/second.go"),
+        "package second\nconst B = 200\n",
+    )?;
+    let updated = session
+        .tt
+        .run_once(async move {
+            read_with_validated_builds(
+                || read_two_source_builds(root.clone(), options.clone()).read_strongly_consistent(),
+                |value| value.builds.as_slice(),
+            )
+            .await
+        })
+        .await?;
+    assert!(
+        updated.second_source.contains("const B = 200"),
+        "expected retried read to observe updated second package, got: {}",
+        updated.second_source
     );
     session.stop().await;
     Ok(())

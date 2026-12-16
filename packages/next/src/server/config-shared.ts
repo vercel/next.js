@@ -526,6 +526,8 @@ export interface DeprecatedConfig {
 export interface ExperimentalConfig {
   /** Enable native Go route handlers and proxies. Requires Turbopack. */
   goRoutes?: boolean
+  /** Enable importing Go packages from App Router Node.js server code. Requires Turbopack. */
+  goImports?: boolean
   /**
    * Nudge coding agents about security upgrades, stable releases, or Future Defaults.
    * `next dev` manages upgrade instructions in AGENTS.md using this policy.
@@ -2750,6 +2752,7 @@ export interface NextConfigRuntime {
   experimental: Pick<
     NextConfigComplete['experimental'],
     | 'goRoutes'
+    | 'goImports'
     | 'taint'
     | 'agentFeedback'
     | 'serverActions'
@@ -2877,6 +2880,7 @@ export function getNextConfigRuntime(
     externalBrowserRuntime: ex.externalBrowserRuntime,
 
     goRoutes: ex.goRoutes,
+    goImports: ex.goImports,
     trustHostHeader: ex.trustHostHeader,
     isExperimentalCompile: ex.isExperimentalCompile,
   } satisfies Requiredish<NextConfigRuntime['experimental']>

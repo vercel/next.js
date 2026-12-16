@@ -59,6 +59,7 @@
     "types/global.d.ts",
     "types/compiled.d.ts",
     "image-types/global.d.ts",
+    "go-types/global.d.ts",
     "navigation-types/navigation.d.ts",
     "navigation-types/compat/navigation.d.ts",
     "font",

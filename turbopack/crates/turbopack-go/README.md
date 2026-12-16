@@ -89,6 +89,10 @@ Session owners must cancel compilation and stop module-cache watchers at shutdow
 `GoBuildSession::new` remains available for transient consumers. The application
 integration lives outside this crate.
 
+### Shared libraries
+
+`go_shared_library_from_sources(sources, session, import_path, main_module, main)` compiles a package into a C shared library (`-buildmode=c-shared`, `CGO_ENABLED=1`) via a generated `main` module joined to the application's module by a temporary `go.work` (see [src/shared_library.rs](src/shared_library.rs)), because cgo requires the package directory on disk. The project needs a `go.mod` without a `go.work`, and application packages themselves cannot use cgo. Discovery, compilation, and validation share the executable pipeline via `GoBuildKind`, returning a non-executable library.
+
 ## Source analysis and managed sessions
 
 `go_source_set(boundary, directory, selection, session)` returns a tracked source set.
@@ -112,6 +116,8 @@ available while allowing the compiler to emit its usual diagnostics. `selected_f
 and `selected_packages` cover only the files Go's package file selection includes for the
 session's GOOS, GOARCH and build tags with cgo disabled, for consumers that compile the
 sources as an importable package.
+
+`go_exports(sources, host_session)` type-checks a package's own sources with `go/types` (using target GOOS/GOARCH/tags and cgo enabled) and lists exported functions with JSON-compatible signatures plus problems at physical source positions. Imports are resolved as empty packages so external types (`pkg.T`) and dot imports are reported as problems while unresolved local identifiers are left to the Go compiler; a leading `context.Context` marks the function async and is omitted from parameters. Like `go_declarations`, it runs as a cached host tool (`GoHostTool` in [src/analysis.rs](src/analysis.rs)).
 
 Resolve `go_source_set(...).to_resolved().await?` once to capture an immutable source
 generation. Share that resolved handle with declaration analysis and
