@@ -15,8 +15,8 @@ const baseFlags = [
   ...(process.env.NEXT_RSPACK ? ['--rspack'] : []),
 ]
 
-// Does not type-check, so it would fail `next build` if it were included.
-const SCRATCH_SOURCE = 'export const value: number = "@/not-a-number"\n'
+// Valid code: kept entries become part of the project and are type-checked.
+const SCRATCH_SOURCE = 'export const value: string = "@/scratch"\n'
 
 async function createScratchEntries(app: string) {
   await mkdir(join(app, 'tmp'), { recursive: true })
@@ -31,7 +31,7 @@ describe('create-next-app in a non-empty directory', () => {
     nextTgzFilename = resolveNextTgzFilename()
   })
 
-  it('preserves unrelated entries and keeps them out of the project', async () => {
+  it('keeps unrelated entries as part of the project', async () => {
     await useTempDir(async (cwd) => {
       const projectName = 'unrelated-entries'
       const app = join(cwd, projectName)
@@ -58,16 +58,14 @@ describe('create-next-app in a non-empty directory', () => {
       )
       expect(await readFile(join(app, 'notes.md'), 'utf8')).toBe('# notes\n')
 
+      // The generated configs are the plain template's: nothing is excluded.
       const tsconfig = JSON.parse(
         await readFile(join(app, 'tsconfig.json'), 'utf8')
       )
-      expect(tsconfig.exclude).toEqual(
-        expect.arrayContaining(['node_modules', 'tmp', 'notes.md'])
-      )
+      expect(tsconfig.exclude).toEqual(['node_modules'])
 
       const gitignore = await readFile(join(app, '.gitignore'), 'utf8')
-      expect(gitignore).toMatch(/^\/tmp$/m)
-      expect(gitignore).toMatch(/^\/notes\.md$/m)
+      expect(gitignore).not.toMatch(/tmp|notes/)
 
       const tscConfig = await execa(
         'node',
@@ -76,27 +74,22 @@ describe('create-next-app in a non-empty directory', () => {
       )
       const files: string[] = JSON.parse(tscConfig.stdout).files
       expect(files).toContain('./app/page.tsx')
-      expect(files).not.toContain('./tmp/scratch.ts')
+      expect(files).toContain('./tmp/scratch.ts')
 
       const eslint = ['node_modules/eslint/bin/eslint.js', '--print-config']
-      const ignored = await execa('node', [...eslint, 'tmp/scratch.ts'], {
+      const linted = await execa('node', [...eslint, 'tmp/scratch.ts'], {
         cwd: app,
       })
-      expect(ignored.stdout).toBe('undefined')
-      const included = await execa('node', [...eslint, 'app/page.tsx'], {
-        cwd: app,
-      })
-      expect(JSON.parse(included.stdout).rules).toBeDefined()
+      expect(JSON.parse(linted.stdout).rules).toBeDefined()
 
       if (existsSync(join(app, '.git'))) {
         const { stdout } = await execa('git', ['ls-files'], { cwd: app })
         expect(stdout).toContain('app/page.tsx')
-        expect(stdout).not.toContain('tmp/')
-        expect(stdout).not.toContain('notes.md')
+        expect(stdout).toContain('tmp/scratch.ts')
+        expect(stdout).toContain('notes.md')
       }
 
-      // `next build` type-checks the project; the broken scratch file must
-      // not be part of it.
+      // `next build` type-checks the project, including the kept file.
       await tryNextDev({ cwd, projectName })
     })
   })
@@ -132,12 +125,10 @@ describe('create-next-app in a non-empty directory', () => {
       const jsconfig = JSON.parse(
         await readFile(join(app, 'jsconfig.json'), 'utf8')
       )
-      expect(jsconfig.exclude).toEqual(
-        expect.arrayContaining(['tmp', 'notes.md'])
-      )
-      expect(await readFile(join(app, 'eslint.config.mjs'), 'utf8')).toContain(
-        '"tmp/**"'
-      )
+      expect(jsconfig.exclude).toBeUndefined()
+      expect(
+        await readFile(join(app, 'eslint.config.mjs'), 'utf8')
+      ).not.toContain('tmp')
     })
   })
 
@@ -430,13 +421,18 @@ describe('create-next-app in a non-empty directory', () => {
     })
   })
 
-  it('excludes entries with glob characters in their names literally', async () => {
+  it.each([
+    '[draft] (old)! $& $1 $`',
+    // Windows can't create these names.
+    ...(process.platform === 'win32'
+      ? []
+      : ['notes*', 'back\\slash', 'new\nline']),
+  ])('keeps an entry named %j', async (entryName) => {
     await useTempDir(async (cwd) => {
-      const projectName = 'glob-names'
+      const projectName = 'special-names'
       const app = join(cwd, projectName)
-      const weird = '[draft] (old)! $& $1 $`'
-      await mkdir(join(app, weird), { recursive: true })
-      await writeFile(join(app, weird, 'scratch.ts'), SCRATCH_SOURCE)
+      await mkdir(join(app, entryName), { recursive: true })
+      await writeFile(join(app, entryName, 'scratch.ts'), SCRATCH_SOURCE)
 
       const { exitCode } = await run(
         [
@@ -446,79 +442,22 @@ describe('create-next-app in a non-empty directory', () => {
           '--eslint',
           '--no-src-dir',
           '--no-import-alias',
-          '--use-npm',
+          '--skip-install',
+          '--disable-git',
           ...baseFlags,
         ],
         nextTgzFilename,
         { cwd }
       )
       expect(exitCode).toBe(0)
-
-      const tscConfig = await execa(
-        'node',
-        ['node_modules/typescript/bin/tsc', '--showConfig'],
-        { cwd: app }
+      expect(await readFile(join(app, entryName, 'scratch.ts'), 'utf8')).toBe(
+        SCRATCH_SOURCE
       )
-      const files: string[] = JSON.parse(tscConfig.stdout).files
-      expect(files).toContain('./app/page.tsx')
-      expect(files.some((file) => file.includes('scratch.ts'))).toBe(false)
-
-      const eslint = ['node_modules/eslint/bin/eslint.js', '--print-config']
-      const ignored = await execa('node', [...eslint, `${weird}/scratch.ts`], {
-        cwd: app,
-      })
-      expect(ignored.stdout).toBe('undefined')
-
-      await execa('git', ['init', '-q'], { cwd: app, reject: false })
-      const checkIgnore = await execa(
-        'git',
-        ['check-ignore', '-q', `${weird}/scratch.ts`],
-        { cwd: app, reject: false }
-      )
-      expect(checkIgnore.exitCode).toBe(0)
-      // An unescaped `[draft] (old)!` pattern would also match this path.
-      const notIgnored = await execa(
-        'git',
-        ['check-ignore', '-q', 'r (old)!/x'],
-        { cwd: app, reject: false }
-      )
-      expect(notIgnored.exitCode).toBe(1)
+      expect(
+        JSON.parse(await readFile(join(app, 'tsconfig.json'), 'utf8')).exclude
+      ).toEqual(['node_modules'])
     })
   })
-
-  // Windows can't create these names.
-  if (process.platform !== 'win32') {
-    it.each(['notes*', 'back\\slash', 'new\nline'])(
-      'refuses %j, which cannot be excluded literally',
-      async (entryName) => {
-        await useTempDir(async (cwd) => {
-          const projectName = 'unexcludable-name'
-          const app = join(cwd, projectName)
-          await mkdir(join(app, entryName), { recursive: true })
-
-          const res = await run(
-            [
-              projectName,
-              '--ts',
-              '--app',
-              '--no-src-dir',
-              '--no-linter',
-              '--no-import-alias',
-              '--skip-install',
-              '--disable-git',
-              ...baseFlags,
-            ],
-            nextTgzFilename,
-            { cwd, reject: false }
-          )
-          expect(res.exitCode).toBe(1)
-          expect(res.stdout).toContain(`  ${entryName}/\n`)
-          expect(res.stdout).toMatch(/cannot be excluded/)
-          expect(existsSync(join(app, 'package.json'))).toBe(false)
-        })
-      }
-    )
-  }
 
   // Package managers and Next.js load these automatically and they can run
   // code (e.g. `yarnPath`, `.pnpmfile.cjs`, `NODE_OPTIONS`), so they must not

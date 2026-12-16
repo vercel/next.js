@@ -129,7 +129,7 @@ You can create the app in a directory that already has files, for example the cu
 - alternatives that Next.js or the selected tools would also load, such as `src/` (Next.js also looks for routes there), `pages/` next to `app/`, `next.config.js`, `postcss.config.js`, `.babelrc`, `middleware.ts`, or an `.eslintrc` file when ESLint is selected, and
 - configuration that package managers or Next.js load automatically, such as `.npmrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `bunfig.toml` and `.env` files.
 
-Other existing entries, such as a `tmp/` directory, are left untouched. They are added to the `exclude` list in `tsconfig.json` (or `jsconfig.json`), to the ignores in the generated ESLint config, and to `.gitignore`, so they aren't type-checked, linted or committed. To make one of them part of the app, remove it from those files.
+Other existing entries, such as a `tmp/` directory, are left untouched and become part of the project: they are type-checked, linted and included in the initial commit like any other file. If one of them contains code that doesn't type-check or shouldn't be committed, move it out of the directory or add it to `exclude` in `tsconfig.json` and to `.gitignore` yourself.
 
 When you use `--example`, the directory must be empty (apart from files such as `.git`), because the example's files are only known after it is downloaded.
 
