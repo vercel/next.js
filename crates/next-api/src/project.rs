@@ -11,8 +11,9 @@ use bincode::{Decode, Encode};
 use indexmap::map::Entry;
 use next_core::{
     app_structure::find_app_dir,
-    emit_assets, get_edge_chunking_context, get_edge_chunking_context_with_client_assets,
-    get_edge_compile_time_info, get_edge_resolve_options_context,
+    client_emitted_files_location, emit_assets, get_edge_chunking_context,
+    get_edge_chunking_context_with_client_assets, get_edge_compile_time_info,
+    get_edge_resolve_options_context,
     instrumentation::instrumentation_files,
     middleware::middleware_files,
     mode::NextMode,
@@ -44,6 +45,7 @@ use next_core::{
     parse_segment_config_from_source,
     route_discovery::{DevelopmentDiscovery, OptionDevelopmentDiscovery},
     segment_config::{NextSegmentConfig, ParseSegmentMode},
+    server_emitted_files_location,
     util::{NextRuntime, OptionEnvMap},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -81,6 +83,7 @@ use turbopack_core::{
     },
     compile_time_info::CompileTimeInfo,
     context::AssetContext,
+    emitted_output::EmittedFilesLocation,
     environment::NodeJsVersion,
     file_source::FileSource,
     ident::Layer,
@@ -1567,6 +1570,28 @@ impl Project {
     }
 
     #[turbo_tasks::function]
+    pub(super) async fn client_emitted_files_location(
+        self: Vc<Self>,
+    ) -> Result<Vc<EmittedFilesLocation>> {
+        Ok(client_emitted_files_location(
+            self.client_relative_path().owned().await?,
+        ))
+    }
+
+    #[turbo_tasks::function]
+    pub(super) async fn server_emitted_files_location(
+        self: Vc<Self>,
+        next_runtime: NextRuntime,
+    ) -> Result<Vc<EmittedFilesLocation>> {
+        Ok(server_emitted_files_location(
+            self.node_root().owned().await?,
+            self.client_relative_path().owned().await?,
+            next_runtime,
+            self.next_mode(),
+        ))
+    }
+
+    #[turbo_tasks::function]
     pub(super) async fn execution_context(self: Vc<Self>) -> Result<Vc<ExecutionContext>> {
         let node_root = self.node_root().owned().await?;
         let next_mode = self.next_mode().await?;
@@ -2027,6 +2052,7 @@ impl Project {
                 self.next_config(),
                 self.encryption_key(),
                 self.client_source_map_generation_options(),
+                self.client_emitted_files_location(),
             ),
             get_client_resolve_options_context(
                 self.project_path().owned().await?,
@@ -2560,6 +2586,7 @@ impl Project {
                 // There is no NFT on edge
                 false,
                 self.server_source_map_generation_options(),
+                self.server_emitted_files_location(NextRuntime::Edge),
             ),
             get_edge_resolve_options_context(
                 self.project_path().owned().await?,
@@ -2625,6 +2652,7 @@ impl Project {
                 self.client_compile_time_info().environment(),
                 *self.should_trace().await?,
                 self.server_source_map_generation_options(),
+                self.server_emitted_files_location(NextRuntime::NodeJs),
             ),
             get_server_resolve_options_context(
                 self.project_path().owned().await?,
@@ -2761,6 +2789,7 @@ impl Project {
                 self.client_compile_time_info().environment(),
                 *self.should_trace().await?,
                 self.server_source_map_generation_options(),
+                self.server_emitted_files_location(NextRuntime::NodeJs),
             ),
             get_server_resolve_options_context(
                 self.project_path().owned().await?,
@@ -2826,6 +2855,7 @@ impl Project {
                 // There is no NFT on edge
                 false,
                 self.server_source_map_generation_options(),
+                self.server_emitted_files_location(NextRuntime::Edge),
             ),
             get_edge_resolve_options_context(
                 self.project_path().owned().await?,

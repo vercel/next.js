@@ -411,6 +411,7 @@ impl PagesProject {
             self.project().next_config(),
             self.project().encryption_key(),
             self.project().client_source_map_generation_options(),
+            self.project().client_emitted_files_location(),
         ))
     }
 
@@ -500,6 +501,8 @@ impl PagesProject {
             self.project().client_compile_time_info().environment(),
             *self.project().should_trace().await?,
             self.project().server_source_map_generation_options(),
+            self.project()
+                .server_emitted_files_location(NextRuntime::NodeJs),
         ))
     }
 
@@ -520,6 +523,8 @@ impl PagesProject {
             // There is no NFT on edge,
             false,
             self.project().server_source_map_generation_options(),
+            self.project()
+                .server_emitted_files_location(NextRuntime::Edge),
         ))
     }
 
@@ -539,6 +544,8 @@ impl PagesProject {
             self.project().client_compile_time_info().environment(),
             *self.project().should_trace().await?,
             self.project().server_source_map_generation_options(),
+            self.project()
+                .server_emitted_files_location(NextRuntime::NodeJs),
         ))
     }
 
@@ -559,6 +566,8 @@ impl PagesProject {
             // There is no NFT on edge
             false,
             self.project().server_source_map_generation_options(),
+            self.project()
+                .server_emitted_files_location(NextRuntime::Edge),
         ))
     }
 
