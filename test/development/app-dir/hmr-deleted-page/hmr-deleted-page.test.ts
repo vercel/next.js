@@ -25,7 +25,9 @@ describe('hmr-deleted-page', () => {
     await waitForHydration(browser)
 
     await waitForNoRedbox(browser)
-    expect(await browser.elementByCss('h1').text()).toBe('404')
+    expect(await browser.elementByCss('h1').text()).toBe(
+      'This page wasn’t found.'
+    )
   })
 
   it('should discard manifests for deleted pages', async () => {

@@ -183,7 +183,7 @@ export function registerFetchLoggingTests({
 
         const browser = await next.browser('/link')
         await browser.elementByCss('a#foo').click()
-        await browser.waitForElementByCss('h2')
+        await browser.waitForElementByCss('main[data-next-error] h1')
         const logs = stripAnsi(next.cliOutput.slice(outputIndex))
         expect(logs).not.toContain('/_next/static')
         expect(logs).not.toContain('?_rsc')
