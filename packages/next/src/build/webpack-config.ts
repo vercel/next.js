@@ -302,6 +302,8 @@ export const getCacheDirectories = process.env.NEXT_RSPACK
       return new Set(
         configs
           .map((cfg) => {
+            // TODO(as-any): pre-existing cast, not yet reviewed
+            // eslint-disable-next-line @next/internal/no-as-any
             const cache = cfg.cache as any
             if (typeof cache === 'object' && cache.type === 'persistent') {
               return cache.storage.directory
@@ -558,9 +560,8 @@ export default async function getBaseWebpackConfig(
           emitDecoratorMetadata: Boolean(
             jsConfig?.compilerOptions?.emitDecoratorMetadata
           ),
-          regeneratorRuntimePath: require.resolve(
-            'next/dist/compiled/regenerator-runtime'
-          ),
+          regeneratorRuntimePath:
+            require.resolve('next/dist/compiled/regenerator-runtime'),
 
           ...extraOptions,
         },
@@ -981,6 +982,8 @@ export default async function getBaseWebpackConfig(
           // If esmExternals is not same as default value, it represents customized usage
           ['esmExternals', config.experimental.esmExternals !== true],
           SWCBinaryTarget,
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
         ].filter<[Feature, boolean]>(Boolean as any)
       )
     )
@@ -1607,6 +1610,8 @@ export default async function getBaseWebpackConfig(
                 resolve: {
                   fullySpecified: false,
                 },
+                // TODO(as-any): pre-existing cast, not yet reviewed
+                // eslint-disable-next-line @next/internal/no-as-any
               } as any,
             ]
           : []),
@@ -1860,69 +1865,44 @@ export default async function getBaseWebpackConfig(
                             setImmediate: false,
                           }
                         : {
-                            assert: require.resolve(
-                              'next/dist/compiled/assert'
-                            ),
-                            buffer: require.resolve(
-                              'next/dist/compiled/buffer'
-                            ),
-                            constants: require.resolve(
-                              'next/dist/compiled/constants-browserify'
-                            ),
-                            crypto: require.resolve(
-                              'next/dist/compiled/crypto-browserify'
-                            ),
-                            domain: require.resolve(
-                              'next/dist/compiled/domain-browser'
-                            ),
-                            http: require.resolve(
-                              'next/dist/compiled/stream-http'
-                            ),
-                            https: require.resolve(
-                              'next/dist/compiled/https-browserify'
-                            ),
-                            os: require.resolve(
-                              'next/dist/compiled/os-browserify'
-                            ),
-                            path: require.resolve(
-                              'next/dist/compiled/path-browserify'
-                            ),
-                            punycode: require.resolve(
-                              'next/dist/compiled/punycode'
-                            ),
+                            assert:
+                              require.resolve('next/dist/compiled/assert'),
+                            buffer:
+                              require.resolve('next/dist/compiled/buffer'),
+                            constants:
+                              require.resolve('next/dist/compiled/constants-browserify'),
+                            crypto:
+                              require.resolve('next/dist/compiled/crypto-browserify'),
+                            domain:
+                              require.resolve('next/dist/compiled/domain-browser'),
+                            http: require.resolve('next/dist/compiled/stream-http'),
+                            https:
+                              require.resolve('next/dist/compiled/https-browserify'),
+                            os: require.resolve('next/dist/compiled/os-browserify'),
+                            path: require.resolve('next/dist/compiled/path-browserify'),
+                            punycode:
+                              require.resolve('next/dist/compiled/punycode'),
                             process: require.resolve('./polyfills/process'),
                             // Handled in separate alias
-                            querystring: require.resolve(
-                              'next/dist/compiled/querystring-es3'
-                            ),
-                            stream: require.resolve(
-                              'next/dist/compiled/stream-browserify'
-                            ),
-                            string_decoder: require.resolve(
-                              'next/dist/compiled/string_decoder'
-                            ),
+                            querystring:
+                              require.resolve('next/dist/compiled/querystring-es3'),
+                            stream:
+                              require.resolve('next/dist/compiled/stream-browserify'),
+                            string_decoder:
+                              require.resolve('next/dist/compiled/string_decoder'),
                             sys: require.resolve('next/dist/compiled/util'),
-                            timers: require.resolve(
-                              'next/dist/compiled/timers-browserify'
-                            ),
-                            tty: require.resolve(
-                              'next/dist/compiled/tty-browserify'
-                            ),
+                            timers:
+                              require.resolve('next/dist/compiled/timers-browserify'),
+                            tty: require.resolve('next/dist/compiled/tty-browserify'),
                             // Handled in separate alias
                             // url: require.resolve('url'),
                             util: require.resolve('next/dist/compiled/util'),
-                            vm: require.resolve(
-                              'next/dist/compiled/vm-browserify'
-                            ),
-                            zlib: require.resolve(
-                              'next/dist/compiled/browserify-zlib'
-                            ),
-                            events: require.resolve(
-                              'next/dist/compiled/events'
-                            ),
-                            setImmediate: require.resolve(
-                              'next/dist/compiled/setimmediate'
-                            ),
+                            vm: require.resolve('next/dist/compiled/vm-browserify'),
+                            zlib: require.resolve('next/dist/compiled/browserify-zlib'),
+                            events:
+                              require.resolve('next/dist/compiled/events'),
+                            setImmediate:
+                              require.resolve('next/dist/compiled/setimmediate'),
                           },
                   },
                 },
@@ -2064,7 +2044,7 @@ export default async function getBaseWebpackConfig(
       dev &&
         isClient &&
         (isRspack
-          ? // eslint-disable-next-line
+          ? // eslint-disable-next-line @next/internal/typechecked-require
             new (require('next/dist/compiled/@next/react-refresh-utils/dist/ReactRefreshRspackPlugin').default)()
           : new ReactRefreshWebpackPlugin(webpack)),
       // Makes sure `Buffer` and `process` are polyfilled in client and flight bundles (same behavior as webpack 4)
@@ -2208,9 +2188,8 @@ export default async function getBaseWebpackConfig(
           // `needsExperimentalReact`. Keep it small and independent of the
           // framework bundle so it can reveal streamed Suspense boundaries
           // before the framework loads or hydration begins.
-          filePath: require.resolve(
-            '../compiled/react-dom-experimental/unstable_server-external-runtime'
-          ),
+          filePath:
+            require.resolve('../compiled/react-dom-experimental/unstable_server-external-runtime'),
           cacheKey: process.env.__NEXT_VERSION as string,
           name: `static/chunks/${CLIENT_STATIC_FILES_RUNTIME_EXTERNAL_BROWSER_RUNTIME}${
             dev ? '' : '-[hash]'
@@ -2290,6 +2269,8 @@ export default async function getBaseWebpackConfig(
           dir,
           defaultOverrides,
         }),
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
     ].filter(Boolean as any as ExcludesFalse),
   }
 
@@ -2517,6 +2498,8 @@ export default async function getBaseWebpackConfig(
         directory: path.join(distDir, 'cache', 'rspack', rspackCacheKey),
       },
       version: `${__dirname}|${process.env.__NEXT_VERSION}|${configVars}|${rspackCacheKey}`,
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
     } as any
   }
 
@@ -2596,6 +2579,8 @@ export default async function getBaseWebpackConfig(
     assetPrefix: config.assetPrefix || '',
     sassOptions: config.sassOptions,
     productionBrowserSourceMaps: config.productionBrowserSourceMaps,
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     future: (config as any).future,
     experimental: config.experimental,
     disableStaticImages: config.images.disableStaticImages,
@@ -2677,6 +2662,8 @@ export default async function getBaseWebpackConfig(
       webpack5Config.experiments.lazyCompilation.entries = false
     }
 
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     if (typeof (webpackConfig as any).then === 'function') {
       console.warn(
         '> Promise returned in next config. https://nextjs.org/docs/messages/promise-in-next-config'
@@ -2794,7 +2781,11 @@ export default async function getBaseWebpackConfig(
   }
 
   // Backwards compat with webpack-dev-middleware options object
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   if (typeof (config as any).webpackDevMiddleware === 'function') {
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     const options = (config as any).webpackDevMiddleware({
       watchOptions: webpackConfig.watchOptions,
     })
@@ -2865,6 +2856,8 @@ export default async function getBaseWebpackConfig(
         if (!r || typeof r !== 'object') return
         if (Array.isArray(r.oneOf)) {
           r.oneOf = r.oneOf.filter(
+            // TODO(as-any): pre-existing cast, not yet reviewed
+            // eslint-disable-next-line @next/internal/no-as-any
             (o) => (o as any)[Symbol.for('__next_css_remove')] !== true
           )
         }
@@ -2873,6 +2866,8 @@ export default async function getBaseWebpackConfig(
     if (webpackConfig.plugins?.length) {
       // Disable CSS Extraction Plugin
       webpackConfig.plugins = webpackConfig.plugins.filter(
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         (p) => (p as any).__next_css_remove !== true
       )
     }
@@ -2880,6 +2875,8 @@ export default async function getBaseWebpackConfig(
       // Disable CSS Minifier
       webpackConfig.optimization.minimizer =
         webpackConfig.optimization.minimizer.filter(
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
           (e) => (e as any).__next_css_remove !== true
         )
     }

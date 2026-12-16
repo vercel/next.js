@@ -1,3 +1,9 @@
+//! Collectible resource tracking updates.
+//!
+//! [`UpdateCollectibleOperation`] updates the reference count of a collectible resource
+//! emitted by a task and propagates the change through the aggregation tree so that
+//! collectible readers can observe the updated counts.
+
 use std::cmp::min;
 
 use smallvec::{SmallVec, smallvec};
@@ -8,7 +14,7 @@ use crate::{
         TaskDataCategory,
         operation::{
             AggregatedDataUpdate, AggregationUpdateJob, AggregationUpdateQueue,
-            CollectiblesUpdateVec, ExecuteContext,
+            CollectiblesUpdateVec, ExecuteContext, stage_outgoing_collectibles,
         },
         storage_schema::TaskStorageAccessors,
     },
@@ -16,6 +22,7 @@ use crate::{
     utils::swap_retain,
 };
 
+/// Updates a collectible's reference count on a task and propagates through aggregation.
 pub struct UpdateCollectibleOperation;
 
 impl UpdateCollectibleOperation {
@@ -38,7 +45,7 @@ impl UpdateCollectibleOperation {
         if collectibles.iter().any(|&(_, count)| count < 0)
             && task
                 .get_persistent_task_type()
-                .is_some_and(|t| !t.native_fn.is_root)
+                .is_some_and(|t| !t.native_fn().is_root)
         {
             drop(task);
             panic!(
@@ -92,10 +99,9 @@ impl UpdateCollectibleOperation {
             }
         }
         if !collectibles.is_empty() {
-            queue.extend(AggregationUpdateJob::data_update(
-                &mut task,
-                AggregatedDataUpdate::new().collectibles_update(collectibles),
-            ));
+            let mut update = AggregatedDataUpdate::new().collectibles_update(collectibles);
+            stage_outgoing_collectibles(&mut task, &mut update);
+            queue.extend(AggregationUpdateJob::data_update(&mut task, update));
         }
 
         drop(task);

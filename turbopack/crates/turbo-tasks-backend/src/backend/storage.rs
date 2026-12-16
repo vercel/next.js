@@ -1,3 +1,11 @@
+//! In-memory task storage with snapshot support.
+//!
+//! [`Storage`] is a concurrent map from [`TaskId`] to [`TaskStorage`]. Mutations of persisted data
+//! set the task's `meta_modified` / `data_modified` flags. A snapshot captures the modified tasks
+//! and marks them as pending. When a pending task is modified again before it is persisted, a
+//! copy-on-write snapshot of its captured state is stored, so the persistence layer serializes a
+//! consistent view while mutations continue.
+
 use std::{
     cell::Cell,
     fmt::{Display, Formatter},
@@ -10,11 +18,12 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use dashmap::try_result::TryResult;
 use hashbrown::hash_table;
 use thread_local::ThreadLocal;
 use tracing::span::Id;
 use turbo_bincode::{TurboBincodeBuffer, new_turbo_bincode_decoder, new_turbo_bincode_encoder};
-use turbo_tasks::{FxDashMap, TaskId, backend::CachedTaskTypeArc, event::Event, parallel};
+use turbo_tasks::{FxDashMap, TaskId, cached_task_type::CachedTaskTypeArc, event::Event, parallel};
 
 use crate::{
     backend::{
@@ -33,6 +42,9 @@ use crate::{
     },
 };
 
+/// Selects which categories of task data to load or operate on.
+///
+/// `Meta` and `Data` correspond to the two persisted storage categories. `All` covers both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TaskDataCategory {
     Meta,
@@ -118,6 +130,7 @@ impl TaskDataCategory {
     }
 }
 
+/// A single persisted task data category (either `Meta` or `Data`, but not `All`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SpecificTaskDataCategory {
     Meta,
@@ -313,6 +326,10 @@ fn snapshot_item_stats(inner: &TaskStorage) -> crate::backing_storage::SnapshotI
     }
 }
 
+/// Concurrent in-memory store for task data with copy-on-write snapshot support.
+///
+/// Uses a sharded `FxDashMap` for the tasks, and a separate map for the copy-on-write snapshots of
+/// tasks that are modified while a snapshot is being persisted.
 pub struct Storage {
     snapshot_mode: AtomicBool,
     /// Copy-on-write snapshots of tasks that are currently enqueued for persistence (they have
@@ -662,6 +679,22 @@ impl Storage {
         per_shard.into_iter().flatten()
     }
 
+    /// Captures the aggregation edges of all resident tasks, for verification of the aggregation
+    /// graph. Only meaningful when no aggregation updates run concurrently.
+    #[cfg(any(test, feature = "verify_aggregation_graph"))]
+    pub fn aggregation_edges_for_verification(
+        &self,
+    ) -> Vec<crate::backend::operation::TaskAggregationEdges> {
+        let mut result = Vec::new();
+        for shard in self.map.shards() {
+            let shard = shard.read();
+            for (task_id, task) in shard.iter() {
+                result.extend(task.aggregation_edges_for_verification(*task_id));
+            }
+        }
+        result
+    }
+
     pub fn access_pair_mut(
         &self,
         key1: TaskId,
@@ -678,6 +711,20 @@ impl Storage {
                 inner: b,
             },
         )
+    }
+
+    /// Locks the resident task `key`, if that is possible without blocking, also while the caller
+    /// holds another task's guard. Returns `None` when `key`'s shard is locked (also when it's the
+    /// shard of a task the caller holds: shard locks aren't reentrant), or when `key` isn't
+    /// resident (it is not inserted).
+    pub fn try_access_mut(&self, key: TaskId) -> Option<StorageWriteGuard<'_>> {
+        match self.map.try_get_mut(&key) {
+            TryResult::Present(inner) => Some(StorageWriteGuard {
+                storage: self,
+                inner: inner.into(),
+            }),
+            TryResult::Absent | TryResult::Locked => None,
+        }
     }
 
     pub fn drop_contents(&self) {
@@ -723,31 +770,15 @@ impl Storage {
             // avoid a lock cycle with get_or_create_persistent_task, which takes task_cache
             // before map. Allocated lazily on first conflict.
             let mut deferred_task_cache_removals: Vec<CachedTaskTypeArc> = Vec::new();
-            // Remove a task type from `task_cache`, deferring on contention. Shared by the
-            // GC-deleted path below and the ordinary key eviction.
-            let remove_from_task_cache =
-                |evicted: &mut EvictionCounts,
-                 deferred: &mut Vec<CachedTaskTypeArc>,
-                 task_type: &CachedTaskTypeArc| {
-                    match try_lock_and_remove(&self.task_cache, task_type.as_ref()) {
-                        TryLockAndRemove::Removed => {
-                            evicted.key_evictions += 1;
-                        }
-                        TryLockAndRemove::NotFound => {
-                            // Generally this should be rare, it more or less implies something
-                            // else is concurrently holding the Arc
-                        }
-                        TryLockAndRemove::WouldBlock => {
-                            // Contention, to avoid a deadlock just defer
-                            deferred.push(task_type.clone());
-                        }
-                    }
-                };
             shard.retain(|(task_id, task)| {
                 // Transient tasks can not be evicted at all, unless they are fully
                 // delete by the GC.
                 if task_id.is_transient() && !task.flags.deleted() {
                     evicted.unevictable_reasons[UnevictableReason::Transient.index()] += 1;
+                    // A task that is executing would only inflate its forward sets again.
+                    if !task.is_in_progress() {
+                        task.shrink_edge_sets();
+                    }
                     return true;
                 }
                 if task.flags.deleted() {
@@ -760,14 +791,10 @@ impl Storage {
                             [UnevictableReason::MarkedForDeletion.index()] += 1;
                         return true;
                     }
-                    // Tombstoned, or never persisted: nothing on disk to protect.
-                    if let Some(task_type) = task.get_persistent_task_type() {
-                        remove_from_task_cache(
-                            &mut evicted,
-                            &mut deferred_task_cache_removals,
-                            task_type,
-                        );
-                    }
+                    // Tombstoned, or never persisted: nothing on disk to protect. GC already
+                    // removed it from `task_cache`, so nothing can hand out its
+                    // id, and `task_by_type` finds nothing once the tombstone
+                    // is committed.
                     evicted.full += 1;
                     return false;
                 }
@@ -782,11 +809,19 @@ impl Storage {
                         // Because `get_or_create_task` acquires 'task_cache' then `storage.map` and
                         // we do the opposite we need to be defensive here.  Attempting here is just
                         // an optimization to avoid pushing into `deferred_task_cache_removals`
-                        remove_from_task_cache(
-                            &mut evicted,
-                            &mut deferred_task_cache_removals,
-                            task_type,
-                        );
+                        match try_lock_and_remove(&self.task_cache, task_type.as_ref()) {
+                            TryLockAndRemove::Removed => {
+                                evicted.key_evictions += 1;
+                            }
+                            TryLockAndRemove::NotFound => {
+                                // Generally this should be rare, it more or less implies something
+                                // else is concurrently holding the Arc
+                            }
+                            TryLockAndRemove::WouldBlock => {
+                                // Contention, to avoid a deadlock just defer
+                                deferred_task_cache_removals.push(task_type.clone());
+                            }
+                        }
                     }
                     KeyEvictability::AlreadyEvicted | KeyEvictability::Unevictable => {}
                 }
@@ -798,6 +833,8 @@ impl Storage {
                                 return false;
                             }
                             DropPartialOutcome::HasResidue => {
+                                // The category that stays resident keeps its edge sets.
+                                task.shrink_edge_sets();
                                 if data && meta {
                                     evicted.data_and_meta += 1;
                                 } else if data {
@@ -811,6 +848,11 @@ impl Storage {
                     }
                     ValueEvictability::Unevictable(reason) => {
                         evicted.unevictable_reasons[reason.index()] += 1;
+                        // Kept in memory as it is: flatten its edge sets, unless it is executing
+                        // (or about to), when it would only inflate its forward sets again.
+                        if reason != UnevictableReason::InProgress {
+                            task.shrink_edge_sets();
+                        }
                     }
                 }
                 true
@@ -894,6 +936,9 @@ impl DerefMut for TaskEntryGuard<'_> {
     }
 }
 
+/// A write guard for a single task's storage entry.
+///
+/// Tracks modifications for snapshot persistence. Derefs to [`TaskStorage`].
 pub struct StorageWriteGuard<'a> {
     storage: &'a Storage,
     inner: RefMut<'a, TaskId, Box<TaskStorage>>,
@@ -1038,6 +1083,8 @@ enum ScratchBufferSlot {
     Available(TurboBincodeBuffer),
 }
 
+/// Keeps snapshot mode active while the shards of a snapshot are processed. Snapshot mode ends
+/// when the guard is dropped.
 pub struct SnapshotGuard<'l> {
     storage: &'l Storage,
     /// Per-thread scratch buffers for encoding task data. Buffers are taken
@@ -1107,6 +1154,10 @@ enum ShardWork {
     Drain(hash_table::IntoIter<(TaskId, Box<TaskStorage>)>),
 }
 
+/// The snapshot work for a single shard of the task map.
+///
+/// Iterating it yields a [`SnapshotItem`] for each captured task. Holds a reference to the
+/// [`SnapshotGuard`] to keep snapshot mode active until all shards have been processed.
 pub struct SnapshotShard<'l, P, I> {
     work: ShardWork,
     storage: &'l Storage,
@@ -1256,7 +1307,7 @@ mod tests {
     };
 
     fn non_transient_task(id: u32) -> TaskId {
-        // TRANSIENT_TASK_BIT is 0x2000_0000; any id without that bit is non-transient.
+        // TRANSIENT_TASK_BIT is 0x4000_0000; any id without that bit is non-transient.
         TaskId::new(id).expect("id must be non-zero")
     }
 

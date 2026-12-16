@@ -41,7 +41,7 @@ const geist = Geist({
 
 export default function Layout({ children }) {
   return (
-    <html className={geist.className}>
+    <html lang="en" className={geist.className}>
       <body>{children}</body>
     </html>
   )
@@ -49,6 +49,8 @@ export default function Layout({ children }) {
 ```
 
 Fonts are scoped to the component they're used in. To apply a font to your entire application, add it to the [Root Layout](/docs/app/api-reference/file-conventions/layout#root-layout).
+
+To learn how `next/font` reduces the flash of unstyled text (FOUT) while a font loads, see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration#fonts).
 
 </AppOnly>
 

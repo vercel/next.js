@@ -1,22 +1,14 @@
-use std::{
-    any::Any,
-    hash::{BuildHasher, Hash},
-    marker::PhantomData,
-    mem::ManuallyDrop,
-    pin::Pin,
-    task::Poll,
-};
+use std::{any::Any, hash::Hash, marker::PhantomData, mem::ManuallyDrop, pin::Pin, task::Poll};
 
 use anyhow::Result;
 use futures::Future;
 use pin_project_lite::pin_project;
-use rustc_hash::FxBuildHasher;
 
 use super::traits::VcValueType;
 use crate::{
     CellId, MappedReadRef, ReadRawVcFuture, ReadRef, TaskId, VcCast, VcValueTrait,
     VcValueTraitCast, VcValueTypeCast,
-    keyed::{KeyedAccess, KeyedEq},
+    keyed::{KeyedAccess, KeyedEq, key_hash},
     manager::ProvisionalReadDependency,
     vc::{keyed_read_ref::KeyedReadRef, lazy_read_ref::LazyReadRef},
 };
@@ -208,7 +200,7 @@ where
         Q: Hash + ?Sized,
         VcReadTarget<T>: KeyedAccess<Q>,
     {
-        self.raw = self.raw.track_with_key(FxBuildHasher.hash_one(key));
+        self.raw = self.raw.track_with_key(key_hash(key));
         ReadKeyedVcFuture { future: self, key }
     }
 
@@ -222,7 +214,7 @@ where
         Q: Hash + ?Sized,
         VcReadTarget<T>: KeyedAccess<Q>,
     {
-        self.raw = self.raw.track_with_key(FxBuildHasher.hash_one(key));
+        self.raw = self.raw.track_with_key(key_hash(key));
         ReadContainsKeyedVcFuture { future: self, key }
     }
 
@@ -327,15 +319,15 @@ where
 type HandedOverDependency = (TaskId, CellId, ProvisionalReadDependency);
 
 /// The shared read of [`ReadKeyedReaderVcFuture`] and [`ReadLazyReaderVcFuture`]: reads the cell
-/// with a separate provisional ([`CellKey::Provisional`](crate::CellKey::Provisional)) dependency
-/// that the resulting [`KeyedReadRef`] narrows, or the resulting [`LazyReadRef`] cancels, when
-/// it's dropped.
+/// with a separate provisional ([`CellKeyKind::Provisional`](crate::CellKeyKind::Provisional))
+/// dependency that the resulting [`KeyedReadRef`] narrows, or the resulting [`LazyReadRef`]
+/// cancels, when it's dropped.
 struct CancelableDependencyRead {
     raw: ReadRawVcFuture,
-    /// The [`CellKey::Provisional`](crate::CellKey::Provisional) dependency, registered as alive
-    /// in the execution that created this. `None` if the read isn't tracked that way (no current
-    /// task), once it was handed to the resulting ref, or once this was polled in a different
-    /// execution (then the registration is never released).
+    /// The [`CellKeyKind::Provisional`](crate::CellKeyKind::Provisional) dependency, registered as
+    /// alive in the execution that created this. `None` if the read isn't tracked that way (no
+    /// current task), once it was handed to the resulting ref, or once this was polled in a
+    /// different execution (then the registration is never released).
     dependency: Option<ProvisionalReadDependency>,
 }
 
@@ -401,7 +393,7 @@ impl CancelableDependencyRead {
 impl Drop for CancelableDependencyRead {
     fn drop(&mut self) {
         // Not completed (e.g. never awaited or cancelled). Dropping it within the creating
-        // execution is fine. A `CellKey::Provisional` dependency it might have registered is
+        // execution is fine. A `CellKeyKind::Provisional` dependency it might have registered is
         // converted to a normal dependency when the execution completes. Dropping it elsewhere
         // keeps it counted as leaked.
         if let Some(dependency) = self.dependency.take()

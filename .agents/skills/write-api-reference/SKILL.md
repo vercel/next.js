@@ -36,6 +36,7 @@ Identify which category the API belongs to, then follow the corresponding templa
 
 ### Template
 
+<!-- oxfmt-ignore -->
 ````markdown
 ---
 title: {API name}

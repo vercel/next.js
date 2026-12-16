@@ -14,6 +14,8 @@ const FORBIDDEN_HEADERS = [
   'transfer-encoding',
 ]
 
+const noop = () => {}
+
 /**
  * Sends the response on the underlying next response object.
  *
@@ -70,7 +72,7 @@ export async function sendResponse(
       } else {
         // only append the header if it is either not present in the outbound response
         // or if the header supports multiple values
-        const isHeaderPresent = typeof res.getHeader(name) !== 'undefined'
+        const isHeaderPresent = res.hasHeader(name)
         if (
           headersWithMultipleValuesAllowed.includes(name.toLowerCase()) ||
           !isHeaderPresent
@@ -93,6 +95,12 @@ export async function sendResponse(
     if (response.body && req.method !== 'HEAD') {
       await pipeToNodeResponse(response.body, originalResponse, waitUntil)
     } else {
+      if (response.body) {
+        // Cancel the unconsumed body without delaying or failing the HEAD response.
+        try {
+          response.body.cancel().catch(noop)
+        } catch {}
+      }
       originalResponse.end()
     }
   }
