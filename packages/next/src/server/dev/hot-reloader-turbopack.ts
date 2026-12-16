@@ -2543,6 +2543,7 @@ export async function createHotReloaderTurbopack(
             await handleRouteType({
               dev,
               page,
+              entryName: isInsideAppDir ? normalizedAppPage : page,
               pathname,
               route,
               currentEntryIssues,
