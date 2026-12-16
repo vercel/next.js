@@ -49,6 +49,7 @@ export interface BasicSourceMapPayload {
   // TODO: Move to https://github.com/jridgewell/sourcemaps which is actively maintained
   /** WARNING: `sources[number]` can be `null`. */
   sources: Array<string>
+  sourcesContent?: Array<string | null>
   names: Array<string>
   mappings: string
   ignoreList?: number[]

@@ -699,6 +699,15 @@ export async function ncc_browserslist(task, opts) {
   await fs.writeFile(nodeFile, content)
 }
 
+externals['@jridgewell/trace-mapping'] =
+  'next/dist/compiled/@jridgewell/trace-mapping'
+export async function ncc_jridgewell_trace_mapping(task, opts) {
+  await task
+    .source(relative(__dirname, require.resolve('@jridgewell/trace-mapping')))
+    .ncc({ packageName: '@jridgewell/trace-mapping', externals })
+    .target('src/compiled/@jridgewell/trace-mapping')
+}
+
 externals['@napi-rs/triples'] = 'next/dist/compiled/@napi-rs/triples'
 export async function ncc_napirs_triples(task, opts) {
   await task
@@ -1929,29 +1938,14 @@ export async function ncc_send(task, opts) {
     .ncc({ packageName: 'send', externals })
     .target('src/compiled/send')
 }
-// NB: Used by other dependencies, but Vercel version is a duplicate
-// version so can be inlined anyway (although may change in future)
+// Only used by the compiled `webpack-sources1` (for source map generation).
+// Next.js itself reads source maps with `@jridgewell/trace-mapping`.
 externals['source-map'] = 'next/dist/compiled/source-map'
 export async function ncc_source_map(task, opts) {
   await task
     .source(relative(__dirname, require.resolve('source-map')))
     .ncc({ packageName: 'source-map', externals })
     .target('src/compiled/source-map')
-}
-// NB: Used by other dependencies, but Vercel version is a duplicate
-// version so can be inlined anyway (although may change in future)
-externals['source-map08'] = 'next/dist/compiled/source-map08'
-externals['next/dist/compiled/source-map08'] = 'next/dist/compiled/source-map08'
-export async function ncc_source_map08(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('source-map08')))
-    .ncc({
-      packageName: 'source-map08',
-      packageJsonName: 'source-map08',
-      externals,
-      minify: false,
-    })
-    .target('src/compiled/source-map08')
 }
 externals['serve-handler'] = 'next/dist/compiled/serve-handler'
 export async function ncc_serve_handler(task, opts) {
@@ -2340,6 +2334,7 @@ export async function ncc(task, opts) {
       [
         'ncc_safe_stable_stringify',
         'ncc_node_html_parser',
+        'ncc_jridgewell_trace_mapping',
         'ncc_napirs_triples',
         'ncc_p_limit',
         'ncc_p_queue',
@@ -2427,7 +2422,6 @@ export async function ncc(task, opts) {
         'ncc_semver',
         'ncc_send',
         'ncc_source_map',
-        'ncc_source_map08',
         'ncc_serve_handler',
         'ncc_string_hash',
         'ncc_hash_sha256',

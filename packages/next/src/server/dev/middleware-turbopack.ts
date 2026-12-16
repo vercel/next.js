@@ -13,9 +13,10 @@ import { middlewareResponse } from '../../next-devtools/server/middleware-respon
 import path from 'path'
 import { openFileInEditor } from '../../next-devtools/server/launch-editor'
 import {
-  SourceMapConsumer,
-  type NullableMappedPosition,
-} from 'next/dist/compiled/source-map08'
+  createSourceMapConsumer,
+  type OriginalPosition,
+  type SourceMapConsumer,
+} from '../lib/source-map-consumer'
 import type { Project, TurbopackStackFrame } from '../../build/swc/types'
 import {
   type ModernSourceMapPayload,
@@ -204,7 +205,7 @@ async function nativeTraceSource(
   if (sourceMapPayload !== undefined) {
     let consumer: SourceMapConsumer
     try {
-      consumer = await new SourceMapConsumer(sourceMapPayload)
+      consumer = createSourceMapConsumer(sourceMapPayload)
     } catch (cause) {
       throw new Error(
         `${sourceURL}: Invalid source map. Only conformant source maps can be used to find the original code.`,
@@ -212,29 +213,22 @@ async function nativeTraceSource(
       )
     }
     let traced: {
-      originalPosition: NullableMappedPosition
+      originalPosition: OriginalPosition & { source: string }
       sourceContent: string | null
     } | null
-    try {
-      const originalPosition = consumer.originalPositionFor({
-        line: frame.line ?? 1,
-        // 0-based columns out requires 0-based columns in.
-        column: (frame.column ?? 1) - 1,
-      })
+    const position = consumer.originalPositionFor({
+      line: frame.line ?? 1,
+      // 0-based columns out requires 0-based columns in.
+      column: (frame.column ?? 1) - 1,
+    })
 
-      if (originalPosition.source === null) {
-        traced = null
-      } else {
-        const sourceContent: string | null =
-          consumer.sourceContentFor(
-            originalPosition.source,
-            /* returnNullOnMissing */ true
-          ) ?? null
-
-        traced = { originalPosition, sourceContent }
+    if (position.source === null) {
+      traced = null
+    } else {
+      traced = {
+        originalPosition: position,
+        sourceContent: consumer.sourceContentFor(position.source),
       }
-    } finally {
-      consumer.destroy()
     }
 
     if (traced !== null) {

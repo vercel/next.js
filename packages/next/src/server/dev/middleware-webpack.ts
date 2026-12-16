@@ -1,7 +1,10 @@
 import { findSourceMap, type SourceMap } from 'module'
 import path from 'path'
 import { fileURLToPath, pathToFileURL } from 'url'
-import { SourceMapConsumer } from 'next/dist/compiled/source-map08'
+import {
+  createSourceMapConsumer,
+  type OriginalPosition,
+} from '../lib/source-map-consumer'
 import { getSourceMapFromFile } from './get-source-map-from-file'
 import {
   devirtualizeReactServerURL,
@@ -25,12 +28,7 @@ import { middlewareResponse } from '../../next-devtools/server/middleware-respon
 
 import type { IncomingMessage, ServerResponse } from 'http'
 import type webpack from 'webpack'
-import type {
-  NullableMappedPosition,
-  RawSourceMap,
-} from 'next/dist/compiled/source-map08'
 import { formatStackFrameFile } from '../../next-devtools/shared/webpack-module-path'
-import type { MappedPosition } from 'source-map'
 import { inspect } from 'util'
 
 function shouldIgnoreSource(sourceURL: string): boolean {
@@ -45,7 +43,7 @@ function shouldIgnoreSource(sourceURL: string): boolean {
 type IgnoredSources = Array<{ url: string; ignored: boolean }>
 
 type SourceAttributes = {
-  sourcePosition: NullableMappedPosition
+  sourcePosition: OriginalPosition
   sourceContent: string | null
 }
 
@@ -92,9 +90,9 @@ async function findOriginalSourcePositionAndContent(
   sourceMap: ModernSourceMapPayload,
   position: { line1: number | null; column1: number | null }
 ): Promise<SourceAttributes | null> {
-  let consumer: SourceMapConsumer
+  let consumer
   try {
-    consumer = await new SourceMapConsumer(sourceMap)
+    consumer = createSourceMapConsumer(sourceMap)
   } catch (cause) {
     console.error(
       new Error(
@@ -105,34 +103,24 @@ async function findOriginalSourcePositionAndContent(
     return null
   }
 
-  try {
-    const sourcePosition = consumer.originalPositionFor({
-      line: position.line1 ?? 1,
-      // 0-based columns out requires 0-based columns in.
-      column: (position.column1 ?? 1) - 1,
-    })
+  const sourcePosition = consumer.originalPositionFor({
+    line: position.line1 ?? 1,
+    // 0-based columns out requires 0-based columns in.
+    column: (position.column1 ?? 1) - 1,
+  })
 
-    if (!sourcePosition.source) {
-      return null
-    }
+  if (!sourcePosition.source) {
+    return null
+  }
 
-    const sourceContent: string | null =
-      consumer.sourceContentFor(
-        sourcePosition.source,
-        /* returnNullOnMissing */ true
-      ) ?? null
-
-    return {
-      sourcePosition,
-      sourceContent,
-    }
-  } finally {
-    consumer.destroy()
+  return {
+    sourcePosition,
+    sourceContent: consumer.sourceContentFor(sourcePosition.source),
   }
 }
 
 export function getIgnoredSources(
-  sourceMap: RawSourceMap & { ignoreList?: number[] }
+  sourceMap: BasicSourceMapPayload & { sourcesContent?: Array<string | null> }
 ): IgnoredSources {
   const ignoreList = new Set<number>(sourceMap.ignoreList ?? [])
   const moduleFilenames = sourceMap?.sources ?? []
@@ -157,10 +145,7 @@ export function getIgnoredSources(
   return ignoredSources
 }
 
-function isIgnoredSource(
-  source: Source,
-  sourcePosition: MappedPosition | NullableMappedPosition
-) {
+function isIgnoredSource(source: Source, sourcePosition: OriginalPosition) {
   if (sourcePosition.source == null) {
     return true
   }
@@ -288,7 +273,7 @@ export async function createOriginalStackFrame({
 async function getSourceMapFromCompilation(
   id: string,
   compilation: webpack.Compilation
-): Promise<RawSourceMap | undefined> {
+): Promise<BasicSourceMapPayload | undefined> {
   try {
     const module = getModuleById(id, compilation)
 
