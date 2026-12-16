@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'url'
 import {
   createSourceMapConsumer,
   type OriginalPosition,
+  type SourceMapConsumer,
 } from '../lib/source-map-consumer'
 import { getSourceMapFromFile } from './get-source-map-from-file'
 import {
@@ -11,7 +12,6 @@ import {
   findApplicableSourceMapPayload,
   sourceMapIgnoreListsEverything,
   type BasicSourceMapPayload,
-  type ModernSourceMapPayload,
 } from '../lib/source-maps'
 import { openFileInEditor } from '../../next-devtools/server/launch-editor'
 import {
@@ -84,19 +84,50 @@ function getSourcePath(source: string) {
 }
 
 /**
+ * Consumers of module source maps, per compilation.
+ * A stack often has many frames in the same module, and decoding its source
+ * map for each frame can block the dev server for seconds. A compilation and
+ * its modules don't change after it's done, so a rebuild's new compilation
+ * naturally starts with an empty cache.
+ */
+const compilationConsumers = new WeakMap<
+  webpack.Compilation,
+  Map<string, SourceMapConsumer>
+>()
+
+function getSourceMapConsumer(source: Source): SourceMapConsumer {
+  if (source.type === 'file') {
+    return createSourceMapConsumer(source.sourceMap)
+  }
+  let consumers = compilationConsumers.get(source.compilation)
+  if (consumers === undefined) {
+    consumers = new Map()
+    compilationConsumers.set(source.compilation, consumers)
+  }
+  let consumer = consumers.get(source.moduleId)
+  if (consumer === undefined) {
+    // Throws for invalid source maps. These aren't cached, so every lookup
+    // reports them, as before.
+    consumer = createSourceMapConsumer(source.sourceMap)
+    consumers.set(source.moduleId, consumer)
+  }
+  return consumer
+}
+
+/**
  * @returns 1-based lines and 0-based columns
  */
 async function findOriginalSourcePositionAndContent(
-  sourceMap: ModernSourceMapPayload,
+  source: Source,
   position: { line1: number | null; column1: number | null }
 ): Promise<SourceAttributes | null> {
   let consumer
   try {
-    consumer = createSourceMapConsumer(sourceMap)
+    consumer = getSourceMapConsumer(source)
   } catch (cause) {
     console.error(
       new Error(
-        `${sourceMap.file}: Invalid source map. Only conformant source maps can be used to find the original code.`,
+        `${source.sourceMap.file}: Invalid source map. Only conformant source maps can be used to find the original code.`,
         { cause }
       )
     )
@@ -207,7 +238,7 @@ export async function createOriginalStackFrame({
         source.compilation
       )
     }
-    return findOriginalSourcePositionAndContent(source.sourceMap, frame)
+    return findOriginalSourcePositionAndContent(source, frame)
   })()
 
   if (!result) {
