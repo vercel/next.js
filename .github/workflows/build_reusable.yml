@@ -238,9 +238,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SEED_NAME: ${{ steps.native-seed.outputs.name }}
         run: |
-          if ! timeout 45s bash .github/scripts/restore-native-incremental.sh; then
-            echo 'Canary seed unavailable; using the normal native build'
-          fi
+          set -euo pipefail
+          timeout 45s bash .github/scripts/restore-native-incremental.sh || {
+            status=$?
+            reason="restore failed ($status)"
+            if [[ $status == 124 ]]; then reason='restore timed out after 45s'; fi
+            echo "::warning::Native seed $reason; using the normal native build"
+            echo "Native seed: $reason" >> "$GITHUB_STEP_SUMMARY"
+          }
 
       - name: Set up Turborepo remote cache
         if: ${{ vars.TURBO_TEAM != '' }}
@@ -420,6 +425,10 @@ jobs:
           name: next-swc-${{ steps.native-target.outputs.target }}
           path: packages/next-swc/native/
 
+      - name: Start measuring exposed restore wait
+        if: steps.native-seed.outputs.name != '' && !inputs.seedNativeIncremental
+        run: date +%s%3N > "$RUNNER_TEMP/native-wait-start"
+
       - name: Wait for optional canary native seed
         wait: restore-native-seed
 
@@ -431,6 +440,13 @@ jobs:
           SEED_NAME: ${{ steps.native-seed.outputs.name }}
           SEED_BUILD: ${{ inputs.seedNativeIncremental }}
         run: |
+          set -euo pipefail
+          if [[ -n "$SEED_NAME" && "$SEED_BUILD" != true ]]; then
+            wait_ms=$(( $(date +%s%3N) - $(cat "$RUNNER_TEMP/native-wait-start") ))
+            echo "Native seed: ${wait_ms}ms wait after setup (including step overhead)" >> "$GITHUB_STEP_SUMMARY"
+            SECONDS=0
+            trap 'echo "Native build step: ${SECONDS}s (including Turbo lookup and any retry)" >> "$GITHUB_STEP_SUMMARY"' EXIT
+          fi
           if [[ -n "$SEED_NAME" && ( "$SEED_BUILD" == true || -d "$RUNNER_TEMP/native-incremental" ) ]]; then
             export NATIVE_FALLBACK_WRAPPER="${RUSTC_WRAPPER:-}"
             install -m 755 .github/scripts/native-incremental.sh "$RUNNER_TEMP/native-rustc"
@@ -442,14 +458,36 @@ jobs:
             # script directly without reading or writing Turbo task results.
             pnpm --dir packages/next-swc run build-native-release-with-assertions --target "$NATIVE_TARGET"
           else
-            pnpm dlx turbo@${TURBO_VERSION} run "build-native-${RUST_BUILD_PROFILE}" ${TURBO_ARGS} --summarize -- --target "${NATIVE_TARGET}"
+            read -ra flags <<< "$TURBO_ARGS"
+            native_build() {
+              pnpm dlx "turbo@$TURBO_VERSION" run "build-native-$RUST_BUILD_PROFILE" "${flags[@]}" --summarize -- --target "$NATIVE_TARGET"
+            }
+            if [[ -n "$SEED_NAME" && -d "$RUNNER_TEMP/native-incremental" ]]; then
+              # Never publish a seeded binary under the clean build's shared key.
+              export TURBO_CACHE='local:rw,remote:r'
+              log="$RUNNER_TEMP/native-build.log"
+              native_build 2>&1 | tee "$log" || {
+                status=$?
+                # Keep the original diagnostics and don't retry normal source errors.
+                grep -Eqi 'internal compiler error|the compiler unexpectedly panicked|unstable fingerprints|failed to (load|read) (the )?(incremental|dependency graph)' "$log" || exit "$status"
+                echo '::warning::Compiler failure with restored state; retrying once without incremental compilation'
+                echo "Native seed: compiler retry after ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"
+                export RUSTC_WRAPPER="$NATIVE_FALLBACK_WRAPPER"
+                bash .github/scripts/native-incremental.sh --clean
+                native_build
+              }
+            else
+              native_build
+            fi
           fi
 
       - name: Pack canary native seed
         if: inputs.seedNativeIncremental && steps.native-seed.outputs.name != ''
         run: |
-          test -d "$RUNNER_TEMP/native-incremental/turbopack_ecmascript"
+          set -euo pipefail
+          bash .github/scripts/native-incremental.sh --validate "$RUNNER_TEMP/native-incremental"
           tar -C "$RUNNER_TEMP/native-incremental" -cf - . | zstd -1 -T4 -o "$RUNNER_TEMP/native.tar.zst"
+          echo "Native seed: $(du -h "$RUNNER_TEMP/native.tar.zst" | cut -f1) compressed" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload canary native seed
         if: inputs.seedNativeIncremental && steps.native-seed.outputs.name != '' && github.event_name == 'push' && github.ref == 'refs/heads/canary'
