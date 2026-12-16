@@ -18,7 +18,14 @@ const suggestion = 'export const config = { ... }'
 // the webpack dev server: Turbopack reads the pages `config` export in its Rust
 // pipeline, which is not part of this change, so `next dev` (Turbopack) still
 // ignores a destructured pages config.
-// @force-gate dev && webpack
+//
+// The body is left running under Turbopack development as a known failure
+// (`@gate !turbopack` inverts the expectation there) rather than skipped, so the
+// suite fails the day `next dev` starts reporting the diagnostic and this gate
+// can be deleted. `@force-gate dev` keeps the dev-server body out of the
+// production runs, where the build itself fails (suite below).
+// @force-gate dev
+// @gate !turbopack
 describe('reject-destructured-page-config in development', () => {
   const { next } = nextTestSetup({
     files: __dirname + '/fixtures/destructured',
