@@ -1,4 +1,9 @@
-import Link from 'next/link'
+import { LinkAccordion } from '../components/link-accordion'
+
 export default function Page() {
-  return <Link href="/runtime-shell/instant-stale">Short stale route</Link>
+  return (
+    <LinkAccordion href="/runtime-shell/instant-stale">
+      Short stale route
+    </LinkAccordion>
+  )
 }

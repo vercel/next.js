@@ -1,10 +1,23 @@
-import { isNextDev, isNextStart, nextTestSetup } from 'e2e-utils'
+import { FileRef, isNextDev, isNextStart, nextTestSetup } from 'e2e-utils'
 import { openRedbox, retry } from 'next-test-utils'
+import { join } from 'path'
+import { createRouterAct } from 'router-act'
 
 // These routes intentionally fail validation and need per-route builds.
 // @force-gate !deploy
 describe('short-lived-cache diagnostics', () => {
-  const { next } = nextTestSetup({ files: __dirname, skipStart: !isNextDev })
+  const { next } = nextTestSetup({
+    files: __dirname,
+    overrideFiles: {
+      'components/link-accordion.tsx': new FileRef(
+        join(
+          __dirname,
+          '../segment-cache/staleness/components/link-accordion.tsx'
+        )
+      ),
+    },
+    skipStart: !isNextDev,
+  })
   beforeAll(async () => {
     if (isNextStart) {
       const result = await next.build({
@@ -98,15 +111,28 @@ describe('short-lived-cache diagnostics', () => {
   }
   // @force-gate dev
   it('classifies a short-stale cache on a client navigation', async () => {
-    const browser = await next.browser('/')
+    const path = '/runtime-shell/instant-stale'
+    let act!: ReturnType<typeof createRouterAct>
+    const browser = await next.browser('/', {
+      beforePageLoad(page) {
+        act = createRouterAct(page)
+      },
+    })
     const start = next.cliOutput.length
-    await browser.elementByCss('a').click()
+    await act(
+      async () => {
+        await browser
+          .elementByCss(`input[data-link-accordion="${path}"]`)
+          .click()
+        await browser.elementByCss(`a[href="${path}"]`).click()
+      },
+      { includes: 'Short stale' }
+    )
+    expect(await browser.elementById('short-stale-content').text()).toBe(
+      'Short stale'
+    )
+
     if (process.env.__NEXT_PARTIAL_PREFETCHING === 'false') {
-      await retry(async () => {
-        expect(await browser.elementByCss('body').text()).toContain(
-          'Short stale'
-        )
-      })
       expect(next.cliOutput.slice(start)).not.toContain('Next.js encountered')
     } else {
       await retry(() => {
