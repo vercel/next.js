@@ -244,6 +244,14 @@ describe('accept-markdown', () => {
     }
   })
 
+  it('serves alternates before afterFiles rewrites of their .md URL', async () => {
+    // next.config rewrites `/posts/first.md` to `/posts/second` in
+    // `afterFiles`; the alternate URL wins, in dev and production.
+    const res = await get('/posts/first.md')
+    expect(res.headers.get('content-type')).toBe(MD)
+    expect(await res.text()).toBe('# Post first\n')
+  })
+
   it('keeps .md params for dynamic pages without an alternate', async () => {
     const res = await get('/plain-dynamic/readme.md', BROWSER_ACCEPT)
     expect(res.status).toBe(200)

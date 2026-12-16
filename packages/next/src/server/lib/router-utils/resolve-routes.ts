@@ -399,7 +399,9 @@ export function getResolveRoutes(
           // Only a dynamic route can serve the page, and it may not have an
           // alternate (e.g. `app/[slug]/page.tsx` serving `slug: 'a.md'`).
           // Route the `.md` URL as-is and let the page that matches it serve
-          // its alternate if it has one.
+          // its alternate if it has one. The candidate is kept if an
+          // `afterFiles` rewrite then changes the pathname: production
+          // resolves known `.md` URLs before `afterFiles` rewrites run.
           addRequestMeta(req, 'markdownCandidatePathname', encodedBase)
         }
       }
