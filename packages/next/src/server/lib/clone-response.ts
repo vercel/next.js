@@ -14,6 +14,42 @@ if (globalThis.FinalizationRegistry) {
 }
 
 /**
+ * Wraps a tee branch so that cancelling it settles immediately.
+ *
+ * Per the Streams spec, the promise returned by `cancel()` on a tee branch
+ * stays pending until the other branch is also cancelled or fully read. Here
+ * the other branch is often kept around on purpose (e.g. for request
+ * memoization), so a consumer that awaits `response.body.cancel()` would hang
+ * forever. The wrapper still cancels the underlying branch, but doesn't wait
+ * for the sibling.
+ */
+function withNonBlockingCancel(branch: ReadableStream): ReadableStream {
+  const reader = branch.getReader()
+  return new ReadableStream(
+    {
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read()
+          if (done) {
+            controller.close()
+          } else {
+            controller.enqueue(value)
+          }
+        } catch (error) {
+          controller.error(error)
+        }
+      },
+      cancel(reason) {
+        // Don't wait for the sibling branch to be cancelled as well.
+        reader.cancel(reason).catch(noop)
+      },
+    },
+    // Only read from the branch when the consumer asks for data.
+    { highWaterMark: 0 }
+  )
+}
+
+/**
  * Clones a response by teeing the body so we can return two independent
  * ReadableStreams from it. This avoids the bug in the undici library around
  * response cloning.
@@ -32,7 +68,9 @@ export function cloneResponse(original: Response): [Response, Response] {
     return [original, original]
   }
 
-  const [body1, body2] = original.body.tee()
+  const [tee1, tee2] = original.body.tee()
+  const body1 = withNonBlockingCancel(tee1)
+  const body2 = withNonBlockingCancel(tee2)
 
   const cloned1 = new Response(body1, {
     status: original.status,
