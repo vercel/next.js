@@ -23,9 +23,11 @@
 
 // Match the linter and the directive at the start of a comment.
 const DIRECTIVE_PATTERN =
-  /^\s*(eslint|oxlint)-(disable(?:-next-line|-line)?)(?:\s|$)/u
+  /^\s*(eslint|oxlint)-(disable(?:-next-line|-line)?)(?=\s|$)/u
 // ESLint splits the reason off the directive at the first ` -- `.
-const REASON_SEPARATOR = /\s-{2,}\s/u
+const ESLINT_REASON_SEPARATOR = /\s-{2,}\s/u
+// Oxlint splits the reason off at any `--` or a whitespace-bounded `-`.
+const OXLINT_REASON_SEPARATOR = /-{2,}|\s-\s/u
 // Comments that are instructions to a tool rather than prose, so they can't
 // be the reason for a disable comment below them.
 const TOOL_COMMENT_PATTERN =
@@ -67,8 +69,7 @@ const FILLER_WORDS = new Set([
  * Returns `null` when the comment isn't one.
  */
 function parseDisableDirective(comment, isOxlint) {
-  const [directivePart, ...reasonParts] = comment.value.split(REASON_SEPARATOR)
-  const match = DIRECTIVE_PATTERN.exec(directivePart)
+  const match = DIRECTIVE_PATTERN.exec(comment.value)
   if (!match) {
     return null
   }
@@ -85,13 +86,19 @@ function parseDisableDirective(comment, isOxlint) {
     return null
   }
 
-  const ruleNames = directivePart
-    .slice(match[0].length)
-    .split(',')
+  const useOxlintSyntax = isOxlint || linter === 'oxlint'
+  const rest = comment.value.slice(match[0].length)
+  const separator = (
+    useOxlintSyntax ? OXLINT_REASON_SEPARATOR : ESLINT_REASON_SEPARATOR
+  ).exec(rest)
+  const ruleListPart = separator ? rest.slice(0, separator.index) : rest
+  const inlineReason = separator
+    ? rest.slice(separator.index + separator[0].length).trim()
+    : ''
+  const ruleNames = ruleListPart
+    .split(useOxlintSyntax ? /[,\s]+/u : ',')
     .map((name) => name.trim())
     .filter(Boolean)
-  const inlineReason =
-    reasonParts.length > 0 ? reasonParts.join(' -- ').trim() : ''
 
   return { linter, kind, ruleNames, inlineReason }
 }

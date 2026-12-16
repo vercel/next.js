@@ -13,14 +13,15 @@ if (!paths.length) paths.push('.')
 
 // Reporting unused directives is a root-only option in Oxlint. Examples and
 // generated declarations have always opted out. Never feed the intentionally
-// invalid tsconfigs in test fixtures to the type-aware backend, even when the
-// type-aware rule itself is disabled for those files.
+// invalid tsconfigs in test or eval fixtures to the type-aware backend, even
+// when the type-aware rule itself is disabled for those files.
 const generated = [
   'packages/next/src/build/swc/generated-native.d.ts',
   'packages/next/src/build/swc/generated-wasm.d.ts',
   'rspack/crates/binding/index.d.ts',
 ]
-const separate = ['test', 'examples', ...generated]
+const nonTypeAware = ['test', 'evals/evals']
+const separate = [...nonTypeAware, 'examples', ...generated]
 
 function contains(dir, path) {
   return dir === '.' || dir === path || path.startsWith(dir + '/')
@@ -32,6 +33,18 @@ function select(roots) {
       .filter((root) => contains(root, path) || contains(path, root))
       .map((root) => (contains(root, path) ? path : root))
   )
+}
+
+// Tracked declarations that are also matched by .gitignore. Oxlint only checks
+// them when passed explicitly rather than through a directory walk.
+function withGitignored(selected, declarations) {
+  const result = [...selected]
+  for (const file of declarations) {
+    if (!result.includes(file) && result.some((root) => contains(root, file))) {
+      result.push(file)
+    }
+  }
+  return result
 }
 
 async function lint(files, flags) {
@@ -60,20 +73,21 @@ await lint(
   [
     strict,
     ...(values.staged ? [] : ['--type-aware']),
-    ...['test/**', 'examples/**', ...generated].flatMap((pattern) => [
-      '--ignore-pattern',
-      pattern,
-    ]),
+    ...['test/**', 'evals/evals/**', 'examples/**', ...generated].flatMap(
+      (pattern) => ['--ignore-pattern', pattern]
+    ),
   ]
 )
-await lint(select(['test']), [strict])
-// This tracked declaration is also gitignored by the example. Oxlint only
-// checks it when passed explicitly rather than through a directory walk.
-const relaxed = select(['examples', ...generated])
-const declaration = 'examples/with-docker-export-output/next-env.d.ts'
-if (
-  relaxed.some((root) => root !== declaration && contains(root, declaration))
-) {
-  relaxed.push(declaration)
-}
-await lint(relaxed, [])
+await lint(
+  withGitignored(select(nonTypeAware), [
+    'test/production/typescript-basic/app/next-env.d.ts',
+    'test/production/typescript-basic/typechecking/next-env.d.ts',
+  ]),
+  [strict]
+)
+await lint(
+  withGitignored(select(['examples', ...generated]), [
+    'examples/with-docker-export-output/next-env.d.ts',
+  ]),
+  []
+)
