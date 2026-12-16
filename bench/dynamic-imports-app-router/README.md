@@ -34,4 +34,4 @@ Every lazy client component mounts its dynamic children, so loading a page walks
 - waits until no new lazy component has mounted for 1.5 s;
 - reports the number and decoded size of the JavaScript files fetched.
 
-It exits with an error if a page doesn't settle within the timeout, if a page or JavaScript response has an HTTP error status, or if a request or response read fails. It stops the server when it exits, including on Ctrl-C (`SIGINT`) and `SIGTERM`.
+It exits with an error, without reporting results, if a page doesn't settle within the timeout, if a page or JavaScript response has an HTTP error status, or if a request or response read fails. It stops the server when it exits, including on Ctrl-C (`SIGINT`) and `SIGTERM`.

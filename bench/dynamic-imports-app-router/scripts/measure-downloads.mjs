@@ -8,7 +8,8 @@
 // (uncompressed) size of the JavaScript files fetched from `/_next/static/`. Prints a summary and,
 // with `--json <file>`, writes the per-page results. Exits with an error when a page doesn't
 // settle within `--timeout` ms, a page or static JS response has an HTTP error status, or a response
-// can't be read. Stops the server when it exits, including on SIGINT and SIGTERM.
+// can't be read, without printing a summary or writing the JSON file. Stops the server when it
+// exits, including on SIGINT and SIGTERM.
 //
 // Usage: node scripts/measure-downloads.mjs [--every 20] [--idle 1500] [--timeout 60000]
 //          [--port 0] [--json results.json]
@@ -225,6 +226,12 @@ try {
   stopServer()
 }
 
+// An incomplete measurement would skew the averages, so publish no results at all.
+if (failed) {
+  console.error('Some measurements were incomplete; not reporting results.')
+  process.exit(1)
+}
+
 const sum = (key) => results.reduce((a, r) => a + r[key], 0)
 const summary = {
   pages: results.length,
@@ -235,4 +242,3 @@ const summary = {
 console.log(JSON.stringify(summary))
 if (values.json)
   fs.writeFileSync(values.json, JSON.stringify({ summary, results }, null, 2))
-if (failed) process.exit(1)
