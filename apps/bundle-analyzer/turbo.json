@@ -4,7 +4,7 @@
   "tasks": {
     "build": {
       "outputs": ["dist/**", "dist/.files.json"],
-      "tags": ["$TURBO_EXTENDS$", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16"]
     }
   }
 }

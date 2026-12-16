@@ -74,11 +74,11 @@
         "dist/build/polyfills/polyfill-module.js",
         "dist/build/polyfills/polyfill-nomodule.js"
       ],
-      "tags": ["$TURBO_EXTENDS$", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16"]
     },
     "typescript": {
       "dependsOn": ["^type-inputs"],
-      "tags": ["$TURBO_EXTENDS$", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16"]
     }
   }
 }
