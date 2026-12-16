@@ -1,5 +1,10 @@
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
 import type { NextConfig } from 'next'
+import { PHASE_PRODUCTION_BUILD } from 'next/constants'
 import { migrateRemovedNestedAsyncChunkingOptions } from 'next/dist/server/config'
+import stripAnsi from 'strip-ansi'
 // Not imported with `import`: the type declarations of `config-schema` reference the compiled zod
 // package, which has no type declarations, and would fail the repository type check.
 const { configSchema } = require('next/dist/server/config-schema') as {
@@ -103,6 +108,134 @@ describe('turbopack-async-chunking-mode-migration', () => {
       turbopackChunking: { asyncChunkingMode: 'flat' },
     })
     expect(warnings).toEqual([])
+  })
+})
+
+// `loadConfig` loads `next.config.js` with `require` instead of `import()` under jest.
+process.env.__NEXT_TEST_MODE = 'jest'
+
+describe('turbopack-async-chunking-mode-migration through loadConfig', () => {
+  let loadConfig: typeof import('next/dist/server/config').default
+  let warnSpy: jest.SpyInstance
+  let dirs: string[] = []
+
+  beforeEach(async () => {
+    // Fresh modules for each test: `loadConfig` caches configs, and `warnOnce` deduplicates
+    // warnings, both at module level.
+    jest.resetModules()
+    loadConfig = (await import('next/dist/server/config')).default
+    warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    warnSpy.mockRestore()
+    for (const dir of dirs) {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+    dirs = []
+  })
+
+  function projectWithConfig(experimental: Record<string, unknown>) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'async-chunking-'))
+    dirs.push(dir)
+    fs.writeFileSync(
+      path.join(dir, 'next.config.js'),
+      `module.exports = ${JSON.stringify({ experimental })}\n`
+    )
+    return dir
+  }
+
+  function warnings(): string[] {
+    return warnSpy.mock.calls.map((args) =>
+      stripAnsi(args.map((arg: unknown) => String(arg)).join(' '))
+    )
+  }
+
+  it('maps the removed options from next.config.js before validating it, with a warning', async () => {
+    const dir = projectWithConfig({
+      turbopackClientSideNestedAsyncChunking: true,
+      turbopackServerSideNestedAsyncChunking: false,
+    })
+    const config = await loadConfig(PHASE_PRODUCTION_BUILD, dir, {
+      silent: false,
+    })
+
+    expect(config.experimental.turbopackChunking).toMatchObject({
+      asyncChunkingMode: 'nested',
+      serverAsyncChunkingMode: 'flat',
+    })
+    expect(config.experimental).not.toHaveProperty(
+      'turbopackClientSideNestedAsyncChunking'
+    )
+    expect(config.experimental).not.toHaveProperty(
+      'turbopackServerSideNestedAsyncChunking'
+    )
+    const logged = warnings()
+    expect(logged).toContainEqual(
+      expect.stringContaining(
+        '`experimental.turbopackClientSideNestedAsyncChunking` has been removed. Use `experimental.turbopackChunking.asyncChunkingMode`'
+      )
+    )
+    expect(logged).toContainEqual(
+      expect.stringContaining(
+        '`experimental.turbopackServerSideNestedAsyncChunking` has been removed. Use `experimental.turbopackChunking.serverAsyncChunkingMode`'
+      )
+    )
+    // Migrated before schema validation, so the removed keys aren't reported as unrecognized.
+    expect(logged).not.toContainEqual(
+      expect.stringContaining('Invalid next.config.js options detected')
+    )
+  })
+
+  it('keeps the new option from next.config.js when both are set', async () => {
+    const dir = projectWithConfig({
+      turbopackServerSideNestedAsyncChunking: true,
+      turbopackChunking: { serverAsyncChunkingMode: 'single' },
+    })
+    const config = await loadConfig(PHASE_PRODUCTION_BUILD, dir, {
+      silent: false,
+    })
+
+    expect(config.experimental.turbopackChunking?.serverAsyncChunkingMode).toBe(
+      'single'
+    )
+    expect(config.experimental).not.toHaveProperty(
+      'turbopackServerSideNestedAsyncChunking'
+    )
+    expect(warnings()).toContainEqual(
+      expect.stringContaining(
+        '`experimental.turbopackServerSideNestedAsyncChunking` has been removed.'
+      )
+    )
+  })
+
+  it('maps the removed options from a custom config', async () => {
+    const customConfig = {
+      experimental: {
+        turbopackClientSideNestedAsyncChunking: false,
+        turbopackServerSideNestedAsyncChunking: true,
+      },
+    }
+    const config = await loadConfig(
+      PHASE_PRODUCTION_BUILD,
+      projectWithConfig({}),
+      { customConfig, silent: false }
+    )
+
+    expect(config.experimental.turbopackChunking).toMatchObject({
+      asyncChunkingMode: 'flat',
+      serverAsyncChunkingMode: 'nested',
+    })
+    expect(warnings()).toContainEqual(
+      expect.stringContaining(
+        '`experimental.turbopackClientSideNestedAsyncChunking` has been removed.'
+      )
+    )
+    // The caller's object is left unchanged.
+    expect(customConfig.experimental).toEqual({
+      turbopackClientSideNestedAsyncChunking: false,
+      turbopackServerSideNestedAsyncChunking: true,
+    })
   })
 })
 
