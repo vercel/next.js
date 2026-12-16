@@ -94,6 +94,20 @@ The `eslint-config-next` package includes the `recommended` rule-sets from the f
 
 ### Rules
 
+If `react-hooks/set-state-in-effect` flags a state update that restores `localStorage` preferences, see the migration guidance for your router before changing the rule's severity:
+
+<AppOnly>
+
+- [React Hooks lint rules in the App Router](/docs/app/guides/upgrading/version-16#react-hooks-lint-rules)
+
+</AppOnly>
+
+<PagesOnly>
+
+- [React Hooks lint rules in the Pages Router](/docs/pages/guides/upgrading/version-16#react-hooks-lint-rules)
+
+</PagesOnly>
+
 The `@next/eslint-plugin-next` rules included are:
 
 | Enabled in recommended config | Rule                                                                                                                     | Description                                                                                                      |
