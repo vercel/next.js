@@ -1,9 +1,14 @@
 'use client'
 
 import dynamic from 'next/dynamic'
+import { getInstance, init } from '@module-federation/runtime-tools/runtime'
 import { useEffect, useState } from 'react'
 // @ts-expect-error -- configured as an eager shared module
 import { value as eagerValue } from 'eager-local'
+
+const StaticSharedValue = dynamic(() => import('./static-shared-value'), {
+  ssr: false,
+})
 
 const RemoteComponent = dynamic(
   // @ts-expect-error -- provided by Module Federation at runtime
@@ -13,6 +18,13 @@ const RemoteComponent = dynamic(
 
 export function RemoteMessage() {
   const [message, setMessage] = useState('loading')
+  const [settled, setSettled] = useState(false)
+  const [runtimeName, setRuntimeName] = useState('loading')
+  const [runtimeIsolation, setRuntimeIsolation] = useState('loading')
+  const [shareStrategy, setShareStrategy] = useState('loading')
+  const [dynamicMessage, setDynamicMessage] = useState('loading')
+  const [fallbackRemoteMessage, setFallbackRemoteMessage] = useState('loading')
+  const [pluginMarker, setPluginMarker] = useState('loading')
   const [hostShared, setHostShared] = useState('loading')
   const [shared, setShared] = useState('loading')
   const [remoteShared, setRemoteShared] = useState('loading')
@@ -20,7 +32,6 @@ export function RemoteMessage() {
   const [fallback, setFallback] = useState('loading')
   const [defaultShared, setDefaultShared] = useState('loading')
   const [workerMessage, setWorkerMessage] = useState('loading')
-  const [scriptCount, setScriptCount] = useState('loading')
   const [providerVersions, setProviderVersions] = useState('loading')
   const [unionRange, setUnionRange] = useState('loading')
   const [hyphenRange, setHyphenRange] = useState('loading')
@@ -29,6 +40,8 @@ export function RemoteMessage() {
 
   useEffect(() => {
     async function load() {
+      setRuntimeName(getInstance()?.name ?? 'missing')
+      setShareStrategy(getInstance()?.options.shareStrategy ?? 'missing')
       const remoteEntry = `${process.env.NEXT_PUBLIC_MF_REMOTE_ORIGIN}/browser/remoteEntry.js`
       // Insert the remote entry first. Federation should attach to this in-flight script rather
       // than adding a duplicate tag.
@@ -72,11 +85,12 @@ export function RemoteMessage() {
       setShared(sharedModule.value)
       setPrefixFallback(prefixModule.value)
       setStrictError(strictMismatch)
-      const [remote, versions, unionModule, hyphenModule, caretModule] =
+      const [remote, fallbackRemote, unionModule, hyphenModule, caretModule] =
         await Promise.all([
           // @ts-expect-error -- provided by Module Federation at runtime
           import('catalog/message'),
-          import('catalog/versions'),
+          // @ts-expect-error -- configured with a failing script and a working fallback
+          import('fallbackCatalog/message'),
           // @ts-expect-error -- provided by the configured share scope
           import('range-union'),
           // @ts-expect-error -- provided by the configured share scope
@@ -85,20 +99,49 @@ export function RemoteMessage() {
           import('range-v1'),
         ])
       setMessage(remote.message)
+      setFallbackRemoteMessage(fallbackRemote.message)
+      setPluginMarker(
+        Reflect.get(globalThis, '__federationPluginMarker') ?? 'missing'
+      )
+      const instance = getInstance()
+      if (!instance) throw new Error('Enhanced federation instance is missing')
+      setProviderVersions(
+        ['shared-value', 'unversioned-value', 'pinned-value']
+          .map((key) =>
+            Object.keys(instance.shareScopeMap.default?.[key] ?? {})
+              .sort()
+              .join(',')
+          )
+          .join(';')
+      )
+      instance.registerRemotes([
+        {
+          name: 'dynamicCatalog',
+          entry: remoteEntry,
+          entryGlobalName: 'catalog',
+          type: 'var',
+        },
+      ])
+      const dynamicRemote = await instance.loadRemote<typeof remote>(
+        'dynamicCatalog/message'
+      )
+      setDynamicMessage(dynamicRemote?.message ?? 'missing')
+      const other = init({ name: 'independentHost', remotes: [], shared: {} })
+      setRuntimeIsolation(
+        getInstance((host) => host.name === 'nextHost') === instance &&
+          getInstance((host) => host.name === 'independentHost') === other &&
+          instance !== other
+          ? 'isolated'
+          : 'collided'
+      )
       setRemoteShared(remote.remoteShared)
-      setProviderVersions(versions.getProviderVersions().join(';'))
       setUnionRange(unionModule.value)
       setHyphenRange(hyphenModule.value)
       setCaretRange(caretModule.value)
-      setScriptCount(
-        String(
-          Array.from(document.scripts).filter(
-            (script) => script.src === remoteEntry
-          ).length
-        )
-      )
     }
-    load().catch((error) => setMessage(`error: ${error.stack ?? error}`))
+    load()
+      .catch((error) => setMessage(`error: ${error.stack ?? error}`))
+      .finally(() => setSettled(true))
 
     const worker = new Worker(
       new URL('./federation-worker.ts', import.meta.url),
@@ -113,16 +156,24 @@ export function RemoteMessage() {
 
   return (
     <>
-      <p id="remote-message">{message}</p>
+      <p id="remote-message" data-settled={settled}>
+        {message}
+      </p>
+      <p id="enhanced-runtime-name">{runtimeName}</p>
+      <p id="enhanced-runtime-isolation">{runtimeIsolation}</p>
+      <p id="enhanced-share-strategy">{shareStrategy}</p>
+      <p id="enhanced-dynamic-message">{dynamicMessage}</p>
+      <p id="enhanced-fallback-remote">{fallbackRemoteMessage}</p>
+      <p id="enhanced-plugin-marker">{pluginMarker}</p>
       <RemoteComponent />
       <p id="host-shared-message">{hostShared}</p>
+      <StaticSharedValue />
       <p id="shared-message">{shared}</p>
       <p id="remote-shared-message">{remoteShared}</p>
       <p id="strict-error">{strictError}</p>
       <p id="fallback-message">{fallback}</p>
       <p id="default-shared-message">{defaultShared}</p>
       <p id="worker-message">{workerMessage}</p>
-      <p id="remote-script-count">{scriptCount}</p>
       <p id="provider-versions">{providerVersions}</p>
       <p id="union-range">{unionRange}</p>
       <p id="hyphen-range">{hyphenRange}</p>
