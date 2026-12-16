@@ -8,8 +8,8 @@ use rustc_hash::FxHashMap;
 use tracing::Instrument;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    FxIndexMap, FxIndexSet, NonLocalValue, ResolvedVc, TryJoinIterExt, ValueDefault,
-    ValueToStringRef, Vc, debug::ValueDebugFormat, fxindexmap, trace::TraceRawVcs, turbobail,
+    FxIndexMap, FxIndexSet, NonLocalValue, OrderedAutoMap, OrderedAutoSet, ResolvedVc,
+    TryJoinIterExt, ValueDefault, ValueToStringRef, Vc, debug::ValueDebugFormat, turbobail,
 };
 use turbo_tasks_fs::{DirectoryContent, DirectoryEntry, FileSystemEntryType, FileSystemPath};
 use turbopack_core::issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString};
@@ -17,7 +17,7 @@ use turbopack_core::issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledSt
 use crate::{
     mode::NextMode,
     next_app::{
-        AppPage, AppPath, PageSegment, PageType,
+        AppPage, AppPageError, AppPath, PageSegment, PageType,
         metadata::{
             GlobalMetadataFileMatch, MetadataFileMatch, match_global_metadata_file,
             match_local_metadata_file, normalize_metadata_route,
@@ -72,7 +72,7 @@ impl AppDirModules {
 }
 
 /// A single metadata file plus an optional "alt" text file.
-#[derive(Clone, Debug, PartialEq, Eq, TraceRawVcs, NonLocalValue, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
 pub enum MetadataWithAltItem {
     Static {
         path: FileSystemPath,
@@ -85,7 +85,7 @@ pub enum MetadataWithAltItem {
 
 /// A single metadata file.
 #[turbo_tasks::task_input]
-#[derive(Clone, Debug, Hash, PartialEq, Eq, TraceRawVcs, Encode, Decode)]
+#[derive(Clone, Debug, Hash, PartialEq, Eq, Encode, Decode)]
 pub enum MetadataItem {
     Static { path: FileSystemPath },
     Dynamic { path: FileSystemPath },
@@ -127,12 +127,14 @@ impl From<MetadataWithAltItem> for MetadataItem {
 }
 
 /// Metadata file that can be placed in any segment of the app directory.
-#[derive(Default, Clone, Debug, PartialEq, Eq, TraceRawVcs, NonLocalValue, Encode, Decode)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
 pub struct Metadata {
     pub icon: Vec<MetadataWithAltItem>,
     pub apple: Vec<MetadataWithAltItem>,
     pub twitter: Vec<MetadataWithAltItem>,
-    pub open_graph: Vec<MetadataWithAltItem>,
+    pub open_graph_image: Vec<MetadataWithAltItem>,
+    /// Static `opengraph-video.<ext>` file. Only a single file per segment is supported.
+    pub open_graph_video: Option<MetadataItem>,
     pub sitemap: Option<MetadataItem>,
     // The page indicates where the metadata is defined and captured.
     // The steps for capturing metadata (get_directory_tree) and constructing
@@ -150,14 +152,16 @@ impl Metadata {
             icon,
             apple,
             twitter,
-            open_graph,
+            open_graph_image,
+            open_graph_video,
             sitemap,
             base_page: _,
         } = self;
         icon.is_empty()
             && apple.is_empty()
             && twitter.is_empty()
-            && open_graph.is_empty()
+            && open_graph_image.is_empty()
+            && open_graph_video.is_none()
             && sitemap.is_none()
     }
 }
@@ -228,7 +232,7 @@ struct PlainDirectoryTree {
 /// ```
 ///
 /// This makes it easy to find all siblings at a given URL level.
-#[derive(Clone, Debug, Default, PartialEq, Eq, TraceRawVcs, NonLocalValue, Encode, Decode)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, NonLocalValue, Encode, Decode)]
 struct UrlSegmentTree {
     pub children: BTreeMap<RcStr, UrlSegmentTree>,
 }
@@ -346,6 +350,7 @@ async fn get_directory_tree_internal(
     dir: FileSystemPath,
     page_extensions: Vc<Vec<RcStr>>,
 ) -> Result<Vc<DirectoryTree>> {
+    // DETERMINISM: Entries are sorted by full name below before selecting modules and metadata.
     let DirectoryContent::Entries(entries) = &*dir.read_dir().await? else {
         // the file watcher might invalidate things in the wrong order,
         // and we have to account for the eventual consistency of turbo-tasks
@@ -363,8 +368,14 @@ async fn get_directory_tree_internal(
 
     let mut metadata_icon = Vec::new();
     let mut metadata_apple = Vec::new();
-    let mut metadata_open_graph = Vec::new();
+    let mut metadata_open_graph_image = Vec::new();
     let mut metadata_twitter = Vec::new();
+
+    // `read_dir` returns entries in the filesystem's order, which differs between filesystems.
+    // Iterate them sorted by name, so the result doesn't depend on the filesystem, e.g. which of
+    // `route.go` and `route.ts` handles the route when both exist.
+    let mut entries = entries.iter().collect::<Vec<_>>();
+    entries.sort_unstable_by_key(|(name, _)| *name);
 
     for (basename, entry) in entries {
         let entry = entry.clone().resolve_symlink().await?;
@@ -375,7 +386,7 @@ async fn get_directory_tree_internal(
                     continue;
                 }
                 if let Some((stem, ext)) = basename.split_once('.')
-                    && page_extensions_value.iter().any(|e| e == ext)
+                    && (page_extensions_value.iter().any(|e| e == ext) || basename == "route.go")
                 {
                     match stem {
                         "page" => modules.page = Some(file.clone()),
@@ -389,7 +400,18 @@ async fn get_directory_tree_internal(
                         "unauthorized" => modules.unauthorized = Some(file.clone()),
                         "not-found" => modules.not_found = Some(file.clone()),
                         "default" => modules.default = Some(file.clone()),
-                        "route" => modules.route = Some(file.clone()),
+                        "route" => {
+                            if let Some(existing) = &modules.route
+                                && (ext == "go" || existing.path.ends_with(".go"))
+                            {
+                                DirectoryTreeIssue {
+                                    app_dir: dir.clone(),
+                                    severity: IssueSeverity::Error,
+                                    message: StyledString::Text(format!("Conflicting App Router handlers: {} and {}", existing.path, file.path).into()).resolved_cell(),
+                                }.resolved_cell().emit();
+                            }
+                            modules.route = Some(file.clone());
+                        },
                         _ => {}
                     }
                 }
@@ -407,7 +429,18 @@ async fn get_directory_tree_internal(
                     "icon" => &mut metadata_icon,
                     "apple-icon" => &mut metadata_apple,
                     "twitter-image" => &mut metadata_twitter,
-                    "opengraph-image" => &mut metadata_open_graph,
+                    "opengraph-image" => &mut metadata_open_graph_image,
+                    "opengraph-video" => {
+                        // Only a single video file is supported, prefer `.mp4` when both `.mp4`
+                        // and `.webm` exist to match the webpack behavior.
+                        if modules.metadata.open_graph_video.is_none()
+                            || basename.ends_with(".mp4")
+                        {
+                            modules.metadata.open_graph_video =
+                                Some(MetadataItem::Static { path: file });
+                        }
+                        continue;
+                    }
                     "sitemap" => {
                         if dynamic {
                             modules.metadata.sitemap = Some(MetadataItem::Dynamic { path: file });
@@ -461,7 +494,7 @@ async fn get_directory_tree_internal(
     modules.metadata.icon = sort(metadata_icon);
     modules.metadata.apple = sort(metadata_apple);
     modules.metadata.twitter = sort(metadata_twitter);
-    modules.metadata.open_graph = sort(metadata_open_graph);
+    modules.metadata.open_graph_image = sort(metadata_open_graph_image);
 
     Ok(DirectoryTree {
         subdirectories,
@@ -475,8 +508,8 @@ async fn get_directory_tree_internal(
 pub struct AppPageLoaderTree {
     pub page: AppPage,
     pub segment: RcStr,
-    #[bincode(with = "turbo_bincode::indexmap")]
-    pub parallel_routes: FxIndexMap<RcStr, AppPageLoaderTree>,
+    /// Boxed because a list storage keeps its entries inline, which a recursive type can't do.
+    pub parallel_routes: OrderedAutoMap<RcStr, Box<AppPageLoaderTree>>,
     pub modules: AppDirModules,
     pub global_metadata: ResolvedVc<GlobalMetadata>,
     /// For dynamic segments, contains the list of static sibling segments that
@@ -486,6 +519,16 @@ pub struct AppPageLoaderTree {
 }
 
 impl AppPageLoaderTree {
+    fn collect_page_files(&self, pages: &mut FxIndexSet<FileSystemPath>) {
+        if let Some(page) = &self.modules.page {
+            pages.insert(page.clone());
+        }
+
+        for tree in self.parallel_routes.values() {
+            tree.collect_page_files(pages);
+        }
+    }
+
     /// Returns true if there's a page match in this loader tree.
     pub fn has_page(&self) -> bool {
         if &*self.segment == "__PAGE__" {
@@ -515,6 +558,14 @@ impl AppPageLoaderTree {
         }
 
         true
+    }
+
+    fn contains_catchall_page(&self) -> bool {
+        (&*self.segment == "__PAGE__" && self.page.is_catchall())
+            || self
+                .parallel_routes
+                .values()
+                .any(|tree| tree.contains_catchall_page())
     }
 
     fn is_builtin_not_found_default(&self, builtin_default: &FileSystemPath) -> bool {
@@ -549,6 +600,62 @@ impl AppPageLoaderTree {
                     declared_slots,
                     owner_layout,
                 )
+        })
+    }
+
+    fn collect_builtin_not_found_defaults(
+        &self,
+        builtin_default: &FileSystemPath,
+        declared_slots: &FxIndexMap<FileSystemPath, FxIndexSet<RcStr>>,
+        parent_layout: Option<&FileSystemPath>,
+        missing_slots: &mut FxIndexMap<FileSystemPath, FxIndexSet<RcStr>>,
+    ) {
+        let owner_layout = self.modules.layout.as_ref().or(parent_layout);
+
+        for (slot, tree) in &self.parallel_routes {
+            if tree.is_builtin_not_found_default(builtin_default) {
+                if let Some(owner_layout) = owner_layout
+                    && declared_slots
+                        .get(owner_layout)
+                        .is_some_and(|slots| slots.contains(slot))
+                {
+                    missing_slots
+                        .entry(owner_layout.clone())
+                        .or_default()
+                        .insert(slot.clone());
+                }
+            } else {
+                tree.collect_builtin_not_found_defaults(
+                    builtin_default,
+                    declared_slots,
+                    owner_layout,
+                    missing_slots,
+                );
+            }
+        }
+    }
+
+    /// Returns true when one slot matches through a catch-all while a different slot at the same
+    /// level can only render Next.js' built-in not-found default.
+    fn has_unmatched_parallel_route(
+        &self,
+        builtin_default: &FileSystemPath,
+        declared_slots: &FxIndexMap<FileSystemPath, FxIndexSet<RcStr>>,
+        parent_layout: Option<&FileSystemPath>,
+    ) -> bool {
+        let owner_layout = self.modules.layout.as_ref().or(parent_layout);
+        let slots_at_level = owner_layout.and_then(|layout| declared_slots.get(layout));
+
+        self.parallel_routes.iter().any(|(catchall_key, tree)| {
+            slots_at_level.is_some_and(|slots| slots.contains(catchall_key))
+                && tree.contains_catchall_page()
+                && self.parallel_routes.iter().any(|(default_key, tree)| {
+                    default_key != catchall_key
+                        && slots_at_level.is_some_and(|slots| slots.contains(default_key))
+                        && tree.is_builtin_not_found_default(builtin_default)
+                })
+        }) || self.parallel_routes.values().any(|tree| {
+            tree.has_unmatched_parallel_route(builtin_default, declared_slots, owner_layout)
         })
     }
 
@@ -608,17 +715,22 @@ impl ValueDefault for FileSystemPathVec {
 }
 
 #[turbo_tasks::task_input]
-#[derive(Clone, PartialEq, Eq, Hash, TraceRawVcs, ValueDebugFormat, Debug, Encode, Decode)]
+#[derive(Clone, PartialEq, Eq, Hash, ValueDebugFormat, Debug, Encode, Decode)]
 pub enum Entrypoint {
     AppPage {
         pages: Vec<AppPage>,
         loader_tree: ResolvedVc<AppPageLoaderTree>,
+        participating_page_files: Vec<FileSystemPath>,
         root_params: ResolvedVc<RootParamVecOption>,
     },
     AppRoute {
         page: AppPage,
         path: FileSystemPath,
-        root_layouts: ResolvedVc<FileSystemPathVec>,
+        root_params: ResolvedVc<RootParamVecOption>,
+    },
+    AppGoRoute {
+        page: AppPage,
+        path: FileSystemPath,
         root_params: ResolvedVc<RootParamVecOption>,
     },
     AppMetadata {
@@ -632,23 +744,22 @@ impl Entrypoint {
     pub fn page(&self) -> &AppPage {
         match self {
             Entrypoint::AppPage { pages, .. } => pages.first().unwrap(),
-            Entrypoint::AppRoute { page, .. } => page,
+            Entrypoint::AppRoute { page, .. } | Entrypoint::AppGoRoute { page, .. } => page,
             Entrypoint::AppMetadata { page, .. } => page,
         }
     }
     pub fn root_params(&self) -> ResolvedVc<RootParamVecOption> {
         match self {
             Entrypoint::AppPage { root_params, .. } => *root_params,
-            Entrypoint::AppRoute { root_params, .. } => *root_params,
+            Entrypoint::AppRoute { root_params, .. }
+            | Entrypoint::AppGoRoute { root_params, .. } => *root_params,
             Entrypoint::AppMetadata { root_params, .. } => *root_params,
         }
     }
 }
 
 #[turbo_tasks::value(transparent)]
-pub struct Entrypoints(
-    #[bincode(with = "turbo_bincode::indexmap")] FxIndexMap<AppPath, Entrypoint>,
-);
+pub struct Entrypoints(OrderedAutoMap<AppPath, Entrypoint>);
 
 fn is_parallel_route(name: &str) -> bool {
     name.starts_with('@')
@@ -709,6 +820,7 @@ fn add_app_page(
     result: &mut FxIndexMap<AppPath, Entrypoint>,
     page: AppPage,
     loader_tree: ResolvedVc<AppPageLoaderTree>,
+    participating_page_files: Vec<FileSystemPath>,
     root_params: ResolvedVc<RootParamVecOption>,
 ) {
     let mut e = match result.entry(page.clone().into()) {
@@ -717,6 +829,7 @@ fn add_app_page(
             e.insert(Entrypoint::AppPage {
                 pages: vec![page],
                 loader_tree,
+                participating_page_files,
                 root_params,
             });
             return;
@@ -742,6 +855,7 @@ fn add_app_page(
 
             let Entrypoint::AppPage {
                 pages: stored_pages,
+                participating_page_files: stored_page_files,
                 ..
             } = e.get_mut()
             else {
@@ -750,8 +864,17 @@ fn add_app_page(
 
             stored_pages.push(page);
             stored_pages.sort();
+            for page_file in participating_page_files {
+                if !stored_page_files.contains(&page_file) {
+                    stored_page_files.push(page_file);
+                }
+            }
         }
         Entrypoint::AppRoute {
+            page: existing_page,
+            ..
+        }
+        | Entrypoint::AppGoRoute {
             page: existing_page,
             ..
         } => {
@@ -769,20 +892,13 @@ fn add_app_page(
 fn add_app_route(
     app_dir: FileSystemPath,
     result: &mut FxIndexMap<AppPath, Entrypoint>,
-    page: AppPage,
-    path: FileSystemPath,
-    root_layouts: ResolvedVc<FileSystemPathVec>,
-    root_params: ResolvedVc<RootParamVecOption>,
+    entrypoint: Entrypoint,
 ) {
+    let page = entrypoint.page().clone();
     let e = match result.entry(page.clone().into()) {
         Entry::Occupied(e) => e,
         Entry::Vacant(e) => {
-            e.insert(Entrypoint::AppRoute {
-                page,
-                path,
-                root_layouts,
-                root_params,
-            });
+            e.insert(entrypoint);
             return;
         }
     };
@@ -797,6 +913,10 @@ fn add_app_route(
             conflict("page", pages.first().unwrap());
         }
         Entrypoint::AppRoute {
+            page: existing_page,
+            ..
+        }
+        | Entrypoint::AppGoRoute {
             page: existing_page,
             ..
         } => {
@@ -842,6 +962,10 @@ fn add_app_metadata_route(
         Entrypoint::AppRoute {
             page: existing_page,
             ..
+        }
+        | Entrypoint::AppGoRoute {
+            page: existing_page,
+            ..
         } => {
             conflict("route", existing_page);
         }
@@ -877,7 +1001,7 @@ pub fn get_entrypoints(
 }
 
 #[turbo_tasks::value(transparent)]
-pub struct CollectedRootParams(#[bincode(with = "turbo_bincode::indexset")] FxIndexSet<RcStr>);
+pub struct CollectedRootParams(OrderedAutoSet<RcStr>);
 
 #[turbo_tasks::function]
 pub async fn collect_root_params(
@@ -889,7 +1013,7 @@ pub async fn collect_root_params(
             collected_root_params.extend(root_params.iter().cloned());
         }
     }
-    Ok(Vc::cell(collected_root_params))
+    Ok(Vc::cell(collected_root_params.into()))
 }
 
 #[turbo_tasks::function]
@@ -929,26 +1053,77 @@ async fn directory_tree_to_entrypoints(
     let plain_tree = directory_tree.into_plain().await?;
     let mut declared_slots = FxIndexMap::default();
     collect_declared_parallel_route_slots(&plain_tree, &mut declared_slots);
-    let mut retained_entrypoints = FxIndexMap::default();
+    let mut candidate_entrypoints = FxIndexMap::default();
 
     // Loader trees built while walking a subtree may still contain temporary synthesized
-    // defaults that disappear when sibling pages are combined. Prune only the finalized root
-    // entrypoints so complete routes are never discarded based on an intermediate tree.
+    // defaults that disappear when sibling pages are combined. Inspect only the finalized root
+    // entrypoints so complete routes are never discarded based on an intermediate tree. This
+    // layer retains incomplete static matchers long enough to report their exact slot topology;
+    // incomplete catch-all matchers preserve the pruning behavior from the lower layer.
     for (app_path, entrypoint) in entrypoints_ref.iter() {
         let is_incomplete = match entrypoint {
             Entrypoint::AppPage { loader_tree, .. } => loader_tree
                 .await?
-                .contains_declared_builtin_not_found_default(
-                    &builtin_default,
-                    &declared_slots,
-                    None,
-                ),
+                .has_unmatched_parallel_route(&builtin_default, &declared_slots, None),
             _ => false,
         };
 
         if !is_incomplete {
-            retained_entrypoints.insert(app_path.clone(), entrypoint.clone());
+            candidate_entrypoints.insert(app_path.clone(), entrypoint.clone());
         }
+    }
+
+    let mut incompatible_parallel_route_slots = Vec::new();
+    let mut retained_entrypoints = FxIndexMap::default();
+
+    // Report incomplete static matchers from their finalized loader trees, but still prune them
+    // from the matcher set. Interception routes intentionally use synthetic retain markers and
+    // therefore follow different reporting rules.
+    for (app_path, entrypoint) in &candidate_entrypoints {
+        let Entrypoint::AppPage { loader_tree, .. } = entrypoint else {
+            retained_entrypoints.insert(app_path.clone(), entrypoint.clone());
+            continue;
+        };
+        let loader_tree = loader_tree.await?;
+        if !loader_tree.contains_declared_builtin_not_found_default(
+            &builtin_default,
+            &declared_slots,
+            None,
+        ) {
+            retained_entrypoints.insert(app_path.clone(), entrypoint.clone());
+            continue;
+        }
+        if app_path.intercepted_path().is_some() {
+            continue;
+        }
+
+        let mut missing_slots = FxIndexMap::default();
+        loader_tree.collect_builtin_not_found_defaults(
+            &builtin_default,
+            &declared_slots,
+            None,
+            &mut missing_slots,
+        );
+        if missing_slots.is_empty() {
+            bail!(
+                "Invariant: strict route matching retained the incomplete route matcher \
+                 `{app_path}`"
+            );
+        }
+        incompatible_parallel_route_slots.extend(
+            missing_slots
+                .into_iter()
+                .map(|(layout, slots)| (layout, app_path.clone(), slots.into_iter().collect())),
+        );
+    }
+
+    if !incompatible_parallel_route_slots.is_empty() {
+        IncompatibleParallelRouteSlotsIssue {
+            app_dir: app_dir.clone(),
+            routes: incompatible_parallel_route_slots,
+        }
+        .resolved_cell()
+        .emit();
     }
 
     // This assertion is intentionally separate from the filtering condition above. It guards
@@ -972,7 +1147,266 @@ async fn directory_tree_to_entrypoints(
             );
         }
     }
-    Ok(Vc::cell(retained_entrypoints))
+
+    let ordinary_routes = retained_entrypoints
+        .iter()
+        .filter_map(|(route, entrypoint)| {
+            (!route.contains_interception() && matches!(entrypoint, Entrypoint::AppPage { .. }))
+                .then_some(route)
+        })
+        .collect::<Vec<_>>();
+    let missing_canonical_interception_routes = retained_entrypoints
+        .iter()
+        .filter_map(|(interception_route, entrypoint)| {
+            let Entrypoint::AppPage {
+                participating_page_files,
+                ..
+            } = entrypoint
+            else {
+                return None;
+            };
+            let canonical_route = interception_route.intercepted_path()?;
+            if canonical_route.is_route_pattern_covered_by(ordinary_routes.iter().copied()) {
+                return None;
+            }
+
+            Some((
+                interception_route.clone(),
+                canonical_route,
+                participating_page_files.first()?.clone(),
+            ))
+        })
+        .collect::<Vec<_>>();
+    if !missing_canonical_interception_routes.is_empty() {
+        MissingCanonicalInterceptionRoutesIssue {
+            routes: missing_canonical_interception_routes,
+        }
+        .resolved_cell()
+        .emit();
+    }
+
+    let mut authored_pages = FxIndexSet::default();
+    collect_authored_page_files(&plain_tree, &mut authored_pages);
+
+    let mut matched_pages = FxIndexSet::default();
+    for entrypoint in retained_entrypoints.values() {
+        if let Entrypoint::AppPage {
+            participating_page_files,
+            ..
+        } = entrypoint
+        {
+            matched_pages.extend(participating_page_files.iter().cloned());
+        }
+    }
+
+    let unmatched_pages = authored_pages
+        .into_iter()
+        .filter(|page| !matched_pages.contains(page))
+        .collect::<Vec<_>>();
+    if !unmatched_pages.is_empty() {
+        UnmatchedAppPagesIssue {
+            app_dir,
+            pages: unmatched_pages,
+        }
+        .resolved_cell()
+        .emit();
+    }
+    Ok(Vc::cell(retained_entrypoints.into()))
+}
+
+#[turbo_tasks::value]
+struct MissingCanonicalInterceptionRoutesIssue {
+    routes: Vec<(AppPath, AppPath, FileSystemPath)>,
+}
+
+#[turbo_tasks::value]
+struct IncompatibleParallelRouteSlotsIssue {
+    app_dir: FileSystemPath,
+    routes: Vec<(FileSystemPath, AppPath, Vec<RcStr>)>,
+}
+
+#[async_trait]
+#[turbo_tasks::value_impl]
+impl Issue for IncompatibleParallelRouteSlotsIssue {
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.routes[0].0.clone())
+    }
+
+    fn stage(&self) -> IssueStage {
+        IssueStage::AppStructure
+    }
+
+    fn severity(&self) -> IssueSeverity {
+        IssueSeverity::Error
+    }
+
+    async fn title(&self) -> Result<StyledString> {
+        Ok(StyledString::Text(rcstr!(
+            "Parallel route slots cannot render the same URLs"
+        )))
+    }
+
+    async fn description(&self) -> Result<Option<StyledString>> {
+        let mut routes_by_layout = FxIndexMap::<FileSystemPath, Vec<_>>::default();
+        for (layout, route, missing_slots) in &self.routes {
+            routes_by_layout
+                .entry(layout.clone())
+                .or_default()
+                .push((route.clone(), missing_slots.clone()));
+        }
+
+        let mut layouts = routes_by_layout
+            .into_iter()
+            .map(|(layout, mut routes)| {
+                routes.sort_by_cached_key(|(route, _)| route.to_string());
+                let layout_path = self
+                    .app_dir
+                    .get_path_to(&layout)
+                    .expect("parallel route layout should be within the app directory")
+                    .to_string();
+                let routes = routes
+                    .into_iter()
+                    .map(|(route, missing_slots)| {
+                        let missing_slots = missing_slots
+                            .iter()
+                            .map(|slot| {
+                                if &**slot == "children" {
+                                    slot.to_string()
+                                } else {
+                                    format!("@{slot}")
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!(
+                            "- {route} is missing a matching page or default.tsx in \
+                             {missing_slots}"
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                (layout_path, routes)
+            })
+            .collect::<Vec<_>>();
+        layouts.sort_by(|a, b| a.0.cmp(&b.0));
+        let layouts = layouts
+            .into_iter()
+            .map(|(layout_path, routes)| format!("app/{layout_path}\n{routes}"))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+
+        Ok(Some(StyledString::Text(
+            format!(
+                "The following layouts have parallel route slots that cannot render the same \
+                 URLs:\n{layouts}\n\nEvery URL matched by one slot must have a matching page or \
+                 default.tsx in every sibling slot."
+            )
+            .into(),
+        )))
+    }
+}
+
+#[async_trait]
+#[turbo_tasks::value_impl]
+impl Issue for MissingCanonicalInterceptionRoutesIssue {
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.routes[0].2.clone())
+    }
+
+    fn stage(&self) -> IssueStage {
+        IssueStage::AppStructure
+    }
+
+    fn severity(&self) -> IssueSeverity {
+        IssueSeverity::Error
+    }
+
+    async fn title(&self) -> Result<StyledString> {
+        Ok(StyledString::Text(rcstr!(
+            "Interception routes must have a canonical route"
+        )))
+    }
+
+    async fn description(&self) -> Result<Option<StyledString>> {
+        let routes = self
+            .routes
+            .iter()
+            .map(|(interception_route, canonical_route, _)| {
+                format!("- {interception_route} (expected {canonical_route})")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(Some(StyledString::Text(
+            format!(
+                "The following interception routes do not have a canonical \
+                 route:\n{routes}\n\nEvery interception route must have a matching \
+                 non-interception route so the URL can be loaded directly or refreshed."
+            )
+            .into(),
+        )))
+    }
+}
+
+fn collect_authored_page_files(
+    directory_tree: &PlainDirectoryTree,
+    pages: &mut FxIndexSet<FileSystemPath>,
+) {
+    if let Some(page) = &directory_tree.modules.page {
+        pages.insert(page.clone());
+    }
+
+    for subdirectory in directory_tree.subdirectories.values() {
+        collect_authored_page_files(subdirectory, pages);
+    }
+}
+
+#[turbo_tasks::value]
+struct UnmatchedAppPagesIssue {
+    app_dir: FileSystemPath,
+    pages: Vec<FileSystemPath>,
+}
+
+#[async_trait]
+#[turbo_tasks::value_impl]
+impl Issue for UnmatchedAppPagesIssue {
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.pages[0].clone())
+    }
+
+    fn stage(&self) -> IssueStage {
+        IssueStage::AppStructure
+    }
+
+    fn severity(&self) -> IssueSeverity {
+        IssueSeverity::Error
+    }
+
+    async fn title(&self) -> Result<StyledString> {
+        Ok(StyledString::Text(rcstr!("Unmatched app pages")))
+    }
+
+    async fn description(&self) -> Result<Option<StyledString>> {
+        let page_paths = self
+            .pages
+            .iter()
+            .map(|page| {
+                let relative_path = self
+                    .app_dir
+                    .get_path_to(page)
+                    .expect("authored page should be within the app directory");
+                format!("- app/{}", relative_path)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(Some(StyledString::Text(
+            format!(
+                "The following page files do not match any complete route:\n{page_paths}\n\nEvery \
+                 page must be part of at least one complete route. Add matching pages or default \
+                 files for the sibling parallel route slots, or remove the unreachable pages."
+            )
+            .into(),
+        )))
+    }
 }
 
 #[turbo_tasks::value]
@@ -1258,7 +1692,6 @@ async fn directory_tree_to_loader_tree(
     let plain_tree_vc = directory_tree.into_plain();
     let plain_tree = &*plain_tree_vc.await?;
     let strict_route_matching = *strict_route_matching.await?;
-
     let mut missing_defaults = Vec::new();
     let tree = directory_tree_to_loader_tree_internal(
         app_dir.clone(),
@@ -1443,7 +1876,7 @@ async fn directory_tree_to_loader_tree_internal(
     let mut tree = AppPageLoaderTree {
         page: app_page.clone(),
         segment: directory_name.clone(),
-        parallel_routes: FxIndexMap::default(),
+        parallel_routes: OrderedAutoMap::default(),
         modules: modules.without_leaves(),
         global_metadata: global_metadata.to_resolved().await?,
         static_siblings,
@@ -1461,10 +1894,10 @@ async fn directory_tree_to_loader_tree_internal(
     {
         tree.parallel_routes.insert(
             rcstr!("children"),
-            AppPageLoaderTree {
+            Box::new(AppPageLoaderTree {
                 page: app_page.clone(),
                 segment: rcstr!("__PAGE__"),
-                parallel_routes: FxIndexMap::default(),
+                parallel_routes: OrderedAutoMap::default(),
                 modules: AppDirModules {
                     page: Some(page),
                     metadata: modules.metadata,
@@ -1472,11 +1905,19 @@ async fn directory_tree_to_loader_tree_internal(
                 },
                 global_metadata: global_metadata.to_resolved().await?,
                 static_siblings: Vec::new(),
-            },
+            }),
         );
     }
 
     let mut duplicate = FxHashMap::default();
+
+    // Root/transparent segments don't consume a URL level; others descend.
+    let child_url_tree: Option<&UrlSegmentTree> =
+        if directory_name.is_empty() || is_url_transparent_segment(&directory_name) {
+            url_tree
+        } else {
+            url_tree.and_then(|t| t.get_child(&directory_name))
+        };
 
     for (subdir_name, subdirectory) in &directory_tree.subdirectories {
         let parallel_route_key = match_parallel_route(subdir_name);
@@ -1487,34 +1928,39 @@ async fn directory_tree_to_loader_tree_internal(
         // When constructing the app_page fails (e. g. due to limitations of the order),
         // we only want to emit the error when there are actual pages below that
         // directory.
-        if let Err(e) = child_app_page.push_str(&normalize_underscore(subdir_name)) {
-            illegal_path_error = Some(e);
+        match child_app_page.push_str(&normalize_underscore(subdir_name)) {
+            Ok(()) => {}
+            // Routes nested inside a catch-all segment can never be matched, so they can't be
+            // part of this loader tree. `directory_tree_to_entrypoints_internal` reports them.
+            Err(AppPageError::SegmentAfterCatchAll { .. }) => continue,
+            Err(e) => illegal_path_error = Some(e),
         }
 
-        // Root/transparent segments don't consume a URL level; others descend.
-        let child_url_tree: Option<&UrlSegmentTree> =
-            if directory_name.is_empty() || is_url_transparent_segment(&directory_name) {
-                url_tree
-            } else {
-                url_tree.and_then(|t| t.get_child(&directory_name))
-            };
-
-        let subtree = Box::pin(directory_tree_to_loader_tree_internal(
-            app_dir.clone(),
-            global_metadata,
-            subdir_name.clone(),
-            subdirectory,
-            child_app_page.clone(),
-            for_app_path.clone(),
-            explicit_parallel_route_children,
-            parent_modules.clone(),
-            child_url_tree,
-            missing_defaults,
-        ))
-        .await?;
+        // The recursive call returns `None` without any side effects when the child can't
+        // contain `for_app_path`. Check that up front so that building the loader tree for a
+        // single route doesn't recurse into (and clone state for) every sibling directory,
+        // which is quadratic in the number of sibling routes. A `None` subtree is still handled
+        // below exactly as if it had been returned by the recursive call.
+        let subtree = if for_app_path.contains_page(&child_app_page) {
+            Box::pin(directory_tree_to_loader_tree_internal(
+                app_dir.clone(),
+                global_metadata,
+                subdir_name.clone(),
+                subdirectory,
+                child_app_page,
+                for_app_path.clone(),
+                explicit_parallel_route_children,
+                parent_modules.clone(),
+                child_url_tree,
+                missing_defaults,
+            ))
+            .await?
+        } else {
+            None
+        };
 
         if let Some(illegal_path) = subtree.as_ref().and(illegal_path_error) {
-            return Err(illegal_path);
+            return Err(illegal_path.into());
         }
 
         if let Some(subtree) = subtree {
@@ -1561,7 +2007,7 @@ async fn directory_tree_to_loader_tree_internal(
                     missing_defaults.push((app_page.clone(), key.into()));
                 }
 
-                tree.parallel_routes.insert(key.into(), subtree);
+                tree.parallel_routes.insert(key.into(), Box::new(subtree));
                 continue;
             }
 
@@ -1580,10 +2026,11 @@ async fn directory_tree_to_loader_tree_internal(
                         || current_tree.get_specificity() < subtree.get_specificity())
                 {
                     tree.parallel_routes
-                        .insert(rcstr!("children"), subtree.clone());
+                        .insert(rcstr!("children"), Box::new(subtree.clone()));
                 }
             } else {
-                tree.parallel_routes.insert(rcstr!("children"), subtree);
+                tree.parallel_routes
+                    .insert(rcstr!("children"), Box::new(subtree));
             }
         } else if let Some(key) = parallel_route_key {
             bail!(
@@ -1643,7 +2090,9 @@ async fn directory_tree_to_loader_tree_internal(
 
             tree.parallel_routes.insert(
                 key.clone(),
-                retained_route_tree(app_dir.clone(), global_metadata, app_page.clone()).await?,
+                Box::new(
+                    retained_route_tree(app_dir.clone(), global_metadata, app_page.clone()).await?,
+                ),
             );
         }
     }
@@ -1681,7 +2130,8 @@ async fn directory_tree_to_loader_tree_internal(
             )
             .await?
         };
-        tree.parallel_routes.insert(rcstr!("children"), children);
+        tree.parallel_routes
+            .insert(rcstr!("children"), Box::new(children));
     }
 
     Ok(Some(tree))
@@ -1735,7 +2185,7 @@ async fn synthetic_default_route_tree(
     Ok(AppPageLoaderTree {
         page: app_page,
         segment: rcstr!("__DEFAULT__"),
-        parallel_routes: FxIndexMap::default(),
+        parallel_routes: OrderedAutoMap::default(),
         modules: AppDirModules {
             default: Some(default),
             ..Default::default()
@@ -1852,31 +2302,46 @@ async fn directory_tree_to_entrypoints_internal_untraced(
         )
         .await?;
 
+        let loader_tree =
+            loader_tree.context("loader tree should be created for a page/default")?;
+        let mut participating_page_files = FxIndexSet::default();
+        loader_tree
+            .await?
+            .collect_page_files(&mut participating_page_files);
         add_app_page(
             app_dir.clone(),
             &mut result,
             app_page.complete(PageType::Page)?,
-            loader_tree.context("loader tree should be created for a page/default")?,
+            loader_tree,
+            participating_page_files.into_iter().collect(),
             root_params,
         );
     }
 
     if let Some(route) = &modules.route {
-        add_app_route(
-            app_dir.clone(),
-            &mut result,
-            app_page.complete(PageType::Route)?,
-            route.clone(),
-            root_layouts,
-            root_params,
-        );
+        let page = app_page.complete(PageType::Route)?;
+        let entrypoint = if route.path.ends_with("/route.go") {
+            Entrypoint::AppGoRoute {
+                page,
+                path: route.clone(),
+                root_params,
+            }
+        } else {
+            Entrypoint::AppRoute {
+                page,
+                path: route.clone(),
+                root_params,
+            }
+        };
+        add_app_route(app_dir.clone(), &mut result, entrypoint);
     }
 
     let Metadata {
         icon,
         apple,
         twitter,
-        open_graph,
+        open_graph_image,
+        open_graph_video,
         sitemap,
         base_page: _,
     } = &modules.metadata;
@@ -1884,17 +2349,36 @@ async fn directory_tree_to_entrypoints_internal_untraced(
     for meta in sitemap
         .iter()
         .cloned()
+        .chain(open_graph_video.iter().cloned())
         .chain(icon.iter().cloned().map(MetadataItem::from))
         .chain(apple.iter().cloned().map(MetadataItem::from))
         .chain(twitter.iter().cloned().map(MetadataItem::from))
-        .chain(open_graph.iter().cloned().map(MetadataItem::from))
+        .chain(open_graph_image.iter().cloned().map(MetadataItem::from))
     {
-        let app_page = app_page.clone_push_str(&get_metadata_route_name(meta.clone()).await?)?;
+        let route_name = get_metadata_route_name(meta.clone()).await?;
+        let metadata_page = match app_page.clone_push_str(&route_name) {
+            Ok(metadata_page) => metadata_page,
+            // A metadata file inside a catch-all segment would create a route like
+            // `/[...slug]/opengraph-image`, which can never be matched. Report it instead of
+            // failing the whole app.
+            Err(AppPageError::SegmentAfterCatchAll { catch_all, .. }) => {
+                let (MetadataItem::Static { path } | MetadataItem::Dynamic { path }) = &meta;
+                NestedInCatchAllSegmentIssue {
+                    path: path.clone(),
+                    catch_all_segment: catch_all.to_string().into(),
+                    metadata_route: Some(format!("{app_page}/{route_name}").into()),
+                }
+                .resolved_cell()
+                .emit();
+                continue;
+            }
+            Err(err) => return Err(err.into()),
+        };
 
         add_app_metadata_route(
             app_dir.clone(),
             &mut result,
-            normalize_metadata_route(app_page)?,
+            normalize_metadata_route(metadata_page)?,
             meta,
             root_params,
         );
@@ -1973,51 +2457,58 @@ async fn directory_tree_to_entrypoints_internal_untraced(
         let not_found_tree = AppPageLoaderTree {
             page: app_page.clone(),
             segment: directory_name.clone(),
-            parallel_routes: fxindexmap! {
-                rcstr!("children") => AppPageLoaderTree {
+            parallel_routes: OrderedAutoMap::from_iter([(
+                rcstr!("children"),
+                Box::new(AppPageLoaderTree {
                     page: app_page.clone(),
                     segment: rcstr!("/_not-found"),
-                    parallel_routes: fxindexmap! {
-                        rcstr!("children") => AppPageLoaderTree {
+                    parallel_routes: OrderedAutoMap::from_iter([(
+                        rcstr!("children"),
+                        Box::new(AppPageLoaderTree {
+                            // Keep the root identity so the synthetic leaf does not contribute
+                            // runtime or deployment config, matching webpack's layout inheritance.
                             page: app_page.clone(),
                             segment: rcstr!("__PAGE__"),
-                            parallel_routes: FxIndexMap::default(),
+                            parallel_routes: OrderedAutoMap::default(),
                             modules: if use_global_not_found {
                                 // if global-not-found.js is present:
                                 // leaf module only keeps page pointing to empty-stub
                                 AppDirModules {
                                     // page is built-in/empty-stub
-                                    page: Some(get_next_package(app_dir.clone())
-                                        .await?
-                                        .join("dist/client/components/builtin/empty-stub.js")?,
+                                    page: Some(
+                                        get_next_package(app_dir.clone())
+                                            .await?
+                                            .join("dist/client/components/builtin/empty-stub.js")?,
                                     ),
                                     ..Default::default()
                                 }
                             } else {
                                 // if global-not-found.js is not present:
-                                // we search if we can compose root layout with the root not-found.js;
+                                // we search if we can compose root layout with the root
+                                // not-found.js;
                                 AppDirModules {
                                     page: match modules.not_found {
                                         Some(v) => Some(v),
-                                        None => Some(get_next_package(app_dir.clone())
-                                            .await?
-                                            .join("dist/client/components/builtin/not-found.js")?,
-                                        ),
+                                        None => {
+                                            Some(get_next_package(app_dir.clone()).await?.join(
+                                                "dist/client/components/builtin/not-found.js",
+                                            )?)
+                                        }
                                     },
                                     ..Default::default()
                                 }
                             },
                             global_metadata,
                             static_siblings: Vec::new(),
-                        }
-                    },
+                        }),
+                    )]),
                     modules: AppDirModules {
                         ..Default::default()
                     },
                     global_metadata,
                     static_siblings: Vec::new(),
-                },
-            },
+                }),
+            )]),
             modules: AppDirModules {
                 // `global-not-found.js` does not need a layout since it's included.
                 // Skip it if it's present.
@@ -2052,6 +2543,7 @@ async fn directory_tree_to_entrypoints_internal_untraced(
                 &mut result,
                 app_page,
                 not_found_tree,
+                Vec::new(),
                 root_params,
             );
         }
@@ -2067,20 +2559,22 @@ async fn directory_tree_to_entrypoints_internal_untraced(
             let global_error_tree = AppPageLoaderTree {
                 page: app_page.clone(),
                 segment: directory_name.clone(),
-                parallel_routes: fxindexmap! {
-                    rcstr!("children") => AppPageLoaderTree {
+                parallel_routes: OrderedAutoMap::from_iter([(
+                    rcstr!("children"),
+                    Box::new(AppPageLoaderTree {
                         page: app_page.clone(),
                         segment: rcstr!("__PAGE__"),
-                        parallel_routes: FxIndexMap::default(),
+                        parallel_routes: OrderedAutoMap::default(),
                         modules: AppDirModules {
-                            page: Some(next_package
-                                .join("dist/client/components/builtin/app-error.js")?),
+                            page: Some(
+                                next_package.join("dist/client/components/builtin/app-error.js")?,
+                            ),
                             ..Default::default()
                         },
                         global_metadata,
                         static_siblings: Vec::new(),
-                    }
-                },
+                    }),
+                )]),
                 // global-error is needed for getGlobalErrorStyles to work during rendering.
                 // Use user's custom global-error if defined, otherwise builtin fallback.
                 modules: AppDirModules {
@@ -2100,6 +2594,7 @@ async fn directory_tree_to_entrypoints_internal_untraced(
                 &mut result,
                 app_global_error_page,
                 global_error_tree,
+                Vec::new(),
                 root_params,
             );
         }
@@ -2119,8 +2614,29 @@ async fn directory_tree_to_entrypoints_internal_untraced(
                 // When constructing the app_page fails (e. g. due to limitations of the order),
                 // we only want to emit the error when there are actual pages below that
                 // directory.
-                if let Err(e) = child_app_page.push_str(&normalize_underscore(subdir_name)) {
-                    illegal_path = Some(e);
+                match child_app_page.push_str(&normalize_underscore(subdir_name)) {
+                    Ok(()) => {}
+                    // A segment after a catch-all segment can never be matched. Report the
+                    // directory (once, at the topmost invalid level) if it contains any
+                    // entrypoints, and skip it instead of failing the whole app.
+                    Err(AppPageError::SegmentAfterCatchAll { catch_all, .. }) => {
+                        if *directory_tree_has_entrypoints(*subdirectory).await? {
+                            let directory = if app_page.is_root() {
+                                subdir_name.to_string()
+                            } else {
+                                format!("{}/{subdir_name}", &app_page.to_string()[1..])
+                            };
+                            NestedInCatchAllSegmentIssue {
+                                path: app_dir.join(&directory)?,
+                                catch_all_segment: catch_all.to_string().into(),
+                                metadata_route: None,
+                            }
+                            .resolved_cell()
+                            .emit();
+                        }
+                        return Ok(None);
+                    }
+                    Err(e) => illegal_path = Some(e),
                 }
 
                 let map = directory_tree_to_entrypoints_internal(
@@ -2141,7 +2657,7 @@ async fn directory_tree_to_entrypoints_internal_untraced(
                 if let Some(illegal_path) = illegal_path
                     && !map.is_empty()
                 {
-                    return Err(illegal_path);
+                    return Err(illegal_path.into());
                 }
 
                 let mut loader_trees = Vec::new();
@@ -2165,49 +2681,46 @@ async fn directory_tree_to_entrypoints_internal_untraced(
                         }
                     }
                 }
-                Ok((map, loader_trees))
+                Ok(Some((map, loader_trees)))
             }
         })
         .try_join()
         .await?;
 
-    for (map, loader_trees) in subdirectories.iter() {
+    for (map, loader_trees) in subdirectories.iter().flatten() {
         let mut i = 0;
         for (_, entrypoint) in map.iter() {
             match entrypoint {
                 Entrypoint::AppPage {
                     pages,
                     loader_tree: _,
+                    participating_page_files: child_participating_page_files,
                     root_params,
                 } => {
                     for page in pages {
                         let loader_tree = *loader_trees[i].await?;
                         i += 1;
 
+                        let loader_tree = loader_tree
+                            .context("loader tree should be created for a page/default")?;
+                        let mut participating_page_files = FxIndexSet::default();
+                        loader_tree
+                            .await?
+                            .collect_page_files(&mut participating_page_files);
+                        participating_page_files
+                            .extend(child_participating_page_files.iter().cloned());
                         add_app_page(
                             app_dir.clone(),
                             &mut result,
                             page.clone(),
-                            loader_tree
-                                .context("loader tree should be created for a page/default")?,
+                            loader_tree,
+                            participating_page_files.into_iter().collect(),
                             *root_params,
                         );
                     }
                 }
-                Entrypoint::AppRoute {
-                    page,
-                    path,
-                    root_layouts,
-                    root_params,
-                } => {
-                    add_app_route(
-                        app_dir.clone(),
-                        &mut result,
-                        page.clone(),
-                        path.clone(),
-                        *root_layouts,
-                        *root_params,
-                    );
+                entrypoint @ (Entrypoint::AppRoute { .. } | Entrypoint::AppGoRoute { .. }) => {
+                    add_app_route(app_dir.clone(), &mut result, entrypoint.clone());
                 }
                 Entrypoint::AppMetadata {
                     page,
@@ -2225,7 +2738,7 @@ async fn directory_tree_to_entrypoints_internal_untraced(
             }
         }
     }
-    Ok(Vc::cell(result))
+    Ok(Vc::cell(result.into()))
 }
 
 /// Returns the global metadata for an app directory.
@@ -2234,10 +2747,13 @@ pub async fn get_global_metadata(
     app_dir: FileSystemPath,
     page_extensions: Vc<Vec<RcStr>>,
 ) -> Result<Vc<GlobalMetadata>> {
+    // DETERMINISM: Sorting full filenames makes metadata-category overwrites deterministic.
     let DirectoryContent::Entries(entries) = &*app_dir.read_dir().await? else {
         bail!("app_dir must be a directory")
     };
     let mut metadata = GlobalMetadata::default();
+    let mut entries = entries.iter().collect::<Vec<_>>();
+    entries.sort_unstable_by_key(|(name, _)| *name);
 
     for (basename, entry) in entries {
         let DirectoryEntry::File(file) = entry else {
@@ -2301,4 +2817,137 @@ impl Issue for DirectoryTreeIssue {
     async fn description(&self) -> Result<Option<StyledString>> {
         Ok(Some((*self.message.await?).clone()))
     }
+}
+
+/// Emitted for a route (a page, a route handler or a metadata file) that is nested inside a
+/// catch-all segment. A catch-all segment matches all remaining segments of the URL, so such a
+/// route can never be matched.
+#[turbo_tasks::value(shared)]
+struct NestedInCatchAllSegmentIssue {
+    /// The metadata file, or the directory containing the nested routes.
+    path: FileSystemPath,
+    /// The catch-all segment, e.g. `[...slug]` or `[[...slug]]`.
+    catch_all_segment: RcStr,
+    /// The metadata route that would be created, or `None` when `path` is a directory.
+    metadata_route: Option<RcStr>,
+}
+
+#[async_trait]
+#[turbo_tasks::value_impl]
+impl Issue for NestedInCatchAllSegmentIssue {
+    fn severity(&self) -> IssueSeverity {
+        IssueSeverity::Error
+    }
+
+    fn stage(&self) -> IssueStage {
+        IssueStage::AppStructure
+    }
+
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.path.clone())
+    }
+
+    async fn title(&self) -> Result<StyledString> {
+        Ok(StyledString::Line(vec![
+            StyledString::Text(if self.metadata_route.is_some() {
+                rcstr!("Metadata file ")
+            } else {
+                rcstr!("Routes in ")
+            }),
+            StyledString::Code(self.path.path.clone()),
+            StyledString::Text(if self.metadata_route.is_some() {
+                rcstr!(" can't be used inside the catch-all segment ")
+            } else {
+                rcstr!(" can't be nested inside the catch-all segment ")
+            }),
+            StyledString::Code(self.catch_all_segment.clone()),
+        ]))
+    }
+
+    async fn description(&self) -> Result<Option<StyledString>> {
+        let catch_all_segment = StyledString::Code(self.catch_all_segment.clone());
+        Ok(Some(StyledString::Line(
+            if let Some(metadata_route) = &self.metadata_route {
+                vec![
+                    StyledString::Text(rcstr!(
+                        "A catch-all segment must be the last segment of a route, so the metadata \
+                         route "
+                    )),
+                    StyledString::Code(metadata_route.clone()),
+                    StyledString::Text(rcstr!(
+                        " can never be matched. Serve the file from a Route Handler outside of \
+                         the catch-all segment "
+                    )),
+                    catch_all_segment,
+                    StyledString::Text(rcstr!(
+                        " instead. For images, reference that Route Handler with "
+                    )),
+                    StyledString::Code(rcstr!("generateMetadata")),
+                    StyledString::Text(rcstr!(" (for example ")),
+                    StyledString::Code(rcstr!("openGraph.images")),
+                    StyledString::Text(rcstr!(", ")),
+                    StyledString::Code(rcstr!("twitter.images")),
+                    StyledString::Text(rcstr!(" or ")),
+                    StyledString::Code(rcstr!("icons")),
+                    StyledString::Text(rcstr!(").")),
+                ]
+            } else {
+                vec![
+                    StyledString::Text(rcstr!(
+                        "A catch-all segment must be the last segment of a route, so pages, route \
+                         handlers and metadata files nested inside the catch-all segment "
+                    )),
+                    catch_all_segment,
+                    StyledString::Text(rcstr!(
+                        " can never be matched. Move them outside of the catch-all segment."
+                    )),
+                ]
+            },
+        )))
+    }
+
+    fn documentation_link(&self) -> RcStr {
+        rcstr!(
+            "https://nextjs.org/docs/app/api-reference/file-conventions/dynamic-routes#catch-all-segments"
+        )
+    }
+}
+
+/// Returns whether the directory tree contains a file that creates an entrypoint (a page, a route
+/// handler or a metadata file), at any depth.
+#[turbo_tasks::function]
+async fn directory_tree_has_entrypoints(directory_tree: Vc<DirectoryTree>) -> Result<Vc<bool>> {
+    let DirectoryTree {
+        subdirectories,
+        modules,
+    } = &*directory_tree.await?;
+    let Metadata {
+        icon,
+        apple,
+        twitter,
+        open_graph_image,
+        open_graph_video,
+        sitemap,
+        base_page: _,
+    } = &modules.metadata;
+
+    if modules.page.is_some()
+        || modules.route.is_some()
+        || !icon.is_empty()
+        || !apple.is_empty()
+        || !twitter.is_empty()
+        || !open_graph_image.is_empty()
+        || open_graph_video.is_some()
+        || sitemap.is_some()
+    {
+        return Ok(Vc::cell(true));
+    }
+
+    for subdirectory in subdirectories.values() {
+        if *directory_tree_has_entrypoints(**subdirectory).await? {
+            return Ok(Vc::cell(true));
+        }
+    }
+
+    Ok(Vc::cell(false))
 }

@@ -18,16 +18,18 @@ use bincode::{
     error::{DecodeError, EncodeError},
 };
 use either::Either;
+use smallvec::{Array, SmallVec};
+use turbo_bitset::Bitset;
 use turbo_frozenmap::{FrozenMap, FrozenSet};
 use turbo_rcstr::RcStr;
 use turbo_tasks_hash::HashAlgorithm;
 
-// This import is necessary for derive macros to work, as their expansion refers to the crate
-// name directly.
-use crate::{self as turbo_tasks, OrdResolvedVc, ReadRef};
+// The task_input macro expansion refers to the crate name directly in these unit tests.
+#[cfg(test)]
+use crate as turbo_tasks;
 use crate::{
-    DynTaskInputs, ResolvedVc, TaskId, TransientInstance, TransientValue, ValueTypeId, Vc,
-    trace::TraceRawVcs,
+    DynTaskInputs, OrdResolvedVc, ReadRef, ResolvedVc, TaskId, TransientInstance, TransientValue,
+    ValueTypeId, Vc,
 };
 
 /// An 8-byte hand-rolled [`Future`] that immediately resolves to `Ok(self.clone())` of the
@@ -90,12 +92,9 @@ impl<'a, T> Unpin for CloneReady<'a, T> {}
 /// Structs or enums can be made into task inputs by deriving `TaskInput`:
 ///
 /// ```rust
-/// # use turbo_tasks::{
-/// #     macro_helpers::bincode::{Decode, Encode},
-/// #     trace::TraceRawVcs,
-/// # };
+/// # use turbo_tasks::macro_helpers::bincode::{Decode, Encode};
 /// #[turbo_tasks::task_input]
-/// #[derive(Clone, Debug, PartialEq, Eq, Hash, TraceRawVcs, Encode, Decode)]
+/// #[derive(Clone, Debug, PartialEq, Eq, Hash, Encode, Decode)]
 /// struct MyStruct {
 ///     // Fields go here...
 /// }
@@ -111,26 +110,43 @@ impl<'a, T> Unpin for CloneReady<'a, T> {}
 /// space. If an [`Arc`] points to a large type, consider wrapping that type in [`Vc`], so that only
 /// one copy of the value will be serialized.
 pub trait TaskInput:
-    Send + Sync + Clone + Debug + PartialEq + Eq + Hash + TraceRawVcs + Encode + Decode<()>
+    Send + Sync + Clone + Debug + PartialEq + Eq + Hash + Encode + Decode<()>
 {
+    /// `false` if this type can never contain unresolved [`Vc`]s: [`TaskInput::is_resolved`]
+    /// always returns `true` and [`TaskInput::resolve_input`] is equivalent to a clone. In that
+    /// case the argument resolution functor of a task function is a plain clone instead of the
+    /// [`TaskInput::resolve_input`] future, which saves code size.
+    ///
+    /// Must be `true` whenever a value may be unresolved or resolving it does more than cloning.
+    /// Setting it to `false` incorrectly skips argument resolution; debug builds assert that such
+    /// arguments are resolved.
+    ///
+    /// There is intentionally no default. `#[turbo_tasks::task_input]` and
+    /// `#[turbo_tasks::value(task_input)]` set it for you.
+    const MAY_NEED_RESOLVE: bool;
+
     /// This method should resolve any [`Vc`]s nested inside of this object, cloning the object in
-    /// the process. If the input is unresolved ([`TaskInput::is_resolved`]) a "local" resolution
-    /// task is created that runs this method.
+    /// the process. If the input is unresolved ([`TaskInput::is_resolved`] returns `false`), a
+    /// "local" resolution task is created that runs this method.
     fn resolve_input(&self) -> impl Future<Output = Result<Self>> + Send + '_ {
         CloneReady { inner: Some(self) }
     }
 
-    /// This should return `true` if there are any unresolved [`Vc`]s in the type.
+    /// This should return `true` if the type is fully resolved, i.e. it contains no unresolved
+    /// [`Vc`]s, and `false` if any nested [`Vc`] still needs to be resolved.
     ///
     /// Note that [`Vc`]s can sometimes be internally resolved, so you should call
-    /// [`Vc::is_resolved`] (or rely on the derive macro for this trait) instead of returning `true`
-    /// for any [`Vc`]. [`ResolvedVc::is_resolved`] always returns `true`.
+    /// [`Vc::is_resolved`] (or rely on the derive macro for this trait) instead of returning
+    /// `false` for any [`Vc`]. [`ResolvedVc::is_resolved`] always returns `true`.
     ///
-    /// If this returns `true`, a "local" resolution task calling [`TaskInput::resolve_input`] will
-    /// be spawned before the function accepting the arguments is run.
-    ///
-    /// If this returns `false`, the `TaskInput` will be [cloned][Clone] instead of resolved, and
+    /// If this returns `true`, the `TaskInput` will be [cloned][Clone] instead of resolved, and
     /// the function's task will be spawned directly without a resolution step.
+    ///
+    /// If this returns `false`, a "local" resolution task calling [`TaskInput::resolve_input`]
+    /// will be spawned before the function accepting the arguments is run.
+    ///
+    /// The default implementation returns `true`, which is correct for types that cannot contain
+    /// a [`Vc`].
     fn is_resolved(&self) -> bool {
         true
     }
@@ -151,6 +167,8 @@ macro_rules! impl_task_input {
     ($($t:ty),*) => {
         $(
             impl TaskInput for $t {
+                const MAY_NEED_RESOLVE: bool = false;
+
                 fn is_transient(&self) -> bool {
                     false
                 }
@@ -174,13 +192,16 @@ impl_task_input! {
     ValueTypeId,
     Duration,
     String,
-    HashAlgorithm
+    HashAlgorithm,
+    Bitset
 }
 
 impl<T> TaskInput for Vec<T>
 where
     T: TaskInput,
 {
+    const MAY_NEED_RESOLVE: bool = T::MAY_NEED_RESOLVE;
+
     fn is_resolved(&self) -> bool {
         self.iter().all(TaskInput::is_resolved)
     }
@@ -198,10 +219,62 @@ where
     }
 }
 
+/// A boxed slice has no spare capacity, so it is a good fit for list inputs that are stored for as
+/// long as the task exists.
+impl<T> TaskInput for Box<[T]>
+where
+    T: TaskInput + 'static,
+{
+    const MAY_NEED_RESOLVE: bool = T::MAY_NEED_RESOLVE;
+
+    fn is_resolved(&self) -> bool {
+        self.iter().all(TaskInput::is_resolved)
+    }
+
+    fn is_transient(&self) -> bool {
+        self.iter().any(TaskInput::is_transient)
+    }
+
+    async fn resolve_input(&self) -> Result<Self> {
+        let mut resolved = Vec::with_capacity(self.len());
+        for value in self {
+            resolved.push(value.resolve_input().await?);
+        }
+        Ok(resolved.into_boxed_slice())
+    }
+}
+
+impl<A> TaskInput for SmallVec<A>
+where
+    A: Array + Send + Sync,
+    A::Item: TaskInput,
+    SmallVec<A>: Encode + Decode<()>,
+{
+    const MAY_NEED_RESOLVE: bool = A::Item::MAY_NEED_RESOLVE;
+
+    fn is_resolved(&self) -> bool {
+        self.iter().all(TaskInput::is_resolved)
+    }
+
+    fn is_transient(&self) -> bool {
+        self.iter().any(TaskInput::is_transient)
+    }
+
+    async fn resolve_input(&self) -> Result<Self> {
+        let mut resolved = SmallVec::with_capacity(self.len());
+        for value in self {
+            resolved.push(value.resolve_input().await?);
+        }
+        Ok(resolved)
+    }
+}
+
 impl<T> TaskInput for Box<T>
 where
     T: TaskInput,
 {
+    const MAY_NEED_RESOLVE: bool = T::MAY_NEED_RESOLVE;
+
     fn is_resolved(&self) -> bool {
         self.as_ref().is_resolved()
     }
@@ -219,6 +292,8 @@ impl<T> TaskInput for Arc<T>
 where
     T: TaskInput,
 {
+    const MAY_NEED_RESOLVE: bool = T::MAY_NEED_RESOLVE;
+
     fn is_resolved(&self) -> bool {
         self.as_ref().is_resolved()
     }
@@ -236,6 +311,8 @@ impl<T> TaskInput for ReadRef<T>
 where
     T: TaskInput,
 {
+    const MAY_NEED_RESOLVE: bool = T::MAY_NEED_RESOLVE;
+
     fn is_resolved(&self) -> bool {
         Self::as_raw_ref(self).is_resolved()
     }
@@ -255,6 +332,8 @@ impl<T> TaskInput for Option<T>
 where
     T: TaskInput,
 {
+    const MAY_NEED_RESOLVE: bool = T::MAY_NEED_RESOLVE;
+
     fn is_resolved(&self) -> bool {
         match self {
             Some(value) => value.is_resolved(),
@@ -281,6 +360,8 @@ impl<T> TaskInput for Vc<T>
 where
     T: Send + Sync + ?Sized,
 {
+    const MAY_NEED_RESOLVE: bool = true;
+
     fn is_resolved(&self) -> bool {
         Vc::is_resolved(*self)
     }
@@ -302,6 +383,8 @@ impl<T> TaskInput for ResolvedVc<T>
 where
     T: Send + Sync + ?Sized,
 {
+    const MAY_NEED_RESOLVE: bool = false;
+
     fn is_resolved(&self) -> bool {
         true
     }
@@ -315,6 +398,8 @@ impl<T> TaskInput for OrdResolvedVc<T>
 where
     T: Send + Sync + ?Sized,
 {
+    const MAY_NEED_RESOLVE: bool = false;
+
     fn is_resolved(&self) -> bool {
         true
     }
@@ -326,8 +411,10 @@ where
 
 impl<T> TaskInput for TransientValue<T>
 where
-    T: DynTaskInputs + Clone + Debug + Hash + Eq + TraceRawVcs + 'static,
+    T: DynTaskInputs + Clone + Debug + Hash + Eq + 'static,
 {
+    const MAY_NEED_RESOLVE: bool = false;
+
     fn is_transient(&self) -> bool {
         true
     }
@@ -347,8 +434,10 @@ impl<Context, T> Decode<Context> for TransientValue<T> {
 
 impl<T> TaskInput for TransientInstance<T>
 where
-    T: Sync + Send + TraceRawVcs + 'static,
+    T: Sync + Send + 'static,
 {
+    const MAY_NEED_RESOLVE: bool = false;
+
     fn is_transient(&self) -> bool {
         true
     }
@@ -371,6 +460,8 @@ where
     K: TaskInput + Ord,
     V: TaskInput,
 {
+    const MAY_NEED_RESOLVE: bool = K::MAY_NEED_RESOLVE || V::MAY_NEED_RESOLVE;
+
     async fn resolve_input(&self) -> Result<Self> {
         let mut new_map = BTreeMap::new();
         for (k, v) in self {
@@ -397,6 +488,8 @@ impl<T> TaskInput for BTreeSet<T>
 where
     T: TaskInput + Ord,
 {
+    const MAY_NEED_RESOLVE: bool = T::MAY_NEED_RESOLVE;
+
     async fn resolve_input(&self) -> Result<Self> {
         let mut new_set = BTreeSet::new();
         for value in self {
@@ -419,6 +512,8 @@ where
     K: TaskInput + Ord + 'static,
     V: TaskInput + 'static,
 {
+    const MAY_NEED_RESOLVE: bool = K::MAY_NEED_RESOLVE || V::MAY_NEED_RESOLVE;
+
     async fn resolve_input(&self) -> Result<Self> {
         let mut new_entries = Vec::with_capacity(self.len());
         for (k, v) in self {
@@ -446,6 +541,8 @@ impl<T> TaskInput for FrozenSet<T>
 where
     T: TaskInput + Ord + 'static,
 {
+    const MAY_NEED_RESOLVE: bool = T::MAY_NEED_RESOLVE;
+
     async fn resolve_input(&self) -> Result<Self> {
         let mut new_set = Vec::with_capacity(self.len());
         for value in self {
@@ -465,7 +562,7 @@ where
 
 /// A thin wrapper around [`Either`] that implements the traits required by [`TaskInput`], notably
 /// [`Encode`] and [`Decode`].
-#[derive(Clone, Debug, PartialEq, Eq, Hash, TraceRawVcs)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EitherTaskInput<L, R>(pub Either<L, R>);
 
 impl<L, R> Deref for EitherTaskInput<L, R> {
@@ -507,6 +604,8 @@ where
     L: TaskInput,
     R: TaskInput,
 {
+    const MAY_NEED_RESOLVE: bool = L::MAY_NEED_RESOLVE || R::MAY_NEED_RESOLVE;
+
     fn resolve_input(&self) -> impl Future<Output = Result<Self>> + Send + '_ {
         self.as_ref().map_either(
             async |l| anyhow::Ok(Self(Either::Left(l.resolve_input().await?))),
@@ -530,6 +629,8 @@ macro_rules! tuple_impls {
         impl<$($name: TaskInput),+> TaskInput for ($($name,)+)
         where $($name: TaskInput),+
         {
+            const MAY_NEED_RESOLVE: bool = $($name::MAY_NEED_RESOLVE ||)+ false;
+
             #[allow(non_snake_case)]
             fn is_resolved(&self) -> bool {
                 let ($($name,)+) = self;
@@ -580,17 +681,90 @@ mod tests {
     #[test]
     fn test_no_fields() -> Result<()> {
         #[turbo_tasks::task_input]
-        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode, TraceRawVcs)]
+        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
         struct NoFields;
 
         assert_task_input(NoFields);
         Ok(())
     }
 
+    #[tokio::test]
+    async fn test_small_vec() -> Result<()> {
+        let inline: SmallVec<[RcStr; 1]> = smallvec::smallvec![rcstr!("a")];
+        assert_task_input(inline.clone());
+        assert!(inline.is_resolved());
+        assert!(!inline.is_transient());
+        let resolved = inline.resolve_input().await?;
+        assert_eq!(resolved, inline);
+        assert!(!resolved.spilled());
+
+        let spilled: SmallVec<[u32; 1]> = smallvec::smallvec![1, 2, 3];
+        assert!(spilled.is_resolved());
+        assert!(!spilled.is_transient());
+        assert_eq!(spilled.resolve_input().await?, spilled);
+        Ok(())
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Hash, Encode, Decode)]
+    enum ResolvableInput {
+        Resolved(u32),
+        Unresolved(u32),
+        Transient(u32),
+    }
+
+    impl TaskInput for ResolvableInput {
+        const MAY_NEED_RESOLVE: bool = true;
+
+        async fn resolve_input(&self) -> Result<Self> {
+            Ok(match *self {
+                Self::Unresolved(value) => Self::Resolved(value),
+                ref value => value.clone(),
+            })
+        }
+
+        fn is_resolved(&self) -> bool {
+            !matches!(self, Self::Unresolved(_))
+        }
+
+        fn is_transient(&self) -> bool {
+            matches!(self, Self::Transient(_))
+        }
+    }
+
+    #[tokio::test]
+    async fn test_boxed_slice() -> Result<()> {
+        let boxed: Box<[ResolvableInput]> = Box::new([
+            ResolvableInput::Resolved(1),
+            ResolvableInput::Unresolved(2),
+            ResolvableInput::Transient(3),
+        ]);
+        assert_task_input(boxed.clone());
+        assert!(!boxed.is_resolved());
+        assert!(boxed.is_transient());
+
+        let resolved = boxed.resolve_input().await?;
+        assert_eq!(
+            &*resolved,
+            &[
+                ResolvableInput::Resolved(1),
+                ResolvableInput::Resolved(2),
+                ResolvableInput::Transient(3),
+            ]
+        );
+        assert!(resolved.is_resolved());
+        assert!(resolved.is_transient());
+
+        let empty: Box<[ResolvableInput]> = Box::new([]);
+        assert!(empty.is_resolved());
+        assert!(!empty.is_transient());
+        assert_eq!(empty.resolve_input().await?, empty);
+        Ok(())
+    }
+
     #[test]
     fn test_one_unnamed_field() -> Result<()> {
         #[turbo_tasks::task_input]
-        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode, TraceRawVcs)]
+        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
         struct OneUnnamedField(u32);
 
         assert_task_input(OneUnnamedField(42));
@@ -600,7 +774,7 @@ mod tests {
     #[test]
     fn test_multiple_unnamed_fields() -> Result<()> {
         #[turbo_tasks::task_input]
-        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode, TraceRawVcs)]
+        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
         struct MultipleUnnamedFields(u32, RcStr);
 
         assert_task_input(MultipleUnnamedFields(42, rcstr!("42")));
@@ -610,7 +784,7 @@ mod tests {
     #[test]
     fn test_one_named_field() -> Result<()> {
         #[turbo_tasks::task_input]
-        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode, TraceRawVcs)]
+        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
         struct OneNamedField {
             named: u32,
         }
@@ -622,7 +796,7 @@ mod tests {
     #[test]
     fn test_multiple_named_fields() -> Result<()> {
         #[turbo_tasks::task_input]
-        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode, TraceRawVcs)]
+        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
         struct MultipleNamedFields {
             named: u32,
             other: RcStr,
@@ -638,7 +812,7 @@ mod tests {
     #[test]
     fn test_generic_field() -> Result<()> {
         #[turbo_tasks::task_input]
-        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode, TraceRawVcs)]
+        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
         struct GenericField<T>(T);
 
         assert_task_input(GenericField(42));
@@ -647,7 +821,7 @@ mod tests {
     }
 
     #[turbo_tasks::task_input]
-    #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode, TraceRawVcs)]
+    #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
     enum OneVariant {
         Variant,
     }
@@ -661,7 +835,7 @@ mod tests {
     #[test]
     fn test_multiple_variants() -> Result<()> {
         #[turbo_tasks::task_input]
-        #[derive(Clone, PartialEq, Eq, Hash, Debug, Encode, Decode, TraceRawVcs)]
+        #[derive(Clone, PartialEq, Eq, Hash, Debug, Encode, Decode)]
         enum MultipleVariants {
             Variant1,
             Variant2,
@@ -672,7 +846,7 @@ mod tests {
     }
 
     #[turbo_tasks::task_input]
-    #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode, TraceRawVcs)]
+    #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
     enum MultipleVariantsAndHeterogeneousFields {
         Variant1,
         Variant2(u32),
@@ -693,7 +867,7 @@ mod tests {
     #[test]
     fn test_nested_variants() -> Result<()> {
         #[turbo_tasks::task_input]
-        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode, TraceRawVcs)]
+        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
         enum NestedVariants {
             Variant1,
             Variant2(MultipleVariantsAndHeterogeneousFields),
@@ -713,5 +887,61 @@ mod tests {
             },
         ));
         Ok(())
+    }
+
+    #[test]
+    fn test_may_need_resolve() {
+        type Unresolved = Vc<()>;
+        type Resolved = ResolvedVc<()>;
+        type Alias = (Option<Unresolved>,);
+
+        #[turbo_tasks::task_input]
+        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
+        struct Wrapper<T>(T);
+
+        #[turbo_tasks::task_input(contains_unresolved_vcs)]
+        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
+        struct VcCarrier(Unresolved);
+
+        // Types that can never hold an unresolved `Vc`.
+        const { assert!(!<()>::MAY_NEED_RESOLVE) };
+        const { assert!(!<(RcStr, u32)>::MAY_NEED_RESOLVE) };
+        const { assert!(!<(Vec<Resolved>, Option<Box<[RcStr]>>)>::MAY_NEED_RESOLVE) };
+        const { assert!(!<Wrapper<Wrapper<RcStr>>>::MAY_NEED_RESOLVE) };
+        const { assert!(!<(NestedOuter,)>::MAY_NEED_RESOLVE) };
+        const { assert!(!<BTreeMap<RcStr, Resolved>>::MAY_NEED_RESOLVE) };
+
+        // Anything that may hold one, including nested and aliased carriers.
+        const { assert!(<Unresolved>::MAY_NEED_RESOLVE) };
+        const { assert!(<(RcStr, Unresolved)>::MAY_NEED_RESOLVE) };
+        const { assert!(<(RcStr, Vec<Option<Unresolved>>)>::MAY_NEED_RESOLVE) };
+        const { assert!(<(Alias,)>::MAY_NEED_RESOLVE) };
+        const { assert!(<(VcCarrier,)>::MAY_NEED_RESOLVE) };
+        const { assert!(<Option<Box<VcCarrier>>>::MAY_NEED_RESOLVE) };
+        const { assert!(<BTreeMap<RcStr, Unresolved>>::MAY_NEED_RESOLVE) };
+        const { assert!(<EitherTaskInput<RcStr, Unresolved>>::MAY_NEED_RESOLVE) };
+
+        // Hand-written impls whose values may be unresolved must opt in.
+        const { assert!(ResolvableInput::MAY_NEED_RESOLVE) };
+    }
+
+    #[turbo_tasks::task_input]
+    #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
+    struct NestedOuter(OneVariant, NestedInner);
+
+    #[turbo_tasks::task_input]
+    #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
+    struct NestedInner(Vec<RcStr>);
+
+    #[test]
+    fn test_may_need_resolve_recursive() {
+        #[turbo_tasks::task_input]
+        #[derive(Clone, Eq, PartialEq, Hash, Debug, Encode, Decode)]
+        enum Tree {
+            Leaf(RcStr),
+            Node(Vec<Tree>),
+        }
+
+        const { assert!(!<(Tree,)>::MAY_NEED_RESOLVE) };
     }
 }

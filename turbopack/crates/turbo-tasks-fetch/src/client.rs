@@ -70,7 +70,7 @@ impl FetchClientConfig {
     /// The reqwest client fails to construct if the TLS backend cannot be initialized, or the
     /// resolver cannot load the system configuration. These failures should be treated as
     /// cached for some amount of time, but ultimately transient (e.g. using
-    /// [`turbo_tasks::function(session_dependent)`]).
+    /// `#[turbo_tasks::function(session_dependent)]`).
     pub fn try_get_cached_reqwest_client(
         self: ReadRef<FetchClientConfig>,
     ) -> reqwest::Result<reqwest::Client> {
@@ -81,6 +81,35 @@ impl FetchClientConfig {
     }
 
     fn try_build_uncached_reqwest_client(&self) -> reqwest::Result<reqwest::Client> {
+        self.reqwest_client_builder()
+            .build()
+            .or_else(|err| self.build_with_bundled_roots(err))
+    }
+
+    /// Bare-bones docker images (e.g. Debian `-slim` images like `node:lts-slim`) ship no root
+    /// certs, which fails `rustls-platform-verifier` construction in `build()`. Fall back to the
+    /// bundled Mozilla roots only then: merging unconditionally would re-trust roots the OS has
+    /// removed.
+    ///
+    /// Retries on any `build()` error: reqwest doesn't expose the empty-store error as a distinct
+    /// type, and other errors aren't root-related, so the retry fails the same way.
+    #[cfg(target_os = "linux")]
+    fn build_with_bundled_roots(&self, _err: reqwest::Error) -> reqwest::Result<reqwest::Client> {
+        self.reqwest_client_builder()
+            .tls_certs_merge(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().map(|der| {
+                reqwest::Certificate::from_der(der)
+                    .expect("webpki_root_certs should parse correctly")
+            }))
+            .build()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn build_with_bundled_roots(&self, err: reqwest::Error) -> reqwest::Result<reqwest::Client> {
+        // macOS/Windows verifiers use the OS store directly; no empty-store failure to recover.
+        Err(err)
+    }
+
+    fn reqwest_client_builder(&self) -> reqwest::ClientBuilder {
         #[allow(unused_mut)]
         let mut builder = reqwest::Client::builder()
             .connect_timeout(self.connect_timeout)
@@ -100,19 +129,7 @@ impl FetchClientConfig {
         {
             builder = builder.tls_backend_native();
         }
-        #[cfg(target_os = "linux")]
-        {
-            // Add webpki_root_certs on Linux (in addition to reqwest's default
-            // `rustls-platform-verifier`), in case the user is building in a bare-bones docker
-            // image that does not contain any root certs (e.g. `oven/bun:slim`).
-            builder = builder.tls_certs_merge(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().map(
-                |der| {
-                    reqwest::Certificate::from_der(der)
-                        .expect("webpki_root_certs should parse correctly")
-                },
-            ))
-        }
-        builder.build()
+        builder
     }
 }
 
@@ -185,12 +202,17 @@ impl FetchClientConfig {
             }
 
             let response = {
-                let _span = duration_span!("fetch request", url = url_ref);
+                let _span = duration_span!("fetch request", blocking = true, url = url_ref);
                 let mut attempt = 0;
                 loop {
                     let request = builder.try_clone().expect("request should be cloneable");
                     let result = {
-                        let _span = duration_span!("fetch attempt", url = url_ref, attempt);
+                        let _span = duration_span!(
+                            "fetch attempt",
+                            blocking = true,
+                            url = url_ref,
+                            attempt
+                        );
                         request.send().await.and_then(|r| r.error_for_status())
                     };
                     match result {
@@ -213,7 +235,7 @@ impl FetchClientConfig {
             let max_age = parse_cache_control(response.headers());
 
             let body = {
-                let _span = duration_span!("fetch response", url = url_ref);
+                let _span = duration_span!("fetch response", blocking = true, url = url_ref);
                 response.bytes().await?
             }
             .to_vec();

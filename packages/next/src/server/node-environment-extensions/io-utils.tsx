@@ -10,6 +10,20 @@ import {
   type SyncIOApiType,
 } from '../app-render/sync-io-messages'
 import { InvariantError } from '../../shared/lib/invariant-error'
+import { findThirdPartyPackageInStack } from '../patch-error-inspect'
+
+/**
+ * Returns the third-party package that made the sync IO call, so the error can
+ * name it even though its frames are ignore-listed.
+ */
+function findThirdPartyCaller(): string | null {
+  try {
+    return findThirdPartyPackageInStack(new Error())
+  } catch {
+    // Attribution is best-effort and must never mask the actual error.
+    return null
+  }
+}
 
 export function io(expression: string, type: SyncIOApiType) {
   const workUnitStore = workUnitAsyncStorage.getStore()
@@ -27,10 +41,18 @@ export function io(expression: string, type: SyncIOApiType) {
       if (prerenderSignal.aborted === false) {
         // If the prerender signal is already aborted we don't need to construct
         // any stacks because something else actually terminated the prerender.
+        // TODO: synchronize this with `stageController`
         abortOnSynchronousPlatformIOAccess(
           workStore.route,
           expression,
-          applyOwnerStack(createSyncIOError(workStore.route, expression, type)),
+          applyOwnerStack(
+            createSyncIOError(
+              workStore.route,
+              expression,
+              type,
+              findThirdPartyCaller()
+            )
+          ),
           workUnitStore
         )
       }
@@ -46,7 +68,12 @@ export function io(expression: string, type: SyncIOApiType) {
           workStore.route,
           expression,
           applyOwnerStack(
-            createSyncIOClientError(workStore.route, expression, type)
+            createSyncIOClientError(
+              workStore.route,
+              expression,
+              type,
+              findThirdPartyCaller()
+            )
           ),
           workUnitStore
         )
@@ -61,21 +88,28 @@ export function io(expression: string, type: SyncIOApiType) {
         // `shouldTrackSyncInterrupt`/`syncInterruptCurrentStageWithReason`
         switch (stageController.currentStage) {
           case RenderStage.ShellStatic:
+          case RenderStage.PrefetchStatic_prefetchApi:
           case RenderStage.PrefetchStatic:
-          case RenderStage.NavigationStatic:
-          case RenderStage.Static: {
-            syncIOError = createSyncIOError(workStore.route, expression, type)
+          case RenderStage.NavigationStatic: {
+            syncIOError = createSyncIOError(
+              workStore.route,
+              expression,
+              type,
+              findThirdPartyCaller()
+            )
             break
           }
           case RenderStage.ShellRuntime:
-          case RenderStage.Runtime:
+          case RenderStage.PrefetchRuntime_prefetchApi:
+          case RenderStage.PrefetchRuntime:
           case RenderStage.NavigationRuntime: {
-            // We're in the Runtime stage.
-            // We only error for Sync IO in the Runtime stage if the route has partialPrefetching enabled.
+            // We're in a runtime stage.
+            // We only error for Sync IO in runtime stages if the route has partialPrefetching enabled.
             syncIOError = createSyncIORuntimeError(
               workStore.route,
               expression,
-              type
+              type,
+              findThirdPartyCaller()
             )
             break
           }
@@ -107,7 +141,7 @@ export function io(expression: string, type: SyncIOApiType) {
     case 'cache':
     case 'private-cache':
     case 'unstable-cache':
-    case 'generate-static-params':
+    case 'build-time-generator':
       break
     default:
       workUnitStore satisfies never

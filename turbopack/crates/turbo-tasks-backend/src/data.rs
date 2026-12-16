@@ -1,3 +1,10 @@
+//! Core data types for task state representation.
+//!
+//! This module defines the types used in the task storage schema: cell references, collectible
+//! references, output values, execution state, and aggregation metadata. Types are either
+//! persisted (serializable via `Encode`/`Decode`) or transient (memory-only, using the
+//! `transient_traits!` macro for placeholder impls).
+
 use std::{
     fmt::{self, Debug, Display},
     pin::Pin,
@@ -40,6 +47,7 @@ macro_rules! transient_traits {
     };
 }
 
+/// A reference to a specific cell within a task.
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Encode, Decode)]
 pub struct CellRef {
     pub task: TaskId,
@@ -53,6 +61,7 @@ impl CellRef {
     }
 }
 
+/// A reference to a collectible: a cell of a task, emitted as a collectible of a trait type.
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Encode, Decode)]
 pub struct CollectibleRef {
     pub collectible_type: TraitTypeId,
@@ -66,6 +75,7 @@ impl CollectibleRef {
     }
 }
 
+/// A reference to all collectibles of a specific trait type within a task's subgraph.
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Encode, Decode)]
 pub struct CollectiblesRef {
     pub task: TaskId,
@@ -79,6 +89,7 @@ impl CollectiblesRef {
     }
 }
 
+/// The output of a task: a cell reference, the output of another task, or an error.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum OutputValue {
     Cell(CellRef),
@@ -100,10 +111,12 @@ impl OutputValue {
     }
 }
 
+/// The rarely needed part of a task's activeness: root and active-until-clean state, the event to
+/// wait for the subgraph to become clean, and the active count while it doesn't fit the inline
+/// `active_count`. Most tasks are active only through their active count, which lives inline in
+/// the task storage; see `ActivenessAccessors`.
 #[derive(Debug)]
 pub struct ActivenessState {
-    /// When this counter is > 0, the task is active.
-    pub active_counter: i32,
     /// The task is a root or once task and is active due to that.
     pub root_ty: Option<RootType>,
     /// The subgraph is active as long it's dirty. Once it become clean, it will unset this flag.
@@ -111,9 +124,14 @@ pub struct ActivenessState {
     /// This happens primarily when a dirty subgraph wants to be scheduled. It will set this flag
     /// to "cache" the activeness.
     ///
-    /// It also happens when a task is strongly consistently read. We need the `all_clean_event` in
-    /// that case and want to keep the task active to not stale the task.
+    /// It also happens when a task is strongly consistently read, or when an aggregating task with
+    /// a dirty subgraph is read eventually consistently (which also waits until the subgraph is
+    /// clean). We need the `all_clean_event` in that case and want to keep the task active to not
+    /// stale the task.
     pub active_until_clean: bool,
+    /// The active count while it doesn't fit the inline `active_count`, which then holds
+    /// `ACTIVE_COUNT_SPILLED`.
+    pub spilled_active_count: Option<i32>,
     /// An event which is notifies when the subgraph is no longer dirty. It must be combined with
     /// `active_until_clean` to avoid staling the task.
     pub all_clean_event: Event,
@@ -122,9 +140,9 @@ pub struct ActivenessState {
 impl ActivenessState {
     pub fn new(id: TaskId) -> Self {
         Self {
-            active_counter: 0,
             root_ty: None,
             active_until_clean: false,
+            spilled_active_count: None,
             all_clean_event: Event::new(move || {
                 move || format!("ActivenessState::all_clean_event {id:?}")
             }),
@@ -145,18 +163,6 @@ impl ActivenessState {
         self.active_until_clean = true;
     }
 
-    /// Increment the active counter and return true if the counter was 0 before.
-    pub fn increment_active_counter(&mut self) -> bool {
-        self.active_counter += 1;
-        self.active_counter == 1
-    }
-
-    /// Decrement the active counter and return true if the counter is 0 after.
-    pub fn decrement_active_counter(&mut self) -> bool {
-        self.active_counter -= 1;
-        self.active_counter == 0
-    }
-
     pub fn unset_root_type(&mut self) {
         self.root_ty = None;
     }
@@ -165,8 +171,9 @@ impl ActivenessState {
         self.active_until_clean = false;
     }
 
+    /// Whether this holds nothing, so the task's activeness is just its inline active count.
     pub fn is_empty(&self) -> bool {
-        self.root_ty.is_none() && !self.active_until_clean && self.active_counter == 0
+        self.root_ty.is_none() && !self.active_until_clean && self.spilled_active_count.is_none()
     }
 }
 
@@ -175,6 +182,7 @@ transient_traits!(ActivenessState);
 type TransientTaskOnce =
     Mutex<Option<Pin<Box<dyn Future<Output = Result<RawVc>> + Send + 'static>>>>;
 
+/// The type of a transient task, which is never persisted.
 pub enum TransientTask {
     /// A root task that will track dependencies and re-execute when
     /// dependencies change. Task will eventually settle to the correct
@@ -214,6 +222,11 @@ impl Display for TransientTask {
 
 transient_traits!(TransientTask);
 
+/// Why a task needs re-execution.
+///
+/// `Dirty` means the task is dirty and should be scheduled. `SessionDependent` means the task is
+/// dirty for later sessions: it counts as clean in the current session once its
+/// `current_session_clean` flag is set, but is re-executed in the next session.
 #[derive(Debug, Clone, Encode, Decode, PartialEq, Eq)]
 pub enum Dirtyness {
     Dirty {
@@ -224,6 +237,7 @@ pub enum Dirtyness {
     SessionDependent,
 }
 
+/// The type of root task that makes a task active on its own.
 #[derive(Debug, Clone, Copy)]
 pub enum RootType {
     RootTask,
@@ -239,6 +253,7 @@ impl Display for RootType {
     }
 }
 
+/// Detailed state for a task that is currently executing.
 #[derive(Debug)]
 pub struct InProgressStateInner {
     pub stale: bool,
@@ -255,6 +270,7 @@ pub struct InProgressStateInner {
     pub new_children: FxHashSet<TaskId>,
 }
 
+/// The execution state of a task: scheduled, in progress, or canceled.
 #[derive(Debug)]
 pub enum InProgressState {
     Scheduled {
@@ -270,6 +286,8 @@ pub enum InProgressState {
 
 transient_traits!(InProgressState);
 
+/// State for a cell that is being computed. Holds an event to notify readers when the cell
+/// content becomes available.
 #[derive(Debug)]
 pub struct InProgressCellState {
     pub event: Event,
@@ -287,6 +305,15 @@ impl InProgressCellState {
     }
 }
 
+/// A task's position in the aggregation tree.
+///
+/// `base` can be set explicitly (e.g. root tasks get `u32::MAX`). `distance` grows with the number
+/// of children. An update computes a target of `base + distance` (saturating), where `base` is the
+/// higher of the current and the requested base. If that base is below `LEAF_NUMBER` but the sum
+/// reaches it, `base` is raised to `LEAF_NUMBER` and the target becomes `LEAF_NUMBER + distance`
+/// (saturating). `effective` is raised to the target when that is higher, and is never lowered.
+/// `effective` determines whether the task is a leaf, an aggregating node, or a root node. The rule
+/// is implemented by `update_aggregation_number` in `backend::operation::aggregation_update`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Encode, Decode)]
 pub struct AggregationNumber {
     pub base: u32,
@@ -334,7 +361,7 @@ impl InProgressState {
         (InProgressState::Scheduled { done_event, reason }, listener)
     }
 }
-/// Used by the [`get_mut`][crate::backend::storage::get_mut] macro to restrict mutable access to a
+/// Used by the `get_mut` macro to restrict mutable access to a
 /// subset of types. No mutable access should be allowed for persisted data, since that would break
 /// persisting.
 #[allow(non_upper_case_globals, dead_code)]

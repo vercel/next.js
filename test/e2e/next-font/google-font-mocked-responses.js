@@ -973,13 +973,34 @@ body {
   --google-font-color-nabla:colrv1;
 }
   `,
-  'https://fonts.googleapis.com/css2?family=Single+Day:wght@400&display=swap': `
+  'https://fonts.googleapis.com/css2?family=Noto+Sans+Math:wght@400&display=swap': `
   @font-face {
-    font-family: 'Single Day';
+    font-family: 'Noto Sans Math';
     font-style: normal;
     font-weight: 400;
     font-display: swap;
-    src: url(https://fonts.gstatic.com/s/singleday/v15/LYjHdGDjlEgoAcF95EI5jV8FVtffGoa4-V3jzT3lMfZhY8uIhf9daTM.0.woff2) format('woff2');
+    src: url(https://fonts.gstatic.com/s/notosansmath/v19/7Aump_cpkSecTWaHRlH2hyV5UHkG.ttf) format('truetype');
   }
+  `,
+  // The font file does not exist, so fetching it returns 404.
+  'https://fonts.googleapis.com/css2?family=Bitter:wght@400&display=swap': `
+  @font-face {
+    font-family: 'Bitter';
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+    src: url(https://fonts.gstatic.com/s/bitter/v42/does-not-exist.woff2) format('woff2');
+  }
+  `,
+  'https://fonts.googleapis.com/css2?family=Google+Sans:wght@400..700&display=swap': `
+/* latin */
+@font-face {
+  font-family: 'Google Sans';
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url(https://fonts.gstatic.com/s/googlesans/v76/4UasrENHsxJlGDuGo1OIlJfC6l_24rlCK1Yo_Iqcsih3SAyH6cAwhX9RPjIUvbQoi-E.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
   `,
 }

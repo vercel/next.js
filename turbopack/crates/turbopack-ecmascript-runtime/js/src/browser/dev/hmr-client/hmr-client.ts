@@ -24,6 +24,7 @@ export type ClientOptions = {
   sendMessage: SendMessage
   onUpdateError: (err: unknown) => void
   chunkUpdateListenersGlobal: string
+  initialHmrVersion?: string
 }
 
 export const TURBOPACK_CHUNK_UPDATE_LISTENERS_GLOBAL =
@@ -36,7 +37,12 @@ export function connect({
   sendMessage,
   onUpdateError = console.error,
   chunkUpdateListenersGlobal,
+  initialHmrVersion,
 }: ClientOptions) {
+  // Initialize before replaying socket messages or draining queued listeners.
+  // A previously observed socket version takes priority on reconnection.
+  lastSeenHmrVersion ??= initialHmrVersion
+
   addMessageListener((msg) => {
     switch (msg.type) {
       case 'turbopack-connected':
@@ -257,11 +263,15 @@ function mergeChunkUpdates(
   updateA: ChunkUpdate,
   updateB: ChunkUpdate
 ): ChunkUpdate | undefined {
-  if (
-    (updateA.type === 'added' && updateB.type === 'deleted') ||
-    (updateA.type === 'deleted' && updateB.type === 'added')
-  ) {
+  if (updateA.type === 'added' && updateB.type === 'deleted') {
     return undefined
+  }
+
+  if (updateB.type === 'added' && updateA.type !== 'added') {
+    // The page may have the chunk with its old content, so reload it. A batch
+    // can also contain the updates of other tabs' subscriptions, so the same
+    // updates can arrive twice.
+    return { type: 'total' }
   }
 
   if (updateB.type === 'total') {

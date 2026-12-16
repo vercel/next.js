@@ -3,7 +3,16 @@ import { retry, waitForNoRedbox } from 'next-test-utils'
 import { getDeterministicOutput, getPrerenderOutput } from './utils'
 import type { CacheComponentsErrorsContext } from './shared.util'
 
-export function registerUseCacheTests(ctx: CacheComponentsErrorsContext) {
+type UseCacheTestGroup =
+  | 'request-apis'
+  | 'cache-lifetimes'
+  | 'runtime-diagnostics'
+  | 'ignore-listed'
+
+export function registerUseCacheTests(
+  ctx: CacheComponentsErrorsContext,
+  groups: readonly UseCacheTestGroup[]
+) {
   const { next, isTurbopack, isDebugPrerender, prerender } = ctx
 
   let cliOutputLength: number
@@ -11,7 +20,7 @@ export function registerUseCacheTests(ctx: CacheComponentsErrorsContext) {
     cliOutputLength = next.cliOutput.length
   })
 
-  describe('Inside `use cache`', () => {
+  const registerRequestApis = () => {
     describe('cookies', () => {
       const pathname = '/use-cache-cookies'
 
@@ -72,11 +81,11 @@ export function registerUseCacheTests(ctx: CacheComponentsErrorsContext) {
               expect(output).toMatchInlineSnapshot(`
                  "Error: Route "/use-cache-cookies": \`cookies()\` can't be read inside \`"use cache"\`. Read it outside the cached function and pass what you need as an argument.
                  Learn more: https://nextjs.org/docs/messages/next-request-in-use-cache
-                     at a (app/use-cache-cookies/page.tsx:22:11)
+                     at a (app/use-cache-cookies/page.tsx:22:18)
                    20 |   // in userland.
                    21 |   try {
                  > 22 |     await cookies()
-                      |           ^
+                      |                  ^
                    23 |   } catch {}
                    24 |
                    25 |   return null
@@ -297,11 +306,11 @@ export function registerUseCacheTests(ctx: CacheComponentsErrorsContext) {
               expect(output).toMatchInlineSnapshot(`
                  "Error: Route "/use-cache-headers": \`headers()\` can't be read inside \`"use cache"\`. Read it outside the cached function and pass what you need as an argument.
                  Learn more: https://nextjs.org/docs/messages/next-request-in-use-cache
-                     at a (app/use-cache-headers/page.tsx:21:11)
+                     at a (app/use-cache-headers/page.tsx:21:18)
                    19 |   // to ensure that this error is shown even when it's caught in userland.
                    20 |   try {
                  > 21 |     await headers()
-                      |           ^
+                      |                  ^
                    22 |   } catch {}
                    23 |
                    24 |   return null
@@ -408,11 +417,11 @@ export function registerUseCacheTests(ctx: CacheComponentsErrorsContext) {
               expect(output).toMatchInlineSnapshot(`
                  "Error: Route "/use-cache-connection": \`connection()\` can't be called inside \`"use cache"\` because cached functions may run during prerendering, without an incoming request. Call it outside the cached function.
                  Learn more: https://nextjs.org/docs/messages/next-request-in-use-cache
-                     at a (app/use-cache-connection/page.tsx:21:11)
+                     at a (app/use-cache-connection/page.tsx:21:21)
                    19 |   // here to ensure that this error is shown even when it's caught in userland.
                    20 |   try {
                  > 21 |     await connection()
-                      |           ^
+                      |                     ^
                    22 |   } catch {}
                    23 |
                    24 |   return null
@@ -460,7 +469,9 @@ export function registerUseCacheTests(ctx: CacheComponentsErrorsContext) {
         })
       }
     })
+  }
 
+  const registerCacheLifetimes = () => {
     describe('cacheLife with expire < 5 minutes', () => {
       describe('microtasky cache', () => {
         if (isNextDev) {
@@ -778,7 +789,7 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
                 expect(output).toMatchInlineSnapshot(`
                    "Error: Route "/use-cache-low-expire/nested": A nested \`"use cache"\` with a short \`expire\` (under 5 minutes) is inside an outer \`"use cache"\` that has no \`cacheLife()\`. Add \`cacheLife()\` to the outer one to choose whether to prerender it with a longer \`expire\` or keep it dynamic with a short \`expire\`.
                    Learn more: https://nextjs.org/docs/messages/nested-use-cache-no-explicit-cachelife
-                       at async k (app/use-cache-low-expire/nested/page.tsx:20:14)
+                       at async (app/use-cache-low-expire/nested/page.tsx:20:14)
                      18 |   let result: number | undefined
                      19 |   try {
                    > 20 |     result = await outerCache()
@@ -1175,7 +1186,7 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
                 expect(output).toMatchInlineSnapshot(`
                    "Error: Route "/use-cache-revalidate-0/nested": A nested \`"use cache"\` with \`revalidate: 0\` is inside an outer \`"use cache"\` that has no \`cacheLife()\`. Add \`cacheLife()\` to the outer one to choose whether to prerender it with a non-zero \`revalidate\` or keep it dynamic with \`revalidate: 0\`.
                    Learn more: https://nextjs.org/docs/messages/nested-use-cache-no-explicit-cachelife
-                       at async k (app/use-cache-revalidate-0/nested/page.tsx:20:14)
+                       at async (app/use-cache-revalidate-0/nested/page.tsx:20:14)
                      18 |   let result: number | undefined
                      19 |   try {
                    > 20 |     result = await outerCache()
@@ -1254,7 +1265,9 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
         }
       })
     })
+  }
 
+  const registerRuntimeDiagnostics = () => {
     describe('reading fallback params', () => {
       if (isNextDev) {
         it('should show a redbox error', async () => {
@@ -1277,12 +1290,12 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
           // Regression test for NAR-491: after adding `generateStaticParams`
           // that covers the requested slug, the slug is no longer a fallback
           // param, so the blocking-route validation must clear. This requires
-          // the render to pick up the fresh `fallbackParams`. Because
+          // the render to pick up the fresh `stagedFallbackParams`. Because
           // `generateStaticParams` is recomputed in the background (the static
           // paths cache serves the previous result until then), the render
-          // triggered by the edit itself still uses the stale `fallbackParams`;
-          // a follow-up HMR update, sent once the recompute lands, is what
-          // syncs them.
+          // triggered by the edit itself still uses the stale
+          // `stagedFallbackParams`; a follow-up HMR update, sent once the
+          // recompute lands, is what syncs them.
           const browser = await next.browser('/use-cache-params/foo')
 
           await expect(browser).toDisplayCollapsedRedbox(`
@@ -1453,7 +1466,8 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
             expect(output).toMatchInlineSnapshot(`
              "⨯ Error: Kaputt!
                  at a (<next-dist-dir>)
-                 at b (<next-dist-dir>) {
+                 at b (<next-dist-dir>)
+                 at <next-internal> {
                digest: '<error-digest>'
              }"
             `)
@@ -1522,7 +1536,8 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
             expect(output).toMatchInlineSnapshot(`
              "⨯ Error: Kaputt!
                  at a (<next-dist-dir>)
-                 at b (<next-dist-dir>) {
+                 at b (<next-dist-dir>)
+                 at <next-internal> {
                digest: '<error-digest>'
              }
              [Error: An error occurred in the Server Components render. The specific message is omitted in production builds to avoid leaking sensitive details. A digest property is included on this error instance which may provide additional details about the nature of the error.] {
@@ -1533,7 +1548,9 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
         })
       }
     })
+  }
 
+  const registerIgnoreListed = () => {
     describe('in ignore-listed code', () => {
       describe('cookies', () => {
         if (isNextDev) {
@@ -1942,5 +1959,18 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
         }
       })
     })
+  }
+
+  const registerGroup = {
+    'request-apis': registerRequestApis,
+    'cache-lifetimes': registerCacheLifetimes,
+    'runtime-diagnostics': registerRuntimeDiagnostics,
+    'ignore-listed': registerIgnoreListed,
+  }
+
+  describe('Inside `use cache`', () => {
+    for (const group of groups) {
+      registerGroup[group]()
+    }
   })
 }

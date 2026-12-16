@@ -283,7 +283,12 @@ export async function createPagesMapping({
         return
       }
 
-      let pageKey = getPageFromPath(pagePath, pageExtensions)
+      let pageKey = getPageFromPath(
+        pagePath,
+        pagesType === PAGE_TYPES.APP && pagePath.endsWith('route.go')
+          ? ['go']
+          : pageExtensions
+      )
       if (isAppRoute) {
         // Turbopack encodes '_' as '%5F' in app paths; normalize to underscores.
         pageKey = pageKey.replace(/%5F/g, '_')
@@ -345,14 +350,12 @@ export async function createPagesMapping({
       const hasAppGlobalError = !isDev && appDirOnly
       return {
         ...(hasAppPages && {
-          [UNDERSCORE_NOT_FOUND_ROUTE_ENTRY]: require.resolve(
-            'next/dist/client/components/builtin/global-not-found'
-          ),
+          [UNDERSCORE_NOT_FOUND_ROUTE_ENTRY]:
+            require.resolve('next/dist/client/components/builtin/global-not-found'),
         }),
         ...(hasAppGlobalError && {
-          [UNDERSCORE_GLOBAL_ERROR_ROUTE_ENTRY]: require.resolve(
-            'next/dist/client/components/builtin/app-error'
-          ),
+          [UNDERSCORE_GLOBAL_ERROR_ROUTE_ENTRY]:
+            require.resolve('next/dist/client/components/builtin/app-error'),
         }),
         ...pages,
       }

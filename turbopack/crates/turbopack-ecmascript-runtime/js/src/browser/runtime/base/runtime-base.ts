@@ -81,7 +81,8 @@ interface RuntimeBackend {
     params?: RuntimeParams
   ) => void
   /**
-   * Returns the same Promise for the same chunk URL.
+   * Returns the same Promise for the same chunk URL while it is loading or
+   * loaded. A failed load is not cached, so a later call retries it.
    */
   loadChunkCached: (sourceType: SourceType, chunkUrl: ChunkUrl) => Promise<void>
 }
@@ -92,12 +93,27 @@ interface DevRuntimeBackend {
   restart: () => void
 }
 
-const moduleFactories: ModuleFactories = new Map()
-contextPrototype.M = moduleFactories
-
+// The load caches below dedupe in-flight and successful loads. A failed load must not stay
+// cached, or every later load of the same chunk would reuse the rejection without requesting
+// the chunk again, so entries are added with `cacheLoadPromise`.
 const availableModules: Map<ModuleId, Promise<any> | true> = new Map()
 
 const availableModuleChunks: Map<ChunkPath, Promise<any> | true> = new Map()
+
+// Paths of the JS chunks whose module factories are installed in this runtime,
+// in registration order. Chunks that only evaluate (runtime params) are not
+// recorded. Created on the first registration.
+let loadedJsChunkPaths: Set<ChunkPath> | undefined
+
+function registerLoadedJsChunk(chunk: ChunkPath | ChunkScript): void {
+  if (loadedJsChunkPaths === undefined) loadedJsChunkPaths = new Set()
+  loadedJsChunkPaths.add(getPathFromScript(chunk))
+}
+
+// Runtime primitive exposed as `__turbopack_get_loaded_js_chunk_paths__`.
+function getLoadedJsChunkPaths(): ChunkPath[] {
+  return loadedJsChunkPaths ? Array.from(loadedJsChunkPaths) : []
+}
 
 // Registry mapping a merged chunk's path to its constituent component chunk paths.
 const chunkComponents: Map<ChunkPath, ChunkPath[]> = new Map()
@@ -116,6 +132,26 @@ function registerComponentChunkSizes(
       componentChunkSizes.set(componentChunks[i], size)
     }
   }
+}
+
+/**
+ * Caches `promise` under `key` and evicts it again if it rejects, so a later load retries
+ * instead of reusing the failure.
+ */
+function cacheLoadPromise<K>(
+  cache: Map<K, unknown>,
+  key: K,
+  promise: Promise<unknown>
+): void {
+  cache.set(key, promise)
+  promise.catch(() => {
+    // HMR's `disposeChunk` can delete the entry while this load is pending, and a later load
+    // can then cache a new promise under the same key. Only evict our own entry, or a late
+    // rejection here would drop the newer promise and cause a duplicate fetch.
+    if (cache.get(key) === promise) {
+      cache.delete(key)
+    }
+  })
 }
 
 type ChunkUrlOrMerged = ChunkUrl | [ChunkUrl, ChunkPath[], number[]]
@@ -184,7 +220,7 @@ async function loadChunkInternal(
     if (!availableModules.has(included)) {
       // It might be better to race old and new promises, but it's rare that the new promise will be faster than a request started earlier.
       // In production it's even more rare, because the chunk optimization tries to deduplicate modules anyway.
-      availableModules.set(included, promise)
+      cacheLoadPromise(availableModules, included, promise)
     }
   }
 
@@ -252,7 +288,7 @@ function loadComponentChunksOrWhole(
     for (const componentChunk of componentChunks) {
       if (!availableModuleChunks.has(componentChunk)) {
         const promise = loadChunkPath(sourceType, sourceData, componentChunk)
-        availableModuleChunks.set(componentChunk, promise)
+        cacheLoadPromise(availableModuleChunks, componentChunk, promise)
         componentChunkPromises.push(promise)
       }
     }
@@ -264,7 +300,7 @@ function loadComponentChunksOrWhole(
   const promise = loadChunkByUrlWhole(sourceType, sourceData, chunkUrl)
   for (const componentChunk of componentChunks) {
     if (!availableModuleChunks.has(componentChunk)) {
-      availableModuleChunks.set(componentChunk, promise)
+      cacheLoadPromise(availableModuleChunks, componentChunk, promise)
     }
   }
   return promise
@@ -322,7 +358,7 @@ function loadChunkByUrlInternal(
           components,
           chunkUrl
         )
-        splitChunkPromises.set(chunkUrl, promise)
+        cacheLoadPromise(splitChunkPromises, chunkUrl, promise)
       }
       return promise
     }
@@ -335,7 +371,7 @@ function loadChunkByUrlInternal(
       return existing === true ? loadedChunk : existing
     }
     const promise = loadChunkByUrlWhole(sourceType, sourceData, chunkUrl)
-    availableModuleChunks.set(chunkPath, promise)
+    cacheLoadPromise(availableModuleChunks, chunkPath, promise)
     return promise
   }
 
@@ -436,7 +472,8 @@ function resolvePathFromModule(
   this: TurbopackBaseContext<Module>,
   moduleId: string
 ): string {
-  const exported = this.r(moduleId)
+  const exported = getOrInstantiateModuleFromParent(moduleId, this.m)
+    .exports as Exports
   return exported?.default ?? exported
 }
 browserContextPrototype.R = resolvePathFromModule
@@ -451,18 +488,11 @@ function resolveAbsolutePath(modulePath?: string): string {
 browserContextPrototype.P = resolveAbsolutePath
 
 /**
- * Returns a placeholder `file://` URL for the given module path. The browser
- * runtime intentionally does not expose the real filesystem path. Path
- * segments are percent-encoded so the result is always a valid file URI.
+ * Returns a placeholder `file://` URL for the given module path, which is
+ * relative to the project root or the named `root`. The browser runtime
+ * intentionally does not expose the real filesystem path.
  */
-function resolveFileUrl(modulePath?: string): string {
-  if (!modulePath) return 'file:///ROOT/'
-  return `file:///ROOT/${modulePath
-    .split('/')
-    .map(encodeURIComponent)
-    .join('/')}`
-}
-browserContextPrototype.F = resolveFileUrl
+browserContextPrototype.F = placeholderFileUrl
 
 /**
  * Exports a URL with the static suffix appended.
@@ -513,6 +543,9 @@ browserContextPrototype.X = ASSET_SUFFIX as AssetSuffix
 // Shared runtime primitive: build a chunk's URL. Used by the bundled worker
 // helper and the WASM helper, exposed as `__turbopack_chunk_relative_url__`.
 browserContextPrototype.h = getChunkRelativeUrl
+
+// Shared runtime primitive: paths of the JS chunks loaded in this runtime.
+browserContextPrototype.G = getLoadedJsChunkPaths
 
 /**
  * Return the ChunkPath from a ChunkScript.

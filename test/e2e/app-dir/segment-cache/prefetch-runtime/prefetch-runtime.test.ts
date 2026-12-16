@@ -1,7 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
-import { waitFor } from 'next-test-utils'
 import type * as Playwright from 'playwright'
 import { createRouterAct } from 'router-act'
+import { UNEXPECTED_CACHE_MISS_MESSAGE } from 'next/src/server/use-cache/use-cache-errors'
 
 describe('runtime prefetching', () => {
   const { next, isNextDev, isNextDeploy } = nextTestSetup({
@@ -29,6 +29,15 @@ describe('runtime prefetching', () => {
     currentCliOutputIndex = next.cliOutput.length
   }
 
+  // We never expect to see this logged here.
+  afterEach(() => {
+    if (getCliOutput().includes(UNEXPECTED_CACHE_MISS_MESSAGE)) {
+      throw new Error(
+        `A test unexpectedly logged "${UNEXPECTED_CACHE_MISS_MESSAGE}"`
+      )
+    }
+  })
+
   describe.each([
     {
       description: 'in a page',
@@ -50,7 +59,7 @@ describe('runtime prefetching', () => {
           page = p
         },
       })
-      const act = createRouterAct(page)
+      const act = createRouterAct(page, { includeAppShellRequests: true })
 
       // Reveal the link to trigger a runtime prefetch for one value of the dynamic param
       await act(async () => {
@@ -62,6 +71,7 @@ describe('runtime prefetching', () => {
         // Should allow reading dynamic params
         {
           includes: 'Param: 123',
+          kind: 'runtime',
         },
         // Should not prefetch the dynamic content
         {
@@ -80,6 +90,7 @@ describe('runtime prefetching', () => {
         // Should allow reading dynamic params
         {
           includes: 'Param: 456',
+          kind: 'runtime',
         },
         // Should not prefetch the dynamic content
         {
@@ -152,7 +163,7 @@ describe('runtime prefetching', () => {
           page = p
         },
       })
-      const act = createRouterAct(page)
+      const act = createRouterAct(page, { includeAppShellRequests: true })
 
       // Reveal the link to trigger a runtime prefetch for one value of the root param
       await act(async () => {
@@ -162,8 +173,15 @@ describe('runtime prefetching', () => {
         await linkToggle.click()
       }, [
         // Should allow reading root params
+        // Shell
         {
           includes: 'Lang: en',
+          kind: 'runtime',
+        },
+        // Prefetch
+        {
+          includes: 'Lang (in prefetch): en',
+          kind: 'runtime',
         },
         // Should not prefetch the dynamic content
         {
@@ -182,8 +200,15 @@ describe('runtime prefetching', () => {
           await linkToggle.click()
         }, [
           // Should allow reading root params
+          // Shell
           {
             includes: 'Lang: de',
+            kind: 'runtime',
+          },
+          // Prefetch
+          {
+            includes: 'Lang (in prefetch): de',
+            kind: 'runtime',
           },
           // Should not prefetch the dynamic content
           {
@@ -264,7 +289,7 @@ describe('runtime prefetching', () => {
           page = p
         },
       })
-      const act = createRouterAct(page)
+      const act = createRouterAct(page, { includeAppShellRequests: true })
 
       // Reveal the link to trigger a runtime prefetch for one value of the search param
       await act(async () => {
@@ -274,8 +299,15 @@ describe('runtime prefetching', () => {
         await linkToggle.click()
       }, [
         // Should allow reading search params
+        // Shell
+        {
+          includes: 'This page uses search params',
+          kind: 'runtime',
+        },
+        // Prefetch
         {
           includes: 'Search param: 123',
+          kind: 'runtime',
         },
         // Should not prefetch the dynamic content
         {
@@ -294,6 +326,7 @@ describe('runtime prefetching', () => {
         // Should allow reading search params
         {
           includes: 'Search param: 456',
+          kind: 'runtime',
         },
         // Should not prefetch the dynamic content
         {
@@ -360,7 +393,7 @@ describe('runtime prefetching', () => {
           page = p
         },
       })
-      const act = createRouterAct(page)
+      const act = createRouterAct(page, { includeAppShellRequests: true })
 
       // Reveal the link to trigger a runtime prefetch for one value of the search param
       await act(async () => {
@@ -370,8 +403,15 @@ describe('runtime prefetching', () => {
         await linkToggle.click()
       }, [
         // Should allow reading headers
+        // Shell
         {
           includes: 'Header: present',
+          kind: 'runtime',
+        },
+        // Prefetch
+        {
+          includes: 'Header: present',
+          kind: 'runtime',
         },
         // Should not prefetch the dynamic content
         {
@@ -407,8 +447,9 @@ describe('runtime prefetching', () => {
     })
 
     it('includes cookies, but not dynamic content', async () => {
+      const cookiePath = `/${prefix}/cookies`
       let page: Playwright.Page
-      const browser = await next.browser('/', {
+      const browser = await next.browser('/cookie-hub', {
         beforePageLoad(p: Playwright.Page) {
           page = p
         },
@@ -416,20 +457,27 @@ describe('runtime prefetching', () => {
       // Clear cookies after the test. This currently doesn't happen automatically.
       await using _ = defer(() => browser.deleteCookies())
 
-      const act = createRouterAct(page)
+      const act = createRouterAct(page, { includeAppShellRequests: true })
 
       await browser.addCookie({ name: 'testCookie', value: 'initialValue' })
 
       // Reveal the link to trigger a runtime prefetch for the initial cookie value
       await act(async () => {
         const linkToggle = await browser.elementByCss(
-          `input[data-link-accordion="/${prefix}/cookies"]`
+          `input[data-link-accordion="${cookiePath}"]`
         )
         await linkToggle.click()
       }, [
         // Should allow reading cookies
+        // Shell
         {
           includes: 'Cookie: initialValue',
+          kind: 'runtime',
+        },
+        // Prefetch
+        {
+          includes: 'Cookie: initialValue',
+          kind: 'runtime',
         },
         // Should not prefetch the dynamic content
         {
@@ -442,7 +490,7 @@ describe('runtime prefetching', () => {
       await act(async () => {
         await act(
           async () => {
-            await browser.elementByCss(`a[href="/${prefix}/cookies"]`).click()
+            await browser.elementByCss(`a[href="${cookiePath}"]`).click()
           },
           {
             // Temporarily block the navigation request.
@@ -467,20 +515,43 @@ describe('runtime prefetching', () => {
       // This should cause the client cache to be dropped,
       // so the page should get prefetched again when the link becomes visible
       await browser.elementByCss('input[name="cookie"]').type('updatedValue')
-      await browser.elementByCss('[type="submit"]').click()
+      await act(async () => {
+        await browser.elementByCss('[type="submit"]').click()
+      })
+      await page
+        .locator('#cookie-value', { hasText: 'Cookie: updatedValue' })
+        .waitFor()
 
-      // Go back to the previous page
-      await browser.back()
+      // Navigate to a fresh hub so the cookie link starts hidden.
+      await act(async () => {
+        await browser.elementByCss('header a[href="/"]').click()
+      })
 
-      // wait a tick before navigating
-      // TODO: Why does this need to be so long when deployed? What other signal do we have that we can wait on?
-      await waitFor(2000)
+      await act(async () => {
+        const linkToggle = await browser.elementByCss(
+          `input[data-link-accordion="${cookiePath}"]`
+        )
+        // Revalidation can defer prefetching. Wait for the request to start
+        // before letting act settle the refreshed prefetch responses.
+        await Promise.all([
+          page.waitForRequest(
+            (request) =>
+              request.method() === 'GET' &&
+              new URL(request.url()).pathname === cookiePath
+          ),
+          linkToggle.click(),
+        ])
+      }, [
+        { includes: 'Cookie: updatedValue', kind: 'runtime' },
+        { includes: 'Cookie: updatedValue', kind: 'runtime' },
+        { includes: 'Dynamic content', block: 'reject' },
+      ])
 
       // Navigate to the page
       await act(async () => {
         await act(
           async () => {
-            await browser.elementByCss(`a[href="/${prefix}/cookies"]`).click()
+            await browser.elementByCss(`a[href="${cookiePath}"]`).click()
           },
           {
             includes: 'Dynamic content',
@@ -524,8 +595,10 @@ describe('runtime prefetching', () => {
         await linkToggle.click()
       }, [
         // Should allow reading cookies in the app shell
+        // Shell
         {
           includes: 'Cookie: initialValue',
+          kind: 'runtime',
         },
       ])
 
@@ -580,6 +653,7 @@ describe('runtime prefetching', () => {
           // Should allow reading cookies
           {
             includes: 'Cookie: initialValue',
+            kind: 'runtime',
           },
         ])
 
@@ -613,7 +687,7 @@ describe('runtime prefetching', () => {
       // Clear cookies after the test. This currently doesn't happen automatically.
       await using _ = defer(() => browser.deleteCookies())
 
-      const act = createRouterAct(page)
+      const act = createRouterAct(page, { includeAppShellRequests: true })
 
       // Reveal the link to trigger the first runtime prefetch
       await act(async () => {
@@ -623,8 +697,15 @@ describe('runtime prefetching', () => {
         await linkToggle.click()
       }, [
         // The timestamp value is in a private cache, so it should be included
+        // Shell
         {
           includes: 'Timestamp: ',
+          kind: 'runtime',
+        },
+        // Prefetch
+        {
+          includes: 'Timestamp (in prefetch): ',
+          kind: 'runtime',
         },
       ])
 
@@ -656,8 +737,15 @@ describe('runtime prefetching', () => {
         await linkToggle.click()
       }, [
         // The timestamp value is in a private cache, so it should be included
+        // Shell
         {
           includes: 'Timestamp: ',
+          kind: 'runtime',
+        },
+        // Prefetch
+        {
+          includes: 'Timestamp (in prefetch): ',
+          kind: 'runtime',
         },
       ])
 
@@ -690,7 +778,7 @@ describe('runtime prefetching', () => {
       },
     })
 
-    const act = createRouterAct(page)
+    const act = createRouterAct(page, { includeAppShellRequests: true })
 
     // Reveal the link to trigger a runtime prefetch for the page
     await act(async () => {
@@ -717,7 +805,7 @@ describe('runtime prefetching', () => {
     )
   })
 
-  describe('cache stale time handling', () => {
+  describe('excluded caches', () => {
     it.each([
       {
         // If a cache has an expiration time under 5min
@@ -725,9 +813,9 @@ describe('runtime prefetching', () => {
         // However, it should still be included in a runtime prefetch if its
         // stale time is >=30s. (MIN_PREFETCHABLE_STALE)
         description:
-          'includes short-lived public caches with a long enough staleTime',
+          'includes short-lived public caches with a prefetchable staleTime',
         staticContent: 'This page uses a short-lived public cache',
-        path: '/caches/public-short-expire-long-stale',
+        path: '/caches/public-short-expire-prefetchable-stale',
       },
       {
         // If a cache has an expiration time under 5min
@@ -757,7 +845,7 @@ describe('runtime prefetching', () => {
           page = p
         },
       })
-      const act = createRouterAct(page)
+      const act = createRouterAct(page, { includeAppShellRequests: true })
 
       const DYNAMICALLY_PREFETCHABLE_CONTENT = 'Short-lived cached content'
 
@@ -770,10 +858,12 @@ describe('runtime prefetching', () => {
       }, [
         {
           includes: staticContent,
+          kind: 'runtime',
         },
         // Should include the short-lived cache
         {
           includes: DYNAMICALLY_PREFETCHABLE_CONTENT,
+          kind: 'runtime',
         },
       ])
 
@@ -788,7 +878,63 @@ describe('runtime prefetching', () => {
       )
     })
 
-    it('omits short-lived public caches with a short enough staleTime', async () => {
+    it.each([
+      {
+        description:
+          'includes public caches whose staleTime was too short to include in a shell',
+        staticContent: 'This page uses a public cache',
+        path: '/caches/public-non-shell-stale',
+      },
+      {
+        description:
+          'includes private caches whose staleTime was too short to include in a shell',
+        staticContent: 'This page uses a private cache',
+        path: '/caches/private-non-shell-stale',
+      },
+    ])('$description', async ({ path, staticContent }) => {
+      let page: Playwright.Page
+      const browser = await next.browser('/', {
+        beforePageLoad(p: Playwright.Page) {
+          page = p
+        },
+      })
+      const act = createRouterAct(page, { includeAppShellRequests: true })
+      // Reveal the link to trigger a runtime prefetch.
+      await act(async () => {
+        await browser
+          .elementByCss(`input[data-link-accordion="${path}"]`)
+          .click()
+      }, [
+        // Shell request
+        {
+          includes: staticContent,
+          kind: 'runtime',
+        },
+        // Prefetch request
+        // (the shell was not complete, because the cache was excluded from it)
+        {
+          includes: 'Non-shell cached content',
+          kind: 'runtime',
+        },
+      ])
+
+      // The cache should be displayed while navigating and after.
+      await act(
+        async () => {
+          await browser.elementByCss(`a[href="${path}"]`).click()
+          expect(await browser.elementById('cached-value').text()).toBe(
+            'Non-shell cached content'
+          )
+        },
+        // The prefetch was complete.
+        'no-requests'
+      )
+      expect(await browser.elementById('cached-value').text()).toBe(
+        'Non-shell cached content'
+      )
+    })
+
+    it('omits short-lived public caches with a non-prefetchable staleTime', async () => {
       // If a cache has a stale time below 30s (MIN_PREFETCHABLE_STALE), we
       // should omit it from runtime prefetches.
 
@@ -798,7 +944,7 @@ describe('runtime prefetching', () => {
           page = p
         },
       })
-      const act = createRouterAct(page)
+      const act = createRouterAct(page, { includeAppShellRequests: true })
 
       const STATIC_CONTENT = 'This page uses a short-lived public cache'
       const DYNAMIC_CONTENT = 'Short-lived cached content'
@@ -806,13 +952,19 @@ describe('runtime prefetching', () => {
       // Reveal the link to trigger a runtime prefetch.
       await act(async () => {
         const linkToggle = await browser.elementByCss(
-          `input[data-link-accordion="/caches/public-short-expire-short-stale"]`
+          `input[data-link-accordion="/caches/public-short-expire-non-prefetchable-stale"]`
         )
         await linkToggle.click()
       }, [
-        // Should include the shell
+        // Shell
         {
           includes: STATIC_CONTENT,
+          kind: 'runtime',
+        },
+        // Prefetch
+        {
+          includes: STATIC_CONTENT,
+          kind: 'runtime',
         },
         // Should not include the short-lived cache
         // (We set the `stale` value to be under 30s, so it will be excluded from runtime prerenders)
@@ -827,7 +979,9 @@ describe('runtime prefetching', () => {
         await act(
           async () => {
             await browser
-              .elementByCss(`a[href="/caches/public-short-expire-short-stale"]`)
+              .elementByCss(
+                `a[href="/caches/public-short-expire-non-prefetchable-stale"]`
+              )
               .click()
           },
           {
@@ -849,7 +1003,7 @@ describe('runtime prefetching', () => {
       expect(await browser.elementById('cached-value').text()).toMatch(/\d+/)
     })
 
-    it('omits private caches with a short enough staleTime', async () => {
+    it('omits private caches with a non-prefetchable staleTime', async () => {
       // If a cache has a stale time below 30s (MIN_PREFETCHABLE_STALE), we
       // should omit it from runtime prefetches.
 
@@ -859,7 +1013,7 @@ describe('runtime prefetching', () => {
           page = p
         },
       })
-      const act = createRouterAct(page)
+      const act = createRouterAct(page, { includeAppShellRequests: true })
 
       const STATIC_CONTENT = 'This page uses a short-lived private cache'
       const DYNAMIC_CONTENT = 'Short-lived cached content'
@@ -867,13 +1021,19 @@ describe('runtime prefetching', () => {
       // Reveal the link to trigger a runtime prefetch
       await act(async () => {
         const linkToggle = await browser.elementByCss(
-          `input[data-link-accordion="/caches/private-short-stale"]`
+          `input[data-link-accordion="/caches/private-non-prefetchable-stale"]`
         )
         await linkToggle.click()
       }, [
-        // Should include the shell
+        // Shell
         {
           includes: STATIC_CONTENT,
+          kind: 'runtime',
+        },
+        // Prefetch
+        {
+          includes: STATIC_CONTENT,
+          kind: 'runtime',
         },
         // Should not prefetch the short-lived cache
         // (We set the `stale` value to be under 30s, so it will be excluded from runtime prefetches)
@@ -888,7 +1048,7 @@ describe('runtime prefetching', () => {
         await act(
           async () => {
             await browser
-              .elementByCss(`a[href="/caches/private-short-stale"]`)
+              .elementByCss(`a[href="/caches/private-non-prefetchable-stale"]`)
               .click()
           },
           {
@@ -916,7 +1076,7 @@ describe('runtime prefetching', () => {
       // Hover the link again. The prefetch should be cached, so we shouldn't see any requests
       await act(async () => {
         const linkToggle = await browser.elementByCss(
-          `input[data-link-accordion="/caches/private-short-stale"]`
+          `input[data-link-accordion="/caches/private-non-prefetchable-stale"]`
         )
         await linkToggle.hover()
       }, 'no-requests')
@@ -926,7 +1086,7 @@ describe('runtime prefetching', () => {
         await act(
           async () => {
             await browser
-              .elementByCss(`a[href="/caches/private-short-stale"]`)
+              .elementByCss(`a[href="/caches/private-non-prefetchable-stale"]`)
               .click()
           },
           {
@@ -951,36 +1111,143 @@ describe('runtime prefetching', () => {
     })
   })
 
+  describe('cache values are consistent across HTML shell and runtime requests', () => {
+    const href = '/cache-from-rdc'
+    const htmlId = 'cached-data'
+
+    const getCacheValueFromInitialHTML = async (): Promise<string> => {
+      const $ = await next.render$(href)
+      const text = $(`#${htmlId}`).text()
+      if (!text) {
+        throw new Error('Cached value not found in HTML')
+      }
+      return text
+    }
+
+    it('runtime shell', async () => {
+      let page: Playwright.Page
+      const browser = await next.browser('/', {
+        beforePageLoad(p: Playwright.Page) {
+          page = p
+        },
+      })
+      const act = createRouterAct(page, { includeAppShellRequests: true })
+
+      const cacheValueFromHTMLShell = await getCacheValueFromInitialHTML()
+
+      // Reveal the link to trigger a runtime prefetch for the page
+      await act(async () => {
+        const linkToggle = await browser.elementByCss(
+          `input[data-prefetch="auto"][data-link-accordion="${href}"]`
+        )
+        await linkToggle.click()
+      }, [
+        {
+          includes: 'Cookie data',
+          kind: 'runtime',
+        },
+      ])
+
+      // Navigate to the page.
+      await act(async () => {
+        await browser.elementByCss(`a[href="${href}"]`).click()
+
+        // The runtime shell should contain the same cache value as the HTML.
+        expect(await browser.elementById(htmlId).text()).toBe(
+          cacheValueFromHTMLShell
+        )
+      }, [{ includes: 'Dynamic data' }])
+
+      // The navigation response should also contain the same cache value.
+      expect(await browser.elementById(htmlId).text()).toBe(
+        cacheValueFromHTMLShell
+      )
+    })
+
+    it('runtime prefetch', async () => {
+      let page: Playwright.Page
+      const browser = await next.browser('/', {
+        beforePageLoad(p: Playwright.Page) {
+          page = p
+        },
+      })
+      const act = createRouterAct(page, { includeAppShellRequests: true })
+
+      const cacheValueFromHTMLShell = await getCacheValueFromInitialHTML()
+
+      // Reveal the link to trigger a runtime prefetch for the page
+      await act(async () => {
+        const linkToggle = await browser.elementByCss(
+          `input[data-prefetch="true"][data-link-accordion="${href}"]`
+        )
+        await linkToggle.click()
+      }, [
+        // Shell
+        {
+          includes: 'Cookie data',
+          kind: 'runtime',
+        },
+        // Prefetch
+        {
+          includes: 'Search params data',
+          kind: 'runtime',
+        },
+      ])
+
+      // Navigate to the page.
+      await act(async () => {
+        await browser.elementByCss(`a[href="${href}"]`).click()
+
+        // The runtime prefetch should contain the same cache value as the HTML.
+        expect(await browser.elementById(htmlId).text()).toBe(
+          cacheValueFromHTMLShell
+        )
+      }, [{ includes: 'Dynamic data' }])
+
+      // The navigation response should also contain the same cache value.
+      expect(await browser.elementById(htmlId).text()).toBe(
+        cacheValueFromHTMLShell
+      )
+    })
+  })
+
   describe('errors', () => {
     it.each([
       {
         description: 'when sync IO is used after awaiting cookies()',
         path: '/errors/sync-io-after-runtime-api/cookies',
+        route: '/errors/sync-io-after-runtime-api/cookies',
       },
       {
         description: 'when sync IO is used after awaiting headers()',
         path: '/errors/sync-io-after-runtime-api/headers',
+        route: '/errors/sync-io-after-runtime-api/headers',
       },
       {
         description: 'when sync IO is used after awaiting dynamic params',
         path: '/errors/sync-io-after-runtime-api/dynamic-params/123',
+        route: '/errors/sync-io-after-runtime-api/dynamic-params/[id]',
       },
       {
         description: 'when sync IO is used after awaiting searchParams',
         path: '/errors/sync-io-after-runtime-api/search-params?foo=bar',
+        route: '/errors/sync-io-after-runtime-api/search-params',
       },
       {
         description: 'when sync IO is used after awaiting a private cache',
         path: '/errors/sync-io-after-runtime-api/private-cache',
+        route: '/errors/sync-io-after-runtime-api/private-cache',
       },
       {
         description:
           'when sync IO is used after awaiting a quickly-expiring public cache',
         path: '/errors/sync-io-after-runtime-api/quickly-expiring-public-cache',
+        route:
+          '/errors/sync-io-after-runtime-api/quickly-expiring-public-cache',
       },
     ])(
       'aborts the prerender without logging an error $description',
-      async ({ path }) => {
+      async ({ path, route }) => {
         // In a runtime prefetch, we might encounter sync IO usages that weren't caught during build,
         // because they were hidden behind e.g. a cookies() call.
         // We currently have no way to catch these statically.
@@ -994,7 +1261,7 @@ describe('runtime prefetching', () => {
             page = p
           },
         })
-        const act = createRouterAct(page)
+        const act = createRouterAct(page, { includeAppShellRequests: true })
 
         const STATIC_CONTENT = 'This page performs sync IO after'
 
@@ -1005,9 +1272,15 @@ describe('runtime prefetching', () => {
           )
           await linkToggle.click()
         }, [
-          // Should include the shell
+          // App shell
           {
             includes: STATIC_CONTENT,
+            kind: 'runtime',
+          },
+          // Prefetch
+          {
+            includes: STATIC_CONTENT,
+            kind: 'runtime',
           },
           // Should abort the render when sync IO is encountered,
           // so this should never be included
@@ -1017,8 +1290,9 @@ describe('runtime prefetching', () => {
           },
         ])
 
+        const syncIOErrorText = `Route "${route}": Next.js encountered the unstable value \`Date.now()\` while prerendering`
         if (!isNextDeploy) {
-          expect(getCliOutput()).not.toMatch(`Date.now()`)
+          expect(getCliOutput()).toInclude(syncIOErrorText)
         }
 
         // Navigate to the page
@@ -1077,6 +1351,7 @@ describe('runtime prefetching', () => {
         // Should include the shell
         {
           includes: STATIC_CONTENT,
+          kind: 'runtime',
         },
       ])
 

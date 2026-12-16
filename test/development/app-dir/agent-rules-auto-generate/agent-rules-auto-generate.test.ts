@@ -1,21 +1,15 @@
 import { nextTestSetup } from 'e2e-utils'
 import fs from 'fs'
-import os from 'os'
 import path from 'path'
-import { writeAgentFiles } from 'next/dist/server/lib/generate-agent-files'
-
-const AGENT_RULES_MARKER = '<!-- BEGIN:nextjs-agent-rules -->'
-
-/**
- * The canonical block as the version under test generates it,
- * obtained by running the real generator into a temp dir — the test
- * never hardcodes the wording.
- */
-function currentAgentRulesBlock(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-rules-'))
-  writeAgentFiles(dir)
-  return fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf-8').trimEnd()
-}
+import {
+  AGENT_RULES_MARKER,
+  AGENT_FEEDBACK_MARKER,
+  AGENT_UPGRADE_MARKER,
+  NO_AGENT_ENV,
+  NON_CI_ENV,
+  currentAgentRulesBlock,
+  staleAgentFeedbackBlock,
+} from './agent-rules.util'
 
 describe('agent-rules auto-generate on next dev (agent detected)', () => {
   const { next } = nextTestSetup({
@@ -23,7 +17,7 @@ describe('agent-rules auto-generate on next dev (agent detected)', () => {
     env: { CLAUDECODE: '1' },
   })
 
-  it('creates AGENTS.md and CLAUDE.md at the project root when neither exists', async () => {
+  it('creates only AGENTS.md at the project root when neither exists', async () => {
     // A request is required to synchronize the test with the auto-gen
     // hook — `✓ Ready in X` is logged before the config load that runs
     // the hook, so `next.start()` resolves too early. `next.fetch` blocks
@@ -35,13 +29,18 @@ describe('agent-rules auto-generate on next dev (agent detected)', () => {
       'utf-8'
     )
     expect(agentsContent).toContain(AGENT_RULES_MARKER)
+    expect(agentsContent).toContain('\n## This is NOT the Next.js you know\n')
     expect(agentsContent).toContain('node_modules/next/dist/docs/')
-
-    const claudeContent = fs.readFileSync(
-      path.join(next.testDir, 'CLAUDE.md'),
-      'utf-8'
-    )
-    expect(claudeContent).toBe('@AGENTS.md\n')
+    // The bundled docs include the pages behind error and warning links, at
+    // the path the nextjs.org/docs/messages/<name> link uses.
+    expect(
+      fs.existsSync(
+        path.join(
+          next.testDir,
+          'node_modules/next/dist/docs/messages/cache-bypass-in-dev.md'
+        )
+      )
+    ).toBe(true)
   })
 })
 
@@ -49,55 +48,46 @@ describe('agent-rules auto-generate on next dev (no agent)', () => {
   const { next } = nextTestSetup({
     files: __dirname,
     // Explicitly clear every env var the agent detector inspects so the
-    // test doesn't inherit one from the host shell (e.g. running it
-    // inside Claude Code would otherwise trigger generation).
-    env: {
-      AI_AGENT: '',
-      CURSOR_TRACE_ID: '',
-      CURSOR_AGENT: '',
-      GEMINI_CLI: '',
-      CODEX_SANDBOX: '',
-      CODEX_CI: '',
-      CODEX_THREAD_ID: '',
-      ANTIGRAVITY_AGENT: '',
-      AUGMENT_AGENT: '',
-      OPENCODE_CLIENT: '',
-      CLAUDECODE: '',
-      CLAUDE_CODE: '',
-      REPL_ID: '',
-      COPILOT_MODEL: '',
-      COPILOT_ALLOW_ALL: '',
-      COPILOT_GITHUB_TOKEN: '',
-    },
+    // test doesn't inherit a detected agent from the host shell.
+    env: NO_AGENT_ENV,
   })
 
-  it('does not create AGENTS.md or CLAUDE.md when no agent is detected', async () => {
+  it('creates AGENTS.md when no agent is detected', async () => {
     await next.fetch('/')
-    expect(fs.existsSync(path.join(next.testDir, 'AGENTS.md'))).toBe(false)
-    expect(fs.existsSync(path.join(next.testDir, 'CLAUDE.md'))).toBe(false)
+    const content = fs.readFileSync(
+      path.join(next.testDir, 'AGENTS.md'),
+      'utf-8'
+    )
+    expect(content).toContain(currentAgentRulesBlock())
+    expect(content).toContain(AGENT_UPGRADE_MARKER)
+    expect(content).not.toContain(AGENT_FEEDBACK_MARKER)
   })
 })
 
 describe('agent-rules auto-generate on next dev (agentRules: false)', () => {
   const { next } = nextTestSetup({
     files: __dirname,
-    env: { CLAUDECODE: '1' },
+    env: NO_AGENT_ENV,
     nextConfig: {
       agentRules: false,
     },
   })
 
-  it('does not generate files when agentRules is disabled in next.config', async () => {
+  it('creates upgrade instructions independently from disabled agent rules', async () => {
     await next.fetch('/')
-    expect(fs.existsSync(path.join(next.testDir, 'AGENTS.md'))).toBe(false)
-    expect(fs.existsSync(path.join(next.testDir, 'CLAUDE.md'))).toBe(false)
+    const content = fs.readFileSync(
+      path.join(next.testDir, 'AGENTS.md'),
+      'utf-8'
+    )
+    expect(content).toContain(AGENT_UPGRADE_MARKER)
+    expect(content).not.toContain(AGENT_RULES_MARKER)
   })
 })
 
 describe('agent-rules auto-generate on next dev (AGENTS.md has an outdated managed block)', () => {
   const { next } = nextTestSetup({
     files: __dirname,
-    env: { CLAUDECODE: '1' },
+    env: NO_AGENT_ENV,
     skipStart: true,
   })
 
@@ -114,7 +104,7 @@ Stale body from an older Next.js.
   beforeAll(async () => {
     await next.patchFile(
       'AGENTS.md',
-      `# Team rules\n\nUse tabs, not spaces.\n\n${OUTDATED_BLOCK}\n`
+      `# Team rules\n\nUse tabs, not spaces.\n\n${OUTDATED_BLOCK}\n\n${AGENT_UPGRADE_MARKER}\nStale upgrade instructions.\n<!-- END:nextjs-agent-upgrade -->\n`
     )
     await next.start()
   })
@@ -128,9 +118,10 @@ Stale body from an older Next.js.
     expect(content).toContain('Use tabs, not spaces.')
     expect(content).not.toContain('Stale body from an older Next.js.')
     expect(content).toContain(currentAgentRulesBlock())
+    expect(content).not.toContain('Stale upgrade instructions.')
+    expect(content.split(AGENT_UPGRADE_MARKER).length - 1).toBe(1)
     // Exactly one managed block — upgraded, not duplicated.
     expect(content.split(AGENT_RULES_MARKER).length - 1).toBe(1)
-    expect(fs.existsSync(path.join(next.testDir, 'CLAUDE.md'))).toBe(false)
   })
 
   it('is idempotent across dev server restarts', async () => {
@@ -150,7 +141,7 @@ Stale body from an older Next.js.
 describe('agent-rules auto-generate on next dev (AGENTS.md exists without marker)', () => {
   const { next } = nextTestSetup({
     files: __dirname,
-    env: { CLAUDECODE: '1' },
+    env: NO_AGENT_ENV,
     skipStart: true,
   })
 
@@ -169,31 +160,78 @@ describe('agent-rules auto-generate on next dev (AGENTS.md exists without marker
     )
     expect(content).toContain('Use tabs, not spaces.')
     expect(content).toContain(AGENT_RULES_MARKER)
-    // CLAUDE.md must stay alone when AGENTS.md already exists.
-    expect(fs.existsSync(path.join(next.testDir, 'CLAUDE.md'))).toBe(false)
+    expect(content).toContain(AGENT_UPGRADE_MARKER)
   })
 })
 
-describe('agent-rules auto-generate on next dev (CLAUDE.md exists, no AGENTS.md)', () => {
+describe('agent-rules auto-generate on next dev (disabled with existing blocks)', () => {
   const { next } = nextTestSetup({
     files: __dirname,
-    env: { CLAUDECODE: '1' },
+    env: { ...NO_AGENT_ENV, ...NON_CI_ENV },
+    nextConfig: {
+      agentRules: false,
+      experimental: {
+        agentFeedback: true,
+      },
+    },
     skipStart: true,
   })
 
   beforeAll(async () => {
-    await next.patchFile('CLAUDE.md', '# My rules\n\nBe concise.\n')
+    await next.patchFile(
+      'AGENTS.md',
+      `# Team rules\n\nKeep this content.\n\n${currentAgentRulesBlock()}\n\n${staleAgentFeedbackBlock()}\n`
+    )
     await next.start()
   })
 
-  it('upserts into CLAUDE.md and does not create AGENTS.md', async () => {
+  it('removes the managed rules block without a detected agent', async () => {
     await next.fetch('/')
-    const claudeContent = fs.readFileSync(
-      path.join(next.testDir, 'CLAUDE.md'),
+    const content = fs.readFileSync(
+      path.join(next.testDir, 'AGENTS.md'),
       'utf-8'
     )
-    expect(claudeContent).toContain('Be concise.')
-    expect(claudeContent).toContain(AGENT_RULES_MARKER)
-    expect(fs.existsSync(path.join(next.testDir, 'AGENTS.md'))).toBe(false)
+    expect(content).toContain('Keep this content.')
+    expect(content).not.toContain(AGENT_RULES_MARKER)
+    expect(content).toContain(AGENT_FEEDBACK_MARKER)
+    expect(content).not.toContain('stale feedback instructions')
+  })
+})
+
+// Disabling upgrade reminders must remove only their block, including without an agent.
+describe.each([
+  ['agent detected', { ...NO_AGENT_ENV, CLAUDECODE: '1' }],
+  ['no agent', NO_AGENT_ENV],
+])('agent-upgrade disabled on next dev (%s)', (_name, agentEnv) => {
+  const { next } = nextTestSetup({
+    files: __dirname,
+    env: { ...NON_CI_ENV, ...agentEnv },
+    nextConfig: {
+      experimental: {
+        agentUpgrade: false,
+        agentFeedback: true,
+      },
+    },
+    skipStart: true,
+  })
+
+  beforeAll(async () => {
+    await next.patchFile(
+      'AGENTS.md',
+      `# Team rules\n\n${currentAgentRulesBlock()}\n\n${staleAgentFeedbackBlock()}\n\n${AGENT_UPGRADE_MARKER}\nstale upgrade instructions\n<!-- END:nextjs-agent-upgrade -->\n`
+    )
+    await next.start()
+  })
+
+  it('removes upgrade instructions and preserves user, documentation and feedback rules', async () => {
+    await next.fetch('/')
+    const content = fs.readFileSync(
+      path.join(next.testDir, 'AGENTS.md'),
+      'utf-8'
+    )
+    expect(content).toContain('# Team rules')
+    expect(content).toContain(AGENT_RULES_MARKER)
+    expect(content).toContain(AGENT_FEEDBACK_MARKER)
+    expect(content).not.toContain(AGENT_UPGRADE_MARKER)
   })
 })

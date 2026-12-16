@@ -3,6 +3,7 @@ import { retry } from 'next-test-utils'
 import {
   browserConfigWithFixedTime,
   createRequestsListener,
+  expectFullPagePrefetch,
   fastForwardTo,
   getPathname,
 } from './test-utils'
@@ -10,15 +11,12 @@ import path from 'path'
 
 // This preserves existing tests for the 30s/5min heuristic (previous router defaults)
 describe('app dir client cache semantics (30s/5min)', () => {
-  const { next, isNextDev, skipped } = nextTestSetup({
+  const { next, isNextDev } = nextTestSetup({
     files: path.join(__dirname, 'fixtures', 'regular'),
     nextConfig: {
       experimental: { staleTimes: { dynamic: 30, static: 180 } },
     },
-    // Assertions don't apply to deploy mode (output differs vs. local Next.js server).
-    skipDeployment: true,
   })
-  if (skipped) return
 
   if (isNextDev) {
     // dev doesn't support prefetch={true}, so this just performs a basic test to make sure data is reused for 30s
@@ -76,37 +74,12 @@ describe('app dir client cache semantics (30s/5min)', () => {
     })
   } else {
     describe('prefetch={true}', () => {
-      let browser: Playwright
-
-      beforeEach(async () => {
-        browser = await next.browser('/', browserConfigWithFixedTime)
-      })
-
       it('should prefetch the full page', async () => {
-        const { getRequests, clearRequests } =
-          await createRequestsListener(browser)
-        await retry(() => {
-          expect(
-            getRequests().some(
-              ([url, didPartialPrefetch]) =>
-                getPathname(url) === '/0' && !didPartialPrefetch
-            )
-          ).toBe(true)
-        })
-
-        clearRequests()
-
-        await browser.elementByCss('[href="/0?timeout=0"]').click()
-        await browser.waitForElementByCss('#random-number')
-
-        await retry(() => {
-          const requests = getRequests()
-          expect(requests.every(([url]) => getPathname(url) !== '/0')).toBe(
-            true
-          )
-        })
+        await expectFullPagePrefetch(next)
       })
+
       it('should re-use the cache for the full page, only for 5 mins', async () => {
+        const browser = await next.browser('/', browserConfigWithFixedTime)
         await browser.elementByCss('[href="/0?timeout=0"]').click()
         await browser.waitForElementByCss('#random-number')
         const randomNumber = await browser.elementById('random-number').text()
@@ -133,6 +106,7 @@ describe('app dir client cache semantics (30s/5min)', () => {
       })
 
       it('should prefetch again after 5 mins if the link is visible again', async () => {
+        const browser = await next.browser('/', browserConfigWithFixedTime)
         const { getRequests, clearRequests } =
           await createRequestsListener(browser)
 

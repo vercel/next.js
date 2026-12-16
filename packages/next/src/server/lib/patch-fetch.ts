@@ -9,7 +9,7 @@ import {
   recordRequestInsightFetch,
 } from './trace/request-insights'
 import { getRequestInsightsIdentity } from './trace/request-insights-identity'
-import { getTracer, SpanKind } from './trace/tracer'
+import { getTracer, SpanKind, SpanStatusCode } from './trace/tracer'
 import {
   CACHE_ONE_YEAR_SECONDS,
   INFINITE_CACHE,
@@ -20,6 +20,7 @@ import { markCurrentScopeAsDynamic } from '../app-render/dynamic-rendering'
 import { makeDynamicHangingPromise } from '../dynamic-rendering-utils'
 import type { FetchMetric } from '../base-http'
 import { createDedupeFetch } from './dedupe-fetch'
+import { NEXT_PATCH_SYMBOL } from './patch-fetch-symbol'
 import {
   getCacheSignal,
   type RevalidateStore,
@@ -67,12 +68,12 @@ function shouldProcessFetchConfigForWorkUnit(
     case 'request':
       return Boolean(
         process.env.NODE_ENV === 'development' &&
-          process.env.__NEXT_CACHE_COMPONENTS &&
-          workUnitStore.stagedRendering
+        process.env.__NEXT_CACHE_COMPONENTS &&
+        workUnitStore.stagedRendering
       )
     case 'prerender-runtime':
     case 'validation-client':
-    case 'generate-static-params':
+    case 'build-time-generator':
       return false
     default:
       return workUnitStore satisfies never
@@ -86,8 +87,6 @@ type PatchedFetcher = Fetcher & {
   readonly __nextGetStaticStore: () => WorkAsyncStorage
   readonly _nextOriginalFetch: Fetcher
 }
-
-export const NEXT_PATCH_SYMBOL = Symbol.for('next-patch')
 
 function isFetchPatched() {
   return (globalThis as Record<symbol, unknown>)[NEXT_PATCH_SYMBOL] === true
@@ -186,6 +185,11 @@ function trackFetchMetric(
     'next.fetch.cache_reason': metric.cacheReason,
   })
 
+  if (span && metric.status >= 400) {
+    span.setStatus({ code: SpanStatusCode.ERROR })
+    span.setAttribute('error.type', String(metric.status))
+  }
+
   if (isRequestInsightsEnabled()) {
     const requestInsightsIdentity = getRequestInsightsIdentity()
     const requestInsightsRequestId =
@@ -195,10 +199,8 @@ function trackFetchMetric(
       recordRequestInsightFetch(
         {
           requestId: requestInsightsRequestId,
-          kind: requestInsightsIdentity?.kind,
           htmlRequestId:
             requestInsightsIdentity?.htmlRequestId ?? workStore.htmlRequestId,
-          route: workStore.route,
         },
         {
           url: metric.url,
@@ -221,6 +223,28 @@ function trackFetchMetric(
   workStore.fetchMetrics ??= []
 
   workStore.fetchMetrics.push(metric)
+}
+
+type BufferedResponse = {
+  body: ArrayBuffer | null
+  headers: Headers
+  status: number
+  statusText: string
+}
+
+/**
+ * Buffers a response so it can be shared with deduped fetches through
+ * `workStore.pendingRevalidates`. Responses without a body (e.g. 204) are kept
+ * without one, as the Response constructor rejects even an empty buffer for
+ * them.
+ */
+async function bufferResponse(response: Response): Promise<BufferedResponse> {
+  return {
+    body: response.body === null ? null : await response.arrayBuffer(),
+    headers: response.headers,
+    status: response.status,
+    statusText: response.statusText,
+  }
 }
 
 async function createCachedPrerenderResponse(
@@ -367,6 +391,8 @@ export function createPatchedFetcher(
 
     // Do create a new span trace for internal fetches in the
     // non-verbose mode.
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     const isInternal = (init?.next as any)?.internal === true
     const hideSpan = process.env.NEXT_OTEL_FETCH_DISABLED === '1'
     // We don't track fetch metrics for internal fetches
@@ -436,7 +462,11 @@ export function createPatchedFetcher(
 
         const getRequestMeta = (field: string) => {
           // If request input is present but init is not, retrieve from input first.
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
           const value = (init as any)?.[field]
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
           return value || (isRequestInput ? (input as any)[field] : null)
         }
 
@@ -445,7 +475,9 @@ export function createPatchedFetcher(
           return typeof init?.next?.[field] !== 'undefined'
             ? init?.next?.[field]
             : isRequestInput
-              ? (input as any).next?.[field]
+              ? // TODO(as-any): pre-existing cast, not yet reviewed
+                // eslint-disable-next-line @next/internal/no-as-any
+                (input as any).next?.[field]
               : undefined
         }
         // RequestInit doesn't keep extra fields e.g. next so it's
@@ -473,7 +505,7 @@ export function createPatchedFetcher(
               break
             case 'request':
             case 'unstable-cache':
-            case 'generate-static-params':
+            case 'build-time-generator':
               break
             default:
               workUnitStore satisfies never
@@ -512,7 +544,7 @@ export function createPatchedFetcher(
             case 'request':
             case 'cache':
             case 'private-cache':
-            case 'generate-static-params':
+            case 'build-time-generator':
               break
             default:
               workUnitStore satisfies never
@@ -627,7 +659,7 @@ export function createPatchedFetcher(
 
         let autoNoCache = Boolean(
           (hasUnCacheableHeader || isUnCacheableMethod) &&
-            revalidateStore?.revalidate === 0
+          revalidateStore?.revalidate === 0
         )
 
         let isImplicitBuildTimeCache = false
@@ -683,7 +715,7 @@ export function createPatchedFetcher(
             case 'cache':
             case 'private-cache':
             case 'unstable-cache':
-            case 'generate-static-params':
+            case 'build-time-generator':
               break
             default:
               workUnitStore satisfies never
@@ -815,7 +847,7 @@ export function createPatchedFetcher(
                 case 'cache':
                 case 'private-cache':
                 case 'unstable-cache':
-                case 'generate-static-params':
+                case 'build-time-generator':
                   break
                 default:
                   workUnitStore satisfies never
@@ -859,7 +891,7 @@ export function createPatchedFetcher(
             case 'prerender-runtime':
             case 'prerender-legacy':
             case 'unstable-cache':
-            case 'generate-static-params':
+            case 'build-time-generator':
               break
             default:
               workUnitStore satisfies never
@@ -908,8 +940,12 @@ export function createPatchedFetcher(
           ]
 
           if (isRequestInput) {
+            // TODO(as-any): pre-existing cast, not yet reviewed
+            // eslint-disable-next-line @next/internal/no-as-any
             const reqInput: Request = input as any
             const reqOptions: RequestInit = {
+              // TODO(as-any): pre-existing cast, not yet reviewed
+              // eslint-disable-next-line @next/internal/no-as-any
               body: (reqInput as any)._ogBody || reqInput.body,
             }
 
@@ -934,7 +970,8 @@ export function createPatchedFetcher(
             next: { ...init?.next, fetchType: 'origin', fetchIdx },
           }
 
-          return originFetch(input, clonedInit)
+          return Promise.resolve()
+            .then(() => originFetch(input, clonedInit))
             .then(async (res) => {
               if (!isStale && fetchStart) {
                 trackFetchMetric(workStore, span, {
@@ -1013,7 +1050,7 @@ export function createPatchedFetcher(
                   case 'cache':
                   case 'private-cache':
                   case 'unstable-cache':
-                  case 'generate-static-params':
+                  case 'build-time-generator':
                   case undefined:
                     return createCachedDynamicResponse(
                       workStore,
@@ -1058,16 +1095,14 @@ export function createPatchedFetcher(
 
           if (isCacheableRevalidate && !cachedFetchData) {
             handleUnlock = await incrementalCache.lock(cacheKey)
-            const entry = workStore.isOnDemandRevalidate
-              ? null
-              : await incrementalCache.get(cacheKey, {
-                  kind: IncrementalCacheKind.FETCH,
-                  revalidate: finalRevalidate,
-                  fetchUrl,
-                  fetchIdx,
-                  tags,
-                  softTags: implicitTags?.tags,
-                })
+            const entry = await incrementalCache.get(cacheKey, {
+              kind: IncrementalCacheKind.FETCH,
+              revalidate: finalRevalidate,
+              fetchUrl,
+              fetchIdx,
+              tags,
+              softTags: implicitTags?.tags,
+            })
 
             if (hasNoExplicitCacheConfig && workUnitStore) {
               switch (workUnitStore.type) {
@@ -1096,7 +1131,7 @@ export function createPatchedFetcher(
                 case 'cache':
                 case 'private-cache':
                 case 'unstable-cache':
-                case 'generate-static-params':
+                case 'build-time-generator':
                   break
                 default:
                   workUnitStore satisfies never
@@ -1121,12 +1156,7 @@ export function createPatchedFetcher(
                   workStore.pendingRevalidates ??= {}
                   if (!workStore.pendingRevalidates[cacheKey]) {
                     const pendingRevalidate = doOriginalFetch(true)
-                      .then(async (response) => ({
-                        body: await response.arrayBuffer(),
-                        headers: response.headers,
-                        status: response.status,
-                        statusText: response.statusText,
-                      }))
+                      .then(bufferResponse)
                       .finally(() => {
                         workStore.pendingRevalidates ??= {}
                         delete workStore.pendingRevalidates[cacheKey || '']
@@ -1219,7 +1249,7 @@ export function createPatchedFetcher(
                 case 'cache':
                 case 'private-cache':
                 case 'unstable-cache':
-                case 'generate-static-params':
+                case 'build-time-generator':
                   break
                 default:
                   workUnitStore satisfies never
@@ -1266,7 +1296,7 @@ export function createPatchedFetcher(
                   case 'private-cache':
                   case 'unstable-cache':
                   case 'prerender-legacy':
-                  case 'generate-static-params':
+                  case 'build-time-generator':
                     break
                   default:
                     workUnitStore satisfies never
@@ -1296,12 +1326,7 @@ export function createPatchedFetcher(
             workStore.pendingRevalidates[pendingRevalidateKey]
 
           if (pendingRevalidate) {
-            const revalidatedResult: {
-              body: ArrayBuffer
-              headers: Headers
-              status: number
-              statusText: string
-            } = await pendingRevalidate
+            const revalidatedResult: BufferedResponse = await pendingRevalidate
             return new Response(revalidatedResult.body, {
               headers: revalidatedResult.headers,
               status: revalidatedResult.status,
@@ -1325,15 +1350,7 @@ export function createPatchedFetcher(
             .then(cloneResponse)
 
           pendingRevalidate = pendingResponse
-            .then(async (responses) => {
-              const response = responses[0]
-              return {
-                body: await response.arrayBuffer(),
-                headers: response.headers,
-                status: response.status,
-                statusText: response.statusText,
-              }
-            })
+            .then((responses) => bufferResponse(responses[0]))
             .finally(() => {
               // If the pending revalidate is not present in the store, then
               // we have nothing to delete.

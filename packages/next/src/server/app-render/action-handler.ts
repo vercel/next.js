@@ -44,8 +44,10 @@ import {
   JSON_CONTENT_TYPE_HEADER,
   NEXT_CACHE_REVALIDATED_TAGS_HEADER,
   NEXT_CACHE_REVALIDATE_TAG_TOKEN_HEADER,
+  NEXT_RESUME_HEADER,
+  NEXT_RESUME_STATE_LENGTH_HEADER,
 } from '../../lib/constants'
-import { getServerActionRequestMetadata } from '../lib/server-action-request-meta'
+import type { ServerActionRequestMetadata } from '../lib/server-action-request-meta'
 import { isCsrfOriginAllowed } from './csrf-protection'
 import { warn } from '../../build/output/log'
 import { RequestCookies, ResponseCookies } from '../web/spec-extension/cookies'
@@ -71,7 +73,6 @@ import { synchronizeMutableCookies } from '../async-storage/request-store'
 import type { TemporaryReferenceSet } from 'react-server-dom-webpack/server'
 import { workUnitAsyncStorage } from '../app-render/work-unit-async-storage.external'
 import { InvariantError } from '../../shared/lib/invariant-error'
-import { executeRevalidates } from '../revalidation-utils'
 import { addRequestMeta, getRequestMeta } from '../request-meta'
 import { setCacheBustingSearchParamWithHash } from '../../client/components/router-reducer/set-cache-busting-search-param'
 import {
@@ -92,6 +93,16 @@ function hasServerActions() {
     Object.keys(serverActionsManifest.node).length > 0 ||
     Object.keys(serverActionsManifest.edge).length > 0
   )
+}
+
+function getUnrecognizedActionStatusCode(actionId: string | null): 400 | 409 {
+  return actionId !== null && !mightBeServerReferenceId(actionId) ? 400 : 409
+}
+
+function getUnrecognizedActionResponseBody(statusCode: 400 | 409): string {
+  return statusCode === 400
+    ? 'Invalid Server Action request.'
+    : 'Server Action unavailable.'
 }
 
 function nodeHeadersToRecord(
@@ -172,9 +183,9 @@ function addRevalidationHeader(
   // TODO-APP: Currently paths are treated as tags, so the second element of the tuple
   // is always empty.
 
-  // Only count tags without a profile (updateTag) as requiring client cache invalidation
-  // Tags with a profile (revalidateTag) use stale-while-revalidate and shouldn't
-  // trigger immediate client-side cache invalidation
+  // Tags without a profile (updateTag or legacy revalidateTag) require client
+  // cache invalidation. Profiles that resolve to expire: 0 also require it;
+  // revalidate() records those in pathWasRevalidated, handled below.
   const isTagRevalidated = workStore.pendingRevalidatedTags?.some(
     (item) => item.profile === undefined
   )
@@ -212,7 +223,8 @@ async function createForwardedActionResponse(
   res: BaseNextResponse,
   host: Host,
   workerPathname: string,
-  basePath: string
+  basePath: string,
+  actionId: string
 ) {
   if (!host) {
     throw new Error(
@@ -267,7 +279,24 @@ async function createForwardedActionResponse(
       process.env.NEXT_RUNTIME !== 'edge' &&
       isNodeNextRequest(req)
     ) {
-      body = req.stream()
+      // If the action body was already stashed (and consumed from the
+      // request stream) so it could be replayed for the local action
+      // handler (e.g. when resume state was read from the body first),
+      // forward that stashed body instead of re-reading the now-exhausted
+      // stream, which would otherwise hang forever. Since the forwarded
+      // body no longer starts with the postponed state, the resume headers
+      // no longer apply and must be dropped so the receiving worker doesn't
+      // try to read postponed state from it.
+      // The platform can attach the target page's postponed state, including
+      // its RDC, to the forwarded request independently of these headers.
+      const actionBody = getRequestMeta(req, 'actionBody')
+      if (actionBody) {
+        body = new Uint8Array(actionBody)
+        forwardedHeaders.delete(NEXT_RESUME_HEADER)
+        forwardedHeaders.delete(NEXT_RESUME_STATE_LENGTH_HEADER)
+      } else {
+        body = req.stream()
+      }
     } else {
       throw new Error('Invariant: Unknown request type.')
     }
@@ -306,8 +335,14 @@ async function createForwardedActionResponse(
     if (response.headers.get(NEXT_ACTION_NOT_FOUND_HEADER) === '1') {
       res.setHeader(NEXT_ACTION_NOT_FOUND_HEADER, '1')
       res.setHeader('content-type', 'text/plain')
-      res.statusCode = 404
-      return RenderResult.fromStatic('Server action not found.', 'text/plain')
+      // The marker denotes an unavailable action. Derive the status from the
+      // requested ID so mixed-version workers cannot change its semantics.
+      const statusCode = getUnrecognizedActionStatusCode(actionId)
+      res.statusCode = statusCode
+      return RenderResult.fromStatic(
+        getUnrecognizedActionResponseBody(statusCode),
+        'text/plain'
+      )
     }
   } catch (err) {
     // we couldn't stream the forwarded response, so we'll just return an empty response
@@ -362,6 +397,44 @@ function getAppRelativeRedirectUrl(
     ? parsedRedirectUrl
     : null
 }
+
+function isRedirectStatus(status: number): boolean {
+  return [301, 302, 303, 307, 308].includes(status)
+}
+
+// Redirects encountered while streaming an app-relative redirect are only
+// followed while they stay on this server, mirroring the app-relative check
+// for the initial redirect: either on the internal origin, or pointing back
+// at the request's public host under the `basePath`. Anything else returns
+// `null` so that the forwarded headers, which may carry credentials, are
+// never sent to another origin. In that case the client navigates instead
+// (see the `x-action-redirect` header set by the caller).
+function getRedirectFollowUrl(
+  basePath: string,
+  host: Host,
+  origin: string,
+  location: string,
+  currentUrl: URL
+): URL | null {
+  let nextUrl: URL
+  try {
+    nextUrl = new URL(location, currentUrl)
+  } catch {
+    return null
+  }
+
+  if (nextUrl.origin === origin) {
+    return nextUrl
+  }
+
+  if (host?.value === nextUrl.host && nextUrl.pathname.startsWith(basePath)) {
+    return new URL(`${origin}${nextUrl.pathname}${nextUrl.search}`)
+  }
+
+  return null
+}
+
+const MAX_FOLLOWED_REDIRECTS = 5
 
 async function createRedirectRenderResult(
   req: BaseNextRequest,
@@ -449,14 +522,45 @@ async function createRedirectRenderResult(
       )
       setCacheBustingSearchParamWithHash(fetchUrl, cacheBustingSearchParam)
 
-      const response = await fetch(fetchUrl, {
-        method: 'GET',
-        headers: forwardedHeaders,
-        next: {
-          // @ts-ignore
-          internal: 1,
-        },
-      })
+      let url = fetchUrl
+      let response: Response
+      let followedRedirects = 0
+      while (true) {
+        response = await fetch(url, {
+          method: 'GET',
+          headers: forwardedHeaders,
+          redirect: 'manual',
+          next: {
+            // @ts-ignore
+            internal: 1,
+          },
+        })
+
+        const location = response.headers.get('location')
+        if (
+          !isRedirectStatus(response.status) ||
+          !location ||
+          followedRedirects >= MAX_FOLLOWED_REDIRECTS
+        ) {
+          break
+        }
+
+        const nextUrl = getRedirectFollowUrl(
+          basePath,
+          originalHost,
+          origin,
+          location,
+          url
+        )
+        if (!nextUrl) {
+          break
+        }
+
+        // Since we aren't consuming the response body, we cancel it to avoid memory leaks
+        response.body?.cancel()
+        url = nextUrl
+        followedRedirects++
+      }
 
       if (
         response.headers
@@ -573,12 +677,14 @@ function getRevalidationWaitUntil(
     return undefined
   }
 
-  const revalidatesPromise = executeRevalidates(workStore)
+  const revalidatesPromise =
+    workStore.afterContext.executeRevalidations(workStore)
   return revalidatesPromise === false ? undefined : revalidatesPromise
 }
 
 export async function handleAction({
   req,
+  serverActionRequestMetadata,
   res,
   ComponentMod,
   generateFlight,
@@ -589,6 +695,7 @@ export async function handleAction({
   metadata,
 }: {
   req: BaseNextRequest
+  serverActionRequestMetadata: ServerActionRequestMetadata
   res: BaseNextResponse
   ComponentMod: AppPageModule
   generateFlight: GenerateFlight
@@ -608,9 +715,12 @@ export async function handleAction({
     isFetchAction,
     isURLEncodedAction,
     isPossibleServerAction,
-  } = getServerActionRequestMetadata(req)
+  } = serverActionRequestMetadata
 
-  const handleUnrecognizedFetchAction = (err: unknown): HandleActionResult => {
+  const handleUnrecognizedAction = (
+    err: unknown,
+    statusCode: 400 | 409
+  ): HandleActionResult => {
     // If the deployment doesn't have skew protection, this is expected to occasionally happen,
     // so we use a warning instead of an error.
     console.warn(err)
@@ -621,10 +731,13 @@ export async function handleAction({
     // (i.e. without needing to invoke a lambda)
     res.setHeader(NEXT_ACTION_NOT_FOUND_HEADER, '1')
     res.setHeader('content-type', 'text/plain')
-    res.statusCode = 404
+    res.statusCode = statusCode
     return {
       type: 'done',
-      result: RenderResult.fromStatic('Server action not found.', 'text/plain'),
+      result: RenderResult.fromStatic(
+        getUnrecognizedActionResponseBody(statusCode),
+        'text/plain'
+      ),
     }
   }
 
@@ -648,13 +761,16 @@ export async function handleAction({
     }
   }
 
-  // If the app has no server actions at all, we can 404 early.
+  // If the app has no server actions at all, we can reject the request early.
   if (!hasServerActions()) {
     const error =
       actionId !== null && !mightBeServerReferenceId(actionId)
         ? getInvalidServerReferenceIdError(actionId)
         : getActionNotFoundError(actionId)
-    return handleUnrecognizedFetchAction(error)
+    return handleUnrecognizedAction(
+      error,
+      getUnrecognizedActionStatusCode(actionId)
+    )
   }
 
   let temporaryReferences: TemporaryReferenceSet | undefined
@@ -733,7 +849,7 @@ export async function handleAction({
 
         return {
           type: 'done',
-          result: await generateFlight(req, ctx, requestStore, {
+          result: await generateFlight(ctx, requestStore, {
             actionResult: promise,
             // We didn't execute an action, so no revalidations could have
             // occurred. We can skip rendering the page.
@@ -758,7 +874,7 @@ export async function handleAction({
   // which to resume the destination page.
   const isActionOnlyFallbackRequest =
     isFetchAction &&
-    requestStore.fallbackParams != null &&
+    ctx.fallbackRouteParams != null &&
     typeof ctx.renderOpts.postponed === 'string'
   const shouldSkipPageRendering =
     actionWasForwarded || isActionOnlyFallbackRequest
@@ -780,7 +896,8 @@ export async function handleAction({
           res,
           host,
           forwardedWorker,
-          ctx.renderOpts.basePath
+          ctx.renderOpts.basePath,
+          actionId
         ),
       }
     }
@@ -868,7 +985,10 @@ export async function handleAction({
               try {
                 actionModId = getActionModIdOrError(actionId, serverModuleMap)
               } catch (err) {
-                return handleUnrecognizedFetchAction(err)
+                return handleUnrecognizedAction(
+                  err,
+                  getUnrecognizedActionStatusCode(actionId)
+                )
               }
 
               boundActionArguments = await decodeReply<unknown[]>(
@@ -879,12 +999,15 @@ export async function handleAction({
             } else {
               // Multipart POST, but not a fetch action.
               // Potentially an MPA action, we have to try decoding it to check.
-              if (areAllActionIdsValid(formData, serverModuleMap) === false) {
-                // TODO: This can be from skew or manipulated input. We should handle this case
-                // more gracefully but this preserves the prior behavior where decodeAction would throw instead.
-                throw new Error(
-                  `Failed to find Server Action. This request might be from an older or newer deployment.\nRead more: https://nextjs.org/docs/messages/failed-to-find-server-action`
-                )
+              try {
+                if (!areAllActionIdsValid(formData, serverModuleMap)) {
+                  return handleUnrecognizedAction(
+                    new Error('Invalid Server Actions request.'),
+                    400
+                  )
+                }
+              } catch (err) {
+                return handleUnrecognizedAction(err, 409)
               }
 
               const action = await decodeAction(formData, serverModuleMap)
@@ -899,6 +1022,7 @@ export async function handleAction({
                   [],
                   workStore,
                   requestStore,
+                  false,
                   actionWasForwarded
                 )
 
@@ -932,7 +1056,10 @@ export async function handleAction({
             try {
               actionModId = getActionModIdOrError(actionId, serverModuleMap)
             } catch (err) {
-              return handleUnrecognizedFetchAction(err)
+              return handleUnrecognizedAction(
+                err,
+                getUnrecognizedActionStatusCode(actionId)
+              )
             }
 
             // A fetch action with a non-multipart body.
@@ -1029,7 +1156,10 @@ export async function handleAction({
               try {
                 actionModId = getActionModIdOrError(actionId, serverModuleMap)
               } catch (err) {
-                return handleUnrecognizedFetchAction(err)
+                return handleUnrecognizedAction(
+                  err,
+                  getUnrecognizedActionStatusCode(actionId)
+                )
               }
 
               const busboy = (
@@ -1086,12 +1216,15 @@ export async function handleAction({
                 throw err
               }
 
-              if (areAllActionIdsValid(formData, serverModuleMap) === false) {
-                // TODO: This can be from skew or manipulated input. We should handle this case
-                // more gracefully but this preserves the prior behavior where decodeAction would throw instead.
-                throw new Error(
-                  `Failed to find Server Action. This request might be from an older or newer deployment.\nRead more: https://nextjs.org/docs/messages/failed-to-find-server-action`
-                )
+              try {
+                if (!areAllActionIdsValid(formData, serverModuleMap)) {
+                  return handleUnrecognizedAction(
+                    new Error('Invalid Server Actions request.'),
+                    400
+                  )
+                }
+              } catch (err) {
+                return handleUnrecognizedAction(err, 409)
               }
 
               // TODO: Refactor so it is harder to accidentally decode an action before you have validated that the
@@ -1108,6 +1241,7 @@ export async function handleAction({
                   [],
                   workStore,
                   requestStore,
+                  false,
                   actionWasForwarded
                 )
 
@@ -1141,7 +1275,10 @@ export async function handleAction({
             try {
               actionModId = getActionModIdOrError(actionId, serverModuleMap)
             } catch (err) {
-              return handleUnrecognizedFetchAction(err)
+              return handleUnrecognizedAction(
+                err,
+                getUnrecognizedActionStatusCode(actionId)
+              )
             }
 
             // A fetch action with a non-multipart body.
@@ -1237,6 +1374,7 @@ export async function handleAction({
             boundActionArguments,
             workStore,
             requestStore,
+            isFetchAction,
             shouldSkipPageRendering
           ).finally(() => {
             addRevalidationHeader(res, { workStore, requestStore })
@@ -1257,7 +1395,7 @@ export async function handleAction({
           return {
             type: 'done',
             result: await actionAsyncStorage.exit(() =>
-              generateFlight(req, ctx, requestStore, {
+              generateFlight(ctx, requestStore, {
                 actionResult: Promise.resolve(actionResult),
                 skipPageRendering,
                 temporaryReferences,
@@ -1327,7 +1465,7 @@ export async function handleAction({
         }
         return {
           type: 'done',
-          result: await generateFlight(req, ctx, requestStore, {
+          result: await generateFlight(ctx, requestStore, {
             skipPageRendering: shouldSkipPageRendering,
             actionResult: promise,
             temporaryReferences,
@@ -1372,7 +1510,7 @@ export async function handleAction({
 
       return {
         type: 'done',
-        result: await generateFlight(req, ctx, requestStore, {
+        result: await generateFlight(ctx, requestStore, {
           actionResult: promise,
           // If the page was not revalidated, or if this is an action-only
           // request, we can skip rendering the page.
@@ -1401,12 +1539,14 @@ async function executeActionAndPrepareForRender<
   args: Parameters<TFn>,
   workStore: WorkStore,
   requestStore: RequestStore,
+  isFetchAction: boolean,
   shouldSkipPageRendering: boolean
 ): Promise<{
   actionResult: Awaited<ReturnType<TFn>>
   skipPageRendering: boolean
 }> {
   requestStore.phase = 'action'
+  const wasDraftModeEnabled = requestStore.draftMode.isEnabled
   let skipPageRendering = shouldSkipPageRendering
 
   if (args.length > SERVER_ACTION_ARGS_LIMIT) {
@@ -1420,11 +1560,13 @@ async function executeActionAndPrepareForRender<
       action.apply(null, args)
     )
 
-    // If the page was not revalidated, or if this is an action-only request,
-    // we can skip rendering the page.
+    // Fetch actions can skip rendering when the page was not revalidated. MPA
+    // form submissions still need a complete HTML response with their form
+    // state.
     skipPageRendering ||=
-      workStore.pathWasRevalidated === undefined ||
-      workStore.pathWasRevalidated === ActionDidNotRevalidate
+      isFetchAction &&
+      (workStore.pathWasRevalidated === undefined ||
+        workStore.pathWasRevalidated === ActionDidNotRevalidate)
 
     return { actionResult, skipPageRendering }
   } finally {
@@ -1442,10 +1584,17 @@ async function executeActionAndPrepareForRender<
       // that in the work store to be up-to-date for subsequent rendering.
       workStore.isDraftMode = requestStore.draftMode.isEnabled
 
+      // The action may enable draft mode after the request received a
+      // published RDC. The re-render must generate fresh values without that
+      // RDC.
+      if (!wasDraftModeEnabled && requestStore.draftMode.isEnabled) {
+        requestStore.resumeDataCache = null
+      }
+
       // If the action called revalidateTag/revalidatePath, then that might
       // affect data used by the subsequent render, so we need to make sure all
       // revalidations are applied before that.
-      await executeRevalidates(workStore)
+      await workStore.afterContext.executeRevalidations(workStore)
     }
   }
 }
@@ -1497,8 +1646,8 @@ function areAllActionIdsValid(
 ): boolean {
   let seenActionRefs = 0
   let hasAtLeastOneAction = false
-  // Before we attempt to decode the payload for a possible MPA action, assert that all
-  // action IDs are valid IDs. If not we should disregard the payload
+  // Before we attempt to decode the payload for a possible MPA action, assert
+  // that all action IDs are valid IDs.
   for (let key of mpaFormData.keys()) {
     if (!key.startsWith($ACTION_)) {
       // not a relevant field
@@ -1545,7 +1694,7 @@ const ACTION_DESCRIPTOR_ID_PREFIX = '{"id":"'
 function isInvalidStringActionDescriptor(
   actionDescriptor: string,
   serverModuleMap: ServerModuleMap
-): unknown {
+): boolean {
   if (actionDescriptor.startsWith(ACTION_DESCRIPTOR_ID_PREFIX) === false) {
     return true
   }

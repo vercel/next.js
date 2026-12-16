@@ -24,7 +24,11 @@ import type { SearchParams } from '../../server/request/search-params'
 // eslint-disable-next-line import/no-extraneous-dependencies
 import 'server-only'
 
-import { resolveOpenGraph, resolveTwitter } from './resolvers/resolve-opengraph'
+import {
+  resolveOpenGraph,
+  resolveStaticVideos,
+  resolveTwitter,
+} from './resolvers/resolve-opengraph'
 import { resolveTitle } from './resolvers/resolve-title'
 import { resolveAsArrayOrUndefined } from './generate/utils'
 import {
@@ -50,20 +54,16 @@ import type {
 
 export type StaticIcons = Pick<ResolvedIcons, 'icon' | 'apple'>
 
-export type Resolved<T> = T extends Metadata
-  ? ResolvedMetadata
-  : ResolvedViewport
-
-export type InstrumentedResolver<TData> = ((
-  parent: Promise<Resolved<TData>>
+export type InstrumentedResolver<TData, TResolved> = ((
+  parent: Promise<TResolved>
 ) => TData | Promise<TData>) & {
   $$original: (
     props: unknown,
-    parent: Promise<Resolved<TData>>
+    parent: Promise<TResolved>
   ) => TData | Promise<TData>
 }
-export type MetadataResolver = InstrumentedResolver<Metadata>
-export type ViewportResolver = InstrumentedResolver<Viewport>
+export type MetadataResolver = InstrumentedResolver<Metadata, ResolvedMetadata>
+export type ViewportResolver = InstrumentedResolver<Viewport, ResolvedViewport>
 
 export type MetadataErrorType = 'not-found' | 'forbidden' | 'unauthorized'
 
@@ -173,7 +173,8 @@ async function mergeStaticMetadata(
   pathname: Promise<string>
 ): Promise<ResolvedMetadata> {
   if (!staticFilesMetadata) return target
-  const { icon, apple, openGraph, twitter, manifest } = staticFilesMetadata
+  const { icon, apple, openGraphImage, twitter, openGraphVideo, manifest } =
+    staticFilesMetadata
 
   // Keep updating the static icons in the most leaf node
 
@@ -195,15 +196,33 @@ async function mergeStaticMetadata(
     target.twitter = convertUrlsToStrings(resolvedTwitter)
   }
 
-  // file based metadata is specified and current level metadata openGraph.images is not specified
-  if (openGraph && !source?.openGraph?.hasOwnProperty('images')) {
+  // file based metadata is specified and current level metadata
+  // openGraph.images / openGraph.videos is not specified
+  const shouldMergeOgImages =
+    openGraphImage && !source?.openGraph?.hasOwnProperty('images')
+  const shouldMergeOgVideos =
+    openGraphVideo && !source?.openGraph?.hasOwnProperty('videos')
+  if (shouldMergeOgImages || shouldMergeOgVideos) {
+    const mergedOpenGraph = { ...target.openGraph } as OpenGraph
+    if (shouldMergeOgImages) {
+      mergedOpenGraph.images = openGraphImage
+    }
+    if (shouldMergeOgVideos) {
+      mergedOpenGraph.videos = openGraphVideo
+    }
     const resolvedOpenGraph = await resolveOpenGraph(
-      { ...target.openGraph, images: openGraph } as OpenGraph,
+      mergedOpenGraph,
       metadataBase,
       pathname,
       { ...metadataContext, isStaticMetadataRouteFile: true },
       titleTemplates.openGraph
     )
+    if (resolvedOpenGraph && shouldMergeOgVideos) {
+      resolvedOpenGraph.videos = resolveStaticVideos(
+        openGraphVideo,
+        metadataBase
+      )
+    }
     target.openGraph = convertUrlsToStrings(resolvedOpenGraph)
   }
   if (manifest) {
@@ -227,6 +246,7 @@ export async function mergeMetadata(
     metadataContext,
     buildState,
     leafSegmentStaticIcons,
+    cloneResolvedMetadata = true,
   }: {
     metadata: Metadata | null
     resolvedMetadata: ResolvedMetadata
@@ -235,9 +255,12 @@ export async function mergeMetadata(
     metadataContext: MetadataContext
     buildState: BuildState
     leafSegmentStaticIcons: StaticIcons
+    cloneResolvedMetadata?: boolean
   }
 ): Promise<ResolvedMetadata> {
-  const newResolvedMetadata = structuredClone(resolvedMetadata)
+  const newResolvedMetadata = cloneResolvedMetadata
+    ? structuredClone(resolvedMetadata)
+    : resolvedMetadata
 
   const metadataBase = normalizeMetadataBase(
     metadata?.metadataBase !== undefined
@@ -457,11 +480,15 @@ export async function mergeMetadata(
 export function mergeViewport({
   resolvedViewport,
   viewport,
+  cloneResolvedViewport = true,
 }: {
   resolvedViewport: ResolvedViewport
   viewport: Viewport | null
+  cloneResolvedViewport?: boolean
 }): ResolvedViewport {
-  const newResolvedViewport = structuredClone(resolvedViewport)
+  const newResolvedViewport = cloneResolvedViewport
+    ? structuredClone(resolvedViewport)
+    : resolvedViewport
 
   if (viewport) {
     for (const key_ in viewport) {
@@ -592,18 +619,21 @@ export async function resolveStaticMetadata(
   const { metadata } = modules
   if (!metadata) return null
 
-  const [icon, apple, openGraph, twitter] = await Promise.all([
-    collectStaticImagesFiles(metadata, props, 'icon'),
-    collectStaticImagesFiles(metadata, props, 'apple'),
-    collectStaticImagesFiles(metadata, props, 'openGraph'),
-    collectStaticImagesFiles(metadata, props, 'twitter'),
-  ])
+  const [icon, apple, openGraphImage, twitter, openGraphVideo] =
+    await Promise.all([
+      collectStaticImagesFiles(metadata, props, 'icon'),
+      collectStaticImagesFiles(metadata, props, 'apple'),
+      collectStaticImagesFiles(metadata, props, 'openGraphImage'),
+      collectStaticImagesFiles(metadata, props, 'twitter'),
+      collectStaticImagesFiles(metadata, props, 'openGraphVideo'),
+    ])
 
   const staticMetadata = {
     icon,
     apple,
-    openGraph,
+    openGraphImage,
     twitter,
+    openGraphVideo,
     manifest: metadata.manifest,
   }
 

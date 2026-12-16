@@ -1,4 +1,10 @@
-import { nextTestSetup, FileRef } from 'e2e-utils'
+import {
+  nextTestSetup,
+  FileRef,
+  patchFileWithDeployEnvAssignments,
+  isNextDeploy,
+  isNextDev,
+} from 'e2e-utils'
 import {
   waitForRedbox,
   waitForNoRedbox,
@@ -6,29 +12,51 @@ import {
   getRedboxSource,
 } from 'next-test-utils'
 import * as path from 'path'
+import { realpathSync } from 'fs'
+import { pathToFileURL } from 'url'
 
 describe('non-root-project-monorepo', () => {
-  const { next, skipped, isTurbopack, isNextDev, isRspack } = nextTestSetup({
+  const { next, isTurbopack, isRspack } = nextTestSetup({
     files: {
       apps: new FileRef(path.resolve(__dirname, 'apps')),
       packages: new FileRef(path.resolve(__dirname, 'packages')),
       // Deliberately shadows apps/web/content, to pin down which one a
       // `/`-rooted import resolves from.
       content: new FileRef(path.resolve(__dirname, 'content')),
+      'vercel.json': new FileRef(path.resolve(__dirname, 'vercel.json')),
       'pnpm-workspace.yaml': `packages:
       - 'apps/*'
       - 'packages/*'
       `,
     },
+    overrideFiles: {
+      'apps/web/next.config.js': patchFileWithDeployEnvAssignments(
+        path.join(__dirname, 'apps/web/next.config.js')
+      ),
+    },
     packageJson: require('./package.json'),
     buildCommand: 'pnpm build',
-    startCommand: (global as any).isNextDev ? 'pnpm dev' : 'pnpm start',
+    startCommand: isNextDev ? 'pnpm dev' : 'pnpm start',
     installCommand: 'pnpm i',
-    skipDeployment: true,
   })
 
-  if (skipped) {
-    return
+  function expectSourceFileUrl(url: string, file: string) {
+    if (isNextDeploy) {
+      // The build environment's absolute path can vary between deployments.
+      const { pathname } = new URL(url)
+      const expectedPath = new URL(file, 'file:///apps/web/').pathname
+      // Check the raw URL too: parsing alone would percent-encode spaces.
+      expect(url).toBe(`file://${pathname}`)
+      expect(pathname.slice(-expectedPath.length)).toBe(expectedPath)
+      return
+    }
+    // Turbopack expands Windows 8.3 names (e.g. RUNNER~1) in source paths.
+    const testDir =
+      process.platform === 'win32' && isTurbopack
+        ? realpathSync.native(next.testDir)
+        : realpathSync(next.testDir)
+    const filePath = path.join(testDir, 'apps/web', file)
+    expect(url).toBe(pathToFileURL(filePath).href)
   }
 
   describe('server relative import', () => {
@@ -60,19 +88,16 @@ describe('non-root-project-monorepo', () => {
     })
   })
 
+  // @force-gate !deploy || vercel
   describe('import.meta.url', () => {
     it('should work during RSC', async () => {
       const $ = await next.render$('/import-meta-url-rsc')
-      expect($('p').text()).toMatch(
-        /^file:\/\/.*\/next-install-[^/]+\/apps\/web\/app\/import-meta-url-rsc\/page.tsx$/
-      )
+      expectSourceFileUrl($('p').text(), 'app/import-meta-url-rsc/page.tsx')
     })
 
     it('should work during SSR', async () => {
       const $ = await next.render$('/import-meta-url-ssr')
-      expect($('p').text()).toMatch(
-        /^file:\/\/.*\/next-install-[^/]+\/apps\/web\/app\/import-meta-url-ssr\/page.tsx$/
-      )
+      expectSourceFileUrl($('p').text(), 'app/import-meta-url-ssr/page.tsx')
     })
 
     it('should work on client-side', async () => {
@@ -84,8 +109,9 @@ describe('non-root-project-monorepo', () => {
           'file:///ROOT/apps/web/app/import-meta-url-ssr/page.tsx'
         )
       } else {
-        expect(await browser.elementByCss('p').text()).toMatch(
-          /^file:\/\/.*\/next-install-[^/]+\/apps\/web\/app\/import-meta-url-ssr\/page.tsx$/
+        expectSourceFileUrl(
+          await browser.elementByCss('p').text(),
+          'app/import-meta-url-ssr/page.tsx'
         )
       }
       await browser.close()
@@ -96,15 +122,17 @@ describe('non-root-project-monorepo', () => {
     describe('non-url-safe characters', () => {
       it('should encode special chars during RSC', async () => {
         const $ = await next.render$('/import-meta-url-encoded-rsc')
-        expect($('p').text()).toMatch(
-          /^file:\/\/.*\/next-install-[^/]+\/apps\/web\/app\/import-meta-url-encoded-rsc\/with%20space.ts$/
+        expectSourceFileUrl(
+          $('p').text(),
+          'app/import-meta-url-encoded-rsc/with space.ts'
         )
       })
 
       it('should encode special chars during SSR', async () => {
         const $ = await next.render$('/import-meta-url-encoded-ssr')
-        expect($('p').text()).toMatch(
-          /^file:\/\/.*\/next-install-[^/]+\/apps\/web\/app\/import-meta-url-encoded-ssr\/with%20space.ts$/
+        expectSourceFileUrl(
+          $('p').text(),
+          'app/import-meta-url-encoded-ssr/with space.ts'
         )
       })
 
@@ -117,8 +145,9 @@ describe('non-root-project-monorepo', () => {
             'file:///ROOT/apps/web/app/import-meta-url-encoded-ssr/with%20space.ts'
           )
         } else {
-          expect(await browser.elementByCss('p').text()).toMatch(
-            /^file:\/\/.*\/next-install-[^/]+\/apps\/web\/app\/import-meta-url-encoded-ssr\/with%20space.ts$/
+          expectSourceFileUrl(
+            await browser.elementByCss('p').text(),
+            'app/import-meta-url-encoded-ssr/with space.ts'
           )
         }
         await browser.close()

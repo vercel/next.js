@@ -1,12 +1,20 @@
-import { nextTestSetup } from 'e2e-utils'
+import { FileRef, nextTestSetup } from 'e2e-utils'
+import { join } from 'node:path'
 import type * as Playwright from 'playwright'
 import { createRouterAct } from 'router-act'
-import { retry, waitFor } from 'next-test-utils'
+import { retry } from 'next-test-utils'
 
 describe('segment cache prefetch fallback retry', () => {
   const { next, isNextDev, isNextDeploy } = nextTestSetup({
     files: __dirname,
+    overrideFiles: {
+      'incremental-cache-handler.js': new FileRef(
+        join(__dirname, '../isr-fallback-cache-handler.js')
+      ),
+    },
   })
+  // Deploy mode exclusion: This suite requires direct observation and control
+  // of local ISR cache state and background regeneration.
   if (isNextDev || isNextDeploy) {
     // Prefetching is disabled in dev, and the recovery test relies on
     // observing ISR cache state and background regeneration, which aren't
@@ -70,141 +78,132 @@ describe('segment cache prefetch fallback retry', () => {
   it('picks up the upgraded version on retry once the server regenerates the ISR entry', async () => {
     const { browser, page, act } = await startBrowserWithFakeClock('/')
 
-    // 1. Prefetch the un-enumerated param. The route has generateStaticParams
-    //    (for a different value), so this param is upgradeable: the server
-    //    serves a fallback shell, flagged so the client knows to retry.
+    // The route-tree request can finish regenerating the ISR entry before
+    // the segment request arrives. Keep serving the fallback for both.
+    const logStart = next.cliOutput.length
+    await page.setExtraHTTPHeaders({ 'x-test-force-fallback': '1' })
     await act(async () => {
       await browser
         .elementByCss('input[data-link-accordion="/posts/recovery"]')
         .click()
     })
 
-    // 2. The client clock is frozen, so no retry has fired yet. Drive the
-    //    server to upgrade the ISR entry from a fallback shell to the concrete
-    //    version, and wait until it's observable. There is an inherent race
-    //    here — the background regeneration is asynchronous — so we poll until
-    //    it completes before letting the client continue.
-    //
-    //    A normal navigation request triggers the background regeneration. We
-    //    observe completion via the *static prefetch* response (RSC +
-    //    Next-Router-Prefetch), which is served from the cached prerender
-    //    rather than re-rendered per request: the concrete param content is
-    //    absent from the fallback shell and only appears once the entry has
-    //    been upgraded. (A normal navigation always streams the concrete
-    //    content dynamically, so it can't be used to observe the upgrade.)
+    // Let the client see the upgraded entry only after the server stored it.
     await retry(async () => {
-      // Trigger (and, until it completes, re-trigger) background regeneration.
-      await next.fetch('/posts/recovery')
-
-      const res = await next.fetch('/posts/recovery', {
-        headers: {
-          RSC: '1',
-          'Next-Router-Prefetch': '1',
-          'Next-Router-Segment-Prefetch': '/_full',
-        },
-      })
-      const body = await res.text()
-      expect(body).toContain('Post body for recovery')
+      expect(next.cliOutput.slice(logStart)).toMatch(
+        /Stored upgraded ISR entry .*\/posts\/recovery\b/
+      )
     })
-
-    // 3. Now let the client retry fire. It re-fetches the segment and receives
-    //    the upgraded (concrete) version.
+    await page.setExtraHTTPHeaders({})
     await act(
       async () => {
         await page.clock.fastForward(2000)
       },
-      { includes: 'Post body for recovery' }
+      { includes: 'Post body for recovery', kind: 'static' }
     )
   })
 
   it('retries a static fallback prefetch a bounded number of times, then stops', async () => {
-    const { browser, page } = await startBrowserWithFakeClock('/')
+    const { browser, page, act } = await startBrowserWithFakeClock('/')
+    await page.setExtraHTTPHeaders({ 'x-test-force-fallback': '1' })
 
-    // Pin the server so it can never upgrade this route's ISR fallback to a
-    // concrete version — the client keeps receiving the fallback shell on every
-    // retry. (Uses its own un-enumerated param so it doesn't share an ISR entry
-    // with the recovery test above.)
-    const getRequestCount = await simulateNeverUpgradingIsrEntries(
-      page,
-      '/posts/retry-limit'
+    let staticRequests = 0
+    let runtimeRequests = 0
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname !== '/posts/retry-limit') {
+        return
+      }
+      const headers = request.headers()
+      const segmentKey = headers['next-router-segment-prefetch']
+      if (segmentKey !== undefined && segmentKey !== '/_tree') {
+        staticRequests++
+      }
+      if (headers['next-router-prefetch'] === '2') {
+        runtimeRequests++
+      }
+    })
+
+    await act(async () => {
+      await browser
+        .elementByCss('input[data-link-accordion="/posts/retry-limit"]')
+        .click()
+    })
+
+    // The next retry timer starts after the previous response is processed.
+    // Flush each response before advancing the clock to the next retry.
+    for (let i = 0; i < 3; i++) {
+      expect(staticRequests).toBe(i + 1)
+      expect(runtimeRequests).toBe(0)
+      await act(async () => {
+        await page.clock.fastForward(2000)
+      })
+    }
+
+    // After the initial request and three retries, the client sends one
+    // runtime prefetch, then stops.
+    expect(staticRequests).toBe(4)
+    expect(runtimeRequests).toBe(1)
+    await act(async () => {
+      await page.clock.fastForward(20000)
+    }, 'no-requests')
+  })
+
+  it('sends a runtime prefetch right away when a static prefetch fails', async () => {
+    const { browser, page, act } = await startBrowserWithFakeClock('/')
+
+    // Fails the page's static segment prefetches with a server error. The
+    // first one is held until the second act scope is listening for what
+    // comes after it.
+    let onStaticRequest = () => {}
+    const staticRequestReceived = new Promise<void>((resolve) => {
+      onStaticRequest = resolve
+    })
+    let releaseStaticRequest = () => {}
+    const staticRequestReleased = new Promise<void>((resolve) => {
+      releaseStaticRequest = resolve
+    })
+    let failedRequestCount = 0
+    const failStaticRequests = async (route: Playwright.Route) => {
+      const request = route.request()
+      const segmentKey = request.headers()['next-router-segment-prefetch']
+      if (
+        segmentKey !== undefined &&
+        segmentKey !== '/_tree' &&
+        new URL(request.url()).pathname === '/static-posts/1'
+      ) {
+        failedRequestCount++
+        onStaticRequest()
+        await staticRequestReleased
+        await route.fulfill({ status: 500, body: '' })
+        return
+      }
+      await route.fallback()
+    }
+
+    await act(async () => {
+      // Added inside each act scope, so it runs before router-act's handler.
+      await page.route('**/*', failStaticRequests)
+      await browser
+        .elementByCss('input[data-link-accordion="/static-posts/1"]')
+        .click()
+    })
+    await staticRequestReceived
+
+    // The static request delivered nothing, so the runtime request goes out
+    // right away instead of waiting for the failure to expire.
+    await act(
+      async () => {
+        await page.route('**/*', failStaticRequests)
+        releaseStaticRequest()
+      },
+      { includes: 'Static post 1', kind: 'runtime' }
     )
 
-    await browser
-      .elementByCss('input[data-link-accordion="/posts/retry-limit"]')
-      .click()
-
-    // Advance the clock far past any number of retry intervals. The retry loop
-    // is bounded, so even though we pump the clock much more than it could ever
-    // need, only a handful of requests are ever issued.
-    for (let i = 0; i < 20; i++) {
-      await page.clock.fastForward(1000)
-      // Let any in-flight retry settle and re-arm its next timer before the
-      // next advance.
-      await waitFor(100)
-    }
-
-    // The initial prefetch plus a small, fixed number of retries — never a
-    // runaway loop.
-    expect(getRequestCount()).toBeLessThan(5)
+    // The failed entries are still backing off, and the runtime request
+    // filled them, so nothing else is sent.
+    await act(async () => {
+      await page.clock.fastForward(5000)
+    }, 'no-requests')
+    expect(failedRequestCount).toBe(1)
   })
 })
-
-/**
- * Intercepts the per-segment prefetch requests for `pathname` and, after the
- * first response for a given segment, replays that same response for every
- * later request to it — without contacting the server again.
- *
- * This simulates a deployment whose server never upgrades its ISR fallback
- * entries to concrete versions: the client keeps receiving the fallback shell
- * no matter how many times it retries. (Normally an upgradeable route
- * regenerates in the background, so a retry would eventually pick up the
- * concrete version — which is exactly what we want to prevent when testing the
- * retry *limit*.)
- *
- * Returns a getter for the number of intercepted segment-bundle requests.
- */
-async function simulateNeverUpgradingIsrEntries(
-  page: Playwright.Page,
-  pathname: string
-): Promise<() => number> {
-  const cachedResponses = new Map<
-    string,
-    { body: Buffer; headers: Record<string, string>; status: number }
-  >()
-  let requestCount = 0
-  await page.route('**/*', async (route) => {
-    const request = route.request()
-    const headers = request.headers()
-    const segmentKey = headers['next-router-segment-prefetch']
-    const isSegmentBundlePrefetch =
-      headers['next-router-prefetch'] !== undefined &&
-      segmentKey !== undefined &&
-      // The route-tree request (`/_tree`) is not a segment bundle.
-      segmentKey !== '/_tree' &&
-      new URL(request.url()).pathname === pathname
-    if (!isSegmentBundlePrefetch) {
-      route.continue()
-      return
-    }
-
-    requestCount++
-    let cached = cachedResponses.get(segmentKey)
-    if (cached === undefined) {
-      // First request for this segment: capture the real (fallback) response.
-      // Mirrors router-act's internal fetch pattern.
-      const original = await page.request.fetch(request, { maxRedirects: 0 })
-      const responseHeaders = original.headers()
-      // Buffered replay doesn't stream; drop the chunked-encoding header to
-      // avoid net::ERR_INCOMPLETE_CHUNKED_ENCODING (see router-act).
-      delete responseHeaders['transfer-encoding']
-      cached = {
-        body: await original.body(),
-        headers: responseHeaders,
-        status: original.status(),
-      }
-      cachedResponses.set(segmentKey, cached)
-    }
-    await route.fulfill(cached)
-  })
-  return () => requestCount
-}

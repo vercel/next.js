@@ -1,16 +1,18 @@
-use std::hash::Hash;
+use std::{
+    fmt::{self, Write as _},
+    hash::Hash,
+};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use bincode::{Decode, Encode};
-use num_bigint::BigInt;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use swc_core::common::{GLOBALS, source_map::SmallPos};
 use thread_local::ThreadLocal;
 use tracing::instrument;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{NonLocalValue, ResolvedVc, TryJoinIterExt, Vc, trace::TraceRawVcs};
+use turbo_tasks::{NonLocalValue, ResolvedVc, TryJoinIterExt, Vc};
 use turbo_tasks_fs::FileSystemPath;
 use turbopack_core::{
     compile_time_info::CompileTimeInfo,
@@ -31,9 +33,24 @@ use crate::{
     references::{early_value_visitor, esm::EsmAssetReference},
 };
 
-const STRING_INLINE_THRESHOLD: usize = 6;
-const NUMBER_INLINE_THRESHOLD: f64 = 1_000_000.0;
-const BIGINT_INLINE_THRESHOLD: i64 = 1_000_000;
+const INLINE_THRESHOLD: usize = 6;
+
+#[derive(Default)]
+struct DisplayLength(usize);
+
+impl fmt::Write for DisplayLength {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.0 += text.len();
+        Ok(())
+    }
+}
+
+// Measure the same representation as `to_string()` without allocating a string.
+fn number_display_len(value: f64) -> usize {
+    let mut sink = DisplayLength::default();
+    write!(&mut sink, "{value}").unwrap();
+    sink.0
+}
 
 /// Import names that are all-uppercase and contain at least one letter are eligible for automatic
 /// constant inlining, even without an import attribute.
@@ -85,7 +102,7 @@ pub async fn module_value_to_constants_module<'a>(
     }))
 }
 
-#[derive(Debug, Clone, Eq, PartialEq, NonLocalValue, TraceRawVcs, Encode, Decode)]
+#[derive(Debug, Clone, Eq, PartialEq, NonLocalValue, Encode, Decode)]
 enum ConstantsModuleExport {
     Constant(ConstantValueBitEquality),
     NonConstant(ResolvedVc<NonConstantIssue>),
@@ -126,18 +143,26 @@ impl ConstantsModule {
                         match value {
                             ConstantsModuleExport::Constant(value) => {
                                 if !has_opt_in {
-                                    // when not having opt in, only inline short literals
+                                    // Without opt-in, only inline short literals. Numeric lengths
+                                    // include the sign, decimal point, and (for bigints) the `n`
+                                    // suffix.
                                     match &value.0 {
                                         ConstantValue::Str(s)
-                                            if s.as_str().len() > STRING_INLINE_THRESHOLD =>
+                                            if s.as_str().len() > INLINE_THRESHOLD =>
                                         {
                                             JsValue::unknown_empty(
                                                 false,
                                                 rcstr!("constant too long"),
                                             )
                                         }
+                                        ConstantValue::Num(n) if !n.0.is_finite() => {
+                                            JsValue::unknown_empty(
+                                                false,
+                                                rcstr!("constant not supported"),
+                                            )
+                                        }
                                         ConstantValue::Num(n)
-                                            if n.0.abs() > NUMBER_INLINE_THRESHOLD =>
+                                            if number_display_len(n.0) > INLINE_THRESHOLD =>
                                         {
                                             JsValue::unknown_empty(
                                                 false,
@@ -145,8 +170,7 @@ impl ConstantsModule {
                                             )
                                         }
                                         ConstantValue::BigInt(n)
-                                            if **n > BigInt::from(BIGINT_INLINE_THRESHOLD)
-                                                || **n < BigInt::from(-BIGINT_INLINE_THRESHOLD) =>
+                                            if n.to_string().len() + 1 > INLINE_THRESHOLD =>
                                         {
                                             JsValue::unknown_empty(
                                                 false,
@@ -217,19 +241,13 @@ pub async fn get_constants(
     let arena = ThreadLocal::new();
 
     let var_graph = {
-        let supports_block_scoping = *compile_time_info
-            .environment()
-            .runtime_versions()
-            .supports_block_scoping()
-            .await?;
         let _span = tracing::trace_span!("analyze variable values").entered();
         GLOBALS.set(globals, || {
             create_graph(
                 arena.get_or_default(),
                 program,
                 eval_context,
-                AnalyzeMode::Tracing,
-                supports_block_scoping,
+                AnalyzeMode::tracing(),
                 // This is currently ignored with cjs_tree_shaking:false
                 SpecifiedModuleType::Automatic,
                 // TODO enable CJS tree shaking here
@@ -420,7 +438,7 @@ impl Issue for NonConstantIssue {
     }
 }
 
-#[derive(Debug, Clone, Default, TraceRawVcs, Encode, Decode, NonLocalValue)]
+#[derive(Debug, Clone, Default, Encode, Decode, NonLocalValue)]
 struct ConstantValueBitEquality(ConstantValue);
 
 impl PartialEq for ConstantValueBitEquality {

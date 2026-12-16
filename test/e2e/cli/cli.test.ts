@@ -4,22 +4,88 @@ import path, { join } from 'path'
 // @ts-expect-error
 import pkg from 'next/package'
 import http from 'http'
+import { promises as fs } from 'fs'
+import net from 'net'
 import stripAnsi from 'strip-ansi'
 import type { ChildProcess } from 'child_process'
 
 const itCI = process.env.NEXT_TEST_CI ? it : it.skip
+
+// Held by a listening socket, so it is released when the test ends or the
+// process dies, and never has to be taken over.
+const MACHINE_LOCK_PORT = 45917
+let machineLock: net.Server | undefined
+
+/**
+ * For tests that use something only one process on the machine can have: the
+ * Node.js inspector on a fixed port (9229 by default), or the self-signed
+ * certificate store. Flake detection runs this file three times at once, and
+ * the copies that lose fail. Waits for the machine-wide lock; `afterEach`
+ * releases it.
+ */
+async function runAloneOnThisMachine(): Promise<void> {
+  while (true) {
+    const server = net.createServer()
+    const listening = await new Promise<boolean>((resolve, reject) => {
+      server.once('error', (err: NodeJS.ErrnoException) =>
+        err.code === 'EADDRINUSE' ? resolve(false) : reject(err)
+      )
+      server.listen(MACHINE_LOCK_PORT, '127.0.0.1', () => resolve(true))
+    })
+    if (listening) {
+      machineLock = server
+      break
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  // The previous holder's server can still be shutting down when its test
+  // ends. Wait for it to let go of the inspector ports.
+  for (const port of [9229, 9230]) {
+    await holdPort(port, 10_000).then((held) => held?.close())
+  }
+}
+
+/**
+ * Binds `port` on localhost, waiting up to `timeoutMs` for whoever has it to
+ * let go. Resolves with the listening server, or `undefined` if the port
+ * stayed taken.
+ */
+async function holdPort(
+  port: number,
+  timeoutMs: number
+): Promise<net.Server | undefined> {
+  const deadline = Date.now() + timeoutMs
+  while (true) {
+    const server = net.createServer()
+    const listening = await new Promise<boolean>((resolve) => {
+      server.once('error', () => resolve(false))
+      server.listen(port, () => resolve(true))
+    })
+    if (listening) return server
+    if (Date.now() > deadline) return undefined
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+}
+
+afterEach(async () => {
+  const held = machineLock
+  machineLock = undefined
+  if (held) await new Promise((resolve) => held.close(resolve))
+})
 
 const reactDependencies = {
   react: '19.3.0-canary-fef12a01-20260413',
   'react-dom': '19.3.0-canary-fef12a01-20260413',
 }
 
+// TODO(deploy-test-completion): Re-enable this suite in deploy mode.
+// It likely mutates files in the isolated local fixture after setup.
+// @force-gate !deploy
 describe('CLI Usage', () => {
   const { next, isNextStart } = nextTestSetup({
     files: join(__dirname, 'basic'),
     skipStart: true,
     dependencies: reactDependencies,
-    skipDeployment: true,
   })
 
   /**
@@ -332,6 +398,7 @@ describe('CLI Usage', () => {
       })
 
       test('--inspect', async () => {
+        await runAloneOnThisMachine()
         await next.build()
         const port = await findPort()
 
@@ -598,6 +665,7 @@ describe('CLI Usage', () => {
     })
 
     test("NODE_OPTIONS='--inspect'", async () => {
+      await runAloneOnThisMachine()
       const port = await findPort()
       let output = ''
       let errOutput = ''
@@ -631,6 +699,7 @@ describe('CLI Usage', () => {
     })
 
     test('--inspect', async () => {
+      await runAloneOnThisMachine()
       const port = await findPort()
       let output = ''
       let errOutput = ''
@@ -695,6 +764,7 @@ describe('CLI Usage', () => {
     })
 
     test('--inspect [port]', async () => {
+      await runAloneOnThisMachine()
       const port = await findPort()
       let output = ''
       let errOutput = ''
@@ -829,6 +899,7 @@ describe('CLI Usage', () => {
     })
 
     test('-p', async () => {
+      await runAloneOnThisMachine()
       const port = await findPort()
       let output = ''
       const { child, exit } = await launchDevServer(
@@ -863,24 +934,29 @@ describe('CLI Usage', () => {
 
     test('Allow retry if default port is already in use', async () => {
       let output = ''
-      let one: { child: ChildProcess; exit: Promise<any> } | undefined
-      let two: { child: ChildProcess; exit: Promise<any> } | undefined
+      let dev: { child: ChildProcess; exit: Promise<any> } | undefined
+
+      // Hold the default port with something that is not this project's dev
+      // server: a second `next dev` in the same directory is turned away by
+      // the dev server lock before it announces a port. Concurrent copies of
+      // this file take turns, so nothing lets go of the port mid-test. If it
+      // stays taken, whatever holds it does the same job.
+      await runAloneOnThisMachine()
+      const blocker = await holdPort(3000, 10_000)
 
       try {
-        one = await launchDevServer(['dev', next.testDir], {})
-        two = await launchDevServer(['dev', next.testDir], {
+        dev = await launchDevServer(['dev', next.testDir], {
           onStderr(msg) {
             output += stripAnsi(msg)
           },
         })
       } finally {
-        if (one) {
-          await killApp(one.child).catch(console.error)
-          await one.exit.catch(() => {})
+        if (dev) {
+          await killApp(dev.child).catch(console.error)
+          await dev.exit.catch(() => {})
         }
-        if (two) {
-          await killApp(two.child).catch(console.error)
-          await two.exit.catch(() => {})
+        if (blocker) {
+          await new Promise((resolve) => blocker.close(resolve))
         }
       }
 
@@ -968,6 +1044,7 @@ describe('CLI Usage', () => {
     })
 
     itCI('--experimental-https', async () => {
+      await runAloneOnThisMachine()
       // only runs on CI as it requires administrator privileges
       const port = await findPort()
       let output = ''
@@ -1151,6 +1228,44 @@ Next.js Config:
       matchInfoOutput(info.stdout)
     })
 
+    test('should not leak package manager command errors', async () => {
+      const marker = 'next-info-yarn-command-not-found'
+      const binDir = await fs.mkdtemp(join(next.testDir, 'next-info-bin-'))
+      const pathKey =
+        Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ??
+        'PATH'
+      const yarnPath = join(
+        binDir,
+        process.platform === 'win32' ? 'yarn.cmd' : 'yarn'
+      )
+
+      try {
+        await fs.writeFile(
+          yarnPath,
+          process.platform === 'win32'
+            ? `@echo off\r\necho ${marker} 1>&2\r\nexit /b 1\r\n`
+            : `#!/bin/sh\necho ${marker} >&2\nexit 1\n`
+        )
+        if (process.platform !== 'win32') {
+          await fs.chmod(yarnPath, 0o755)
+        }
+
+        const info = await next.runCommand(['info'], {
+          env: {
+            [pathKey]: `${binDir}${path.delimiter}${process.env[pathKey] ?? ''}`,
+            // Match issue #97932's npm project so the fake Yarn only exercises
+            // binary version detection, not registry discovery.
+            npm_config_user_agent: 'npm',
+          },
+        })
+
+        expect(info.stdout).toContain('Yarn: N/A')
+        expect(info.stderr).not.toContain(marker)
+      } finally {
+        await fs.rm(binDir, { recursive: true, force: true })
+      }
+    })
+
     test('should print output with next.config.mjs', async () => {
       let info = { stdout: '', stderr: '' }
       const originalPkg = await next.readFile('package.json')
@@ -1182,14 +1297,13 @@ Next.js Config:
   })
 })
 
+// @force-gate dev
 describe('CLI Usage: duplicate sass dependencies', () => {
-  const { next, isNextStart, skipped } = nextTestSetup({
+  const { next } = nextTestSetup({
     files: join(__dirname, 'duplicate-sass'),
     skipStart: true,
     dependencies: reactDependencies,
-    skipDeployment: true,
   })
-  if (skipped) return
 
   // The original integration test relied on pre-existing fake `sass` and
   // `node-sass` modules in `duplicate-sass/node_modules/`. In e2e mode the
@@ -1197,7 +1311,6 @@ describe('CLI Usage: duplicate sass dependencies', () => {
   // `.ignored`, so we recreate the fake modules and reference them in
   // `package.json` after install, before running `next dev`.
   beforeAll(async () => {
-    if (!isNextStart) return
     const pkg = await next.readJSON('package.json')
     pkg.dependencies = {
       ...pkg.dependencies,
@@ -1216,7 +1329,7 @@ describe('CLI Usage: duplicate sass dependencies', () => {
       )
     }
   })
-  ;(isNextStart ? test : test.skip)('duplicate sass deps', async () => {
+  test('duplicate sass deps', async () => {
     const port = await findPort()
 
     let output = ''

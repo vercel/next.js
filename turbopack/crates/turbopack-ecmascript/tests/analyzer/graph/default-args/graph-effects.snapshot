@@ -12,12 +12,15 @@
             ),
         ),
         span: 108..114,
+        target_escapes: true,
     },
     ImportedBinding {
         esm_reference_index: 1,
         export: Some(
             "named",
         ),
+        member: None,
+        namespace_access: None,
         ast_path: [
             Program(
                 Module,
@@ -71,6 +74,7 @@
             ),
         ],
         span: 117..122,
+        usage: Escapes,
     },
     Unreachable {
         start_ast_path: [
@@ -105,10 +109,10 @@
             ArrowExpr(
                 Body,
             ),
-            BlockStmtOrExpr(
-                BlockStmt,
+            ArrowFunctionBody(
+                FunctionBody,
             ),
-            BlockStmt(
+            FunctionBody(
                 Stmts(
                     0,
                 ),
@@ -131,12 +135,15 @@
             ),
         ),
         span: 54..59,
+        target_escapes: true,
     },
     ImportedBinding {
         esm_reference_index: 1,
         export: Some(
             "named",
         ),
+        member: None,
+        namespace_access: None,
         ast_path: [
             Program(
                 Module,
@@ -185,6 +192,7 @@
             ),
         ],
         span: 62..67,
+        usage: Escapes,
     },
     Unreachable {
         start_ast_path: [
@@ -211,7 +219,7 @@
             Function(
                 Body,
             ),
-            BlockStmt(
+            FunctionBody(
                 Stmts(
                     0,
                 ),

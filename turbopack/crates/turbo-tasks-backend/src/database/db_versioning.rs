@@ -1,11 +1,11 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use fs_err::{DirEntry, metadata, read_dir, remove_dir_all, rename};
 use jiff::Timestamp;
 use turbo_persistence::read_current_version;
@@ -36,7 +36,7 @@ const DELETION_PREFIX: &str = "__stale_";
 ///
 /// The current version is always retained. Alongside it, exactly one database whose version isn't
 /// the current one is kept — the most recently used, and only if it was used within
-/// [`DEFAULT_OTHER_DB_VERSION_TTL_DAYS`] — so that switching back to a branch you recently left
+/// `DEFAULT_OTHER_DB_VERSION_TTL_DAYS` — so that switching back to a branch you recently left
 /// still finds its cache intact. On CI none are retained.
 ///
 /// **Environment Variables**
@@ -46,7 +46,7 @@ const DELETION_PREFIX: &str = "__stale_";
 /// - `TURBO_ENGINE_DISABLE_VERSIONING`: Ignores versioning and always uses the same "unversioned"
 ///   database when set.
 /// - `TURBO_ENGINE_VERSION_TTL_DAYS`: How many days to retain a database whose version isn't the
-///   current one, as a whole number. Overrides [`DEFAULT_OTHER_DB_VERSION_TTL_DAYS`].
+///   current one, as a whole number. Overrides `DEFAULT_OTHER_DB_VERSION_TTL_DAYS`.
 pub fn handle_db_versioning(
     base_path: &Path,
     version_info: &GitVersionInfo,
@@ -168,6 +168,45 @@ pub fn handle_db_versioning(
     Ok(path)
 }
 
+/// Removes the database directory of a single version (a path returned by
+/// [`handle_db_versioning`] for `base_path`), e.g. because it can't be opened anymore. Directories
+/// of other versions are left alone.
+///
+/// Fails without touching anything unless `versioned_path` is a direct child of `base_path` (it
+/// may not be, e.g. when `TURBO_ENGINE_VERSION` is set to something unusual), so that this can
+/// never remove the base directory, one of its parents, or anything outside of it.
+///
+/// The directory is first atomically renamed out of the way (a failure to do so is returned), so
+/// that an interrupted or failed deletion can't leave a partially deleted database behind at
+/// `versioned_path`, which a later start could open and read stale entries from. The renamed
+/// directory is then deleted on a best-effort basis: anything left behind is removed by
+/// [`handle_db_versioning`] the next time it runs.
+pub(crate) fn remove_db_version_dir(base_path: &Path, versioned_path: &Path) -> Result<()> {
+    let mut components = versioned_path
+        .strip_prefix(base_path)
+        .ok()
+        .map(|relative| relative.components());
+    let name = match components.as_mut().map(|c| (c.next(), c.next())) {
+        Some((Some(Component::Normal(name)), None)) => name,
+        _ => bail!(
+            "Refusing to remove {}: it is not a database version directory in {}",
+            versioned_path.display(),
+            base_path.display()
+        ),
+    };
+    let mut stale_name = OsString::from(DELETION_PREFIX);
+    stale_name.push(name);
+    let stale_path = base_path.join(stale_name);
+    // A leftover from an earlier, interrupted removal would make the rename fail.
+    if stale_path.exists() {
+        remove_dir_all(&stale_path)?;
+    }
+    rename(versioned_path, &stale_path)?;
+    // It's okay if this fails, `handle_db_versioning` finishes the removal.
+    let _ = remove_dir_all(&stale_path);
+    Ok(())
+}
+
 /// How long to retain a database whose version isn't the current one. Falls back to
 /// [`DEFAULT_OTHER_DB_VERSION_TTL_DAYS`] if `TURBO_ENGINE_VERSION_TTL_DAYS` is unset or unparsable.
 fn other_db_version_ttl() -> Duration {
@@ -228,10 +267,10 @@ mod tests {
     use std::fs;
 
     use rstest::rstest;
-    use tempfile::TempDir;
     use turbo_persistence::CurrentDbVersion;
 
     use super::*;
+    use crate::utils::test_temp_dir::test_temp_dir;
 
     const CURRENT_VERSION: &str = "mock-version";
 
@@ -268,6 +307,68 @@ mod tests {
         names
     }
 
+    /// Removing a version directory removes exactly that directory, including a leftover from an
+    /// earlier interrupted removal of it, and leaves other versions alone.
+    #[test]
+    fn test_remove_db_version_dir_removes_only_that_version() {
+        let tmp_dir = test_temp_dir().unwrap();
+        let base_path = tmp_dir.path();
+        create_version_dir(base_path, CURRENT_VERSION, Duration::ZERO);
+        create_version_dir(base_path, "other-dir", Duration::ZERO);
+        create_version_dir(
+            base_path,
+            &format!("{DELETION_PREFIX}{CURRENT_VERSION}"),
+            Duration::ZERO,
+        );
+
+        remove_db_version_dir(base_path, &base_path.join(CURRENT_VERSION)).unwrap();
+        assert_eq!(entry_names(base_path), ["other-dir"]);
+    }
+
+    /// If the directory can't be moved out of the way, the error is returned and the database is
+    /// left intact at its path rather than partially deleted.
+    #[test]
+    fn test_remove_db_version_dir_fails_without_partial_deletion() {
+        let tmp_dir = test_temp_dir().unwrap();
+        let base_path = tmp_dir.path();
+        create_version_dir(base_path, CURRENT_VERSION, Duration::ZERO);
+        // A file can't be removed with `remove_dir_all`, so the rename target stays occupied.
+        fs::write(
+            base_path.join(format!("{DELETION_PREFIX}{CURRENT_VERSION}")),
+            b"",
+        )
+        .unwrap();
+
+        remove_db_version_dir(base_path, &base_path.join(CURRENT_VERSION)).unwrap_err();
+        assert!(base_path.join(CURRENT_VERSION).join("CURRENT").is_file());
+    }
+
+    /// Paths that aren't a version directory directly inside of the base directory are never
+    /// removed.
+    #[rstest]
+    #[case::base_itself("")]
+    #[case::current_dir(".")]
+    #[case::parent("..")]
+    #[case::escaping("../outside")]
+    #[case::nested("mock-version/nested")]
+    fn test_remove_db_version_dir_refuses_other_paths(#[case] relative: &str) {
+        let tmp_dir = test_temp_dir().unwrap();
+        let parent = tmp_dir.path();
+        let base_path = parent.join("base");
+        fs::create_dir(&base_path).unwrap();
+        fs::create_dir(parent.join("outside")).unwrap();
+        fs::create_dir_all(base_path.join("mock-version").join("nested")).unwrap();
+
+        let error = remove_db_version_dir(&base_path, &base_path.join(relative)).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Refusing to remove"),
+            "unexpected error: {error:#}"
+        );
+        assert_eq!(entry_names(parent), ["base", "outside"]);
+        assert_eq!(entry_names(&base_path), ["mock-version"]);
+        assert_eq!(entry_names(&base_path.join("mock-version")), ["nested"]);
+    }
+
     /// Only the most recently used other version survives, and the current version survives
     /// regardless of how stale it is. On CI no other version survives at all.
     #[rstest]
@@ -277,7 +378,7 @@ mod tests {
         #[case] is_ci: bool,
         #[case] expected: &[&str],
     ) {
-        let tmp_dir = TempDir::new().unwrap();
+        let tmp_dir = test_temp_dir().unwrap();
         let base_path = tmp_dir.path();
 
         // the least recently used of all, and preserved anyway
@@ -301,7 +402,7 @@ mod tests {
     /// free.
     #[test]
     fn test_ttl_evicts_unused_version() {
-        let tmp_dir = TempDir::new().unwrap();
+        let tmp_dir = test_temp_dir().unwrap();
         let base_path = tmp_dir.path();
 
         create_version_dir(base_path, CURRENT_VERSION, Duration::ZERO);
@@ -322,7 +423,7 @@ mod tests {
     #[case::empty(false)]
     #[case::with_recent_data_file(true)]
     fn test_version_without_stamp_is_evicted(#[case] with_data_file: bool) {
-        let tmp_dir = TempDir::new().unwrap();
+        let tmp_dir = test_temp_dir().unwrap();
         let base_path = tmp_dir.path();
 
         create_version_dir(base_path, CURRENT_VERSION, Duration::ZERO);
@@ -345,7 +446,7 @@ mod tests {
     #[case::old_u32_format(&0u32.to_be_bytes())]
     #[case::garbage(b"not json")]
     fn test_unparsable_current_falls_back_to_mtime(#[case] contents: &[u8]) {
-        let tmp_dir = TempDir::new().unwrap();
+        let tmp_dir = test_temp_dir().unwrap();
         let base_path = tmp_dir.path();
 
         create_version_dir(base_path, CURRENT_VERSION, Duration::ZERO);
@@ -371,7 +472,7 @@ mod tests {
         #[case] committed_ago: Duration,
         #[case] expected: &[&str],
     ) {
-        let tmp_dir = TempDir::new().unwrap();
+        let tmp_dir = test_temp_dir().unwrap();
         let base_path = tmp_dir.path();
 
         create_version_dir(base_path, CURRENT_VERSION, Duration::ZERO);
@@ -397,7 +498,7 @@ mod tests {
     /// can act on — not [`Duration::MAX`], which would evict it unconditionally.
     #[test]
     fn test_unparsable_current_is_aged_by_mtime() {
-        let tmp_dir = TempDir::new().unwrap();
+        let tmp_dir = test_temp_dir().unwrap();
         let legacy = tmp_dir.path().join("legacy-version");
         fs::create_dir(&legacy).unwrap();
         fs::write(legacy.join("CURRENT"), 0u32.to_be_bytes()).unwrap();
@@ -420,7 +521,7 @@ mod tests {
     /// legacy-format database a reprieve there.
     #[test]
     fn test_ci_evicts_unreadable_current() {
-        let tmp_dir = TempDir::new().unwrap();
+        let tmp_dir = test_temp_dir().unwrap();
         let base_path = tmp_dir.path();
 
         create_version_dir(base_path, CURRENT_VERSION, Duration::ZERO);
@@ -435,7 +536,7 @@ mod tests {
 
     #[test]
     fn test_cleanup_of_prefixed_items() {
-        let tmp_dir = TempDir::new().unwrap();
+        let tmp_dir = test_temp_dir().unwrap();
         let base_path = tmp_dir.path();
 
         for i in 0..5 {

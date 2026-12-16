@@ -13,7 +13,8 @@ import {
 import { parseStack, type StackFrame } from './lib/parse-stack'
 import type { IgnorableStackFrame } from '../next-devtools/server/shared'
 import { workUnitAsyncStorage } from './app-render/work-unit-async-storage.external'
-import { dim, italic } from '../lib/picocolors'
+import { getThirdPartyPackageName } from './lib/third-party-package'
+import { dim, italic, stdoutIsTerminal } from '../lib/picocolors'
 
 type FindSourceMapPayload = (
   sourceURL: string
@@ -75,7 +76,7 @@ export function setCodeFrameRenderer(renderer: CodeFrameRenderer): void {
 function getOriginalCodeFrame(
   frame: IgnorableStackFrame,
   source: string | null,
-  colors: boolean = process.stdout.isTTY
+  colors: boolean = stdoutIsTerminal
 ): string | null {
   const codeFrameRenderer = (globalThis as GlobalWithCodeFrameRenderer)[
     CODE_FRAME_RENDERER
@@ -164,6 +165,15 @@ function computeErrorName(error: Error): string {
   return error.name || 'Error'
 }
 
+// Records where the frames start in a stack produced by
+// `prepareUnsourcemappedStackTrace`, so they can be parsed without having to
+// guess where the message ends. Uses `Symbol.for` since this module is bundled
+// into several runtimes, and any copy may have formatted a given stack.
+const STACK_FRAMES_START = Symbol.for('next.dev.stackFramesStart')
+type ErrorWithStackFramesStart = Error & {
+  [STACK_FRAMES_START]?: { stack: string; framesStart: number }
+}
+
 function prepareUnsourcemappedStackTrace(
   error: Error,
   structuredStackTrace: any[]
@@ -171,8 +181,46 @@ function prepareUnsourcemappedStackTrace(
   const name = computeErrorName(error)
   const message = error.message || ''
   let stack = name + ': ' + message
+  const framesStart = stack.length
   for (let i = 0; i < structuredStackTrace.length; i++) {
     stack += '\n    at ' + structuredStackTrace[i].toString()
+  }
+  // Record where the real stack frames start
+  try {
+    // Non-enumerable so that it doesn't show up when inspecting the error.
+    Object.defineProperty(error, STACK_FRAMES_START, {
+      value: { stack, framesStart },
+      configurable: true,
+      writable: true,
+    })
+  } catch {
+    // The error may be frozen. We'll fall back to finding the frames by
+    // matching the message.
+  }
+  return stack
+}
+
+/**
+ * Returns the part of `error.stack` after the message, so the stack parser
+ * can't mistake message lines for frames (e.g. a line starting with a URL or
+ * with "webpack"/"turbopack").
+ */
+function getUnparsedStackFrames(error: Error, errorName: string): string {
+  let stack = String(error.stack)
+  const recorded = (error as ErrorWithStackFramesStart)[STACK_FRAMES_START]
+  // `error.stack` may have been replaced after we formatted it.
+  if (recorded !== undefined && recorded.stack === stack) {
+    return stack.slice(recorded.framesStart)
+  }
+  // Errors printing by `prepareUnsourcemappedStackTrace` are `Error: <message>` so attempt to strip that prefix
+  if (stack.startsWith(errorName)) {
+    stack = stack.slice(errorName.length)
+  }
+  if (stack.startsWith(': ')) {
+    stack = stack.slice(': '.length)
+  }
+  if (stack.startsWith(error.message)) {
+    stack = stack.slice(error.message.length)
   }
   return stack
 }
@@ -435,12 +483,12 @@ function parseAndSourceMap(
   inspectOptions: util.InspectOptions
 ): string {
   const showIgnoreListed = process.env.__NEXT_SHOW_IGNORE_LISTED === 'true'
-  // We overwrote Error.prepareStackTrace earlier so error.stack is not sourcemapped.
-  let unparsedStack = String(error.stack)
   // We could just read it from `error.stack`.
   // This works around cases where a 3rd party `Error.prepareStackTrace` implementation
   // doesn't implement the name computation correctly.
   const errorName = computeErrorName(error)
+  // We overwrote Error.prepareStackTrace earlier so error.stack is not sourcemapped.
+  let unparsedStack = getUnparsedStackFrames(error, errorName)
 
   let idx = unparsedStack.indexOf('react_stack_bottom_frame')
   if (idx !== -1) {
@@ -549,6 +597,61 @@ function parseAndSourceMap(
   )
 }
 
+/**
+ * Returns the name of the third-party package whose code is on top of `error`'s
+ * stack, before any frame from code the user owns.
+ *
+ * Framework frames (Next.js, React, Node.js internals) are skipped. Returns
+ * `null` if user code is reached first, i.e. the user's own code triggered the
+ * error, or if no frame can be attributed to a package.
+ */
+export function findThirdPartyPackageInStack(error: Error): string | null {
+  // avoid false-positive dynamic i/o warnings e.g. due to usage of `Math.random` in `source-map`.
+  return workUnitAsyncStorage.exit(() => {
+    const stack = error.stack
+    const recorded = (error as ErrorWithStackFramesStart)[STACK_FRAMES_START]
+    // This Error is captured for attribution. Only use its frames when Next.js
+    // formatted the stack without source mapping.
+    if (
+      stack === undefined ||
+      recorded === undefined ||
+      recorded.stack !== stack
+    ) {
+      return null
+    }
+
+    const frames = parseStack(stack.slice(recorded.framesStart))
+    const sourceMapCache: SourceMapCache = new Map()
+    // Frames are ordered from the innermost call outward, so an app callback
+    // is visited before the library that invoked it.
+    for (const frame of frames) {
+      if (
+        frame.file === null ||
+        frame.file === '<anonymous>' ||
+        frame.file.startsWith('node:')
+      ) {
+        continue
+      }
+      const sourcemappedFrame = getSourcemappedFrameIfPossible(
+        frame as SourcemappableStackFrame,
+        sourceMapCache,
+        {}
+      ).stack
+      if (!sourcemappedFrame.ignored) {
+        // Code the user owns triggered the error.
+        return null
+      }
+      if (sourcemappedFrame.file !== null) {
+        const packageName = getThirdPartyPackageName(sourcemappedFrame.file)
+        if (packageName !== null) {
+          return packageName
+        }
+      }
+    }
+    return null
+  })
+}
+
 function sourceMapError(
   this: void,
   error: Error,
@@ -615,6 +718,8 @@ export function patchErrorInspectNodeJS(
     return workUnitAsyncStorage.exit(() => {
       const newError = sourceMapError(this, inspectOptions)
 
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       const originalCustomInspect = (newError as any)[inspectSymbol]
       // Prevent infinite recursion.
       // { customInspect: false } would result in `error.cause` not using our inspect.
@@ -629,6 +734,8 @@ export function patchErrorInspectNodeJS(
           depth: getInspectDepth(newError, depth),
         })
       } finally {
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         ;(newError as any)[inspectSymbol] = originalCustomInspect
       }
     })
@@ -652,6 +759,8 @@ export function patchErrorInspectEdgeLite(
     return workUnitAsyncStorage.exit(() => {
       const newError = sourceMapError(this, {})
 
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       const originalCustomInspect = (newError as any)[inspectSymbol]
       // Prevent infinite recursion.
       Object.defineProperty(newError, inspectSymbol, {
@@ -662,6 +771,8 @@ export function patchErrorInspectEdgeLite(
       try {
         return format(newError)
       } finally {
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         ;(newError as any)[inspectSymbol] = originalCustomInspect
       }
     })

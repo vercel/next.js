@@ -71,6 +71,7 @@ pub const TURBOPACK_ASYNC_LOADER: &TurbopackRuntimeFunctionShortcut = make_short
 pub const TURBOPACK_MODULE_CONTEXT: &TurbopackRuntimeFunctionShortcut = make_shortcut!("f");
 pub const TURBOPACK_IMPORT: &TurbopackRuntimeFunctionShortcut = make_shortcut!("i");
 pub const TURBOPACK_ESM: &TurbopackRuntimeFunctionShortcut = make_shortcut!("s");
+pub const TURBOPACK_ESM_REEXPORT: &TurbopackRuntimeFunctionShortcut = make_shortcut!("S");
 pub const TURBOPACK_EXPORT_VALUE: &TurbopackRuntimeFunctionShortcut = make_shortcut!("v");
 pub const TURBOPACK_EXPORT_URL: &TurbopackRuntimeFunctionShortcut = make_shortcut!("q");
 pub const TURBOPACK_EXPORT_NAMESPACE: &TurbopackRuntimeFunctionShortcut = make_shortcut!("n");
@@ -92,6 +93,8 @@ pub const TURBOPACK_REQUIRE_STUB: &TurbopackRuntimeFunctionShortcut = make_short
 pub const TURBOPACK_REQUIRE_REAL: &TurbopackRuntimeFunctionShortcut = make_shortcut!("t");
 pub const TURBOPACK_GLOBAL: &TurbopackRuntimeFunctionShortcut = make_shortcut!("g");
 pub const TURBOPACK_CHUNK_RELATIVE_URL: &TurbopackRuntimeFunctionShortcut = make_shortcut!("h");
+pub const TURBOPACK_GET_LOADED_JS_CHUNK_PATHS: &TurbopackRuntimeFunctionShortcut =
+    make_shortcut!("G");
 pub const TURBOPACK_RUNTIME_ROOT: &TurbopackRuntimeFunctionShortcut = make_shortcut!("w");
 pub const TURBOPACK_CHUNK_BASE_PATH: &TurbopackRuntimeFunctionShortcut = make_shortcut!("b");
 pub const TURBOPACK_ASSET_SUFFIX: &TurbopackRuntimeFunctionShortcut = make_shortcut!("X");
@@ -105,7 +108,6 @@ pub const TURBOPACK_RUNTIME_FUNCTION_SHORTCUTS: [(&str, &TurbopackRuntimeFunctio
     ("__turbopack_export_value__", TURBOPACK_EXPORT_VALUE),
     ("__turbopack_export_url__", TURBOPACK_EXPORT_URL),
     ("__turbopack_export_namespace__", TURBOPACK_EXPORT_NAMESPACE),
-    ("__turbopack_cache__", TURBOPACK_CACHE),
     ("__turbopack_modules__", TURBOPACK_MODULES),
     ("__turbopack_load__", TURBOPACK_LOAD),
     ("__turbopack_load_by_url__", TURBOPACK_LOAD_BY_URL),
@@ -132,6 +134,10 @@ pub const TURBOPACK_RUNTIME_FUNCTION_SHORTCUTS: [(&str, &TurbopackRuntimeFunctio
     (
         "__turbopack_chunk_relative_url__",
         TURBOPACK_CHUNK_RELATIVE_URL,
+    ),
+    (
+        "__turbopack_get_loaded_js_chunk_paths__",
+        TURBOPACK_GET_LOADED_JS_CHUNK_PATHS,
     ),
     ("__turbopack_chunk_base_path__", TURBOPACK_CHUNK_BASE_PATH),
     ("__turbopack_chunk_asset_suffix__", TURBOPACK_ASSET_SUFFIX),

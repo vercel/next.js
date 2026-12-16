@@ -77,9 +77,9 @@ pub(crate) struct NextExternalResolvePlugin {
 #[turbo_tasks::value_impl]
 impl NextExternalResolvePlugin {
     #[turbo_tasks::function]
-    pub async fn new(project_path: FileSystemPath) -> Result<Vc<Self>> {
+    pub async fn new() -> Result<Vc<Self>> {
         let condition = AfterResolvePluginCondition::new_with_glob(
-            project_path.root().owned().await?,
+            None,
             Glob::new(
                 rcstr!("**/next/dist/**/*.{external,runtime.dev,runtime.prod}.js"),
                 GlobOptions::default(),
@@ -93,6 +93,7 @@ impl NextExternalResolvePlugin {
 
 #[turbo_tasks::value_impl]
 impl AfterResolvePlugin for NextExternalResolvePlugin {
+    #[turbo_tasks::plain_function]
     fn after_resolve_condition(&self) -> Vc<AfterResolvePluginCondition> {
         *self.condition
     }
@@ -134,12 +135,9 @@ pub(crate) struct NextNodeSharedRuntimeResolvePlugin {
 #[turbo_tasks::value_impl]
 impl NextNodeSharedRuntimeResolvePlugin {
     #[turbo_tasks::function]
-    pub async fn new(
-        root: FileSystemPath,
-        server_context_type: ServerContextType,
-    ) -> Result<Vc<Self>> {
+    pub async fn new(server_context_type: ServerContextType) -> Result<Vc<Self>> {
         let condition = AfterResolvePluginCondition::new_with_glob(
-            root.root().owned().await?,
+            None,
             Glob::new(
                 rcstr!("**/next/dist/**/*.shared-runtime.js"),
                 GlobOptions::default(),
@@ -157,6 +155,7 @@ impl NextNodeSharedRuntimeResolvePlugin {
 
 #[turbo_tasks::value_impl]
 impl AfterResolvePlugin for NextNodeSharedRuntimeResolvePlugin {
+    #[turbo_tasks::plain_function]
     fn after_resolve_condition(&self) -> Vc<AfterResolvePluginCondition> {
         *self.condition
     }
@@ -215,9 +214,9 @@ pub(crate) struct NextSharedRuntimeResolvePlugin {
 #[turbo_tasks::value_impl]
 impl NextSharedRuntimeResolvePlugin {
     #[turbo_tasks::function]
-    pub async fn new(root: FileSystemPath) -> Result<Vc<Self>> {
+    pub async fn new() -> Result<Vc<Self>> {
         let condition = AfterResolvePluginCondition::new_with_glob(
-            root.root().owned().await?,
+            None,
             Glob::new(
                 rcstr!("**/next/dist/esm/**/*.shared-runtime.js"),
                 GlobOptions::default(),
@@ -231,6 +230,7 @@ impl NextSharedRuntimeResolvePlugin {
 
 #[turbo_tasks::value_impl]
 impl AfterResolvePlugin for NextSharedRuntimeResolvePlugin {
+    #[turbo_tasks::plain_function]
     fn after_resolve_condition(&self) -> Vc<AfterResolvePluginCondition> {
         *self.condition
     }

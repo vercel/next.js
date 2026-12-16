@@ -24,7 +24,7 @@ export function setStackFrameResolver(fn: StackFrameResolver) {
   stackFrameResolver = fn
 }
 
-async function resolveStackFrames(
+export async function resolveStackFrames(
   request: OriginalStackFramesRequest
 ): Promise<OriginalStackFramesResponse> {
   if (!stackFrameResolver) {
@@ -151,7 +151,10 @@ async function formatRuntimeErrorsToObjects(
 
 export async function formatErrors(
   errorsByUrl: Map<string, OverlayState>,
-  nextInstanceErrors: { nextConfig: unknown[] } = { nextConfig: [] }
+  nextInstanceErrors: {
+    nextConfig: unknown[]
+    nextConfigWarnings?: ReadonlySet<string>
+  } = { nextConfig: [] }
 ): Promise<FormattedErrorsOutput> {
   const output: FormattedErrorsOutput = {
     configErrors: [],
@@ -173,6 +176,10 @@ export async function formatErrors(
         stack: null,
       })
     }
+  }
+
+  for (const message of nextInstanceErrors.nextConfigWarnings ?? []) {
+    output.configErrors.push({ name: 'Warning', message, stack: null })
   }
 
   // Format browser session errors

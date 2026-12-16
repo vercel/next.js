@@ -22,7 +22,9 @@ use crate::{
         EcmascriptChunkItemContent, EcmascriptChunkPlaceable, EcmascriptExports,
         ecmascript_chunk_item,
     },
-    references::esm::{EsmExport, EsmExports, Liveness, mangle::generated_export_key},
+    references::esm::{
+        EsmExport, EsmExports, Liveness, export::LocalBinding, mangle::generated_export_key,
+    },
     runtime_functions::{TURBOPACK_ESM, TURBOPACK_IMPORT},
     utils::StringifyJs,
 };
@@ -34,7 +36,7 @@ use crate::{
 /// so the two cannot drift apart. Today that always resolves back to this name — see
 /// `get_exports` for why — but wiring it through means mangling starts applying to both sides
 /// together the moment it becomes possible, with no further change here.
-pub const COLLECT_LIST_EXPORT: RcStr = rcstr!("getList");
+pub static COLLECT_LIST_EXPORT: RcStr = rcstr!("getList");
 
 #[turbo_tasks::value]
 pub struct EcmascriptCollectModule {
@@ -174,8 +176,13 @@ impl EcmascriptChunkPlaceable for EcmascriptCollectModuleWithChunkGroup {
         EcmascriptExports::EsmExports(
             EsmExports {
                 exports: [(
-                    COLLECT_LIST_EXPORT,
-                    EsmExport::LocalBinding(COLLECT_LIST_EXPORT, Liveness::Constant),
+                    COLLECT_LIST_EXPORT.clone(),
+                    EsmExport::LocalBinding(LocalBinding {
+                        name: COLLECT_LIST_EXPORT.clone(),
+                        liveness: Liveness::Constant,
+                        // A generated array, not a function, so nothing can observe `this`.
+                        maybe_uses_this: false,
+                    }),
                 )]
                 .into(),
                 star_exports: vec![],
@@ -262,9 +269,7 @@ impl EcmascriptChunkPlaceable for EcmascriptCollectModuleWithChunkGroup {
                 ))
             })
             .try_join()
-            .await?
-            .into_iter()
-            .collect::<Vec<_>>();
+            .await?;
 
         let mut code = RopeBuilder::default();
 

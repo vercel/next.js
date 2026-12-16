@@ -49,14 +49,17 @@ export function redirect(
  * - In a Server Component, this will insert a meta tag to redirect the user to the target page.
  * - In a Route Handler, it will serve a 308 to the caller.
  * - In a Server Action, it will perform a client-side navigation when JavaScript is available or serve a 303 for a progressive enhancement form submission.
+ * - In a Server Action, type defaults to 'push' and 'replace' elsewhere.
  *
- * Read more: [Next.js Docs: `redirect`](https://nextjs.org/docs/app/api-reference/functions/redirect)
+ * Read more: [Next.js Docs: `permanentRedirect`](https://nextjs.org/docs/app/api-reference/functions/permanentRedirect)
  */
 export function permanentRedirect(
   /** The URL to redirect to */
   url: string,
-  type: RedirectType = 'replace'
+  type?: RedirectType
 ): never {
+  type ??= actionAsyncStorage?.getStore()?.isAction ? 'push' : 'replace'
+
   throw getRedirectError(url, type, RedirectStatusCode.PermanentRedirect)
 }
 

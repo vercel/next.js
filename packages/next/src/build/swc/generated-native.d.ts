@@ -9,7 +9,6 @@ import type {
 
 export type TurboTasks = { readonly __tag: unique symbol }
 export type ExternalEndpoint = { readonly __tag: unique symbol }
-export type ServerHmrVersion = { readonly __tag: unique symbol }
 export type NextTurboTasks = { readonly __tag: unique symbol }
 export type RefCell<_T = unknown> = { readonly __tag: unique symbol }
 export type FlushGuard = { readonly __tag: unique symbol }
@@ -79,13 +78,20 @@ export declare function codeFrameColumns(
 
 export declare function endpointClientChangedSubscribe(
   endpoint: { __napiType: 'Endpoint' },
-  func: (err: Error, value: TurbopackResult) => void
+  func: (err: Error, value: TurbopackResult<undefined>) => void
+): { __napiType: 'RootTask' }
+
+export declare function endpointLazyChangedSubscribe(
+  endpoint: { __napiType: 'Endpoint' },
+  server: boolean,
+  key: RcStr,
+  func: (err: Error, value: TurbopackResult<undefined>) => void
 ): { __napiType: 'RootTask' }
 
 export declare function endpointServerChangedSubscribe(
   endpoint: { __napiType: 'Endpoint' },
   issues: boolean,
-  func: (err: Error, value: TurbopackResult) => void
+  func: (err: Error, value: TurbopackResult<undefined>) => void
 ): { __napiType: 'RootTask' }
 
 export declare function endpointWriteToDisk(endpoint: {
@@ -139,15 +145,27 @@ export declare function lightningCssTransformStyleAttribute(
   opts: object
 ): unknown
 
+/** OS failures are returned as data so JS can distinguish retryable errors from unsupported locks. */
+export interface LockfileError {
+  message: string
+  transient: boolean
+  unsupported: boolean
+}
+
+export type LockfileResult =
+  | { type: 'acquired'; lockfile: { __napiType: 'Lockfile' } }
+  | { type: 'wouldBlock' }
+  | { type: 'error'; error: LockfileError }
+
 export declare function lockfileTryAcquire(
   path: string,
   content?: string | undefined | null
-): Promise<{ __napiType: 'Lockfile' } | null>
+): Promise<LockfileResult>
 
 export declare function lockfileTryAcquireSync(
   path: string,
   content?: string | undefined | null
-): { __napiType: 'Lockfile' } | null
+): LockfileResult
 
 export declare function lockfileUnlock(lockfile: {
   __napiType: 'Lockfile'
@@ -203,6 +221,12 @@ export interface NapiAdditionalIssueSource {
   codeFrame?: string
 }
 
+export interface NapiAdditionalRoot {
+  key: RcStr
+  path: RcStr
+  ignoreIfMissing?: boolean
+}
+
 export interface NapiAssetPath {
   path: RcStr
   contentHash: RcStr
@@ -238,7 +262,7 @@ export interface NapiCodeFrameOptions {
   highlightCode?: boolean
   /** Optional message to display with the code frame */
   message?: string
-  /** Language hint for keyword highlighting: "javascript" (default) or "css" */
+  /** Language hint for keyword highlighting: "javascript" (default), "css", or "go" */
   language?: string
 }
 
@@ -354,49 +378,27 @@ export interface NapiOptionEnvVar {
   value?: RcStr
 }
 
-/** [NapiProjectOptions] with all fields optional. */
+/**
+ * The subset of [`NapiProjectOptions`] that may change without restarting the process. Used by
+ * [`project_update`].
+ *
+ * Refer to [`NapiProjectOptions`] for documentation on this struct's fields.
+ */
 export interface NapiPartialProjectOptions {
-  /**
-   * An absolute root path  (Unix or Windows path) from which all files must be nested under.
-   * Trying to access a file outside this root will fail, so think of this as a chroot.
-   * E.g. `/home/user/projects/my-repo`.
-   */
-  rootPath?: RcStr
-  /**
-   * A path which contains the app/pages directories, relative to [`Project::root_path`], always
-   * a Unix path.
-   * E.g. `apps/my-app`
-   */
-  projectPath?: RcStr
-  /** Filesystem watcher options. */
-  watch?: NapiWatchOptions
-  /** The contents of next.config.js, serialized to JSON. */
   nextConfig?: RcStr
-  /** A map of environment variables to use when compiling code. */
   env?: Array<NapiEnvVar>
-  /**
-   * A map of environment variables which should get injected at compile
-   * time.
-   */
   defineEnv?: NapiDefineEnv
-  /** The mode in which Next.js is running. */
   dev?: boolean
-  /** The server actions encryption key. */
   encryptionKey?: RcStr
-  /** The build id. */
   buildId?: RcStr
-  /** Options for draft mode. */
   previewProps?: NapiDraftModeOptions
-  /** The browserslist query to use for targeting browsers. */
   browserslistQuery?: RcStr
-  /** Whether to write the route hashes manifest. */
   writeRoutesHashesManifest?: boolean
-  /**
-   * When the code is minified, this opts out of the default mangling of
-   * local names for variables, functions etc., which can be useful for
-   * debugging/profiling purposes.
-   */
   noMangling?: boolean
+}
+
+export interface NapiProject {
+  project: { __napiType: 'Project' }
 }
 
 export interface NapiProjectOptions {
@@ -421,6 +423,8 @@ export interface NapiProjectOptions {
   watch: NapiWatchOptions
   /** The contents of next.config.js, serialized to JSON. */
   nextConfig: RcStr
+  /** Additional filesystem roots from next.config.js. */
+  additionalRoots: Array<NapiAdditionalRoot>
   /** A map of environment variables to use when compiling code. */
   env: Array<NapiEnvVar>
   /**
@@ -460,6 +464,8 @@ export interface NapiProjectOptions {
   nextVersion: RcStr
   /** Whether server-side HMR is enabled (disabled with --no-server-fast-refresh). */
   serverHmr?: boolean
+  /** Retains shallow source maps for `analyze` without changing the emitted source map variant. */
+  ensureShallowSourceMaps?: boolean
 }
 
 /** Keep in sync with [`next_core::next_config::Rewrite`] */
@@ -496,9 +502,11 @@ export interface NapiRoute {
 
 export interface NapiServerHmrUpdate {
   kind: 'none' | 'partial' | 'restart'
-  /** `unknown` forces the TypeScript boundary to narrow the payload. */
-  instruction?: unknown
-  version?: ExternalObject<ServerHmrVersion>
+  /**
+   * For `partial`: one merged update per runtime directory, each touching only chunks of its
+   * runtime. `unknown` forces the TypeScript boundary to narrow the payload.
+   */
+  updates?: unknown
 }
 
 export interface NapiSource {
@@ -528,6 +536,19 @@ export interface NapiTurboEngineOptions {
   skipCompaction?: boolean
   /** Turbopack memory eviction mode for the persistent cache. */
   turbopackMemoryEviction: MemoryEvictionMode
+  /** Tuning for Turbopack's reference-counting GC. `None` disables the GC. */
+  gc?: NapiTurbopackGcOptions
+}
+
+/**
+ * Tuning for Turbopack's reference-counting GC, mirroring the
+ * `experimental.turbopackGc` config option.
+ */
+export interface NapiTurbopackGcOptions {
+  /** How long a GC pass runs before it will honour an interrupt, in milliseconds. */
+  minProgressMs?: number
+  /** How long a GC root may go un-anchored before it ages out, in milliseconds. */
+  rootTtlMs?: number
 }
 
 export interface NapiUpdateInfo {
@@ -590,6 +611,11 @@ export declare function parse(
   signal?: AbortSignal | undefined | null
 ): Promise<string>
 
+export declare function projectActivateLazyChunk(
+  project: { __napiType: 'Project' },
+  chunkPath: RcStr
+): Promise<boolean>
+
 export declare function projectClientHmrChunkNamesSubscribe(
   project: { __napiType: 'Project' },
   func: (err: Error, value: TurbopackResult<HmrChunkNames>) => void
@@ -604,17 +630,20 @@ export declare function projectClientHmrEvents(
 /** Subscribes to all compilation events that are not cached like timing and progress information. */
 export declare function projectCompilationEventsSubscribe(
   project: { __napiType: 'Project' },
-  func: (err: Error, value: TurbopackResult<CompilationEvent>) => void,
+  func: (err: Error, value: CompilationEvent) => void,
   eventTypes?: Array<string> | undefined | null
 ): void
 
 export declare function projectEntrypoints(project: {
   __napiType: 'Project'
-}): Promise<TurbopackResult<Partial<NapiEntrypoints>>>
+}): Promise<TurbopackResult<Partial<NapiEntrypoints> | null>>
 
 export declare function projectEntrypointsSubscribe(
   project: { __napiType: 'Project' },
-  func: (err: Error, value: TurbopackResult<Partial<NapiEntrypoints>>) => void
+  func: (
+    err: Error,
+    value: TurbopackResult<Partial<NapiEntrypoints> | null>
+  ) => void
 ): { __napiType: 'RootTask' }
 
 /**
@@ -633,9 +662,12 @@ export declare function projectGetAllCompilationIssues(project: {
   __napiType: 'Project'
 }): Promise<TurbopackResult<undefined>>
 
+/**
+ * Pulls the update that brings the server runtimes up to date for the route with the given
+ * entries, and records the route's modules as loaded.
+ */
 export declare function projectGetServerHmrUpdate(
   project: { __napiType: 'Project' },
-  from: ExternalObject<ServerHmrVersion> | undefined | null,
   entryPaths: Array<RcStr>
 ): Promise<TurbopackResult<NapiServerHmrUpdate>>
 
@@ -666,20 +698,30 @@ export declare function projectNew(
   options: NapiProjectOptions,
   turboEngineOptions: NapiTurboEngineOptions,
   napiCallbacks: NapiNextTurbopackCallbacksJsObject
-): Promise<{ __napiType: 'Project' }>
+): Promise<TurbopackResult<{ project: { __napiType: 'Project' } }>>
 
 /**
- * Runs exit handlers for the project registered using the [`ExitHandler`] API.
+ * Runs resource cleanup and exit handlers for the project registered using the [`ExitHandler`]
+ * API.
  *
- * This is called by `project_shutdown`, so if you're calling that API, you shouldn't call this
- * one.
+ * This cleanup is included in `project_shutdown`, so callers should normally use only one API.
  */
 export declare function projectOnExit(project: {
   __napiType: 'Project'
 }): Promise<void>
 
 /**
- * Runs `project_on_exit`, and then waits for turbo_tasks to gracefully shut down.
+ * Forgets what the server runtimes have loaded. Must be called whenever all server modules are
+ * re-evaluated. When the runtimes load a route next, pass its entries to record its modules as
+ * loaded.
+ */
+export declare function projectResetServerHmrState(
+  project: { __napiType: 'Project' },
+  entryPaths?: Array<RcStr> | undefined | null
+): Promise<void>
+
+/**
+ * Runs resource cleanup, stops Turbo Tasks, and then flushes the project's exit handlers.
  *
  * This is used in builds where it's important that we completely persist turbo-tasks to disk, but
  * it's skipped in the development server (`project_on_exit` is used instead with a short timeout),
@@ -716,13 +758,13 @@ export declare function projectUpdate(
 export declare function projectUpdateInfoSubscribe(
   project: { __napiType: 'Project' },
   aggregationMs: number,
-  func: (err: Error, value: TurbopackResult<UpdateMessage>) => void
+  func: (err: Error, value: UpdateMessage) => void
 ): void
 
 export declare function projectWriteAllEntrypointsToDisk(
   project: { __napiType: 'Project' },
   appDirOnly: boolean
-): Promise<TurbopackResult<Partial<NapiEntrypoints>>>
+): Promise<TurbopackResult<Partial<NapiEntrypoints> | null>>
 
 export declare function projectWriteAnalyzeData(
   project: { __napiType: 'Project' },
@@ -770,6 +812,27 @@ export declare function teardownTraceSubscriber(
   guardExternal: ExternalObject<RefCell<FlushGuard | undefined | null>>
 ): void
 
+/** Aggregate view of a span's TurboMalloc memory samples. */
+export interface TraceMemorySummary {
+  /** Number of samples in the span's range, after downsampling. */
+  count: number
+  /** Live bytes at the first sample in the range. */
+  start: number
+  /** Live bytes at the last sample in the range. */
+  end: number
+  /** Smallest live-bytes reading in the range. */
+  min: number
+  /** Largest live-bytes reading in the range — the span's peak memory. */
+  peak: number
+  /** Highest memory-pressure byte in the range (0 = no pressure). */
+  maxPressure: number
+  /**
+   * Largest process memory footprint (RSS) in bytes in the range (0 = not
+   * reported by the platform).
+   */
+  maxFootprint: number
+}
+
 /** Options for `query_trace_spans`. */
 export interface TraceQueryOptions {
   /**
@@ -780,14 +843,36 @@ export interface TraceQueryOptions {
   /** When `true` (default), aggregate child spans with the same name. */
   aggregated?: boolean
   /**
-   * Sort mode: `"value"` for duration descending, `"name"` for alphabetical.
+   * Sort mode: `"value"` for duration descending, `"name"` for alphabetical,
+   * `"allocations"` for total allocated bytes descending,
+   * `"persistent-allocations"` for `persistentAllocations` descending.
    * Omit for execution order (no sorting).
    */
   sort?: string
-  /** Optional substring search query applied to span name/category. */
+  /**
+   * Optional substring search query applied to span name/category.
+   *
+   * Matches anywhere in the parent's subtree. Each result's `id` is the full
+   * path from `parent` to the match, so it can be passed back as `parent`.
+   *
+   * Cost scales with subtree size, so a root search on a large trace walks
+   * everything. Setting `parent`, or lowering `maxDepth`, bounds it.
+   */
   search?: string
+  /**
+   * Maximum depth to descend below `parent` for `search` and `depth`.
+   * Default `32`, which is also the cap.
+   */
+  maxDepth?: number
+  /**
+   * When greater than `1`, each returned span carries this many levels of
+   * descendants inline in `children`. Default `1` (no nesting).
+   */
+  depth?: number
   /** 1-based page number. Default `1`. */
   page?: number
+  /** Spans per page. Default `20`, capped at `500`. */
+  pageSize?: number
 }
 
 /** The result of a `query_trace_spans` call. */
@@ -829,18 +914,102 @@ export interface TraceSpanInfo {
   totalCorrectedDuration?: number
   /** Average corrected duration across spans in the group. */
   avgCorrectedDuration?: number
-  /** Raw span ID for aggregated groups (the index of the first span). */
+  /**
+   * Raw span ID of the group's example span, whose `cpuDuration`,
+   * `correctedDuration` and `memorySamples` are the ones reported here.
+   * First in execution order — *not* the largest, so it can badly understate
+   * a group's allocations. Use `heaviestSpanId` for those.
+   */
   firstSpanId?: string
   /**
-   * TurboMalloc memory-usage samples recorded while this span
-   * (or its example span, for aggregated groups) was live.
+   * Raw span ID of the group member with the largest persistent
+   * allocations.
+   */
+  heaviestSpanId?: string
+  /**
+   * Total bytes allocated by this span and all its children.
    *
-   * Each entry is `[ts_offset_from_span_start_in_ticks, bytes, pressure]`,
-   * where `pressure` is the memory-pressure byte (0 = no pressure, higher
-   * = more pressure). `100 ticks = 1 µs`. The offset is always `>= 0` and
-   * `<= span_duration`. Capped and downsampled by the store.
+   * For aggregated groups this is the group total, unlike `cpuDuration`,
+   * `correctedDuration` and `memorySamples`, which describe the example span
+   * only. Every allocation field below follows this field, not those.
+   */
+  allocations: number
+  /**
+   * Total bytes deallocated by this span and all its children.
+   * Group total for aggregated spans.
+   */
+  deallocations: number
+  /**
+   * Sum over each span of `max(0, selfAllocations - selfDeallocations)`,
+   * for this span and its children. Group total for aggregated spans.
+   *
+   * **A ranking signal, not retained memory.** TurboMalloc's per-span
+   * counters never observe turbo-tasks cell and cache drops, so a
+   * whole-trace total far above real peak RSS is expected, not a leak. Use
+   * `memorySummary.peak` for absolute memory.
+   *
+   * The per-span floor at zero is also why this is not
+   * `allocations - deallocations`.
+   */
+  persistentAllocations: number
+  /**
+   * Number of allocation operations by this span and all its children.
+   * Group total for aggregated spans.
+   */
+  allocationCount: number
+  /**
+   * Bytes allocated by this span itself, excluding children.
+   * Group total for aggregated spans.
+   */
+  selfAllocations: number
+  /**
+   * Bytes deallocated by this span itself, excluding children.
+   * Group total for aggregated spans.
+   *
+   * Frees are charged to whichever span was on top of the thread's stack at
+   * free time, which is often not the span that allocated. So small
+   * `selfAllocations` with large `selfDeallocations` means this span is
+   * where a child's arena gets dropped — that arena is bounded, not leaking.
+   * The shape to suspect is a large `selfPersistentAllocations` with no such
+   * counterpart above it.
+   */
+  selfDeallocations: number
+  /**
+   * `max(0, selfAllocations - selfDeallocations)` for this span alone.
+   * Group total for aggregated spans.
+   */
+  selfPersistentAllocations: number
+  /**
+   * Number of allocation operations by this span itself, excluding children.
+   * Group total for aggregated spans.
+   */
+  selfAllocationCount: number
+  /**
+   * Process samples recorded while this span (or its example span, for
+   * aggregated groups) was live.
+   *
+   * **Process-wide, not per-span.** One global series is sliced by the
+   * span's time range, so spans that overlap in time report identical values
+   * no matter what each allocated. Rank concurrent work by the allocation
+   * fields instead.
+   *
+   * Each entry is `[ts_offset_from_span_start_in_ticks, bytes, pressure,
+   * footprint, active_worker_threads]`: `bytes` is TurboMalloc memory usage,
+   * `pressure` is the memory-pressure byte (0 = no pressure, higher = more
+   * pressure), `footprint` is the process memory footprint (RSS) in bytes
+   * (0 = not reported by the platform), and `active_worker_threads` counts
+   * non-parked Tokio scheduler workers. `100 ticks = 1 µs`. Capped and
+   * downsampled by the store.
    */
   memorySamples: Array<Array<number>>
+  /**
+   * Summary of `memorySamples`; absent when the span's range holds none.
+   * Unlike the allocation counters these are absolute live-heap readings, so
+   * `peak` is the figure to quote for memory actually in use.
+   */
+  memorySummary?: TraceMemorySummary
+  /** Descendants of this span, populated only when `depth > 1`. */
+  children: Array<TraceSpanInfo>
 }
 
 export declare function transform(
@@ -903,6 +1072,11 @@ export interface NapiTaskMessage {
 }
 
 export interface NapiWorkerCreation {
+  /**
+   * The id of the new worker, allocated before it is launched. The worker reports it back
+   * through `workerCreated` and uses it for its whole lifetime.
+   */
+  workerId: number
   options: NapiWorkerOptions
 }
 
@@ -916,15 +1090,40 @@ export interface NapiWorkerTermination {
   workerId: number
 }
 
+/**
+ * Receives the next message for this worker thread. Returns `null` once the worker was
+ * terminated: it then stops receiving.
+ */
 export declare function recvTaskMessageInWorker(
   workerId: number
-): Promise<NapiTaskMessage>
+): Promise<NapiTaskMessage | null>
 
 export declare function registerWorkerScheduler(
   creator: (arg: NapiWorkerCreation) => any,
   terminator: (arg: NapiWorkerTermination) => any
 ): void
 
+/**
+ * Sends a message from a worker thread to its task. A message for a task that already finished is
+ * dropped.
+ */
 export declare function sendTaskMessage(message: NapiTaskMessage): void
 
+/** Called by a worker thread once it is ready, with the id it was created with. */
 export declare function workerCreated(workerId: number): void
+
+/**
+ * Called when a worker thread failed before it was ready: its constructor threw, or it emitted
+ * `error` or `exit`. Returns whether the creation was still pending, i.e. whether the failure was
+ * handled here. It is not for a worker that already reported itself as ready.
+ */
+export declare function workerCreationFailed(
+  workerId: number,
+  reason: string
+): boolean
+/**
+ * Called when a worker thread that was already ready exits, e.g. because it called
+ * `process.exit()`. The worker is not used anymore: operations waiting on it fail, and its pool
+ * discards it. Does nothing for a worker that was terminated.
+ */
+export declare function workerExited(workerId: number): void

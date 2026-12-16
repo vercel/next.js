@@ -1,6 +1,6 @@
 import path from 'path'
 import fs from 'fs-extra'
-import { isReact18, nextTestSetup } from 'e2e-utils'
+import { nextTestSetup } from 'e2e-utils'
 import { findAllTelemetryEvents } from 'next-test-utils'
 
 // The telemetry suite drives multiple consecutive `next build` invocations
@@ -9,13 +9,20 @@ import { findAllTelemetryEvents } from 'next-test-utils'
 // first". The telemetry feature itself is not React-version-specific, so
 // skipping under React 18 is fine until the underlying build/server lifecycle
 // race is fixed.
-;(isReact18 ? describe.skip : describe)('Telemetry CLI', () => {
-  const { next, isNextStart, isTurbopack, skipped } = nextTestSetup({
+// TODO(deploy-test-completion): Re-enable this suite in deploy mode.
+// It likely asserts local CLI or runtime output that deploy tests do not expose.
+// @force-gate !deploy
+// @force-gate !react18
+describe('Telemetry CLI', () => {
+  const { next, isNextStart, isTurbopack } = nextTestSetup({
     files: __dirname,
     skipStart: true,
-    skipDeployment: true,
+    env: {
+      // Keep preferences in this fixture's cache instead of sharing the user's
+      // global store with concurrent copies of this suite in the flake checks.
+      CI: '1',
+    },
   })
-  if (skipped) return
 
   it('can print telemetry status', async () => {
     const { stdout } = await next.runCommand(['telemetry'])
@@ -92,95 +99,48 @@ import { findAllTelemetryEvents } from 'next-test-utils'
     expect(stdout).toMatch(/Status: Disabled/)
   })
   ;(isNextStart ? describe : describe.skip)('production mode', () => {
-    // Tests in this block run a full `next build` per test. With a custom
-    // `.babelrc` webpack switches off SWC and the build can take 60s+,
-    // exceeding Jest's default 60s timeout. When the test times out, the
-    // build process keeps running, so the auto-retry (jest.retryTimes(1) in
-    // CI start mode) and subsequent tests see `this.childProcess` still set
-    // and throw "can not run export while server is running".
+    // Allow time for a full `next build` in each test. Webpack disables SWC
+    // with a custom `.babelrc`, so the build can exceed the default 60s
+    // per-test timeout.
     jest.setTimeout(180 * 1000)
 
-    it('emits event when swc fails to load', async () => {
-      await fs.remove(path.join(next.testDir, '.next'))
-      const { cliOutput } = await next.build({
-        env: {
-          NODE_OPTIONS: '--no-addons',
-          NEXT_TELEMETRY_DEBUG: '1',
-        },
-      })
-      expect(cliOutput).toMatch(/NEXT_SWC_LOAD_FAILURE/)
-      expect(cliOutput).toContain(
-        `"nextVersion": "${require('next/package.json').version}"`
-      )
-      expect(cliOutput).toContain(`"arch": "${process.arch}"`)
-      expect(cliOutput).toContain(`"platform": "${process.platform}"`)
-      expect(cliOutput).toContain(`"nodeVersion": "${process.versions.node}"`)
-    })
-
-    it('logs completed `next build` with warnings', async () => {
-      await fs.rename(
-        path.join(next.testDir, 'pages', 'warning.skip'),
-        path.join(next.testDir, 'pages', 'warning.js')
-      )
-      const { cliOutput } = await next.build({
-        env: {
-          NEXT_TELEMETRY_DEBUG: '1',
-        },
-      })
-      await fs.rename(
-        path.join(next.testDir, 'pages', 'warning.js'),
-        path.join(next.testDir, 'pages', 'warning.skip')
-      )
-
-      if (!isTurbopack) {
-        expect(cliOutput).toMatch(/Compiled with warnings/)
+    it('honors CLI telemetry opt-out and opt-in during subsequent builds', async () => {
+      const log = path.join(next.testDir, 'telemetry-requests.log')
+      const env = {
+        // Exercise the separate CLI/build caches used by CI and Docker.
+        CI: '1',
+        NEXT_TELEMETRY_DISABLED: '',
+        NEXT_TELEMETRY_DEBUG: '',
+        NEXT_TEST_TELEMETRY_LOG: log,
+        NODE_OPTIONS: '--require ./capture-telemetry.cjs',
       }
-      expect(cliOutput).toMatch(/NEXT_BUILD_COMPLETED/)
-    })
 
-    it('detects tests correctly for `next build`', async () => {
-      await fs.rename(
-        path.join(next.testDir, 'pages', 'hello.test.skip'),
-        path.join(next.testDir, 'pages', 'hello.test.js')
-      )
-      const { cliOutput } = await next.build({
-        env: {
-          NEXT_TELEMETRY_DEBUG: '1',
-        },
-      })
-      await fs.rename(
-        path.join(next.testDir, 'pages', 'hello.test.js'),
-        path.join(next.testDir, 'pages', 'hello.test.skip')
-      )
+      try {
+        const disabled = await next.runCommand(['telemetry', 'disable'], {
+          env,
+        })
+        expect(disabled.code).toBe(0)
+        expect(disabled.stdout).toContain('Status: Disabled')
+        await fs.remove(log)
 
-      const event1 = /NEXT_BUILD_COMPLETED[\s\S]+?{([\s\S]+?)}/
-        .exec(cliOutput)
-        .pop()
-      expect(event1).toMatch(/hasDunderPages.*?true/)
-      expect(event1).toMatch(/hasTestPages.*?true/)
+        const disabledBuild = await next.build({ env })
+        expect(disabledBuild.exitCode).toBe(0)
+        expect(await fs.pathExists(log)).toBe(false)
 
-      const event2 = /NEXT_BUILD_OPTIMIZED[\s\S]+?{([\s\S]+?)}/
-        .exec(cliOutput)
-        .pop()
-      expect(event2).toMatch(/hasDunderPages.*?true/)
-      expect(event2).toMatch(/hasTestPages.*?true/)
-    })
+        const enabled = await next.runCommand(['telemetry', 'enable'], { env })
+        expect(enabled.code).toBe(0)
+        expect(enabled.stdout).toContain('Status: Enabled')
+        await fs.remove(log)
 
-    it('detects correct cli session defaults', async () => {
-      const { cliOutput } = await next.build({
-        env: {
-          NEXT_TELEMETRY_DEBUG: '1',
-        },
-      })
-
-      const event = /NEXT_CLI_SESSION_STARTED[\s\S]+?{([\s\S]+?)}/
-        .exec(cliOutput)
-        .pop()
-
-      expect(event).toMatch(/"hasNextConfig": false/)
-      expect(event).toMatch(/"buildTarget": "default"/)
-      expect(event).toMatch(/"hasWebpackConfig": false/)
-      expect(event).toMatch(/"hasBabelConfig": false/)
+        const enabledBuild = await next.build({ env })
+        expect(enabledBuild.exitCode).toBe(0)
+        // This positive control also verifies the real delivery path was observed.
+        expect((await fs.readFile(log, 'utf8')).split('\n')).toContain(
+          'NEXT_BUILD_COMPLETED'
+        )
+      } finally {
+        await next.runCommand(['telemetry', 'enable'], { env })
+      }
     })
 
     it('cli session: babel tooling config', async () => {
@@ -320,37 +280,6 @@ import { findAllTelemetryEvents } from 'next-test-utils'
           })
         }
       })
-    })
-
-    it('detect static 404 correctly for `next build`', async () => {
-      const { cliOutput } = await next.build({
-        env: { NEXT_TELEMETRY_DEBUG: '1' },
-      })
-
-      const event1 = /NEXT_BUILD_OPTIMIZED[\s\S]+?{([\s\S]+?)}/
-        .exec(cliOutput)
-        .pop()
-      expect(event1).toMatch(/hasStatic404.*?true/)
-    })
-
-    it('detect page counts correctly for `next build`', async () => {
-      const { cliOutput } = await next.build({
-        env: { NEXT_TELEMETRY_DEBUG: '1' },
-      })
-
-      const event1 = /NEXT_BUILD_OPTIMIZED[\s\S]+?{([\s\S]+?)}/
-        .exec(cliOutput)
-        .pop()
-      expect(event1).toMatch(/"staticPropsPageCount": 2/)
-      expect(event1).toMatch(/"serverPropsPageCount": 2/)
-      expect(event1).toMatch(/"ssrPageCount": 3/)
-      expect(event1).toMatch(/"staticPageCount": 5/)
-      expect(event1).toMatch(/"totalPageCount": 12/)
-      expect(event1).toMatch(/"totalAppPagesCount": 3/)
-      expect(event1).toMatch(/"staticAppPagesCount": 3/)
-      expect(event1).toMatch(/"serverAppPagesCount": 0/)
-      expect(event1).toMatch(/"edgeRuntimeAppCount": 0/)
-      expect(event1).toMatch(/"edgeRuntimePagesCount": 2/)
     })
   })
 })

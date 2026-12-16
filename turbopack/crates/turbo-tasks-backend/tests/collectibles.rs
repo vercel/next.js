@@ -9,10 +9,7 @@ use auto_hash_map::AutoSet;
 use rustc_hash::FxHashSet;
 use tokio::time::sleep;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{
-    CollectiblesSource, ResolvedVc, ValueToString, Vc, emit,
-    unmark_top_level_task_may_leak_eventually_consistent_state,
-};
+use turbo_tasks::{CollectiblesSource, ResolvedVc, ValueToString, Vc, emit};
 use turbo_tasks_testing::{Registration, register, run_once};
 
 static REGISTRATION: Registration = register!();
@@ -20,16 +17,21 @@ static REGISTRATION: Registration = register!();
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_transitive_emitting() {
     run_once(&REGISTRATION, async || {
-        unmark_top_level_task_may_leak_eventually_consistent_state();
-        let result_op = my_transitive_emitting_function(rcstr!(""), rcstr!(""));
-        let result_val = result_op.connect().strongly_consistent().await?;
-        let list = result_op.peek_collectibles::<Box<dyn ValueToString>>();
-        assert_eq!(list.len(), 2);
-        let mut expected = ["123", "42"].into_iter().collect::<FxHashSet<_>>();
-        for collectible in list {
-            assert!(expected.remove(collectible.to_string().await?.as_str()))
+        #[turbo_tasks::function(operation, root)]
+        async fn operation() -> Result<Vc<()>> {
+            let result_op = my_transitive_emitting_function(rcstr!(""), rcstr!(""));
+            let result_val = result_op.read_strongly_consistent().await?;
+            let list = result_op.peek_collectibles::<Box<dyn ValueToString>>();
+            assert_eq!(list.len(), 2);
+            let mut expected = ["123", "42"].into_iter().collect::<FxHashSet<_>>();
+            for collectible in list {
+                assert!(expected.remove(collectible.to_string().await?.as_str()))
+            }
+            assert_eq!(result_val.0, 0);
+            Ok(Vc::cell(()))
         }
-        assert_eq!(result_val.0, 0);
+
+        operation().read_strongly_consistent().await?;
         anyhow::Ok(())
     })
     .await
@@ -39,16 +41,22 @@ async fn test_transitive_emitting() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_transitive_emitting_indirect() {
     run_once(&REGISTRATION, async || {
-        unmark_top_level_task_may_leak_eventually_consistent_state();
-        let result_op = my_transitive_emitting_function(rcstr!(""), rcstr!(""));
-        let collectibles_op = my_transitive_emitting_function_collectibles(rcstr!(""), rcstr!(""));
-        let list = collectibles_op.connect().strongly_consistent().await?;
-        assert_eq!(list.len(), 2);
-        let mut expected = ["123", "42"].into_iter().collect::<FxHashSet<_>>();
-        for collectible in list.iter() {
-            assert!(expected.remove(collectible.to_string().await?.as_str()))
+        #[turbo_tasks::function(operation, root)]
+        async fn operation() -> Result<Vc<()>> {
+            let result_op = my_transitive_emitting_function(rcstr!(""), rcstr!(""));
+            let collectibles_op =
+                my_transitive_emitting_function_collectibles(rcstr!(""), rcstr!(""));
+            let list = collectibles_op.connect().await?;
+            assert_eq!(list.len(), 2);
+            let mut expected = ["123", "42"].into_iter().collect::<FxHashSet<_>>();
+            for collectible in list.iter() {
+                assert!(expected.remove(collectible.to_string().await?.as_str()))
+            }
+            assert_eq!(result_op.connect().await?.0, 0);
+            Ok(Vc::cell(()))
         }
-        assert_eq!(result_op.connect().await?.0, 0);
+
+        operation().read_strongly_consistent().await?;
         anyhow::Ok(())
     })
     .await
@@ -58,16 +66,21 @@ async fn test_transitive_emitting_indirect() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_multi_emitting() {
     run_once(&REGISTRATION, async || {
-        unmark_top_level_task_may_leak_eventually_consistent_state();
-        let result_op = my_multi_emitting_function();
-        let result_val = result_op.connect().strongly_consistent().await?;
-        let list = result_op.peek_collectibles::<Box<dyn ValueToString>>();
-        assert_eq!(list.len(), 2);
-        let mut expected = ["123", "42"].into_iter().collect::<FxHashSet<_>>();
-        for collectible in list {
-            assert!(expected.remove(collectible.to_string().await?.as_str()))
+        #[turbo_tasks::function(operation, root)]
+        async fn operation() -> Result<Vc<()>> {
+            let result_op = my_multi_emitting_function();
+            let result_val = result_op.read_strongly_consistent().await?;
+            let list = result_op.peek_collectibles::<Box<dyn ValueToString>>();
+            assert_eq!(list.len(), 2);
+            let mut expected = ["123", "42"].into_iter().collect::<FxHashSet<_>>();
+            for collectible in list {
+                assert!(expected.remove(collectible.to_string().await?.as_str()))
+            }
+            assert_eq!(result_val.0, 0);
+            Ok(Vc::cell(()))
         }
-        assert_eq!(result_val.0, 0);
+
+        operation().read_strongly_consistent().await?;
         anyhow::Ok(())
     })
     .await
@@ -169,7 +182,8 @@ struct Collectibles(AutoSet<ResolvedVc<Box<dyn ValueToString>>>);
 async fn my_collecting_function() -> Result<Vc<Thing>> {
     let result_op = my_transitive_emitting_function(rcstr!(""), rcstr!(""));
     let result_vc = result_op.connect();
-    result_vc.await?;
+    // Collectibles are only stable after a strongly consistent read of their source.
+    result_op.read_strongly_consistent().await?;
     result_op.drop_collectibles::<Box<dyn ValueToString>>();
     Ok(result_vc)
 }
@@ -206,11 +220,12 @@ async fn my_transitive_emitting_function(key: RcStr, key2: RcStr) -> Result<Vc<T
 }
 
 #[turbo_tasks::function(operation, root)]
-fn my_transitive_emitting_function_collectibles(
+async fn my_transitive_emitting_function_collectibles(
     key: RcStr,
     key2: RcStr,
 ) -> Result<Vc<Collectibles>> {
     let result_op = my_transitive_emitting_function(key, key2);
+    result_op.read_strongly_consistent().await?;
     Ok(Vc::cell(
         result_op.peek_collectibles::<Box<dyn ValueToString>>(),
     ))
@@ -225,7 +240,7 @@ async fn my_transitive_emitting_function_with_child_scope(
     let _ = key3;
     let thing_op = my_transitive_emitting_function(key, key2);
     let thing_vc = thing_op.connect();
-    thing_vc.await?;
+    thing_op.read_strongly_consistent().await?;
     let list = thing_op.peek_collectibles::<Box<dyn ValueToString>>();
     assert_eq!(list.len(), 2);
     Ok(thing_vc)

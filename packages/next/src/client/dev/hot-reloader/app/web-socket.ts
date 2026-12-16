@@ -6,7 +6,10 @@ import {
   type HmrMessageSentToBrowser,
   type TurbopackMessageSentToBrowser,
 } from '../../../../server/dev/hot-reloader-types'
-import { reportInvalidHmrMessage } from '../shared'
+import {
+  reportInitialHmrConnectionFailure,
+  reportInvalidHmrMessage,
+} from '../shared'
 import {
   performFullReload,
   processMessage,
@@ -15,16 +18,15 @@ import {
 import { logQueue } from '../../../../next-devtools/userspace/app/forward-logs'
 import { InvariantError } from '../../../../shared/lib/invariant-error'
 import { WEB_SOCKET_MAX_RECONNECTIONS } from '../../../../lib/constants'
+import { assetPrefix } from './asset-prefix'
 
 let reconnections = 0
+let hasConnected = false
 let reloading = false
 let serverSessionId: number | null = null
 let mostRecentCompilationHash: string | null = null
 
-export function createWebSocket(
-  assetPrefix: string,
-  staticIndicatorState: StaticIndicatorState
-) {
+export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
   if (!self.__next_r) {
     throw new InvariantError(
       `Expected a request ID to be defined for the document via self.__next_r.`
@@ -39,6 +41,16 @@ export function createWebSocket(
       webSocket.send(data)
     }
   }
+  let runtimeErrorStateReporter: ReturnType<
+    typeof import('../runtime-error-state').createRuntimeErrorStateReporter
+  > | null
+  if (process.env.__NEXT_EXPOSE_RUNTIME_ERRORS_TO_HMR) {
+    const { createRuntimeErrorStateReporter } =
+      require('../runtime-error-state') as typeof import('../runtime-error-state')
+    runtimeErrorStateReporter = createRuntimeErrorStateReporter(sendMessage)
+  } else {
+    runtimeErrorStateReporter = null
+  }
 
   const processTurbopackMessage = createProcessTurbopackMessage(sendMessage)
 
@@ -47,16 +59,17 @@ export function createWebSocket(
       webSocket.close()
     }
 
-    const newWebSocket = new window.WebSocket(
-      `${getSocketUrl(assetPrefix)}/_next/hmr?id=${self.__next_r}`
-    )
+    const socketUrl = `${getSocketUrl(assetPrefix)}/_next/hmr?id=${self.__next_r}`
+    const newWebSocket = new window.WebSocket(socketUrl)
 
     newWebSocket.binaryType = 'arraybuffer'
 
     function handleOnline() {
       logQueue.onSocketReady(newWebSocket)
+      runtimeErrorStateReporter?.reportCurrent()
 
       reconnections = 0
+      hasConnected = true
       window.console.log('[HMR] connected')
     }
 
@@ -120,6 +133,10 @@ export function createWebSocket(
       newWebSocket.onclose = null
       newWebSocket.close()
       reconnections++
+
+      if (!hasConnected) {
+        reportInitialHmrConnectionFailure(socketUrl)
+      }
 
       // After WEB_SOCKET_MAX_RECONNECTIONS reconnects we'll want to reload the page as it indicates the dev server is no longer running.
       if (reconnections > WEB_SOCKET_MAX_RECONNECTIONS) {
@@ -190,6 +207,7 @@ export function createProcessTurbopackMessage(
     '@vercel/turbopack-ecmascript-runtime/browser/dev/hmr-client/hmr-client.ts'
   ).then(({ connect }) => {
     connect({
+      initialHmrVersion: self.__nextHmrInitialVersion,
       addMessageListener(cb: (msg: TurbopackMessageSentToBrowser) => void) {
         callback = cb
 

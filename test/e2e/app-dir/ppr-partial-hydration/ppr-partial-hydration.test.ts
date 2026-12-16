@@ -5,17 +5,17 @@
 // no shell + streaming metadata
 
 import { nextTestSetup } from 'e2e-utils'
-import { retry } from 'next-test-utils'
 
+// TODO(deploy-test-completion): Re-enable this suite in deploy mode.
+// the file-patching strategy we use for synchronizing the test doesn't work
+// on deployments
+// @force-gate !deploy
 describe('PPR - partial hydration', () => {
-  const { next, isNextDev, skipped } = nextTestSetup({
+  const { next, isNextDev } = nextTestSetup({
     files: __dirname,
-    // the file-patching strategy we use for synchronizing the test doesn't work
-    // on deployments
-    skipDeployment: true,
   })
 
-  if (isNextDev || skipped) {
+  if (isNextDev) {
     it.skip('only testable in production (non-deployment)', () => {})
     return
   }
@@ -50,51 +50,31 @@ describe('PPR - partial hydration', () => {
         waitUntil: 'commit', // do not wait for "load", we want to inspect the page as it streams in
       })
 
-      // Initially, only the shell should be visible
-      await retry(
-        async () => {
-          // The shell should be hydrated as soon as possible,
-          // without waiting for the dynamic content
-          expect(
-            await browser
-              .elementByCssInstant('#shell-hydrated')
-              .getAttribute('data-is-hydrated')
-          ).toBe('true')
-
-          // The dynamic content hasn't streamed in yet, we should only see the fallback
-          expect(
-            await browser.elementByCssInstant('#dynamic-fallback').text()
-          ).toContain('Loading...')
-        },
-        // This can take a while? It's unclear why... The delay appears pretty
-        // random.
-        /* duration */ 15_000 // ms
+      // Wait for hydration without waiting for the load event. The server
+      // cannot finish the response until we write the marker below.
+      const streaming = { waitUntil: false } as const
+      await browser.waitForElementByCss(
+        '#shell-hydrated[data-is-hydrated="true"]',
+        streaming
       )
+      expect(
+        await browser.elementByCss('#dynamic-fallback', streaming).text()
+      ).toContain('Loading...')
 
-      // Then, the slow content should stream in and hydrate (once
-      // `slowComponentReady` is written)
       await next.patchFile('slowComponentReady', 'marker file', async () => {
-        await retry(
-          async () => {
-            // The shell is already hydrated, this shouldn't change
-            expect(
-              await browser
-                .elementByCssInstant('#shell-hydrated')
-                .getAttribute('data-is-hydrated')
-            ).toBe('true')
-
-            // The dynamic content should be visible and hydrated
-            expect(
-              await browser.elementByCssInstant('#dynamic').text()
-            ).toMatch(/Random value: \d+/)
-            expect(
-              await browser
-                .elementByCssInstant('#dynamic-hydrated')
-                .getAttribute('data-is-hydrated')
-            ).toBe('true')
-          },
-          /* duration */ 10_000 // ms
+        await browser.waitForElementByCss(
+          '#dynamic-hydrated[data-is-hydrated="true"]',
+          streaming
         )
+        expect(
+          await browser.elementByCss('#dynamic', streaming).text()
+        ).toMatch(/Random value: \d+/)
+        // The shell should still be hydrated after the dynamic content arrives.
+        expect(
+          await browser
+            .elementByCss('#shell-hydrated', streaming)
+            .getAttribute('data-is-hydrated')
+        ).toBe('true')
       })
 
       // If the HTML and RSC streams were interleaved correctly, we shouldn't be in quirks mode
@@ -109,22 +89,33 @@ describe('PPR - partial hydration', () => {
       // In particular, RSC script tags should never appear before the initial HTML
       // (which could happen if we e.g. have no static shell and don't wait for it to be rendered before sending them)
       const response = await next.fetch(path)
+      expect(response.status).toBe(200)
+
       let body = ''
-      response.body.on('data', (chunk) => {
-        body += chunk.toString('utf-8')
-      })
-      await retry(() => {
-        expect(response.status).toBe(200)
-        // Ignore the sentinel. For pages with no static shell, it ends up at the front
-        // and messes up the assertion.
-        const trimmed = body.replace('<!-- PPR_BOUNDARY_SENTINEL -->', '')
-        expect(trimmed).toStartWith('<!DOCTYPE html>')
-      })
-      await next.patchFile('slowComponentReady', 'marker file', async () => {
-        await retry(() => {
-          expect(body).toEndWith('</body></html>')
-        })
-      })
+      let checkedPrefix = false
+      for await (const chunk of response.body!) {
+        body += Buffer.from(chunk).toString('utf-8')
+        if (!checkedPrefix) {
+          // The sentinel may be split across chunks, so wait for content that
+          // cannot be part of it. For pages with no static shell it ends up at
+          // the front and messes up the assertion, so strip it.
+          if ('<!-- PPR_BOUNDARY_SENTINEL -->'.startsWith(body)) {
+            continue
+          }
+          const trimmed = body.replace('<!-- PPR_BOUNDARY_SENTINEL -->', '')
+          if (trimmed === '') {
+            continue
+          }
+          expect(trimmed).toStartWith('<!DOCTYPE html>')
+          checkedPrefix = true
+          // Unblock the slow component so the rest of the document streams in.
+          await next.patchFile('slowComponentReady', 'marker file')
+        }
+      }
+      await next.deleteFile('slowComponentReady')
+
+      expect(checkedPrefix).toBe(true)
+      expect(body).toEndWith('</body></html>')
     })
 
     it('should display the shell without JS', async () => {

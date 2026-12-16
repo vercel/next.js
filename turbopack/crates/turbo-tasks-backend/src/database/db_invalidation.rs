@@ -38,7 +38,7 @@ pub enum StartupCacheState {
     NoCache,
     Cached,
     Invalidated {
-        /// A short code passed to [`BackingStorage::invalidate`]. This value is
+        /// A short code passed to `TurboBackingStorage::invalidate`. This value is
         /// application-specific.
         ///
         /// If the value is `None` or doesn't match an expected value, the application should just
@@ -46,8 +46,6 @@ pub enum StartupCacheState {
         /// modified by an external tool.
         ///
         /// See [`invalidation_reasons`] for some common reason codes.
-        ///
-        /// [`BackingStorage::invalidate`]: crate::BackingStorage::invalidate
         reason_code: Option<String>,
     },
 }
@@ -61,6 +59,10 @@ pub mod invalidation_reasons {
     /// Indicates that the user explicitly clicked a button or ran a command that invalidates the
     /// cache.
     pub const USER_REQUEST: &str = concat!(module_path!(), "::USER_REQUEST");
+    /// This invalidation reason is used by [`crate::turbo_backing_storage`] when the database
+    /// could not be opened, e.g. because files were deleted or modified from outside, and was
+    /// deleted and replaced by an empty one.
+    pub const UNREADABLE: &str = concat!(module_path!(), "::UNREADABLE");
 }
 
 /// Atomically create an invalidation marker.
@@ -77,7 +79,7 @@ pub mod invalidation_reasons {
 /// This should be run with the base (non-versioned) path, as that likely aligns closest with user
 /// expectations (e.g. if they're clearing the cache for disk space reasons).
 ///
-/// In most cases, you should prefer a higher-level API like [`crate::BackingStorage::invalidate`]
+/// In most cases, you should prefer a higher-level API like `TurboBackingStorage::invalidate`
 /// to this one.
 pub(crate) fn invalidate_db(base_path: &Path, reason_code: &str) -> anyhow::Result<()> {
     match File::create_new(base_path.join(INVALIDATION_MARKER)) {
@@ -111,7 +113,7 @@ pub(crate) fn invalidate_db(base_path: &Path, reason_code: &str) -> anyhow::Resu
 /// This should be run with the base (non-versioned) path.
 ///
 /// In most cases, you should prefer a higher-level API like
-/// [`crate::KeyValueDatabaseBackingStorage::open_versioned_on_disk`] to this one.
+/// [`TurboBackingStorage::open_versioned_on_disk`](crate::TurboBackingStorage::open_versioned_on_disk) to this one.
 pub(crate) fn check_db_invalidation_and_cleanup(
     base_path: &Path,
 ) -> anyhow::Result<StartupCacheState> {

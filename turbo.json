@@ -1,6 +1,6 @@
 {
   "$schema": "https://turborepo.org/schema.json",
-  "globalEnv": ["CI", "NEXT_CI_RUNNER"],
+  "globalEnv": ["CI", "NEXT_CI_RUNNER", "CARGO_BUILD_WARNINGS"],
   "globalPassThroughEnv": ["RUSTC_WRAPPER", "SCCACHE_*"],
   "tasks": {
     "build": {
@@ -23,12 +23,18 @@
       "inputs": ["$TURBO_DEFAULT$", "dist/**"],
       "outputs": ["packed.tgz"]
     },
-    "typescript": {},
-    "//#typescript": {},
-    "//#get-test-timings": {
-      "inputs": ["run-tests.js"],
-      "outputs": ["test-timings.json"],
-      "env": ["KV_REST_API_URL", "KV_REST_API_TOKEN"]
+    "type-inputs": {
+      "dependsOn": ["^type-inputs"]
+    },
+    "typescript": {
+      "dependsOn": ["^type-inputs"]
+    },
+    "//#typescript": {
+      "dependsOn": [
+        "next#type-inputs",
+        "@next/mcp#type-inputs",
+        "@next/third-parties#type-inputs"
+      ]
     }
   },
   "ui": "tui"

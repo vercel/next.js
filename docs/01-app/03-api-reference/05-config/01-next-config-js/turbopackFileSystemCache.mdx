@@ -2,6 +2,10 @@
 title: Turbopack FileSystem Caching
 nav_title: turbopackFileSystemCache
 description: Learn how to enable and configure FileSystem Caching for Turbopack builds
+related:
+  links:
+    - app/api-reference/config/next-config-js/turbopackGc
+    - app/api-reference/config/next-config-js/turbopackSeedCacheFromWorktree
 ---
 
 ## Usage
@@ -50,6 +54,10 @@ The build cache lives in `.next/cache`. Builds only get faster when that directo
 - **CI providers**: [configure build caching](/docs/app/guides/ci-build-caching) for `.next/cache`.
 
 If your build environment never preserves `.next/cache`, set `turbopackFileSystemCacheForBuild: false` to skip writing a cache that will not be read.
+
+## Git worktrees
+
+Each [git worktree](https://git-scm.com/docs/git-worktree) has its own `.next` directory, so a new worktree normally starts with a cold cache. Enable [`turbopackSeedCacheFromWorktree`](/docs/app/api-reference/config/next-config-js/turbopackSeedCacheFromWorktree) to seed a new worktree's cache from the most recently used cache in another checkout of the same repository.
 
 ## Version History
 

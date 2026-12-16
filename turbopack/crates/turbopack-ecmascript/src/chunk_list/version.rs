@@ -1,6 +1,6 @@
 use anyhow::Result;
 use turbo_rcstr::RcStr;
-use turbo_tasks::{FxIndexMap, ResolvedVc, TraitRef, TryJoinIterExt, Vc};
+use turbo_tasks::{FxIndexMap, OrderedAutoMap, ResolvedVc, TraitRef, TryJoinIterExt, Vc};
 use turbo_tasks_hash::{Xxh3Hash64Hasher, encode_base64};
 use turbopack_core::version::{
     MergeableVersionedContent, Version, VersionedContent, VersionedContentMerger,
@@ -20,14 +20,11 @@ type VersionTraitRef = TraitRef<Box<dyn Version>>;
 pub struct ChunkListVersion {
     pub id: RcStr,
     /// A map from chunk path to its version.
-    #[turbo_tasks(trace_ignore)]
     pub by_path: FxIndexMap<String, VersionTraitRef>,
     /// A map from chunk merger to the version of the merged contents of chunks.
     //
-    // TODO: This trace_ignore is *very* wrong, and could cause problems if/when we add a GC!
-    // Version is also expected not to contain `Vc`/`ResolvedVc`/`OperationVc`, and
-    // `turbopack_core::version::TotalUpdate` assumes it doesn't.
-    #[turbo_tasks(trace_ignore)]
+    // TODO: Remove this exemption after `Version` guarantees `NonLocalValue`.
+    // `turbopack_core::version::TotalUpdate` relies on that guarantee.
     pub by_merger: FxIndexMap<ResolvedVc<Box<dyn VersionedContentMerger>>, VersionTraitRef>,
 }
 
@@ -99,7 +96,7 @@ async fn chunk_list_version_id(
 /// [`VersionedContent`]: turbopack_core::version::VersionedContent
 /// [`MergeableVersionedContent`]: turbopack_core::version::MergeableVersionedContent
 pub async fn compute_chunk_list_version(
-    chunks_contents: &FxIndexMap<String, ResolvedVc<Box<dyn VersionedContent>>>,
+    chunks_contents: &OrderedAutoMap<String, ResolvedVc<Box<dyn VersionedContent>>>,
 ) -> Result<Vc<ChunkListVersion>> {
     let mut by_merger = FxIndexMap::<_, Vec<_>>::default();
     let mut by_path = FxIndexMap::<_, _>::default();

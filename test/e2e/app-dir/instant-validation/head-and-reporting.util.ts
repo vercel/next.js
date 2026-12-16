@@ -2,7 +2,6 @@ import {
   expectNoBuildValidationErrors,
   expectBuildValidationSkipped,
   extractBuildValidationError,
-  getDevCliValidationOutput,
 } from 'e2e-utils/instant-validation'
 import { type InstantValidationCaseContext } from './harness.util'
 
@@ -13,10 +12,9 @@ export function registerHeadAndReportingTests(
 ) {
   const {
     isNextDev,
-    isClientNav,
     navigateTo,
     expectNoDevValidationErrors,
-    getCliOutputSinceMark,
+    getInstantInsight,
     prerender,
   } = ctx
 
@@ -60,7 +58,7 @@ export function registerHeadAndReportingTests(
         const browser = await navigateTo(
           '/suspense-in-root/head/invalid-runtime-viewport-in-static'
         )
-        await expect(browser).toDisplayCollapsedRedbox(`
+        expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
          {
            "cause": [
              {
@@ -118,7 +116,7 @@ export function registerHeadAndReportingTests(
         const browser = await navigateTo(
           '/suspense-in-root/head/invalid-dynamic-viewport-in-runtime'
         )
-        await expect(browser).toDisplayCollapsedRedbox(`
+        expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
          {
            "cause": [
              {
@@ -214,7 +212,7 @@ export function registerHeadAndReportingTests(
           '/suspense-in-root/head/invalid-dynamic-viewport-in-blocking-inside-static'
         )
         // TODO(instant-validation): why aren't we pointing to `await connection()` here?
-        await expect(browser).toDisplayCollapsedRedbox(`
+        expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
          {
            "cause": [
              {
@@ -285,7 +283,7 @@ export function registerHeadAndReportingTests(
         const browser = await navigateTo(
           '/suspense-in-root/static/multi-depth-deferred-fallback/inner'
         )
-        await expect(browser).toDisplayCollapsedRedbox(`
+        expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
            {
              "description": "Next.js could not validate that a segment in your UI has instant navigation.",
              "environmentLabel": "Server",
@@ -296,7 +294,7 @@ export function registerHeadAndReportingTests(
            │ │  ├─ static/
            │ │  │  ├─ multi-depth-deferred-fallback/
            │ │  │  │  ├─ inner/
-           │             └─ page.tsx ← dropped from rendering
+           │             └─ page.tsx ← not reached during validation
            │",
              "stack": [],
            }
@@ -309,14 +307,14 @@ export function registerHeadAndReportingTests(
           .toMatchInlineSnapshot(`
          "Error: Route "/suspense-in-root/static/multi-depth-deferred-fallback/inner": Could not validate that a segment in your UI has instant navigation.
 
-         This segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.
+         Next.js did not reach part of the route during its validation render. The route can still render normally.
 
-         Dropped segment:
+         Affected segment:
            app/suspense-in-root/static/multi-depth-deferred-fallback/inner/page.tsx
 
          Ways to fix this:
-           - [render] Render the dropped segment
-           - [ignore] Set \`export const instant = false\` to opt the dropped segment out of instant-navigation validation
+           - [render] Render the segment
+           - [ignore] Set \`export const instant = false\` in the listed page or layout to skip validation for that segment
 
          Learn more: https://nextjs.org/docs/messages/instant-unrendered-segment
              at ignore-listed frames
@@ -342,7 +340,7 @@ export function registerHeadAndReportingTests(
         const browser = await navigateTo(
           '/suspense-in-root/static/test-firstmod/inter/inner'
         )
-        await expect(browser).toDisplayCollapsedRedbox(`
+        expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
            {
              "description": "Next.js could not validate that a segment in your UI has instant navigation.",
              "environmentLabel": "Server",
@@ -353,7 +351,7 @@ export function registerHeadAndReportingTests(
            │ │  ├─ static/
            │ │  │  ├─ test-firstmod/
            │ │  │  │  ├─ inter/
-           │             └─ layout.tsx ← dropped from rendering
+           │             └─ layout.tsx ← not reached during validation
            │",
              "stack": [],
            }
@@ -366,14 +364,14 @@ export function registerHeadAndReportingTests(
           .toMatchInlineSnapshot(`
          "Error: Route "/suspense-in-root/static/test-firstmod/inter/inner": Could not validate that a segment in your UI has instant navigation.
 
-         This segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.
+         Next.js did not reach part of the route during its validation render. The route can still render normally.
 
-         Dropped segment:
+         Affected segment:
            app/suspense-in-root/static/test-firstmod/inter/layout.tsx
 
          Ways to fix this:
-           - [render] Render the dropped segment
-           - [ignore] Set \`export const instant = false\` to opt the dropped segment out of instant-navigation validation
+           - [render] Render the segment
+           - [ignore] Set \`export const instant = false\` in the listed page or layout to skip validation for that segment
 
          Learn more: https://nextjs.org/docs/messages/instant-unrendered-segment
              at ignore-listed frames
@@ -397,7 +395,7 @@ export function registerHeadAndReportingTests(
         const browser = await navigateTo(
           '/suspense-in-root/static/test-multi-unrendered'
         )
-        await expect(browser).toDisplayCollapsedRedbox(`
+        expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
            {
              "description": "Next.js could not validate that a segment in your UI has instant navigation.",
              "environmentLabel": "Server",
@@ -408,8 +406,8 @@ export function registerHeadAndReportingTests(
            │ │  ├─ static/
            │ │  │  ├─ test-multi-unrendered/
            │ │  │  │  ├─ @sidebar/
-           │ │  │  │  │  └─ page.tsx ← dropped from rendering
-           │          └─ page.tsx ← dropped from rendering
+           │ │  │  │  │  └─ page.tsx ← not reached during validation
+           │          └─ page.tsx ← not reached during validation
            │",
              "stack": [],
            }
@@ -422,15 +420,15 @@ export function registerHeadAndReportingTests(
           .toMatchInlineSnapshot(`
          "Error: Route "/suspense-in-root/static/test-multi-unrendered": Could not validate that a segment in your UI has instant navigation.
 
-         This segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.
+         Next.js did not reach part of the route during its validation render. The route can still render normally.
 
-         Dropped segments:
+         Affected segments:
            app/suspense-in-root/static/test-multi-unrendered/@sidebar/page.tsx
            app/suspense-in-root/static/test-multi-unrendered/page.tsx
 
          Ways to fix this:
-           - [render] Render the dropped segment
-           - [ignore] Set \`export const instant = false\` to opt the dropped segment out of instant-navigation validation
+           - [render] Render the segment
+           - [ignore] Set \`export const instant = false\` in the listed page or layout to skip validation for that segment
 
          Learn more: https://nextjs.org/docs/messages/instant-unrendered-segment
              at ignore-listed frames
@@ -444,6 +442,18 @@ export function registerHeadAndReportingTests(
       }
     })
   })
+}
+
+export function registerValidationOptOutTests(
+  ctx: InstantValidationCaseContext
+) {
+  const {
+    isNextDev,
+    navigateTo,
+    expectNoDevValidationErrors,
+    getInstantInsight,
+    prerender,
+  } = ctx
 
   describe('disabling validation', () => {
     it('in a layout', async () => {
@@ -528,7 +538,7 @@ export function registerHeadAndReportingTests(
         const browser = await navigateTo(
           '/suspense-in-root/disable-validation/disable-build'
         )
-        await expect(browser).toDisplayCollapsedRedbox(`
+        expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
          {
            "cause": [
              {
@@ -561,545 +571,226 @@ export function registerHeadAndReportingTests(
       }
     })
   })
+}
 
-  if (partialPrefetching) {
-    describe('app shell validation', () => {
-      it('valid - session data is allowed in a shell', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo('/shells/valid-session-only')
-          await expectNoDevValidationErrors(browser, await browser.url())
-        } else {
-          const result = await prerender('/shells/(default)/valid-session-only')
-          expectNoBuildValidationErrors(result)
-        }
-      })
+type NonAppShellValidationGroup =
+  | 'all'
+  | 'routes'
+  | 'short-stale-cache'
+  | 'short-expire-cache'
 
-      it('valid - session data is allowed in a shell (with dynamic data)', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo('/shells/valid-session-with-dynamic')
-          await expectNoDevValidationErrors(browser, await browser.url())
-        } else {
-          const result = await prerender(
-            '/shells/(default)/valid-session-with-dynamic'
-          )
-          expectNoBuildValidationErrors(result)
-        }
-      })
+export function registerNonAppShellValidationTests(
+  ctx: InstantValidationCaseContext,
+  group: NonAppShellValidationGroup
+) {
+  const {
+    isNextDev,
+    navigateTo,
+    warmCachesAndNavigateTo,
+    restartDevServerToEnsureColdCaches,
+    expectNoDevValidationErrors,
+    getInstantInsight,
+    prerender,
+  } = ctx
 
-      it('valid - static params guarded by suspense in a shell', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo('/shells/valid-static-with-gsp/123')
-          await expectNoDevValidationErrors(browser, await browser.url())
-        } else {
-          const result = await prerender(
-            '/shells/(default)/valid-static-with-gsp/[slug]'
-          )
-          expectNoBuildValidationErrors(result)
-        }
-      })
+  function registerRoutes() {
+    it('valid - unguarded static params', async () => {
+      if (isNextDev) {
+        const browser = await navigateTo(
+          '/suspense-in-root/non-app-shell/valid-unguarded-static-params/123'
+        )
+        await expectNoDevValidationErrors(browser, await browser.url())
+      } else {
+        const result = await prerender(
+          '/suspense-in-root/non-app-shell/valid-unguarded-static-params/[slug]'
+        )
+        expectNoBuildValidationErrors(result)
+      }
+    })
+    it('valid - unguarded navigation', async () => {
+      if (isNextDev) {
+        const browser = await navigateTo(
+          '/suspense-in-root/non-app-shell/valid-unguarded-navigation'
+        )
+        await expectNoDevValidationErrors(browser, await browser.url())
+      } else {
+        const result = await prerender(
+          '/suspense-in-root/non-app-shell/valid-unguarded-navigation'
+        )
+        expectNoBuildValidationErrors(result)
+      }
+    })
+    it('valid - unguarded prefetch', async () => {
+      if (isNextDev) {
+        const browser = await navigateTo(
+          '/suspense-in-root/non-app-shell/valid-unguarded-prefetch'
+        )
+        await expectNoDevValidationErrors(browser, await browser.url())
+      } else {
+        const result = await prerender(
+          '/suspense-in-root/non-app-shell/valid-unguarded-prefetch'
+        )
+        expectNoBuildValidationErrors(result)
+      }
+    })
+  }
 
-      it('valid - instant = false in a "use cache" layout opts out of static shell validation', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo(
-            '/shells/valid-use-cache-instant-false'
-          )
-          await expectNoDevValidationErrors(browser, await browser.url())
-        } else {
-          const result = await prerender(
-            '/shells/(default)/valid-use-cache-instant-false'
-          )
-          expectNoBuildValidationErrors(result)
-        }
-      })
+  describe('non-app shell validation', () => {
+    if (group === 'all' || group === 'routes') {
+      registerRoutes()
+    }
+    if (group === 'routes') return
 
-      it('invalid - unguarded params in a runtime-prefetchable shell', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo('/shells/invalid-runtime-params/123')
-          await expect(browser).toDisplayCollapsedRedbox(`
-           {
-             "cause": [
-               {
-                 "label": "Caused by: Instant Validation",
-                 "source": "app/shells/(default)/invalid-runtime-params/[slug]/page.tsx (3:33) @ instant
-           > 3 | export const instant: Instant = {
-               |                                 ^",
-                 "stack": [
-                   "instant app/shells/(default)/invalid-runtime-params/[slug]/page.tsx (3:33)",
-                   "Set.forEach <anonymous>",
-                 ],
-               },
-             ],
-             "description": "Next.js encountered URL data outside of Suspense.",
-             "environmentLabel": "Server",
-             "label": "Instant",
-             "source": "app/shells/(default)/invalid-runtime-params/[slug]/page.tsx (28:3) @ LinkData
-           > 28 |   await params
-                |   ^",
-             "stack": [
-               "LinkData app/shells/(default)/invalid-runtime-params/[slug]/page.tsx (28:3)",
-               "Page app/shells/(default)/invalid-runtime-params/[slug]/page.tsx (22:7)",
-             ],
-           }
-          `)
-        } else {
-          const result = await prerender(
-            '/shells/(default)/invalid-runtime-params/[slug]'
-          )
-          // TODO(app-shells): missing fallback params in build validation
-          // It seems like `workUnitStore.fallbackParams` is undefined
-          // during the validation render, which makes us treat these params as static.
-          // In partialPrefetching, static params are also delayed until the runtime stage,
-          // which ultimately makes the validation fail, but also hides the underlying issue.
+    describe('excluded caches', () => {
+      if (group === 'all' || group === 'short-stale-cache') {
+        registerShortStaleCache()
+      }
+      if (group === 'all' || group === 'short-expire-cache') {
+        registerShortExpireCache()
+      }
+    })
 
-          expect(extractBuildValidationError(result.cliOutput))
-            .toMatchInlineSnapshot(`
-             "Error: Route "/shells/invalid-runtime-params/[slug]": Next.js encountered URL data during prerendering or a navigation.
+    function registerShortStaleCache() {
+      describe('valid - unguarded cache with a shorter-than-shell staleTime', () => {
+        // Caches with `stale < MIN_SHELL_STALE` are allowed in static prerenders.
+        // Without Partial Prefetching, we don't use shells, so shell-related properties
+        // do not matter.
+        beforeEach(async () => {
+          await restartDevServerToEnsureColdCaches()
+        })
+        const route =
+          '/suspense-in-root/non-app-shell/valid-unguarded-non-shell-cache'
 
-             \`params\` or \`searchParams\` accessed outside of \`<Suspense>\` may prevent the navigation from being instant, leading to a slower user experience.
-
-             Ways to fix this:
-               - [stream] Provide a placeholder with \`<Suspense fallback={...}>\` around the data access
-               - [block] Set \`export const instant = false\` to allow a blocking route
-
-             Learn more: https://nextjs.org/docs/messages/instant-shell-url-data
-                 at main (<anonymous>)
-                 at body (<anonymous>)
-                 at html (<anonymous>)
-             Build-time instant validation failed for route "/shells/invalid-runtime-params/[slug]".
-             To get a more detailed stack trace and pinpoint the issue, try one of the following:
-               - Start the app in development mode by running \`next dev\`, then open "/shells/invalid-runtime-params/[slug]" in your browser to investigate the error.
-               - Rerun the production build with \`next build --debug-prerender\` to generate better stack traces.
-             Stopping prerender due to instant validation errors."
-            `)
-          expect(result.exitCode).toBe(1)
-        }
-      })
-
-      it('invalid - unguarded search params in a runtime-prefetchable shell', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo(
-            '/shells/invalid-runtime-searchparams?foo=bar'
-          )
-          if (isClientNav) {
-            // TODO(app-shells): redbox is flaky and sometimes doesn't appear even though validation runs.
-            // as a stopgap, we assert on CLI output instead
-            // await expect(browser).toDisplayCollapsedRedbox(`...`)
-            expect(
-              await getDevCliValidationOutput(
-                await browser.url(),
-                getCliOutputSinceMark
-              )
-            ).toMatchInlineSnapshot(`
-               "Error: Route "/shells/invalid-runtime-searchparams": Next.js encountered URL data during prerendering or a navigation.
-
-               \`params\` or \`searchParams\` accessed outside of \`<Suspense>\` may prevent the navigation from being instant, leading to a slower user experience.
-
-               Ways to fix this:
-                 - [stream] Provide a placeholder with \`<Suspense fallback={...}>\` around the data access
-                 - [block] Set \`export const instant = false\` to allow a blocking route
-
-               Learn more: https://nextjs.org/docs/messages/instant-shell-url-data
-                   at LinkData (app/shells/(default)/invalid-runtime-searchparams/page.tsx:27:3)
-                   at Page (app/shells/(default)/invalid-runtime-searchparams/page.tsx:17:7)
-                 25 |   searchParams: Promise<Record<string, string | string[]>>
-                 26 | }) {
-               > 27 |   await searchParams
-                    |   ^
-                 28 |   return <div>Link data - search params</div>
-                 29 | }
-                 30 | {
-                 [cause]: Instant Validation:  
-                     at instant (app/shells/(default)/invalid-runtime-searchparams/page.tsx:3:33)
-                   1 | import { Instant } from 'next'
-                   2 |
-                 > 3 | export const instant: Instant = {
-                     |                                 ^
-                   4 |   level: 'experimental-error',
-                   5 |   unstable_samples: [{ searchParams: {} }],
-                   6 | }
-               }"
-              `)
+        it('with cold caches', async () => {
+          if (isNextDev) {
+            const browser = await navigateTo(route)
+            await expectNoDevValidationErrors(browser, await browser.url())
           } else {
-            await expect(browser).toDisplayCollapsedRedbox(`
+            const result = await prerender(route)
+            expectNoBuildValidationErrors(result)
+          }
+        })
+        if (isNextDev) {
+          it('with warm caches', async () => {
+            const browser = await warmCachesAndNavigateTo(route)
+            await expectNoDevValidationErrors(browser, await browser.url())
+          })
+        }
+      })
+    }
+
+    function registerShortExpireCache() {
+      describe('invalid - unguarded non-prerenderable cache with short expire', () => {
+        // Caches with `expire < MIN_PRERENDERABLE_EXPIRE` are not allowed
+        // in static prerenders.
+
+        // TODO(app-shells): We currently report these caches as runtime data.
+        // The suggested fixes might be confusing, because they don't mention
+        // that increasing `expire` would help.
+
+        beforeEach(async () => {
+          await restartDevServerToEnsureColdCaches()
+        })
+
+        const route =
+          '/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache'
+
+        it('with cold caches', async () => {
+          if (isNextDev) {
+            const browser = await navigateTo(route)
+            expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
              {
                "cause": [
                  {
                    "label": "Caused by: Instant Validation",
-                   "source": "app/shells/(default)/invalid-runtime-searchparams/page.tsx (3:33) @ instant
-             > 3 | export const instant: Instant = {
+                   "source": "app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (4:33) @ instant
+             > 4 | export const instant: Instant = {
                  |                                 ^",
                    "stack": [
-                     "instant app/shells/(default)/invalid-runtime-searchparams/page.tsx (3:33)",
+                     "instant app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (4:33)",
                      "Set.forEach <anonymous>",
                    ],
                  },
                ],
-               "description": "Next.js encountered URL data outside of Suspense.",
+               "description": "Next.js encountered runtime data during a navigation.",
                "environmentLabel": "Server",
                "label": "Instant",
-               "source": "app/shells/(default)/invalid-runtime-searchparams/page.tsx (27:3) @ LinkData
-             > 27 |   await searchParams
-                  |   ^",
+               "source": "app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (22:9) @ SessionContent
+             > 22 |   await nonPrerenderableCache()
+                  |         ^",
                "stack": [
-                 "LinkData app/shells/(default)/invalid-runtime-searchparams/page.tsx (27:3)",
-                 "Page app/shells/(default)/invalid-runtime-searchparams/page.tsx (17:7)",
+                 "SessionContent app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (22:9)",
+                 "Page app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (16:7)",
                ],
              }
             `)
+          } else {
+            const result = await prerender(route)
+            expect(extractBuildValidationError(result.cliOutput))
+              .toMatchInlineSnapshot(`
+             "Error: Route "/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache": Next.js encountered runtime data during prerendering or a navigation.
+
+             \`cookies()\`, \`headers()\`, \`params\`, or \`searchParams\` accessed outside of \`<Suspense>\` prevents the route from being prerendered or the navigation from being instant, leading to a slower user experience.
+
+             Ways to fix this:
+               - [stream] Provide a placeholder with \`<Suspense fallback={...}>\` around the data access
+               - [block] Set \`export const instant = false\` to allow a blocking route
+
+             Learn more: https://nextjs.org/docs/messages/blocking-prerender-runtime
+                 at main (<anonymous>)
+                 at body (<anonymous>)
+                 at html (<anonymous>)
+                 at a (<anonymous>)
+             Build-time instant validation failed for route "/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache".
+             To get a more detailed stack trace and pinpoint the issue, try one of the following:
+               - Start the app in development mode by running \`next dev\`, then open "/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache" in your browser to investigate the error.
+               - Rerun the production build with \`next build --debug-prerender\` to generate better stack traces.
+             Stopping prerender due to instant validation errors."
+            `)
+            expect(result.exitCode).toBe(1)
           }
-        } else {
-          const result = await prerender(
-            '/shells/(default)/invalid-runtime-searchparams'
-          )
-          expect(extractBuildValidationError(result.cliOutput))
-            .toMatchInlineSnapshot(`
-             "Error: Route "/shells/invalid-runtime-searchparams": Next.js encountered URL data during prerendering or a navigation.
+        })
+        if (isNextDev) {
+          it('with warm caches', async () => {
+            const browser = await warmCachesAndNavigateTo(route)
 
-             \`params\` or \`searchParams\` accessed outside of \`<Suspense>\` may prevent the navigation from being instant, leading to a slower user experience.
-
-             Ways to fix this:
-               - [stream] Provide a placeholder with \`<Suspense fallback={...}>\` around the data access
-               - [block] Set \`export const instant = false\` to allow a blocking route
-
-             Learn more: https://nextjs.org/docs/messages/instant-shell-url-data
-                 at main (<anonymous>)
-                 at body (<anonymous>)
-                 at html (<anonymous>)
-             Build-time instant validation failed for route "/shells/invalid-runtime-searchparams".
-             To get a more detailed stack trace and pinpoint the issue, try one of the following:
-               - Start the app in development mode by running \`next dev\`, then open "/shells/invalid-runtime-searchparams" in your browser to investigate the error.
-               - Rerun the production build with \`next build --debug-prerender\` to generate better stack traces.
-             Stopping prerender due to instant validation errors."
+            expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
+             {
+               "cause": [
+                 {
+                   "label": "Caused by: Instant Validation",
+                   "source": "app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (4:33) @ instant
+             > 4 | export const instant: Instant = {
+                 |                                 ^",
+                   "stack": [
+                     "instant app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (4:33)",
+                     "Set.forEach <anonymous>",
+                   ],
+                 },
+               ],
+               "description": "Next.js encountered runtime data during a navigation.",
+               "environmentLabel": "Server",
+               "label": "Instant",
+               "source": "app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (22:9) @ SessionContent
+             > 22 |   await nonPrerenderableCache()
+                  |         ^",
+               "stack": [
+                 "SessionContent app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (22:9)",
+                 "Page app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (16:7)",
+               ],
+             }
             `)
-          expect(result.exitCode).toBe(1)
+          })
         }
       })
+    }
+  })
+}
 
-      it('invalid - unguarded static params in metadata', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo(
-            '/shells/invalid-static-with-gsp-metadata/123'
-          )
-
-          await expect(browser).toDisplayCollapsedRedbox(`
-           {
-             "cause": [
-               {
-                 "label": "Caused by: Instant Validation",
-                 "source": "app/shells/(default)/invalid-static-with-gsp-metadata/[slug]/page.tsx (3:33) @ instant
-           > 3 | export const instant: Instant = {
-               |                                 ^",
-                 "stack": [
-                   "instant app/shells/(default)/invalid-static-with-gsp-metadata/[slug]/page.tsx (3:33)",
-                   "Set.forEach <anonymous>",
-                 ],
-               },
-             ],
-             "description": "Next.js encountered URL data in generateMetadata().",
-             "environmentLabel": "Server",
-             "label": "Blocking Route",
-             "source": "app/shells/(default)/invalid-static-with-gsp-metadata/[slug]/page.tsx (19:3) @ Module.generateMetadata
-           > 19 |   await params
-                |   ^",
-             "stack": [
-               "Module.generateMetadata app/shells/(default)/invalid-static-with-gsp-metadata/[slug]/page.tsx (19:3)",
-             ],
-           }
-          `)
-        } else {
-          const result = await prerender(
-            '/shells/(default)/invalid-static-with-gsp-metadata/[slug]'
-          )
-          // expect(
-          //   extractBuildValidationError(result.cliOutput)
-          // ).toMatchInlineSnapshot(`...`)
-          // expect(result.exitCode).toBe(1)
-
-          // TODO(app-shells): The build errors here with a confusing error before we get to instant validation.
-          // This should be improved.
-          expect(result.cliOutput).toContain(
-            `Route "/shells/invalid-static-with-gsp-metadata/[slug]": Next.js encountered uncached or runtime data in \`generateMetadata()\`.`
-          )
-          expect(result.exitCode).toBe(1)
-        }
-      })
-
-      it('invalid - unguarded static params in a shell', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo(
-            '/shells/invalid-static-with-gsp/123'
-          )
-          await expect(browser).toDisplayCollapsedRedbox(`
-           {
-             "cause": [
-               {
-                 "label": "Caused by: Instant Validation",
-                 "source": "app/shells/(default)/invalid-static-with-gsp/[slug]/page.tsx (3:33) @ instant
-           > 3 | export const instant: Instant = {
-               |                                 ^",
-                 "stack": [
-                   "instant app/shells/(default)/invalid-static-with-gsp/[slug]/page.tsx (3:33)",
-                   "Set.forEach <anonymous>",
-                 ],
-               },
-             ],
-             "description": "Next.js encountered URL data outside of Suspense.",
-             "environmentLabel": "Server",
-             "label": "Instant",
-             "source": "app/shells/(default)/invalid-static-with-gsp/[slug]/page.tsx (31:20) @ LinkData
-           > 31 |   const { slug } = await params
-                |                    ^",
-             "stack": [
-               "LinkData app/shells/(default)/invalid-static-with-gsp/[slug]/page.tsx (31:20)",
-               "Page app/shells/(default)/invalid-static-with-gsp/[slug]/page.tsx (25:7)",
-             ],
-           }
-          `)
-        } else {
-          const result = await prerender(
-            '/shells/(default)/invalid-static-with-gsp/[slug]'
-          )
-          expect(extractBuildValidationError(result.cliOutput))
-            .toMatchInlineSnapshot(`
-             "Error: Route "/shells/invalid-static-with-gsp/[slug]": Next.js encountered URL data during prerendering or a navigation.
-
-             \`params\` or \`searchParams\` accessed outside of \`<Suspense>\` may prevent the navigation from being instant, leading to a slower user experience.
-
-             Ways to fix this:
-               - [stream] Provide a placeholder with \`<Suspense fallback={...}>\` around the data access
-               - [block] Set \`export const instant = false\` to allow a blocking route
-
-             Learn more: https://nextjs.org/docs/messages/instant-shell-url-data
-                 at main (<anonymous>)
-                 at body (<anonymous>)
-                 at html (<anonymous>)
-             Build-time instant validation failed for route "/shells/invalid-static-with-gsp/[slug]".
-             To get a more detailed stack trace and pinpoint the issue, try one of the following:
-               - Start the app in development mode by running \`next dev\`, then open "/shells/invalid-static-with-gsp/[slug]" in your browser to investigate the error.
-               - Rerun the production build with \`next build --debug-prerender\` to generate better stack traces.
-             Stopping prerender due to instant validation errors."
-            `)
-          expect(result.exitCode).toBe(1)
-        }
-      })
-
-      it('invalid - unguarded navigation() in a shell', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo(
-            '/shells/invalid-navigation-without-suspense'
-          )
-          await expect(browser).toDisplayCollapsedRedbox(`
-           {
-             "cause": [
-               {
-                 "label": "Caused by: Instant Validation",
-                 "source": "app/shells/(default)/invalid-navigation-without-suspense/page.tsx (4:33) @ instant
-           > 4 | export const instant: Instant = {
-               |                                 ^",
-                 "stack": [
-                   "instant app/shells/(default)/invalid-navigation-without-suspense/page.tsx (4:33)",
-                   "Set.forEach <anonymous>",
-                 ],
-               },
-             ],
-             "description": "Next.js encountered unstable_navigation() outside of Suspense.",
-             "environmentLabel": "Server",
-             "label": "Instant",
-             "source": "app/shells/(default)/invalid-navigation-without-suspense/page.tsx (23:19) @ NavigationContent
-           > 23 |   await navigation()
-                |                   ^",
-             "stack": [
-               "NavigationContent app/shells/(default)/invalid-navigation-without-suspense/page.tsx (23:19)",
-               "Page app/shells/(default)/invalid-navigation-without-suspense/page.tsx (17:7)",
-             ],
-           }
-          `)
-        } else {
-          const result = await prerender(
-            '/shells/(default)/invalid-navigation-without-suspense'
-          )
-          expect(extractBuildValidationError(result.cliOutput))
-            .toMatchInlineSnapshot(`
-           "Error: Route "/shells/invalid-navigation-without-suspense": Next.js encountered \`unstable_navigation()\` during prerendering or a navigation.
-
-           \`unstable_navigation()\` called outside of \`<Suspense>\` may prevent the navigation from being instant, leading to a slower user experience.
-
-           Ways to fix this:
-             - [stream] Provide a placeholder with \`<Suspense fallback={...}>\` around the data access
-             - [block] Set \`export const instant = false\` to allow a blocking route
-
-           Learn more: https://nextjs.org/docs/messages/instant-shell-url-data
-               at main (<anonymous>)
-               at body (<anonymous>)
-               at html (<anonymous>)
-           Build-time instant validation failed for route "/shells/invalid-navigation-without-suspense".
-           To get a more detailed stack trace and pinpoint the issue, try one of the following:
-             - Start the app in development mode by running \`next dev\`, then open "/shells/invalid-navigation-without-suspense" in your browser to investigate the error.
-             - Rerun the production build with \`next build --debug-prerender\` to generate better stack traces.
-           Stopping prerender due to instant validation errors."
-          `)
-          expect(result.exitCode).toBe(1)
-        }
-      })
-
-      it('valid - navigation() with suspense in a shell', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo(
-            '/shells/valid-navigation-with-suspense'
-          )
-          await expectNoDevValidationErrors(browser, await browser.url())
-        } else {
-          const result = await prerender(
-            '/shells/(default)/valid-navigation-with-suspense'
-          )
-          expectNoBuildValidationErrors(result)
-        }
-      })
-
-      it('invalid - unguarded prefetch() in a shell', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo(
-            '/shells/invalid-prefetch-without-suspense'
-          )
-          await expect(browser).toDisplayCollapsedRedbox(`
-           {
-             "cause": [
-               {
-                 "label": "Caused by: Instant Validation",
-                 "source": "app/shells/(default)/invalid-prefetch-without-suspense/page.tsx (4:33) @ instant
-           > 4 | export const instant: Instant = {
-               |                                 ^",
-                 "stack": [
-                   "instant app/shells/(default)/invalid-prefetch-without-suspense/page.tsx (4:33)",
-                   "Set.forEach <anonymous>",
-                 ],
-               },
-             ],
-             "description": "Next.js encountered URL data outside of Suspense.",
-             "environmentLabel": "Server",
-             "label": "Instant",
-             "source": "app/shells/(default)/invalid-prefetch-without-suspense/page.tsx (23:26) @ PrefetchContent
-           > 23 |   await unstable_prefetch()
-                |                          ^",
-             "stack": [
-               "PrefetchContent app/shells/(default)/invalid-prefetch-without-suspense/page.tsx (23:26)",
-               "Page app/shells/(default)/invalid-prefetch-without-suspense/page.tsx (17:7)",
-             ],
-           }
-          `)
-        } else {
-          const result = await prerender(
-            '/shells/(default)/invalid-prefetch-without-suspense'
-          )
-          expect(extractBuildValidationError(result.cliOutput))
-            .toMatchInlineSnapshot(`
-           "Error: Route "/shells/invalid-prefetch-without-suspense": Next.js encountered URL data during prerendering or a navigation.
-
-           \`params\` or \`searchParams\` accessed outside of \`<Suspense>\` may prevent the navigation from being instant, leading to a slower user experience.
-
-           Ways to fix this:
-             - [stream] Provide a placeholder with \`<Suspense fallback={...}>\` around the data access
-             - [block] Set \`export const instant = false\` to allow a blocking route
-
-           Learn more: https://nextjs.org/docs/messages/instant-shell-url-data
-               at main (<anonymous>)
-               at body (<anonymous>)
-               at html (<anonymous>)
-           Build-time instant validation failed for route "/shells/invalid-prefetch-without-suspense".
-           To get a more detailed stack trace and pinpoint the issue, try one of the following:
-             - Start the app in development mode by running \`next dev\`, then open "/shells/invalid-prefetch-without-suspense" in your browser to investigate the error.
-             - Rerun the production build with \`next build --debug-prerender\` to generate better stack traces.
-           Stopping prerender due to instant validation errors."
-          `)
-          expect(result.exitCode).toBe(1)
-        }
-      })
-
-      it('valid - prefetch() with suspense in a shell', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo(
-            '/shells/valid-prefetch-with-suspense'
-          )
-          await expectNoDevValidationErrors(browser, await browser.url())
-        } else {
-          const result = await prerender(
-            '/shells/(default)/valid-prefetch-with-suspense'
-          )
-          expectNoBuildValidationErrors(result)
-        }
-      })
-
-      it('valid - unguarded root param', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo(
-            '/shells/with-root-param/en/valid-unguarded-root-param'
-          )
-          await expectNoDevValidationErrors(browser, await browser.url())
-        } else {
-          const result = await prerender(
-            '/shells/with-root-param/[lang]/valid-unguarded-root-param'
-          )
-          expectNoBuildValidationErrors(result)
-        }
-      })
-
-      it('valid - unguarded root param accessed via params prop', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo(
-            '/shells/with-root-param/en/valid-unguarded-root-param-via-params'
-          )
-          await expectNoDevValidationErrors(browser, await browser.url())
-        } else {
-          const result = await prerender(
-            '/shells/with-root-param/[lang]/valid-unguarded-root-param-via-params'
-          )
-          expectNoBuildValidationErrors(result)
-        }
-      })
-    })
-  } else {
-    describe('non-app shell validation', () => {
-      it('valid - unguarded static params', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo(
-            '/suspense-in-root/non-app-shell/valid-unguarded-static-params/123'
-          )
-          await expectNoDevValidationErrors(browser, await browser.url())
-        } else {
-          const result = await prerender(
-            '/suspense-in-root/non-app-shell/valid-unguarded-static-params/[slug]'
-          )
-          expectNoBuildValidationErrors(result)
-        }
-      })
-      it('valid - unguarded navigation', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo(
-            '/suspense-in-root/non-app-shell/valid-unguarded-navigation'
-          )
-          await expectNoDevValidationErrors(browser, await browser.url())
-        } else {
-          const result = await prerender(
-            '/suspense-in-root/non-app-shell/valid-unguarded-navigation'
-          )
-          expectNoBuildValidationErrors(result)
-        }
-      })
-      it('valid - unguarded prefetch', async () => {
-        if (isNextDev) {
-          const browser = await navigateTo(
-            '/suspense-in-root/non-app-shell/valid-unguarded-prefetch'
-          )
-          await expectNoDevValidationErrors(browser, await browser.url())
-        } else {
-          const result = await prerender(
-            '/suspense-in-root/non-app-shell/valid-unguarded-prefetch'
-          )
-          expectNoBuildValidationErrors(result)
-        }
-      })
-    })
-  }
+export function registerBlockingAwaitReportingTests(
+  ctx: InstantValidationCaseContext
+) {
+  const { isNextDev, navigateTo, getInstantInsight, prerender } = ctx
 
   describe('validation failures point to the first blocking await', () => {
     it('multiple dynamic awaits in sequence', async () => {
@@ -1107,7 +798,7 @@ export function registerHeadAndReportingTests(
         const browser = await navigateTo(
           '/suspense-in-root/blocking-attribution/dynamic-then-dynamic'
         )
-        await expect(browser).toDisplayCollapsedRedbox(`
+        expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
          {
            "cause": [
              {
@@ -1168,7 +859,7 @@ export function registerHeadAndReportingTests(
           '/suspense-in-root/blocking-attribution/runtime-then-runtime'
         )
         if (partialPrefetching) {
-          await expect(browser).toDisplayCollapsedRedbox(`
+          expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
            {
              "cause": [
                {
@@ -1195,7 +886,7 @@ export function registerHeadAndReportingTests(
            }
           `)
         } else {
-          await expect(browser).toDisplayCollapsedRedbox(`
+          expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
            {
              "cause": [
                {
@@ -1283,7 +974,7 @@ export function registerHeadAndReportingTests(
         const browser = await navigateTo(
           '/suspense-in-root/blocking-attribution/session-then-dynamic'
         )
-        await expect(browser).toDisplayCollapsedRedbox(`
+        expect(await getInstantInsight(browser)).toMatchInlineSnapshot(`
          {
            "cause": [
              {
