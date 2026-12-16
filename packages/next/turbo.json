@@ -24,7 +24,7 @@
     },
     "build": {
       "dependsOn": ["build:code", "build:docs"],
-      "inputs": [],
+      "inputs": ["taskfile-release.js"],
       "outputs": []
     }
   }
