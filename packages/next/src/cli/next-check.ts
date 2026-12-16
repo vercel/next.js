@@ -132,8 +132,11 @@ const BROWSER_DOC = `${DOCS}/guides/ai-agents/index.md`
 const INSTANT_DOC = `${DOCS}/guides/testing/playwright.md`
 const CACHE_DOC = `${DOCS}/api-reference/directives/use-cache.md`
 
-const BUILD_REMINDER =
-  'Run next build once before you finish, after your last change: only a build compiles for production, type-checks and prerenders every route, and some behavior, such as link prefetching, only runs in production (check it with next start). Until then stay on next dev: next check for errors, a browser for interactions, instant() for navigations. Do not build after each change or check, or to test interactions.'
+const BUILD_DOC = `${DOCS}/api-reference/cli/next.md`
+
+// What works on next dev and what only a build shows. The same list, with
+// the reason for each line, is in the CLI docs under next check.
+const BUILD_REMINDER = `Stay on next dev while you work: next check for errors and how a route renders, a browser for interactions and layout, a second request for what "use cache" caches, instant() for navigations. Run next build once before you finish, after your last change, for what only a build shows: the project-wide type check, every route prerendered, and production-only behavior such as link prefetching (next start). Do not build after each change or check. See ${BUILD_DOC}`
 
 /**
  * `next check [routes...]`: requests the given routes from the dev server,

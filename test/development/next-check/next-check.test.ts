@@ -59,6 +59,10 @@ describe('next check', () => {
     expect(result.cliOutput).toContain(
       'Run next build once before you finish, after your last change'
     )
+    // The docs page with what works in development and what needs a build.
+    expect(result.cliOutput).toContain(
+      'See node_modules/next/dist/docs/app/api-reference/cli/next.md'
+    )
   })
 
   it('after a clean check, lists the routes it left out and what to do next', async () => {
