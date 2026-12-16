@@ -1309,6 +1309,18 @@ export async function handleAction({
           throw new Error('Invariant: Unknown request type.')
         }
 
+        // Hydrated SSR <form> submissions include React's hidden $ACTION_*
+        // transport fields in FormData, whereas client navigations omit them
+        // and MPA decodeAction() strips them. Normalize FormData arguments
+        // here so fetch actions receive consistent entries and cache keys.
+        for (let i = 0; i < boundActionArguments.length; i++) {
+          if (boundActionArguments[i] instanceof FormData) {
+            boundActionArguments[i] = stripActionFieldsFromFormData(
+              boundActionArguments[i] as FormData
+            )
+          }
+        }
+
         // actions.js
         // app/page.js
         //   action worker1
@@ -1634,6 +1646,31 @@ function getActionModIdOrError(
 const $ACTION_ = '$ACTION_'
 const $ACTION_REF_ = '$ACTION_REF_'
 const $ACTION_ID_ = '$ACTION_ID_'
+
+/**
+ * Strips React's internal `$ACTION_*` transport fields from a `FormData`
+ * argument, matching `decodeAction()` behavior on MPA submissions.
+ */
+export function stripActionFieldsFromFormData(formData: FormData): FormData {
+  let hasActionField = false
+  for (const key of formData.keys()) {
+    if (key.startsWith($ACTION_)) {
+      hasActionField = true
+      break
+    }
+  }
+  if (!hasActionField) {
+    return formData
+  }
+
+  const cleaned = new FormData()
+  for (const [key, value] of formData) {
+    if (!key.startsWith($ACTION_)) {
+      cleaned.append(key, value)
+    }
+  }
+  return cleaned
+}
 
 /**
  * This function mirrors logic inside React's decodeAction and should be kept in sync with that.
