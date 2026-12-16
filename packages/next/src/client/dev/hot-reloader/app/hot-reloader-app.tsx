@@ -584,6 +584,7 @@ export function processMessage(
         requestId: message.requestId,
         errorState,
         url: window.location.href,
+        loaded: document.readyState === 'complete',
       }
       sendMessage(JSON.stringify(response))
       return

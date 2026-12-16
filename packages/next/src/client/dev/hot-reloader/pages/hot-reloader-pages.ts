@@ -438,6 +438,7 @@ function processMessage(message: HmrMessageSentToBrowser) {
         requestId: message.requestId,
         errorState,
         url: window.location.href,
+        loaded: document.readyState === 'complete',
       }
       sendMessage(JSON.stringify(response))
       break

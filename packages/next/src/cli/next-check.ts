@@ -50,6 +50,8 @@ type ErrorsOutput = {
   browserConnected?: boolean
   validation?: Record<string, DevValidationStatus>
   sessionErrors?: FormattedErrorsOutput['sessionErrors']
+  /** Pages whose document has finished loading. Absent on older dev servers. */
+  loadedPages?: string[]
 }
 
 type CheckError = {
@@ -480,24 +482,37 @@ async function checkInBrowser(
 
   const errors: RouteResult['errors'] = []
   let connected = false
+  let loaded = false
   let previous = ''
   let unchanged = 0
   const deadline = Date.now() + BROWSER_TIMEOUT_MS
   try {
-    // The page reports to the dev server after it has loaded, and nothing
-    // says when it is done: read until the findings stop changing.
-    while (Date.now() < deadline && unchanged < 3) {
+    // The page says when its document has finished loading: the HTML stream
+    // has ended, so every Suspense boundary has its content. Hydration and
+    // its errors follow, and nothing says when they are done: from then on,
+    // read until the findings stop changing. A dev server that does not
+    // report the load is read a little longer.
+    let settledReads = 3
+    while (Date.now() < deadline && unchanged < settledReads) {
       await new Promise((resolve) => setTimeout(resolve, 300))
       const state = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
       connected ||= state.browserConnected === true
       if (!connected) continue
+      if (state.loadedPages !== undefined) {
+        settledReads = 2
+        loaded ||= state.loadedPages.some(
+          (url) => url.split(/[?#]/)[0] === pathname
+        )
+      }
+      // Still streaming: keep what was found so far, but it is not settled.
+      const streaming = state.loadedPages !== undefined && !loaded
       const session = (state.sessionErrors ?? []).filter(
         (e) => e.url.split(/[?#]/)[0] === pathname
       )
       const current =
         JSON.stringify(session) +
         (existsSync(logFile) ? statSync(logFile).size : 0)
-      unchanged = current === previous ? unchanged + 1 : 0
+      unchanged = current === previous && !streaming ? unchanged + 1 : 0
       previous = current
       errors.length = 0
       for (const { buildError, runtimeErrors } of session) {
@@ -880,7 +895,7 @@ function printResult(result: CheckResult, command: string) {
   )
   if (result.browser === 'checked') {
     console.log(
-      'Each route was also loaded in a headless browser. When a change cannot affect the browser (server-only code, data, config), add --no-browser: it is faster and still reports server errors and validation.'
+      'Each route was also loaded in a headless browser, for hydration and client errors. When you are not checking browser behavior or looking for errors in the browser, add --no-browser: it is faster and still reports server errors and validation.'
     )
   }
   if (result.browser === 'not found') {

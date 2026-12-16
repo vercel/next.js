@@ -66,7 +66,14 @@ interface GetErrorsOutput extends FormattedErrorsOutput {
   buildErrors: FormattedBuildError[]
   serverErrors: FormattedServerError[]
   validation?: Record<string, DevValidationStatus>
+  /**
+   * The connected pages whose document has finished loading, as path, search
+   * and hash. Absent when no page reported it.
+   */
+  loadedPages?: string[]
 }
+
+type PageErrorState = { errorState: OverlayState | null; loaded?: boolean }
 
 async function getBuildErrors(
   getCompilationErrors: () => Promise<unknown[]>
@@ -157,7 +164,7 @@ export function registerGetErrorsTool(
       try {
         const browserConnected = getActiveConnectionCount() > 0
         const notes: string[] = []
-        const [buildErrors, routesErrorState] = await Promise.all([
+        const [buildErrors, pages] = await Promise.all([
           getBuildErrors(getCompilationErrors).catch((error: unknown) => {
             // Still report the other errors.
             notes.push(
@@ -179,10 +186,11 @@ export function registerGetErrorsTool(
                     error instanceof Error ? error.message : formatValue(error)
                   } Errors from their dev overlay are not included.`
                 )
-                return new Map<string, OverlayState>()
+                return NO_PAGES
               })
-            : new Map<string, OverlayState>(),
+            : NO_PAGES,
         ])
+        const { routesErrorState, loadedPages } = pages
 
         const { configErrors, sessionErrors } = await formatErrors(
           routesErrorState,
@@ -197,6 +205,7 @@ export function registerGetErrorsTool(
           buildErrors,
           serverErrors: getServerErrors(),
           sessionErrors,
+          ...(loadedPages && { loadedPages }),
           ...(validationRequestIds && {
             validation: Object.fromEntries(
               validationRequestIds.flatMap((id) => {
@@ -235,9 +244,12 @@ async function getRoutesErrorState(
   sendHmrMessage: (message: HmrMessageSentToBrowser) => void,
   getActiveConnectionCount: () => number,
   notes: string[]
-): Promise<Map<string, OverlayState>> {
+): Promise<{
+  routesErrorState: Map<string, OverlayState>
+  loadedPages?: string[]
+}> {
   const { responses, expectedCount } =
-    await createBrowserRequest<OverlayState | null>(
+    await createBrowserRequest<PageErrorState>(
       HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_CURRENT_ERROR_STATE,
       sendHmrMessage,
       getActiveConnectionCount,
@@ -254,12 +266,33 @@ async function getRoutesErrorState(
   // The error state for each route
   // key is the route path, value is the error state
   const routesErrorState = new Map<string, OverlayState>()
+  let loadedPages: string[] | undefined
   for (const response of responses) {
-    if (response.data) {
-      routesErrorState.set(response.url, response.data)
+    const { errorState, loaded } = response.data
+    if (errorState) {
+      routesErrorState.set(response.url, errorState)
+    }
+    // A page of an older client does not say.
+    if (loaded !== undefined) {
+      loadedPages ??= []
+      if (loaded) loadedPages.push(displayUrl(response.url))
     }
   }
-  return routesErrorState
+  return { routesErrorState, loadedPages }
+}
+
+const NO_PAGES: Awaited<ReturnType<typeof getRoutesErrorState>> = {
+  routesErrorState: new Map(),
+}
+
+/** The same form as a session error's `url`. */
+function displayUrl(url: string): string {
+  try {
+    const { pathname, search, hash } = new URL(url)
+    return pathname + search + hash
+  } catch {
+    return url
+  }
 }
 
 // Browser will first receive an HMR message from server to send back its error state.
@@ -268,11 +301,12 @@ async function getRoutesErrorState(
 export function handleErrorStateResponse(
   requestId: string,
   errorState: OverlayState | null,
-  url: string | undefined
+  url: string | undefined,
+  loaded?: boolean
 ) {
-  handleBrowserPageResponse<OverlayState | null>(
+  handleBrowserPageResponse<PageErrorState>(
     requestId,
-    errorState,
+    { errorState, loaded },
     url || ''
   )
 }

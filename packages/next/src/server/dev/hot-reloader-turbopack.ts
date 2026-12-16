@@ -2072,7 +2072,8 @@ export async function createHotReloaderTurbopack(
               handleErrorStateResponse(
                 parsedData.requestId,
                 parsedData.errorState,
-                parsedData.url
+                parsedData.url,
+                parsedData.loaded
               )
               break
             }
