@@ -1018,7 +1018,11 @@ async fn emit_browser_page_operation(
                 Vc::<CssChunkType>::default().to_resolved().await?,
                 css_config,
             )
-            .nested_async_availability(true);
+            .async_chunking_mode(
+                options
+                    .async_chunking_mode
+                    .unwrap_or(AsyncChunkingMode::Nested),
+            );
     }
     let chunking_context = builder.build();
 
