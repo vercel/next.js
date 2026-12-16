@@ -71,8 +71,8 @@ function shouldProcessFetchConfigForWorkUnit(
     case 'request':
       return Boolean(
         process.env.NODE_ENV === 'development' &&
-        process.env.__NEXT_CACHE_COMPONENTS &&
-        workUnitStore.stagedRendering
+          process.env.__NEXT_CACHE_COMPONENTS &&
+          workUnitStore.stagedRendering
       )
     case 'prerender-runtime':
     case 'validation-client':
@@ -662,7 +662,7 @@ export function createPatchedFetcher(
 
         let autoNoCache = Boolean(
           (hasUnCacheableHeader || isUnCacheableMethod) &&
-          revalidateStore?.revalidate === 0
+            revalidateStore?.revalidate === 0
         )
 
         let isImplicitBuildTimeCache = false
