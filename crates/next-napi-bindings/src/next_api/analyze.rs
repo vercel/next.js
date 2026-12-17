@@ -13,12 +13,15 @@ use next_api::{
 };
 use serde::Serialize;
 use turbo_rcstr::rcstr;
-use turbo_tasks::{Effects, FxIndexSet, ReadRef, ResolvedVc, TryJoinIterExt, ValueToStringRef, Vc};
+use turbo_tasks::{
+    Effects, FxIndexSet, ReadRef, ResolvedVc, TryJoinIterExt, ValueDefault, ValueToStringRef, Vc,
+};
 use turbo_tasks_fs::{File, FileContent, FileSystemPath};
 use turbopack_core::{
     asset::AssetContent,
     issue::PlainIssue,
     module::Module,
+    module_graph::ModuleGraphs,
     output::{OutputAsset, OutputAssets},
     virtual_output::VirtualOutputAsset,
 };
@@ -49,11 +52,9 @@ pub async fn write_analyze_data_with_issues_operation(
     let (_analyze_data, issues, effects) = strongly_consistent_catch_collectables(
         analyze_data_op,
         &filter,
-        Some(
-            project
-                .project()
-                .whole_app_module_graphs_for_import_traces(),
-        ),
+        project
+            .project()
+            .whole_app_module_graphs_for_import_traces(),
     )
     .await?;
 
@@ -69,7 +70,7 @@ async fn write_analyze_data_with_issues_operation_inner(
 
     project
         .project()
-        .emit_all_output_assets(analyze_data_op, None)
+        .emit_all_output_assets(analyze_data_op, ModuleGraphs::value_default())
         .as_side_effect()
         .await?;
 

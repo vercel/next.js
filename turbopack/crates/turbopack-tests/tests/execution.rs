@@ -13,8 +13,8 @@ use serde::Deserialize;
 use tracing_subscriber::{Registry, layer::SubscriberExt, util::SubscriberInitExt};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    Completion, Effects, NonLocalValue, OperationVc, ReadRef, ResolvedVc, TurboTasks, Vc,
-    debug::ValueDebugFormat, read_strongly_consistent_and_apply_effects,
+    Completion, Effects, NonLocalValue, OperationVc, ReadRef, ResolvedVc, TurboTasks, ValueDefault,
+    Vc, debug::ValueDebugFormat, read_strongly_consistent_and_apply_effects,
     resolve_strongly_consistent_and_take_and_apply_effects, take_effects,
 };
 use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
@@ -286,7 +286,7 @@ async fn run(resource: PathBuf, snapshot_mode: IssueSnapshotMode) -> Result<JsRe
             // Only the severities are checked, so the issues need no import traces.
             let issues = run_result_op
                 .peek_issues()
-                .get_plain_issues(&IssueFilter::everything(), None)
+                .get_plain_issues(&IssueFilter::everything(), ModuleGraphs::value_default())
                 .await?;
             if !issues.iter().any(|issue| {
                 matches!(
@@ -1060,11 +1060,10 @@ async fn snapshot_issues(
     run_result_op: OperationVc<RunTestResult>,
 ) -> Result<()> {
     let PreparedTest { path, .. } = &*prepared_test.await?;
-    let module_graphs = run_result_op
-        .read_strongly_consistent()
-        .await
-        .ok()
-        .map(|result| *result.module_graphs);
+    let module_graphs = match run_result_op.read_strongly_consistent().await {
+        Ok(result) => *result.module_graphs,
+        Err(_) => ModuleGraphs::value_default(),
+    };
 
     let plain_issues = run_result_op
         .peek_issues()

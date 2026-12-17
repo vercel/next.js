@@ -12,8 +12,8 @@ use serde_json::json;
 use smallvec::{SmallVec, smallvec};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    Effects, OperationVc, ResolvedVc, TurboTasks, Vc, read_strongly_consistent_and_apply_effects,
-    take_effects, turbofmt,
+    Effects, OperationVc, ResolvedVc, TurboTasks, ValueDefault, Vc,
+    read_strongly_consistent_and_apply_effects, take_effects, turbofmt,
 };
 use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
 use turbo_tasks_env::DotenvProcessEnv;
@@ -48,7 +48,7 @@ use turbopack_core::{
     issue::{CollectibleIssuesExt, IssueFilter, IssueSeverity},
     module::Module,
     module_graph::{
-        GraphEntries, ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
+        GraphEntries, ModuleGraph, ModuleGraphOptions, ModuleGraphs, SingleModuleGraph,
         binding_usage_info::compute_binding_usage_info,
         chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
     },
@@ -306,7 +306,7 @@ async fn run(resource: PathBuf) -> Result<()> {
 
             let plain_issues = out_op
                 .peek_issues()
-                .get_plain_issues(&IssueFilter::everything(), None)
+                .get_plain_issues(&IssueFilter::everything(), ModuleGraphs::value_default())
                 .await?;
 
             snapshot_issues(plain_issues, out_vc.join("issues")?, &REPO_ROOT)

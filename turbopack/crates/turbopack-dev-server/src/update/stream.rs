@@ -8,7 +8,8 @@ use tokio_stream::wrappers::ReceiverStream;
 use tracing::Instrument;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    NonLocalValue, OperationVc, PrettyPrintError, ReadRef, ResolvedVc, TransientInstance, Vc,
+    NonLocalValue, OperationVc, PrettyPrintError, ReadRef, ResolvedVc, TransientInstance,
+    ValueDefault, Vc,
 };
 use turbo_tasks_fs::{FileSystem, FileSystemPath};
 use turbopack_core::{
@@ -16,6 +17,7 @@ use turbopack_core::{
         CollectibleIssuesExt, Issue, IssueFilter, IssueSeverity, IssueStage, PlainIssue,
         StyledString,
     },
+    module_graph::ModuleGraphs,
     server_fs::ServerFileSystem,
     version::{
         NotFoundVersion, PartialUpdate, TotalUpdate, Update, Version, VersionState,
@@ -83,7 +85,7 @@ async fn peek_issues<T: Send>(source: OperationVc<T>) -> Result<Vec<ReadRef<Plai
     let captured = source.peek_issues();
 
     captured
-        .get_plain_issues(&IssueFilter::everything(), None)
+        .get_plain_issues(&IssueFilter::everything(), ModuleGraphs::value_default())
         .await
 }
 
@@ -146,7 +148,7 @@ async fn get_update_stream_item_operation(
                         }
                         .cell(),
                     ),
-                    None,
+                    ModuleGraphs::value_default(),
                 )
                 .await?,
             );
