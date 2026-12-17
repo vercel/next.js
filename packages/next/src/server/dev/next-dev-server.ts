@@ -1,3 +1,5 @@
+import { NEXT_REQUEST_ID_HEADER } from '../../client/components/app-router-headers'
+import { getValidatedDevRequestId } from '../lib/dev-request-id'
 import type { FindComponentsResult, NodeRequestHandler } from '../next-server'
 import type { LoadComponentsReturnType } from '../load-components'
 import type { Options as ServerOptions } from '../next-server'
@@ -918,6 +920,14 @@ export default class DevServer extends Server {
       })
 
     if (result) {
+      // A request for the pattern itself (e.g. /blog/[slug]) is how
+      // next check discovers static paths. Finish updating the manifest
+      // before it reads it. Real paths keep stale-while-revalidate.
+      if (
+        urlPathname === pathname &&
+        getValidatedDevRequestId(requestHeaders[NEXT_REQUEST_ID_HEADER])
+      )
+        return (await nextInvoke) ?? result
       return result
     }
     return nextInvoke as NonNullable<typeof result>

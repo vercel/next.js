@@ -1,17 +1,16 @@
 import path from 'path'
+import os from 'os'
 import {
   closeSync,
   existsSync,
   fstatSync,
-  mkdtempSync,
   openSync,
   readFileSync,
   readSync,
   readdirSync,
-  rmSync,
   statSync,
 } from 'fs'
-import os from 'os'
+import { launchBrowser } from './next-check-browser'
 import { randomBytes } from 'node:crypto'
 import { spawn, type ChildProcess } from 'child_process'
 import { NEXT_REQUEST_ID_HEADER } from '../client/components/app-router-headers'
@@ -131,11 +130,10 @@ const ROUTE_TIMEOUT_MS = 60_000
 // Nine seconds at most, read often: the wait ends on a signal, not on a fixed time.
 const SETTLE_INTERVAL_MS = 250
 const SETTLE_READS = 36
-const STATIC_PARAMS_TIMEOUT_MS = 10_000
 const BROWSER_TIMEOUT_MS = 20_000
-// Pages loaded in the browser at the same time: a route that waits on data
+// Routes checked at the same time: a route that waits on data
 // then costs the wait once per group, not once per route.
-const BROWSER_PAGES = 4
+const MAX_CONCURRENCY = 4
 
 const NOT_CHECKED_SHOWN = 8
 
@@ -187,6 +185,7 @@ export async function nextCheck(
   for (
     const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS;
     !devServerUrl && Date.now() < deadline;
+
   ) {
     await new Promise((resolve) => setTimeout(resolve, 50))
     devServerUrl = await findDevServer(projectDir)
@@ -234,6 +233,27 @@ export async function nextCheck(
     )
   }
   process.exit(result.ok ? 0 : 1)
+}
+
+// Keep compilation and browser memory bounded even for --all.
+async function inBatches<T>(
+  items: T[],
+  visit: (item: T, index: number) => Promise<void>,
+  key?: (item: T) => string | undefined
+) {
+  for (let i = 0; i < items.length; ) {
+    const batch: Promise<void>[] = []
+    const keys = new Set<string>()
+    while (i < items.length && batch.length < MAX_CONCURRENCY) {
+      const id = key?.(items[i])
+      if (key && batch.length && (!id || keys.has(id))) break
+      if (id) keys.add(id)
+      batch.push(visit(items[i], i))
+      i++
+      if (key && !id) break
+    }
+    await Promise.all(batch)
+  }
 }
 
 async function checkRoutes(
@@ -291,10 +311,13 @@ async function checkRoutes(
   // How each of those requests answered: a failure there is why a route has
   // no path to check, which is not the same as a route without static params.
   const discovery = new Map<string, number | undefined>()
-  for (const route of dynamicRoutes) {
-    discovery.set(route, (await request(route))?.status)
-  }
-  const staticPaths = await readStaticPaths(
+  await inBatches(dynamicRoutes, async (route) => {
+    discovery.set(
+      route,
+      (await request(route, randomBytes(4).toString('hex')))?.status
+    )
+  })
+  const staticPaths = readStaticPaths(
     path.join(distDir, PRERENDER_MANIFEST),
     dynamicRoutes
   )
@@ -305,7 +328,9 @@ async function checkRoutes(
     (
       (dynamicRoutes.length > 0
         ? await settledErrors(devServerUrl)
-        : await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
+        : await callTool<ErrorsOutput>(devServerUrl, 'get_errors', {
+            scope: 'server',
+          })
       ).serverErrors ?? []
     ).map(errorKey)
   )
@@ -316,165 +341,153 @@ async function checkRoutes(
     started: number
     requestId: string
   }[] = []
-  for (const route of routes) {
-    const pathname = route.includes('[') ? staticPaths.get(route) : route
-    if (pathname === undefined) {
-      results.push({
-        route,
-        status: null,
-        // Requested as its pattern, a healthy page can fail on a made-up
-        // param, so this is said and not counted as the route's error.
-        skipped:
-          (discovery.get(route) ?? 0) >= 500
-            ? `requesting it to find its generateStaticParams paths answered ${discovery.get(route)}, so there is no path to check. Pass a path: next check /blog/hello`
-            : 'no generateStaticParams. Pass a path: next check /blog/hello',
-        errors: [],
-      })
-      continue
-    }
-    // One at a time, so the errors of one request are not attributed to another.
-    const started = Date.now()
-    const requestId = randomBytes(4).toString('hex')
-    let requested = pathname
-    let response = await request(requested, requestId)
-    // `trailingSlash` redirects a path to the same page with or without its
-    // final slash: that is still this route, so it is followed.
-    if (response?.location) {
-      const to = new URL(response.location, devServerUrl)
-      if (
-        to.origin === devServerUrl.origin &&
-        pathnameOf(to.pathname) === pathnameOf(basePath + pathname)
-      ) {
-        requested = (to.pathname.slice(basePath.length) || '/') + to.search
-        response = await request(requested, requestId)
+  // A rewritten path may not name the route that logs its error. Run
+  // unknown paths and repeated patterns alone for the timestamp fallback.
+  const known = new Set(appRoutes)
+  const patterns = appRoutes.filter((route) => route.includes('['))
+  await inBatches(
+    routes,
+    async (route, index) => {
+      const pathname = route.includes('[') ? staticPaths.get(route) : route
+      if (pathname === undefined) {
+        results[index] = {
+          route,
+          status: null,
+          // Requested as its pattern, a healthy page can fail on a made-up
+          // param, so this is said and not counted as the route's error.
+          skipped:
+            (discovery.get(route) ?? 0) >= 500
+              ? `requesting it to find its generateStaticParams paths answered ${discovery.get(route)}, so there is no path to check. Pass a path: next check /blog/hello`
+              : 'no generateStaticParams. Pass a path: next check /blog/hello',
+          errors: [],
+        }
+        return
       }
+      const started = Date.now()
+      const requestId = randomBytes(4).toString('hex')
+      let requested = pathname
+      let response = await request(requested, requestId)
+      // `trailingSlash` redirects a path to the same page with or without its
+      // final slash: that is still this route, so it is followed.
+      if (response?.location) {
+        const to = new URL(response.location, devServerUrl)
+        if (
+          to.origin === devServerUrl.origin &&
+          pathnameOf(to.pathname) === pathnameOf(basePath + pathname)
+        ) {
+          requested = (to.pathname.slice(basePath.length) || '/') + to.search
+          response = await request(requested, requestId)
+        }
+      }
+      const result: RouteResult = {
+        route,
+        status: response?.status ?? null,
+        errors: [],
+      }
+      if (requested !== route) result.path = requested
+      // A route that never finished sending is not a page that rendered.
+      if (response && !response.complete) {
+        result.errors.push({
+          name: 'Error',
+          message: `The response did not finish: the route was still sending after ${ROUTE_TIMEOUT_MS / 1000} s, or the connection closed.`,
+        })
+      }
+      // A redirect answers without rendering the route: say where it went
+      // instead of reporting a page nobody looked at as passed.
+      if (response?.location) result.redirect = response.location
+      else if (response?.document) documents.add(result)
+      // A 404 for a path no route of the app serves is a mistyped path, not a
+      // page that rendered. A route that answers 404 itself is its own result.
+      if (
+        response?.status === 404 &&
+        // A route handler's own 404 is its answer, not the not-found page.
+        response.document &&
+        !appRoutes.some(
+          (appRoute) =>
+            appRoute === pathnameOf(pathname) ||
+            matchesPattern(appRoute, pathname)
+        )
+      ) {
+        result.errors.push({
+          name: 'Error',
+          message: 'The app has no page at this path.',
+        })
+      }
+      results[index] = result
+      requests.push({ result, started, requestId })
+    },
+    (route) => {
+      const pathname = pathnameOf(route)
+      return known.has(pathname)
+        ? pathname
+        : patterns.find((pattern) => matchesPattern(pattern, pathname))
     }
-    const result: RouteResult = {
-      route,
-      status: response?.status ?? null,
-      errors: [],
-    }
-    if (requested !== route) result.path = requested
-    // A route that never finished sending is not a page that rendered.
-    if (response && !response.complete) {
-      result.errors.push({
-        name: 'Error',
-        message: `The response did not finish: the route was still sending after ${ROUTE_TIMEOUT_MS / 1000} s, or the connection closed.`,
-      })
-    }
-    // A redirect answers without rendering the route: say where it went
-    // instead of reporting a page nobody looked at as passed.
-    if (response?.location) result.redirect = response.location
-    else if (response?.document) documents.add(result)
-    // A 404 for a path no route of the app serves is a mistyped path, not a
-    // page that rendered. A route that answers 404 itself is its own result.
-    if (
-      response?.status === 404 &&
-      // A route handler's own 404 is its answer, not the not-found page.
-      response.document &&
-      !appRoutes.some(
-        (appRoute) =>
-          appRoute === pathnameOf(pathname) ||
-          matchesPattern(appRoute, pathname)
-      )
-    ) {
-      result.errors.push({
-        name: 'Error',
-        message: 'The app has no page at this path.',
-      })
-    }
-    results.push(result)
-    requests.push({ result, started, requestId })
-  }
+  )
 
+  requests.sort((a, b) => a.started - b.started)
   const validationRequestIds = requests.map(({ requestId }) => requestId)
   let browserFindings = 0
   let browserMs = 0
-  if (browser) {
-    // After the server's own findings have settled, so that what a page load
-    // adds is the browser's.
-    await settledErrors(devServerUrl, validationRequestIds)
-    const browserStarted = Date.now()
-    const browserPath = browser
-    const logFile = path.join(distDir, 'logs', 'next-development.log')
-    // A redirect would load another page under this route's name.
-    const pages = results.filter(
-      (result) =>
-        result.skipped === undefined &&
-        result.status !== null &&
-        result.redirect === undefined &&
-        documents.has(result)
-    )
-    const load = (group: RouteResult[]) =>
-      checkInBrowser(
-        browserPath,
-        devServerUrl,
-        group.map((result) => basePath + (result.path ?? result.route)),
-        logFile
-      )
-    const assign = (
-      result: RouteResult,
-      found: Pick<RouteResult, 'errors' | 'warnings'>
-    ) => {
-      browserFindings += found.errors.length + (found.warnings?.length ?? 0)
-      // What the request itself found, such as a path no route serves or a
-      // response that never finished, is not something the overlay repeats.
-      const known = new Set(found.errors.map((e) => e.message))
-      Object.assign(result, {
-        ...found,
-        errors: [
-          ...result.errors.filter((e) => !known.has(e.message)),
-          ...found.errors,
-        ],
-      })
-    }
-    // A page's findings are matched by its pathname, so two paths of one
-    // pathname, such as the same page with two queries, never load together.
-    const pageOf = (result: RouteResult) =>
-      pathnameOf(result.path ?? result.route)
-    const groups: RouteResult[][] = []
-    for (const page of pages) {
-      const last = groups[groups.length - 1]
-      if (
-        last &&
-        last.length < BROWSER_PAGES &&
-        !last.some((other) => pageOf(other) === pageOf(page))
-      ) {
-        last.push(page)
-      } else {
-        groups.push([page])
-      }
-    }
-    for (const group of groups) {
-      const found = group.length > 1 ? await load(group) : undefined
-      // The dev server's log does not say which page a console warning came
-      // from, and an older dev server does not say which page has loaded:
-      // then the pages are loaded one at a time.
-      if (found === undefined || found.warnings.length > 0 || !found.perPage) {
-        for (const result of group) {
-          const single = await load([result])
-          assign(result, {
-            errors: single.errors[0],
-            warnings: [...single.warnings, ...single.notLoaded[0]],
-          })
-        }
-      } else {
-        group.forEach((result, index) =>
-          assign(result, {
-            errors: found.errors[index],
-            warnings: found.notLoaded[index],
-          })
+  const pages = results.filter((result) => documents.has(result))
+  const browserStarted = Date.now()
+  // Chromium can start while validation runs. Only navigate once the
+  // server has reported the original requests' findings.
+  const chromium = browser && pages.length ? launchBrowser(browser) : null
+  let errors: ErrorsOutput
+  try {
+    errors = await settledErrors(devServerUrl, validationRequestIds)
+    if (chromium) {
+      const logFile = path.join(distDir, 'logs', 'next-development.log')
+      for (let i = 0; i < pages.length; i += MAX_CONCURRENCY) {
+        const group = pages.slice(i, i + MAX_CONCURRENCY)
+        const findings = await checkInBrowser(
+          chromium,
+          devServerUrl,
+          group.map((result) => basePath + (result.path ?? result.route)),
+          logFile
+        ).catch((error: Error) =>
+          group.map(() => ({
+            errors: [
+              {
+                name: 'Error',
+                message:
+                  'The page did not load in the browser. ' + error.message,
+              },
+            ],
+            warnings: [],
+          }))
         )
+        for (const [index, result] of group.entries()) {
+          const found = findings[index]
+          browserFindings += found.errors.length + found.warnings.length
+          result.errors.push(...found.errors)
+          result.warnings = found.warnings
+        }
       }
     }
-    browserMs = Date.now() - browserStarted
+  } finally {
+    await chromium?.close()
   }
-
-  const errors = await settledErrors(
-    devServerUrl,
-    validationRequestIds,
-    !browser
-  )
+  if (chromium) {
+    browserMs = Date.now() - browserStarted
+    // The browser's quiet window already allowed late server errors to
+    // arrive. Take one last snapshot, keeping errors evicted by page loads.
+    const after = await callTool<ErrorsOutput>(devServerUrl, 'get_errors', {
+      scope: 'server',
+      validationRequestIds,
+    })
+    const seen = new Set(errors.serverErrors?.map(errorKey))
+    errors = {
+      ...after,
+      validation: { ...errors.validation, ...after.validation },
+      serverErrors: [
+        ...(errors.serverErrors ?? []),
+        ...(after.serverErrors ?? []).filter(
+          (error) => !seen.has(errorKey(error))
+        ),
+      ],
+    }
+  }
   for (const { result, requestId } of requests) {
     if (
       result.redirect === undefined &&
@@ -497,8 +510,8 @@ async function checkRoutes(
   }
   // The errors that name their request first: an error that does not is then
   // matched against what its route's requests already hold.
-  const ofRequest = (error: ServerError) =>
-    requests.some((r) => r.requestId === error.requestId)
+  const byId = new Map(requests.map((r) => [r.requestId, r.result]))
+  const ofRequest = (error: ServerError) => byId.has(error.requestId ?? '')
   const serverErrors = [...(errors.serverErrors ?? [])].sort(
     (a, b) => Number(ofRequest(b)) - Number(ofRequest(a))
   )
@@ -516,6 +529,11 @@ async function checkRoutes(
     // Several checked paths can be paths of one dynamic route: the error
     // then belongs to the one that already reported it, or to the request
     // that was being served when it was recorded.
+    const direct = byId.get(error.requestId ?? '')
+    if (direct) {
+      add(direct.errors, entry)
+      continue
+    }
     const recorded = Date.parse(error.timestamp)
     const ofRoute = requests.filter((r) => {
       // A path given with a query or a final slash: the error carries the
@@ -530,7 +548,6 @@ async function checkRoutes(
       )
     })
     const owner =
-      requests.find((r) => r.requestId === error.requestId)?.result ??
       (
         ofRoute.find((r) =>
           r.result.errors.some((e) => e.message === error.message)
@@ -570,7 +587,7 @@ async function checkRoutes(
       if (
         entry.route &&
         // The not-found page is no route of the app.
-        appRoutes.includes(entry.route) &&
+        known.has(entry.route) &&
         entry.route !== pathname &&
         !matchesPattern(entry.route, pathname)
       )
@@ -653,163 +670,118 @@ const errorKey = (error: ServerError) =>
  */
 async function settledErrors(
   devServerUrl: URL,
-  validationRequestIds?: string[],
-  waitForValidation = true
+  validationRequestIds: string[] = []
 ): Promise<ErrorsOutput> {
-  const args = validationRequestIds?.length ? { validationRequestIds } : {}
-  let errors = await callTool<ErrorsOutput>(devServerUrl, 'get_errors', args)
-  for (let i = 0; i < SETTLE_READS; i++) {
+  const read = (scope: 'server' | 'validation') =>
+    callTool<ErrorsOutput>(devServerUrl, 'get_errors', {
+      scope,
+      validationRequestIds,
+    })
+  const deadline = Date.now() + SETTLE_READS * SETTLE_INTERVAL_MS
+  let errors = await read('server')
+  let stable = 0
+  while (Date.now() < deadline) {
+    const { validation } = errors
+    const status = validationRequestIds.map((id) => validation?.[id])
+    if (status.includes('pending')) {
+      // No browser round trips, source mapping or compilation error
+      // collection until the validation worker has finished.
+      do {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        const progress = await read('validation')
+        if (!Object.values(progress.validation ?? {}).includes('pending')) break
+      } while (Date.now() < deadline)
+      errors = await read('server')
+      stable = 0
+      continue
+    }
+    if (status.length && status.every((value) => value !== undefined)) break
+    if (stable >= 2) break
+    // Some requests (including Pages Router) have no validation signal.
     await new Promise((resolve) => setTimeout(resolve, SETTLE_INTERVAL_MS))
-    const next = await callTool<ErrorsOutput>(devServerUrl, 'get_errors', args)
+    const next = await read('server')
     const latest = next.serverErrors?.at(-1)
     const previous = errors.serverErrors?.at(-1)
-    const settled =
-      (!waitForValidation ||
-        !Object.values(next.validation ?? {}).includes('pending')) &&
+    stable =
       (next.serverErrors ?? []).length === (errors.serverErrors ?? []).length &&
-      (!latest ||
-        (previous !== undefined && errorKey(latest) === errorKey(previous)))
+      (!latest || (previous && errorKey(latest) === errorKey(previous)))
+        ? stable + 1
+        : 0
     errors = next
-    const completed =
-      waitForValidation &&
-      validationRequestIds !== undefined &&
-      validationRequestIds.length > 0 &&
-      validationRequestIds.every((id) => {
-        const status = next.validation?.[id]
-        return status !== undefined && status !== 'pending'
-      })
-    if (settled && (completed || i > 0)) break
   }
   return errors
 }
 
-/**
- * Loads the paths in headless browsers, at the same time, and returns what
- * only a browser shows: for each path the errors of the dev overlay
- * (hydration, client errors), and the console warnings the dev server logged
- * while they loaded. `perPage` is false when the dev server did not say which
- * page had loaded, so several pages could not be told apart.
- */
+// Each context gets a unique fragment shared by its overlay and forwarded
+// console messages. Even two queries on the same page can load together.
 async function checkInBrowser(
-  browser: string,
+  browser: ReturnType<typeof launchBrowser>,
   devServerUrl: URL,
   pathnames: string[],
   logFile: string
-): Promise<{
-  errors: RouteResult['errors'][]
-  warnings: string[]
-  /** For each path, what to say when it had not finished loading in time. */
-  notLoaded: string[][]
-  perPage: boolean
-}> {
-  const logOffset = existsSync(logFile) ? statSync(logFile).size : 0
-  let stopping = false
+) {
+  let offset = existsSync(logFile) ? statSync(logFile).size : 0
   const pages = pathnames.map((pathname) => {
-    const profile = mkdtempSync(path.join(os.tmpdir(), 'next-check-'))
-    // The dev server may have other tabs open on the same path, such as the
-    // developer's own. A fragment never reaches the server and tells this
-    // page's reports from theirs.
-    const marker = `#next-check-${randomBytes(4).toString('hex')}`
-    const child = spawn(
-      browser,
-      [
-        // Not `--headless=new`: a headless shell only knows this form.
-        '--headless',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--disable-gpu',
-        // A throwaway profile: never ask the OS keychain for a password store.
-        '--use-mock-keychain',
-        '--password-store=basic',
-        `--user-data-dir=${profile}`,
-        // Chromium's sandbox does not start in most containers and CI runners,
-        // which is why Playwright launches without it too. The only pages
-        // loaded are the project's own, from its dev server.
-        ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
-        new URL(pathname, devServerUrl).href.split('#')[0] + marker,
-      ],
-      { stdio: ['ignore', 'ignore', 'pipe'] }
-    )
-    const state = {
+    const id = randomBytes(4).toString('hex')
+    const marker = '#next-check-' + id
+    const url = new URL(pathname, devServerUrl)
+    url.hash = marker
+    return {
+      id,
       marker,
-      profile,
-      child,
-      exited: new Promise((resolve) => {
-        child.once('exit', resolve)
-        // A browser that could not be started never exits.
-        child.once('error', resolve)
-      }),
-      // Kept to say why the browser did not start. Reading also drains the pipe.
-      output: '',
-      // The browser went away before it was asked to.
-      died: false,
-      errors: [] as RouteResult['errors'],
+      url,
+      connected: false,
       loaded: false,
       previous: '',
-      unchanged: 0,
+      quietSince: 0,
+      errors: [] as CheckError[],
+      warnings: new Set<string>(),
     }
-    child.stderr?.on('data', (chunk) => {
-      state.output = (state.output + chunk).slice(-2000)
-    })
-    child.once('error', (error) => {
-      state.output = error.message
-      state.died = true
-    })
-    child.once('exit', () => {
-      if (!stopping) state.died = true
-    })
-    return state
   })
-
-  // An error or a signal ends the process without the `finally` below.
-  const stopBrowsers = () => {
-    for (const page of pages) {
-      page.child.kill()
+  const byId = new Map(pages.map((page) => [page.id, page]))
+  function collectWarnings() {
+    if (!existsSync(logFile) || statSync(logFile).size === offset) return
+    const text = readFrom(logFile, offset)
+    const complete = text.slice(0, text.lastIndexOf('\n') + 1)
+    offset += Buffer.byteLength(complete)
+    for (const line of complete.split('\n')) {
+      if (!line) continue
       try {
-        rmSync(page.profile, { recursive: true, force: true })
+        const row = JSON.parse(line)
+        const page = byId.get(row.checkId)
+        if (page && row.source === 'Browser' && row.level === 'WARN') {
+          page.warnings.add(String(row.message))
+          page.quietSince = Date.now()
+        }
       } catch {}
     }
   }
-  process.once('exit', stopBrowsers)
-
-  let connected = false
-  let perPage = true
-  let reportsLoad = false
   const deadline = Date.now() + BROWSER_TIMEOUT_MS
+  const closePages = await Promise.all(
+    pages.map((page) => browser.open(page.url.href))
+  )
   try {
-    // A page says when its document has finished loading: the HTML stream
-    // has ended, so every Suspense boundary has its content. Hydration and
-    // its errors follow, and nothing says when they are done: from then on,
-    // read until the findings stop changing. A dev server that does not
-    // report the load is read a little longer.
-    let settledReads = 3
-    while (
-      Date.now() < deadline &&
-      pages.some((page) => page.unchanged < settledReads)
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 300))
+    // The document being ready doesn't mean hydration has finished. Keep
+    // observing each page for 600 ms after its last change. Activity in
+    // unrelated tabs or in the server log must not restart this window.
+    while (Date.now() < deadline) {
+      if (browser.failure) throw browser.failure
+      await new Promise((resolve) => setTimeout(resolve, 150))
       const state = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
-      connected ||= state.browserConnected === true
-      if (!connected) continue
-      if (state.loadedPages !== undefined) {
-        settledReads = 2
-        reportsLoad = true
-      } else if (pages.length > 1) {
-        perPage = false
-        break
-      }
-      const logSize = existsSync(logFile) ? statSync(logFile).size : 0
+      collectWarnings()
       for (const page of pages) {
+        page.connected ||= state.browserConnected === true
+        const loadedBefore = page.loaded
         page.loaded ||=
           state.loadedPages?.some((url) => url.endsWith(page.marker)) ?? false
-        // Still streaming: keep what was found so far, but it is not settled.
-        const streaming = state.loadedPages !== undefined && !page.loaded
         const session = (state.sessionErrors ?? []).filter((e) =>
           e.url.endsWith(page.marker)
         )
-        const current = JSON.stringify(session) + logSize
-        page.unchanged =
-          current === page.previous && !streaming ? page.unchanged + 1 : 0
+        const current = JSON.stringify(session)
+        if (!loadedBefore || current !== page.previous || !page.quietSince) {
+          page.quietSince = Date.now()
+        }
+        if (current === page.previous) continue
         page.previous = current
         page.errors = []
         for (const { buildError, runtimeErrors } of session) {
@@ -830,62 +802,30 @@ async function checkInBrowser(
           }
         }
       }
+      if (
+        pages.every(
+          (page) => page.loaded && Date.now() - page.quietSince >= 600
+        )
+      )
+        break
     }
   } finally {
-    stopping = true
-    process.off('exit', stopBrowsers)
-    await Promise.all(
-      pages.map(async (page) => {
-        page.child.kill()
-        await page.exited
-        try {
-          // Chromium subprocesses can still write to the profile after the
-          // main process exits.
-          rmSync(page.profile, { recursive: true, force: true, maxRetries: 5 })
-        } catch (error) {
-          // Preserve the browser findings if profile cleanup still fails.
-          console.warn(
-            `Could not remove the temporary Chromium profile: ${String(error)}`
-          )
-        }
-      })
-    )
+    await Promise.all(closePages.map((close) => close()))
   }
-
-  const errors = pages.map((page) => {
-    // No page connected, or this page's browser went away before its page
-    // loaded.
-    if (connected && (page.loaded || !page.died)) return page.errors
-    const reason = page.output.trim().split('\n').pop()
-    return [
-      {
+  collectWarnings()
+  return pages.map(({ loaded, connected, errors, warnings }) => {
+    if (!loaded && connected) {
+      warnings.add(
+        `The page was still loading in the browser after ${BROWSER_TIMEOUT_MS / 1000} s, so its browser errors may be incomplete.`
+      )
+    } else if (!loaded) {
+      errors.push({
         name: 'Error',
-        message: `The page did not load in the browser.${reason ? ` ${reason}` : ''}`,
-      },
-    ]
-  })
-
-  const warnings = new Set<string>()
-  if (connected && existsSync(logFile)) {
-    // The offset is in bytes, so it is cut before the text is decoded.
-    for (const line of readFrom(logFile, logOffset).split('\n')) {
-      try {
-        const row = JSON.parse(line)
-        if (row.source === 'Browser' && row.level === 'WARN') {
-          warnings.add(String(row.message))
-        }
-      } catch {}
+        message: `The page did not load in the browser after ${BROWSER_TIMEOUT_MS / 1000} s.`,
+      })
     }
-  }
-  // A page still streaming at the time limit was not seen whole.
-  const notLoaded = pages.map((page) =>
-    connected && reportsLoad && !page.loaded && !page.died
-      ? [
-          `The page was still loading in the browser after ${BROWSER_TIMEOUT_MS / 1000} s, so its browser errors may be incomplete.`,
-        ]
-      : []
-  )
-  return { errors, warnings: [...warnings], notLoaded, perPage }
+    return { errors, warnings: [...warnings] }
+  })
 }
 
 /**
@@ -893,25 +833,26 @@ async function checkInBrowser(
  * project's Playwright, or an installed Chrome.
  */
 function findBrowser(projectDir: string): string | undefined {
-  const candidates: (string | undefined)[] = [process.env.CHROME_PATH]
+  const configured = process.env.CHROME_PATH
+  if (configured && existsSync(configured)) return configured
   for (const name of ['playwright-core', 'playwright', '@playwright/test']) {
     try {
-      candidates.push(
-        require(
-          require.resolve(name, { paths: [projectDir] })
-        ).chromium.executablePath()
-      )
+      const executable = require(
+        require.resolve(name, { paths: [projectDir] })
+      ).chromium.executablePath()
+      if (executable && existsSync(executable)) return executable
     } catch {}
   }
-  candidates.push(
-    ...playwrightBrowsers(),
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+  return (
+    playwrightBrowser() ??
+    [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/usr/bin/google-chrome',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    ].find((file) => existsSync(file))
   )
-  return candidates.find((file) => file && existsSync(file))
 }
 
 const BROWSER_EXECUTABLES = new Set(
@@ -929,7 +870,7 @@ const BROWSER_EXECUTABLES = new Set(
  * browser before a headless shell. Read from Playwright's browser folder, so
  * it does not depend on the version of Playwright the project has.
  */
-function playwrightBrowsers(): string[] {
+function playwrightBrowser(): string | undefined {
   const home = os.homedir()
   const folders = [
     process.env.PLAYWRIGHT_BROWSERS_PATH,
@@ -959,7 +900,6 @@ function playwrightBrowsers(): string[] {
     return undefined
   }
   const revision = (name: string) => Number(name.split('-').pop()) || 0
-  const found: string[] = []
   for (const folder of folders) {
     if (!folder) continue
     let names: string[]
@@ -973,61 +913,41 @@ function playwrightBrowsers(): string[] {
         .filter((n) => n.startsWith(prefix))
         .sort((x, y) => revision(y) - revision(x))) {
         const executable = executableIn(path.join(folder, name), 5)
-        if (executable) found.push(executable)
+        if (executable) return executable
       }
     }
   }
-  return found
 }
 
 /**
  * The first `generateStaticParams` (or `getStaticPaths`) path of each dynamic
- * route, from the manifest the dev server writes them to. A route without
- * one never appears there, so this waits for the others and then gives up.
+ * route. Discovery requests wait for the dev server's manifest update,
+ * including when the route generates no paths.
  */
-async function readStaticPaths(
-  prerenderManifestPath: string,
-  dynamicRoutes: string[]
-): Promise<Map<string, string>> {
+function readStaticPaths(file: string, routes: string[]): Map<string, string> {
   const found = new Map<string, string>()
-  const deadline = Date.now() + STATIC_PARAMS_TIMEOUT_MS
-  let unchanged = 0
-  while (found.size < dynamicRoutes.length && Date.now() < deadline) {
-    const size = found.size
-    try {
-      const manifest: {
-        routes: Record<string, unknown>
-        dynamicRoutes: Record<string, { routeRegex: string }>
-      } = JSON.parse(readFileSync(prerenderManifestPath, 'utf8'))
-      for (const route of dynamicRoutes) {
-        const entry = manifest.dynamicRoutes[route]
-        if (!entry || found.has(route)) continue
-        const matcher = new RegExp(entry.routeRegex)
-        // A catch-all also matches the paths of a more specific route,
-        // which is the one that serves them.
-        const others = Object.entries(manifest.dynamicRoutes)
-          .filter(
-            ([other]) =>
-              other !== route &&
-              !other.includes('[...') &&
-              route.includes('[...')
-          )
-          .map(([, { routeRegex }]) => new RegExp(routeRegex))
-        const pathname = Object.keys(manifest.routes).find(
-          (p) =>
-            !p.includes('[') &&
-            matcher.test(p) &&
-            !others.some((other) => other.test(p))
-        )
-        if (pathname) found.set(route, pathname)
-      }
-    } catch {}
-    // Routes without static params are the common case: stop soon after the
-    // last one that had them turned up.
-    unchanged = found.size === size ? unchanged + 1 : 0
-    if (unchanged >= 12) break
-    await new Promise((resolve) => setTimeout(resolve, 250))
-  }
+  if (!routes.length) return found
+  try {
+    const manifest: {
+      routes: Record<string, unknown>
+      dynamicRoutes: Record<string, { routeRegex: string }>
+    } = JSON.parse(readFileSync(file, 'utf8'))
+    const paths = Object.keys(manifest.routes).filter((p) => !p.includes('['))
+    const specific = Object.entries(manifest.dynamicRoutes)
+      .filter(([route]) => !route.includes('[...'))
+      .map(([, entry]) => new RegExp(entry.routeRegex))
+    for (const route of routes) {
+      const entry = manifest.dynamicRoutes[route]
+      if (!entry) continue
+      const matcher = new RegExp(entry.routeRegex)
+      const pathname = paths.find(
+        (p) =>
+          matcher.test(p) &&
+          (!route.includes('[...') || !specific.some((re) => re.test(p)))
+      )
+      if (pathname) found.set(route, pathname)
+    }
+  } catch {}
   return found
 }
 

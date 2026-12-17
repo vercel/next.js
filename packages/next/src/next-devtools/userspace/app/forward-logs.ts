@@ -74,6 +74,8 @@ const flushBufferedEntries = (socket: WebSocket) => {
 
   const payload = JSON.stringify({
     event: 'browser-logs',
+    // Only forward the opaque marker, never arbitrary fragments.
+    checkId: /^#next-check-([0-9a-f]{8})$/.exec(window.location.hash)?.[1],
     entries: serializeEntries(logQueue.entries),
     router: logQueue.router,
     // needed for source mapping, we just assign the sourceType from the last error for the whole batch
