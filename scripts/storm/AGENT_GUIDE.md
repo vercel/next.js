@@ -4,12 +4,28 @@ This repository includes [Storm](https://storm.playground-vercel.tools/) (`storm
 
 ## Prerequisites and Fallback
 
-- Install `storm` via `bin` (`bin install storm`) so `storm` is on `PATH`, and authenticate with `vercel login` using an account with access to the configured Storm project (`storm.config.mts`).
-- Verify `storm` availability and credentials once per session before using Storm:
+Storm is distributed through Vercel's internal binary manager, `bin` ([bin.vercel.tools](https://bin.vercel.tools)). For Vercel team members setting up Storm locally:
 
-```sh
-command -v storm >/dev/null && storm doctor
-```
+1. Authenticate with `vercel login` using an account with access to the Storm project configured in `storm.config.mts`.
+2. If you don't have `bin` installed yet, run:
+
+   ```sh
+   pnpx @vercel/setup-bin
+   ```
+
+   This installs `bin` and `binx` into `~/.bin-manager/bin` (ensure `~/.bin-manager/bin` is on your `PATH`).
+
+3. Install `storm` via `bin` so `storm` is on `PATH`:
+
+   ```sh
+   bin install storm
+   ```
+
+4. Verify `storm` availability and credentials once per session before using Storm:
+
+   ```sh
+   command -v storm >/dev/null && storm doctor
+   ```
 
 - **Fallback:** If `storm` is not installed or `storm doctor` fails (for example, external contributors or environments without Vercel team access), do not attempt interactive logins or fail the task—fall back to the standard local build and test commands in the root `AGENTS.md` (`pnpm --filter=next dev`, `pnpm build-all`, `pnpm test-dev-turbo`, etc.).
 
