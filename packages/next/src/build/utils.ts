@@ -196,13 +196,8 @@ export const filterAndSortList = (
 ) => {
   let pages: string[]
   if (routeType === 'app') {
-    // filter out static app route of /favicon.ico and /_global-error
-    pages = list.filter((e) => {
-      if (e === '/favicon.ico') return false
-      // Hide static /_global-error from build output
-      if (e === '/_global-error') return false
-      return true
-    })
+    // Hide the built-in static /_global-error route from build output
+    pages = list.filter((e) => e !== '/_global-error')
   } else {
     // filter built-in pages
     pages = list

@@ -15,7 +15,11 @@ describe('production - app dir - build output', () => {
   it('should only log app routes', async () => {
     expect(output).toContain('Route (app)')
     expect(output).not.toContain('Route (pages)')
-    expect(output).not.toContain('/favicon.ico')
+  })
+
+  it('should list metadata icon routes including /favicon.ico', async () => {
+    expect(output).toMatch(/^[┌├└] ○ \/favicon\.ico(\s|$)/m)
+    expect(output).toMatch(/^[┌├└] ○ \/icon\.png(\s|$)/m)
   })
 
   it('should always log version first then the rest jobs', async () => {
