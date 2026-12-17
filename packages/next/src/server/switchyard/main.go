@@ -837,7 +837,9 @@ func cutUpload(body *requestBody, node *nodeResponse, r *http.Request) func() {
 			}
 			if socket, ok := r.Context().Value(clientSocketKey{}).(*clientSocket); ok {
 				node.cutUpload.Store(true)
-				socket.CloseRead()
+				// An error means the connection is closed already, which
+				// ends the reads as well.
+				_ = socket.CloseRead()
 			}
 		}()
 	}
