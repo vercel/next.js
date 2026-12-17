@@ -19,7 +19,10 @@ use turbopack_core::{
 };
 use turbopack_ecmascript::utils::StringifyJs;
 
-use crate::module_federation::config::{ModuleFederationConfig, ModuleFederationShared};
+use crate::module_federation::{
+    config::{ModuleFederationConfig, ModuleFederationShared},
+    provider::infer_provider_version,
+};
 
 fn shared_package_name(shared: &ModuleFederationShared) -> Option<RcStr> {
     shared.package_name.clone().or_else(|| {
@@ -43,30 +46,14 @@ pub(crate) async fn shared_provider_version(
     if let Some(version) = &shared.version {
         return Ok(version.clone());
     }
-    let Some(package_name) = shared_package_name(shared) else {
+    let Some(package) = shared
+        .package_name
+        .clone()
+        .or_else(|| shared.import.clone())
+    else {
         return Ok(rcstr!("0"));
     };
-    let mut current = project_path.clone();
-    loop {
-        let package_json_path = current
-            .join("node_modules")?
-            .join(package_name.as_str())?
-            .join("package.json")?;
-        if let FileContent::Content(file) = &*package_json_path.read().await? {
-            let package_json: serde_json::Value = serde_json::from_reader(file.read())?;
-            if let Some(version) = package_json
-                .get("version")
-                .and_then(serde_json::Value::as_str)
-            {
-                return Ok(version.into());
-            }
-        }
-        let parent = current.parent();
-        if parent == current {
-            return Ok(rcstr!("0"));
-        }
-        current = parent;
-    }
+    infer_provider_version(project_path, package).await
 }
 
 async fn shared_fallback_location(
@@ -253,12 +240,12 @@ impl ImportMappingReplacement for ModuleFederationSharedReplacer {
                 .init_requests
                 .iter()
                 .map(|request| {
-                    Ok(format!(
+                    format!(
                         "() => import({}).then((remote) => remote.initializeAll())",
                         StringifyJs(request)
-                    ))
+                    )
                 })
-                .collect::<Result<Vec<_>>>()?
+                .collect::<Vec<_>>()
                 .join(",\n  ");
             format!(
                 "const initializeRemotes = [\n  {init_loaders}\n];\nawait \

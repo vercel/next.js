@@ -340,9 +340,14 @@ export type TurbopackModuleFederationSharedConfig =
   | {
       eager?: boolean
       import?: string | false
+      packageName?: string
+      requiredVersion?: string | false
       shareKey?: string
       shareScope?: string
-      version?: string
+      singleton?: boolean
+      strictVersion?: boolean
+      /** Version to provide; `false` skips inference and registers as `"0"`. */
+      version?: string | false
     }
 
 export interface TurbopackModuleFederationOptions {
@@ -361,7 +366,7 @@ export interface TurbopackModuleFederationOptions {
   exposes?:
     | Record<string, TurbopackModuleFederationExposeConfig>
     | Array<string | Record<string, TurbopackModuleFederationExposeConfig>>
-  /** Local modules provided to browser remotes through share scopes. */
+  /** Modules provided to and consumed from browser share scopes. */
   shared?:
     | Record<string, TurbopackModuleFederationSharedConfig>
     | Array<string | Record<string, TurbopackModuleFederationSharedConfig>>
