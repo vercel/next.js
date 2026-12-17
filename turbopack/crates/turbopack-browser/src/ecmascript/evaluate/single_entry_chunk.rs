@@ -91,10 +91,17 @@ impl EcmascriptBrowserSingleEntryChunk {
             } else if !chunk_base.ends_with('/') {
                 chunk_base = format!("{chunk_base}/").into();
             }
+            // Named elements must not determine where executable chunks are loaded.
             writedoc!(
                 code,
                 r#"
-                    var TURBOPACK_CHUNK_BASE_PATH = new URL({}, document.currentScript.src).href;
+                    var TURBOPACK_CHUNK_BASE_PATH = (() => {{
+                        const script = Object.getOwnPropertyDescriptor(Document.prototype, "currentScript")?.get?.call(document);
+                        if (!(script instanceof HTMLScriptElement) || !script.src) {{
+                            throw new Error("Cannot determine the Turbopack chunk base without a current script URL");
+                        }}
+                        return new URL({}, script.src).href;
+                    }})();
                 "#,
                 StringifyJs(&chunk_base)
             )?;

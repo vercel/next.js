@@ -138,6 +138,20 @@ describeTurbopack('turbopack module federation between Next.js apps', () => {
     delete process.env.MF_REMOTE_URL
   })
 
+  it('rejects an automatic chunk base without an active classic script', async () => {
+    const browser = await next.browser('/', { baseUrl: remoteOrigin })
+    // ES modules do not have a document.currentScript. The classic remote entry
+    // must reject this unsupported context instead of guessing a chunk base.
+    const result =
+      await browser.eval(`import('/_next/static/nested/nextRemote.js').then(
+      () => null,
+      (error) => error.message
+    )`)
+    expect(result).toBe(
+      'Cannot determine the Turbopack chunk base without a current script URL'
+    )
+  })
+
   it('loads a module exposed by another Next.js app', async () => {
     const browser = await next.browser('/')
     await retry(async () => {
