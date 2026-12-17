@@ -1,6 +1,30 @@
-import { nextTestSetup } from 'e2e-utils'
+import { FileRef, nextTestSetup } from 'e2e-utils'
 
 describe('segment-config validation', () => {
+  // @force-gate turbopack
+  describe('sibling fetchCache validation', () => {
+    const { next } = nextTestSetup({
+      files: {
+        'app/layout.tsx': new FileRef(`${__dirname}/app/layout.tsx`),
+        'app/sibling-fetch-cache': new FileRef(
+          `${__dirname}/app/sibling-fetch-cache`
+        ),
+        components: new FileRef(`${__dirname}/components`),
+      },
+      skipStart: true,
+      // Turbopack reports this validation error as a fatal build error.
+      allowRustPanics: true,
+    })
+
+    it('rejects unequal fetchCache values across parallel branches', async () => {
+      const { exitCode, cliOutput } = await next.build()
+      expect(exitCode).toBe(1)
+      expect(cliOutput).toContain(
+        'Sibling segment configs have conflicting values for fetchCache'
+      )
+    })
+  })
+
   describe('invalid maxDuration values', () => {
     const invalidValues = [
       ['negative', '-1'],
