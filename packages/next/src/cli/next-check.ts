@@ -31,10 +31,6 @@ export type NextCheckOptions = {
   url?: string
   json?: boolean
   browser?: boolean
-  /** `name=value`, sent with each request and set in the browser. */
-  cookie?: string[]
-  /** `Name: value`, sent with each request to the dev server. */
-  header?: string[]
 }
 
 type ServerError = {
@@ -114,11 +110,7 @@ export type CheckResult = {
   /** Server errors that no checked route was rendering. */
   otherErrors: CheckError[]
   /** `not found`: no browser to load the pages in. */
-  /**
-   * `no headers`: the requests carried a header (`--header`) that the browser
-   * is not given, so it could have loaded another page.
-   */
-  browser: 'checked' | 'skipped' | 'not found' | 'no headers'
+  browser: 'checked' | 'skipped' | 'not found'
   /**
    * How many errors and warnings the browser pass returned, when it ran.
    * The overlay shows server errors too, so this is an upper bound on what
@@ -148,6 +140,7 @@ const NOT_CHECKED_SHOWN = 8
 // offline. Each next step names the page it comes from.
 const DOCS = 'node_modules/next/dist/docs/app'
 const BROWSER_DOC = `${DOCS}/guides/ai-agents/index.md`
+const REACT_DOC = `${DOCS}/guides/ai-agents/react-introspection.md`
 const INSTANT_DOC = `${DOCS}/guides/testing/playwright.md`
 const CACHE_DOC = `${DOCS}/api-reference/directives/use-cache.md`
 
@@ -178,43 +171,6 @@ export async function nextCheck(
     return printAndExit(
       `Pass the routes your change can affect, in one command, such as next check route /dashboard /settings. ${BUILD_REMINDER}`
     )
-  }
-  // What a signed-in visitor's request carries. A cookie is set in the
-  // browser too. A header is not: that takes driving the browser, which is
-  // what a browser test is for.
-  const requestHeaders: Record<string, string> = {}
-  for (const header of options.header ?? []) {
-    const colon = header.indexOf(':')
-    if (colon < 1) {
-      return printAndExit(
-        `--header takes a name and a value, such as --header "Authorization: Bearer token". Got: ${header}`
-      )
-    }
-    requestHeaders[header.slice(0, colon).trim().toLowerCase()] = header
-      .slice(colon + 1)
-      .trim()
-  }
-  const withHeaders = Object.keys(requestHeaders).length > 0
-  const cookies: { name: string; value: string }[] = []
-  for (const cookie of options.cookie ?? []) {
-    const equals = cookie.indexOf('=')
-    if (equals < 1) {
-      return printAndExit(
-        `--cookie takes a name and a value, such as --cookie "session=abc". Got: ${cookie}`
-      )
-    }
-    cookies.push({
-      name: cookie.slice(0, equals).trim(),
-      value: cookie.slice(equals + 1).trim(),
-    })
-  }
-  if (cookies.length > 0) {
-    requestHeaders.cookie = [
-      requestHeaders.cookie,
-      ...cookies.map(({ name, value }) => `${name}=${value}`),
-    ]
-      .filter(Boolean)
-      .join('; ')
   }
   const projectDir = getProjectDir(directory)
   // A signal, such as the one a timeout sends, ends the process without its
@@ -254,15 +210,12 @@ export async function nextCheck(
       routes,
       started ? 'started' : 'running',
       path.dirname(await lockfilePath(projectDir)),
-      options.browser === false || withHeaders ? null : findBrowser(projectDir),
-      { headers: requestHeaders, cookies },
+      options.browser === false ? null : findBrowser(projectDir),
       (await projectConfig(projectDir)).basePath
     )
   } finally {
     started?.kill()
   }
-
-  if (withHeaders && options.browser !== false) result.browser = 'no headers'
 
   if (options.json) {
     console.log(JSON.stringify(result, null, 2))
@@ -274,9 +227,6 @@ export async function nextCheck(
         routes.join(' '),
         directory,
         options.url && `--url ${options.url}`,
-        // Named, not repeated: a session is a secret.
-        (withHeaders || cookies.length > 0) &&
-          `with the same ${[cookies.length > 0 && '--cookie', withHeaders && '--header'].filter(Boolean).join(' and ')}`,
       ]
         .filter(Boolean)
         .join(' ')
@@ -317,11 +267,6 @@ async function checkRoutes(
   distDir: string,
   /** `null`: not asked for. `undefined`: none found. */
   browser: string | null | undefined,
-  /** What each request carries, such as a session. */
-  session: {
-    headers: Record<string, string>
-    cookies: { name: string; value: string }[]
-  },
   /** The app's `basePath`: routes are named without it. */
   basePath = ''
 ): Promise<CheckResult> {
@@ -341,7 +286,6 @@ async function checkRoutes(
     if (url.origin !== devServerUrl.origin) return null
     return fetch(url, {
       headers: {
-        ...session.headers,
         Accept: 'text/html',
         ...(requestId && { [NEXT_REQUEST_ID_HEADER]: requestId }),
       },
@@ -511,16 +455,7 @@ async function checkRoutes(
   const browserStarted = Date.now()
   // Chromium can start while validation runs. Only navigate once the
   // server has reported the original requests' findings.
-  const chromium =
-    browser && pages.length
-      ? launchBrowser(
-          browser,
-          session.cookies.map((cookie) => ({
-            ...cookie,
-            url: devServerUrl.origin,
-          }))
-        )
-      : null
+  const chromium = browser && pages.length ? launchBrowser(browser) : null
   let errors: ErrorsOutput
   try {
     errors = await settledErrors(devServerUrl, validationRequestIds)
@@ -1285,9 +1220,7 @@ function printResult(result: CheckResult, command: string) {
     if (r.redirect !== undefined && r.errors.length === 0) {
       line(
         yellow('-'),
-        // A redirect can be the page's own, or the answer to a request
-        // without a session. Which one is not guessed.
-        `${r.route}  ${r.status} redirects to ${r.redirect}, not checked. Check that path, or pass what the request needs to get the page: --cookie "name=value", --header "Name: value"`
+        `${r.route}  ${r.status} redirects to ${r.redirect}, not checked`
       )
     } else if (r.skipped !== undefined) {
       line(yellow('-'), `${r.route}  skipped, ${r.skipped}`)
@@ -1359,9 +1292,7 @@ function printResult(result: CheckResult, command: string) {
       notChecked.unshift(
         result.browser === 'skipped'
           ? 'hydration and client errors (--no-browser)'
-          : result.browser === 'no headers'
-            ? 'hydration and client errors (the browser is not given --header: load the page in a browser that sends it, such as a Playwright test)'
-            : 'hydration and client errors (no browser found: install Chrome or set CHROME_PATH)'
+          : 'hydration and client errors (no browser found: install Chrome or set CHROME_PATH)'
       )
     }
     console.log(`  Checked for: ${checked.join(', ')}.`)
@@ -1389,6 +1320,11 @@ function printResult(result: CheckResult, command: string) {
   console.log('\nNext:')
   console.log(
     `  Interactions, layout and focus: a check only reports errors, it does not show how a page looks or behaves. Test that on next dev, not on next start, in a browser you drive, such as Playwright. See ${BROWSER_DOC}`
+  )
+  // Named so that an agent knows it exists and what it is for. It is not
+  // installed with Next.js, and nothing here runs it.
+  console.log(
+    `  Finding the component behind what you see: when a page shows the wrong thing and the DOM does not say which component rendered it, agent-browser, if it is installed, lists the page's React component tree and Suspense boundaries. See ${REACT_DOC}`
   )
   if (result.routes.some((r) => r.validation !== undefined)) {
     console.log(

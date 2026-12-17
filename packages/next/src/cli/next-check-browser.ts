@@ -7,11 +7,7 @@ import path from 'path'
 
 // Chromium's debugging pipe works with an installed Chrome as well as
 // Playwright's headless shell. No listening port or Playwright dependency.
-export function launchBrowser(
-  executable: string,
-  /** Set in each page's context before it loads, such as a session. */
-  cookies: { name: string; value: string; url: string }[] = []
-) {
+export function launchBrowser(executable: string) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'next-check-'))
   const child = spawn(
     executable,
@@ -89,7 +85,7 @@ export function launchBrowser(
     }
   })
 
-  function send(method: string, params: Record<string, unknown> = {}) {
+  function send(method: string, params: Record<string, string> = {}) {
     return new Promise<{ browserContextId: string }>((resolve, reject) => {
       if (failure) return reject(failure)
       const id = ++nextId
@@ -120,9 +116,6 @@ export function launchBrowser(
       const dispose = () =>
         send('Target.disposeBrowserContext', { browserContextId })
       try {
-        if (cookies.length > 0) {
-          await send('Storage.setCookies', { browserContextId, cookies })
-        }
         await send('Target.createTarget', { browserContextId, url })
       } catch (error) {
         // A context whose page never opened is not left behind.

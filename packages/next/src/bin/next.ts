@@ -661,8 +661,6 @@ program
   )
   .usage('[directory] [options]')
 
-const collect = (value: string, previous: string[] = []) => [...previous, value]
-
 // `next check <what>`: what is checked is a subcommand, so that another can
 // be added beside `route` without changing it.
 const check = program
@@ -689,16 +687,6 @@ const checkOptions = (command: Command) =>
     .option(
       '--no-browser',
       'Skips loading each route in a headless browser, which reports hydration errors, client errors and console warnings. Faster, and enough when only the server errors and validation are needed again.'
-    )
-    .option(
-      '--cookie <name=value>',
-      'A cookie to send with each request and set in the browser, such as a session. Can be repeated.',
-      collect
-    )
-    .option(
-      '--header <name: value>',
-      'A header to send with each request to the dev server. Can be repeated. The browser is not given it, so the browser pass is skipped.',
-      collect
     )
 
 checkOptions(
