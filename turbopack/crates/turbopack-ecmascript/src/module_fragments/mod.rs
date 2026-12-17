@@ -397,13 +397,23 @@ async fn get_part_id(result: &SplitResult, part: &ModulePart) -> Result<u32> {
         }
     };
 
-    let SplitResult::Ok {
-        entrypoints,
-        modules,
-        ..
-    } = &result
-    else {
-        bail!("split failed")
+    let (entrypoints, modules) = match result {
+        SplitResult::Ok {
+            entrypoints,
+            modules,
+            ..
+        } => (entrypoints, modules),
+        SplitResult::Failed {
+            asset_ident,
+            reason,
+            ..
+        } => {
+            turbobail!(
+                "cannot select {part} of {}: the module is not split into module fragments \
+                 because {reason}",
+                **asset_ident
+            )
+        }
     };
 
     if let Some(id) = entrypoints.get(&key) {
@@ -456,9 +466,49 @@ pub(crate) enum SplitResult {
         #[turbo_tasks(debug_ignore, unsafe_ignore)]
         star_reexports: Vec<ExportAll>,
     },
+    /// The module is not split. It is used as a single fragment that contains the whole module.
     Failed {
         parse_result: ResolvedVc<ParseResult>,
+        asset_ident: ResolvedVc<AssetIdent>,
+        #[turbo_tasks(unsafe_ignore)]
+        reason: SplitFailureReason,
     },
+}
+
+/// Why [`split_module`] didn't split a module into fragments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SplitFailureReason {
+    /// The module is already a fragment of another module.
+    AlreadySplit,
+    /// `.cjs` files are always treated as CommonJS.
+    CjsExtension,
+    /// The module is CommonJS or a script.
+    NotAnEsModule,
+    /// The module has no exports, so its only fragment would be its evaluation.
+    NoExports,
+    /// The module imports Turbopack runtime helpers.
+    TurbopackHelperImport,
+    /// The module imports or reexports a string export name, such as `export { "a-b" as c }`.
+    StringExportName,
+    /// The module awaits a WebAssembly module.
+    WasmModule,
+    /// The module failed to parse.
+    ParseError,
+}
+
+impl std::fmt::Display for SplitFailureReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::AlreadySplit => "it is already a module fragment",
+            Self::CjsExtension => "it is a .cjs file",
+            Self::NotAnEsModule => "it is not an ES module",
+            Self::NoExports => "it has no exports",
+            Self::TurbopackHelperImport => "it imports Turbopack runtime helpers",
+            Self::StringExportName => "it imports or reexports a string export name",
+            Self::WasmModule => "it awaits a WebAssembly module",
+            Self::ParseError => "it failed to parse",
+        })
+    }
 }
 
 impl PartialEq for SplitResult {
@@ -478,6 +528,8 @@ pub(super) async fn split_module(asset: Vc<EcmascriptModuleAsset>) -> Result<Vc<
     if !ident.await?.parts.is_empty() {
         return Ok(SplitResult::Failed {
             parse_result: parsed,
+            asset_ident: ident,
+            reason: SplitFailureReason::AlreadySplit,
         }
         .cell());
     }
@@ -488,6 +540,8 @@ pub(super) async fn split_module(asset: Vc<EcmascriptModuleAsset>) -> Result<Vc<
     if name.ends_with(".cjs") {
         return Ok(SplitResult::Failed {
             parse_result: parsed,
+            asset_ident: ident,
+            reason: SplitFailureReason::CjsExtension,
         }
         .cell());
     }
@@ -504,10 +558,11 @@ pub(super) async fn split_module(asset: Vc<EcmascriptModuleAsset>) -> Result<Vc<
             program_source,
             ..
         } => {
-            // If the script file is a common js file, we cannot split the module
-            if util::should_skip_tree_shaking(program) {
+            if let Some(reason) = util::tree_shaking_skip_reason(program) {
                 return Ok(SplitResult::Failed {
                     parse_result: parsed,
+                    asset_ident: ident,
+                    reason,
                 }
                 .cell());
             }
@@ -600,6 +655,8 @@ pub(super) async fn split_module(asset: Vc<EcmascriptModuleAsset>) -> Result<Vc<
 
         _ => Ok(SplitResult::Failed {
             parse_result: parsed,
+            asset_ident: ident,
+            reason: SplitFailureReason::ParseError,
         }
         .cell()),
     }
@@ -733,6 +790,6 @@ pub(crate) async fn part_of_module(
 
             Ok(*modules[part_id as usize])
         }
-        SplitResult::Failed { parse_result } => Ok(**parse_result),
+        SplitResult::Failed { parse_result, .. } => Ok(**parse_result),
     }
 }

@@ -1,6 +1,6 @@
 # Linting
 
-The Next.js repository runs [ESLint](https://eslint.org), [oxfmt](https://oxc.rs/docs/guide/usage/formatter.html) and [alex](https://alexjs.com) to lint and format code and documentation.
+The Next.js repository runs [Oxlint](https://oxc.rs/docs/guide/usage/linter.html) for JavaScript and TypeScript, [ESLint](https://eslint.org) for MDX, [oxfmt](https://oxc.rs/docs/guide/usage/formatter.html) and [alex](https://alexjs.com) to lint and format code and documentation.
 
 To lint all code you can run:
 
@@ -8,7 +8,7 @@ To lint all code you can run:
 pnpm lint
 ```
 
-To fix formatting and ESLint errors, run:
+To fix formatting and lint errors, run:
 
 ```sh
 pnpm lint-fix
@@ -18,11 +18,11 @@ Not all rules can be auto-fixed, some require manual changes.
 
 If you get a warning by alex, follow the instructions to correct the language.
 
-## ESLint
+## JavaScript, TypeScript and MDX
 
-We recommend installing the [ESLint plugin for VS Code](https://marketplace.visualstudio.com/items?itemName=dbaeumer.vscode-eslint).
+Run `pnpm lint-oxlint` for JavaScript and TypeScript, or pass individual files or directories (for example, `pnpm lint-oxlint packages/next/src/server`). The [Oxlint config](../../.oxlintrc.jsonc) lists the rules explicitly. The CLI runs type-aware checks on repository code; lint-staged skips these checks. In VS Code, use the [Oxc extension](https://marketplace.visualstudio.com/items?itemName=oxc.oxc-vscode).
 
-You can find the enabled rules in the [ESLint config](../../eslint.config.mjs).
+Run `pnpm lint-mdx` for MDX. The [ESLint config](../../eslint.config.mjs) retains the MDX parser and remark processor. Install the [ESLint extension](https://marketplace.visualstudio.com/items?itemName=dbaeumer.vscode-eslint) for MDX diagnostics.
 
 ## Formatting
 
