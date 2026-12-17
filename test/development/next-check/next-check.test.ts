@@ -347,6 +347,23 @@ describe('next check', () => {
     ])
   }, 240_000)
 
+  it('checks a page in the browser that replaces its URL when it loads', async () => {
+    const result = await next.runCommand(
+      ['check', 'route', '/console-warning?replace', '--json'],
+      { env: { CHROME_PATH: require('playwright').chromium.executablePath() } }
+    )
+    const output = JSON.parse(result.cliOutput)
+
+    expect(result.code).toBe(0)
+    // Not "did not load in the browser": the page is still this check's.
+    expect(output.routes[0].errors).toEqual([])
+    expect(output.routes[0].warnings).toEqual([
+      expect.stringContaining('Warned in the browser'),
+    ])
+    // It did not wait for the browser's time limit either.
+    expect(output.browserMs).toBeLessThan(15_000)
+  })
+
   it('does not count a browser that cannot start as an error in the app', async () => {
     const result = await next.runCommand(
       ['check', 'route', '/streaming', '--json'],

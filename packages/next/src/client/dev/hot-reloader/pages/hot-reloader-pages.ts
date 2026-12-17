@@ -31,6 +31,7 @@
 
 /// <reference types="webpack/module.d.ts" />
 
+import { addressForCheck } from '../check-marker'
 import {
   dispatcher,
   getSerializedOverlayState,
@@ -437,7 +438,7 @@ function processMessage(message: HmrMessageSentToBrowser) {
         event: HMR_MESSAGE_SENT_TO_SERVER.MCP_ERROR_STATE_RESPONSE,
         requestId: message.requestId,
         errorState,
-        url: window.location.href,
+        url: addressForCheck(),
         // Not `complete`: that also waits for images and other subresources,
         // which may never arrive.
         loaded: document.readyState !== 'loading',

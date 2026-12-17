@@ -500,7 +500,7 @@ async function checkRoutes(
   // A browser that was found but does not start (not a browser, missing
   // libraries) says nothing about the app: its pass is not run, like having
   // no browser at all.
-  let browserError: string | undefined
+  const browserState: { error?: string } = {}
   if (browser && pages.length) {
     const logFile = path.join(distDir, 'logs', 'next-development.log')
     for (let i = 0; i < pages.length; i += MAX_CONCURRENCY) {
@@ -512,7 +512,7 @@ async function checkRoutes(
         logFile
       ).catch((error: Error) => {
         if (browser.failure) {
-          browserError = browser.failure.message
+          browserState.error = browser.failure.message
           return undefined
         }
         return group.map(() => ({
@@ -715,14 +715,16 @@ async function checkRoutes(
     browser:
       browser === null
         ? 'skipped'
-        : browserError !== undefined
+        : browserState.error !== undefined
           ? 'failed'
           : browser
             ? 'checked'
             : 'not found',
-    ...(browserError !== undefined && { browserError }),
+    ...(browserState.error !== undefined && {
+      browserError: browserState.error,
+    }),
     ...(browser &&
-      browserError === undefined && { browserFindings, browserMs }),
+      browserState.error === undefined && { browserFindings, browserMs }),
   }
 }
 
@@ -1142,7 +1144,10 @@ async function projectConfig(projectDir: string): Promise<ProjectConfig> {
       // `next dev --webpack`: Turbopack does not start on it.
       webpack:
         webpack ||
-        (typeof loaded.webpack === 'function' &&
+        // Only when the bundler was not chosen: `TURBOPACK=1` with a webpack
+        // hook runs Turbopack, as it does for `next dev`.
+        (process.env.TURBOPACK === 'auto' &&
+          typeof loaded.webpack === 'function' &&
           // Every loaded config is given `turbopack.root`: that one is not
           // the project's own Turbopack config.
           Object.keys(loaded.turbopack ?? {}).every((key) => key === 'root') &&
