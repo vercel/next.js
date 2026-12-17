@@ -1,4 +1,4 @@
-import { errorStyles, errorThemeCss } from '../builtin/error-styles'
+import { errorStyles, statusThemeCss } from '../builtin/error-styles'
 
 export function HTTPAccessErrorFallback({
   status,
@@ -17,7 +17,7 @@ export function HTTPAccessErrorFallback({
         data-next-error=""
         style={{ ...errorStyles.container, gap: '16px' }}
       >
-        <style dangerouslySetInnerHTML={{ __html: errorThemeCss }} />
+        <style dangerouslySetInnerHTML={{ __html: statusThemeCss }} />
         <p className="next-error-h1" style={errorStyles.title}>
           {status}
         </p>
