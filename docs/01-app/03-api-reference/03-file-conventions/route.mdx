@@ -534,6 +534,12 @@ export async function POST(request) {
 }
 ```
 
+> **Good to know**:
+>
+> - Next.js does not apply a general body size limit to Route Handlers. `request.json()` reads and parses the whole body before it returns, so validating the parsed data does not limit how much of the request is read.
+> - The default limit in [`serverActions.bodySizeLimit`](/docs/app/api-reference/config/next-config-js/serverActions#bodysizelimit) applies only to Server Actions.
+> - To limit the payload size, enforce it before parsing, for example in a [reverse proxy](/docs/app/guides/self-hosting#reverse-proxy) or through your hosting platform, which may also apply its own limits. You can also read `request.body` as a stream and stop once it exceeds your limit.
+
 ### Request Body FormData
 
 You can read the `FormData` using the `request.formData()` function:
