@@ -2248,14 +2248,7 @@ describe('request insights telemetry', () => {
     if (!requestId) throw new Error('Expected a retained request in list JSON')
 
     const get = await next.runCommand(
-      [
-        'experimental-request-insights',
-        'get',
-        requestId,
-        '--kind',
-        'request',
-        '--json',
-      ],
+      ['experimental-request-insights', 'get', requestId, '--json'],
       { cwd: join(next.testDir, 'web') }
     )
     expect(get.code).toBe(0)
