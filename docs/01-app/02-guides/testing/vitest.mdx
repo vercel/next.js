@@ -240,6 +240,32 @@ yarn test
 bun run test
 ```
 
+<AppOnly>
+
+## Testing modules that import `server-only`
+
+Vitest runs outside Next.js and doesn't use its built-in handling of [`server-only` imports](/docs/app/getting-started/server-and-client-components#preventing-environment-poisoning). Without the package installed, Vitest can't resolve the import. With it installed, the default entry throws a Client Component error before any tests run.
+
+To unit test the module's logic, keep `import 'server-only'` in your application code. Create `test/empty.js` containing `export {}` and alias `server-only` to that file in your Vitest configuration:
+
+```js filename="vitest.config.js"
+import { resolve } from 'node:path'
+import { defineConfig } from 'vitest/config'
+
+export default defineConfig({
+  // Keep your existing plugins and test options.
+  resolve: {
+    alias: {
+      'server-only': resolve('test/empty.js'),
+    },
+  },
+})
+```
+
+The alias bypasses the check for all tests that use this configuration. These tests don't verify Server Component rendering or whether Next.js blocks Client Components from importing the module.
+
+</AppOnly>
+
 ## Additional Resources
 
 You may find these resources helpful:
