@@ -50,6 +50,11 @@ impl DiskFileSystem {
     /// as a whole. As the ancestor directories of written paths are never removed, this can run
     /// concurrently to the writes. `dir` itself is never removed.
     ///
+    /// On Windows and macOS, whose file systems are case-insensitive by default, an entry whose
+    /// name only differs in case from a kept path (or one of its ancestors) is treated like that
+    /// path. Otherwise, after a case-only rename, the directory that receives the writes (which
+    /// still has the previous spelling) would be removed.
+    ///
     /// The paths are only collected when the effect is applied, and are not retained afterwards.
     pub fn with_clear_effect(
         &self,
@@ -57,11 +62,22 @@ impl DiskFileSystem {
         dir: &FileSystemPath,
         keep: Arc<Vec<RcStr>>,
     ) -> Effects {
+        self.with_clear_effect_inner(effects, dir, keep, cfg!(any(windows, target_os = "macos")))
+    }
+
+    fn with_clear_effect_inner(
+        &self,
+        effects: &Effects,
+        dir: &FileSystemPath,
+        keep: Arc<Vec<RcStr>>,
+        case_insensitive: bool,
+    ) -> Effects {
         effects.with_additional_effect(Box::new(ClearEffect {
             inner: self.inner.clone(),
             dir: Arc::new(self.to_sys_path_raw(dir)),
             keep,
             effects: effects.captured(),
+            case_insensitive,
         }))
     }
 }
@@ -75,6 +91,8 @@ struct ClearEffect {
     keep: Arc<Vec<RcStr>>,
     /// The effects applied together with this one.
     effects: CapturedEffects,
+    /// Whether entries are also matched case-insensitively.
+    case_insensitive: bool,
 }
 
 #[async_trait]
@@ -168,14 +186,45 @@ impl ClearEffect {
                 }
             }
         }
+        let folded_paths = self.case_insensitive.then(|| {
+            let mut folded_paths = FxHashMap::default();
+            for (path, &kind) in &paths {
+                match folded_paths.entry(fold_case(path)) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(kind);
+                    }
+                    // When paths that only differ in case are kept and traversed, keep the entry
+                    // as a whole: traversing it could remove the content of the kept path.
+                    Entry::Occupied(mut entry) => {
+                        if kind == PathKind::Kept {
+                            entry.insert(PathKind::Kept);
+                        }
+                    }
+                }
+            }
+            folded_paths
+        });
         ClearState {
             inner: &self.inner,
             dir: &self.dir,
             paths,
+            folded_paths,
             removed_files: AtomicUsize::new(0),
             removed_directories: AtomicUsize::new(0),
         }
     }
+}
+
+/// A case-insensitive key for a relative path: its lowercase components, separated by `/`.
+fn fold_case(path: &Path) -> String {
+    let mut folded = String::new();
+    for component in path.components() {
+        if !folded.is_empty() {
+            folded.push('/');
+        }
+        folded.push_str(&component.as_os_str().to_string_lossy().to_lowercase());
+    }
+    folded
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -192,6 +241,9 @@ struct ClearState<'a> {
     dir: &'a Path,
     /// The kept paths and their ancestors, relative to `dir`.
     paths: FxHashMap<&'a Path, PathKind>,
+    /// When matching case-insensitively, `paths` with [`fold_case`] keys. Only used when an entry
+    /// isn't in `paths`.
+    folded_paths: Option<FxHashMap<String, PathKind>>,
     removed_files: AtomicUsize,
     removed_directories: AtomicUsize,
 }
@@ -235,7 +287,13 @@ async fn clear_entry(state: &ClearState<'_>, path: PathBuf, file_type: FileType)
         .with_context(|| format!("{path:?} is not in {:?}", state.dir))?;
     // `file_type` comes from `read_dir`, so it doesn't follow links: links are removed, not their
     // targets.
-    match state.paths.get(relative).copied() {
+    let kind = state.paths.get(relative).copied().or_else(|| {
+        state
+            .folded_paths
+            .as_ref()
+            .and_then(|folded_paths| folded_paths.get(&fold_case(relative)).copied())
+    });
+    match kind {
         Some(PathKind::Kept) => Ok(()),
         Some(PathKind::Ancestor) if file_type.is_dir() => clear_dir(state, path).await,
         // A file or a link where a directory is written: the write replaces it.
@@ -377,13 +435,16 @@ mod tests {
         root: RcStr,
         keep: Vec<RcStr>,
         conflicting: bool,
+        case_insensitive: bool,
     ) -> anyhow::Result<Vc<Effects>> {
         let op = write_outputs_operation(root.clone(), conflicting);
         op.read_strongly_consistent().await?;
         let effects = take_effects(op).await?;
         let fs = test_fs(root.clone()).await?;
         let out = test_fs(root).root().await?.join("out")?;
-        Ok(fs.with_clear_effect(&effects, &out, Arc::new(keep)).cell())
+        Ok(fs
+            .with_clear_effect_inner(&effects, &out, Arc::new(keep), case_insensitive)
+            .cell())
     }
 
     fn write_file(path: &Path, content: &str) {
@@ -493,7 +554,12 @@ mod tests {
                     rcstr!("deep/kept"),
                 ];
                 read_strongly_consistent_and_apply_effects(
-                    write_outputs_with_clear_effect_operation(root.clone(), keep.clone(), false),
+                    write_outputs_with_clear_effect_operation(
+                        root.clone(),
+                        keep.clone(),
+                        false,
+                        false,
+                    ),
                     |e| e,
                 )
                 .await?;
@@ -502,7 +568,7 @@ mod tests {
                 // Applying again changes nothing.
                 write_file(&out.join("server/stale-again.js"), "stale");
                 read_strongly_consistent_and_apply_effects(
-                    write_outputs_with_clear_effect_operation(root, keep, false),
+                    write_outputs_with_clear_effect_operation(root, keep, false, false),
                     |e| e,
                 )
                 .await?;
@@ -531,6 +597,67 @@ mod tests {
         );
     }
 
+    /// When matching case-insensitively (the default on Windows and macOS), entries whose names
+    /// only differ in case from a written or kept path, or one of their ancestors, are handled
+    /// like that path, e.g. the previous spelling of a directory after a case-only rename. Linux
+    /// file systems are case-sensitive, so the writes don't land in those entries here.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn matches_case_insensitively() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root_path = scratch.path();
+        let out = root_path.join("out");
+        // The previous spelling of the `static/new-dir` directory: traversed
+        write_file(&out.join("static/New-Dir/a.js"), "previous");
+        write_file(&out.join("static/New-Dir/stale.js"), "stale");
+        // The previous spelling of a written file: kept
+        write_file(&out.join("server/New.js"), "previous");
+        // A different spelling of a kept entry: kept as a whole
+        write_file(&out.join("CACHE/data"), "cache");
+        // Not matching any kept path: removed
+        write_file(&out.join("server/STALE.js"), "stale");
+
+        let root = RcStr::from(root_path.to_str().unwrap());
+        let tt = new_turbo_tasks();
+        tt.run_once({
+            let out = out.clone();
+            async move {
+                read_strongly_consistent_and_apply_effects(
+                    write_outputs_with_clear_effect_operation(
+                        root,
+                        vec![rcstr!("cache")],
+                        false,
+                        true,
+                    ),
+                    |e| e,
+                )
+                .await?;
+                assert_eq!(
+                    list_out(&out),
+                    vec![
+                        "CACHE/",
+                        "CACHE/data",
+                        "server/",
+                        "server/New.js",
+                        "server/changed.js",
+                        "server/new.js",
+                        "server/unchanged.js",
+                        "static/",
+                        "static/New-Dir/",
+                        "static/New-Dir/a.js",
+                        "static/chunks/",
+                        "static/chunks/a.js",
+                        "static/new-dir/",
+                        "static/new-dir/a.js",
+                    ]
+                );
+                anyhow::Ok(())
+            }
+        })
+        .await
+        .unwrap();
+    }
+
     /// Entries whose names aren't valid Unicode are removed like any other entry. (macOS file
     /// systems reject such names, and Windows file names can't be created from arbitrary bytes.)
     #[cfg(target_os = "linux")]
@@ -557,7 +684,7 @@ mod tests {
             let out = out.clone();
             async move {
                 read_strongly_consistent_and_apply_effects(
-                    write_outputs_with_clear_effect_operation(root, Vec::new(), false),
+                    write_outputs_with_clear_effect_operation(root, Vec::new(), false, false),
                     |e| e,
                 )
                 .await?;
@@ -594,7 +721,7 @@ mod tests {
         let result = tt
             .run_once(async move {
                 read_strongly_consistent_and_apply_effects(
-                    write_outputs_with_clear_effect_operation(root, Vec::new(), true),
+                    write_outputs_with_clear_effect_operation(root, Vec::new(), true, false),
                     |e| e,
                 )
                 .await?;
