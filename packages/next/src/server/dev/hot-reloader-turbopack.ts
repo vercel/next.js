@@ -33,7 +33,11 @@ import type {
   Entrypoints,
   NodeJsPartialHmrUpdate,
 } from '../../build/swc/types'
-import { createDefineEnv, getBindingsSync } from '../../build/swc'
+import {
+  createDefineEnv,
+  getBindingsSync,
+  teardownTraceSubscriber,
+} from '../../build/swc'
 import * as Log from '../../build/output/log'
 import { readGoProxyConfig } from '../../build/analysis/go-config'
 import type { ProxyMatcher } from '../../build/analysis/get-page-static-info'
@@ -63,8 +67,8 @@ import {
   clearModuleContext,
 } from '../lib/render-server'
 import { denormalizePagePath } from '../../shared/lib/page-path/denormalize-page-path'
-import { trace } from '../../trace'
-import { DevCompileTrace } from './compile-trace'
+import { flushAllTraces, trace, type Span } from '../../trace'
+import { formatCompileTrigger } from '../../shared/lib/format-compile-trigger'
 import {
   AssetMapper,
   type ChangeSubscriptions,
@@ -555,13 +559,21 @@ export async function createHotReloaderTurbopack(
     require('../lib/install-code-frame') as typeof import('../lib/install-code-frame')
   installCodeFrameSupport()
 
-  const compileTrace = new DevCompileTrace()
+  let compileSpan: Span | undefined
+  function stopCompileSpan() {
+    const span = compileSpan
+    compileSpan = undefined
+    span?.stop()
+  }
+
   const building = new Set<object>()
   let compileTrackingClosed = false
   opts.onDevServerCleanup?.(async () => {
     compileTrackingClosed = true
     building.clear()
-    compileTrace.finish()
+    stopCompileSpan()
+    flushAllTraces()
+    teardownTraceSubscriber()
     setBundlerFindSourceMapImplementation(() => undefined)
     setBundlerFindSourceMapURLImplementation(() => null)
     if (process.env.__NEXT_DEV_WAIT_FOR_TURBOPACK_SHUTDOWN === '1') {
@@ -906,7 +918,11 @@ export async function createHotReloaderTurbopack(
     const build = {}
     building.add(build)
     if (isFirst) {
-      compileTrace.start(id)
+      if (id && id !== 'initial') {
+        compileSpan = trace('compile-path', undefined, {
+          trigger: formatCompileTrigger(id),
+        })
+      }
       consoleStore.setState(
         {
           loading: true,
@@ -920,7 +936,9 @@ export async function createHotReloaderTurbopack(
       if (!building.delete(build)) return
       if (success) readyIds.add(id)
       if (building.size === 0) {
-        compileTrace.finish()
+        stopCompileSpan()
+        flushAllTraces()
+        teardownTraceSubscriber()
         hmrEventHappened = false
         consoleStore.setState(
           {
