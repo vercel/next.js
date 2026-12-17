@@ -54,6 +54,7 @@ await new Promise((resolve, reject) => {
                 exposes: {
                   './component': './component.js',
                   './message': './message.js',
+                  './versions': './versions.js',
                 },
                 shared: worker
                   ? {}
