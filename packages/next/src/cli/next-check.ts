@@ -218,7 +218,14 @@ export async function nextCheck(
   } else {
     printResult(
       result,
-      options.all ? 'next check --all' : `next check ${routes.join(' ')}`
+      [
+        'next check',
+        options.all ? '--all' : routes.join(' '),
+        directory,
+        options.url && `--url ${options.url}`,
+      ]
+        .filter(Boolean)
+        .join(' ')
     )
   }
   process.exit(result.ok ? 0 : 1)
@@ -237,6 +244,8 @@ async function checkRoutes(
 ): Promise<CheckResult> {
   const appRoutes = await listRoutes(devServerUrl)
   const routes = only ?? appRoutes
+  // The results that answered with a page, which a browser can load.
+  const documents = new Set<RouteResult>()
   const request = async (pathname: string, requestId?: string) => {
     const url = new URL(basePath + pathname, devServerUrl)
     // A path such as `//example.com` resolves to another host: only the dev
@@ -260,7 +269,12 @@ async function checkRoutes(
           response.status >= 300 && response.status < 400
             ? response.headers.get('location')
             : null
-        return { status: response.status, location, complete }
+        // A route handler or a metadata file such as /favicon.ico answers
+        // with something else: there is no page to load in a browser.
+        const document = (response.headers.get('content-type') ?? '').includes(
+          'text/html'
+        )
+        return { status: response.status, location, complete, document }
       },
       () => null
     )
@@ -336,6 +350,7 @@ async function checkRoutes(
     // A redirect answers without rendering the route: say where it went
     // instead of reporting a page nobody looked at as passed.
     if (response?.location) result.redirect = response.location
+    else if (response?.document) documents.add(result)
     // A 404 for a path no route of the app serves is a mistyped path, not a
     // page that rendered. A route that answers 404 itself is its own result.
     if (
@@ -372,7 +387,8 @@ async function checkRoutes(
       (result) =>
         result.skipped === undefined &&
         result.status !== null &&
-        result.redirect === undefined
+        result.redirect === undefined &&
+        documents.has(result)
     )
     const load = (group: RouteResult[]) =>
       checkInBrowser(
@@ -960,8 +976,21 @@ async function readStaticPaths(
         const entry = manifest.dynamicRoutes[route]
         if (!entry || found.has(route)) continue
         const matcher = new RegExp(entry.routeRegex)
+        // A catch-all also matches the paths of a more specific route,
+        // which is the one that serves them.
+        const others = Object.entries(manifest.dynamicRoutes)
+          .filter(
+            ([other]) =>
+              other !== route &&
+              !other.includes('[...') &&
+              route.includes('[...')
+          )
+          .map(([, { routeRegex }]) => new RegExp(routeRegex))
         const pathname = Object.keys(manifest.routes).find(
-          (p) => !p.includes('[') && matcher.test(p)
+          (p) =>
+            !p.includes('[') &&
+            matcher.test(p) &&
+            !others.some((other) => other.test(p))
         )
         if (pathname) found.set(route, pathname)
       }

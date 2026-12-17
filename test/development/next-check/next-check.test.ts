@@ -301,7 +301,6 @@ describe('next check', () => {
         stack: expect.any(String),
       }),
     ])
-    // One browser start per route.
   }, 240_000)
 
   it('fails a path that no route of the app serves', async () => {
