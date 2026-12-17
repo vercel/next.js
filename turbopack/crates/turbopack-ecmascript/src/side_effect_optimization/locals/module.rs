@@ -9,6 +9,7 @@ use turbopack_core::{
     ident::AssetIdent,
     module::{Module, ModuleSideEffects},
     module_graph::ModuleGraph,
+    output::OutputAssetsWithReferenced,
     reference::ModuleReferences,
     resolve::ModulePart,
     source::OptionSource,
@@ -168,11 +169,8 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleLocalsModule {
                 EsmExport::ImportedBinding(..) | EsmExport::ImportedNamespace(..) => {
                     // not included in locals module
                 }
-                EsmExport::LocalBinding(local_name, liveness) => {
-                    exports.push((
-                        name.clone(),
-                        EsmExport::LocalBinding(local_name.clone(), *liveness),
-                    ));
+                EsmExport::LocalBinding(binding) => {
+                    exports.push((name.clone(), EsmExport::LocalBinding(binding.clone())));
                 }
                 EsmExport::Error => {
                     exports.push((name.clone(), EsmExport::Error));
@@ -212,6 +210,16 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleLocalsModule {
             chunking_context,
             async_module_options,
         ))
+    }
+
+    #[turbo_tasks::function]
+    fn chunk_item_output_assets(
+        &self,
+        chunking_context: Vc<Box<dyn ChunkingContext>>,
+        module_graph: Vc<ModuleGraph>,
+    ) -> Vc<OutputAssetsWithReferenced> {
+        self.module
+            .chunk_item_output_assets(chunking_context, module_graph)
     }
 }
 

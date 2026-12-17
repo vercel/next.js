@@ -14,6 +14,8 @@ const FORBIDDEN_HEADERS = [
   'transfer-encoding',
 ]
 
+const noop = () => {}
+
 /**
  * Sends the response on the underlying next response object.
  *
@@ -93,6 +95,12 @@ export async function sendResponse(
     if (response.body && req.method !== 'HEAD') {
       await pipeToNodeResponse(response.body, originalResponse, waitUntil)
     } else {
+      if (response.body) {
+        // Cancel the unconsumed body without delaying or failing the HEAD response.
+        try {
+          response.body.cancel().catch(noop)
+        } catch {}
+      }
       originalResponse.end()
     }
   }
