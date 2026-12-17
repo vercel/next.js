@@ -2484,7 +2484,8 @@ mod tests {
 
         /// A composed write persists only the rope, with the hash a flat write of the same bytes
         /// and meta gets, however the rope is segmented, so switching a path between the two
-        /// doesn't rewrite an unchanged file, while a meta-only change does.
+        /// doesn't rewrite an unchanged file. Changing the permissions changes the hash (and
+        /// rewrites the file); `atomic_write` isn't part of the hash (see `FileMeta`).
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn composed_and_flat_writes_of_the_same_bytes_share_their_hash() {
             let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(

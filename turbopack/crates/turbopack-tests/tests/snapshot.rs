@@ -809,6 +809,65 @@ async fn same_content(
     })
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_content_compares_flat_and_composed_files() -> Result<()> {
+    let tt = TurboTasks::new(TurboTasksBackend::new(
+        BackendOptions::default(),
+        noop_backing_storage(),
+    ));
+    tt.run_once(async {
+        same_content_compares_flat_and_composed_files_operation()
+            .read_strongly_consistent()
+            .await?;
+        anyhow::Ok(())
+    })
+    .await
+}
+
+#[turbo_tasks::function(operation, root)]
+async fn same_content_compares_flat_and_composed_files_operation() -> Result<Vc<()>> {
+    use turbo_tasks_fs::{
+        CellRopeBuilder, ComposedFile, File, FileContent, FileMeta, VirtualFileSystem, rope::Rope,
+    };
+    use turbopack_core::virtual_output::VirtualOutputAsset;
+
+    let path = Vc::upcast::<Box<dyn FileSystem>>(VirtualFileSystem::new())
+        .root()
+        .await?
+        .join("out.js")?;
+    let asset = async |content: AssetContent| -> Result<ResolvedVc<Box<dyn OutputAsset>>> {
+        Ok(ResolvedVc::upcast(
+            VirtualOutputAsset::new(path.clone(), content.cell())
+                .to_resolved()
+                .await?,
+        ))
+    };
+    let flat = async |text: &'static str| {
+        asset(AssetContent::File(
+            FileContent::Content(File::from(text)).resolved_cell(),
+        ))
+        .await
+    };
+    // `text` split over an inline segment and a referenced cell.
+    let composed = async |head: &'static str, tail: &'static str| {
+        let mut builder = CellRopeBuilder::default();
+        builder += head;
+        builder.push_cell(Rope::from(tail).resolved_cell());
+        asset(AssetContent::Composed(
+            ComposedFile::new(builder.build_resolved_cell(), FileMeta::default()).resolved_cell(),
+        ))
+        .await
+    };
+
+    let same = composed("sa", "me").await?;
+    assert!(same_content(same, composed("s", "ame").await?).await?);
+    assert!(same_content(flat("same").await?, same).await?);
+    assert!(same_content(same, flat("same").await?).await?);
+    assert!(!same_content(flat("same").await?, composed("sa", "ne").await?).await?);
+    assert!(!same_content(same, composed("sa", "ne").await?).await?);
+    Ok(Vc::cell(()))
+}
+
 async fn maybe_load_env(
     asset_context: Vc<Box<dyn AssetContext>>,
     path: FileSystemPath,
