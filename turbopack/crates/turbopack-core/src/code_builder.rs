@@ -124,6 +124,21 @@ impl CodeCells {
     #[turbo_tasks::function]
     pub async fn to_code(&self) -> Result<Vc<Code>> {
         let code = self.code.await?;
+        // This value and its code cell can be read from different executions while they are
+        // recomputed, so the offsets may not belong to these bytes. Fail instead of building a
+        // `Code` whose mappings point outside of (or into the wrong place in) its code.
+        let strict_directive = self
+            .strict_directive
+            .map(|start| start..start + STRICT_DIRECTIVE.len());
+        ensure!(
+            code.skip() == strict_directive
+                && self.mappings.is_sorted_by_key(|(index, _)| *index)
+                && self
+                    .mappings
+                    .last()
+                    .is_none_or(|(index, _)| *index <= code.rope().len()),
+            "the code's mappings don't match its bytes"
+        );
         let mappings = self
             .mappings
             .iter()
@@ -691,7 +706,7 @@ impl Code {
         // allowed to turn it off to access intermediate states of the code (e.g. for minification)
         debug_assert!(debug_id.is_none() || self.should_generate_debug_id);
         let sections = self
-            .source_map_sections(debug_id.is_some(), ty)
+            .source_map_sections(debug_id.is_some(), ty)?
             .into_iter()
             .map(|(pos, section)| {
                 let map = match section {
@@ -719,11 +734,13 @@ impl Code {
 
     /// The sections of this code's `ty` source map: where each starts, and the index of its
     /// mapping (`None` for an empty map that ends the previous section).
+    ///
+    /// Fails if a mapping's offset lies beyond the end of the code.
     fn source_map_sections(
         &self,
         has_debug_id: bool,
         ty: SourceMapType,
-    ) -> Vec<(SourcePos, Option<usize>)> {
+    ) -> Result<Vec<(SourcePos, Option<usize>)>> {
         // If there is a debug id the first line will be modifying the global object. see
         // `[to_rope_with_magic_comments]` for more details.
         let mut pos = SourcePos::new(if has_debug_id { 1 } else { 0 });
@@ -734,11 +751,16 @@ impl Code {
         let mut sections = Vec::with_capacity(mappings.len());
         let mut read = self.code.read();
         for (index, (byte_pos, maps)) in mappings.iter().enumerate() {
-            let mut want = byte_pos - last_byte_pos;
+            let mut want = byte_pos
+                .checked_sub(last_byte_pos)
+                .context("source map sections are out of order")?;
             while want > 0 {
                 // `fill_buf` never returns an error.
                 let buf = read.fill_buf().unwrap();
-                debug_assert!(!buf.is_empty());
+                ensure!(
+                    !buf.is_empty(),
+                    "a source map section starts beyond the end of the code"
+                );
 
                 let end = min(want, buf.len());
                 pos.update(&buf[0..end]);
@@ -763,7 +785,7 @@ impl Code {
                 }
             }
         }
-        sections
+        Ok(sections)
     }
 }
 
@@ -844,7 +866,7 @@ impl CodeComposition {
         code.validate_source_map_type(ty)?;
         let map_cells = self.map_cells().await?;
         let sections = code
-            .source_map_sections(debug_id.is_some(), ty)
+            .source_map_sections(debug_id.is_some(), ty)?
             .into_iter()
             .map(|(pos, section)| {
                 let section = match section {
@@ -1772,6 +1794,51 @@ mod variant_tests {
         })
         .await
         .unwrap();
+    }
+
+    /// A code cell and the mapping offsets into it are separate cells, so they can be read from
+    /// different executions. Such a torn read fails instead of building a `Code` whose mappings
+    /// lie beyond its bytes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn torn_code_cells_fail() {
+        turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ))
+        .run_once(async { torn_code_cells_operation().read_strongly_consistent().await })
+        .await
+        .unwrap();
+    }
+
+    #[turbo_tasks::function(operation, root)]
+    async fn torn_code_cells_operation() -> Result<Vc<()>> {
+        let old = piece(Variants::Full, "a_longer_name", false)
+            .resolved_code_cells()
+            .await?;
+        let new = piece(Variants::Full, "b", false)
+            .resolved_code_cells()
+            .await?;
+        // The old mapping offsets with the new, shorter bytes.
+        let torn = CodeCells {
+            code: new.code,
+            ..(*old).clone()
+        }
+        .resolved_cell();
+        ensure!(torn.to_code().await.is_err(), "a torn read must fail");
+        ensure!((*new).clone().resolved_cell().to_code().await.is_ok());
+        Ok(Vc::cell(()))
+    }
+
+    /// Generating a source map fails, rather than panicking or looping, when a section starts
+    /// beyond the end of the code.
+    #[test]
+    fn source_map_section_beyond_the_code_fails() {
+        let mut code = piece(Variants::Full, "a_longer_name", false);
+        code.code = Rope::from("(()=>{\n");
+        assert!(
+            code.generate_source_map_ref(None, SourceMapType::Full)
+                .is_err()
+        );
     }
 
     /// Code generated with source maps but emitted without: no `sourceMappingURL`, and the maps
