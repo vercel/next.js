@@ -848,6 +848,14 @@ export default class DevServer extends Server {
           )
           const existingManifest: PrerenderManifest =
             JSON.parse(rawExistingManifest)
+          // A path this route generated before and no longer does is not
+          // one of its paths: `next check` reads the first one from here.
+          for (const stale of this.staticPathsCache.get(pathname)
+            ?.staticPaths ?? []) {
+            if (!value.staticPaths?.includes(stale)) {
+              delete existingManifest.routes[stale]
+            }
+          }
           for (const staticPath of value.staticPaths || []) {
             // TODO(as-any): pre-existing cast, not yet reviewed
             // eslint-disable-next-line @next/internal/no-as-any

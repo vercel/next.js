@@ -707,10 +707,12 @@ checkOptions(
     // the command runs in, though: from `/app`, `/app` names the route.
     const holdsCwd = (dir: string) =>
       !path.relative(dir, process.cwd()).startsWith('..')
+    // A relative argument has to hold a project too: `app/dashboard` is the
+    // source of a route, not an application to check.
     const directory = args.find(
       (arg) =>
-        !arg.startsWith('/') ||
-        (existsSync(path.join(arg, 'package.json')) && !holdsCwd(arg))
+        existsSync(path.join(arg, 'package.json')) &&
+        (!arg.startsWith('/') || !holdsCwd(arg))
     )
     const routes = args.filter(
       (arg) => arg !== directory && arg.startsWith('/')
@@ -718,9 +720,7 @@ checkOptions(
     // Anything else was meant as a path or is a typo: say so instead of
     // leaving it out of the check.
     const unknown = args.filter(
-      (arg) =>
-        (arg !== directory && !arg.startsWith('/')) ||
-        (arg === directory && !existsSync(arg))
+      (arg) => arg !== directory && !arg.startsWith('/')
     )
     if (unknown.length > 0) {
       console.error(

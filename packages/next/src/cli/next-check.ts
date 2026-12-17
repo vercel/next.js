@@ -632,7 +632,9 @@ async function checkRoutes(
       result.status >= 500
     )
       continue
-    const pathname = (result.path ?? result.route).split(/[?#]/)[0]
+    // Without the final slash a `trailingSlash` redirect adds: the dev server
+    // records the pathname without it.
+    const pathname = pathnameOf(result.path ?? result.route)
     const entry = renderings.find(
       (r) =>
         (r.pathname === pathname || r.pathname === basePath + pathname) &&
@@ -802,6 +804,9 @@ async function checkInBrowser(
       try {
         const row = JSON.parse(line)
         const page = byId.get(row.checkId)
+        // Only this page's own output shows that it connected: the dev
+        // server's `browserConnected` is true for any tab, of any page.
+        if (page && row.source === 'Browser') page.connected = true
         if (page && row.source === 'Browser' && row.level === 'WARN') {
           page.warnings.add(String(row.message))
           page.quietSince = Date.now()
@@ -810,10 +815,16 @@ async function checkInBrowser(
     }
   }
   const deadline = Date.now() + BROWSER_TIMEOUT_MS
-  const closePages = await Promise.all(
+  // A page that fails to open must not leave the ones that did open running.
+  const opened = await Promise.allSettled(
     pages.map((page) => browser.open(page.url.href))
   )
+  const closePages = opened.flatMap((page) =>
+    page.status === 'fulfilled' ? [page.value] : []
+  )
   try {
+    const failed = opened.find((page) => page.status === 'rejected')
+    if (failed) throw failed.reason
     // The document being ready doesn't mean hydration has finished. Keep
     // observing each page for 600 ms after its last change. Activity in
     // unrelated tabs or in the server log must not restart this window.
@@ -823,13 +834,13 @@ async function checkInBrowser(
       const state = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
       collectWarnings()
       for (const page of pages) {
-        page.connected ||= state.browserConnected === true
         const loadedBefore = page.loaded
         page.loaded ||=
           state.loadedPages?.some((url) => url.endsWith(page.marker)) ?? false
         const session = (state.sessionErrors ?? []).filter((e) =>
           e.url.endsWith(page.marker)
         )
+        page.connected ||= page.loaded || session.length > 0
         const current = JSON.stringify(session)
         if (!loadedBefore || current !== page.previous || !page.quietSince) {
           page.quietSince = Date.now()

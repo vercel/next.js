@@ -5036,7 +5036,13 @@ function runDevValidationInBackground(
                   }
 
                   // Nothing of the page is in the static shell.
-                  if (workerResult.staticShellIsEmpty && !devRenderDidError) {
+                  // A blocking route has no static shell either, and is an
+                  // error, not a rendering.
+                  if (
+                    workerResult.staticShellIsEmpty &&
+                    !devRenderDidError &&
+                    !workerResult.errors?.length
+                  ) {
                     recordRouteRendering(
                       ctx.url.pathname,
                       ctx.workStore.route,
@@ -5086,10 +5092,15 @@ function runDevValidationInBackground(
                       devRenderDidError,
                       validationAbortSignal
                     )
+                    // A blocking route has no static shell either, and is an
+                    // error, not a rendering.
                     if (
                       validationCtx.facts.staticShellIsEmpty &&
                       !devRenderDidError &&
-                      !validationAbortSignal.aborted
+                      !validationAbortSignal.aborted &&
+                      !validationErrors?.some(
+                        (finding) => finding instanceof Error
+                      )
                     ) {
                       recordRouteRendering(
                         ctx.url.pathname,

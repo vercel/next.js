@@ -489,6 +489,32 @@ describe('next check', () => {
     expect(result.cliOutput).not.toContain('/blog/[slug],')
   })
 
+  it('checks a pattern with the path it generates now, not one it generated before', async () => {
+    const page = 'app/blog/[slug]/page.tsx'
+    const before = await next.runCommand([
+      'check',
+      'route',
+      '/blog/[slug]',
+      '--no-browser',
+    ])
+    expect(before.cliOutput).toContain('(/blog/hello)')
+    await next.patchFile(
+      page,
+      (content) => content.replace("slug: 'hello'", "slug: 'renamed'"),
+      async () => {
+        await retry(async () => {
+          const after = await next.runCommand([
+            'check',
+            'route',
+            '/blog/[slug]',
+            '--no-browser',
+          ])
+          expect(after.cliOutput).toContain('(/blog/renamed)')
+        })
+      }
+    )
+  })
+
   it('checks a path whose query has brackets, and refuses an argument that is not a path', async () => {
     const result = await next.runCommand([
       'check',
@@ -509,6 +535,18 @@ describe('next check', () => {
     expect(pattern.code).toBe(0)
     expect(pattern.cliOutput).toMatch(
       /✓ \/blog\/\[slug\]\/\?ref=home \(\/blog\/hello\?ref=home\) {2}200/
+    )
+
+    // The source of a route is not the directory of an application.
+    const source = await next.runCommand([
+      'check',
+      'route',
+      '/streaming',
+      'app/blocking',
+    ])
+    expect(source.code).toBe(1)
+    expect(source.cliOutput).toContain(
+      'app/blocking is not a path or the directory of the application.'
     )
 
     const typo = await next.runCommand(['check', 'route', 'streaming'])
