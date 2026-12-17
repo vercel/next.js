@@ -5,8 +5,8 @@ import type {
   RoutesManifest,
 } from '../../../build'
 import type { NextConfigRuntime } from '../../config-shared'
+import { buildProductionStaticAssetIndex } from '../../serve-static'
 import type { MiddlewareManifest } from '../../../build/webpack/plugins/middleware-plugin'
-import type { UnwrapPromise } from '../../../lib/coalesced-function'
 import type { PatchMatcher } from '../../../shared/lib/router/utils/path-match'
 import type { MiddlewareRouteMatch } from '../../../shared/lib/router/utils/middleware-route-matcher'
 import type { __ApiPreviewProps } from '../../api-utils'
@@ -18,7 +18,10 @@ import fs from 'fs/promises'
 import * as Log from '../../../build/output/log'
 import setupDebug from 'next/dist/compiled/debug'
 import { LRUCache } from '../lru-cache'
-import loadCustomRoutes, { type Rewrite } from '../../../lib/load-custom-routes'
+import loadCustomRoutes, {
+  type CustomRoutes,
+  type Rewrite,
+} from '../../../lib/load-custom-routes'
 import { modifyRouteRegex } from '../../../lib/redirect-status'
 import { isAPIRoute } from '../../../lib/is-api-route'
 import { isAppPageRoute } from '../../../lib/is-app-page-route'
@@ -61,10 +64,6 @@ import { isMetadataRouteFile } from '../../../lib/metadata/is-metadata-route'
 import { PagesNormalizers } from '../../normalizers/built/pages'
 import { AppNormalizers } from '../../normalizers/built/app'
 import { RouteKind } from '../../route-kind'
-import {
-  buildProductionStaticAssetIndex,
-  type StaticAssetMeta,
-} from '../../serve-static'
 import { isAppPageRouteDefinition } from '../../route-definitions/app-page-route-definition'
 import { selectAppPageEntry } from '../../../shared/lib/router/utils/app-paths'
 import { normalizeCatchAllRoutes } from './normalize-catchall-routes'
@@ -202,6 +201,455 @@ function flatKeyCopy(key: string): string {
 // cached miss can't be conflated with an uncached key (undefined).
 const notFound = Symbol('not-found')
 
+type RouteDefinitions = {
+  appFile: Map<string, FilesystemRouteDefinition[]>
+  pageFile: Map<string, FilesystemRouteDefinition[]>
+}
+
+const setRouteDefinition = (
+  routeDefinitions: RouteDefinitions,
+  type: 'appFile' | 'pageFile',
+  pathname: string,
+  definition: FilesystemRouteDefinition
+) => {
+  const definitions = routeDefinitions[type].get(pathname)
+  if (definitions) {
+    definitions.push(definition)
+  } else {
+    routeDefinitions[type].set(pathname, [definition])
+  }
+}
+
+// The app's folders the router reads: the build folder, and the three it
+// serves files from.
+const getRouterFolders = (
+  dir: string,
+  config: Pick<NextConfigRuntime, 'distDir'>
+) => {
+  const distDir = path.join(dir, config.distDir)
+  return {
+    distDir,
+    publicFolderPath: path.join(dir, 'public'),
+    nextStaticFolderPath: path.join(distDir, 'static'),
+    legacyStaticFolderPath: path.join(dir, 'static'),
+  }
+}
+
+/**
+ * What a production build left for the router: the files it can serve, its
+ * routes with their matchers, and the rules from the routes manifest.
+ */
+type BuildOutput = {
+  buildId: string
+  previewProps: __ApiPreviewProps
+  /** Headers, redirects, and rewrites as the routes manifest has them. */
+  customRoutes: CustomRoutes
+  /**
+   * Tells whether the proxy (middleware) runs for a request. Without a proxy
+   * it is a function without parameters that matches no request, and callers
+   * tell the two apart by the function's `length`.
+   */
+  middlewareMatcher: MiddlewareRouteMatch
+  /** Files in `public/`, as URL paths. */
+  publicFolderItems: Set<string>
+  /** Original filenames for Node's static asset index. */
+  publicFiles: string[]
+  nextStaticFiles: string[]
+  hasLegacyStaticDir: boolean
+  edgeFunctions: Set<string>
+  /** Files in the legacy `static/` folder, as URL paths without `/static`. */
+  legacyStaticFolderItems: Set<string>
+  /** Files in the build's `static/` folder, as `/_next/static/...` paths. */
+  nextStaticFolderItems: Set<string>
+  /** Pathnames of App Router pages and route handlers. */
+  appFiles: Set<string>
+  /** Pathnames in the pages manifest, without a locale prefix. */
+  pageFiles: Set<string>
+  /** Pages that have a `/_next/data` endpoint. */
+  nextDataRoutes: Set<string>
+  /**
+   * In matching order: the data routes of dynamic pages, then the sorted app
+   * and pages routes.
+   */
+  dynamicRoutes: FilesystemDynamicRoute[]
+  /** The routes behind `appFiles` and `pageFiles`, by pathname. */
+  routeDefinitions: RouteDefinitions
+}
+
+/**
+ * Reads a production build from disk: the build id, the files in `public/`,
+ * the legacy `static/` folder and the build's `static/` folder, and the
+ * build's manifests. Throws when there is no build or a manifest it needs is
+ * missing, and warns when the app has a legacy `static/` folder.
+ */
+async function readBuildOutput(opts: {
+  dir: string
+  config: Pick<NextConfigRuntime, 'distDir' | 'output' | 'i18n'>
+}): Promise<BuildOutput> {
+  // routes that have _next/data endpoints (SSG/SSP)
+  const nextDataRoutes = new Set<string>()
+  const publicFolderItems = new Set<string>()
+  const nextStaticFolderItems = new Set<string>()
+  const legacyStaticFolderItems = new Set<string>()
+
+  const appFiles = new Set<string>()
+  const pageFiles = new Set<string>()
+  let dynamicRoutes: FilesystemDynamicRoute[] = []
+  // Page and app outputs need route metadata for compilation and rendering.
+  // Static assets remain plain filesystem matches.
+  const routeDefinitions = {
+    appFile: new Map<string, FilesystemRouteDefinition[]>(),
+    pageFile: new Map<string, FilesystemRouteDefinition[]>(),
+  }
+
+  let middlewareMatcher: MiddlewareRouteMatch = () => false
+
+  const {
+    distDir,
+    publicFolderPath,
+    nextStaticFolderPath,
+    legacyStaticFolderPath,
+  } = getRouterFolders(opts.dir, opts.config)
+  let buildId: string
+
+  const pagesNormalizers = new PagesNormalizers(distDir)
+  const appNormalizers = new AppNormalizers(distDir)
+
+  const buildIdPath = path.join(opts.dir, opts.config.distDir, BUILD_ID_FILE)
+  try {
+    buildId = await fs.readFile(buildIdPath, 'utf8')
+  } catch (err: any) {
+    if (err.code !== 'ENOENT') throw err
+    throw new Error(
+      `Could not find a production build in the '${opts.config.distDir}' directory. Try building your app with 'next build' before starting the production server. https://nextjs.org/docs/messages/production-start-no-build-id`
+    )
+  }
+
+  let publicFiles: string[] = []
+  let nextStaticFiles: string[] = []
+  let hasLegacyStaticDir = false
+  try {
+    publicFiles = await recursiveReadDir(publicFolderPath)
+    for (const file of publicFiles) {
+      // Ensure filename is encoded and normalized.
+      publicFolderItems.add(encodeURIPath(normalizePathSep(file)))
+    }
+  } catch (err: any) {
+    if (err.code !== 'ENOENT') {
+      throw err
+    }
+  }
+
+  try {
+    for (const file of await recursiveReadDir(legacyStaticFolderPath)) {
+      // Ensure filename is encoded and normalized.
+      legacyStaticFolderItems.add(encodeURIPath(normalizePathSep(file)))
+    }
+    hasLegacyStaticDir = true
+    Log.warn(
+      `The static directory has been deprecated in favor of the public directory. https://nextjs.org/docs/messages/static-dir-deprecated`
+    )
+  } catch (err: any) {
+    if (err.code !== 'ENOENT') {
+      throw err
+    }
+  }
+
+  try {
+    nextStaticFiles = await recursiveReadDir(nextStaticFolderPath)
+    for (const file of nextStaticFiles) {
+      // Ensure filename is encoded and normalized.
+      nextStaticFolderItems.add(
+        path.posix.join('/_next/static', encodeURIPath(normalizePathSep(file)))
+      )
+    }
+  } catch (err) {
+    if (opts.config.output !== 'standalone') throw err
+  }
+
+  const routesManifestPath = path.join(distDir, ROUTES_MANIFEST)
+  const previewPropsManifestPath = path.join(
+    distDir,
+    'server',
+    PREVIEW_PROPS_MANIFEST
+  )
+  const middlewareManifestPath = path.join(
+    distDir,
+    'server',
+    MIDDLEWARE_MANIFEST
+  )
+  const functionsConfigManifestPath = path.join(
+    distDir,
+    'server',
+    FUNCTIONS_CONFIG_MANIFEST
+  )
+  const pagesManifestPath = path.join(distDir, 'server', PAGES_MANIFEST)
+  const appPathsManifestPath = path.join(distDir, 'server', APP_PATHS_MANIFEST)
+  const appRoutesManifestPath = path.join(distDir, APP_PATH_ROUTES_MANIFEST)
+
+  const routesManifest = JSON.parse(
+    await fs.readFile(routesManifestPath, 'utf8')
+  ) as RoutesManifest
+
+  const previewProps: __ApiPreviewProps = JSON.parse(
+    await fs.readFile(previewPropsManifestPath, 'utf8')
+  ) as PreviewPropsManifest
+
+  const middlewareManifest = JSON.parse(
+    await fs.readFile(middlewareManifestPath, 'utf8').catch(() => '{}')
+  ) as MiddlewareManifest
+
+  const edgeFunctions = new Set<string>()
+  if (middlewareManifest.functions) {
+    for (const page in middlewareManifest.functions) edgeFunctions.add(page)
+  }
+
+  const functionsConfigManifest = JSON.parse(
+    await fs.readFile(functionsConfigManifestPath, 'utf8').catch(() => '{}')
+  ) as FunctionsConfigManifest
+
+  const pagesManifest = JSON.parse(await fs.readFile(pagesManifestPath, 'utf8'))
+  const appPathsManifest = JSON.parse(
+    await fs.readFile(appPathsManifestPath, 'utf8').catch(() => '{}')
+  )
+  const appRoutesManifest = JSON.parse(
+    await fs.readFile(appRoutesManifestPath, 'utf8').catch(() => '{}')
+  )
+  const appDynamicRoutes: FilesystemDynamicRoute[] = []
+  const appDynamicRoutePathnames = new Set<string>()
+  const addAppDynamicRoute = (pathname: string, kind: RouteKind) => {
+    if (!isDynamicRoute(pathname) || appDynamicRoutePathnames.has(pathname)) {
+      return
+    }
+
+    appDynamicRoutePathnames.add(pathname)
+    appDynamicRoutes.push(buildFilesystemDynamicRoute(pathname, kind))
+  }
+
+  for (const key of Object.keys(pagesManifest)) {
+    const localeResult = opts.config.i18n
+      ? normalizeLocalePath(key, opts.config.i18n.locales)
+      : { pathname: key, detectedLocale: undefined }
+
+    // ensure the non-locale version is in the set
+    if (opts.config.i18n) {
+      pageFiles.add(localeResult.pathname)
+    } else {
+      pageFiles.add(key)
+    }
+
+    if (!isAPIRoute(key) && BLOCKED_PAGES.includes(localeResult.pathname)) {
+      continue
+    }
+
+    setRouteDefinition(routeDefinitions, 'pageFile', localeResult.pathname, {
+      kind: isAPIRoute(key) ? RouteKind.PAGES_API : RouteKind.PAGES,
+      pathname: localeResult.pathname,
+      page: key,
+      bundlePath: pagesNormalizers.bundlePath.normalize(key),
+      filename: pagesNormalizers.filename.normalize(pagesManifest[key]),
+      ...(opts.config.i18n
+        ? {
+            i18n: {
+              locale: localeResult.detectedLocale,
+            },
+          }
+        : undefined),
+    } as FilesystemRouteDefinition)
+  }
+  for (const key of Object.keys(appRoutesManifest)) {
+    appFiles.add(appRoutesManifest[key])
+  }
+
+  const appPages = Object.keys(appPathsManifest).filter((page) =>
+    isAppPageRoute(page)
+  )
+  const allAppPaths: Record<string, string[]> = {}
+  for (const page of appPages) {
+    const pathname = appNormalizers.pathname.normalize(page)
+    if (pathname in allAppPaths) allAppPaths[pathname].push(page)
+    else allAppPaths[pathname] = [page]
+  }
+  normalizeCatchAllRoutes(allAppPaths, appNormalizers.pathname)
+  for (const [pathname, appPaths] of Object.entries(allAppPaths)) {
+    // Keep manifest order aligned with the module packaged for this route.
+    const page = selectAppPageEntry(pathname, appPaths, (appPath) =>
+      appNormalizers.pathname.normalize(appPath)
+    )
+    setRouteDefinition(routeDefinitions, 'appFile', pathname, {
+      kind: RouteKind.APP_PAGE,
+      pathname,
+      page,
+      bundlePath: appNormalizers.bundlePath.normalize(page),
+      filename: appNormalizers.filename.normalize(appPathsManifest[page]),
+      appPaths,
+    } as FilesystemRouteDefinition)
+    addAppDynamicRoute(pathname, RouteKind.APP_PAGE)
+  }
+
+  const appRouteHandlers = Object.keys(appPathsManifest).filter((page) =>
+    isAppRouteRoute(page)
+  )
+  for (const page of appRouteHandlers) {
+    const pathname = appNormalizers.pathname.normalize(page)
+    setRouteDefinition(routeDefinitions, 'appFile', pathname, {
+      kind: appPathsManifest[page].endsWith('.native.json')
+        ? RouteKind.APP_ROUTE_GO
+        : RouteKind.APP_ROUTE,
+      pathname,
+      page,
+      bundlePath: appNormalizers.bundlePath.normalize(page),
+      filename: appNormalizers.filename.normalize(appPathsManifest[page]),
+    } as FilesystemRouteDefinition)
+    addAppDynamicRoute(pathname, RouteKind.APP_ROUTE)
+  }
+
+  for (const route of routesManifest.dataRoutes) {
+    if (isDynamicRoute(route.page)) {
+      const routeRegex = getNamedRouteRegex(route.page, {
+        prefixRouteKeys: true,
+      })
+      dynamicRoutes.push({
+        ...route,
+        regex: routeRegex.re.toString(),
+        namedRegex: routeRegex.namedRegex,
+        routeKeys: routeRegex.routeKeys,
+        match: getRouteMatcher({
+          // TODO: fix this in the manifest itself, must also be fixed in
+          // upstream builder that relies on this
+          re: opts.config.i18n
+            ? new RegExp(
+                addLocalePrefixToDataRouteRegex(route.dataRouteRegex, buildId)
+              )
+            : new RegExp(route.dataRouteRegex),
+          groups: routeRegex.groups,
+        }),
+        kind: isAPIRoute(route.page) ? RouteKind.PAGES_API : RouteKind.PAGES,
+      })
+    }
+    nextDataRoutes.add(route.page)
+  }
+
+  const filesystemDynamicRoutes: FilesystemDynamicRoute[] = [
+    ...appDynamicRoutes,
+  ]
+
+  for (const route of routesManifest.dynamicRoutes) {
+    // If a route is marked as skipInternalRouting, it's not for the internal
+    // router, and instead has been added to support external routers.
+    if (route.skipInternalRouting) {
+      continue
+    }
+
+    // App routes were built from app-paths-manifest above with their
+    // authoritative kind. routes-manifest also contains those paths, so
+    // avoid registering a second copy that would be mistaken for Pages.
+    if (appDynamicRoutePathnames.has(route.page)) {
+      continue
+    }
+
+    filesystemDynamicRoutes.push({
+      ...route,
+      ...buildFilesystemDynamicRoute(
+        route.page,
+        isAPIRoute(route.page) ? RouteKind.PAGES_API : RouteKind.PAGES
+      ),
+    })
+  }
+
+  dynamicRoutes.push(...sortDynamicRoutes(filesystemDynamicRoutes))
+
+  if (middlewareManifest.middleware?.['/']?.matchers) {
+    middlewareMatcher = getMiddlewareRouteMatcher(
+      middlewareManifest.middleware?.['/']?.matchers
+    )
+  } else if (functionsConfigManifest?.functions['/_middleware']) {
+    const getMatcher =
+      functionsConfigManifest.functions['/_middleware'].runtime === 'go'
+        ? getGoProxyMatcher
+        : getMiddlewareRouteMatcher
+    middlewareMatcher = getMatcher(
+      functionsConfigManifest.functions['/_middleware'].matchers ?? [
+        { regexp: '.*', originalSource: '/:path*' },
+      ]
+    )
+  }
+
+  const customRoutes: CustomRoutes = {
+    redirects: routesManifest.redirects,
+    rewrites: routesManifest.rewrites
+      ? Array.isArray(routesManifest.rewrites)
+        ? {
+            beforeFiles: [],
+            afterFiles: routesManifest.rewrites,
+            fallback: [],
+          }
+        : routesManifest.rewrites
+      : {
+          beforeFiles: [],
+          afterFiles: [],
+          fallback: [],
+        },
+    headers: routesManifest.headers,
+    onMatchHeaders: routesManifest.onMatchHeaders,
+  }
+
+  return {
+    buildId,
+    previewProps,
+    customRoutes,
+    middlewareMatcher,
+    publicFolderItems,
+    publicFiles,
+    nextStaticFiles,
+    hasLegacyStaticDir,
+    edgeFunctions,
+    legacyStaticFolderItems,
+    nextStaticFolderItems,
+    appFiles,
+    pageFiles,
+    nextDataRoutes,
+    dynamicRoutes,
+    routeDefinitions,
+  }
+}
+
+// Development has no build output to read. The dev server starts from the
+// config's rules and fresh preview keys, and the dev bundler adds the files
+// and routes as it finds them.
+async function getDevelopmentDefaults(
+  config: NextConfigRuntime
+): Promise<BuildOutput> {
+  return {
+    buildId: 'development',
+    customRoutes: await loadCustomRoutes(config),
+    previewProps: {
+      previewModeId: (require('crypto') as typeof import('crypto'))
+        .randomBytes(16)
+        .toString('hex'),
+      previewModeSigningKey: (require('crypto') as typeof import('crypto'))
+        .randomBytes(32)
+        .toString('hex'),
+      previewModeEncryptionKey: (require('crypto') as typeof import('crypto'))
+        .randomBytes(32)
+        .toString('hex'),
+    },
+    middlewareMatcher: () => false,
+    publicFolderItems: new Set(),
+    publicFiles: [],
+    nextStaticFiles: [],
+    hasLegacyStaticDir: false,
+    edgeFunctions: new Set(),
+    legacyStaticFolderItems: new Set(),
+    nextStaticFolderItems: new Set(),
+    appFiles: new Set(),
+    pageFiles: new Set(),
+    nextDataRoutes: new Set(),
+    dynamicRoutes: [],
+    routeDefinitions: { appFile: new Map(), pageFile: new Map() },
+  }
+}
+
 export async function setupFsCheck(opts: {
   dir: string
   dev: boolean
@@ -227,14 +675,6 @@ export async function setupFsCheck(opts: {
       )
     : undefined
 
-  // routes that have _next/data endpoints (SSG/SSP)
-  const nextDataRoutes = new Set<string>()
-  const publicFolderItems = new Set<string>()
-  const nextStaticFolderItems = new Set<string>()
-  const legacyStaticFolderItems = new Set<string>()
-
-  const appFiles = new Set<string>()
-  const pageFiles = new Set<string>()
   // Map normalized path to the file path. This is essential
   // for parallel and group routes as their original path
   // cannot be restored from the request path.
@@ -244,50 +684,46 @@ export async function setupFsCheck(opts: {
   // /icon-<hash>.png -> .../app/(group)/icon.png
   // /icon.png -> .../app/icon.png
   const staticMetadataFiles = new Map<string, string>()
-  let dynamicRoutes: FilesystemDynamicRoute[] = []
-  // Page and app outputs need route metadata for compilation and rendering.
-  // Static assets remain plain filesystem matches.
-  const routeDefinitions = {
-    appFile: new Map<string, FilesystemRouteDefinition[]>(),
-    pageFile: new Map<string, FilesystemRouteDefinition[]>(),
-  }
 
-  let middlewareMatcher:
-    | ReturnType<typeof getMiddlewareRouteMatcher>
-    | undefined = () => false
+  const {
+    distDir,
+    publicFolderPath,
+    nextStaticFolderPath,
+    legacyStaticFolderPath,
+  } = getRouterFolders(opts.dir, opts.config)
 
-  const distDir = path.join(opts.dir, opts.config.distDir)
-  const publicFolderPath = path.join(opts.dir, 'public')
-  const nextStaticFolderPath = path.join(distDir, 'static')
-  let staticAssetIndex: Map<string, StaticAssetMeta> | undefined
-  let hasLegacyStaticDir = false
-  const edgeFunctions = new Set<string>()
-  const legacyStaticFolderPath = path.join(opts.dir, 'static')
-  let customRoutes: UnwrapPromise<ReturnType<typeof loadCustomRoutes>> = {
-    redirects: [],
-    rewrites: {
-      beforeFiles: [],
-      afterFiles: [],
-      fallback: [],
-    },
-    onMatchHeaders: [],
-    headers: [],
-  }
-  let buildId = 'development'
-  let previewProps: __ApiPreviewProps
+  const {
+    buildId,
+    previewProps,
+    customRoutes,
+    middlewareMatcher,
+    publicFolderItems,
+    publicFiles,
+    nextStaticFiles,
+    hasLegacyStaticDir,
+    edgeFunctions,
+    legacyStaticFolderItems,
+    nextStaticFolderItems,
+    appFiles,
+    pageFiles,
+    nextDataRoutes,
+    dynamicRoutes,
+    routeDefinitions,
+  } = opts.dev
+    ? await getDevelopmentDefaults(opts.config)
+    : await readBuildOutput(opts)
 
-  const setRouteDefinition = (
-    type: 'appFile' | 'pageFile',
-    pathname: string,
-    definition: FilesystemRouteDefinition
-  ) => {
-    const definitions = routeDefinitions[type].get(pathname)
-    if (definitions) {
-      definitions.push(definition)
-    } else {
-      routeDefinitions[type].set(pathname, [definition])
-    }
-  }
+  const staticAssetIndex =
+    opts.dev || opts.minimalMode
+      ? undefined
+      : buildProductionStaticAssetIndex({
+          publicDir: publicFolderPath,
+          publicFiles,
+          nextStaticDir: nextStaticFolderPath,
+          nextStaticFiles,
+          generateEtags: opts.config.generateEtags !== false,
+          basePath: opts.config.basePath || '',
+        })
 
   const getRouteDefinition = (
     type: 'appFile' | 'pageFile',
@@ -308,324 +744,7 @@ export async function setupFsCheck(opts: {
     return definitions[0]
   }
 
-  const pagesNormalizers = new PagesNormalizers(distDir)
   const appNormalizers = new AppNormalizers(distDir)
-
-  if (!opts.dev) {
-    const buildIdPath = path.join(opts.dir, opts.config.distDir, BUILD_ID_FILE)
-    try {
-      buildId = await fs.readFile(buildIdPath, 'utf8')
-    } catch (err: any) {
-      if (err.code !== 'ENOENT') throw err
-      throw new Error(
-        `Could not find a production build in the '${opts.config.distDir}' directory. Try building your app with 'next build' before starting the production server. https://nextjs.org/docs/messages/production-start-no-build-id`
-      )
-    }
-
-    let publicFiles: string[] = []
-    let nextStaticFiles: string[] = []
-    try {
-      publicFiles = await recursiveReadDir(publicFolderPath)
-      for (const file of publicFiles) {
-        // Ensure filename is encoded and normalized.
-        publicFolderItems.add(encodeURIPath(normalizePathSep(file)))
-      }
-    } catch (err: any) {
-      if (err.code !== 'ENOENT') {
-        throw err
-      }
-    }
-
-    try {
-      for (const file of await recursiveReadDir(legacyStaticFolderPath)) {
-        // Ensure filename is encoded and normalized.
-        legacyStaticFolderItems.add(encodeURIPath(normalizePathSep(file)))
-      }
-      hasLegacyStaticDir = true
-      Log.warn(
-        `The static directory has been deprecated in favor of the public directory. https://nextjs.org/docs/messages/static-dir-deprecated`
-      )
-    } catch (err: any) {
-      if (err.code !== 'ENOENT') {
-        throw err
-      }
-    }
-
-    try {
-      nextStaticFiles = await recursiveReadDir(nextStaticFolderPath)
-      for (const file of nextStaticFiles) {
-        // Ensure filename is encoded and normalized.
-        nextStaticFolderItems.add(
-          path.posix.join(
-            '/_next/static',
-            encodeURIPath(normalizePathSep(file))
-          )
-        )
-      }
-    } catch (err) {
-      if (opts.config.output !== 'standalone') throw err
-    }
-
-    if (!opts.minimalMode) {
-      staticAssetIndex = buildProductionStaticAssetIndex({
-        publicDir: publicFolderPath,
-        publicFiles,
-        nextStaticDir: nextStaticFolderPath,
-        nextStaticFiles,
-        generateEtags: opts.config.generateEtags !== false,
-        basePath: opts.config.basePath || '',
-      })
-    }
-
-    const routesManifestPath = path.join(distDir, ROUTES_MANIFEST)
-    const previewPropsManifestPath = path.join(
-      distDir,
-      'server',
-      PREVIEW_PROPS_MANIFEST
-    )
-    const middlewareManifestPath = path.join(
-      distDir,
-      'server',
-      MIDDLEWARE_MANIFEST
-    )
-    const functionsConfigManifestPath = path.join(
-      distDir,
-      'server',
-      FUNCTIONS_CONFIG_MANIFEST
-    )
-    const pagesManifestPath = path.join(distDir, 'server', PAGES_MANIFEST)
-    const appPathsManifestPath = path.join(
-      distDir,
-      'server',
-      APP_PATHS_MANIFEST
-    )
-    const appRoutesManifestPath = path.join(distDir, APP_PATH_ROUTES_MANIFEST)
-
-    const routesManifest = JSON.parse(
-      await fs.readFile(routesManifestPath, 'utf8')
-    ) as RoutesManifest
-
-    previewProps = JSON.parse(
-      await fs.readFile(previewPropsManifestPath, 'utf8')
-    ) as PreviewPropsManifest
-
-    const middlewareManifest = JSON.parse(
-      await fs.readFile(middlewareManifestPath, 'utf8').catch(() => '{}')
-    ) as MiddlewareManifest
-
-    if (middlewareManifest.functions) {
-      for (const page in middlewareManifest.functions) {
-        edgeFunctions.add(page)
-      }
-    }
-
-    const functionsConfigManifest = JSON.parse(
-      await fs.readFile(functionsConfigManifestPath, 'utf8').catch(() => '{}')
-    ) as FunctionsConfigManifest
-
-    const pagesManifest = JSON.parse(
-      await fs.readFile(pagesManifestPath, 'utf8')
-    )
-    const appPathsManifest = JSON.parse(
-      await fs.readFile(appPathsManifestPath, 'utf8').catch(() => '{}')
-    )
-    const appRoutesManifest = JSON.parse(
-      await fs.readFile(appRoutesManifestPath, 'utf8').catch(() => '{}')
-    )
-    const appDynamicRoutes: FilesystemDynamicRoute[] = []
-    const appDynamicRoutePathnames = new Set<string>()
-    const addAppDynamicRoute = (pathname: string, kind: RouteKind) => {
-      if (!isDynamicRoute(pathname) || appDynamicRoutePathnames.has(pathname)) {
-        return
-      }
-
-      appDynamicRoutePathnames.add(pathname)
-      appDynamicRoutes.push(buildFilesystemDynamicRoute(pathname, kind))
-    }
-
-    for (const key of Object.keys(pagesManifest)) {
-      const localeResult = opts.config.i18n
-        ? normalizeLocalePath(key, opts.config.i18n.locales)
-        : { pathname: key, detectedLocale: undefined }
-
-      // ensure the non-locale version is in the set
-      if (opts.config.i18n) {
-        pageFiles.add(localeResult.pathname)
-      } else {
-        pageFiles.add(key)
-      }
-
-      if (!isAPIRoute(key) && BLOCKED_PAGES.includes(localeResult.pathname)) {
-        continue
-      }
-
-      setRouteDefinition('pageFile', localeResult.pathname, {
-        kind: isAPIRoute(key) ? RouteKind.PAGES_API : RouteKind.PAGES,
-        pathname: localeResult.pathname,
-        page: key,
-        bundlePath: pagesNormalizers.bundlePath.normalize(key),
-        filename: pagesNormalizers.filename.normalize(pagesManifest[key]),
-        ...(opts.config.i18n
-          ? {
-              i18n: {
-                locale: localeResult.detectedLocale,
-              },
-            }
-          : undefined),
-      } as FilesystemRouteDefinition)
-    }
-    for (const key of Object.keys(appRoutesManifest)) {
-      appFiles.add(appRoutesManifest[key])
-    }
-
-    const appPages = Object.keys(appPathsManifest).filter((page) =>
-      isAppPageRoute(page)
-    )
-    const allAppPaths: Record<string, string[]> = {}
-    for (const page of appPages) {
-      const pathname = appNormalizers.pathname.normalize(page)
-      if (pathname in allAppPaths) allAppPaths[pathname].push(page)
-      else allAppPaths[pathname] = [page]
-    }
-    normalizeCatchAllRoutes(allAppPaths, appNormalizers.pathname)
-    for (const [pathname, appPaths] of Object.entries(allAppPaths)) {
-      // Keep manifest order aligned with the module packaged for this route.
-      const page = selectAppPageEntry(pathname, appPaths, (appPath) =>
-        appNormalizers.pathname.normalize(appPath)
-      )
-      setRouteDefinition('appFile', pathname, {
-        kind: RouteKind.APP_PAGE,
-        pathname,
-        page,
-        bundlePath: appNormalizers.bundlePath.normalize(page),
-        filename: appNormalizers.filename.normalize(appPathsManifest[page]),
-        appPaths,
-      } as FilesystemRouteDefinition)
-      addAppDynamicRoute(pathname, RouteKind.APP_PAGE)
-    }
-
-    const appRouteHandlers = Object.keys(appPathsManifest).filter((page) =>
-      isAppRouteRoute(page)
-    )
-    for (const page of appRouteHandlers) {
-      const pathname = appNormalizers.pathname.normalize(page)
-      setRouteDefinition('appFile', pathname, {
-        kind: appPathsManifest[page].endsWith('.native.json')
-          ? RouteKind.APP_ROUTE_GO
-          : RouteKind.APP_ROUTE,
-        pathname,
-        page,
-        bundlePath: appNormalizers.bundlePath.normalize(page),
-        filename: appNormalizers.filename.normalize(appPathsManifest[page]),
-      } as FilesystemRouteDefinition)
-      addAppDynamicRoute(pathname, RouteKind.APP_ROUTE)
-    }
-
-    for (const route of routesManifest.dataRoutes) {
-      if (isDynamicRoute(route.page)) {
-        const routeRegex = getNamedRouteRegex(route.page, {
-          prefixRouteKeys: true,
-        })
-        dynamicRoutes.push({
-          ...route,
-          regex: routeRegex.re.toString(),
-          namedRegex: routeRegex.namedRegex,
-          routeKeys: routeRegex.routeKeys,
-          match: getRouteMatcher({
-            // TODO: fix this in the manifest itself, must also be fixed in
-            // upstream builder that relies on this
-            re: opts.config.i18n
-              ? new RegExp(
-                  addLocalePrefixToDataRouteRegex(route.dataRouteRegex, buildId)
-                )
-              : new RegExp(route.dataRouteRegex),
-            groups: routeRegex.groups,
-          }),
-          kind: isAPIRoute(route.page) ? RouteKind.PAGES_API : RouteKind.PAGES,
-        })
-      }
-      nextDataRoutes.add(route.page)
-    }
-
-    const filesystemDynamicRoutes: FilesystemDynamicRoute[] = [
-      ...appDynamicRoutes,
-    ]
-
-    for (const route of routesManifest.dynamicRoutes) {
-      // If a route is marked as skipInternalRouting, it's not for the internal
-      // router, and instead has been added to support external routers.
-      if (route.skipInternalRouting) {
-        continue
-      }
-
-      // App routes were built from app-paths-manifest above with their
-      // authoritative kind. routes-manifest also contains those paths, so
-      // avoid registering a second copy that would be mistaken for Pages.
-      if (appDynamicRoutePathnames.has(route.page)) {
-        continue
-      }
-
-      filesystemDynamicRoutes.push({
-        ...route,
-        ...buildFilesystemDynamicRoute(
-          route.page,
-          isAPIRoute(route.page) ? RouteKind.PAGES_API : RouteKind.PAGES
-        ),
-      })
-    }
-
-    dynamicRoutes.push(...sortDynamicRoutes(filesystemDynamicRoutes))
-
-    if (middlewareManifest.middleware?.['/']?.matchers) {
-      middlewareMatcher = getMiddlewareRouteMatcher(
-        middlewareManifest.middleware?.['/']?.matchers
-      )
-    } else if (functionsConfigManifest?.functions['/_middleware']) {
-      const getMatcher =
-        functionsConfigManifest.functions['/_middleware'].runtime === 'go'
-          ? getGoProxyMatcher
-          : getMiddlewareRouteMatcher
-      middlewareMatcher = getMatcher(
-        functionsConfigManifest.functions['/_middleware'].matchers ?? [
-          { regexp: '.*', originalSource: '/:path*' },
-        ]
-      )
-    }
-
-    customRoutes = {
-      redirects: routesManifest.redirects,
-      rewrites: routesManifest.rewrites
-        ? Array.isArray(routesManifest.rewrites)
-          ? {
-              beforeFiles: [],
-              afterFiles: routesManifest.rewrites,
-              fallback: [],
-            }
-          : routesManifest.rewrites
-        : {
-            beforeFiles: [],
-            afterFiles: [],
-            fallback: [],
-          },
-      headers: routesManifest.headers,
-      onMatchHeaders: routesManifest.onMatchHeaders,
-    }
-  } else {
-    // dev handling
-    customRoutes = await loadCustomRoutes(opts.config)
-
-    previewProps = {
-      previewModeId: (require('crypto') as typeof import('crypto'))
-        .randomBytes(16)
-        .toString('hex'),
-      previewModeSigningKey: (require('crypto') as typeof import('crypto'))
-        .randomBytes(32)
-        .toString('hex'),
-      previewModeEncryptionKey: (require('crypto') as typeof import('crypto'))
-        .randomBytes(32)
-        .toString('hex'),
-    }
-  }
 
   const headers = customRoutes.headers.map((item) =>
     buildCustomRoute(
@@ -729,6 +848,7 @@ export async function setupFsCheck(opts: {
       routeDefinitions[type].clear()
       for (const definition of definitions) {
         setRouteDefinition(
+          routeDefinitions,
           type,
           definition.pathname,
           definition as FilesystemRouteDefinition
