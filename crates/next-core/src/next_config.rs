@@ -865,6 +865,22 @@ pub enum CssChunkingConfig {
     Object(CssChunkingObject),
 }
 
+#[derive(
+    Clone, Debug, PartialEq, Eq, Deserialize, NonLocalValue, OperationValue, Encode, Decode,
+)]
+pub struct ContextConfig(OrderedAutoMap<RcStr, ContextConfigItem>);
+
+#[derive(
+    Clone, Debug, PartialEq, Eq, Deserialize, NonLocalValue, OperationValue, Encode, Decode,
+)]
+pub struct ContextConfigItem {
+    inherits: RcStr,
+    #[serde(default)]
+    resolve_conditions: Option<Vec<RcStr>>,
+    #[serde(default)]
+    rules: OrderedAutoMap<RcStr, RuleConfigCollection>,
+}
+
 /// String shorthand variants for [`CssChunkingConfig`].
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Deserialize, NonLocalValue, OperationValue, Encode, Decode,
@@ -1136,6 +1152,8 @@ pub struct ExperimentalConfig {
     use_cache_static_root_param_tracking: Option<bool>,
     runtime_server_deployment_id: Option<bool>,
     expose_testing_api_in_production_build: Option<bool>,
+
+    turbopack_contexts: Option<ContextConfig>,
 
     /// CSS chunking strategy. See [`CssChunkingConfig`] for the accepted shapes.
     css_chunking: Option<CssChunkingConfig>,
