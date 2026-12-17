@@ -2,6 +2,7 @@
 
 import dynamic from 'next/dynamic'
 import { useEffect, useState } from 'react'
+import { value as eagerValue } from 'eager-local'
 
 const RemoteComponent = dynamic(
   // @ts-expect-error -- provided by Module Federation at runtime
@@ -21,6 +22,10 @@ export function RemoteMessage() {
   const [workerMessage, setWorkerMessage] = useState('loading')
   const [scriptCount, setScriptCount] = useState('loading')
   const [providerVersions, setProviderVersions] = useState('loading')
+  const [unionRange, setUnionRange] = useState('loading')
+  const [hyphenRange, setHyphenRange] = useState('loading')
+  const [caretRange, setCaretRange] = useState('loading')
+  const [prefixFallback, setPrefixFallback] = useState('loading')
 
   useEffect(() => {
     async function load() {
@@ -42,12 +47,14 @@ export function RemoteMessage() {
       const [
         fallbackModule,
         defaultSharedModule,
+        prefixModule,
         hostSharedModule,
         sharedModule,
         strictMismatch,
       ] = await Promise.all([
         import('local-fallback'),
         import('default-shared'),
+        import('prefix/item'),
         import('shared-value'),
         import('remote-shared'),
         import('strict-remote-shared').then(
@@ -59,15 +66,23 @@ export function RemoteMessage() {
       setDefaultShared(defaultSharedModule.value)
       setHostShared(hostSharedModule.value)
       setShared(sharedModule.value)
+      setPrefixFallback(prefixModule.value)
       setStrictError(strictMismatch)
-      const [remote, versions] = await Promise.all([
-        // @ts-expect-error -- provided by Module Federation at runtime
-        import('catalog/message'),
-        import('catalog/versions'),
-      ])
+      const [remote, versions, unionModule, hyphenModule, caretModule] =
+        await Promise.all([
+          // @ts-expect-error -- provided by Module Federation at runtime
+          import('catalog/message'),
+          import('catalog/versions'),
+          import('range-union'),
+          import('range-hyphen'),
+          import('range-v1'),
+        ])
       setMessage(remote.message)
       setRemoteShared(remote.remoteShared)
       setProviderVersions(versions.getProviderVersions().join(';'))
+      setUnionRange(unionModule.value)
+      setHyphenRange(hyphenModule.value)
+      setCaretRange(caretModule.value)
       setScriptCount(
         String(
           Array.from(document.scripts).filter(
@@ -108,6 +123,11 @@ export function RemoteMessage() {
       <p id="worker-message">{workerMessage}</p>
       <p id="remote-script-count">{scriptCount}</p>
       <p id="provider-versions">{providerVersions}</p>
+      <p id="union-range">{unionRange}</p>
+      <p id="hyphen-range">{hyphenRange}</p>
+      <p id="caret-range">{caretRange}</p>
+      <p id="prefix-fallback">{prefixFallback}</p>
+      <p id="eager-value">{eagerValue}</p>
     </>
   )
 }
