@@ -201,6 +201,12 @@ export interface RenderOptsPartial {
     exposeTestingApi: boolean
 
     /**
+     * Whether the development document starts measuring streamed Suspense
+     * boundaries from an inline script, for the layout shift warning.
+     */
+    suspenseLayoutShiftWarning: boolean
+
+    /**
      * Whether React should stream its instruction set as data, applied by the
      * standalone browser runtime asset, instead of as inline `<script>` tags.
      */
