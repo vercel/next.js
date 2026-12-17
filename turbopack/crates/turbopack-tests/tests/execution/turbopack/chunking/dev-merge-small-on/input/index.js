@@ -11,5 +11,6 @@ it('merges small chunks with mergeSmall', async () => {
     bPrivate: b.bPrivate,
   })
   // Fewer chunks than sets of chunk groups
+  expect(chunks.length).toBeGreaterThanOrEqual(1)
   expect(chunks.length).toBeLessThan(3)
 })

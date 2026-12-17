@@ -20,19 +20,19 @@ use crate::{
             ChunkItemOrBatchWithAsyncModuleInfo, ChunkItemOrBatchWithAsyncModuleInfos,
         },
         chunking::{
-            production::make_production_chunks, style_production::make_style_production_chunks,
-            vendor_packages::expand_batches,
+            split_and_merge::make_split_and_merge_chunks,
+            style_production::make_style_production_chunks, vendor_packages::expand_batches,
         },
     },
     module_graph::ModuleGraph,
 };
 
 mod deterministic_grouping;
-mod production;
+mod split_and_merge;
 mod style_production;
 mod vendor_packages;
 
-pub use production::DEFAULT_ESTIMATED_REQUEST_COST_BYTES;
+pub use split_and_merge::DEFAULT_ESTIMATED_REQUEST_COST_BYTES;
 
 #[turbo_tasks::value]
 struct ChunkItemsWithInfo {
@@ -358,7 +358,7 @@ pub async fn make_chunks(
                     // optimization and are keyed by sets of chunk groups, so they are dropped.
                     let chunk_items = expand_batches(chunk_items, ty, chunking_context).await?;
                     let chunk_items = chunk_items.iter().collect();
-                    make_production_chunks(
+                    make_split_and_merge_chunks(
                         chunk_items,
                         Vec::new(),
                         module_graph,
@@ -367,7 +367,7 @@ pub async fn make_chunks(
                     )
                     .await?;
                 } else {
-                    make_production_chunks(
+                    make_split_and_merge_chunks(
                         chunk_items,
                         batch_groups.into_iter().collect(),
                         module_graph,

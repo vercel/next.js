@@ -37,7 +37,7 @@ const CLUSTER_NAVIGATION_PROBABILITY: f64 = 0.6;
 ///    [`split_vendor_packages`]. This requires expanded batches.
 /// 3. With `merge_small`, small groups are merged into bigger chunks.
 /// 4. Chunks bigger than `max_chunk_size` are split.
-pub async fn make_production_chunks(
+pub async fn make_split_and_merge_chunks(
     chunk_items: Vec<&ChunkItemOrBatchWithInfo>,
     batch_groups: Vec<ResolvedVc<ChunkItemBatchGroup>>,
     module_graph: Vc<ModuleGraph>,
@@ -45,7 +45,7 @@ pub async fn make_production_chunks(
     mut split_context: SplitContext<'_>,
 ) -> Result<()> {
     let span_outer = tracing::info_span!(
-        "make production chunks",
+        "make split and merge chunks",
         chunk_items = chunk_items.len(),
         chunks_before_limits = Empty,
         merge_iterations = Empty,
