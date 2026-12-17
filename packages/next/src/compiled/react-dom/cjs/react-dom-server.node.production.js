@@ -3296,19 +3296,8 @@ function hasSuspenseyContent(hoistableState, flushingInShell) {
     : 0 < hoistableState.stylesheets.size || hoistableState.suspenseyImages;
 }
 var bind = Function.prototype.bind,
-  requestStorage = new async_hooks.AsyncLocalStorage();
-function captureRequestContext(request) {
-  return "function" === typeof async_hooks.AsyncLocalStorage.snapshot
-    ? requestStorage.run(request, function () {
-        return async_hooks.AsyncLocalStorage.snapshot();
-      })
-    : requestStorage.run(request, function () {
-        return async_hooks.AsyncResource.bind(function (callback, req, arg) {
-          return callback(req, arg);
-        });
-      });
-}
-var REACT_CLIENT_REFERENCE = Symbol.for("react.client.reference");
+  requestStorage = new async_hooks.AsyncLocalStorage(),
+  REACT_CLIENT_REFERENCE = Symbol.for("react.client.reference");
 function getComponentNameFromType(type) {
   if (null == type) return null;
   if ("function" === typeof type)
@@ -3802,9 +3791,6 @@ function unwrapThenable(thenable) {
   null === thenableState && (thenableState = []);
   return trackUsedThenable(thenableState, thenable, index);
 }
-function unsupportedRefresh() {
-  throw Error("Cache cannot be refreshed during server rendering.");
-}
 var HooksDispatcher = {
     readContext: function (context) {
       return context._currentValue;
@@ -3886,23 +3872,12 @@ var HooksDispatcher = {
         data[i] = REACT_MEMO_CACHE_SENTINEL;
       return data;
     },
-    useCacheRefresh: function () {
-      return unsupportedRefresh;
-    },
     useEffectEvent: function () {
       return throwOnUseEffectEventCall;
     }
   },
   currentResumableState = null,
-  DefaultAsyncDispatcher = {
-    getCacheForType: function () {
-      throw Error("Not implemented.");
-    },
-    cacheSignal: function () {
-      throw Error("Not implemented.");
-    },
-    units: null
-  };
+  DefaultAsyncDispatcher = {};
 function prepareStackTrace(error, structuredStackTrace) {
   error = (error.name || "Error") + ": " + (error.message || "");
   for (var i = 0; i < structuredStackTrace.length; i++)
@@ -4242,7 +4217,11 @@ function RequestInstance(
   this.onFatalError = void 0 === onFatalError ? noop : onFatalError;
   this.renderLifetimeController = null;
   this.formState = void 0 === formState ? null : formState;
-  this.requestContext = captureRequestContext(this);
+  this.dispatcher = DefaultAsyncDispatcher;
+  this.cache = null;
+  resumableState = localContext;
+  this.requestContext =
+    null === resumableState ? null : resumableState.capture(this);
 }
 function createRequest(
   children,
@@ -4445,11 +4424,37 @@ function resumeAndPrerenderRequest(
   };
   return children;
 }
-var currentRequest = null;
+var localContext = {
+    getDispatcher: function () {
+      var request = requestStorage.getStore();
+      return void 0 === request ? null : request.dispatcher;
+    },
+    getStore: function () {
+      return requestStorage.getStore();
+    },
+    capture: function (request) {
+      return "function" === typeof async_hooks.AsyncLocalStorage.snapshot
+        ? requestStorage.run(request, function () {
+            return async_hooks.AsyncLocalStorage.snapshot();
+          })
+        : requestStorage.run(request, function () {
+            return async_hooks.AsyncResource.bind(
+              function (callback, req, arg) {
+                return callback(req, arg);
+              }
+            );
+          });
+    }
+  },
+  currentRequest = null;
 function resolveRequest() {
   if (currentRequest) return currentRequest;
-  var store = requestStorage.getStore();
-  return store ? store : null;
+  var context = localContext;
+  return null !== context &&
+    (context = context.getStore()) &&
+    context.dispatcher === DefaultAsyncDispatcher
+    ? context
+    : null;
 }
 function pingTask(request, task) {
   request.pingedTasks.push(task);
@@ -7709,11 +7714,11 @@ function getPostponedState(request) {
 }
 function ensureCorrectIsomorphicReactVersion() {
   var isomorphicReactPackageVersion = React.version;
-  if ("19.3.0-canary-a1612768-20261130" !== isomorphicReactPackageVersion)
+  if ("19.3.0-canary-e1dc39a0-20261216" !== isomorphicReactPackageVersion)
     throw Error(
       'Incompatible React versions: The "react" and "react-dom" packages must have the exact same version. Instead got:\n  - react:      ' +
         (isomorphicReactPackageVersion +
-          "\n  - react-dom:  19.3.0-canary-a1612768-20261130\nLearn more: https://react.dev/warnings/version-mismatch")
+          "\n  - react-dom:  19.3.0-canary-e1dc39a0-20261216\nLearn more: https://react.dev/warnings/version-mismatch")
     );
 }
 ensureCorrectIsomorphicReactVersion();
@@ -8189,4 +8194,4 @@ exports.resumeToPipeableStream = function (children, postponedState, options) {
     }
   };
 };
-exports.version = "19.3.0-canary-a1612768-20261130";
+exports.version = "19.3.0-canary-e1dc39a0-20261216";

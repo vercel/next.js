@@ -77,7 +77,15 @@ assign(pureComponentPrototype, Component.prototype);
 pureComponentPrototype.isPureReactComponent = !0;
 var isArrayImpl = Array.isArray;
 function noop() {}
-var ReactSharedInternals = { H: null, A: null, T: null, S: null, G: null },
+var ReactSharedInternals = {
+    H: null,
+    A: null,
+    T: null,
+    S: null,
+    C: null,
+    asyncContext: null,
+    G: null
+  },
   hasOwnProperty = Object.prototype.hasOwnProperty;
 function ReactElement(type, key, props) {
   var refProp = props.ref;
@@ -412,7 +420,25 @@ exports.__COMPILER_RUNTIME = {
 exports.addTransitionType = addTransitionType;
 exports.cache = function (fn) {
   return function () {
-    return fn.apply(null, arguments);
+    var dispatcher = ReactSharedInternals.A;
+    null === dispatcher &&
+      null !== ReactSharedInternals.asyncContext &&
+      (dispatcher = ReactSharedInternals.asyncContext.getDispatcher());
+    var $jscomp$inline_5;
+    var JSCompiler_inline_result =
+      null === dispatcher
+        ? null != ($jscomp$inline_5 = ReactSharedInternals.C)
+          ? $jscomp$inline_5
+          : void 0
+        : dispatcher.cache;
+    if (void 0 === JSCompiler_inline_result) return fn.apply(null, arguments);
+    dispatcher = ReactSharedInternals.H;
+    ReactSharedInternals.H = null;
+    try {
+      return JSCompiler_inline_result(fn, arguments);
+    } finally {
+      ReactSharedInternals.H = dispatcher;
+    }
   };
 };
 exports.cacheSignal = function () {
@@ -520,10 +546,6 @@ exports.optimisticKey = REACT_OPTIMISTIC_KEY;
 exports.startTransition = startTransition;
 exports.unstable_Activity = REACT_ACTIVITY_TYPE;
 exports.unstable_SuspenseList = REACT_SUSPENSE_LIST_TYPE;
-exports.unstable_getCacheForType = function (resourceType) {
-  var dispatcher = ReactSharedInternals.A;
-  return dispatcher ? dispatcher.getCacheForType(resourceType) : resourceType();
-};
 exports.unstable_startGestureTransition = function (provider, scope, options) {
   if (null == provider)
     throw Error(
@@ -548,9 +570,6 @@ exports.unstable_startGestureTransition = function (provider, scope, options) {
     ReactSharedInternals.T = prevTransition;
   }
   return noop;
-};
-exports.unstable_useCacheRefresh = function () {
-  return ReactSharedInternals.H.useCacheRefresh();
 };
 exports.use = function (usable) {
   return ReactSharedInternals.H.use(usable);
@@ -613,4 +632,4 @@ exports.useSyncExternalStore = function (
 exports.useTransition = function () {
   return ReactSharedInternals.H.useTransition();
 };
-exports.version = "19.3.0-experimental-a1612768-20261130";
+exports.version = "19.3.0-experimental-e1dc39a0-20261216";

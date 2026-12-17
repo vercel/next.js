@@ -543,12 +543,21 @@
         );
       throw payload._result;
     }
+    function setIsCallingCachedFunctionInDEV(value) {
+      var prev = isCallingCachedFunctionInDEV;
+      isCallingCachedFunctionInDEV = value;
+      return prev;
+    }
     function resolveDispatcher() {
       var dispatcher = ReactSharedInternals.H;
-      null === dispatcher &&
-        console.error(
-          "Invalid hook call. Hooks can only be called inside of the body of a function component. This could happen for one of the following reasons:\n1. You might have mismatching versions of React and the renderer (such as React DOM)\n2. You might be breaking the Rules of Hooks\n3. You might have more than one copy of React in the same app\nSee https://react.dev/link/invalid-hook-call for tips about how to debug and fix this problem."
-        );
+      null === dispatcher && isCallingCachedFunctionInDEV
+        ? console.error(
+            "Invalid hook call. Hooks (including `use`) cannot be called inside a `cache()` function on the client. A cache hit skips the function body, which would cause hooks to run conditionally."
+          )
+        : null === dispatcher &&
+          console.error(
+            "Invalid hook call. Hooks can only be called inside of the body of a function component. This could happen for one of the following reasons:\n1. You might have mismatching versions of React and the renderer (such as React DOM)\n2. You might be breaking the Rules of Hooks\n3. You might have more than one copy of React in the same app\nSee https://react.dev/link/invalid-hook-call for tips about how to debug and fix this problem."
+          );
       return dispatcher;
     }
     function useOptimistic(passthrough, reducer) {
@@ -773,6 +782,8 @@
         A: null,
         T: null,
         S: null,
+        C: null,
+        asyncContext: null,
         G: null,
         actQueue: null,
         asyncTransitions: 0,
@@ -803,6 +814,7 @@
     var unknownOwnerDebugTask = createTask(getTaskName(UnknownOwner));
     var didWarnAboutMaps = !1,
       userProvidedKeyEscapeRegex = /\/+/g,
+      isCallingCachedFunctionInDEV = !1,
       reportGlobalError =
         "function" === typeof reportError
           ? reportError
@@ -945,8 +957,8 @@
                           reject
                         );
                       });
-                  } catch (error$0) {
-                    ReactSharedInternals.thrownErrors.push(error$0);
+                  } catch (error$1) {
+                    ReactSharedInternals.thrownErrors.push(error$1);
                   }
                   if (0 < ReactSharedInternals.thrownErrors.length) {
                     var _thrownError = aggregateErrors(
@@ -1010,7 +1022,27 @@
     exports.addTransitionType = addTransitionType;
     exports.cache = function (fn) {
       return function () {
-        return fn.apply(null, arguments);
+        var dispatcher = ReactSharedInternals.A;
+        null === dispatcher &&
+          null !== ReactSharedInternals.asyncContext &&
+          (dispatcher = ReactSharedInternals.asyncContext.getDispatcher());
+        var $jscomp$inline_25;
+        var call =
+          null === dispatcher
+            ? null != ($jscomp$inline_25 = ReactSharedInternals.C)
+              ? $jscomp$inline_25
+              : void 0
+            : dispatcher.cache;
+        if (void 0 === call) return fn.apply(null, arguments);
+        dispatcher = ReactSharedInternals.H;
+        ReactSharedInternals.H = null;
+        $jscomp$inline_25 = setIsCallingCachedFunctionInDEV(!0);
+        try {
+          return call(fn, arguments);
+        } finally {
+          (ReactSharedInternals.H = dispatcher),
+            setIsCallingCachedFunctionInDEV($jscomp$inline_25);
+        }
       };
     };
     exports.cacheSignal = function () {
@@ -1262,12 +1294,6 @@
     exports.optimisticKey = REACT_OPTIMISTIC_KEY;
     exports.startTransition = startTransition;
     exports.unstable_SuspenseList = REACT_SUSPENSE_LIST_TYPE;
-    exports.unstable_getCacheForType = function (resourceType) {
-      var dispatcher = ReactSharedInternals.A;
-      return dispatcher
-        ? dispatcher.getCacheForType(resourceType)
-        : resourceType();
-    };
     exports.unstable_startGestureTransition = function (
       provider,
       scope,
@@ -1303,9 +1329,6 @@
         ReactSharedInternals.T = prevTransition;
       }
       return noop;
-    };
-    exports.unstable_useCacheRefresh = function () {
-      return resolveDispatcher().useCacheRefresh();
     };
     exports.use = function (usable) {
       return resolveDispatcher().use(usable);
@@ -1391,7 +1414,7 @@
     exports.useTransition = function () {
       return resolveDispatcher().useTransition();
     };
-    exports.version = "19.3.0-experimental-a1612768-20261130";
+    exports.version = "19.3.0-experimental-e1dc39a0-20261216";
     "undefined" !== typeof __REACT_DEVTOOLS_GLOBAL_HOOK__ &&
       "function" ===
         typeof __REACT_DEVTOOLS_GLOBAL_HOOK__.registerInternalModuleStop &&
