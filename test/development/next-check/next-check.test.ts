@@ -513,6 +513,16 @@ describe('next check', () => {
         })
       }
     )
+    // The file is back as it was: wait until the dev server has seen it.
+    await retry(async () => {
+      const restored = await next.runCommand([
+        'check',
+        'route',
+        '/blog/[slug]',
+        '--no-browser',
+      ])
+      expect(restored.cliOutput).toContain('(/blog/hello)')
+    })
   })
 
   it('checks a path whose query has brackets, and refuses an argument that is not a path', async () => {
