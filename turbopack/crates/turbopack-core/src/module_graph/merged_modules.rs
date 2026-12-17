@@ -641,6 +641,7 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
             FxHashSet::with_capacity_and_hasher(module_merged_groups.len(), Default::default());
         let mut exposed_modules_namespace: FxHashSet<ResolvedVc<Box<dyn Module>>> =
             FxHashSet::with_capacity_and_hasher(module_merged_groups.len(), Default::default());
+        let mut non_hoisted_references = FxHashMap::<_, FxHashSet<_>>::default();
 
         module_graph.traverse_edges_dfs(
             entries,
@@ -649,7 +650,7 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
             |parent_info, node, _| {
                 let module = node;
 
-                if let Some((parent, _)) = parent_info {
+                if let Some((parent, reference)) = parent_info {
                     let same_bitmap = bitmap_id(parent)? == bitmap_id(module)?;
 
                     if same_bitmap {
@@ -657,6 +658,17 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                             .entry(parent)
                             .or_default()
                             .insert(module);
+                        if parent != module
+                            && matches!(
+                                reference.chunking_type,
+                                ChunkingType::Parallel { hoisted: false, .. }
+                            )
+                        {
+                            non_hoisted_references
+                                .entry(parent)
+                                .or_default()
+                                .insert(module);
+                        }
                     }
                 }
 
@@ -864,6 +876,17 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                     .iter()
                     .map(|&m| ResolvedVc::upcast::<Box<dyn Module>>(m))
                     .collect::<FxIndexSet<_>>();
+
+                // A cycle can give both ends of a non-hoisted reference the same bitmap.
+                // The merged factory only inlines hoisted dependencies. Keep separate factories
+                // so a runtime require still evaluates its target at the call site.
+                if list_set.iter().any(|module| {
+                    non_hoisted_references.get(module).is_some_and(|targets| {
+                        targets.iter().any(|target| list_set.contains(target))
+                    })
+                }) {
+                    return Ok(None);
+                }
 
                 let entry_points = list
                     .iter()
