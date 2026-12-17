@@ -208,8 +208,8 @@ impl NextSegmentConfig {
             dynamic: _,
             dynamic_params: _,
             revalidate: _,
-            fetch_cache: _,
             max_duration,
+            fetch_cache,
             runtime,
             preferred_region,
             // TODO what about these?
@@ -227,6 +227,7 @@ impl NextSegmentConfig {
         // segment config, classifications in different parallel branches are not conflicts.
         *rsc = (*rsc).or(parallel_config.rsc);
         merge_parallel(max_duration, &parallel_config.max_duration, "maxDuration")?;
+        merge_parallel(fetch_cache, &parallel_config.fetch_cache, "fetchCache")?;
         merge_parallel(runtime, &parallel_config.runtime, "runtime")?;
         match (preferred_region.as_ref(), &parallel_config.preferred_region) {
             (Some(a), Some(b)) if a.to_vec() != b.to_vec() => {

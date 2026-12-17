@@ -31,6 +31,7 @@ describe('segment-config-precedence', () => {
               'intercept',
               'slot-edge-runtime',
               'entry-config',
+              'sibling-fetch-cache',
             ].map((route) => `!app/${route}/**`),
           ].join(','),
         ]
@@ -444,12 +445,7 @@ describe('segment-config-precedence', () => {
     expect(middleware.functions['/_not-found/page']).toBeUndefined()
   })
 
-  for (const config of [
-    'dynamic',
-    'dynamic-layout',
-    'revalidate',
-    'fetch-cache',
-  ]) {
+  for (const config of ['dynamic', 'dynamic-layout', 'revalidate']) {
     it(`resolves unequal sibling rendering config: ${config}`, async () => {
       const route = `/sibling-${config}`
       const $ = await next.render$(route)
@@ -468,6 +464,14 @@ describe('segment-config-precedence', () => {
       }
     })
   }
+
+  // Turbopack rejects unequal fetchCache values across parallel branches.
+  // @force-gate !turbopack
+  it('resolves unequal sibling rendering config: fetch-cache', async () => {
+    const $ = await next.render$('/sibling-fetch-cache')
+    expect($('#children').text()).toBe('children')
+    expect($('#slot').text()).toBe('slot')
+  })
 
   it('renders generated params and rejects ungenerated ones with unequal sibling dynamicParams', async () => {
     const $ = await next.render$('/sibling-dynamic-params/known')
