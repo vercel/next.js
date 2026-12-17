@@ -129,7 +129,7 @@ describe('codemod upgrade: eslint selection', () => {
     }
   )
 
-  it.each(['^8', '8.57.1', 'latest'])(
+  it.each(['^8', '8.57.1', '^8.57.0 || ^9.0.0', '10.0.0-rc.0', 'latest'])(
     'bumps eslint %s to the highest ESLint 9 release',
     async (eslintSpecifier) => {
       const packageJson = await upgradeProject(eslintSpecifier)
@@ -146,8 +146,26 @@ describe('codemod upgrade: eslint selection', () => {
 describe('eslintSpecifierSatisfiesPeer', () => {
   // `next-lint-to-eslint-cli` can't migrate a package.json whose eslint
   // specifier semver can't parse, so those keep getting bumped.
-  it.each(['latest', 'workspace:*', 'npm:eslint@9', 'github:eslint/eslint'])(
-    'treats %s as not satisfying instead of throwing',
+  it.each([
+    'latest',
+    'workspace:*',
+    'npm:eslint@9',
+    'github:eslint/eslint',
+    '',
+    '>10.0.0 <9.0.0',
+  ])('treats %s as not satisfying instead of throwing', (specifier) => {
+    expect(eslintSpecifierSatisfiesPeer(specifier, '>=9.0.0')).toBe(false)
+  })
+
+  it.each([
+    '^8.57.0 || ^9.0.0',
+    '>=8.0.0',
+    '*',
+    '10.0.0-rc.0',
+    '^10.0.0-rc.0',
+    '9.0.0-alpha.0',
+  ])(
+    'rejects overlapping or prerelease specifier %s against a stable peer range',
     (specifier) => {
       expect(eslintSpecifierSatisfiesPeer(specifier, '>=9.0.0')).toBe(false)
     }
