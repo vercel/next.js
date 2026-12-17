@@ -2030,9 +2030,9 @@ var BACKEND;
         return resolver;
     }
     function getOrCreatePromise(state, completed) {
-        if (completed) return Promise.resolve();
         if (!state.promise) {
-            state.promise = new Promise(function(resolve, reject) {
+            // The whole-chunk runtime caches instrumentation by promise identity.
+            state.promise = completed ? Promise.resolve() : new Promise(function(resolve, reject) {
                 state.resolve = resolve;
                 state.reject = reject;
             });
@@ -2052,6 +2052,53 @@ var BACKEND;
         resolver.registered = true;
         markChunkLoaded(resolver);
         (_resolver_registration_resolve = (_resolver_registration = resolver.registration).resolve) === null || _resolver_registration_resolve === void 0 ? void 0 : _resolver_registration_resolve.call(_resolver_registration);
+    }
+    function waitForExistingExternalScripts(chunkUrl, resolver, scripts) {
+        var listeners = new AbortController();
+        var remaining = scripts.length;
+        var timeout = setTimeout(function() {
+            listeners.abort();
+            // The tag may have finished before we attached listeners. Its presence
+            // doesn't tell us whether it ran; don't execute it again just to find out.
+            rejectChunkResolver(chunkUrl, resolver, new Error(`Timed out waiting for existing script ${chunkUrl}`));
+        }, 5000);
+        var options = {
+            once: true,
+            signal: listeners.signal
+        };
+        var onLoad = function onLoad() {
+            clearTimeout(timeout);
+            listeners.abort();
+            markChunkLoaded(resolver);
+        };
+        var onError = function onError() {
+            if (--remaining === 0) {
+                clearTimeout(timeout);
+                listeners.abort();
+                rejectChunkResolver(chunkUrl, resolver, new Error(`Failed to load existing script ${chunkUrl}`));
+            }
+        };
+        var _iteratorNormalCompletion = true, _didIteratorError = false, _iteratorError = undefined;
+        try {
+            for(var _iterator = scripts[Symbol.iterator](), _step; !(_iteratorNormalCompletion = (_step = _iterator.next()).done); _iteratorNormalCompletion = true){
+                var script = _step.value;
+                script.addEventListener('load', onLoad, options);
+                script.addEventListener('error', onError, options);
+            }
+        } catch (err) {
+            _didIteratorError = true;
+            _iteratorError = err;
+        } finally{
+            try {
+                if (!_iteratorNormalCompletion && _iterator.return != null) {
+                    _iterator.return();
+                }
+            } finally{
+                if (_didIteratorError) {
+                    throw _iteratorError;
+                }
+            }
+        }
     }
     /**
    * Rejects a chunk resolver and drops it from the cache.
@@ -2110,7 +2157,7 @@ var BACKEND;
         var resolveOnLoad = arguments.length > 2 && arguments[2] !== void 0 ? arguments[2] : false;
         var resolver = getOrCreateResolver(chunkUrl);
         var promise = getResolverPromise(resolver, resolveOnLoad);
-        if (resolver.loadingStarted) {
+        if (resolver.loadingStarted || (resolveOnLoad ? resolver.loaded : resolver.registered)) {
             return promise;
         }
         if (sourceType === SourceType.Runtime) {
@@ -2186,7 +2233,9 @@ var BACKEND;
                 }
             } else if (isJs(chunkUrl)) {
                 var previousScripts = findChunkScripts(chunkUrl, resolveOnLoad);
-                if (previousScripts.length > 0) {
+                if (previousScripts.length > 0 && resolveOnLoad) {
+                    waitForExistingExternalScripts(chunkUrl, resolver, previousScripts);
+                } else if (previousScripts.length > 0) {
                     var _iteratorNormalCompletion = true, _didIteratorError = false, _iteratorError = undefined;
                     try {
                         var _loop = function() {

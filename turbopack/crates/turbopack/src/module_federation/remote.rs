@@ -9,7 +9,7 @@ use turbopack_core::{
         ResolveResult,
         options::{
             ImportMap, ImportMapResult, ImportMapping, ImportMappingReplacement,
-            ReplacedImportMapping,
+            ReplacedImportMapping, ResolveOptions,
         },
         parse::Request,
         pattern::Pattern,
@@ -34,6 +34,7 @@ async fn provider_registrations(
     shared: &[ModuleFederationShared],
     host_name: &str,
     share_scope: &str,
+    resolve_options: ResolvedVc<ResolveOptions>,
 ) -> Result<String> {
     let mut registrations = Vec::new();
     for shared in shared
@@ -45,7 +46,7 @@ async fn provider_registrations(
         };
         let version = match &shared.version {
             Some(version) => version.clone(),
-            None => infer_provider_version(project_path, import.clone()).await?,
+            None => infer_provider_version(project_path, import.clone(), resolve_options).await?,
         };
         registrations.push(format!(
             r#"
@@ -71,6 +72,7 @@ pub fn apply_module_federation_import_map(
     import_map: &mut ImportMap,
     project_path: FileSystemPath,
     config: &ModuleFederationConfig,
+    provider_resolve_options: ResolvedVc<ResolveOptions>,
 ) {
     let host_name = config.name.clone().unwrap_or_else(|| "host".into());
     for (index, remote) in config.remotes.iter().enumerate() {
@@ -82,6 +84,7 @@ pub fn apply_module_federation_import_map(
             shared: config.shared.clone(),
             host_name: host_name.clone(),
             init_request: init_request.clone(),
+            provider_resolve_options,
         }
         .resolved_cell();
         import_map.insert_exact_alias(
@@ -109,6 +112,7 @@ struct ModuleFederationRemoteInitReplacer {
     shared: Vec<ModuleFederationShared>,
     host_name: RcStr,
     init_request: RcStr,
+    provider_resolve_options: ResolvedVc<ResolveOptions>,
 }
 
 #[turbo_tasks::value]
@@ -144,6 +148,7 @@ impl ImportMappingReplacement for ModuleFederationRemoteInitReplacer {
             &this.shared,
             &this.host_name,
             &this.remote.share_scope,
+            this.provider_resolve_options,
         )
         .await?;
         let code = format!(

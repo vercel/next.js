@@ -1,13 +1,21 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  turbopack: {
+    resolveAlias: { 'alias-share': 'aliased-shared-provider' },
+  },
   experimental: {
     turbopackModuleFederation: {
       name: 'nextHost',
-      remotes: {
-        catalog: `catalog@${process.env.MF_REMOTE_ORIGIN}/browser/remoteEntry.js`,
-        workerCatalog: `workerCatalog@${process.env.MF_REMOTE_ORIGIN}/worker/remoteEntry.js`,
-      },
-      shared: ['shared-value'],
+      remotes: [
+        'preloadedCatalog@/no-container.js',
+        {
+          catalog: `catalog@${process.env.MF_REMOTE_ORIGIN}/browser/remoteEntry.js`,
+          workerCatalog: `workerCatalog@${process.env.MF_REMOTE_ORIGIN}/worker/remoteEntry.js`,
+          preloadedCatalog: `catalog@${process.env.MF_REMOTE_ORIGIN}/browser/remoteEntry.js`,
+          missingCatalog: 'missingCatalog@/no-container.js',
+        },
+      ],
+      shared: ['shared-value', 'alias-share'],
     },
   },
 }

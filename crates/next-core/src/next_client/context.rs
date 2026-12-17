@@ -24,7 +24,7 @@ use turbopack_core::{
     module_graph::{
         binding_usage_info::OptionBindingUsageInfo, style_groups::StyleGroupsAlgorithm,
     },
-    resolve::{parse::Request, pattern::Pattern},
+    resolve::{options::ResolveOptions, parse::Request, pattern::Pattern},
     source_map::{OptionSourceMapType, SourceMapGenerationOptions},
 };
 use turbopack_css::chunk::CssChunkType;
@@ -38,7 +38,10 @@ use turbopack_node::{
     execution_context::ExecutionContext,
     transforms::postcss::{PostCssConfigLocation, PostCssTransformOptions},
 };
-use turbopack_resolve::resolve_options_context::{ResolveOptionsContext, TsConfigHandling};
+use turbopack_resolve::{
+    resolve::resolve_options,
+    resolve_options_context::{ResolveOptionsContext, TsConfigHandling},
+};
 
 use crate::{
     mode::NextMode,
@@ -151,12 +154,58 @@ pub async fn get_client_resolve_options_context(
     next_config: Vc<NextConfig>,
     execution_context: Vc<ExecutionContext>,
 ) -> Result<Vc<ResolveOptionsContext>> {
+    let provider_resolve_options = if next_config
+        .turbopack_module_federation()
+        .await?
+        .remotes
+        .is_empty()
+    {
+        None
+    } else {
+        // Resolve providers with the client rules, but without the federation aliases
+        // that are about to be backed by these options.
+        let context = get_client_resolve_options_context_with_federation(
+            project_path.clone(),
+            ty.clone(),
+            mode,
+            next_config,
+            execution_context,
+            None,
+        );
+        let runtime_import_map = turbopack_ecmascript_runtime::turbopack_runtime_import_map()
+            .to_resolved()
+            .await?;
+        Some(
+            resolve_options(project_path.clone(), context)
+                .with_extended_import_map(*runtime_import_map),
+        )
+    };
+    Ok(get_client_resolve_options_context_with_federation(
+        project_path,
+        ty,
+        mode,
+        next_config,
+        execution_context,
+        provider_resolve_options,
+    ))
+}
+
+#[turbo_tasks::function]
+async fn get_client_resolve_options_context_with_federation(
+    project_path: FileSystemPath,
+    ty: ClientContextType,
+    mode: Vc<NextMode>,
+    next_config: Vc<NextConfig>,
+    execution_context: Vc<ExecutionContext>,
+    provider_resolve_options: Option<ResolvedVc<ResolveOptions>>,
+) -> Result<Vc<ResolveOptionsContext>> {
     let next_client_import_map = get_next_client_import_map(
         project_path.clone(),
         ty.clone(),
         next_config,
         mode,
         execution_context,
+        provider_resolve_options.map(|options| *options),
     )
     .to_resolved()
     .await?;

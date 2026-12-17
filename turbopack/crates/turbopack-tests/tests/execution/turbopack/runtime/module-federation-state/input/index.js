@@ -1,3 +1,5 @@
+import { loadPage } from '../../../__helpers__/browser.js'
+
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
@@ -73,5 +75,28 @@ it('loads a local chunk through the Node URL loader with the script flag', async
   } finally {
     delete globalThis.turbopackLocalScriptLoaded
     fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+it('keeps bundled browser chunk promises stable and retries rejected loads', async () => {
+  const externalFixture = path.join(
+    process.cwd(),
+    'output',
+    'browser',
+    'federation-loader-fixture.js'
+  )
+  fs.writeFileSync(externalFixture, 'self.loadedExternalFixture = true;')
+  try {
+    const page = loadPage(import.meta.url)
+    expect(await page.waitForMessage({ from: 'loader' })).toEqual({
+      pendingIsStable: true,
+      loadDidNotRegister: true,
+      completedIsStable: true,
+      initiallyRegisteredIsStable: true,
+      rejectedTwice: true,
+    })
+    expect(page.errors).toEqual([])
+  } finally {
+    fs.rmSync(externalFixture, { force: true })
   }
 })

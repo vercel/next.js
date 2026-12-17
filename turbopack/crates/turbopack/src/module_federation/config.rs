@@ -279,10 +279,15 @@ impl UnnormalizedModuleFederationRemotes {
             Self::Array(items) => items
                 .into_iter()
                 .flat_map(|item| match item {
-                    UnnormalizedModuleFederationRemoteArrayItem::String(request) => vec![(
-                        request.clone(),
-                        UnnormalizedModuleFederationRemote::String(request),
-                    )],
+                    UnnormalizedModuleFederationRemoteArrayItem::String(external) => {
+                        let request = external
+                            .split_once('@')
+                            .map_or_else(|| external.clone(), |(global, _)| global.into());
+                        vec![(
+                            request,
+                            UnnormalizedModuleFederationRemote::String(external),
+                        )]
+                    }
                     UnnormalizedModuleFederationRemoteArrayItem::Object(entries) => {
                         entries.into_iter().collect()
                     }
@@ -322,6 +327,7 @@ impl UnnormalizedModuleFederationConfig {
         };
 
         if let Some(remotes) = self.remotes {
+            let mut remote_indexes = BTreeMap::<RcStr, usize>::new();
             for (request, remote) in remotes.into_entries() {
                 let (external, remote_share_scope) = match remote {
                     UnnormalizedModuleFederationRemote::String(external) => {
@@ -335,14 +341,27 @@ impl UnnormalizedModuleFederationConfig {
                         options.share_scope.unwrap_or_else(|| share_scope.clone()),
                     ),
                 };
-                config.remotes.push(ModuleFederationRemote {
-                    request,
-                    external: external
-                        .into_iter()
-                        .map(|external| parse_remote_external(&external))
-                        .collect::<Result<_>>()?,
-                    share_scope: remote_share_scope,
-                });
+                if external.is_empty() {
+                    bail!("Module Federation remote '{request}' must have at least one external");
+                }
+                let external: Vec<_> = external
+                    .into_iter()
+                    .map(|external| parse_remote_external(&external))
+                    .collect::<Result<_>>()?;
+                if let Some(&index) = remote_indexes.get(&request) {
+                    let previous = &mut config.remotes[index];
+                    if previous.share_scope != remote_share_scope {
+                        bail!("Module Federation remote '{request}' uses conflicting share scopes");
+                    }
+                    previous.external.extend(external);
+                } else {
+                    remote_indexes.insert(request.clone(), config.remotes.len());
+                    config.remotes.push(ModuleFederationRemote {
+                        request,
+                        external,
+                        share_scope: remote_share_scope,
+                    });
+                }
             }
         }
 
@@ -428,6 +447,54 @@ fn parse_remote_external(external: &str) -> Result<ModuleFederationRemoteExterna
 #[cfg(test)]
 mod tests {
     use crate::module_federation::UnnormalizedModuleFederationConfig;
+
+    #[test]
+    fn merges_duplicate_script_remotes_in_config_order() {
+        let input: UnnormalizedModuleFederationConfig = serde_json::from_str(
+            r#"{
+                "shareScope": "named",
+                "remotes": [
+                    "catalog@/first.js",
+                    {"catalog": ["second@/second.js", "third@/third.js"]},
+                    {"catalog": {"external": "fourth@/fourth.js", "shareScope": "named"}}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let config = input.normalize().unwrap();
+        let [remote] = config.remotes.as_slice() else {
+            panic!("expected one merged remote");
+        };
+        assert_eq!(remote.request.as_str(), "catalog");
+        assert_eq!(remote.share_scope.as_str(), "named");
+        assert_eq!(
+            remote
+                .external
+                .iter()
+                .map(|item| item.url.as_str())
+                .collect::<Vec<_>>(),
+            ["/first.js", "/second.js", "/third.js", "/fourth.js"]
+        );
+    }
+
+    #[test]
+    fn rejects_conflicting_scopes_for_duplicate_script_remotes() {
+        let input: UnnormalizedModuleFederationConfig = serde_json::from_str(
+            r#"{
+                "remotes": [
+                    "catalog@/first.js",
+                    {"catalog": {"external": "catalog@/second.js", "shareScope": "named"}}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let error = input.normalize().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("remote 'catalog' uses conflicting share scopes")
+        );
+    }
 
     #[test]
     fn normalizes_remote_configuration() {

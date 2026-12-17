@@ -205,12 +205,14 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
     state: LazyChunkPromise,
     completed: boolean
   ): Promise<void> {
-    if (completed) return Promise.resolve()
     if (!state.promise) {
-      state.promise = new Promise<void>((resolve, reject) => {
-        state.resolve = resolve
-        state.reject = reject
-      })
+      // The whole-chunk runtime caches instrumentation by promise identity.
+      state.promise = completed
+        ? Promise.resolve()
+        : new Promise<void>((resolve, reject) => {
+            state.resolve = resolve
+            state.reject = reject
+          })
     }
     return state.promise
   }
@@ -233,6 +235,47 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
     resolver.registered = true
     markChunkLoaded(resolver)
     resolver.registration.resolve?.()
+  }
+
+  function waitForExistingExternalScripts(
+    chunkUrl: ChunkUrl,
+    resolver: ChunkResolver,
+    scripts: HTMLScriptElement[]
+  ) {
+    const listeners = new AbortController()
+    let remaining = scripts.length
+    const timeout = setTimeout(() => {
+      listeners.abort()
+      // The tag may have finished before we attached listeners. Its presence
+      // doesn't tell us whether it ran; don't execute it again just to find out.
+      rejectChunkResolver(
+        chunkUrl,
+        resolver,
+        new Error(`Timed out waiting for existing script ${chunkUrl}`)
+      )
+    }, 5000)
+    const options = { once: true, signal: listeners.signal }
+
+    const onLoad = () => {
+      clearTimeout(timeout)
+      listeners.abort()
+      markChunkLoaded(resolver)
+    }
+    const onError = () => {
+      if (--remaining === 0) {
+        clearTimeout(timeout)
+        listeners.abort()
+        rejectChunkResolver(
+          chunkUrl,
+          resolver,
+          new Error(`Failed to load existing script ${chunkUrl}`)
+        )
+      }
+    }
+    for (const script of scripts) {
+      script.addEventListener('load', onLoad, options)
+      script.addEventListener('error', onError, options)
+    }
   }
 
   /**
@@ -327,7 +370,10 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
   ) {
     const resolver = getOrCreateResolver(chunkUrl)
     const promise = getResolverPromise(resolver, resolveOnLoad)
-    if (resolver.loadingStarted) {
+    if (
+      resolver.loadingStarted ||
+      (resolveOnLoad ? resolver.loaded : resolver.registered)
+    ) {
       return promise
     }
 
@@ -416,7 +462,9 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
         }
       } else if (isJs(chunkUrl)) {
         const previousScripts = findChunkScripts(chunkUrl, resolveOnLoad)
-        if (previousScripts.length > 0) {
+        if (previousScripts.length > 0 && resolveOnLoad) {
+          waitForExistingExternalScripts(chunkUrl, resolver, previousScripts)
+        } else if (previousScripts.length > 0) {
           for (const script of previousScripts) {
             script.addEventListener('load', () => markChunkLoaded(resolver), {
               once: true,

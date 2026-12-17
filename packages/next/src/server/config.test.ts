@@ -611,6 +611,29 @@ describe('loadConfig', () => {
       expect(parse(config).success).toBe(false)
     })
 
+    it('validates the effective share scope of duplicate script remotes', () => {
+      expect(
+        parse({
+          shareScope: 'named',
+          remotes: [
+            'catalog@/first.js',
+            { catalog: { external: 'other@/second.js', shareScope: 'named' } },
+          ],
+        }).success
+      ).toBe(true)
+
+      const result = parse({
+        remotes: [
+          'catalog@/first.js',
+          { catalog: { external: 'other@/second.js', shareScope: 'named' } },
+        ],
+      })
+      expect(result.success).toBe(false)
+      expect(JSON.stringify(result.error?.issues)).toContain(
+        "Module Federation remote 'catalog' uses conflicting share scopes"
+      )
+    })
+
     it.each(['no-separator', 'catalog@', '@/remote.js'])(
       'explains the malformed script remote %s',
       (remote) => {

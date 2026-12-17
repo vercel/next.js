@@ -11,6 +11,7 @@ const RemoteComponent = dynamic(
 
 export function RemoteMessage() {
   const [message, setMessage] = useState('loading')
+  const [aliasedProvider, setAliasedProvider] = useState('loading')
   const [workerMessage, setWorkerMessage] = useState('loading')
   const [scriptCount, setScriptCount] = useState('loading')
 
@@ -37,6 +38,11 @@ export function RemoteMessage() {
       )
     })
 
+    import('catalog/alias-message').then(
+      (remote) => setAliasedProvider(remote.value),
+      (error: Error) => setAliasedProvider(error.message)
+    )
+
     const worker = new Worker(
       new URL('./federation-worker.ts', import.meta.url),
       { type: 'classic' }
@@ -51,6 +57,7 @@ export function RemoteMessage() {
   return (
     <>
       <p id="remote-message">{message}</p>
+      <p id="aliased-provider">{aliasedProvider}</p>
       <RemoteComponent />
       <p id="worker-message">{workerMessage}</p>
       <p id="remote-script-count">{scriptCount}</p>

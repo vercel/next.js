@@ -21,7 +21,7 @@ use turbopack_core::{
         AliasKey, AliasPattern, AliasTemplate, ExternalTraced, ExternalType,
         ReplacedSubpathValueResultType, ResolveAliasMap, ResolveResult, SubpathValue,
         node::node_cjs_resolve_options,
-        options::{ConditionValue, ImportMap, ImportMapping, ResolvedMap},
+        options::{ConditionValue, ImportMap, ImportMapping, ResolveOptions, ResolvedMap},
         parse::Request,
         pattern::Pattern,
         resolve,
@@ -58,9 +58,15 @@ async fn insert_module_federation_aliases(
     import_map: &mut ImportMap,
     project_path: &FileSystemPath,
     next_config: Vc<NextConfig>,
+    provider_resolve_options: ResolvedVc<ResolveOptions>,
 ) -> Result<()> {
     let config = next_config.turbopack_module_federation().await?;
-    apply_module_federation_import_map(import_map, project_path.clone(), &config);
+    apply_module_federation_import_map(
+        import_map,
+        project_path.clone(),
+        &config,
+        provider_resolve_options,
+    );
     Ok(())
 }
 
@@ -127,6 +133,7 @@ pub async fn get_next_client_import_map(
     next_config: Vc<NextConfig>,
     next_mode: Vc<NextMode>,
     execution_context: Vc<ExecutionContext>,
+    provider_resolve_options: Option<ResolvedVc<ResolveOptions>>,
 ) -> Result<Vc<ImportMap>> {
     let mut import_map = ImportMap::empty();
 
@@ -156,7 +163,10 @@ pub async fn get_next_client_import_map(
     )
     .await?;
 
-    insert_module_federation_aliases(&mut import_map, &project_path, next_config).await?;
+    if let Some(options) = provider_resolve_options {
+        insert_module_federation_aliases(&mut import_map, &project_path, next_config, options)
+            .await?;
+    }
 
     match &ty {
         ClientContextType::Pages { .. } => {

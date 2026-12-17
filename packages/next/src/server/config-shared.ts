@@ -340,7 +340,10 @@ export type TurbopackModuleFederationSharedConfig =
 export interface TurbopackModuleFederationOptions {
   /** Name used when registering this host's shared providers. */
   name?: string
-  /** Webpack-compatible remote container definitions. */
+  /**
+   * Browser script remotes. A bare `globalName@url` array entry uses `globalName`
+   * as its alias. Entries with the same alias and share scope are tried in order.
+   */
   remotes?:
     | Record<string, TurbopackModuleFederationRemoteConfig>
     | Array<string | Record<string, TurbopackModuleFederationRemoteConfig>>

@@ -1,4 +1,4 @@
-;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="426642ac-81ad-0335-430b-90453d7db82e")}catch(e){}}();
+;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="dfdc1747-91a1-b544-5207-ae3f4a73a583")}catch(e){}}();
 (globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push([
     "output/0rv8_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js",
     {"otherChunks":["output/0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_03ibyvsq4xsbk.js"],"runtimeModuleIds":["[project]/turbopack/crates/turbopack-tests/tests/snapshot/debug-ids/browser/input/index.js [test] (ecmascript)"]}
@@ -2477,9 +2477,9 @@ let BACKEND;
         return resolver;
     }
     function getOrCreatePromise(state, completed) {
-        if (completed) return Promise.resolve();
         if (!state.promise) {
-            state.promise = new Promise((resolve, reject)=>{
+            // The whole-chunk runtime caches instrumentation by promise identity.
+            state.promise = completed ? Promise.resolve() : new Promise((resolve, reject)=>{
                 state.resolve = resolve;
                 state.reject = reject;
             });
@@ -2497,6 +2497,36 @@ let BACKEND;
         resolver.registered = true;
         markChunkLoaded(resolver);
         resolver.registration.resolve?.();
+    }
+    function waitForExistingExternalScripts(chunkUrl, resolver, scripts) {
+        const listeners = new AbortController();
+        let remaining = scripts.length;
+        const timeout = setTimeout(()=>{
+            listeners.abort();
+            // The tag may have finished before we attached listeners. Its presence
+            // doesn't tell us whether it ran; don't execute it again just to find out.
+            rejectChunkResolver(chunkUrl, resolver, new Error(`Timed out waiting for existing script ${chunkUrl}`));
+        }, 5000);
+        const options = {
+            once: true,
+            signal: listeners.signal
+        };
+        const onLoad = ()=>{
+            clearTimeout(timeout);
+            listeners.abort();
+            markChunkLoaded(resolver);
+        };
+        const onError = ()=>{
+            if (--remaining === 0) {
+                clearTimeout(timeout);
+                listeners.abort();
+                rejectChunkResolver(chunkUrl, resolver, new Error(`Failed to load existing script ${chunkUrl}`));
+            }
+        };
+        for (const script of scripts){
+            script.addEventListener('load', onLoad, options);
+            script.addEventListener('error', onError, options);
+        }
     }
     /**
    * Rejects a chunk resolver and drops it from the cache.
@@ -2553,7 +2583,7 @@ let BACKEND;
    */ function doLoadChunk(sourceType, chunkUrl, resolveOnLoad = false) {
         const resolver = getOrCreateResolver(chunkUrl);
         const promise = getResolverPromise(resolver, resolveOnLoad);
-        if (resolver.loadingStarted) {
+        if (resolver.loadingStarted || (resolveOnLoad ? resolver.loaded : resolver.registered)) {
             return promise;
         }
         if (sourceType === SourceType.Runtime) {
@@ -2627,7 +2657,9 @@ let BACKEND;
                 }
             } else if (isJs(chunkUrl)) {
                 const previousScripts = findChunkScripts(chunkUrl, resolveOnLoad);
-                if (previousScripts.length > 0) {
+                if (previousScripts.length > 0 && resolveOnLoad) {
+                    waitForExistingExternalScripts(chunkUrl, resolver, previousScripts);
+                } else if (previousScripts.length > 0) {
                     for (const script of previousScripts){
                         script.addEventListener('load', ()=>markChunkLoaded(resolver), {
                             once: true
@@ -2778,5 +2810,5 @@ chunkListsToRegister.forEach(registerChunkList);
 })();
 
 
-//# debugId=426642ac-81ad-0335-430b-90453d7db82e
+//# debugId=dfdc1747-91a1-b544-5207-ae3f4a73a583
 //# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js.map

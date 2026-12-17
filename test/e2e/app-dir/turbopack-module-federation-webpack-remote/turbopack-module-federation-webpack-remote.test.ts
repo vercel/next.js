@@ -33,8 +33,14 @@ async function buildRemote(
             exposes: {
               './component': './component.js',
               './message': './message.js',
+              './alias-message': './alias-message.js',
             },
             shared: {
+              'alias-share': {
+                import: false,
+                strictVersion: true,
+                requiredVersion: '^2.0.0',
+              },
               'shared-value': {
                 strictVersion: true,
                 requiredVersion: '^1.0.0',
@@ -56,13 +62,15 @@ async function buildRemote(
 
 // @force-gate turbopack
 describe('turbopack module federation with a webpack remote', () => {
-  const { next, isNextDev } = nextTestSetup({
+  const { next, skipped } = nextTestSetup({
     files: __dirname,
     skipStart: true,
     // The separately launched webpack server is not reachable from a deployed fixture.
     skipDeployment: true,
   })
-  let remoteServer: Server
+  if (skipped) return
+
+  let remoteServer: Server | undefined
 
   beforeAll(async () => {
     const remotePort = await findPort()
@@ -83,30 +91,21 @@ describe('turbopack module federation with a webpack remote', () => {
     remoteServer = await startStaticServer(remoteOutput, undefined, remotePort)
     process.env.MF_REMOTE_ORIGIN = remoteOrigin
     process.env.NEXT_PUBLIC_MF_REMOTE_ORIGIN = remoteOrigin
-    // Use a package provider so the remote's strict range exercises inference.
-    await next.patchFile(
-      'node_modules/shared-value/package.json',
-      JSON.stringify({
-        name: 'shared-value',
-        version: '1.2.0',
-        main: 'index.js',
-      })
-    )
-    await next.patchFile(
-      'node_modules/shared-value/index.js',
-      'exports.value = "Turbopack host sharing"'
-    )
+    await writeSharedProvider(next)
     await next.start()
   })
 
   afterAll(async () => {
-    await new Promise<void>((resolve, reject) => {
-      remoteServer.close((error) => (error ? reject(error) : resolve()))
-      // Browser connections can remain open until the Next.js fixture is destroyed.
-      remoteServer.closeAllConnections()
-    })
     delete process.env.MF_REMOTE_ORIGIN
     delete process.env.NEXT_PUBLIC_MF_REMOTE_ORIGIN
+    const server = remoteServer
+    if (server) {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()))
+        // Browser connections can remain open until the Next.js fixture is destroyed.
+        server.closeAllConnections()
+      })
+    }
   })
 
   it('loads a module exposed by webpack', async () => {
@@ -118,6 +117,9 @@ describe('turbopack module federation with a webpack remote', () => {
       expect(await browser.elementByCss('#remote-react-component').text()).toBe(
         'next/dynamic from webpack remote'
       )
+      expect(await browser.elementByCss('#aliased-provider').text()).toBe(
+        '2.x provider chosen by the client resolver'
+      )
       expect(await browser.elementByCss('#worker-message').text()).toBe(
         'hello from Turbopack host sharing'
       )
@@ -125,6 +127,73 @@ describe('turbopack module federation with a webpack remote', () => {
         '1'
       )
     })
+  })
+
+  it('falls back when an existing script loaded without its container', async () => {
+    const browser = await next.browser('/preloaded-remotes')
+    await retry(async () => {
+      expect(await browser.elementByCss('#fallback').text()).toBe(
+        'hello from Turbopack host sharing'
+      )
+      expect(await browser.elementByCss('#missing').text()).toContain(
+        'Timed out waiting for existing script /no-container.js'
+      )
+    }, 15_000)
+    expect(
+      await browser.eval(
+        `document.head.querySelectorAll('script[src="/no-container.js"]').length`
+      )
+    ).toBe(1)
+  })
+})
+
+async function writeSharedProvider(
+  next: ReturnType<typeof nextTestSetup>['next']
+) {
+  // Use a package provider so the remote's strict range exercises inference.
+  await next.patchFile(
+    'node_modules/shared-value/package.json',
+    JSON.stringify({ name: 'shared-value', version: '1.2.0', main: 'index.js' })
+  )
+  await next.patchFile(
+    'node_modules/shared-value/index.js',
+    'exports.value = "Turbopack host sharing"'
+  )
+  for (const [name, version, value] of [
+    ['alias-share', '1.0.0', 'wrong provider from node_modules'],
+    [
+      'aliased-shared-provider',
+      '2.1.0',
+      '2.x provider chosen by the client resolver',
+    ],
+  ]) {
+    await next.patchFile(
+      `node_modules/${name}/package.json`,
+      JSON.stringify({ name, version, main: 'index.js' })
+    )
+    await next.patchFile(
+      `node_modules/${name}/index.js`,
+      `exports.value = ${JSON.stringify(value)}`
+    )
+  }
+}
+
+// @force-gate turbopack
+describe('server-side webpack federation imports', () => {
+  const { next, skipped, isNextDev } = nextTestSetup({
+    files: __dirname,
+    skipStart: true,
+    // These cases change the fixture on disk and assert local build diagnostics.
+    skipDeployment: true,
+    env: {
+      MF_REMOTE_ORIGIN: 'http://localhost:1',
+      NEXT_PUBLIC_MF_REMOTE_ORIGIN: 'http://localhost:1',
+    },
+  })
+  if (skipped) return
+
+  beforeAll(async () => {
+    await writeSharedProvider(next)
   })
 
   async function expectRejectedRemote(runtime: 'nodejs' | 'edge') {
@@ -138,15 +207,17 @@ describe('turbopack module federation with a webpack remote', () => {
        export function GET() { return new Response(message) }`,
       async () => {
         if (isNextDev) {
-          const outputStart = next.cliOutput.length
-          await retry(async () => {
-            // A newly added route may not be visible until the watcher runs.
+          await next.start()
+          try {
             const response = await next.fetch(pathname)
             expect(response.status).toBe(500)
-            expect(next.cliOutput.slice(outputStart)).toContain(diagnostic)
-          })
+            await retry(() => {
+              expect(next.cliOutput).toContain(diagnostic)
+            })
+          } finally {
+            await next.stop()
+          }
         } else {
-          await next.stop()
           const build = await next.build()
           expect(build.exitCode).not.toBe(0)
           expect(build.cliOutput).toContain(diagnostic)
