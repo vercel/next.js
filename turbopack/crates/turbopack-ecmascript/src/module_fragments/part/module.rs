@@ -28,8 +28,8 @@ use crate::{
     },
     parse::ParseResult,
     references::{
-        FollowExportsResult, analyze_ecmascript_module, esm::FoundExportType,
-        exports::compute_ecmascript_module_exports, follow_reexports,
+        FollowExportsResult, analyze_ecmascript_module, async_module::OptionAsyncModule,
+        esm::FoundExportType, exports::compute_ecmascript_module_exports, follow_reexports,
     },
     rename::module::EcmascriptModuleRenameModule,
 };
@@ -351,6 +351,11 @@ impl EcmascriptChunkPlaceable for EcmascriptModulePartAsset {
     }
 
     #[turbo_tasks::function]
+    async fn get_async_module(self: Vc<Self>) -> Result<Vc<OptionAsyncModule>> {
+        Ok(*self.analyze().await?.async_module)
+    }
+
+    #[turbo_tasks::function]
     async fn chunk_item_content(
         self: Vc<Self>,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
@@ -358,8 +363,7 @@ impl EcmascriptChunkPlaceable for EcmascriptModulePartAsset {
         async_module_info: Option<Vc<AsyncModuleInfo>>,
         _estimated: bool,
     ) -> Result<Vc<EcmascriptChunkItemContent>> {
-        let analyze = self.analyze().await?;
-        let async_module_options = analyze.async_module.module_options(async_module_info);
+        let async_module_options = self.get_async_module().module_options(async_module_info);
 
         let content = self.module_content(chunking_context, async_module_info);
 
