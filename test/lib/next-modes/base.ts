@@ -16,10 +16,7 @@ import { ChildProcess } from 'child_process'
 import spawn from 'cross-spawn'
 import { quote as shellQuote } from 'shell-quote'
 import { createNextInstall } from '../create-next-install'
-import {
-  DEFAULT_ISOLATED_TEST_DEPS,
-  nextjsReactPeerVersion,
-} from '../default-test-deps'
+import { getDefaultTestDependencies } from '../default-test-deps'
 import { replaceFile } from '../replace-file'
 import {
   getCommitFromPreviewBuildUrl,
@@ -139,7 +136,7 @@ export class NextInstance {
   protected startCommand?: string
   protected startArgs?: string[]
   protected dependencies?: PackageJson['dependencies'] = {}
-  protected resolutions?: PackageJson['resolutions']
+  protected resolutions?: NextInstanceOpts['resolutions']
   protected events: { [eventName: string]: Set<any> } = {}
   public testDir: string
   public distDir: string
@@ -310,12 +307,8 @@ export class NextInstance {
         )
         this.distDir = getDistDir()
 
-        const reactVersion =
-          process.env.NEXT_TEST_REACT_VERSION || nextjsReactPeerVersion
         const finalDependencies = {
-          react: reactVersion,
-          'react-dom': reactVersion,
-          ...DEFAULT_ISOLATED_TEST_DEPS,
+          ...getDefaultTestDependencies(),
           ...this.dependencies,
           ...this.packageJson?.dependencies,
         }
@@ -424,38 +417,22 @@ export class NextInstance {
 
           await this.beforeInstall(parentSpan)
         } else {
-          if (
-            process.env.NEXT_TEST_STARTER &&
-            !this.dependencies &&
-            !this.installCommand &&
-            !this.packageJson &&
-            !isNextDeploy
-          ) {
-            await fs.cp(process.env.NEXT_TEST_STARTER, this.testDir, {
-              recursive: true,
-            })
-
-            require('console').log(
-              'created next.js install, writing test files'
-            )
-            await this.beforeInstall(parentSpan)
-          } else {
-            await createNextInstall({
-              parentSpan: rootSpan,
-              dependencies: finalDependencies,
-              resolutions: this.resolutions ?? null,
-              installCommand: this.installCommand,
-              packageJson: this.packageJson,
-              subDir: this.subDir,
-              beforeInstall: async (span, installDir) => {
-                this.testDir = installDir
-                require('console').log(
-                  'created next.js install, writing test files'
-                )
-                await this.beforeInstall(span)
-              },
-            })
-          }
+          await createNextInstall({
+            parentSpan: rootSpan,
+            dependencies: finalDependencies,
+            resolutions: this.resolutions ?? null,
+            installCommand: this.installCommand,
+            packageJson: this.packageJson,
+            subDir: this.subDir,
+            starterDir: process.env.NEXT_TEST_STARTER,
+            beforeInstall: async (span, installDir) => {
+              this.testDir = installDir
+              require('console').log(
+                'created next.js install, writing test files'
+              )
+              await this.beforeInstall(span)
+            },
+          })
         }
 
         if (this.deleteWorkspaceFile) {

@@ -113,6 +113,9 @@ struct FieldInfo {
     ///
     /// Collection storage (`auto_set`, `auto_map`, `counter_map`) only.
     codec: Option<syn::Path>,
+    /// Optional `TaskStorage` method (`skip_encode_if = "method_name"`) that returns `true` when
+    /// this field must be left out of the encoded category. Lazy persisted fields only.
+    skip_encode_if: Option<syn::Ident>,
 }
 
 impl FieldInfo {
@@ -479,6 +482,7 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
     let mut custom_mutators = false;
     let mut as_type: Option<Type> = None;
     let mut codec: Option<syn::Path> = None;
+    let mut skip_encode_if: Option<syn::Ident> = None;
 
     // Find and parse the field attribute
     if let Some(attr) = field.attrs.iter().find(|attr| {
@@ -587,12 +591,31 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
                                 }
                             }
                         }
+                        "skip_encode_if" => {
+                            if let Some(lit_str) =
+                                expect_string_literal(&nv.value, "skip_encode_if")
+                            {
+                                match syn::parse_str::<syn::Ident>(&lit_str.value()) {
+                                    Ok(ident) => skip_encode_if = Some(ident),
+                                    Err(err) => {
+                                        lit_str
+                                            .span()
+                                            .unwrap()
+                                            .error(format!(
+                                                "`skip_encode_if` must name a `TaskStorage` \
+                                                 method: {err}"
+                                            ))
+                                            .emit();
+                                    }
+                                }
+                            }
+                        }
                         other => {
                             meta.span()
                                 .unwrap()
                                 .error(format!(
                                     "unknown attribute `{other}`, expected `storage`, `category`, \
-                                     `as_type`, or `bincode_codec`"
+                                     `as_type`, `bincode_codec`, or `skip_encode_if`"
                                 ))
                                 .emit();
                         }
@@ -818,6 +841,16 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
         }
     }
 
+    if skip_encode_if.is_some() && (inline || category == Category::Transient) {
+        field_name
+            .span()
+            .unwrap()
+            .error(format!(
+                "`skip_encode_if` on field `{field_name}` requires a lazy persisted field"
+            ))
+            .emit();
+    }
+
     FieldInfo {
         is_pub,
         field_name,
@@ -835,6 +868,7 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
         as_type,
         custom_mutators,
         codec,
+        skip_encode_if,
     }
 }
 
@@ -4102,7 +4136,16 @@ fn generate_encode_lazy_fields(fields: &[&FieldInfo]) -> TokenStream {
     let encode_arms = gen_lazy_match_arms(fields.iter().copied(), |idx, field| {
         // add 1 so 0 is reserved for the sentinel
         let idx = idx as u8 + 1;
-        generate_encode_lazy_field_with_index(field, idx)
+        let encode = generate_encode_lazy_field_with_index(field, idx);
+        if let Some(skip_encode_if) = &field.skip_encode_if {
+            quote! {
+                if !self.#skip_encode_if() {
+                    #encode
+                }
+            }
+        } else {
+            encode
+        }
     });
 
     quote! {

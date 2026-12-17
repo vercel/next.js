@@ -82,7 +82,12 @@ export async function detectContentType(
   if ([0x69, 0x63, 0x6e, 0x73].every((b, i) => buffer[i] === b)) {
     return ICNS
   }
-  if ([0x49, 0x49, 0x2a, 0x00].every((b, i) => buffer[i] === b)) {
+  if (
+    [0x49, 0x49, 0x2a, 0x00].every((b, i) => buffer[i] === b) || // Little Endian
+    [0x4d, 0x4d, 0x00, 0x2a].every((b, i) => buffer[i] === b) || // Big Endian
+    [0x49, 0x49, 0x2b, 0x00].every((b, i) => buffer[i] === b) || // BigTIFF Little Endian
+    [0x4d, 0x4d, 0x00, 0x2b].every((b, i) => buffer[i] === b) // BigTIFF Big Endian
+  ) {
     return TIFF
   }
   if ([0x42, 0x4d].every((b, i) => buffer[i] === b)) {

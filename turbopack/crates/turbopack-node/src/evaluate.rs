@@ -508,6 +508,9 @@ pub(crate) trait EvaluateContext {
     type RequestMessage: DeserializeOwned;
     type ResponseMessage: Serialize;
     type State: Default;
+    /// Additional Rust-side output returned from [`custom_evaluate`] alongside the JS result
+    /// (e.g. `ResolvedVc`s collected during IPC that shouldn't round-trip through JSON).
+    type Output: Default;
 
     fn pool(&self) -> OperationVc<EvaluatePool>;
     fn keep_alive(&self) -> bool {
@@ -515,6 +518,8 @@ pub(crate) trait EvaluateContext {
     }
     fn args(&self) -> &[EvaluateArg];
     fn cwd(&self) -> Vc<FileSystemPath>;
+    /// Called right before the evaluation is sent to the Node.js process.
+    fn evaluation_started(&self, _state: &mut Self::State) {}
     fn emit_error(
         &self,
         error: StructuredError,
@@ -536,7 +541,7 @@ pub(crate) trait EvaluateContext {
         &self,
         state: Self::State,
         pool: &EvaluatePool,
-    ) -> impl Future<Output = Result<()>> + Send;
+    ) -> impl Future<Output = Result<Self::Output>> + Send;
 
     /// Optional human-readable prefix describing *what was being evaluated*,
     /// included verbatim in the message of the synthetic [`StructuredError`]
@@ -548,15 +553,15 @@ pub(crate) trait EvaluateContext {
     }
 }
 
-pub(crate) async fn custom_evaluate(
-    evaluate_context: impl EvaluateContext,
-) -> Result<Vc<Option<RcStr>>> {
+pub(crate) async fn custom_evaluate<C: EvaluateContext>(
+    evaluate_context: C,
+) -> Result<(Option<RcStr>, C::Output)> {
     let cwd = evaluate_context.cwd().owned().await?;
     let args_op = evaluated_args_operation(evaluate_context.args().to_vec(), cwd);
     // Read this strongly consistent, see `evaluated_args_operation`.
     let args = args_op.read_strongly_consistent().await?;
     let EvaluatedArgs::Args(args) = &*args else {
-        return Ok(Vc::cell(None));
+        return Ok((None, C::Output::default()));
     };
 
     let pool_op = evaluate_context.pool();
@@ -569,6 +574,7 @@ pub(crate) async fn custom_evaluate(
     // TODO use a better way to decide that.
     let kill = !evaluate_context.keep_alive();
 
+    evaluate_context.evaluation_started(&mut state);
     // Workers in the pool could be in a bad state that we didn't detect yet.
     // The bad state might even be unnoticeable until we actually send the job to the
     // worker. So we retry picking workers from the pools until we succeed
@@ -590,7 +596,7 @@ pub(crate) async fn custom_evaluate(
                 // evaluate message reached it. Fail like an operation whose worker exits while it
                 // runs.
                 emit_operation_failure(&evaluate_context, &err, &pool).await?;
-                return Ok(Vc::cell(None));
+                return Ok((None, C::Output::default()));
             }
             return Err(err);
         }
@@ -598,13 +604,13 @@ pub(crate) async fn custom_evaluate(
 
     let result = pull_operation(&mut evaluation, &pool, &evaluate_context, &mut state).await?;
 
-    evaluate_context.finish(state, &pool).await?;
+    let output = evaluate_context.finish(state, &pool).await?;
 
     if kill {
         evaluation.operation.wait_or_kill().await?;
     }
 
-    Ok(Vc::cell(result.map(RcStr::from)))
+    Ok((result.map(RcStr::from), output))
 }
 
 #[turbo_tasks::value]
@@ -732,7 +738,7 @@ pub async fn evaluate(
     additional_invalidation: ResolvedVc<Completion>,
     debug: bool,
 ) -> Result<Vc<Option<RcStr>>> {
-    custom_evaluate(BasicEvaluateContext {
+    let (result, ()) = custom_evaluate(BasicEvaluateContext {
         entries,
         cwd,
         env,
@@ -744,7 +750,8 @@ pub async fn evaluate(
         additional_invalidation,
         debug,
     })
-    .await
+    .await?;
+    Ok(Vc::cell(result))
 }
 
 /// Emits an issue for a Node.js process or worker thread that stopped before
@@ -949,6 +956,7 @@ impl EvaluateContext for BasicEvaluateContext {
     type RequestMessage = ();
     type ResponseMessage = ();
     type State = ();
+    type Output = ();
 
     fn pool(&self) -> OperationVc<EvaluatePool> {
         get_evaluate_pool(
