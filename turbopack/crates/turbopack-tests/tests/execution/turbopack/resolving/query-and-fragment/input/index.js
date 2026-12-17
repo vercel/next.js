@@ -11,12 +11,15 @@ it('does not reapply a fragment consumed by a literal directory name', () => {
   )
 })
 
-it('includes query and fragment when matching package exports', () => {
+it('matches package exports with query and fragment, falling back without fragment', () => {
   expect(require('pkg-exports/sub')).toBe('exported')
+  expect(require('pkg-exports/sub#h')).toBe('exported')
+  expect(require('pkg-exports/obj#a')).not.toBe(require('pkg-exports/obj#b'))
   expect(require('pkg-exports/queried?q=1')).toBe('exported')
-  expect(require('pkg-exports/fragmented#h')).toBe('exported')
+  expect(require('pkg-exports/queried?q=1#h')).toBe('exported')
+  expect(require('pkg-exports/fragmented#h')).toBe('fragmented')
   expect(require('pkg-exports/both?q=1#h')).toBe('exported')
 
   expect(() => require('pkg-exports/sub?q=1')).toThrow()
-  expect(() => require('pkg-exports/sub#h')).toThrow()
+  expect(() => require('pkg-exports/blocked#h')).toThrow()
 })
