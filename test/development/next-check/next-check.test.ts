@@ -91,7 +91,7 @@ describe('next check', () => {
     )
     // A path given for a dynamic route covers its pattern.
     expect(result.cliOutput).toContain(
-      'Not checked: /, /blocking, /blocking-allowed, /client-error, /console-warning, /hydration, /throws, /users/[id].' +
+      'Not checked: /, /blocking, /blocking-allowed, /client-error, /console-warning, /hydration, /team, /throws and 2 more.' +
         ' Check the ones your change can affect, in one command, such as next check / /blocking.'
     )
     expect(result.cliOutput).toContain('Next:')
@@ -216,8 +216,10 @@ describe('next check', () => {
         '/client-error',
         '/console-warning',
         '/hydration',
+        '/team',
         '/throws',
         '/users/[id]',
+        '/vault',
       ],
     })
   })
@@ -439,6 +441,44 @@ describe('next check', () => {
     )
     // The route the path rendered is not listed as left out.
     expect(result.cliOutput).not.toContain('/blog/[slug],')
+  })
+
+  it('checks a page behind a sign-in with the cookie it is given, in the browser too', async () => {
+    const signedOut = await next.runCommand(['check', '/vault'])
+    expect(signedOut.cliOutput).toContain(
+      '/vault  307 redirects to /login, not checked. To check it signed in, pass the session: --cookie "name=value"'
+    )
+
+    const result = await next.runCommand([
+      'check',
+      '/vault',
+      '--cookie',
+      'session=abc',
+    ])
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toMatch(/✓ \/vault {2}200/)
+    expect(result.cliOutput).toContain(
+      'hydration and client errors in a headless browser'
+    )
+    // The browser was given the cookie: it loaded the page, not the sign-in.
+    expect(result.cliOutput).toContain('Warned behind the sign-in')
+    // A session is a secret: the command to run again does not repeat it.
+    expect(result.cliOutput).not.toContain('session=abc')
+    expect(result.cliOutput).toContain(
+      'run next check /vault with the same --cookie again'
+    )
+  })
+
+  it('sends a header with the request and says the browser was not given it', async () => {
+    const result = await next.runCommand([
+      'check',
+      '/team',
+      '--header',
+      'X-Team: docs',
+    ])
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toMatch(/✓ \/team {2}200/)
+    expect(result.cliOutput).toContain('the browser is not given --header')
   })
 
   it('reports validation separately for requests to the same path', async () => {

@@ -32,6 +32,10 @@ export type NextCheckOptions = {
   json?: boolean
   browser?: boolean
   all?: boolean
+  /** `name=value`, sent with each request and set in the browser. */
+  cookie?: string[]
+  /** `Name: value`, sent with each request to the dev server. */
+  header?: string[]
 }
 
 type ServerError = {
@@ -111,7 +115,11 @@ export type CheckResult = {
   /** Server errors that no checked route was rendering. */
   otherErrors: CheckError[]
   /** `not found`: no browser to load the pages in. */
-  browser: 'checked' | 'skipped' | 'not found'
+  /**
+   * `no headers`: the requests carried a header (`--header`) that the browser
+   * is not given, so it could have loaded another page.
+   */
+  browser: 'checked' | 'skipped' | 'not found' | 'no headers'
   /**
    * How many errors and warnings the browser pass returned, when it ran.
    * The overlay shows server errors too, so this is an upper bound on what
@@ -171,6 +179,43 @@ export async function nextCheck(
       `Pass the routes your change can affect, in one command, such as next check /dashboard /settings. ${BUILD_REMINDER}`
     )
   }
+  // What a signed-in visitor's request carries. A cookie is set in the
+  // browser too. A header is not: that takes driving the browser, which is
+  // what a browser test is for.
+  const requestHeaders: Record<string, string> = {}
+  for (const header of options.header ?? []) {
+    const colon = header.indexOf(':')
+    if (colon < 1) {
+      return printAndExit(
+        `--header takes a name and a value, such as --header "Authorization: Bearer token". Got: ${header}`
+      )
+    }
+    requestHeaders[header.slice(0, colon).trim().toLowerCase()] = header
+      .slice(colon + 1)
+      .trim()
+  }
+  const withHeaders = Object.keys(requestHeaders).length > 0
+  const cookies: { name: string; value: string }[] = []
+  for (const cookie of options.cookie ?? []) {
+    const equals = cookie.indexOf('=')
+    if (equals < 1) {
+      return printAndExit(
+        `--cookie takes a name and a value, such as --cookie "session=abc". Got: ${cookie}`
+      )
+    }
+    cookies.push({
+      name: cookie.slice(0, equals).trim(),
+      value: cookie.slice(equals + 1).trim(),
+    })
+  }
+  if (cookies.length > 0) {
+    requestHeaders.cookie = [
+      requestHeaders.cookie,
+      ...cookies.map(({ name, value }) => `${name}=${value}`),
+    ]
+      .filter(Boolean)
+      .join('; ')
+  }
   const projectDir = getProjectDir(directory)
   // A signal, such as the one a timeout sends, ends the process without its
   // `exit` listeners, which stop the dev server and the browsers started here.
@@ -185,7 +230,6 @@ export async function nextCheck(
   for (
     const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS;
     !devServerUrl && Date.now() < deadline;
-
   ) {
     await new Promise((resolve) => setTimeout(resolve, 50))
     devServerUrl = await findDevServer(projectDir)
@@ -210,12 +254,15 @@ export async function nextCheck(
       options.all ? undefined : routes,
       started ? 'started' : 'running',
       path.dirname(await lockfilePath(projectDir)),
-      options.browser === false ? null : findBrowser(projectDir),
+      options.browser === false || withHeaders ? null : findBrowser(projectDir),
+      { headers: requestHeaders, cookies },
       (await projectConfig(projectDir)).basePath
     )
   } finally {
     started?.kill()
   }
+
+  if (withHeaders && options.browser !== false) result.browser = 'no headers'
 
   if (options.json) {
     console.log(JSON.stringify(result, null, 2))
@@ -227,6 +274,9 @@ export async function nextCheck(
         options.all ? '--all' : routes.join(' '),
         directory,
         options.url && `--url ${options.url}`,
+        // Named, not repeated: a session is a secret.
+        (withHeaders || cookies.length > 0) &&
+          `with the same ${[cookies.length > 0 && '--cookie', withHeaders && '--header'].filter(Boolean).join(' and ')}`,
       ]
         .filter(Boolean)
         .join(' ')
@@ -241,7 +291,7 @@ async function inBatches<T>(
   visit: (item: T, index: number) => Promise<void>,
   key?: (item: T) => string | undefined
 ) {
-  for (let i = 0; i < items.length; ) {
+  for (let i = 0; i < items.length;) {
     const batch: Promise<void>[] = []
     const keys = new Set<string>()
     while (i < items.length && batch.length < MAX_CONCURRENCY) {
@@ -264,6 +314,11 @@ async function checkRoutes(
   distDir: string,
   /** `null`: not asked for. `undefined`: none found. */
   browser: string | null | undefined,
+  /** What each request carries, such as a session. */
+  session: {
+    headers: Record<string, string>
+    cookies: { name: string; value: string }[]
+  },
   /** The app's `basePath`: routes are named without it. */
   basePath = ''
 ): Promise<CheckResult> {
@@ -278,6 +333,7 @@ async function checkRoutes(
     if (url.origin !== devServerUrl.origin) return null
     return fetch(url, {
       headers: {
+        ...session.headers,
         Accept: 'text/html',
         ...(requestId && { [NEXT_REQUEST_ID_HEADER]: requestId }),
       },
@@ -432,7 +488,16 @@ async function checkRoutes(
   const browserStarted = Date.now()
   // Chromium can start while validation runs. Only navigate once the
   // server has reported the original requests' findings.
-  const chromium = browser && pages.length ? launchBrowser(browser) : null
+  const chromium =
+    browser && pages.length
+      ? launchBrowser(
+          browser,
+          session.cookies.map((cookie) => ({
+            ...cookie,
+            url: devServerUrl.origin,
+          }))
+        )
+      : null
   let errors: ErrorsOutput
   try {
     errors = await settledErrors(devServerUrl, validationRequestIds)
@@ -1179,7 +1244,11 @@ function printResult(result: CheckResult, command: string) {
     if (r.redirect !== undefined && r.errors.length === 0) {
       line(
         yellow('-'),
-        `${r.route}  ${r.status} redirects to ${r.redirect}, not checked`
+        `${r.route}  ${r.status} redirects to ${r.redirect}, not checked` +
+          // A page behind a sign-in answers like this without a session.
+          (/log-?in|sign-?in|auth/i.test(r.redirect)
+            ? '. To check it signed in, pass the session: --cookie "name=value"'
+            : '')
       )
     } else if (r.skipped !== undefined) {
       line(yellow('-'), `${r.route}  skipped, ${r.skipped}`)
@@ -1251,7 +1320,9 @@ function printResult(result: CheckResult, command: string) {
       notChecked.unshift(
         result.browser === 'skipped'
           ? 'hydration and client errors (--no-browser)'
-          : 'hydration and client errors (no browser found: install Chrome or set CHROME_PATH)'
+          : result.browser === 'no headers'
+            ? 'hydration and client errors (the browser is not given --header: load the page in a browser that sends it, such as a Playwright test)'
+            : 'hydration and client errors (no browser found: install Chrome or set CHROME_PATH)'
       )
     }
     console.log(`  Checked for: ${checked.join(', ')}.`)
