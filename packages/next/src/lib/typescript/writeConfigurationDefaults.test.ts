@@ -1,9 +1,9 @@
 import { mkdtemp, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import ts from 'typescript'
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import stripAnsi from 'strip-ansi'
 import { writeConfigurationDefaults } from './writeConfigurationDefaults'
 

@@ -189,7 +189,7 @@ jobs:
       # job does not bottleneck the larger test matrix.
       - name: Get pnpm store directory
         id: get-store-path
-        run: echo STORE_PATH="$(pnpm store path)" >> "$GITHUB_OUTPUT"
+        uses: ./.github/actions/get-pnpm-store-path
 
       - name: Cache pnpm store
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5

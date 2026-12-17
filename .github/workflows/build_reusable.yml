@@ -422,7 +422,7 @@ jobs:
 
       - name: Get pnpm store directory
         id: get-store-path
-        run: echo STORE_PATH=$(pnpm store path) >> $GITHUB_OUTPUT
+        uses: ./.github/actions/get-pnpm-store-path
 
       - name: Cache pnpm store
         # conditions must be subset of runs executing pnpm install, otherwise we
