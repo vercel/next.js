@@ -569,6 +569,13 @@ describe('next check', () => {
       'streaming is not a path or the directory of the application. A path starts with a slash: next check route /streaming'
     )
 
+    // Without the subcommand an option must not hide the hint.
+    const bare = await next.runCommand(['check', '/streaming', '--no-browser'])
+    expect(bare.code).toBe(2)
+    expect(bare.cliOutput).toContain(
+      'To check paths, run next check route /streaming --no-browser'
+    )
+
     const option = await next.runCommand([
       'check',
       'route',

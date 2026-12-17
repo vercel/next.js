@@ -679,6 +679,10 @@ const check = program
     }
     check.help()
   })
+  // `next check /dashboard --no-browser`: the option is the subcommand's, so
+  // let it through to the hint above instead of failing on it first.
+  .allowUnknownOption()
+  .exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : 2))
   .usage('route [paths...] [options]')
 
 const checkOptions = (command: Command) =>

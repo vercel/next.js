@@ -828,6 +828,15 @@ export default class DevServer extends Server {
           staticPaths: prerenderedRoutes?.map((route) => route.pathname),
         }
 
+        // A path this route generated before and no longer does is not one
+        // of its paths: `next check` reads the first one from the manifest.
+        const stalePaths =
+          paramMatching === undefined
+            ? (this.staticPathsCache.get(pathname)?.staticPaths ?? []).filter(
+                (stale) => !value.staticPaths?.includes(stale)
+              )
+            : []
+
         if (
           paramMatching === undefined &&
           res.value?.fallbackMode !== undefined &&
@@ -848,13 +857,8 @@ export default class DevServer extends Server {
           )
           const existingManifest: PrerenderManifest =
             JSON.parse(rawExistingManifest)
-          // A path this route generated before and no longer does is not
-          // one of its paths: `next check` reads the first one from here.
-          for (const stale of this.staticPathsCache.get(pathname)
-            ?.staticPaths ?? []) {
-            if (!value.staticPaths?.includes(stale)) {
-              delete existingManifest.routes[stale]
-            }
+          for (const stale of stalePaths) {
+            delete existingManifest.routes[stale]
           }
           for (const staticPath of value.staticPaths || []) {
             // TODO(as-any): pre-existing cast, not yet reviewed
@@ -895,6 +899,22 @@ export default class DevServer extends Server {
           if (updatedManifest !== rawExistingManifest) {
             fs.writeFileSync(prerenderManifestPath, updatedManifest)
           }
+        } else if (stalePaths.length > 0) {
+          // The route generates no paths now: the ones it wrote before go.
+          const prerenderManifestPath = pathJoin(
+            this.distDir,
+            PRERENDER_MANIFEST
+          )
+          const existingManifest: PrerenderManifest = JSON.parse(
+            fs.readFileSync(prerenderManifestPath, 'utf8')
+          )
+          for (const stale of stalePaths) {
+            delete existingManifest.routes[stale]
+          }
+          fs.writeFileSync(
+            prerenderManifestPath,
+            JSON.stringify(existingManifest, null, 2)
+          )
         }
         this.staticPathsCache.set(pathname, value)
 

@@ -22,6 +22,8 @@ import {
   PRERENDER_MANIFEST,
 } from '../shared/lib/constants'
 import loadConfig from '../server/config'
+import { defaultConfig } from '../server/config-shared'
+import { interopDefault } from '../lib/interop-default'
 import type { FormattedErrorsOutput } from '../server/mcp/tools/utils/format-errors'
 import { parseBundlerArgs } from '../lib/bundler'
 import { printAndExit } from '../server/lib/utils'
@@ -1102,7 +1104,7 @@ async function projectConfig(projectDir: string): Promise<ProjectConfig> {
         }
       }
     )
-    .then(({ loaded, webpack }) => ({
+    .then(async ({ loaded, webpack }) => ({
       lockfile: path.join(projectDir, loaded.distDir, 'lock'),
       basePath: loaded.basePath ?? '',
       // A `webpack` hook with no Turbopack config is a project that runs
@@ -1112,8 +1114,31 @@ async function projectConfig(projectDir: string): Promise<ProjectConfig> {
         (typeof loaded.webpack === 'function' &&
           // Every loaded config is given `turbopack.root`: that one is not
           // the project's own Turbopack config.
-          Object.keys(loaded.turbopack ?? {}).every((key) => key === 'root')),
+          Object.keys(loaded.turbopack ?? {}).every((key) => key === 'root') &&
+          !(await hasOwnTurbopackConfig(projectDir))),
     }))
+}
+
+/**
+ * Whether the project's config file sets `turbopack` itself, even to `{}`:
+ * that is how a project with a `webpack` hook opts into Turbopack for
+ * `next dev`. Only the config as written tells an empty one from none.
+ */
+async function hasOwnTurbopackConfig(projectDir: string): Promise<boolean> {
+  try {
+    let raw: unknown = interopDefault(
+      await loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir, {
+        rawConfig: true,
+        silent: true,
+      })
+    )
+    if (typeof raw === 'function') {
+      raw = await raw(PHASE_DEVELOPMENT_SERVER, { defaultConfig })
+    }
+    return Boolean((raw as { turbopack?: unknown } | null)?.turbopack)
+  } catch {
+    return false
+  }
 }
 
 function findDevServer(lockfile: string): URL | undefined {
