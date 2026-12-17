@@ -1,6 +1,4 @@
 import path from 'path'
-import { Telemetry } from '../telemetry/storage'
-import { eventRequestInsightsUsed } from '../telemetry/events/request-insights'
 import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
 import { getProjectDir } from '../lib/get-project-dir'
 import { formatDuration } from '../shared/lib/format-duration'
@@ -40,7 +38,7 @@ export async function listRequestInsights(
   directory?: string,
   rawJson = false
 ) {
-  const snapshot = await loadSnapshot(options, directory, 'cli-list')
+  const snapshot = await loadSnapshot(options, directory)
   if (rawJson && options.json) {
     console.log(JSON.stringify(snapshot, null, 2))
     return
@@ -98,7 +96,7 @@ export async function getRequestInsight(
   options: GetRequestInsightOptions,
   directory?: string
 ) {
-  const snapshot = await loadSnapshot(options, directory, 'cli-get')
+  const snapshot = await loadSnapshot(options, directory)
   const found = findRequest(snapshot.requests, requestId)
 
   if (options.json) {
@@ -120,13 +118,12 @@ export async function getRequestInsight(
 
 async function loadSnapshot(
   options: DevServerOptions,
-  directory: string | undefined,
-  source: 'cli-list' | 'cli-get'
+  directory: string | undefined
 ): Promise<RequestInsightsSnapshot> {
-  const target = options.url
-    ? { url: parseDevServerUrl(options.url), telemetryProject: undefined }
+  const url = options.url
+    ? parseDevServerUrl(options.url)
     : await discoverDevServer(directory)
-  const endpoint = new URL(REQUEST_INSIGHTS_DEV_ENDPOINT, target.url)
+  const endpoint = new URL(REQUEST_INSIGHTS_DEV_ENDPOINT, url)
 
   const response = await fetch(endpoint).catch((error) =>
     printAndExit(
@@ -150,24 +147,6 @@ async function loadSnapshot(
     return printAndExit(
       `Invalid response from ${endpoint.toString()}: expected requests and fetches to be arrays.`
     )
-  }
-
-  // An explicit URL gives us no way to verify the server's telemetry settings.
-  if (target.telemetryProject) {
-    const { projectDir, distDir } = target.telemetryProject
-    try {
-      new Telemetry({ projectDir, distDir, skipNotify: true }).flushDetached({
-        mode: 'dev',
-        events: [
-          eventRequestInsightsUsed(
-            source,
-            process.env.NEXT_TELEMETRY_SKILL?.slice(0, 64)
-          ),
-        ],
-      })
-    } catch {
-      // Telemetry failures must not prevent Request Insights output.
-    }
   }
 
   return data
@@ -352,13 +331,7 @@ async function discoverDevServer(directory?: string) {
   while (Date.now() < deadline) {
     const server = readLiveDevServerInfo(lockfilePath)
     if (server) {
-      return {
-        url: parseDevServerUrl(server.appUrl),
-        telemetryProject:
-          server.telemetryDisabled === false
-            ? { projectDir, distDir }
-            : undefined,
-      }
+      return parseDevServerUrl(server.appUrl)
     }
 
     await new Promise((resolve) =>

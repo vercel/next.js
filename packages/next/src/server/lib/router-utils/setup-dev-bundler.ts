@@ -268,8 +268,6 @@ async function startWatcher(
     hostname: new URL(appUrl).hostname,
     appUrl,
     startedAt: Date.now(),
-    // A CLI running elsewhere can't see opt-outs saved in the server's cwd.
-    telemetryDisabled: !opts.telemetry.isEnabled,
   }
 
   const lockfile = await Lockfile.acquireWithRetriesOrExit(
@@ -1803,7 +1801,7 @@ export async function setupDevBundler(opts: SetupOpts) {
   return {
     ...result,
     recordRequestInsightsUsage() {
-      opts.telemetry.record(eventRequestInsightsUsed('web-ui'))
+      opts.telemetry.record(eventRequestInsightsUsed())
     },
   }
 }

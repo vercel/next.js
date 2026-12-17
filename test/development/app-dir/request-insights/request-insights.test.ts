@@ -2212,7 +2212,6 @@ describe('request insights telemetry', () => {
       NEXT_TELEMETRY_DEBUG: '1',
     },
   })
-  const optOut = JSON.stringify({ telemetry: { enabled: false } })
 
   afterEach(() => next.stop())
 
@@ -2235,13 +2234,11 @@ describe('request insights telemetry', () => {
     }
   }
 
-  it('records list and get usage when telemetry is enabled', async () => {
+  it('returns list and get JSON without recording CLI usage', async () => {
     await next.start()
     await next.render('/')
     const { requests, events } = await list(['web'])
-    expect(events).toEqual([
-      { source: 'cli-list', fromSkill: 'next-performance' },
-    ])
+    expect(events).toEqual([])
     const requestId = requests.find(
       (request) => request.kind === 'request'
     )?.requestId
@@ -2255,25 +2252,29 @@ describe('request insights telemetry', () => {
     expect(JSON.parse(get.stdout).request.requestId).toBe(requestId)
     expect(
       findAllTelemetryEvents(get.cliOutput, 'NEXT_REQUEST_INSIGHTS_USED')
-    ).toEqual([{ source: 'cli-get' }])
+    ).toEqual([])
   })
 
-  it('respects the target project telemetry opt-out from another directory', async () => {
+  it('does not record CLI usage after opting out in the dev server launch directory', async () => {
     await next.start()
-    await next.patchFile('web/cache/config.json', optOut, async () => {
-      expect((await list(['web'])).events).toEqual([])
-    })
-  })
-
-  it('respects the telemetry opt-out in the directory that started next dev', async () => {
-    await next.patchFile('cache/config.json', optOut, async () => {
-      await next.start()
-      const { events } = await list([], join(next.testDir, 'web'))
+    const projectDir = join(next.testDir, 'web')
+    // Wait for diagnostics to work before changing preferences so the server
+    // has already published its discovery lockfile.
+    await list([], projectDir)
+    try {
+      const disable = await next.runCommand(['telemetry', 'disable'])
+      expect(disable.code).toBe(0)
+      expect(await next.readJSON('cache/config.json')).toMatchObject({
+        telemetry: { enabled: false },
+      })
+      const { events } = await list([], projectDir)
       expect(events).toEqual([])
-    })
+    } finally {
+      await next.deleteFile('cache/config.json')
+    }
   })
 
-  it('skips telemetry for an explicit server URL', async () => {
+  it('returns diagnostics without recording usage for an explicit server URL', async () => {
     await next.start()
     expect((await list(['--url', next.url])).events).toEqual([])
   })
