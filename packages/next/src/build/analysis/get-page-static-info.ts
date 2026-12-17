@@ -59,9 +59,14 @@ import { isProxyFile } from '../utils'
  * extra whitespace between `export` and the keyword. A `{` or `[` binding
  * pattern must follow the keyword directly, so a direct `export const x = …` is
  * only matched by the `export const` alternative.
+ *
+ * The body of the block comment alternative is tempered rather than lazy: with
+ * `[\s\S]*?` a run of adjacent comments can be partitioned in exponentially
+ * many ways before the match fails, which is slow on a file that only looks
+ * like it declares a pattern.
  */
 const PARSE_PATTERN =
-  /(?<!(_jsx|jsx-))runtime|preferredRegion|getStaticProps|getServerSideProps|generateStaticParams|unstable_paramMatching|unstable_generateParamMatching|export\s+(?:(?:\/\*[\s\S]*?\*\/|\/\/[^\n]*)\s*)*(?:const|let|var)\s*(?:\{|\[)|export const|generateImageMetadata|generateSitemaps|middleware|proxy/
+  /(?<!(_jsx|jsx-))runtime|preferredRegion|getStaticProps|getServerSideProps|generateStaticParams|unstable_paramMatching|unstable_generateParamMatching|export\s+(?:(?:\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/[^\n]*)\s*)*(?:const|let|var)\s*(?:\{|\[)|export const|generateImageMetadata|generateSitemaps|middleware|proxy/
 
 export type ProxyMatcher = {
   regexp: string
