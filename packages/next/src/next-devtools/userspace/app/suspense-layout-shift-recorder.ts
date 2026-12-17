@@ -313,8 +313,10 @@ export function recordSuspenseReveals(): SuspenseRevealRecorder {
       return
     }
     const comments = document.createNodeIterator(root, NodeFilter.SHOW_COMMENT)
-    for (let node; (node = comments.nextNode()); ) {
+    let node = comments.nextNode()
+    while (node) {
       watch(node as Comment)
+      node = comments.nextNode()
     }
   }
 
