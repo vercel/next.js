@@ -20,6 +20,10 @@ const nextConfig = {
         loaders: ['./loaders/marker-loader.js'],
         as: '*.js',
       },
+      '*.deps.js': {
+        loaders: ['./loaders/deps-loader.js'],
+        as: '*.js',
+      },
     },
   },
 }

@@ -4,6 +4,7 @@
 // `./transform`).
 import isError from '../../lib/is-error'
 import { AVIF, JPEG, PNG, WEBP } from './image-type'
+import { sanitizeExif } from './sanitize-exif'
 
 let _sharp: typeof import('sharp').default
 
@@ -23,8 +24,7 @@ export function getSharp(
         'VipsForeignLoadJpeg',
         'VipsForeignLoadNsgif',
         'VipsForeignLoadPng',
-        'VipsForeignLoadSvg',
-        'VipsForeignLoadTiff',
+        'VipsForeignLoadSvg', // used by ImageResponse
         'VipsForeignLoadWebp',
       ],
     })
@@ -73,16 +73,20 @@ export async function optimizeImage({
   operationCache?: boolean | null | undefined
   maxInputPixels?: number
   sequentialRead?: boolean | null
-  timeoutInSeconds?: number
+  timeoutInSeconds: number
   mozjpeg?: boolean
 }): Promise<Buffer> {
   const sharp = getSharp(concurrency, operationCache)
-  const transformer = sharp(buffer, {
+  // Since sanitizeExif() mutates the buffer, we copy first so failed optimization can return
+  // the original upstream bytes with their original ETag.
+  const sanitized = Buffer.from(buffer)
+  await sanitizeExif(sanitized)
+  const transformer = sharp(sanitized, {
     limitInputPixels: maxInputPixels,
     sequentialRead: sequentialRead ?? undefined,
   })
     .timeout({
-      seconds: timeoutInSeconds ?? 7,
+      seconds: timeoutInSeconds,
     })
     .rotate()
 

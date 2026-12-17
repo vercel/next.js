@@ -1,7 +1,23 @@
+import { execFile } from 'child_process'
 import fs from 'fs'
 import path from 'path'
+import { promisify } from 'util'
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
+
+async function browserWarnings(...args: string[]) {
+  const nextBin = path.join(
+    path.dirname(require.resolve('next/package')),
+    'dist/bin/next'
+  )
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    nextBin,
+    'internal',
+    'browser-warnings',
+    ...args,
+  ])
+  return JSON.parse(stdout)
+}
 
 describe('log-file', () => {
   const { next, isNextDev } = nextTestSetup({
@@ -142,6 +158,81 @@ describe('log-file', () => {
       expect(hasLogFile()).toBe(false)
     }
   })
+
+  if (isNextDev) {
+    it('reports browser warnings and failed assertions while logging continues', async () => {
+      const browser = await next.browser('/client')
+      try {
+        await browser.eval(() => {
+          console.warn('warning during continuous output')
+          console.assert(true, 'passing browser assertion')
+          console.assert(false, 'failing browser assertion')
+          window.setInterval(() => console.info('continuous output'), 20)
+        })
+        await retry(() => {
+          const log = getNewLogContent()
+          expect(log).toContain('failing browser assertion')
+          expect(log).toContain('continuous output')
+        })
+        const { warnings } = await browserWarnings(next.testDir)
+        expect(warnings).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              level: 'WARN',
+              message: 'warning during continuous output',
+            }),
+            expect.objectContaining({
+              level: 'ASSERT',
+              message: expect.stringContaining('failing browser assertion'),
+            }),
+          ])
+        )
+        expect(warnings).not.toContainEqual(
+          expect.objectContaining({
+            message: expect.stringContaining('passing browser assertion'),
+          })
+        )
+      } finally {
+        await browser.close()
+      }
+    })
+
+    it('keeps complete records at the start of the bounded log tail', async () => {
+      const file = path.join(path.dirname(getLogFilePath()), 'tail-test.log')
+      const warn =
+        JSON.stringify({
+          source: 'Browser',
+          level: 'WARN',
+          message: 'first in tail',
+        }) + '\n'
+      // The warning and a single incomplete record fill the 256 KiB window.
+      const tail =
+        warn + '{"message":"'.padEnd(256 * 1024 - Buffer.byteLength(warn), 'x')
+      fs.writeFileSync(file, '{}\n' + tail)
+      try {
+        expect(await browserWarnings('--log-file', file)).toEqual({
+          truncated: true,
+          browserEntries: 1,
+          unreadableLines: 0,
+          warnings: [{ level: 'WARN', message: 'first in tail', count: 1 }],
+        })
+        // Move the start one byte into the warning, so neither record is complete.
+        fs.appendFileSync(file, 'x')
+        expect(await browserWarnings('--log-file', file)).toEqual({
+          truncated: true,
+          browserEntries: 0,
+          unreadableLines: 0,
+          warnings: [],
+        })
+      } finally {
+        fs.unlinkSync(file)
+      }
+      await expect(browserWarnings('--log-file', file)).rejects.toMatchObject({
+        code: 1,
+        stderr: expect.stringContaining(`No development log found at ${file}`),
+      })
+    })
+  }
 
   // The snapshot includes an `ArrayBuffer.prototype.detached` warning that
   // only React 19+ emits during Pages Router SSR.

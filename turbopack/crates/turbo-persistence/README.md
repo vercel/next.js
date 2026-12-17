@@ -16,6 +16,8 @@ There is a single `CURRENT` file, a small JSON object holding the latest committ
 
 All other files have a sequence number as file name, e. g. `0000123.sst`. All files are immutable once their sequence number is <= the committed sequence number. But they might be deleted when they are superseded by other committed files.
 
+Files whose name starts with `.` are ignored, such as `.DS_Store` or the `._<name>` AppleDouble files macOS writes next to every file on filesystems like exFAT. Any other unrecognized file fails opening the database, with an error that names it.
+
 There are four different file types:
 
 - Static Sorted Table (SST, `*.sst`): These files contain key value pairs.
@@ -38,16 +40,16 @@ Therefore there are these value types:
 
 ### Value type trade-offs
 
-|                       | Inline            | Small                                           | Medium                                | Blob                                      |
-| --------------------- | ----------------- | ----------------------------------------------- | ------------------------------------- | ----------------------------------------- |
-| Size                  | ≤ 8 B             | 9 B .. 4 kB                                     | 4 kB .. 64 MB                         | > 64 MB                                   |
-| Compression unit      | key block         | shared value block (≥ 8 kB)                     | dedicated value block                 | separate file                             |
-| Compression unit size | ≤ 16 kB           | 8 kB .. 12 kB                                   | 4 kB .. 64 MB                         | > 64 MB                                   |
-| Access cost           | no extra overhead | decompress shared block (~8 kB)                 | decompress value size                 | open separate file, decompress value size |
-| Storage overhead      | 0                 | 8 B in key block + 8 B per ~8 kB in block table | 2 B in key block + 8 B in block table | 4 B in key block + 8 B in blob header     |
-| Compaction            | re-compressed     | re-compressed                                   | copied compressed                     | pointer copied                            |
+|                       | Inline            | Small                                            | Medium                                | Blob                                      |
+| --------------------- | ----------------- | ------------------------------------------------ | ------------------------------------- | ----------------------------------------- |
+| Size                  | ≤ 8 B             | 9 B .. 4 kB                                      | 4 kB .. 64 MB                         | > 64 MB                                   |
+| Compression unit      | key block         | shared value block (≥ 16 kB)                     | dedicated value block                 | separate file                             |
+| Compression unit size | ≤ 16 kB           | 16 kB .. 20 kB                                   | 4 kB .. 64 MB                         | > 64 MB                                   |
+| Access cost           | no extra overhead | decompress shared block (~16 kB)                 | decompress value size                 | open separate file, decompress value size |
+| Storage overhead      | 0                 | 8 B in key block + 8 B per ~16 kB in block table | 2 B in key block + 8 B in block table | 4 B in key block + 8 B in blob header     |
+| Compaction            | re-compressed     | re-compressed                                    | copied compressed                     | pointer copied                            |
 
-Small value blocks are emitted once they accumulate at least `MIN_SMALL_VALUE_BLOCK_SIZE` (8 kB) of data. This means actual block sizes range from 8 kB up to 8 kB + `MAX_SMALL_VALUE_SIZE` (4 kB) = 12 kB. This provides a good balance between compression efficiency (blocks ≥ 4 kB compress well with LZ4) and access cost (only ~8–12 kB needs to be decompressed per lookup).
+Small value blocks are emitted once they accumulate at least `MIN_SMALL_VALUE_BLOCK_SIZE` (16 kB) of data. This means actual block sizes range from 16 kB up to 16 kB + `MAX_SMALL_VALUE_SIZE` (4 kB) = 20 kB. This provides a good balance between compression efficiency and access cost (only ~16–20 kB needs to be decompressed per lookup).
 
 ### Meta file
 
@@ -57,6 +59,7 @@ A meta file can contain metadata about multiple SST files. The metadata is store
   - 4 bytes magic number (0xFE4ADA4A)
   - 4 bytes key family
   - 1 byte compression algorithm, which must match the configuration used to open the database
+  - 1 byte key hash strategy, which must match the configuration used to open the database
   - 1 byte shard bits: the family had `2^bits` shards when the SST files were split
   - 4 bytes count of obsolete SST files
   - foreach obsolete SST file
@@ -102,7 +105,7 @@ The 4-byte header distinguishes compressed from uncompressed storage:
 
 #### Block Checksum
 
-Each block stores a 4-byte CRC32 checksum (big-endian) computed over the 4-byte header (uncompressed length or sentinel, big-endian) followed by the **on-disk** block data (i.e. after compression). On read, the checksum is verified **before** decompression, so that on-disk damage to either the data or the header is caught before the header's length is used to size a buffer or the data is passed to the decompressor. A checksum mismatch returns an error indicating that the cached data is damaged. Compaction copies medium value blocks without decompressing or verifying them, keeping their header and checksum, so a damaged block stays detectable when the copy is read.
+Each block stores a 4-byte CRC32 checksum (big-endian) computed over the 4-byte header (uncompressed length or sentinel, big-endian) followed by the **on-disk** block data (i.e. after compression). On read, the checksum is verified **before** decompression, so that on-disk damage to either the data or the header is caught before the header's length is used to size a buffer or the data is passed to the decompressor. A checksum mismatch returns an error indicating that the cached data is damaged, marked as `CacheFileUnreadable` (see [Unreadable files](#unreadable-files)). Compaction copies medium value blocks without decompressing or verifying them, keeping their header and checksum, so a damaged block stays detectable when the copy is read.
 
 #### Index Block
 
@@ -305,6 +308,16 @@ index blocks of the SST files.
         - read value as inline, or by using the block index in the key to find the value elsewhere in the file.
       - not found -> break
 
+### Unreadable files
+
+SST and blob files are read lazily, so a file can become unreadable after the database was opened,
+e.g. when another process deletes or modifies it while the database is in use. Errors of such reads
+are wrapped in a `CacheFileUnreadable` marker naming the file (find it with
+`CacheFileUnreadable::find`; it displays like the error it wraps): an SST file that can't be opened,
+an SST block that can't be read or fails its checksum, and a blob file that can't be read, fails its
+checksum, or can't be decompressed. This lets callers tell damage to the files apart from other
+errors.
+
 ### Memory map advice
 
 Lookups usually touch only some blocks of an SST file, and a block is read in full the first time it
@@ -447,6 +460,9 @@ Bottom merges are paced by the fresh (not yet compacted) files of the family: th
 - Read all `*.del` files and delete the files that are listed in there.
 - Open all remaining `*.meta` files (memory mapped with `AccessMode::Mmap`, read onto the heap with
   `AccessMode::File`), parse their AMQFs and drop entries for SST files that are obsolete.
+- Check that the SST file of every remaining entry exists. If one is missing (e.g. because it was
+  deleted from outside), opening fails with an error that names it, rather than a later lookup
+  failing on a key stored in it.
 - SST and blob files are not opened while the database opens. Once the meta files are loaded, the SST
   files start opening eagerly in the background (see [Reading](#reading)); a lookup that needs one
   first opens it itself. An SST file is memory mapped in mmap access mode, or read with positional

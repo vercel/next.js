@@ -1,0 +1,13 @@
+/* Matches the `type: 'asset'` rule in `next.config.ts` through its query. */
+.queried {
+  width: 16px;
+  height: 16px;
+  background-image: url('../images/logo.webp?marker');
+}
+
+/* Doesn't match the rule, so it goes through the default CSS `url()` handling. */
+.plain {
+  width: 16px;
+  height: 16px;
+  background-image: url('../images/logo.webp');
+}

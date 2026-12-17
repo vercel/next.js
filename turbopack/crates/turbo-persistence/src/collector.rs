@@ -7,13 +7,14 @@ use crate::{
         DATA_THRESHOLD_PER_INITIAL_FILE, MAX_ENTRIES_PER_INITIAL_FILE, MAX_INLINE_VALUE_SIZE,
         MAX_SMALL_VALUE_SIZE,
     },
-    key::{StoreKey, hash_key},
+    key::{KeyHash, StoreKey},
     value_block_count_tracker::ValueBlockCountTracker,
 };
 
 /// A collector accumulates entries that should be eventually written to a file. It keeps track of
 /// count and size of the entries to decide when it's "full". Accessing the entries sorts them.
 pub struct Collector<K: StoreKey, const SIZE_SHIFT: usize = 0> {
+    key_hash: KeyHash,
     total_key_size: usize,
     total_value_size: usize,
     value_block_tracker: ValueBlockCountTracker,
@@ -22,8 +23,9 @@ pub struct Collector<K: StoreKey, const SIZE_SHIFT: usize = 0> {
 
 impl<K: StoreKey, const SIZE_SHIFT: usize> Collector<K, SIZE_SHIFT> {
     /// Creates a new collector. Note that this allocates the full capacity for the entries.
-    pub fn new() -> Self {
+    pub fn new(key_hash: KeyHash) -> Self {
         Self {
+            key_hash,
             total_key_size: 0,
             total_value_size: 0,
             value_block_tracker: ValueBlockCountTracker::new(),
@@ -47,7 +49,7 @@ impl<K: StoreKey, const SIZE_SHIFT: usize> Collector<K, SIZE_SHIFT> {
     /// Adds a normal key-value pair to the collector.
     pub fn put(&mut self, key: K, value: ValueBuffer) {
         let key = EntryKey {
-            hash: hash_key(&key),
+            hash: self.key_hash.hash_key(&key),
             data: key,
         };
         let value = if value.len() > MAX_SMALL_VALUE_SIZE {
@@ -77,7 +79,7 @@ impl<K: StoreKey, const SIZE_SHIFT: usize> Collector<K, SIZE_SHIFT> {
     /// Adds a blob key-value pair to the collector.
     pub fn put_blob(&mut self, key: K, blob: u32) {
         let key = EntryKey {
-            hash: hash_key(&key),
+            hash: self.key_hash.hash_key(&key),
             data: key,
         };
         self.total_key_size += key.len();
@@ -90,7 +92,7 @@ impl<K: StoreKey, const SIZE_SHIFT: usize> Collector<K, SIZE_SHIFT> {
     /// Adds a tombstone pair to the collector. This deletes *all* values for `key`.
     pub fn delete(&mut self, key: K) {
         let key = EntryKey {
-            hash: hash_key(&key),
+            hash: self.key_hash.hash_key(&key),
             data: key,
         };
         self.total_key_size += key.len();
@@ -117,7 +119,7 @@ impl<K: StoreKey, const SIZE_SHIFT: usize> Collector<K, SIZE_SHIFT> {
     pub fn delete_value(&mut self, key: K, value: &[u8]) {
         debug_assert!(value.len() <= MAX_INLINE_VALUE_SIZE);
         let key = EntryKey {
-            hash: hash_key(&key),
+            hash: self.key_hash.hash_key(&key),
             data: key,
         };
         self.total_key_size += key.len();

@@ -9,7 +9,6 @@ import type {
 
 export type TurboTasks = { readonly __tag: unique symbol }
 export type ExternalEndpoint = { readonly __tag: unique symbol }
-export type ServerHmrVersion = { readonly __tag: unique symbol }
 export type NextTurboTasks = { readonly __tag: unique symbol }
 export type RefCell<_T = unknown> = { readonly __tag: unique symbol }
 export type FlushGuard = { readonly __tag: unique symbol }
@@ -79,6 +78,13 @@ export declare function codeFrameColumns(
 
 export declare function endpointClientChangedSubscribe(
   endpoint: { __napiType: 'Endpoint' },
+  func: (err: Error, value: TurbopackResult<undefined>) => void
+): { __napiType: 'RootTask' }
+
+export declare function endpointLazyChangedSubscribe(
+  endpoint: { __napiType: 'Endpoint' },
+  server: boolean,
+  key: RcStr,
   func: (err: Error, value: TurbopackResult<undefined>) => void
 ): { __napiType: 'RootTask' }
 
@@ -256,7 +262,7 @@ export interface NapiCodeFrameOptions {
   highlightCode?: boolean
   /** Optional message to display with the code frame */
   message?: string
-  /** Language hint for keyword highlighting: "javascript" (default) or "css" */
+  /** Language hint for keyword highlighting: "javascript" (default), "css", or "go" */
   language?: string
 }
 
@@ -496,9 +502,11 @@ export interface NapiRoute {
 
 export interface NapiServerHmrUpdate {
   kind: 'none' | 'partial' | 'restart'
-  /** `unknown` forces the TypeScript boundary to narrow the payload. */
-  instruction?: unknown
-  version?: ExternalObject<ServerHmrVersion>
+  /**
+   * For `partial`: one merged update per runtime directory, each touching only chunks of its
+   * runtime. `unknown` forces the TypeScript boundary to narrow the payload.
+   */
+  updates?: unknown
 }
 
 export interface NapiSource {
@@ -654,9 +662,12 @@ export declare function projectGetAllCompilationIssues(project: {
   __napiType: 'Project'
 }): Promise<TurbopackResult<undefined>>
 
+/**
+ * Pulls the update that brings the server runtimes up to date for the route with the given
+ * entries, and records the route's modules as loaded.
+ */
 export declare function projectGetServerHmrUpdate(
   project: { __napiType: 'Project' },
-  from: ExternalObject<ServerHmrVersion> | undefined | null,
   entryPaths: Array<RcStr>
 ): Promise<TurbopackResult<NapiServerHmrUpdate>>
 
@@ -698,6 +709,16 @@ export declare function projectNew(
 export declare function projectOnExit(project: {
   __napiType: 'Project'
 }): Promise<void>
+
+/**
+ * Forgets what the server runtimes have loaded. Must be called whenever all server modules are
+ * re-evaluated. When the runtimes load a route next, pass its entries to record its modules as
+ * loaded.
+ */
+export declare function projectResetServerHmrState(
+  project: { __napiType: 'Project' },
+  entryPaths?: Array<RcStr> | undefined | null
+): Promise<void>
 
 /**
  * Runs resource cleanup, stops Turbo Tasks, and then flushes the project's exit handlers.
@@ -1051,6 +1072,11 @@ export interface NapiTaskMessage {
 }
 
 export interface NapiWorkerCreation {
+  /**
+   * The id of the new worker, allocated before it is launched. The worker reports it back
+   * through `workerCreated` and uses it for its whole lifetime.
+   */
+  workerId: number
   options: NapiWorkerOptions
 }
 
@@ -1064,15 +1090,40 @@ export interface NapiWorkerTermination {
   workerId: number
 }
 
+/**
+ * Receives the next message for this worker thread. Returns `null` once the worker was
+ * terminated: it then stops receiving.
+ */
 export declare function recvTaskMessageInWorker(
   workerId: number
-): Promise<NapiTaskMessage>
+): Promise<NapiTaskMessage | null>
 
 export declare function registerWorkerScheduler(
   creator: (arg: NapiWorkerCreation) => any,
   terminator: (arg: NapiWorkerTermination) => any
 ): void
 
+/**
+ * Sends a message from a worker thread to its task. A message for a task that already finished is
+ * dropped.
+ */
 export declare function sendTaskMessage(message: NapiTaskMessage): void
 
+/** Called by a worker thread once it is ready, with the id it was created with. */
 export declare function workerCreated(workerId: number): void
+
+/**
+ * Called when a worker thread failed before it was ready: its constructor threw, or it emitted
+ * `error` or `exit`. Returns whether the creation was still pending, i.e. whether the failure was
+ * handled here. It is not for a worker that already reported itself as ready.
+ */
+export declare function workerCreationFailed(
+  workerId: number,
+  reason: string
+): boolean
+/**
+ * Called when a worker thread that was already ready exits, e.g. because it called
+ * `process.exit()`. The worker is not used anymore: operations waiting on it fail, and its pool
+ * discards it. Does nothing for a worker that was terminated.
+ */
+export declare function workerExited(workerId: number): void

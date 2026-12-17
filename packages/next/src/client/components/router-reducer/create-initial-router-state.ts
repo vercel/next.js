@@ -188,7 +188,6 @@ export function createInitialRouterState({
       scrollRef: null,
       forceScroll: false,
       onlyHashChange: false,
-      hashFragment: null,
     },
     canonicalUrl,
     renderedSearch: initialRenderedSearch,

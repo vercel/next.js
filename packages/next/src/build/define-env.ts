@@ -153,7 +153,8 @@ export function getDefineEnv({
       : process.env.NEXT_RSPACK
         ? 'Rspack'
         : 'Webpack',
-    // TODO: enforce `NODE_ENV` on `process.env`, and add a test:
+    // Unless development builds are explicitly allowed, `next build` fails
+    // early when the runtime `process.env.NODE_ENV` is 'development'.
     'process.env.NODE_ENV':
       dev || config.experimental.allowDevelopmentBuild
         ? 'development'
@@ -182,9 +183,6 @@ export function getDefineEnv({
     'process.env.__NEXT_CACHE_COMPONENTS': isCacheComponentsEnabled,
     'process.env.__NEXT_EXTERNAL_BROWSER_RUNTIME':
       config.experimental.externalBrowserRuntime === true,
-    'process.env.__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS': Boolean(
-      config.experimental.cachedNavigations
-    ),
     'process.env.__NEXT_INSTANT_NAV_TOGGLE': isCacheComponentsEnabled,
     'process.env.__NEXT_EXPERIMENTAL_COLD_CACHE_BADGE': Boolean(
       config.experimental.coldCacheBadge
@@ -193,6 +191,8 @@ export function getDefineEnv({
       dev && !!config.experimental.requestInsights,
     'process.env.__NEXT_USE_CACHE': isUseCacheEnabled,
     'process.env.__NEXT_USE_NODE_STREAMS': isEdgeServer ? false : true,
+    'process.env.__NEXT_SEQUENTIAL_TASK_SCHEDULING':
+      config.experimental.sequentialTaskScheduling ?? 'unstable_timer',
 
     'process.env.NEXT_SUPPORTS_IMMUTABLE_ASSETS':
       config.supportsImmutableAssets || false,

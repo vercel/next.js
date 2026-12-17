@@ -28,14 +28,21 @@ export type LoadableOptions<P = {}> = DynamicOptions<P>
 
 export type LoadableFn<P = {}> = (
   opts: LoadableOptions<P>
-) => React.ComponentType<P>
+) => LoadableComponent<P>
 
-export type LoadableComponent<P = {}> = React.ComponentType<P>
+export type LoadableComponent<P = {}> = React.ComponentType<P> & {
+  /**
+   * Starts loading the component's module, without rendering it. Resolves
+   * once the module has loaded, so a later render doesn't need to wait for it.
+   * Rejects with the loader's error if loading fails.
+   */
+  preload(): Promise<void>
+}
 
 export default function dynamic<P = {}>(
   dynamicOptions: DynamicOptions<P> | Loader<P>,
   options?: DynamicOptions<P>
-): React.ComponentType<P> {
+): LoadableComponent<P> {
   const loadableOptions: LoadableOptions<P> = {}
 
   if (typeof dynamicOptions === 'function') {

@@ -22,7 +22,8 @@ export async function getStaticProps({ params }) {
 }
 
 export default ({ post, time, params }) => {
-  if (useRouter().isFallback) {
+  const router = useRouter()
+  if (router.isFallback) {
     return <p>hi fallback</p>
   }
 
@@ -31,7 +32,7 @@ export default ({ post, time, params }) => {
       <p>Post: {post}</p>
       <span>time: {time}</span>
       <div id="params">{JSON.stringify(params)}</div>
-      <div id="query">{JSON.stringify(useRouter().query)}</div>
+      <div id="query">{JSON.stringify(router.query)}</div>
       <Link href="/" id="home">
         to home
       </Link>

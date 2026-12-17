@@ -79,6 +79,33 @@ describe('create-next-app', () => {
     }
   )
 
+  it.each([
+    ['--eslint', '^6'],
+    ['--biome', '^7'],
+    ['--no-linter', '^7'],
+  ])('selects TypeScript dependencies for %s', async (linter, version) => {
+    await useTempDir(async (cwd) => {
+      const projectName = 'ts-version'
+      await run(
+        [
+          projectName,
+          '--yes',
+          '--ts',
+          linter,
+          '--skip-install',
+          '--disable-git',
+        ],
+        nextTgzFilename,
+        { cwd }
+      )
+      const packageJson = JSON.parse(
+        await readFile(join(cwd, projectName, 'package.json'), 'utf8')
+      )
+      expect(packageJson.devDependencies.typescript).toBe(version)
+      expect(packageJson.devDependencies['@types/node']).toBe('^22')
+    })
+  })
+
   it('should list both agent feedback flags in help', async () => {
     await useTempDir(async (cwd) => {
       const res = await run(['--help'], nextTgzFilename, {
@@ -389,7 +416,7 @@ describe('create-next-app', () => {
       )
       expect(defaultsMatch).not.toBeNull()
       expect(defaultsMatch[1]).toMatchInlineSnapshot(`
-        "  --eslint                ESLint (use --biome for Biome, --no-eslint for None)
+        "  --eslint                ESLint (use --biome for Biome, --no-linter for None)
           --no-react-compiler     No React Compiler (use --react-compiler for React Compiler)
           --no-src-dir            No src/ directory (use --src-dir for src/ directory)
           --cache-components      Cache Components (use --no-cache-components for No Cache Components)
@@ -399,6 +426,35 @@ describe('create-next-app', () => {
       `)
     })
   })
+
+  it.each(['--no-linter', '--no-eslint'])(
+    'should not print an assumed linter default when %s is provided',
+    async (flag) => {
+      await useTempDir(async (cwd) => {
+        const projectName = 'no-linter-flag'
+
+        const res = await run(
+          [
+            projectName,
+            '--ts',
+            '--tailwind',
+            '--app',
+            flag,
+            '--skip-install',
+            ...(process.env.NEXT_RSPACK ? ['--rspack'] : []),
+          ],
+          nextTgzFilename,
+          {
+            cwd,
+            stdio: 'pipe',
+          }
+        )
+        expect(res.exitCode).toBe(0)
+        expect(res.stdout).toContain('Using defaults for unprovided options')
+        expect(res.stdout).not.toContain('--eslint')
+      })
+    }
+  )
 
   it('should not print assumed defaults when all flags are provided', async () => {
     await useTempDir(async (cwd) => {

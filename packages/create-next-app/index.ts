@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import ciInfo from 'ci-info'
 import { Command } from 'commander'
 import Conf from 'conf'
@@ -270,6 +270,7 @@ async function run(): Promise<void> {
       key: keyof typeof defaults | 'agentFeedback'
       values?: Record<string, string>
       flags?: Record<string, string>
+      legacyFlags?: string[]
     }
 
     const displayConfig: DisplayConfigItem[] = [
@@ -281,7 +282,8 @@ async function run(): Promise<void> {
       {
         key: 'linter',
         values: { eslint: 'ESLint', biome: 'Biome', none: 'None' },
-        flags: { eslint: '--eslint', biome: '--biome', none: '--no-eslint' },
+        flags: { eslint: '--eslint', biome: '--biome', none: '--no-linter' },
+        legacyFlags: ['--no-eslint'],
       },
       {
         key: 'reactCompiler',
@@ -727,8 +729,12 @@ async function run(): Promise<void> {
         if (!config.flags || !config.values) continue
 
         // Skip options the user already specified explicitly
+        const explicitFlags = [
+          ...Object.values(config.flags),
+          ...(config.legacyFlags ?? []),
+        ]
         const wasExplicit = process.argv.some((arg) =>
-          Object.values(config.flags!).includes(arg)
+          explicitFlags.includes(arg)
         )
         if (wasExplicit) continue
 

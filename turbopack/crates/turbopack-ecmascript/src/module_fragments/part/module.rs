@@ -2,10 +2,14 @@ use anyhow::Result;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{ResolvedVc, Vc};
 use turbopack_core::{
-    chunk::{AsyncModuleInfo, ChunkableModule, ChunkingContext, EvaluatableAsset},
+    chunk::{
+        AsyncModuleInfo, ChunkableModule, ChunkingContext, EvaluatableAsset, MergeableModule,
+        MergeableModules, MergeableModulesExposed,
+    },
     ident::AssetIdent,
     module::{Module, ModuleSideEffects},
     module_graph::ModuleGraph,
+    output::OutputAssetsWithReferenced,
     reference::ModuleReferences,
     resolve::ModulePart,
 };
@@ -13,7 +17,7 @@ use turbopack_core::{
 use crate::{
     AnalyzeEcmascriptModuleResult, EcmascriptAnalyzable, EcmascriptAnalyzableExt,
     EcmascriptModuleAsset, EcmascriptModuleContent, EcmascriptModuleContentOptions,
-    EcmascriptParsable, EnvVarInfo,
+    EcmascriptParsable, EnvVarInfo, MergedEcmascriptModule,
     chunk::{
         EcmascriptChunkItemContent, EcmascriptChunkPlaceable, EcmascriptExports,
         ecmascript_chunk_item,
@@ -24,8 +28,8 @@ use crate::{
     },
     parse::ParseResult,
     references::{
-        FollowExportsResult, analyze_ecmascript_module, esm::FoundExportType,
-        exports::compute_ecmascript_module_exports, follow_reexports,
+        FollowExportsResult, analyze_ecmascript_module, async_module::OptionAsyncModule,
+        esm::FoundExportType, exports::compute_ecmascript_module_exports, follow_reexports,
     },
     rename::module::EcmascriptModuleRenameModule,
 };
@@ -347,6 +351,11 @@ impl EcmascriptChunkPlaceable for EcmascriptModulePartAsset {
     }
 
     #[turbo_tasks::function]
+    async fn get_async_module(self: Vc<Self>) -> Result<Vc<OptionAsyncModule>> {
+        Ok(*self.analyze().await?.async_module)
+    }
+
+    #[turbo_tasks::function]
     async fn chunk_item_content(
         self: Vc<Self>,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
@@ -354,8 +363,7 @@ impl EcmascriptChunkPlaceable for EcmascriptModulePartAsset {
         async_module_info: Option<Vc<AsyncModuleInfo>>,
         _estimated: bool,
     ) -> Result<Vc<EcmascriptChunkItemContent>> {
-        let analyze = self.analyze().await?;
-        let async_module_options = analyze.async_module.module_options(async_module_info);
+        let async_module_options = self.get_async_module().module_options(async_module_info);
 
         let content = self.module_content(chunking_context, async_module_info);
 
@@ -364,6 +372,16 @@ impl EcmascriptChunkPlaceable for EcmascriptModulePartAsset {
             chunking_context,
             async_module_options,
         ))
+    }
+
+    #[turbo_tasks::function]
+    fn chunk_item_output_assets(
+        &self,
+        chunking_context: Vc<Box<dyn ChunkingContext>>,
+        module_graph: Vc<ModuleGraph>,
+    ) -> Vc<OutputAssetsWithReferenced> {
+        self.full_module
+            .chunk_item_output_assets(chunking_context, module_graph)
     }
 }
 
@@ -376,6 +394,34 @@ impl ChunkableModule for EcmascriptModulePartAsset {
         chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
     ) -> Vc<Box<dyn turbopack_core::chunk::ChunkItem>> {
         ecmascript_chunk_item(ResolvedVc::upcast(self), module_graph, chunking_context)
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl MergeableModule for EcmascriptModulePartAsset {
+    #[turbo_tasks::function]
+    async fn is_mergeable(self: ResolvedVc<Self>) -> Result<Vc<bool>> {
+        if !matches!(
+            &*self.get_exports().await?,
+            EcmascriptExports::EsmExports(_)
+        ) {
+            return Ok(Vc::cell(false));
+        }
+
+        // Direct eval observes binding names that scope hoisting can rename.
+        Ok(Vc::cell(!self.analyze().await?.has_direct_eval))
+    }
+
+    #[turbo_tasks::function]
+    async fn merge(
+        &self,
+        modules: Vc<MergeableModulesExposed>,
+        entry_points: Vc<MergeableModules>,
+    ) -> Result<Vc<Box<dyn ChunkableModule>>> {
+        Ok(Vc::upcast(
+            *MergedEcmascriptModule::new(modules, entry_points, self.full_module.await?.options)
+                .await?,
+        ))
     }
 }
 
@@ -394,7 +440,11 @@ impl EvaluatableAsset for EcmascriptModulePartAsset {}
 async fn only_effects(
     module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
 ) -> Result<Vc<Box<dyn EcmascriptChunkPlaceable>>> {
-    if let Some(module) = ResolvedVc::try_downcast_type::<EcmascriptModuleAsset>(module) {
+    if let Some(module) = ResolvedVc::try_downcast_type::<EcmascriptModuleAsset>(module)
+        // A module that isn't split (e.g. CommonJS) has no evaluation fragment: its side effects
+        // are the whole module.
+        && matches!(*split_module(*module).await?, SplitResult::Ok { .. })
+    {
         let module =
             EcmascriptModulePartAsset::new_with_resolved_part(*module, ModulePart::evaluation());
         return Ok(Vc::upcast(module));

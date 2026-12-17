@@ -46,6 +46,19 @@ pub enum ImportWithType {
     Bytes,
 }
 
+/// The `turbopackLoader`, `turbopackAs` and `turbopackModuleType` attributes of an import.
+///
+/// The inline loader (if any) runs first, then the source is renamed according to `rename_as`,
+/// then `module_type` (if any) is applied directly, overriding the module rules that would
+/// otherwise match the source.
+#[turbo_tasks::task_input]
+#[derive(PartialEq, Eq, Debug, Clone, Hash, Encode, Decode)]
+pub struct TurbopackUseAttributes {
+    pub loader: Option<ResolvedWebpackLoaderItem>,
+    pub rename_as: Option<RcStr>,
+    pub module_type: Option<RcStr>,
+}
+
 #[turbo_tasks::task_input]
 #[derive(PartialEq, Eq, Debug, Default, Clone, Hash, Encode, Decode)]
 pub enum EcmaScriptModulesReferenceSubType {
@@ -55,12 +68,12 @@ pub enum EcmaScriptModulesReferenceSubType {
     /// transitive dependencies are compiled and executed in a loader context.
     ImportModule,
     ImportWithType(RcStr),
-    /// Import with `turbopackLoader` attribute specifying an inline loader.
-    ImportWithTurbopackUse {
-        loader: ResolvedWebpackLoaderItem,
-        rename_as: Option<RcStr>,
-        module_type: Option<RcStr>,
-    },
+    /// Import with `turbopackLoader`, `turbopackAs` and/or `turbopackModuleType` attributes, see
+    /// [`TurbopackUseAttributes`].
+    ///
+    /// Boxed because the attributes are large and this variant is rare: inline, they would make
+    /// every `ReferenceType` (an argument of the resolve and process tasks) 104 bytes.
+    ImportWithTurbopackUse(Box<TurbopackUseAttributes>),
     DynamicImport,
     LazyDynamicImport,
     Emit,
@@ -278,7 +291,7 @@ impl Display for ReferenceType {
             ReferenceType::CommonJs(_) => "commonjs",
             ReferenceType::EcmaScriptModules(sub) => match sub {
                 EcmaScriptModulesReferenceSubType::ImportPart(_) => "EcmaScript Modules (part)",
-                EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse { .. } => {
+                EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse(_) => {
                     "EcmaScript Modules (turbopackUse)"
                 }
                 _ => "EcmaScript Modules",
@@ -424,5 +437,11 @@ mod tests {
                 EcmaScriptModulesReferenceSubType::LazyDynamicImport
             ))
         );
+    }
+
+    #[test]
+    fn reference_type_stays_small() {
+        // An argument of the resolve and process tasks, which are among the most numerous tasks.
+        assert!(size_of::<ReferenceType>() <= 24);
     }
 }

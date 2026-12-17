@@ -2,6 +2,8 @@
 
 ## Match CI Job Mode
 
+When Storm is available (`command -v storm >/dev/null && storm doctor`), you can reproduce CI-parity Linux failures directly from uncommitted edits without a local rebuild using `pnpm test-storm --mode <dev|start> --bundler <turbo|webpack|rspack> [--experimental] <test-path>` (see `scripts/storm/AGENT_GUIDE.md`). If Storm is unavailable (e.g. external contributors), fall back to the local commands below:
+
 - Dev-mode failures: use `pnpm test-dev-turbo` or `pnpm test-dev-webpack` based on job mode.
 - Start-mode failures: use `pnpm test-start-turbo` or `pnpm test-start-webpack`.
 

@@ -101,6 +101,7 @@ impl BeforeResolvePluginCondition {
 
 #[turbo_tasks::value_trait]
 pub trait BeforeResolvePlugin {
+    #[turbo_tasks::plain_function]
     fn before_resolve_condition(&self) -> Vc<BeforeResolvePluginCondition>;
 
     #[turbo_tasks::function]
@@ -115,6 +116,7 @@ pub trait BeforeResolvePlugin {
 #[turbo_tasks::value_trait]
 pub trait AfterResolvePlugin {
     /// A condition which determines if the hooks gets called.
+    #[turbo_tasks::plain_function]
     fn after_resolve_condition(&self) -> Vc<AfterResolvePluginCondition>;
 
     /// This hook gets called when a full filepath has been resolved and the
