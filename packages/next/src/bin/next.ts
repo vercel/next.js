@@ -673,6 +673,7 @@ program
   )
   .option('--url <url>', 'Override automatic dev server discovery.')
   .option('--json', 'Output the result as JSON.')
+  .option('--no-graph', 'Skip source tracing for the named pages.')
   .option(
     '--no-browser',
     'Skips loading each route in a headless browser, which reports hydration errors, client errors and console warnings. Faster, and enough when only the server errors and validation are needed again.'
@@ -929,8 +930,9 @@ internal
   )
   .action(
     async (directory: string | undefined, options: { logFile?: string }) => {
-      const { browserWarningsCli } =
-        await import('../cli/internal/browser-warnings.js')
+      const { browserWarningsCli } = await import(
+        '../cli/internal/browser-warnings.js'
+      )
       await browserWarningsCli(directory, options.logFile)
     }
   )

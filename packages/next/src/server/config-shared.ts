@@ -537,6 +537,8 @@ export interface ExperimentalConfig {
    * enabled. Requires telemetry and does not run in CI.
    */
   agentFeedback?: boolean
+  /** By default, `next check` traces named pages when @next/route-graph is installed. */
+  nextCheckRouteGraph?: boolean
   /**
    * Additional filesystem roots that symlinked dependencies may resolve into.
    * Relative paths are resolved from the current working directory.

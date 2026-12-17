@@ -1,0 +1,6 @@
+{
+  "compilerOptions": {
+    "paths": { "@ui/*": ["./src/ui/*"] }
+  },
+  "include": ["src"]
+}

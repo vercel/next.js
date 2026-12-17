@@ -21,10 +21,12 @@ import {
 import loadConfig from '../server/config'
 import type { FormattedErrorsOutput } from '../server/mcp/tools/utils/format-errors'
 import { parseBundlerArgs } from '../lib/bundler'
+import type { RouteSource } from './next-check-route-source'
 import { printAndExit } from '../server/lib/utils'
 import { bold, green, red, yellow } from '../lib/picocolors'
 
 export type NextCheckOptions = {
+  graph?: boolean
   url?: string
   json?: boolean
   browser?: boolean
@@ -73,7 +75,8 @@ type RouteInfoOutput = {
   }[]
 }
 
-type RouteResult = {
+export type RouteResult = {
+  source?: RouteSource
   route: string
   /** The path requested for a dynamic route. */
   path?: string
@@ -102,6 +105,8 @@ export type CheckResult = {
   configErrors: ConfigErrors
   /** Server errors that no checked route was rendering. */
   otherErrors: CheckError[]
+  /** Why the source of the checked pages could not be traced. */
+  sourceNote?: string
   /** `not found`: no browser to load the pages in. */
   browser: 'checked' | 'skipped' | 'not found'
   /**
@@ -178,6 +183,7 @@ export async function nextCheck(
   for (
     const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS;
     !devServerUrl && Date.now() < deadline;
+
   ) {
     await new Promise((resolve) => setTimeout(resolve, 50))
     devServerUrl = await findDevServer(projectDir)
@@ -195,6 +201,11 @@ export async function nextCheck(
     devServerUrl = await waitForDevServer(projectDir, started)
   }
 
+  const config = await projectConfig(projectDir)
+  const pagesToTrace: RouteResult[] | undefined =
+    !options.all && options.graph !== false && config.routeGraph !== false
+      ? []
+      : undefined
   let result: CheckResult
   try {
     result = await checkRoutes(
@@ -203,10 +214,36 @@ export async function nextCheck(
       started ? 'started' : 'running',
       path.dirname(await lockfilePath(projectDir)),
       options.browser === false ? null : findBrowser(projectDir),
-      (await projectConfig(projectDir)).basePath
+      config.basePath,
+      pagesToTrace
     )
   } finally {
     started?.kill()
+  }
+
+  if (pagesToTrace?.length) {
+    try {
+      // An explicit URL can refer to a server running another project.
+      const local = options.url ? await findDevServer(projectDir) : devServerUrl
+      if (local && sameDevServer(local, devServerUrl)) {
+        const { loadRouteGraph, attachRouteSource } = await import(
+          './next-check-route-source.js'
+        )
+        const graph = loadRouteGraph(projectDir)
+        if (graph) {
+          result.sourceNote = await attachRouteSource(
+            graph,
+            pagesToTrace,
+            config.basePath
+          )
+        } else if (config.routeGraph) {
+          result.sourceNote =
+            'Route source unavailable: install the matching @next/route-graph development dependency.'
+        }
+      }
+    } catch (error) {
+      result.sourceNote = `Route source unavailable: ${error instanceof Error ? error.message : String(error)}`
+    }
   }
 
   if (options.json) {
@@ -229,7 +266,9 @@ async function checkRoutes(
   /** `null`: not asked for. `undefined`: none found. */
   browser: string | null | undefined,
   /** The app's `basePath`: routes are named without it. */
-  basePath = ''
+  basePath = '',
+  /** Collects the pages whose source is traced afterwards. */
+  pagesToTrace?: RouteResult[]
 ): Promise<CheckResult> {
   const appRoutes = await listRoutes(devServerUrl)
   const routes = only ?? appRoutes
@@ -256,7 +295,9 @@ async function checkRoutes(
           response.status >= 300 && response.status < 400
             ? response.headers.get('location')
             : null
-        return { status: response.status, location, complete }
+        const isPage =
+          response.headers.get('content-type')?.split(';')[0] === 'text/html'
+        return { status: response.status, location, complete, isPage }
       },
       () => null
     )
@@ -332,6 +373,8 @@ async function checkRoutes(
     // A redirect answers without rendering the route: say where it went
     // instead of reporting a page nobody looked at as passed.
     if (response?.location) result.redirect = response.location
+    else if (response?.isPage && response.status !== 404)
+      pagesToTrace?.push(result)
     // A 404 for a path no route of the app serves is a mistyped path, not a
     // page that rendered. A route that answers 404 itself is its own result.
     if (
@@ -722,17 +765,19 @@ async function checkInBrowser(
     // its errors follow, and nothing says when they are done: from then on,
     // read until the findings stop changing. A dev server that does not
     // report the load is read a little longer.
-    let settledReads = 3
+    // An object, so the callbacks in the loop do not close over a variable
+    // that the loop reassigns.
+    const settled = { reads: 3 }
     while (
       Date.now() < deadline &&
-      pages.some((page) => page.unchanged < settledReads)
+      pages.some((page) => page.unchanged < settled.reads)
     ) {
       await new Promise((resolve) => setTimeout(resolve, 300))
       const state = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
       connected ||= state.browserConnected === true
       if (!connected) continue
       if (state.loadedPages !== undefined) {
-        settledReads = 2
+        settled.reads = 2
         reportsLoad = true
       } else if (pages.length > 1) {
         perPage = false
@@ -1019,6 +1064,8 @@ type ProjectConfig = {
   basePath: string
   /** The config only loads for webpack: the project runs `next dev --webpack`. */
   webpack: boolean
+  /** `experimental.nextCheckRouteGraph`: `false` turns source tracing off. */
+  routeGraph: boolean | undefined
 }
 const projectConfigs = new Map<string, Promise<ProjectConfig>>()
 
@@ -1048,6 +1095,7 @@ function projectConfig(projectDir: string): Promise<ProjectConfig> {
       .then(({ loaded, webpack }) => ({
         lockfile: path.join(projectDir, loaded.distDir, 'lock'),
         basePath: loaded.basePath ?? '',
+        routeGraph: loaded.experimental?.nextCheckRouteGraph,
         // A `webpack` hook with no Turbopack config is a project that runs
         // `next dev --webpack`: Turbopack does not start on it.
         webpack:
@@ -1076,6 +1124,18 @@ async function findDevServer(projectDir: string): Promise<URL | undefined> {
     }
   }
   return parseUrl(info.appUrl)
+}
+
+function sameDevServer(a: URL, b: URL) {
+  const local = (host: string) =>
+    ['localhost', '127.0.0.1', '[::1]'].includes(host)
+  return (
+    a.origin === b.origin ||
+    (a.protocol === b.protocol &&
+      a.port === b.port &&
+      local(a.hostname) &&
+      local(b.hostname))
+  )
 }
 
 function startDevServer(projectDir: string, webpack: boolean): ChildProcess {
@@ -1200,7 +1260,20 @@ function printResult(result: CheckResult, command: string) {
         `    Cache Components validation: ${r.validation === 'pending' ? 'still running' : r.validation}`
       )
     }
+    if (r.source) {
+      console.log(`    Route source: ${r.source.file}`)
+      for (const site of r.source.sites) {
+        console.log(
+          `      ${site.label} at ${site.location}${site.detail ? ' — ' + site.detail : ''}`
+        )
+      }
+      if (r.source.truncated)
+        console.log('      Additional source sites omitted.')
+      if (r.source.partial)
+        console.log('      Some source paths could not be resolved.')
+    }
   }
+  if (result.sourceNote) console.log(result.sourceNote)
   for (const message of result.buildErrors)
     line(red('✗'), `build error\n${message}`)
   for (const e of result.otherErrors) line(red('✗'), errorText(e))

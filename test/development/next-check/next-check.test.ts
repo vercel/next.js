@@ -1,6 +1,8 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 import path from 'path'
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 
 const partialPrefetchingWarning =
   'Set `partialPrefetching` to either `true` or `false`.'
@@ -9,7 +11,9 @@ describe('next check', () => {
   const { next } = nextTestSetup({
     files: path.join(__dirname, 'fixture'),
     // The fixture omits partialPrefetching to exercise its config warning.
-    env: { __NEXT_PARTIAL_PREFETCHING: 'false' },
+    // NODE_PATH: keep pnpm's workspace packages out of the test app's module
+    // search path.
+    env: { __NEXT_PARTIAL_PREFETCHING: 'false', NODE_PATH: '' },
   })
 
   beforeAll(async () => {
@@ -455,4 +459,52 @@ describe('next check', () => {
     // A page that threw did not render: nothing is said about it.
     expect(result.cliOutput).toMatch(/✗ \/throws {2}500\n/)
   })
+  it('reports a missing graph package and preserves the runtime result when enabled', async () => {
+    const result = await next.runCommand(
+      ['check', '/streaming', '--no-browser', '--json'],
+      { env: { NEXT_TEST_ROUTE_GRAPH: '1' } }
+    )
+
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      ok: true,
+      routes: [{ route: '/streaming', status: 200, errors: [] }],
+      browser: 'skipped',
+      sourceNote: expect.stringContaining('@next/route-graph'),
+    })
+  })
+
+  it('traces named pages by default when the graph package is installed', async () => {
+    const modules = await mkdtemp(path.join(tmpdir(), 'next-check-modules-'))
+    try {
+      await mkdir(path.join(modules, '@next'))
+      await symlink(
+        path.resolve(__dirname, '../../../packages/next-route-graph'),
+        path.join(modules, '@next/route-graph'),
+        'junction'
+      )
+      const env = { NODE_PATH: modules }
+      const args = ['check', '/streaming', '--no-browser', '--json']
+      const result = await next.runCommand(args, { env })
+      expect(result.code).toBe(0)
+      expect(JSON.parse(result.stdout).routes[0].source).toMatchObject({
+        file: 'app/streaming/page.tsx',
+        sites: expect.arrayContaining([
+          expect.objectContaining({ label: 'await connection()' }),
+        ]),
+      })
+      const optOut = await next.runCommand([...args, '--no-graph'], { env })
+      expect(optOut.code).toBe(0)
+      expect(JSON.parse(optOut.stdout).routes[0]).not.toHaveProperty('source')
+
+      const disabled = await next.runCommand(args, {
+        env: { ...env, NEXT_TEST_ROUTE_GRAPH: '0' },
+      })
+      expect(disabled.code).toBe(0)
+      expect(JSON.parse(disabled.stdout).routes[0]).not.toHaveProperty('source')
+    } finally {
+      await rm(modules, { recursive: true, force: true })
+    }
+  })
+
 })

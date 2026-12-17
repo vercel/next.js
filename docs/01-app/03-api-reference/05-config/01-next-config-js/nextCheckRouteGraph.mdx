@@ -1,0 +1,14 @@
+---
+title: nextCheckRouteGraph
+description: Use the @next/route-graph development dependency to show source locations for named pages in next check.
+version: experimental
+related:
+  links:
+    - app/api-reference/cli/next
+---
+
+By default, [`next check` on a named page](/docs/app/api-reference/cli/next#next-check-options) includes a source trace when the app has `@next/route-graph` installed. Set `experimental.nextCheckRouteGraph` to `false` to disable tracing for the project, or pass `--no-graph` to skip it for one check. Set it to `true` if you want a diagnostic when the package is missing.
+
+## Set up route tracing
+
+[Install the companion package and check a page](/docs/app/guides/route-graph#install-the-route-graph-package). The guide also shows how to follow the full call tree and run the app-wide audit.

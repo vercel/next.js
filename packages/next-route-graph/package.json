@@ -1,0 +1,27 @@
+{
+  "name": "@next/route-graph",
+  "version": "16.6.0-canary.18",
+  "description": "Trace Next.js routes and audit cross-file React and Next.js behavior.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vercel/next.js.git",
+    "directory": "packages/next-route-graph"
+  },
+  "license": "MIT",
+  "main": "./index.js",
+  "bin": {
+    "next-route-graph": "./cli.js"
+  },
+  "files": [
+    "cli.js",
+    "index.js",
+    "dist"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/rm.mjs dist && tsc -d -p tsconfig.json",
+    "typescript": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "typescript": "6.0.2"
+  }
+}
