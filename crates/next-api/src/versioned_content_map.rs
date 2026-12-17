@@ -239,16 +239,8 @@ impl VersionedContentMap {
                 if ResolvedVc::try_downcast_type::<EmittedOutputAsset>(*asset).is_some()
                     && set.len() > 1
                 {
-                    // Compare non-first endpoints only against the first (representative) endpoint,
-                    // and the first endpoint against all others. By transitivity this detects
-                    // every conflict in O(N) instead of O(N^2) when a shared layout emits a file.
-                    let first = **set.first().unwrap();
-                    let others = if first == assets_operation {
-                        set.iter().skip(1).map(|pin| **pin).collect()
-                    } else {
-                        vec![first]
-                    };
-                    shared_emitted_files.push((k.clone(), *asset, others));
+                    let ops = set.iter().map(|pin| **pin).collect::<Vec<_>>();
+                    shared_emitted_files.push((k.clone(), *asset, ops));
                 }
                 stale_assets.remove(k);
                 changed = changed || inserted;
@@ -279,13 +271,35 @@ impl VersionedContentMap {
         .await?;
         // Dev emits endpoints separately; also compare shared emitted files across endpoints
         // using keyed lookups so unrelated asset changes in other endpoints don't invalidate this.
-        for (path, asset, others) in shared_emitted_files {
+        // Each endpoint compares against the first earlier live endpoint (or, if none earlier is
+        // live, against all later endpoints). Falling through stale earlier entries handles the
+        // race where a former representative drops `path` in `get_entries` before its own
+        // `compute_entry` removes it from `map_path_to_op`, while keeping steady-state work O(N).
+        for (path, asset, ops) in shared_emitted_files {
+            let pos = ops
+                .iter()
+                .position(|&op| op == assets_operation)
+                .unwrap_or(ops.len());
             let mut assets = vec![asset];
-            for op in others {
+            let mut found_earlier_representative = false;
+            for &op in &ops[..pos] {
                 if let Ok(Some(other)) = get_entries(op).read_strongly_consistent().get(&path).await
-                    && *other != asset
                 {
-                    assets.push(*other);
+                    if *other != asset {
+                        assets.push(*other);
+                    }
+                    found_earlier_representative = true;
+                    break;
+                }
+            }
+            if !found_earlier_representative {
+                for &op in ops.get(pos + 1..).unwrap_or_default() {
+                    if let Ok(Some(other)) =
+                        get_entries(op).read_strongly_consistent().get(&path).await
+                        && *other != asset
+                    {
+                        assets.push(*other);
+                    }
                 }
             }
             if assets.len() > 1 {
