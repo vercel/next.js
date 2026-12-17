@@ -201,15 +201,22 @@ describe('Subresource Integrity', () => {
         })
 
         const bodyScripts = $('body script[src]')
-        // With the Turbopack shared runtime, every root script (including the
-        // runtime carrying `data-turbopack-bootstrap`) is hoisted into the
-        // head, so the body may have none.
-        if ($('script[data-turbopack-bootstrap]').length === 0) {
-          expect(bodyScripts.length).toBeGreaterThan(0)
-        }
+        expect(bodyScripts.length).toBeGreaterThan(0)
         bodyScripts.each((i, el) => {
           collectFile(el)
         })
+
+        // The Turbopack runtime (the bootstrap script) is preloaded in the
+        // head with the same integrity.
+        const turbopackRuntime = $('script[data-turbopack-bootstrap]')
+        if (turbopackRuntime.length > 0) {
+          expect(turbopackRuntime.attr('integrity')).toBeTruthy()
+          expect(
+            $(
+              `head link[rel="preload"][as="script"][href="${turbopackRuntime.attr('src')}"]`
+            ).attr('integrity')
+          ).toBe(turbopackRuntime.attr('integrity'))
+        }
 
         // For each script tag, ensure that the integrity attribute is the
         // correct hash of the script tag.

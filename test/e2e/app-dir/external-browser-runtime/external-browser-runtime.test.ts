@@ -173,7 +173,9 @@ describe('external-browser-runtime', () => {
     // React emits the runtime as an async script in the head. The filename is
     // not asserted on: webpack names it readably while Turbopack uses an opaque
     // content hash, so the asset is identified by what it contains instead.
-    const srcs = $('head script[src]')
+    // The whole document is searched because the Turbopack runtime is the
+    // bootstrap script, which React writes after the shell in the body.
+    const srcs = $('script[src]')
       .map((_, el) => $(el).attr('src'))
       .get()
     expect(srcs.length).toBeGreaterThan(0)

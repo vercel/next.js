@@ -155,10 +155,8 @@ import {
 } from '../web/spec-extension/adapters/request-cookies'
 import { HeadersAdapter } from '../web/spec-extension/adapters/headers'
 import { createServerInsertedHTML } from './server-inserted-html'
-import {
-  getRequiredScripts,
-  type TurbopackRuntimeScriptProps,
-} from './required-scripts'
+import { getRequiredScripts } from './required-scripts'
+import type { TurbopackBootstrapScript } from '../stream-utils/turbopack-bootstrap-attribute'
 import { addPathPrefix } from '../../shared/lib/router/utils/add-path-prefix'
 import { makeGetServerInsertedHTML } from './make-get-server-inserted-html'
 import {
@@ -2355,14 +2353,14 @@ function App<T>({
   reactServerStream: Readable | BinaryStreamOf<T>
   reactDebugStream: AnyStream | undefined
   debugEndTime: number | undefined
-  preinitScripts: () => TurbopackRuntimeScriptProps | null
+  preinitScripts: () => void
   ServerInsertedHTMLProvider: ComponentType<{
     children: JSX.Element
   }>
   images: RenderOpts['images']
   nonce?: string
 }): JSX.Element {
-  const turbopackRuntimeScript = preinitScripts()
+  preinitScripts()
   const response = ReactClient.use(
     getFlightStream<InitialRSCPayload>(
       reactServerStream,
@@ -2389,30 +2387,19 @@ function App<T>({
   const { HeadManagerContext } =
     require('../../shared/lib/head-manager-context.shared-runtime') as typeof import('../../shared/lib/head-manager-context.shared-runtime')
 
-  // The script slot is always present, even when it's empty, and the client
-  // mirrors it with `null` in client/app-index.tsx. Keep both shapes in sync,
-  // or `useId` values won't match during hydration.
   return (
-    <>
-      {turbopackRuntimeScript !== null && (
-        <script async={true} {...turbopackRuntimeScript} />
-      )}
-      <HeadManagerContext.Provider
-        value={{
-          appDir: true,
-          nonce,
-        }}
-      >
-        <ImageConfigContext.Provider value={images ?? imageConfigDefault}>
-          <ServerInsertedHTMLProvider>
-            <AppRouter
-              actionQueue={actionQueue}
-              globalErrorState={response.G}
-            />
-          </ServerInsertedHTMLProvider>
-        </ImageConfigContext.Provider>
-      </HeadManagerContext.Provider>
-    </>
+    <HeadManagerContext.Provider
+      value={{
+        appDir: true,
+        nonce,
+      }}
+    >
+      <ImageConfigContext.Provider value={images ?? imageConfigDefault}>
+        <ServerInsertedHTMLProvider>
+          <AppRouter actionQueue={actionQueue} globalErrorState={response.G} />
+        </ServerInsertedHTMLProvider>
+      </ImageConfigContext.Provider>
+    </HeadManagerContext.Provider>
   )
   /* eslint-enable @next/internal/no-ambiguous-jsx -- React Client */
 }
@@ -2428,7 +2415,7 @@ function ErrorApp<T>({
   images,
 }: {
   reactServerStream: BinaryStreamOf<T>
-  preinitScripts: () => TurbopackRuntimeScriptProps | null
+  preinitScripts: () => void
   ServerInsertedHTMLProvider: ComponentType<{
     children: JSX.Element
   }>
@@ -2436,7 +2423,7 @@ function ErrorApp<T>({
   images: RenderOpts['images']
 }): JSX.Element {
   /* eslint-disable @next/internal/no-ambiguous-jsx -- React Client */
-  const turbopackRuntimeScript = preinitScripts()
+  preinitScripts()
   const response = ReactClient.use(
     getFlightStream<InitialRSCPayload>(
       reactServerStream,
@@ -2461,16 +2448,11 @@ function ErrorApp<T>({
   const actionQueue = createMutableActionQueue(initialState)
 
   return (
-    <>
-      {turbopackRuntimeScript !== null && (
-        <script async={true} {...turbopackRuntimeScript} />
-      )}
-      <ImageConfigContext.Provider value={images ?? imageConfigDefault}>
-        <ServerInsertedHTMLProvider>
-          <AppRouter actionQueue={actionQueue} globalErrorState={response.G} />
-        </ServerInsertedHTMLProvider>
-      </ImageConfigContext.Provider>
-    </>
+    <ImageConfigContext.Provider value={images ?? imageConfigDefault}>
+      <ServerInsertedHTMLProvider>
+        <AppRouter actionQueue={actionQueue} globalErrorState={response.G} />
+      </ServerInsertedHTMLProvider>
+    </ImageConfigContext.Provider>
   )
   /* eslint-enable @next/internal/no-ambiguous-jsx -- React Client */
 }
@@ -3634,17 +3616,18 @@ async function renderToStream(
     subresourceIntegrityManifest
   )
 
-  const [preinitScripts, bootstrapScripts] = getRequiredScripts(
-    buildManifest,
-    // Why is assetPrefix optional on renderOpts?
-    // @TODO make it default empty string on renderOpts and get rid of it from ctx
-    assetPrefix,
-    crossOrigin,
-    subresourceIntegrityManifest,
-    getAssetQueryString(ctx, true),
-    nonce,
-    page
-  )
+  const [preinitScripts, bootstrapScripts, turbopackBootstrap] =
+    getRequiredScripts(
+      buildManifest,
+      // Why is assetPrefix optional on renderOpts?
+      // @TODO make it default empty string on renderOpts and get rid of it from ctx
+      assetPrefix,
+      crossOrigin,
+      subresourceIntegrityManifest,
+      getAssetQueryString(ctx, true),
+      nonce,
+      page
+    )
 
   // In development mode, set the request ID as a global variable, before the
   // bootstrap script is executed, which depends on it during hydration.
@@ -4201,6 +4184,7 @@ async function renderToStream(
               getServerInsertedHTML,
               getServerInsertedMetadata,
               deploymentId: ctx.sharedContext.deploymentId,
+              turbopackBootstrap,
             })
           }
         }
@@ -4268,6 +4252,7 @@ async function renderToStream(
           getServerInsertedHTML,
           getServerInsertedMetadata,
           validateRootLayout: !!process.env.__NEXT_DEV_SERVER,
+          turbopackBootstrap,
         })
       } else {
         // MARK: webStreams HTML
@@ -4340,6 +4325,7 @@ async function renderToStream(
               getServerInsertedHTML,
               getServerInsertedMetadata,
               deploymentId: ctx.sharedContext.deploymentId,
+              turbopackBootstrap,
             })
           }
         }
@@ -4403,6 +4389,7 @@ async function renderToStream(
           getServerInsertedHTML,
           getServerInsertedMetadata,
           validateRootLayout: !!process.env.__NEXT_DEV_SERVER,
+          turbopackBootstrap,
         })
       }
       // MARK: renderToStream errorRecovery
@@ -4465,7 +4452,11 @@ async function renderToStream(
         metadata.statusCode = res.statusCode
       }
 
-      const [errorPreinitScripts, errorBootstrapScripts] = getRequiredScripts(
+      const [
+        errorPreinitScripts,
+        errorBootstrapScripts,
+        errorTurbopackBootstrap,
+      ] = getRequiredScripts(
         buildManifest,
         assetPrefix,
         crossOrigin,
@@ -4553,6 +4544,7 @@ async function renderToStream(
             ),
             waitForAllReady,
             deploymentId: ctx.sharedContext.deploymentId,
+            turbopackBootstrap: errorTurbopackBootstrap,
             getServerInsertedHTML: makeGetServerInsertedHTML({
               polyfills,
               renderServerInsertedHTML,
@@ -4651,6 +4643,7 @@ async function renderToStream(
             ),
             waitForAllReady,
             deploymentId: ctx.sharedContext.deploymentId,
+            turbopackBootstrap: errorTurbopackBootstrap,
             getServerInsertedHTML: makeGetServerInsertedHTML({
               polyfills,
               renderServerInsertedHTML,
@@ -8963,7 +8956,8 @@ async function continueStaticPrerenderWithInlinedData(
   renderFlightStream: typeof renderToWebFlightStream,
   clientModules: Parameters<typeof renderToWebFlightStream>[2],
   filterStackFrameForError: typeof filterStackFrame,
-  serverComponentsErrorHandler: (err: unknown) => string | undefined
+  serverComponentsErrorHandler: (err: unknown) => string | undefined,
+  turbopackBootstrap: TurbopackBootstrapScript | undefined
 ): Promise<AnyStream> {
   const hasFallbackRouteParams =
     fallbackRouteParams && fallbackRouteParams.size > 0
@@ -9003,6 +8997,7 @@ async function continueStaticPrerenderWithInlinedData(
       getServerInsertedMetadata,
       deploymentId,
       nonce,
+      turbopackBootstrap,
     })
   }
 
@@ -9017,6 +9012,7 @@ async function continueStaticPrerenderWithInlinedData(
     getServerInsertedHTML,
     getServerInsertedMetadata,
     deploymentId,
+    turbopackBootstrap,
   })
 }
 
@@ -9109,17 +9105,18 @@ async function prerenderToStream(
     subresourceIntegrityManifest
   )
 
-  const [preinitScripts, bootstrapScripts] = getRequiredScripts(
-    buildManifest,
-    // Why is assetPrefix optional on renderOpts?
-    // @TODO make it default empty string on renderOpts and get rid of it from ctx
-    assetPrefix,
-    crossOrigin,
-    subresourceIntegrityManifest,
-    getAssetQueryString(ctx, true),
-    nonce,
-    page
-  )
+  const [preinitScripts, bootstrapScripts, turbopackBootstrap] =
+    getRequiredScripts(
+      buildManifest,
+      // Why is assetPrefix optional on renderOpts?
+      // @TODO make it default empty string on renderOpts and get rid of it from ctx
+      assetPrefix,
+      crossOrigin,
+      subresourceIntegrityManifest,
+      getAssetQueryString(ctx, true),
+      nonce,
+      page
+    )
 
   let bootstrapScriptContent: string | undefined
 
@@ -10213,6 +10210,7 @@ async function prerenderToStream(
             getServerInsertedHTML,
             getServerInsertedMetadata,
             deploymentId: ctx.sharedContext.deploymentId,
+            turbopackBootstrap,
           }),
           dynamicAccess: consumeDynamicAccess(
             serverDynamicTracking,
@@ -10276,7 +10274,8 @@ async function prerenderToStream(
         renderFlightStream,
         clientModules,
         filterStackFrame,
-        serverComponentsErrorHandler
+        serverComponentsErrorHandler,
+        turbopackBootstrap
       )
 
       return {
@@ -10387,6 +10386,7 @@ async function prerenderToStream(
           getServerInsertedHTML,
           getServerInsertedMetadata,
           deploymentId: ctx.sharedContext.deploymentId,
+          turbopackBootstrap,
         }),
         // TODO: Should this include the SSR pass?
         collectedRevalidate: prerenderLegacyStore.revalidate,
@@ -10484,7 +10484,11 @@ async function prerenderToStream(
       }
     }
 
-    const [errorPreinitScripts, errorBootstrapScripts] = getRequiredScripts(
+    const [
+      errorPreinitScripts,
+      errorBootstrapScripts,
+      errorTurbopackBootstrap,
+    ] = getRequiredScripts(
       buildManifest,
       assetPrefix,
       crossOrigin,
@@ -10772,6 +10776,7 @@ async function prerenderToStream(
               getServerInsertedHTML,
               getServerInsertedMetadata,
               deploymentId: ctx.sharedContext.deploymentId,
+              turbopackBootstrap: errorTurbopackBootstrap,
             }),
             dynamicAccess: consumeDynamicAccess(
               errorServerDynamicTracking,
@@ -10834,7 +10839,8 @@ async function prerenderToStream(
           renderFlightStream,
           clientModules,
           filterStackFrame,
-          serverComponentsErrorHandler
+          serverComponentsErrorHandler,
+          errorTurbopackBootstrap
         )
 
         errorServerResult.consume()
@@ -10969,6 +10975,7 @@ async function prerenderToStream(
           getServerInsertedMetadata,
           validateRootLayout: !!process.env.__NEXT_DEV_SERVER,
           deploymentId: ctx.sharedContext.deploymentId,
+          turbopackBootstrap: errorTurbopackBootstrap,
         }),
         dynamicAccess: null,
         collectedRevalidate: prerenderLegacyStore.revalidate,
