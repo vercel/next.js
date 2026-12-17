@@ -106,46 +106,44 @@ impl CellRope {
     /// [`ComposedFile::content`] instead: a task of its own, so the cells are read in parallel with
     /// other files' reads, and only a hash of the result is persisted.
     pub fn read(&self) -> impl IntoFuture<Output = Result<Rope>, IntoFuture: Send> + '_ {
-        self.read_segments()
-    }
-
-    /// Reads the segments in order, appending each to the result as it is read. Nested ropes are
-    /// walked with an explicit stack instead of recursion.
-    async fn read_segments(&self) -> Result<Rope> {
-        let mut builder = RopeBuilder::default();
-        let mut next = 0;
-        // Nested ropes being read, each with the index of its next segment.
-        let mut nested: Vec<(ReadRef<CellRope>, usize)> = Vec::new();
-        loop {
-            let segment = if let Some((rope, index)) = nested.last_mut() {
-                let Some(segment) = rope.segments.get(*index) else {
-                    nested.pop();
-                    continue;
+        // The segments are appended in order as they are read. Nested ropes are walked with an
+        // explicit stack instead of recursion.
+        async move {
+            let mut builder = RopeBuilder::default();
+            let mut next = 0;
+            // Nested ropes being read, each with the index of its next segment.
+            let mut nested: Vec<(ReadRef<CellRope>, usize)> = Vec::new();
+            loop {
+                let segment = if let Some((rope, index)) = nested.last_mut() {
+                    let Some(segment) = rope.segments.get(*index) else {
+                        nested.pop();
+                        continue;
+                    };
+                    *index += 1;
+                    segment.clone()
+                } else {
+                    let Some(segment) = self.segments.get(next) else {
+                        break;
+                    };
+                    next += 1;
+                    segment.clone()
                 };
-                *index += 1;
-                segment.clone()
-            } else {
-                let Some(segment) = self.segments.get(next) else {
-                    break;
-                };
-                next += 1;
-                segment.clone()
-            };
-            match segment {
-                CellRopeSegment::Inline(inline) => builder.concat(&inline),
-                CellRopeSegment::Cell(cell) => builder.concat(&*cell.await?),
-                CellRopeSegment::Skippable { cell, skip } => {
-                    let cell = cell.await?;
-                    if skip {
-                        builder.concat(&cell.skipped()?);
-                    } else {
-                        builder.concat(cell.rope());
+                match segment {
+                    CellRopeSegment::Inline(inline) => builder.concat(&inline),
+                    CellRopeSegment::Cell(cell) => builder.concat(&*cell.await?),
+                    CellRopeSegment::Skippable { cell, skip } => {
+                        let cell = cell.await?;
+                        if skip {
+                            builder.concat(&cell.skipped()?);
+                        } else {
+                            builder.concat(cell.rope());
+                        }
                     }
+                    CellRopeSegment::Nested(rope) => nested.push((rope.await?, 0)),
                 }
-                CellRopeSegment::Nested(rope) => nested.push((rope.await?, 0)),
             }
+            Ok(builder.build())
         }
-        Ok(builder.build())
     }
 
     /// The rope's segments, in order, without reading any cells.

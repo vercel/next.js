@@ -222,10 +222,8 @@ pub struct FileHashVersion {
 impl FileHashVersion {
     /// Computes a new [`Vc<FileHashVersion>`] from a path.
     pub async fn compute(asset_content: &AssetContent) -> Result<Vc<Self>> {
-        let file_vc = match asset_content {
-            AssetContent::File(file_vc) => **file_vc,
-            AssetContent::Composed(composed) => composed.content(),
-            AssetContent::Redirect(..) => bail!("not a file"),
+        let Some(file_vc) = asset_content.as_file_content() else {
+            bail!("not a file");
         };
         let hash = file_vc
             .content_hash(no_hash_salt(), HashAlgorithm::Xxh3Hash128Base38)
