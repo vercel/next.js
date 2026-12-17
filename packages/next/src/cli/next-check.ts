@@ -625,11 +625,13 @@ async function checkRoutes(
     'get_route_info'
   )
   for (const { result, started } of requests) {
-    // A response that failed is not a rendering of the page.
+    // A response that failed is not a rendering of the page, and a route that
+    // failed validation does not build, so it has none to name.
     if (
       result.redirect !== undefined ||
       result.status === null ||
-      result.status >= 500
+      result.status >= 500 ||
+      result.validation === 'failed'
     )
       continue
     // Without the final slash a `trailingSlash` redirect adds: the dev server
