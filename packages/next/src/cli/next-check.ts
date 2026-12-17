@@ -111,8 +111,12 @@ export type CheckResult = {
   configErrors: ConfigErrors
   /** Server errors that no checked route was rendering. */
   otherErrors: CheckError[]
-  /** `not found`: no browser to load the pages in. */
-  browser: 'checked' | 'skipped' | 'not found'
+  /**
+   * `not found`: no browser to load the pages in. `failed`: the browser that
+   * was found did not start, which `browserError` explains.
+   */
+  browser: 'checked' | 'skipped' | 'not found' | 'failed'
+  browserError?: string
   /**
    * How many errors and warnings the browser pass returned, when it ran.
    * The overlay shows server errors too, so this is an upper bound on what
@@ -328,6 +332,17 @@ async function checkRoutes(
     )
   }
 
+  // `trailingSlash` redirects a path to the same page with or without its
+  // final slash: that is still this route, so it is followed.
+  const samePage = (location: string | null | undefined, pathname: string) => {
+    if (!location) return undefined
+    const to = new URL(location, devServerUrl)
+    return to.origin === devServerUrl.origin &&
+      pathnameOf(to.pathname) === pathnameOf(withBasePath(pathname))
+      ? to
+      : undefined
+  }
+
   // The dev server works out a dynamic route's `generateStaticParams` paths
   // when the route is first requested, so ask for each one once.
   // A pattern is in the pathname: a query such as `?filter[tag]=a` is not one.
@@ -343,7 +358,12 @@ async function checkRoutes(
   await inBatches(dynamicRoutes, async (route) => {
     const id = randomBytes(4).toString('hex')
     discoveryIds.add(id)
-    discovery.set(route, (await request(route, id))?.status)
+    let response = await request(route, id)
+    // `trailingSlash` redirects the pattern to itself with a final slash: the
+    // route only works out its paths once that is requested.
+    const to = samePage(response?.location, route)
+    if (to) response = await request(to.pathname + to.search, id, true)
+    discovery.set(route, response?.status)
   })
   const staticPaths = readStaticPaths(
     path.join(distDir, PRERENDER_MANIFEST),
@@ -406,19 +426,12 @@ async function checkRoutes(
       const requestId = randomBytes(4).toString('hex')
       let requested = pathname
       let response = await request(requested, requestId)
-      // `trailingSlash` redirects a path to the same page with or without its
-      // final slash: that is still this route, so it is followed.
-      if (response?.location) {
-        const to = new URL(response.location, devServerUrl)
-        if (
-          to.origin === devServerUrl.origin &&
-          pathnameOf(to.pathname) === pathnameOf(withBasePath(pathname))
-        ) {
-          requested = (to.pathname.slice(basePath.length) || '/') + to.search
-          // Requested as the server gave it: mapping it back through the
-          // base path would ask for the redirecting URL again.
-          response = await request(to.pathname + to.search, requestId, true)
-        }
+      const to = samePage(response?.location, pathname)
+      if (to) {
+        requested = (to.pathname.slice(basePath.length) || '/') + to.search
+        // Requested as the server gave it: mapping it back through the
+        // base path would ask for the redirecting URL again.
+        response = await request(to.pathname + to.search, requestId, true)
       }
       const result: RouteResult = {
         route,
@@ -484,6 +497,10 @@ async function checkRoutes(
   const pages = results.filter((result) => documents.has(result))
   const browserStarted = Date.now()
   let errors = await settledErrors(devServerUrl, validationRequestIds)
+  // A browser that was found but does not start (not a browser, missing
+  // libraries) says nothing about the app: its pass is not run, like having
+  // no browser at all.
+  let browserError: string | undefined
   if (browser && pages.length) {
     const logFile = path.join(distDir, 'logs', 'next-development.log')
     for (let i = 0; i < pages.length; i += MAX_CONCURRENCY) {
@@ -493,8 +510,12 @@ async function checkRoutes(
         devServerUrl,
         group.map((result) => withBasePath(result.path ?? result.route)),
         logFile
-      ).catch((error: Error) =>
-        group.map(() => ({
+      ).catch((error: Error) => {
+        if (browser.failure) {
+          browserError = browser.failure.message
+          return undefined
+        }
+        return group.map(() => ({
           errors: [
             {
               name: 'Error',
@@ -503,7 +524,8 @@ async function checkRoutes(
           ],
           warnings: [],
         }))
-      )
+      })
+      if (!findings) break
       for (const [index, result] of group.entries()) {
         const found = findings[index]
         browserFindings += found.errors.length + found.warnings.length
@@ -690,8 +712,17 @@ async function checkRoutes(
     configErrors,
     notChecked,
     otherErrors,
-    browser: browser === null ? 'skipped' : browser ? 'checked' : 'not found',
-    ...(browser && { browserFindings, browserMs }),
+    browser:
+      browser === null
+        ? 'skipped'
+        : browserError !== undefined
+          ? 'failed'
+          : browser
+            ? 'checked'
+            : 'not found',
+    ...(browserError !== undefined && { browserError }),
+    ...(browser &&
+      browserError === undefined && { browserFindings, browserMs }),
   }
 }
 
@@ -1347,6 +1378,10 @@ function printResult(result: CheckResult, command: string) {
       console.log(
         'No browser found: hydration and client errors were not checked. Install Chrome or set CHROME_PATH.'
       )
+    } else if (result.browser === 'failed') {
+      console.log(
+        `The browser did not start (${result.browserError}): hydration and client errors were not checked. Install Chrome or set CHROME_PATH.`
+      )
     }
   } else {
     // Say what rendered and what was looked at: "no errors" alone reads as
@@ -1378,7 +1413,9 @@ function printResult(result: CheckResult, command: string) {
       notChecked.unshift(
         result.browser === 'skipped'
           ? 'hydration and client errors (--no-browser)'
-          : 'hydration and client errors (no browser found: install Chrome or set CHROME_PATH)'
+          : result.browser === 'failed'
+            ? `hydration and client errors (the browser did not start: ${result.browserError}. Install Chrome or set CHROME_PATH)`
+            : 'hydration and client errors (no browser found: install Chrome or set CHROME_PATH)'
       )
     }
     console.log(`  Checked for: ${checked.join(', ')}.`)

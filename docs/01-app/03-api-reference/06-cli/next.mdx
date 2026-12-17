@@ -259,7 +259,7 @@ With `--json`, the result is a single JSON object:
 | `routes[].validation` | `passed`, `failed`, `skipped` or `pending`.                                                                                                                                  |
 | `routes[].rendering`  | `static`, `partial-prerender` or `dynamic`.                                                                                                                                  |
 | `notChecked`          | The application's routes that were not checked.                                                                                                                              |
-| `browser`             | `checked`, `skipped` or `not found`.                                                                                                                                         |
+| `browser`             | `checked`, `skipped`, `not found`, or `failed` when the browser that was found did not start (`browserError` says why).                                                      |
 | `browserFindings`     | How many errors and warnings the browser returned. `0` means the next check of the same routes can use `--no-browser` when only the server errors and validation are needed. |
 | `browserMs`           | How long the browser took, in milliseconds.                                                                                                                                  |
 

@@ -347,6 +347,21 @@ describe('next check', () => {
     ])
   }, 240_000)
 
+  it('does not count a browser that cannot start as an error in the app', async () => {
+    const result = await next.runCommand(
+      ['check', 'route', '/streaming', '--json'],
+      // Not a browser: it exits at once on Chromium's arguments.
+      { env: { CHROME_PATH: process.execPath } }
+    )
+    const output = JSON.parse(result.cliOutput)
+
+    expect(result.code).toBe(0)
+    expect(output.ok).toBe(true)
+    expect(output.browser).toBe('failed')
+    expect(output.browserError).toEqual(expect.any(String))
+    expect(output.routes[0].errors).toEqual([])
+  })
+
   it('fails a path that no route of the app serves', async () => {
     const result = await next.runCommand([
       'check',

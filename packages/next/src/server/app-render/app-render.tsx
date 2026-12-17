@@ -4940,6 +4940,9 @@ function runDevValidationInBackground(
             staticInputs === VALIDATION_BAILOUT
           ) {
             // Preparing validation inputs already surfaced a validation error.
+            // What an earlier render recorded is no longer how the page
+            // renders.
+            forgetRouteRendering(ctx.url.pathname)
             validationStatus = 'failed'
             return
           }
@@ -4966,6 +4969,8 @@ function runDevValidationInBackground(
                 ? 'partial-prerender'
                 : 'static'
             )
+          } else {
+            forgetRouteRendering(ctx.url.pathname)
           }
 
           return runSpan(
@@ -6464,6 +6469,7 @@ async function stagedRenderWithCachesInDev({
         }
 
         if (hadInvalidDynamicUsage || validationGeneration.signal.aborted) {
+          if (hadInvalidDynamicUsage) forgetRouteRendering(ctx.url.pathname)
           if (validationGeneration.signal.aborted) {
             logValidationAborted(ctx)
           }
