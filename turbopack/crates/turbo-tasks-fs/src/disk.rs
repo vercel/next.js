@@ -3423,10 +3423,11 @@ mod tests {
         #[cfg(all(unix, debug_assertions))]
         use crate::{DirectoryContent, FileContent, RawDirectoryContent};
         use crate::{
-            DiskFileSystem, FileSystem, FileSystemEntryType, FileSystemPath, LinkContent,
-            LinkTarget, RealPathErrorType, WriteLinkContent, WriteLinkTargetType,
-            canonicalize_to_rcstr,
+            DiskFileSystem, FileSystem, FileSystemPath, LinkContent, LinkTarget, WriteLinkContent,
+            WriteLinkTargetType,
         };
+        #[cfg(unix)]
+        use crate::{FileSystemEntryType, RealPathErrorType, canonicalize_to_rcstr};
 
         #[turbo_tasks::function(operation, root)]
         async fn test_write_link_effect_operation(
