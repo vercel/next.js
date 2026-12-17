@@ -9,7 +9,10 @@ import {
 /**
  * Returns the `rscModuleMapping` chunks of the route's own `client.tsx` proxy.
  */
-function getProxyRscChunks(next: NextInstance, route: string): string[] {
+function getProxyRscChunks(
+  next: NextInstance,
+  route: string
+): readonly string[] {
   const manifest = getClientReferenceManifest(next, `${route}/page`)
   const clientModule = Object.entries(manifest.clientModules).find(([key]) =>
     key.includes(`app${route}/client.tsx`)
