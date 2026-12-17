@@ -62,16 +62,21 @@ pub async fn get_client_chunking_context(
         .source_map_source_type(SourceMapSourceType::AbsoluteFileUri)
         .dynamic_chunk_content_loading(true)
         .nested_async_availability(true)
-        // Splits JS into app code and vendor packages, so that a change of app code doesn't
-        // affect the vendor chunks.
+        // Splits shared code by chunk groups to avoid duplication, splits the chunks into app code
+        // and vendor packages, and merges small chunks. The sizes are of unminified chunk items.
+        // Requests are cheap in development, since chunks are served locally and uncompressed.
         .chunking_config(
             Vc::<EcmascriptChunkType>::default().to_resolved().await?,
             ChunkingConfig {
-                min_chunk_size: 100_000,
+                min_chunk_size: 10_000,
+                max_chunk_count_per_group: 60,
+                max_merge_chunk_size: 100_000,
                 max_chunk_size: 1_000_000,
-                split_shared: false,
+                request_cost: Some(10_000),
+                generate_component_chunks: false,
+                split_shared: true,
                 split_vendor_packages: true,
-                merge_small: false,
+                merge_small: true,
                 ..Default::default()
             },
         )
