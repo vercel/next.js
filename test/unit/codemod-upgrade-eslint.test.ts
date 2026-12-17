@@ -170,4 +170,19 @@ describe('eslintSpecifierSatisfiesPeer', () => {
       expect(eslintSpecifierSatisfiesPeer(specifier, '>=9.0.0')).toBe(false)
     }
   )
+
+  it.each(['^8.57.0 || ^9.0.0', '^8', '8.57.1', '>=8.0.0'])(
+    'rejects %s even when the peer range also allows ESLint 8',
+    (specifier) => {
+      expect(
+        eslintSpecifierSatisfiesPeer(specifier, '^7.23.0 || ^8.0.0 || ^9.0.0')
+      ).toBe(false)
+    }
+  )
+
+  it('keeps an ESLint 9 declaration when the peer range also allows ESLint 8', () => {
+    expect(
+      eslintSpecifierSatisfiesPeer('^9.0.0', '^7.23.0 || ^8.0.0 || ^9.0.0')
+    ).toBe(true)
+  })
 })

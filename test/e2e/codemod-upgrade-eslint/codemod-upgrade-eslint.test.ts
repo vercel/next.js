@@ -223,6 +223,10 @@ describe('codemod upgrade eslint e2e', () => {
           peerDependencies: { react: '^18.2.0 || ^19.0.0' },
         },
         {
+          version: '15.5.2',
+          peerDependencies: { react: '^18.2.0 || ^19.0.0' },
+        },
+        {
           version: '16.4.6',
           peerDependencies: { react: '^18.2.0 || ^19.0.0' },
         },
@@ -236,6 +240,10 @@ describe('codemod upgrade eslint e2e', () => {
       'eslint-config-next': [
         {
           version: '15.4.0',
+          peerDependencies: { eslint: '^7.23.0 || ^8.0.0 || ^9.0.0' },
+        },
+        {
+          version: '15.5.2',
           peerDependencies: { eslint: '^7.23.0 || ^8.0.0 || ^9.0.0' },
         },
         {
@@ -327,14 +335,15 @@ describe('codemod upgrade eslint e2e', () => {
   async function runCodemodUpgrade(
     projectDir: string,
     env: NodeJS.ProcessEnv,
-    extraArgs: string[] = []
+    extraArgs: string[] = [],
+    targetNextVersion = '16.5.2'
   ) {
     await execFileAsync(
       process.execPath,
       [
         codemodBin,
         'upgrade',
-        '16.5.2',
+        targetNextVersion,
         '--yes',
         '--skip-react-upgrade',
         ...extraArgs,
@@ -396,6 +405,37 @@ describe('codemod upgrade eslint e2e', () => {
     ).toBe('9.39.5')
 
     // Lockfile must remain in sync with package.json after next-lint-to-eslint-cli.
+    await expect(
+      execPackageManager('pnpm', ['install', '--frozen-lockfile'], {
+        cwd: projectDir,
+        env,
+      })
+    ).resolves.toBeDefined()
+  })
+
+  it('bumps overlapping eslint range for a Next.js 15 target even though the peer range allows ESLint 8', async () => {
+    const { projectDir, env } = await createFixture({
+      name: 'overlap-range-next-15',
+      packageManager: 'pnpm',
+      nextVersion: '15.4.0',
+      eslintSpecifier: '^8.57.0 || ^9.0.0',
+      scripts: { lint: 'next lint' },
+    })
+
+    await runCodemodUpgrade(projectDir, env, ['--skip-adoption'], '15.5.2')
+
+    const pkg = readJson(path.join(projectDir, 'package.json'))
+    expect(pkg.dependencies.next).toBe('15.5.2')
+    expect(pkg.scripts.lint).toBe('eslint .')
+    expect(pkg.devDependencies).toEqual({
+      eslint: '9.39.5',
+      'eslint-config-next': '15.5.2',
+    })
+    expect(
+      readJson(path.join(projectDir, 'node_modules/eslint/package.json'))
+        .version
+    ).toBe('9.39.5')
+
     await expect(
       execPackageManager('pnpm', ['install', '--frozen-lockfile'], {
         cwd: projectDir,
