@@ -1024,6 +1024,9 @@ async fn compute_split_module_graph(
     .await
 }
 
+type UnusedReferencesMap =
+    FxHashMap<ResolvedVc<Box<dyn ModuleReference>>, FxHashSet<ResolvedVc<Box<dyn Module>>>>;
+
 #[allow(clippy::too_many_arguments)]
 async fn try_partition_and_split(
     splittable: ResolvedVc<Box<dyn SplittableModule>>,
@@ -1031,10 +1034,7 @@ async fn try_partition_and_split(
     out_edges: &[(usize, RefData)],
     node_to_module: &[ResolvedVc<Box<dyn Module>>],
     side_effect_free_modules: &FxHashSet<ResolvedVc<Box<dyn Module>>>,
-    unused_references: &FxHashMap<
-        ResolvedVc<Box<dyn ModuleReference>>,
-        FxHashSet<ResolvedVc<Box<dyn Module>>>,
-    >,
+    unused_references: &UnusedReferencesMap,
     export_demand: &FxHashMap<RcStr, Bitset>,
     eval_demand: &Bitset,
     all_demand: &Bitset,

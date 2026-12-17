@@ -613,17 +613,17 @@ async fn module_fragments_differential_oracle() -> Result<()> {
         .and_then(|s| s.parse().ok())
         .unwrap_or(1);
 
-    let tmp_root = env::temp_dir().join(format!("turbopack-mf-oracle-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp_root);
-    fs::create_dir_all(&tmp_root)?;
-    let tmp_root = fs::canonicalize(&tmp_root)?;
+    let tmp_dir = tempfile::Builder::new()
+        .prefix("turbopack-mf-oracle-")
+        .tempdir()?;
+    let tmp_root = fs::canonicalize(tmp_dir.path())?;
 
     let mut total_splits = 0usize;
     for offset in 0..seeds {
         let seed = start_seed + offset as u64;
         let scope_hoisting = seed % 2 == 1;
         let seed_dir = tmp_root.join(format!("seed_{seed}"));
-        fs::create_dir_all(&seed_dir)?;
+        fs::create_dir(&seed_dir)?;
         generate_graph(seed, &seed_dir)?;
 
         let (baseline, baseline_splits) =
@@ -643,7 +643,7 @@ async fn module_fragments_differential_oracle() -> Result<()> {
              {}",
             seed_dir.display()
         );
-        let _ = fs::remove_dir_all(&seed_dir);
+        fs::remove_dir_all(&seed_dir)?;
     }
 
     assert!(
@@ -651,7 +651,7 @@ async fn module_fragments_differential_oracle() -> Result<()> {
         "expected module_fragments_differential_oracle to actually split at least one module"
     );
 
-    let _ = fs::remove_dir_all(&tmp_root);
+    drop(tmp_dir);
     Ok(())
 }
 
@@ -804,10 +804,10 @@ async fn build_browser_split_app(root_dir: RcStr) -> Result<Vc<BrowserSplitResul
 
 #[tokio::test]
 async fn browser_module_fragments_empty_and_splitting() -> Result<()> {
-    let dir = env::temp_dir().join(format!("turbopack-mf-browser-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir)?;
-    let dir = fs::canonicalize(&dir)?;
+    let tmp_dir = tempfile::Builder::new()
+        .prefix("turbopack-mf-browser-")
+        .tempdir()?;
+    let dir = fs::canonicalize(tmp_dir.path())?;
 
     fs::write(
         dir.join("lib.js"),
@@ -882,6 +882,6 @@ export function useOnlyB() {
         chunk_a.1
     );
 
-    let _ = fs::remove_dir_all(&dir);
+    drop(tmp_dir);
     Ok(())
 }
