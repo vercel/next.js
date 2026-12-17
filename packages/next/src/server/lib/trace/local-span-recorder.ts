@@ -18,6 +18,7 @@ import {
 import {
   captureOpenTelemetrySpanRecorder,
   captureRequestSpanRecorder,
+  getCurrentRequestIdentity,
 } from './request-insights-span-recorder'
 import { setRegisteredLocalSpanRecorder } from './local-span-recorder-registry'
 import {
@@ -30,6 +31,7 @@ import { api, getTracerInstance } from './otel-api'
 import { runSpanAsync, SpanRecording } from '../../../shared/lib/span-recording'
 import { getOrCreateGlobalAsyncLocalStorage } from '../../app-render/async-local-storage'
 import { getTimestamp } from './utils'
+import { nextLocalSpanId, SPAN_ID_HEX_LENGTH } from './local-span-ids'
 import { AppRenderSpan } from './constants'
 import { recordSpanError } from './tracer'
 import type { RequestInsightSpanCategory } from '../../../shared/lib/request-insights'
@@ -46,7 +48,6 @@ function epochNanoseconds(time?: Parameters<Span['end']>[0]): bigint {
 }
 
 const TRACE_ID_HEX_LENGTH = 32
-const SPAN_ID_HEX_LENGTH = 16
 
 type LocalSpanOptions = {
   name: string
@@ -66,15 +67,6 @@ type LocalSpanOptions = {
 }
 
 let lastLocalTraceId = 0
-let lastLocalSpanId = 0
-
-export function createLocalSpanId(excludedId?: string): string {
-  let spanId: string
-  do {
-    spanId = (++lastLocalSpanId).toString(16).padStart(SPAN_ID_HEX_LENGTH, '0')
-  } while (spanId === excludedId)
-  return spanId
-}
 
 export function createLocalSpan(options: LocalSpanOptions): LocalRecordingSpan {
   let delegateSpan = options.delegateSpan
@@ -117,37 +109,15 @@ export function getOpenTelemetrySpan(span: Span): Span | undefined {
   return span instanceof LocalRecordingSpan ? span.getOpenTelemetrySpan() : span
 }
 
-export function reparentLocalSpans(
-  parent: LocalSpanParent,
-  spans: readonly SpanStoreRecord[]
-): SpanStoreRecord[] {
-  const importedIds = new Map<string, string>()
-  const key = (traceId: string, spanId: string) => `${traceId}:${spanId}`
-  for (const span of spans) {
-    if (span.traceId && span.spanId) {
-      importedIds.set(
-        key(span.traceId, span.spanId),
-        createLocalSpanId(parent.spanId)
-      )
-    }
-  }
-
-  return spans.map((span) => ({
-    ...span,
-    traceId: parent.traceId,
-    spanId:
-      (span.traceId && span.spanId
-        ? importedIds.get(key(span.traceId, span.spanId))
-        : undefined) ?? createLocalSpanId(parent.spanId),
-    parentSpanId:
-      (span.traceId && span.parentSpanId
-        ? importedIds.get(key(span.traceId, span.parentSpanId))
-        : undefined) ?? parent.spanId,
-    links: span.links?.map((link) => {
-      const spanId = importedIds.get(key(link.traceId, link.spanId))
-      return spanId ? { ...link, traceId: parent.traceId, spanId } : link
-    }),
-  }))
+export function getActiveRequestSpanParent(
+  requestId: string
+): LocalSpanParent | undefined {
+  const span = getActiveLocalSpan()
+  return span instanceof LocalRecordingSpan &&
+    span.requestId === requestId &&
+    span.isRecording()
+    ? span.spanContext()
+    : undefined
 }
 
 export function isLocalRecordingSpan(span: Span): boolean {
@@ -277,6 +247,7 @@ class LocalRecordingSpan implements Span {
   private readonly openTelemetrySpanContext: SpanContext | undefined
   private links?: SpanStoreLink[]
   private readonly parentSpanId?: string | number
+  readonly requestId: string | undefined
   private deliver: ReturnType<typeof captureRequestSpanRecorder> | undefined
   private readonly startTime: number
   private status: SpanStatus | undefined
@@ -309,7 +280,7 @@ class LocalRecordingSpan implements Span {
         traceId ??
         parentIdentity?.traceId ??
         ++lastLocalTraceId,
-      spanId: delegateContext?.spanId ?? spanId ?? ++lastLocalSpanId,
+      spanId: delegateContext?.spanId ?? spanId ?? nextLocalSpanId(),
     }
     this.name = name
     this.recording = new SpanRecording(attributes)
@@ -321,7 +292,9 @@ class LocalRecordingSpan implements Span {
     this.spanContextValue = delegateContext
     this.links = getSpanStoreLinks(links)
     this.parentSpanId = parentSpanId ?? parentIdentity?.spanId
-    this.deliver = captureRequestSpanRecorder()
+    const requestIdentity = getCurrentRequestIdentity()
+    this.requestId = requestIdentity.requestId
+    this.deliver = captureRequestSpanRecorder(requestIdentity)
     this.startTime = getTimestamp(startTime)
   }
 

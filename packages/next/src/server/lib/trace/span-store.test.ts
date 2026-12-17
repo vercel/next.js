@@ -1,3 +1,4 @@
+import { beginDevActivity } from './dev-activity'
 import {
   clearRequestInsightsForTest,
   getRequestInsightsSnapshot,
@@ -99,6 +100,27 @@ describe('span recording', () => {
             }),
           ],
         }),
+      ],
+    })
+  })
+
+  it('records completed browser HMR with its original duration', () => {
+    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+    registerRequestInsightsExporter()
+    const endTime = Date.now()
+    beginDevActivity('client-hmr-latency', {
+      standalone: true,
+      startTime: endTime - 15,
+      attributes: { page: '/' },
+    })?.finish('ok', endTime)
+    const { requests } = getRequestInsightsSnapshot()
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toMatchObject({
+      kind: 'background',
+      completedAt: expect.any(Number),
+      durationMs: 15,
+      spans: [
+        expect.objectContaining({ name: 'client-hmr-latency', durationMs: 15 }),
       ],
     })
   })

@@ -16,11 +16,13 @@ export function applyRequestIdentity(
   record.requestInsightSource = identity.requestInsightSource
   record.requestInsightProxyStatus = identity.requestInsightProxyStatus
   record.htmlRequestId = identity.htmlRequestId
+  record.route ??= identity.route
   record.url ??= identity.url
 }
 
-export function captureRequestSpanRecorder(): (span: SpanStoreRecord) => void {
-  const identity = getCurrentRequestIdentity()
+export function captureRequestSpanRecorder(
+  identity = getCurrentRequestIdentity()
+): (span: SpanStoreRecord) => void {
   const deliver = captureLocalSpanRecorder()
   return (span) => {
     applyRequestIdentity(span, identity)
@@ -75,6 +77,7 @@ export function getCurrentRequestIdentity(): Pick<
   | 'requestInsightSource'
   | 'requestInsightProxyStatus'
   | 'htmlRequestId'
+  | 'route'
   | 'url'
 > {
   // Required lazily: these modules create AsyncLocalStorage on load, which
