@@ -165,6 +165,11 @@ export async function nextCheck(
     )
   }
   const projectDir = getProjectDir(directory)
+  // A signal, such as the one a timeout sends, ends the process without its
+  // `exit` listeners, which stop the dev server and the browsers started here.
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.once(signal, () => process.exit(signal === 'SIGINT' ? 130 : 143))
+  }
   let started: ChildProcess | undefined
   let devServerUrl = options.url
     ? parseUrl(options.url)
@@ -184,15 +189,9 @@ export async function nextCheck(
       (await projectConfig(projectDir)).webpack
     )
     started = child
-    // An error ends the process without running the `finally` below, and so
-    // does a signal, such as the one a timeout sends.
+    // An error or a signal ends the process without running the `finally`
+    // below.
     process.once('exit', () => child.kill())
-    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-      process.once(signal, () => {
-        child.kill()
-        process.exit(signal === 'SIGINT' ? 130 : 143)
-      })
-    }
     devServerUrl = await waitForDevServer(projectDir, started)
   }
 
@@ -249,12 +248,15 @@ async function checkRoutes(
     }).then(
       async (response) => {
         // Read the whole stream: errors after the shell are part of the route.
-        await response.arrayBuffer().catch(() => {})
+        const complete = await response.arrayBuffer().then(
+          () => true,
+          () => false
+        )
         const location =
           response.status >= 300 && response.status < 400
             ? response.headers.get('location')
             : null
-        return { status: response.status, location }
+        return { status: response.status, location, complete }
       },
       () => null
     )
@@ -320,6 +322,13 @@ async function checkRoutes(
       errors: [],
     }
     if (requested !== route) result.path = requested
+    // A route that never finished sending is not a page that rendered.
+    if (response && !response.complete) {
+      result.errors.push({
+        name: 'Error',
+        message: `The response did not finish: the route was still sending after ${ROUTE_TIMEOUT_MS / 1000} s, or the connection closed.`,
+      })
+    }
     // A redirect answers without rendering the route: say where it went
     // instead of reporting a page nobody looked at as passed.
     if (response?.location) result.redirect = response.location
@@ -375,8 +384,24 @@ async function checkRoutes(
       browserFindings += found.errors.length + (found.warnings?.length ?? 0)
       Object.assign(result, found)
     }
-    for (let i = 0; i < pages.length; i += BROWSER_PAGES) {
-      const group = pages.slice(i, i + BROWSER_PAGES)
+    // A page's findings are matched by its pathname, so two paths of one
+    // pathname, such as the same page with two queries, never load together.
+    const pageOf = (result: RouteResult) =>
+      pathnameOf(result.path ?? result.route)
+    const groups: RouteResult[][] = []
+    for (const page of pages) {
+      const last = groups[groups.length - 1]
+      if (
+        last &&
+        last.length < BROWSER_PAGES &&
+        !last.some((other) => pageOf(other) === pageOf(page))
+      ) {
+        last.push(page)
+      } else {
+        groups.push([page])
+      }
+    }
+    for (const group of groups) {
       const found = group.length > 1 ? await load(group) : undefined
       // The dev server's log does not say which page a console warning came
       // from, and an older dev server does not say which page has loaded:
@@ -448,11 +473,18 @@ async function checkRoutes(
     // then belongs to the one that already reported it, or to the request
     // that was being served when it was recorded.
     const recorded = Date.parse(error.timestamp)
-    const ofRoute = requests.filter(
-      (r) =>
+    const ofRoute = requests.filter((r) => {
+      // A path given with a query or a final slash: the error carries the
+      // route alone.
+      const asked = pathnameOf(r.result.path ?? r.result.route)
+      return (
         r.result.route === error.route ||
-        (error.route !== null && matchesPattern(error.route, r.result.route))
-    )
+        asked === error.route ||
+        (error.route !== null &&
+          (matchesPattern(error.route, r.result.route) ||
+            matchesPattern(error.route, asked)))
+      )
+    })
     const owner =
       requests.find((r) => r.requestId === error.requestId)?.result ??
       (
@@ -669,6 +701,17 @@ async function checkInBrowser(
     return state
   })
 
+  // An error or a signal ends the process without the `finally` below.
+  const stopBrowsers = () => {
+    for (const page of pages) {
+      page.child.kill()
+      try {
+        rmSync(page.profile, { recursive: true, force: true })
+      } catch {}
+    }
+  }
+  process.once('exit', stopBrowsers)
+
   let connected = false
   let perPage = true
   let reportsLoad = false
@@ -731,6 +774,7 @@ async function checkInBrowser(
     }
   } finally {
     stopping = true
+    process.off('exit', stopBrowsers)
     await Promise.all(
       pages.map(async (page) => {
         page.child.kill()
@@ -1049,7 +1093,15 @@ function startDevServer(projectDir: string, webpack: boolean): ChildProcess {
       '127.0.0.1',
       ...(webpack ? ['--webpack'] : []),
     ],
-    { stdio: ['ignore', 'pipe', 'pipe'], env: process.env }
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      // The Turbopack default this process set for itself, next to
+      // `--webpack`, would be two bundlers to `next dev`.
+      env:
+        webpack && process.env.TURBOPACK === 'auto'
+          ? { ...process.env, TURBOPACK: undefined }
+          : process.env,
+    }
   )
 }
 

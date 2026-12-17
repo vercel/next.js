@@ -2,6 +2,7 @@
 
 import '../server/require-hook'
 
+import { existsSync } from 'fs'
 import os from 'os'
 import path from 'path'
 import {
@@ -678,9 +679,15 @@ program
   )
   .action((args: string[], options: NextCheckOptions) => {
     // `next check /a /b ./app-dir`: an argument that is not a path of the app
-    // is the directory of the application.
-    const routes = args.filter((arg) => arg.startsWith('/'))
-    const directory = args.find((arg) => !arg.startsWith('/'))
+    // is the directory of the application. An absolute directory starts with
+    // a slash too: it is the one that holds a project.
+    const directory = args.find(
+      (arg) =>
+        !arg.startsWith('/') || existsSync(path.join(arg, 'package.json'))
+    )
+    const routes = args.filter(
+      (arg) => arg !== directory && arg.startsWith('/')
+    )
     return import('../cli/next-check.js').then((mod) =>
       mod.nextCheck(options, routes, directory)
     )
