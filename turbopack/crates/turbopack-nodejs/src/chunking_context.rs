@@ -9,11 +9,11 @@ use turbo_tasks_hash::HashAlgorithm;
 use turbopack_core::{
     asset::{Asset, AssetContent},
     chunk::{
-        AssetSuffix, Chunk, ChunkGroupResult, ChunkItem, ChunkItemOrBatchWithAsyncModuleInfo,
-        ChunkItemWithAsyncModuleInfo, ChunkType, ChunkableModule, ChunkingConfig, ChunkingConfigs,
-        ChunkingContext, ContentHashing, EmitOption, EmitOptions, EntryChunkGroupResult,
-        EvaluatableAsset, SourceMapSourceType, UnusedReferences, UrlBehavior,
-        WorkerConfigurationOptions,
+        AssetSuffix, Chunk, ChunkGroupResult, ChunkGroupType, ChunkItem,
+        ChunkItemOrBatchWithAsyncModuleInfo, ChunkItemWithAsyncModuleInfo, ChunkType,
+        ChunkableModule, ChunkingConfig, ChunkingConfigs, ChunkingContext, ContentHashing,
+        EmitOption, EmitOptions, EntryChunkGroupResult, EvaluatableAsset, SourceMapSourceType,
+        UnusedReferences, UrlBehavior, WorkerConfigurationOptions,
         availability_info::AvailabilityInfo,
         chunk_group::{MakeChunkGroupResult, make_chunk_group},
         chunk_id_strategy::ModuleIdStrategy,
@@ -38,7 +38,11 @@ use turbopack_ecmascript_runtime::RuntimeType;
 
 use crate::ecmascript::node::{
     chunk::EcmascriptBuildNodeChunk,
-    entry::{chunk::EcmascriptBuildNodeEntryChunk, chunk_list::EcmascriptBuildNodeChunkList},
+    entry::{
+        chunk::EcmascriptBuildNodeEntryChunk, chunk_list::EcmascriptBuildNodeChunkList,
+        runtime::EcmascriptBuildNodeRuntimeChunk,
+    },
+    evaluated::chunk::EcmascriptBuildNodeEvaluatedChunk,
 };
 
 /// A builder for [`Vc<NodeJsChunkingContext>`].
@@ -727,15 +731,86 @@ impl ChunkingContext for NodeJsChunkingContext {
     }
 
     #[turbo_tasks::function]
-    fn evaluated_chunk_group(
-        self: Vc<Self>,
-        _ident: Vc<AssetIdent>,
-        _chunk_group: ChunkGroupKey,
-        _module_graph: Vc<ModuleGraph>,
+    async fn evaluated_chunk_group(
+        self: ResolvedVc<Self>,
+        ident: Vc<AssetIdent>,
+        chunk_group: ChunkGroupKey,
+        module_graph: ResolvedVc<ModuleGraph>,
         _extra_chunks: Vc<OutputAssets>,
-        _availability_info: AvailabilityInfo,
+        availability_info: AvailabilityInfo,
     ) -> Result<Vc<ChunkGroupResult>> {
-        bail!("the Node.js chunking context does not support evaluated chunk groups")
+        let span = tracing::info_span!(
+            "chunking",
+            name = display(ident.to_string().await?),
+            chunking_type = "evaluated",
+        );
+        async move {
+            let chunk_group = module_graph
+                .chunk_group_info()
+                .get_chunk_group(chunk_group)
+                .await?;
+            let MakeChunkGroupResult {
+                chunks,
+                references,
+                availability_info,
+                async_loader_availability,
+            } = make_chunk_group(
+                smallvec![chunk_group.clone()],
+                module_graph,
+                ResolvedVc::upcast(self),
+                availability_info,
+            )
+            .await?;
+
+            let chunks = chunks.await?;
+
+            let mut assets = chunks
+                .iter()
+                .map(|chunk| self.generate_chunk(*chunk))
+                .try_join()
+                .await?;
+            let other_assets = Vc::cell(assets.clone());
+
+            let entries = Vc::cell(
+                chunk_group
+                    .entries()
+                    .map(|m| {
+                        ResolvedVc::try_downcast::<Box<dyn EvaluatableAsset>>(m)
+                            .context("evaluated_chunk_group entries must be evaluatable assets")
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+            );
+
+            let include_async_module_runtime = *self.shared_runtime_chunk().await?
+                || *module_graph.has_async_modules().await?;
+            assets.push(ResolvedVc::upcast(
+                EcmascriptBuildNodeRuntimeChunk::new(
+                    *self,
+                    include_async_module_runtime,
+                    ChunkGroupType::Evaluated,
+                )
+                .to_resolved()
+                .await?,
+            ));
+
+            assets.push(ResolvedVc::upcast(
+                EcmascriptBuildNodeEvaluatedChunk::new(*self, ident, other_assets, entries)
+                .to_resolved()
+                .await?,
+            ));
+
+            Ok(ChunkGroupResult {
+                assets: ResolvedVc::cell(assets),
+                referenced_assets: OutputAssets::empty_resolved(),
+                references: ResolvedVc::cell(references),
+                availability_info,
+                chunk_group_bootstrap_params: None,
+                async_loader_availability: vec![async_loader_availability],
+            }
+            .cell())
+        }
+        .instrument(span)
+        .await
     }
 
     #[turbo_tasks::function]
