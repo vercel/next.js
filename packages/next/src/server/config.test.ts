@@ -578,6 +578,49 @@ describe('loadConfig', () => {
     })
   })
 
+  describe('turbopack module federation host configuration', () => {
+    const parse = (turbopackModuleFederation: Record<string, unknown>) =>
+      configSchema.safeParse({ experimental: { turbopackModuleFederation } })
+
+    it('accepts supported script and provider options', () => {
+      expect(
+        parse({
+          name: 'host',
+          remotes: [
+            'catalog@/remote.js',
+            { other: { external: ['other@/other.js'], shareScope: 'named' } },
+          ],
+          shared: [
+            'react',
+            { renderer: { import: 'react-dom', version: '19.0.0' } },
+          ],
+        }).success
+      ).toBe(true)
+      expect(parse({}).success).toBe(true)
+    })
+
+    it.each([
+      { filename: 'remoteEntry.js' },
+      { exposes: { './item': './item.js' } },
+      { shared: { react: { singleton: true } } },
+      { shared: { react: { strictVersion: true } } },
+      { shared: { react: { packageName: 'react' } } },
+      { shared: { react: { requiredVersion: '^19' } } },
+      { shared: { react: { version: false } } },
+    ])('rejects options this host cannot implement: %j', (config) => {
+      expect(parse(config).success).toBe(false)
+    })
+
+    it.each(['no-separator', 'catalog@', '@/remote.js'])(
+      'explains the malformed script remote %s',
+      (remote) => {
+        const result = parse({ remotes: { catalog: remote } })
+        expect(result.success).toBe(false)
+        expect(JSON.stringify(result.error?.issues)).toContain('globalName@url')
+      }
+    )
+  })
+
   describe('instrumentationInject', () => {
     it('defaults to an empty array, so modifyConfig can push to it', async () => {
       const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
