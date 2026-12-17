@@ -154,10 +154,7 @@ async function startMockRegistry(
   }
 }
 
-function cleanEnv(
-  registryUrl: string,
-  cacheRoot: string
-): Record<string, string> {
+function cleanEnv(registryUrl: string, cacheRoot: string): NodeJS.ProcessEnv {
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue
@@ -178,13 +175,13 @@ function cleanEnv(
   env.npm_config_audit = 'false'
   env.npm_config_fund = 'false'
   env.npm_config_update_notifier = 'false'
-  return env
+  return env as NodeJS.ProcessEnv
 }
 
 async function execPackageManager(
   pm: 'npm' | 'pnpm',
   args: string[],
-  options: { cwd: string; env: Record<string, string> }
+  options: { cwd: string; env: NodeJS.ProcessEnv }
 ) {
   const command = process.platform === 'win32' ? `${pm}.cmd` : pm
   return execFileAsync(command, args, {
@@ -311,7 +308,7 @@ describe('codemod upgrade eslint e2e', () => {
 
   async function runCodemodUpgrade(
     projectDir: string,
-    env: Record<string, string>,
+    env: NodeJS.ProcessEnv,
     extraArgs: string[] = []
   ) {
     await execFileAsync(
