@@ -12,7 +12,7 @@ import {
 } from 'fs'
 import { launchBrowser } from './next-check-browser'
 import { randomBytes } from 'node:crypto'
-import { spawn, type ChildProcess } from 'child_process'
+import { spawn, spawnSync, type ChildProcess } from 'child_process'
 import { NEXT_REQUEST_ID_HEADER } from '../client/components/app-router-headers'
 import type { DevValidationStatus } from '../server/mcp/tools/next-instance-error-state'
 import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
@@ -199,7 +199,7 @@ export async function nextCheck(
     started = child
     // An error or a signal ends the process without running the `finally`
     // below.
-    process.once('exit', () => child.kill())
+    process.once('exit', () => stopDevServer(child))
     devServerUrl = await waitForDevServer(projectDir, started)
   }
 
@@ -214,7 +214,7 @@ export async function nextCheck(
       (await projectConfig(projectDir)).basePath
     )
   } finally {
-    started?.kill()
+    if (started) stopDevServer(started)
   }
 
   if (options.json) {
@@ -279,8 +279,16 @@ async function checkRoutes(
       : basePath + pathname
   // The results that answered with a page, which a browser can load.
   const documents = new Set<RouteResult>()
-  const request = async (pathname: string, requestId?: string) => {
-    const url = new URL(withBasePath(pathname), devServerUrl)
+  const request = async (
+    pathname: string,
+    requestId?: string,
+    /** The path is a redirect's own destination: it has the base path. */
+    asGiven = false
+  ) => {
+    const url = new URL(
+      asGiven ? pathname : withBasePath(pathname),
+      devServerUrl
+    )
     // A path such as `//example.com` resolves to another host: only the dev
     // server is ever requested.
     if (url.origin !== devServerUrl.origin) return null
@@ -317,7 +325,9 @@ async function checkRoutes(
   // when the route is first requested, so ask for each one once.
   // A pattern is in the pathname: a query such as `?filter[tag]=a` is not one.
   const isPattern = (route: string) => pathnameOf(route).includes('[')
-  const dynamicRoutes = routes.filter(isPattern)
+  // A pattern is looked up as the route's own name, whatever final slash or
+  // query it was given with.
+  const dynamicRoutes = [...new Set(routes.filter(isPattern).map(pathnameOf))]
   // How each of those requests answered: a failure there is why a route has
   // no path to check, which is not the same as a route without static params.
   const discovery = new Map<string, number | undefined>()
@@ -361,7 +371,15 @@ async function checkRoutes(
   await inBatches(
     routes,
     async (route, index) => {
-      const pathname = isPattern(route) ? staticPaths.get(route) : route
+      const pattern = pathnameOf(route)
+      const staticPath = staticPaths.get(pattern)
+      const pathname = !isPattern(route)
+        ? route
+        : staticPath === undefined
+          ? undefined
+          : // The path stands in for the pattern: a query given with it stays.
+            staticPath +
+            (route.includes('?') ? route.slice(route.indexOf('?')) : '')
       if (pathname === undefined) {
         results[index] = {
           route,
@@ -369,8 +387,8 @@ async function checkRoutes(
           // Requested as its pattern, a healthy page can fail on a made-up
           // param, so this is said and not counted as the route's error.
           skipped:
-            (discovery.get(route) ?? 0) >= 500
-              ? `requesting it to find its generateStaticParams paths answered ${discovery.get(route)}, so there is no path to check. Pass a path: next check route /blog/hello`
+            (discovery.get(pattern) ?? 0) >= 500
+              ? `requesting it to find its generateStaticParams paths answered ${discovery.get(pattern)}, so there is no path to check. Pass a path: next check route /blog/hello`
               : 'no generateStaticParams. Pass a path: next check route /blog/hello',
           errors: [],
         }
@@ -389,7 +407,9 @@ async function checkRoutes(
           pathnameOf(to.pathname) === pathnameOf(withBasePath(pathname))
         ) {
           requested = (to.pathname.slice(basePath.length) || '/') + to.search
-          response = await request(requested, requestId)
+          // Requested as the server gave it: mapping it back through the
+          // base path would ask for the redirecting URL again.
+          response = await request(to.pathname + to.search, requestId, true)
         }
       }
       const result: RouteResult = {
@@ -1124,6 +1144,23 @@ function readFrom(file: string, offset: number): string {
   }
 }
 
+/**
+ * Stops the dev server the check started. `next dev` runs its server in a
+ * child of its own: on Windows killing the parent leaves that child running
+ * and holding the project's dev lock, so the whole tree is ended there.
+ */
+function stopDevServer(child: ChildProcess) {
+  if (process.platform === 'win32' && child.pid !== undefined) {
+    const { status } = spawnSync(
+      'taskkill',
+      ['/pid', String(child.pid), '/T', '/F'],
+      { stdio: 'ignore' }
+    )
+    if (status === 0) return
+  }
+  child.kill()
+}
+
 function startDevServer(projectDir: string, webpack: boolean): ChildProcess {
   // Port 0: any free port, so the check never collides with another server.
   // Loopback only: the server exists for this check, not for the network.
@@ -1176,7 +1213,7 @@ async function waitForDevServer(
     }
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
-  child.kill()
+  stopDevServer(child)
   return printAndExit(
     `next check could not start a dev server.\n\n${output.trim()}`
   )

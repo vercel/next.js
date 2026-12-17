@@ -477,6 +477,18 @@ describe('next check', () => {
     expect(result.code).toBe(0)
     expect(result.cliOutput).toMatch(/✓ \/streaming\?filter\[tag\]=a {2}200/)
 
+    // A pattern given with a final slash or a query is still that route.
+    const pattern = await next.runCommand([
+      'check',
+      'route',
+      '/blog/[slug]/?ref=home',
+      '--no-browser',
+    ])
+    expect(pattern.code).toBe(0)
+    expect(pattern.cliOutput).toMatch(
+      /✓ \/blog\/\[slug\]\/\?ref=home \(\/blog\/hello\?ref=home\) {2}200/
+    )
+
     const typo = await next.runCommand(['check', 'route', 'streaming'])
     expect(typo.code).toBe(1)
     expect(typo.cliOutput).toContain(
