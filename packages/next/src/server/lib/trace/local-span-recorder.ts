@@ -25,7 +25,7 @@ import { setRegisteredLocalSpanRecorder } from './local-span-recorder-registry'
 import type { OpenTelemetryReadableSpan } from './request-insights-otel'
 import { normalizeSpanStoreAttributes } from './span-attributes'
 import { api } from './otel-api'
-import { runSpanAsync, SpanLifecycle } from '../../../shared/lib/span-lifecycle'
+import { runSpanAsync, SpanRecording } from '../../../shared/lib/span-recording'
 import { getOrCreateGlobalAsyncLocalStorage } from '../../app-render/async-local-storage'
 import { getTimestamp, hrTimeToMilliseconds } from './utils'
 import { AppRenderSpan } from './constants'
@@ -269,7 +269,6 @@ function getLocalSpanAsyncStorage() {
 
 class LocalRecordingSpan implements Span {
   private name: string
-  private attributes: NonNullable<LocalSpanOptions['attributes']>
   private events: SpanStoreEvent[]
   private spanContextValue?: SpanContext
   private readonly identity: {
@@ -285,8 +284,10 @@ class LocalRecordingSpan implements Span {
   private deliver: ReturnType<typeof captureRequestSpanRecorder> | undefined
   private readonly startTime: number
   private status: SpanStatus | undefined
-  private exception: SpanStoreRecord['error']
-  private readonly lifecycle = new SpanLifecycle()
+  private readonly recording: SpanRecording<
+    AttributeValue | undefined,
+    NonNullable<SpanStoreRecord['error']>
+  >
 
   constructor({
     name,
@@ -315,7 +316,7 @@ class LocalRecordingSpan implements Span {
       spanId: delegateContext?.spanId ?? spanId ?? ++lastLocalSpanId,
     }
     this.name = name
-    this.attributes = { ...attributes }
+    this.recording = new SpanRecording(attributes)
     this.events = []
     this.delegateSpan = delegateSpan
     this.openTelemetrySpan = delegateSpan ?? publicParentSpan
@@ -326,7 +327,6 @@ class LocalRecordingSpan implements Span {
     this.parentSpanId = parentSpanId ?? parentIdentity?.spanId
     this.deliver = captureRequestSpanRecorder()
     this.startTime = getTimestamp(startTime)
-    this.exception = undefined
   }
 
   spanContext(): ReturnType<Span['spanContext']> {
@@ -359,23 +359,13 @@ class LocalRecordingSpan implements Span {
   }
 
   setAttribute(key: string, value: AttributeValue): this {
-    if (!this.lifecycle.isRecording()) {
-      return this
-    }
-
-    this.attributes[key] = value
+    if (!this.recording.setAttribute(key, value)) return this
     this.delegateSpan?.setAttribute(key, value)
     return this
   }
 
   setAttributes(attributes: Parameters<Span['setAttributes']>[0]): this {
-    if (!this.lifecycle.isRecording()) {
-      return this
-    }
-
-    for (const key of Object.keys(attributes)) {
-      if (attributes[key] !== undefined) this.attributes[key] = attributes[key]
-    }
+    if (!this.recording.setAttributes(attributes)) return this
     this.delegateSpan?.setAttributes(attributes)
     return this
   }
@@ -385,7 +375,7 @@ class LocalRecordingSpan implements Span {
     attributesOrStartTime?: Parameters<Span['addEvent']>[1],
     startTime?: Parameters<Span['addEvent']>[2]
   ): this {
-    if (!this.lifecycle.isRecording()) {
+    if (!this.recording.isRecording()) {
       return this
     }
 
@@ -405,7 +395,7 @@ class LocalRecordingSpan implements Span {
   }
 
   setStatus(status: Parameters<Span['setStatus']>[0]): this {
-    if (!this.lifecycle.isRecording()) {
+    if (!this.recording.isRecording()) {
       return this
     }
 
@@ -415,7 +405,7 @@ class LocalRecordingSpan implements Span {
   }
 
   updateName(name: string): this {
-    if (!this.lifecycle.isRecording()) {
+    if (!this.recording.isRecording()) {
       return this
     }
 
@@ -425,7 +415,7 @@ class LocalRecordingSpan implements Span {
   }
 
   end(endTime?: Parameters<Span['end']>[0]): void {
-    if (!this.lifecycle.finish()) return
+    if (!this.recording.finish()) return
     try {
       const end = epochNanoseconds(endTime)
       try {
@@ -447,21 +437,22 @@ class LocalRecordingSpan implements Span {
   }
 
   isRecording(): boolean {
-    return this.lifecycle.isRecording()
+    return this.recording.isRecording()
   }
 
   recordException(
     exception: Parameters<Span['recordException']>[0],
     time?: Parameters<Span['recordException']>[1]
   ): void {
-    if (!this.lifecycle.isRecording()) {
+    if (!this.recording.isRecording()) {
       return
     }
 
-    this.exception = getSpanStoreException(exception)
+    const recordedError = getSpanStoreException(exception)
+    this.recording.recordError(recordedError)
     const attributes = cleanSpanStoreAttributes({
-      'exception.type': this.exception?.type,
-      'exception.message': this.exception?.message,
+      'exception.type': recordedError?.type,
+      'exception.message': recordedError?.message,
     })
     this.events.push({
       name: 'exception',
@@ -474,7 +465,7 @@ class LocalRecordingSpan implements Span {
   private toSpanStoreRecord(end: bigint): SpanStoreRecord {
     const startTime = this.startTime
     const start = epochNanoseconds(startTime)
-    const attributes = normalizeSpanStoreAttributes(this.attributes)
+    const attributes = normalizeSpanStoreAttributes(this.recording.attributes)
     const recordAttributes = Object.keys(attributes).length
       ? attributes
       : undefined
@@ -505,19 +496,18 @@ class LocalRecordingSpan implements Span {
 
   private releaseReferences(): void {
     this.name = ''
-    this.attributes = {}
+    this.recording.release()
     this.delegateSpan = undefined
     this.events = []
     this.openTelemetrySpan = undefined
     this.links = undefined
     this.deliver = undefined
     this.status = undefined
-    this.exception = undefined
   }
 
   private getRecordError(): SpanStoreRecord['error'] {
     return (
-      this.exception ??
+      this.recording.error ??
       (this.status?.code === SPAN_STATUS_ERROR && this.status.message
         ? { message: this.status.message }
         : undefined)

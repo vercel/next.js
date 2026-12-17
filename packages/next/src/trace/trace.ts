@@ -1,8 +1,8 @@
 import {
   runSpan,
   runSpanAsync,
-  SpanLifecycle,
-} from '../shared/lib/span-lifecycle'
+  SpanRecording,
+} from '../shared/lib/span-recording'
 import { reporter } from './report'
 import type { SpanId, TraceEvent, TraceState } from './types'
 
@@ -31,10 +31,9 @@ export class Span {
   readonly name: string
   private readonly id: SpanId
   private readonly parentId?: SpanId
-  private readonly attrs: Attributes
   private readonly startTime: bigint
   private readonly wallStartTimeMs: number
-  private readonly lifecycle = new SpanLifecycle()
+  private readonly recording: SpanRecording<unknown, true>
 
   constructor({
     name,
@@ -53,13 +52,15 @@ export class Span {
     this.name = name
     this.id = ++count
     this.parentId = parentId ?? defaultParentSpanId
-    this.attrs = { ...attrs }
+    // Saved trace events keep a live reference to the tags after stop().
+    this.recording = new SpanRecording(attrs, true)
     this.startTime = startTime ?? process.hrtime.bigint()
     this.wallStartTimeMs = wallStartTimeMs ?? Date.now()
   }
 
   stop(stopTime?: bigint): void {
-    if (!this.lifecycle.finish()) return
+    if (!this.recording.finish()) return
+    if (this.recording.error) this.recording.setAttribute('failed', true)
 
     // The on-disk timestamp and duration are monotonic microseconds. The
     // independent wall-clock timestamp lets readers reconstruct actual time.
@@ -77,7 +78,7 @@ export class Span {
         timestamp: Number(this.startTime / NUM_OF_MICROSEC_IN_NANOSEC),
         duration: Number(duration),
         startTime: this.wallStartTimeMs,
-        tags: this.attrs,
+        tags: this.recording.attributes,
       }
       reporter.report(event)
       if (shouldSaveTraceEvents) savedTraceEvents.push(event)
@@ -116,18 +117,14 @@ export class Span {
   }
 
   setAttribute(key: string, value: unknown): this {
-    this.attrs[key] = value
+    this.recording.setAttribute(key, value)
     return this
-  }
-
-  private markFailed(): void {
-    if (this.lifecycle.isRecording()) this.attrs.failed = true
   }
 
   traceFn<T>(fn: (span: Span) => T): T {
     return runSpan(
       () => fn(this),
-      () => this.markFailed(),
+      () => this.recording.recordError(true),
       () => this.stop()
     )
   }
@@ -135,7 +132,7 @@ export class Span {
   traceAsyncFn<T>(fn: (span: Span) => T | Promise<T>): Promise<T> {
     return runSpanAsync(
       () => fn(this),
-      () => this.markFailed(),
+      () => this.recording.recordError(true),
       () => this.stop()
     )
   }

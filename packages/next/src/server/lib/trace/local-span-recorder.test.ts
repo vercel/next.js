@@ -52,14 +52,14 @@ describe('local recording span', () => {
   })
 
   it('records a snapshot exactly once when the span ends', () => {
+    const attributes = { 'next.phase': 'render' }
     const span = createLocalSpan({
       name: 'test.local-span',
       traceId: '0123456789abcdef0123456789abcdef',
       spanId: '0123456789abcdef',
-      attributes: {
-        'next.phase': 'render',
-      },
+      attributes,
     })
+    attributes['next.phase'] = 'mutated input'
 
     span.setAttribute('next.route', '/dashboard')
     expect(span.isRecording()).toBe(true)

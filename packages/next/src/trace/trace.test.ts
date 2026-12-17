@@ -165,13 +165,19 @@ describe('Trace', () => {
         expect(received === error).toBe(true)
 
         span.setAttribute('late', true)
+        span.stop()
         expect(getTraceEvents()).toMatchObject([
-          { name: 'failed-span', tags: { failed: true, late: true } },
+          {
+            name: 'failed-span',
+            tags: { failed: true, 'before-error': true, late: true },
+          },
         ])
         flushAllTraces()
-        expect(readSpans(join(tmpDir, 'trace'))).toMatchObject([
+        const serializedTraces = readSpans(join(tmpDir, 'trace'))
+        expect(serializedTraces).toMatchObject([
           { name: 'failed-span', tags: { failed: true, 'before-error': true } },
         ])
+        expect(serializedTraces[0].tags).not.toHaveProperty('late')
       }
     )
 
@@ -183,13 +189,15 @@ describe('Trace', () => {
       const root = trace('root-span', undefined, {
         'some-tag': 'some-value',
       })
-      root.traceChild('child-span').traceFn(() => null)
-      await root.traceChild('async-child-span').traceAsyncFn(async () => {
-        const delayedPromise = new Promise((resolve) => {
-          setTimeout(resolve, 100)
+      expect(root.traceChild('child-span').traceFn(() => null)).toBeNull()
+      await expect(
+        root.traceChild('async-child-span').traceAsyncFn(async () => {
+          const delayedPromise = new Promise<string>((resolve) => {
+            setTimeout(() => resolve('done'), 100)
+          })
+          return await delayedPromise
         })
-        await delayedPromise
-      })
+      ).resolves.toBe('done')
       root.stop()
       const traceEvents = getTraceEvents()
       expect(traceEvents.length).toEqual(3)
