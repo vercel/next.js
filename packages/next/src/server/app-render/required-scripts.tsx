@@ -49,7 +49,7 @@ export function getRequiredScripts(
 
   const scripts = files.map((file) => ({
     src: `${assetPrefix}/_next/` + file + qs,
-    integrity: SRIManifest ? SRIManifest[file] : undefined,
+    integrity: SRIManifest?.[file],
   }))
 
   // With the Turbopack bootstrap as data, every root main file is

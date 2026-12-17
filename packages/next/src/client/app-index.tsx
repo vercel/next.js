@@ -481,6 +481,7 @@ export async function hydrate(
   const reactEl = (
     <StrictModeIfEnabled>
       <>
+        {/* Turbopack runtime <script> slot */}
         {null}
         <HeadManagerContext.Provider value={{ appDir: true }}>
           <Root>
