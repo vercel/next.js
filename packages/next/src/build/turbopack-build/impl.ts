@@ -185,11 +185,13 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
       // the build (Turbopack builds don't run in generate mode). While writing
       // the output, remove everything else in the distDir (output of previous
       // builds, or files written while compiling), except for the retained
-      // entries and the `types` directory, which is managed when generating
-      // the route types. This finishes before any later build step reads the
-      // distDir, so they observe the same files as after a clean build.
+      // entries, the `types` directory, which is managed when generating the
+      // route types, and the `trace-build` file, which may already be open for
+      // writing the build trace (it's truncated when opened). This finishes
+      // before any later build step reads the distDir, so they observe the
+      // same files as after a clean build.
       removeStaleOutput: clearsDistDirAfterTurbopackBuild(config)
-        ? { keep: [...RETAINED_DIST_DIR_ENTRIES, 'types'] }
+        ? { keep: [...RETAINED_DIST_DIR_ENTRIES, 'types', 'trace-build'] }
         : undefined,
     })
     // Defer warnings so the caller can print them after static generation,

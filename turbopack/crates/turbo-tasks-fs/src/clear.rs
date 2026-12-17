@@ -4,6 +4,7 @@
 use std::{
     any::Any,
     collections::hash_map::Entry,
+    ffi::OsString,
     fs::FileType,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
@@ -252,19 +253,15 @@ async fn clear_entry(state: &ClearState<'_>, path: PathBuf, file_type: FileType)
     }
 }
 
-async fn read_dir(dir: &Path) -> io::Result<Vec<(String, FileType)>> {
+/// Lists the entries of `dir`. Names are kept as `OsString`, so entries whose name isn't valid
+/// Unicode are handled (and removed) like any other entry.
+async fn read_dir(dir: &Path) -> io::Result<Vec<(OsString, FileType)>> {
     retry_blocking(|| {
         let mut entries = Vec::new();
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
-            let name = entry.file_name().into_string().map_err(|name| {
-                io::Error::new(
-                    ErrorKind::InvalidData,
-                    format!("file name {name:?} is not valid unicode"),
-                )
-            })?;
             match entry.file_type() {
-                Ok(file_type) => entries.push((name, file_type)),
+                Ok(file_type) => entries.push((entry.file_name(), file_type)),
                 // The entry may have been removed concurrently.
                 Err(err) if err.kind() == ErrorKind::NotFound => {}
                 Err(err) => return Err(err),
@@ -532,6 +529,57 @@ mod tests {
                 .unwrap(),
             unchanged_mtime
         );
+    }
+
+    /// Entries whose names aren't valid Unicode are removed like any other entry. (macOS file
+    /// systems reject such names, and Windows file names can't be created from arbitrary bytes.)
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn removes_entries_with_non_unicode_names() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let root_path = scratch.path();
+        let out = root_path.join("out");
+        let invalid = OsStr::from_bytes(b"stale-\xff");
+        write_file(&out.join(invalid), "stale");
+        write_file(&out.join("server").join(invalid), "stale");
+        write_file(
+            &out.join(OsStr::from_bytes(b"stale-dir-\xfe"))
+                .join("nested.js"),
+            "stale",
+        );
+        write_file(&out.join("server/unchanged.js"), "unchanged");
+
+        let root = RcStr::from(root_path.to_str().unwrap());
+        let tt = new_turbo_tasks();
+        tt.run_once({
+            let out = out.clone();
+            async move {
+                read_strongly_consistent_and_apply_effects(
+                    write_outputs_with_clear_effect_operation(root, Vec::new(), false),
+                    |e| e,
+                )
+                .await?;
+                assert_eq!(
+                    list_out(&out),
+                    vec![
+                        "server/",
+                        "server/changed.js",
+                        "server/new.js",
+                        "server/unchanged.js",
+                        "static/",
+                        "static/chunks/",
+                        "static/chunks/a.js",
+                        "static/new-dir/",
+                        "static/new-dir/a.js",
+                    ]
+                );
+                anyhow::Ok(())
+            }
+        })
+        .await
+        .unwrap();
     }
 
     /// Conflicting effects fail before anything is applied, including the clear effect.

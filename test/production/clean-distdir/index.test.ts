@@ -3,15 +3,7 @@
 import fs from 'fs'
 import path from 'path'
 import { nextTestSetup } from 'e2e-utils'
-
-// Entries of the distDir that are kept across builds.
-const RETAINED_ENTRIES = new Set([
-  'cache',
-  'dev',
-  'diagnostics',
-  'lock',
-  'trace',
-])
+import { listDistDir as listDistDirIn } from '../clean-distdir.util'
 
 describe('Cleaning distDir', () => {
   const { next, isTurbopack } = nextTestSetup({
@@ -25,22 +17,8 @@ describe('Cleaning distDir', () => {
   })
 
   /** Lists all files (and empty directories) in the distDir, except retained entries. */
-  function listDistDir(dir = path.join(next.testDir, '.next'), prefix = '') {
-    const result: string[] = []
-    const entries = fs.readdirSync(dir, { withFileTypes: true })
-    if (prefix && entries.length === 0) {
-      result.push(`${prefix}/`)
-    }
-    for (const entry of entries) {
-      if (!prefix && RETAINED_ENTRIES.has(entry.name)) continue
-      const relative = prefix ? `${prefix}/${entry.name}` : entry.name
-      if (entry.isDirectory()) {
-        result.push(...listDistDir(path.join(dir, entry.name), relative))
-      } else {
-        result.push(relative)
-      }
-    }
-    return result.sort()
+  function listDistDir() {
+    return listDistDirIn(path.join(next.testDir, '.next'))
   }
 
   async function checkFileWrite(existsAfterBuild: boolean) {
