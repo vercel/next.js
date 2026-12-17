@@ -515,3 +515,25 @@ pub async fn get_workflow_vm_chunking_context(
 
     Ok(Vc::upcast(builder.build()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn node_builtin_roots_is_sorted_and_unique() {
+        for pair in NODE_BUILTIN_ROOTS.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "NODE_BUILTIN_ROOTS must remain strictly sorted for binary_search: {:?} >= {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert!(is_node_or_bun_builtin("fs"));
+        assert!(is_node_or_bun_builtin("fs/promises"));
+        assert!(is_node_or_bun_builtin("node:crypto"));
+        assert!(is_node_or_bun_builtin("bun:sqlite"));
+        assert!(!is_node_or_bun_builtin("workflow"));
+    }
+}

@@ -4753,6 +4753,10 @@ impl Endpoint for AppEndpoint {
         let this = self.await?;
         if matches!(this.ty, AppEndpointType::WorkflowFlow) {
             let next_config = this.app_project.project().next_config();
+            // In production builds (`!per_page_module_graph`), `graph` is
+            // `whole_app_module_graphs().base`, identical to the `Vc<ModuleGraph>` returned
+            // by `Project::workflow_discovery_base_graph()`, so `build_workflow_bundle` is
+            // memoized across both call sites with no duplicate work.
             let app_entry = self.app_workflow_flow_entry(graph, next_config).await?;
             let heuristics = next_config
                 .turbopack_chunking()

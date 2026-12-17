@@ -3,6 +3,7 @@ import path from 'node:path'
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
+// `experimental.workflows` is Turbopack-only (Webpack/Rspack throw at startup).
 const isTurbopack = Boolean(process.env.IS_TURBOPACK_TEST)
 
 ;(isTurbopack ? describe : describe.skip)(
@@ -81,6 +82,18 @@ const isTurbopack = Boolean(process.env.IS_TURBOPACK_TEST)
           },
         })
       })
+    })
+
+    it('returns 404 for unknown webhook tokens', async () => {
+      const unknownRes = await next.fetch(
+        '/.well-known/workflow/v1/webhook/nonexistent_token_e2e',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({}),
+        }
+      )
+      expect(unknownRes.status).toBe(404)
     })
 
     it('does not pollute app/.well-known on disk', () => {

@@ -301,6 +301,12 @@ async function startWatcher(
     serverFields.actualInstrumentationHookFile = `/${INSTRUMENTATION_HOOK_FILENAME}`
   }
 
+  if (nextConfig.experimental.workflows && !opts.turbo) {
+    throw new Error(
+      '`experimental.workflows` requires Turbopack and is not supported with Webpack or Rspack.'
+    )
+  }
+
   const hotReloader: NextJsHotReloaderInterface = opts.turbo
     ? await (async () => {
         const createHotReloaderTurbopack = (

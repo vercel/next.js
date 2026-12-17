@@ -2115,6 +2115,26 @@ impl Project {
             source_paths.insert(instrumentation_source.ident().await?.path.clone());
         }
 
+        // Also include raw Pages Router user files (pages/ & pages/api/) so a Pages API route
+        // or page calling `start(myWorkflow)` is discovered in dev just like in production.
+        let pages_structure = self.pages_project().pages_structure().await?;
+        if pages_structure.has_user_pages {
+            let mut dir_stack = Vec::new();
+            if let Some(pages_dir) = pages_structure.pages {
+                dir_stack.push(pages_dir);
+            }
+            if let Some(api_dir) = pages_structure.api {
+                dir_stack.push(api_dir);
+            }
+            while let Some(dir) = dir_stack.pop() {
+                let dir = dir.await?;
+                for item in &dir.items {
+                    source_paths.insert(item.file_path().owned().await?);
+                }
+                dir_stack.extend(dir.children.iter().copied());
+            }
+        }
+
         let mut sorted_paths: Vec<FileSystemPath> = source_paths.into_iter().collect();
         sorted_paths.sort_by(|a, b| a.path.cmp(&b.path));
 

@@ -558,6 +558,12 @@ function assignDefaultsAndValidate(
         '`experimental.workflows` does not support `output: "export"`'
       )
     }
+    const queueNamespace = process.env.WORKFLOW_QUEUE_NAMESPACE
+    if (queueNamespace && !/^[a-z][a-z0-9]*$/.test(queueNamespace)) {
+      throw new Error(
+        `Invalid WORKFLOW_QUEUE_NAMESPACE "${queueNamespace}": must be lowercase alphanumeric, starting with a letter`
+      )
+    }
     const rawRoutePrefix =
       typeof result.experimental.workflows === 'object'
         ? result.experimental.workflows.routePrefix

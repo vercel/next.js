@@ -1563,6 +1563,12 @@ export default async function build(
         require('../server/lib/install-code-frame') as typeof import('../server/lib/install-code-frame')
       installCodeFrameSupport()
 
+      if (config.experimental.workflows && bundler !== Bundler.Turbopack) {
+        throw new Error(
+          '`experimental.workflows` requires Turbopack and is not supported with Webpack or Rspack.'
+        )
+      }
+
       process.env.NEXT_DEPLOYMENT_ID = config.deploymentId || ''
       NextBuildContext.config = config
 
@@ -3409,10 +3415,7 @@ export default async function build(
             : ''
         const flowRoute = `${routePrefix}/.well-known/workflow/v1/flow`
         const queueNamespace = process.env.WORKFLOW_QUEUE_NAMESPACE
-        if (
-          queueNamespace !== undefined &&
-          !/^[a-z][a-z0-9]*$/.test(queueNamespace)
-        ) {
+        if (queueNamespace && !/^[a-z][a-z0-9]*$/.test(queueNamespace)) {
           throw new Error(
             `Invalid WORKFLOW_QUEUE_NAMESPACE "${queueNamespace}": must be lowercase alphanumeric, starting with a letter`
           )

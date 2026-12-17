@@ -113,15 +113,18 @@ async fn parse_module_workflow_manifest(
         return Ok(Vc::cell(None));
     };
 
-    // Fast path: skip Next.js framework internals and React core packages, which never
-    // contain `"use workflow"` / `"use step"` directives or `@workflow/serde` classes.
+    // Fast path: skip Next.js framework internals and React core packages inside `node_modules/`,
+    // which never contain `"use workflow"` / `"use step"` directives or `@workflow/serde` classes.
     let path = module.ident().await?.path.clone();
     let path_str = path.path.as_str();
-    if path_str.contains("/next/dist/")
-        || path_str.contains("/react-dom/")
-        || path_str.contains("/react/cjs/")
-        || path_str.contains("/scheduler/")
-        || path_str.contains(".next-internal/")
+    if path_str.contains(".next-internal/") {
+        return Ok(Vc::cell(None));
+    }
+    if let Some((_, after_nm)) = path_str.rsplit_once("node_modules/")
+        && (after_nm.starts_with("next/dist/")
+            || after_nm.starts_with("react-dom/")
+            || after_nm.starts_with("react/cjs/")
+            || after_nm.starts_with("scheduler/"))
     {
         return Ok(Vc::cell(None));
     }
@@ -527,6 +530,7 @@ pub async fn build_workflow_bundle(
     scanned_step.extend(step_files.iter().cloned());
     scanned_step.extend(serde_files.iter().cloned());
 
+    let mut converged = false;
     for _iteration in 0..8 {
         let mut any_progress = false;
 
@@ -613,8 +617,17 @@ pub async fn build_workflow_bundle(
         }
 
         if !any_progress {
+            converged = true;
             break;
         }
+    }
+
+    if !converged {
+        WorkflowFixpointIncompleteIssue {
+            file_path: project_path.clone(),
+        }
+        .resolved_cell()
+        .emit();
     }
 
     // 3. Emit the single-chunk Workflow VM bundle directly from the converged `final_vm` graph.
@@ -797,7 +810,12 @@ export const dynamic = 'force-dynamic';
 async function handler(request) {
   const url = new URL(request.url);
   const pathParts = url.pathname.split('/');
-  const token = decodeURIComponent(pathParts[pathParts.length - 1]);
+  let token;
+  try {
+    token = decodeURIComponent(pathParts[pathParts.length - 1]);
+  } catch {
+    return new Response('Invalid token', { status: 400 });
+  }
 
   if (!token) {
     return new Response('Missing token', { status: 400 });
@@ -829,7 +847,7 @@ export const OPTIONS = handler;
     Ok(Vc::upcast(source))
 }
 
-/// Emits `.next/diagnostics/workflows-manifest.json` from the discovered workflow manifest.
+    /// Emits `.next/diagnostics/workflows-manifest.json` from the discovered workflow manifest.
 #[turbo_tasks::function]
 pub async fn create_workflows_manifest_asset(
     node_root: FileSystemPath,
@@ -841,4 +859,38 @@ pub async fn create_workflows_manifest_asset(
         manifest_path,
         AssetContent::file(FileContent::Content(File::from(bundle.manifest_json.clone())).cell()),
     ))
+}
+
+#[turbo_tasks::value(shared)]
+struct WorkflowFixpointIncompleteIssue {
+    file_path: FileSystemPath,
+}
+
+#[async_trait::async_trait]
+#[turbo_tasks::value_impl]
+impl turbopack_core::issue::Issue for WorkflowFixpointIncompleteIssue {
+    async fn title(&self) -> Result<turbopack_core::issue::StyledString> {
+        Ok(turbopack_core::issue::StyledString::Text(rcstr!(
+            "Workflow discovery did not converge within the maximum iteration limit"
+        )))
+    }
+
+    async fn description(&self) -> Result<Option<turbopack_core::issue::StyledString>> {
+        Ok(Some(turbopack_core::issue::StyledString::Text(rcstr!(
+            "Step/Workflow dependency discovery exceeded 8 alternating fixpoint rounds. \
+             Some nested workflows or steps may not be registered."
+        ))))
+    }
+
+    fn severity(&self) -> turbopack_core::issue::IssueSeverity {
+        turbopack_core::issue::IssueSeverity::Error
+    }
+
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.file_path.clone())
+    }
+
+    fn stage(&self) -> turbopack_core::issue::IssueStage {
+        turbopack_core::issue::IssueStage::ProcessModule
+    }
 }
