@@ -8,7 +8,7 @@ import type { CompilerNameValues } from '../../shared/lib/constants'
 import formatWebpackMessages from '../../shared/lib/format-webpack-messages'
 import { teardownTraceSubscriber } from '../../build/swc'
 import { formatCompileTrigger } from '../../shared/lib/format-compile-trigger'
-import { flushAllTraces, trace, type Span } from '../../trace'
+import { trace, type Span } from '../../trace'
 
 const compilerNames = [
   COMPILER_NAMES.client,
@@ -85,7 +85,6 @@ export function watchCompilers(
       if (closed) return
       trigger = url = undefined
       stopCompileSpan()
-      flushAllTraces()
       teardownTraceSubscriber()
     })
     compiler.hooks.done.tap(`NextJsDone-${key}`, (stats: webpack.Stats) => {
@@ -124,7 +123,6 @@ export function watchCompilers(
       }
       if (building.size) {
         stopCompileSpan()
-        flushAllTraces()
         teardownTraceSubscriber()
       }
       building.clear()
@@ -158,7 +156,6 @@ export function watchCompilers(
     close() {
       closed = true
       stopCompileSpan()
-      flushAllTraces()
       teardownTraceSubscriber()
     },
   }

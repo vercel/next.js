@@ -67,7 +67,7 @@ import {
   clearModuleContext,
 } from '../lib/render-server'
 import { denormalizePagePath } from '../../shared/lib/page-path/denormalize-page-path'
-import { flushAllTraces, trace, type Span } from '../../trace'
+import { trace, type Span } from '../../trace'
 import { formatCompileTrigger } from '../../shared/lib/format-compile-trigger'
 import {
   AssetMapper,
@@ -572,7 +572,6 @@ export async function createHotReloaderTurbopack(
     compileTrackingClosed = true
     building.clear()
     stopCompileSpan()
-    flushAllTraces()
     teardownTraceSubscriber()
     setBundlerFindSourceMapImplementation(() => undefined)
     setBundlerFindSourceMapURLImplementation(() => null)
@@ -937,7 +936,6 @@ export async function createHotReloaderTurbopack(
       if (success) readyIds.add(id)
       if (building.size === 0) {
         stopCompileSpan()
-        flushAllTraces()
         teardownTraceSubscriber()
         hmrEventHappened = false
         consoleStore.setState(

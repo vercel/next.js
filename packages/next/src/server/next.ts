@@ -608,6 +608,13 @@ class NextCustomServer implements NextWrapperServer {
       this.init?.server.close(),
       this.cleanupListeners?.runAll(),
     ])
+
+    if (this.options.dev) {
+      // Custom servers own their shutdown and do not run startServer's cleanup.
+      const { flushAllTraces } =
+        require('../trace') as typeof import('../trace')
+      flushAllTraces()
+    }
   }
 }
 
