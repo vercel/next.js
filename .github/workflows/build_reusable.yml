@@ -468,8 +468,15 @@ jobs:
               log="$RUNNER_TEMP/native-build.log"
               native_build 2>&1 | tee "$log" || {
                 status=$?
-                # Keep the original diagnostics and don't retry normal source errors.
-                grep -Eqi 'internal compiler error|the compiler unexpectedly panicked|unstable fingerprints|failed to (load|read) (the )?(incremental|dependency graph)' "$log" || exit "$status"
+                # rustc can recover from a dep-graph warning. Only retry errors,
+                # not a warning followed by an unrelated source failure.
+                sed -E 's/\x1b\[[0-9;]*m//g' "$log" | grep -Ei \
+                  -e 'internal compiler error|the compiler unexpectedly panicked|unstable fingerprints' \
+                  -e 'failed to (load|read) (the )?(incremental|dependency graph)' \
+                  -e 'error: could not load dep-graph from|error: failed to (create|move) dependency graph' \
+                  -e 'error: incremental compilation: could not create session directory lock file' \
+                  -e 'error: could not create incremental compilation .*directory' \
+                  > /dev/null || exit "$status"
                 echo '::warning::Compiler failure with restored state; retrying once without incremental compilation'
                 echo "Native seed: compiler retry after ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"
                 export RUSTC_WRAPPER="$NATIVE_FALLBACK_WRAPPER"
