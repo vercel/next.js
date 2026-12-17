@@ -78,8 +78,7 @@ pub async fn split_traced_file_into_parts(path: FileSystemPath) -> Result<Vec<Ch
 pub async fn split_output_asset_into_parts(
     asset: Vc<Box<dyn OutputAsset>>,
 ) -> Result<Vec<ChunkPart>> {
-    let content = asset.content().await?;
-    let AssetContent::File(file_content) = &*content else {
+    let Some(file_content) = asset.content().await?.as_file_content() else {
         return Ok(vec![]);
     };
     let FileContent::Content(content) = &*file_content.await? else {

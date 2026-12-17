@@ -222,17 +222,17 @@ pub struct FileHashVersion {
 impl FileHashVersion {
     /// Computes a new [`Vc<FileHashVersion>`] from a path.
     pub async fn compute(asset_content: &AssetContent) -> Result<Vc<Self>> {
-        match asset_content {
-            AssetContent::File(file_vc) => {
-                let hash = file_vc
-                    .content_hash(no_hash_salt(), HashAlgorithm::Xxh3Hash128Base38)
-                    .owned()
-                    .await?
-                    .context("file not found")?;
-                Ok(Self::cell(FileHashVersion { hash }))
-            }
+        let file_vc = match asset_content {
+            AssetContent::File(file_vc) => **file_vc,
+            AssetContent::Composed(composed) => composed.content(),
             AssetContent::Redirect(..) => bail!("not a file"),
-        }
+        };
+        let hash = file_vc
+            .content_hash(no_hash_salt(), HashAlgorithm::Xxh3Hash128Base38)
+            .owned()
+            .await?
+            .context("file not found")?;
+        Ok(Self::cell(FileHashVersion { hash }))
     }
 }
 

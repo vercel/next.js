@@ -101,22 +101,17 @@ impl CellRope {
     /// This doesn't copy any bytes: the result shares the cells' buffers, and skipped ranges are
     /// left out with [`Rope::skip`]. If any cell fails to read (or a skipped range doesn't fit its
     /// cell), this fails too; a partial rope is never returned.
-    pub fn read(&self) -> impl IntoFuture<Output = Result<Rope>, IntoFuture: Send> + '_ {
-        self.read_segments(true)
-    }
-
-    /// Like [`CellRope::read`], but reads the cells without tracking a dependency on them.
     ///
-    /// Only for callers that don't need to be invalidated when the cells change, because they
-    /// already depend on the content another way: e.g. writing a [`ComposedFile`] compares the
-    /// bytes with a content hash computed by a tracked read, and retries on a mismatch.
-    pub fn read_untracked(&self) -> impl IntoFuture<Output = Result<Rope>, IntoFuture: Send> + '_ {
-        self.read_segments(false)
+    /// Readers that only need the bytes once, such as writing a [`ComposedFile`], go through
+    /// [`ComposedFile::content`] instead: a task of its own, so the cells are read in parallel with
+    /// other files' reads, and only a hash of the result is persisted.
+    pub fn read(&self) -> impl IntoFuture<Output = Result<Rope>, IntoFuture: Send> + '_ {
+        self.read_segments()
     }
 
     /// Reads the segments in order, appending each to the result as it is read. Nested ropes are
     /// walked with an explicit stack instead of recursion.
-    async fn read_segments(&self, tracked: bool) -> Result<Rope> {
+    async fn read_segments(&self) -> Result<Rope> {
         let mut builder = RopeBuilder::default();
         let mut next = 0;
         // Nested ropes being read, each with the index of its next segment.
@@ -138,38 +133,16 @@ impl CellRope {
             };
             match segment {
                 CellRopeSegment::Inline(inline) => builder.concat(&inline),
-                CellRopeSegment::Cell(cell) => {
-                    let cell = if tracked {
-                        cell.await?
-                    } else {
-                        // INVALIDATION: only `read_untracked` gets here. Its callers check the
-                        // bytes against a hash they track elsewhere, see `read_untracked`.
-                        cell.untracked().await?
-                    };
-                    builder.concat(&cell);
-                }
+                CellRopeSegment::Cell(cell) => builder.concat(&*cell.await?),
                 CellRopeSegment::Skippable { cell, skip } => {
-                    let cell = if tracked {
-                        cell.await?
-                    } else {
-                        // INVALIDATION: only `read_untracked` gets here, see `Cell` above.
-                        cell.untracked().await?
-                    };
+                    let cell = cell.await?;
                     if skip {
                         builder.concat(&cell.skipped()?);
                     } else {
                         builder.concat(cell.rope());
                     }
                 }
-                CellRopeSegment::Nested(rope) => {
-                    let rope = if tracked {
-                        rope.await?
-                    } else {
-                        // INVALIDATION: only `read_untracked` gets here, see `Cell` above.
-                        rope.untracked().await?
-                    };
-                    nested.push((rope, 0));
-                }
+                CellRopeSegment::Nested(rope) => nested.push((rope.await?, 0)),
             }
         }
         Ok(builder.build())
@@ -383,20 +356,6 @@ mod tests {
         Ok(Vc::cell(rope.await?.read().await?.to_str()?.into()))
     }
 
-    #[turbo_tasks::function(operation, root)]
-    async fn read_untracked_operation(rope: ResolvedVc<CellRope>) -> Result<Vc<RcStr>> {
-        // INVALIDATION: the test reads the bytes without depending on the rope or its cells on
-        // purpose, to exercise the untracked read path.
-        Ok(Vc::cell(
-            rope.untracked()
-                .await?
-                .read_untracked()
-                .await?
-                .to_str()?
-                .into(),
-        ))
-    }
-
     #[turbo_tasks::function]
     async fn item(switch: ResolvedVc<Switch>, text: RcStr) -> Result<Vc<Rope>> {
         if *switch.await?.fail.get() {
@@ -476,20 +435,14 @@ mod tests {
         builder.build_cell()
     }
 
-    /// The composition of [`compose_skippable_operation`] for `input`, read tracked and
-    /// untracked (checking they agree), with the rope itself.
+    /// The composition of [`compose_skippable_operation`] for `input`, read, with the rope itself.
     async fn read_skippable(input: ResolvedVc<SkippableInput>) -> Result<(CellRope, RcStr)> {
-        let (rope_cell, rope, tracked) = read_skippable_tracked(input).await?;
-        let untracked = read_untracked_operation(rope_cell)
-            .read_strongly_consistent()
-            .await?;
-        assert_eq!(tracked, *untracked);
-        Ok((rope, tracked))
+        let (_, rope, bytes) = read_skippable_with_cell(input).await?;
+        Ok((rope, bytes))
     }
 
-    /// Like [`read_skippable`], with a tracked read only (and the rope's cell). An untracked read
-    /// isn't invalidated when the cell changes, so it can't be compared after an update.
-    async fn read_skippable_tracked(
+    /// Like [`read_skippable`], also returning the rope's cell.
+    async fn read_skippable_with_cell(
         input: ResolvedVc<SkippableInput>,
     ) -> Result<(ResolvedVc<CellRope>, CellRope, RcStr)> {
         let cell = skippable_operation(input)
@@ -564,7 +517,7 @@ mod tests {
                     .value
                     .set(("123456".into(), Some((0, 2))));
 
-                let (_, updated, text) = read_skippable_tracked(input).await?;
+                let (_, updated, text) = read_skippable_with_cell(input).await?;
                 assert_eq!(text.as_str(), "a123456|3456d");
                 assert_eq!(updated, rope, "the composition doesn't change");
                 anyhow::Ok(())
