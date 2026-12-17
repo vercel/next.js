@@ -283,9 +283,17 @@ export async function createPagesMapping({
         return
       }
 
+      // Exact convention basenames only: a compound extension like
+      // `fixture.page.go` is a configured page extension, not a native file.
+      const goBase = pagePath.slice(
+        Math.max(pagePath.lastIndexOf('/'), pagePath.lastIndexOf('\\')) + 1
+      )
       let pageKey = getPageFromPath(
         pagePath,
-        pagesType === PAGE_TYPES.APP && pagePath.endsWith('route.go')
+        pagesType === PAGE_TYPES.APP &&
+          (goBase === 'route.go' ||
+            goBase === 'layout.go' ||
+            goBase === 'page.go')
           ? ['go']
           : pageExtensions
       )

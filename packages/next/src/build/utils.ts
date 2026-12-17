@@ -1676,6 +1676,75 @@ export async function copyTracedFiles(
         Log.warn(`Failed to copy traced files for ${pageFile}`, err)
       })
     }
+
+    if (serverConfig.experimental.goRoutes) {
+      // A root layout.go worker is not referenced by any page's JS trace:
+      // the renderer reads its descriptor by path at request time. Copy the
+      // descriptor (and its trace file) explicitly, and its executable via
+      // the descriptor's trace, mirroring native route descriptors above.
+      const layoutDescriptor = path.join(
+        distDir,
+        'server',
+        'go-layout.native.json'
+      )
+      const hasLayoutDescriptor = await fs
+        .stat(layoutDescriptor)
+        .then(() => true)
+        .catch(() => false)
+      if (hasLayoutDescriptor) {
+        for (const file of [
+          'server/go-layout.native.json',
+          'server/go-layout.native.json.nft.json',
+        ]) {
+          const outputFile = path.join(
+            outputPath,
+            path.relative(tracingRoot, distDir),
+            file
+          )
+          await fs.mkdir(path.dirname(outputFile), { recursive: true })
+          await fs.copyFile(path.join(distDir, file), outputFile)
+        }
+        await handleTraceFiles(`${layoutDescriptor}.nft.json`)
+      }
+
+      // Per-page page.go workers: descriptors live under `server/app/`
+      // (children, parallel slots, and intercepted pages alike) and are
+      // read by path at request time, so scan for every emitted
+      // `*.native.json` descriptor and copy it with its executable trace.
+      // Deriving names from page keys would miss slot/intercept variants.
+      const nativeDescriptorFiles: string[] = []
+      const walkNativeDescriptors = async (directory: string) => {
+        const entries = await fs
+          .readdir(directory, { withFileTypes: true })
+          .catch(() => [])
+        for (const entry of entries) {
+          const fullPath = path.join(directory, entry.name)
+          if (entry.isDirectory()) {
+            await walkNativeDescriptors(fullPath)
+          } else if (entry.name.endsWith('.native.json')) {
+            nativeDescriptorFiles.push(path.relative(distDir, fullPath))
+          }
+        }
+      }
+      await walkNativeDescriptors(path.join(distDir, 'server', 'app'))
+      for (const file of nativeDescriptorFiles) {
+        const normalizedFile = file.split(path.sep).join('/')
+        const descriptor = path.join(distDir, file)
+        for (const candidate of [
+          normalizedFile,
+          `${normalizedFile}.nft.json`,
+        ]) {
+          const outputFile = path.join(
+            outputPath,
+            path.relative(tracingRoot, distDir),
+            candidate
+          )
+          await fs.mkdir(path.dirname(outputFile), { recursive: true })
+          await fs.copyFile(path.join(distDir, candidate), outputFile)
+        }
+        await handleTraceFiles(`${descriptor}.nft.json`)
+      }
+    }
   }
 
   if (hasInstrumentationHook) {

@@ -9,7 +9,7 @@ import {
 import { createPagesMapping } from 'next/dist/build/route-discovery'
 import { getPossibleMiddlewareFilenames } from 'next/dist/build/utils'
 import { PAGE_TYPES } from 'next/dist/lib/page-types'
-import { join } from 'path'
+import { join, sep } from 'path'
 import { normalizePathSep } from 'next/dist/shared/lib/page-path/normalize-path-sep'
 const {
   findPagePathData,
@@ -25,15 +25,22 @@ describe('native route discovery', () => {
       expect(matcher.isAppRouterPage(path)).toBe(true)
       expect(matcher.isAppRouterRoute(path)).toBe(true)
     }
-    for (const path of [
-      '/app/page.go',
-      '/app/layout.go',
-      '/app/helper.go',
-      '/app/proxy.go',
-    ]) {
+    for (const path of ['/app/layout.go', '/app/helper.go', '/app/proxy.go']) {
       expect(matcher.isAppRouterPage(path)).toBe(false)
     }
+    // page.go is a (dynamic, SSR-only) page rendered by a Go worker.
+    expect(matcher.isAppRouterPage('/app/page.go')).toBe(true)
+    expect(matcher.isAppRouterPage('/app/nested/page.go')).toBe(true)
+    expect(matcher.isPageFile('/app' + sep + 'page.go')).toBe(true)
     expect(matcher.isPageFile('/pages/api/route.go')).toBe(false)
+    // layout.go is a layout (not a page): tracked for watching/layout
+    // discovery, rendered by the Go worker at request time.
+    expect(matcher.isAppLayoutPage('/app/layout.go')).toBe(true)
+    expect(matcher.isAppLayoutPage('/app/page.go')).toBe(false)
+    expect(matcher.isPageFile('/app' + sep + 'layout.go')).toBe(true)
+    // Nested layout.go is not a convention file (root layout only).
+    expect(matcher.isAppLayoutPage('/app/foo/layout.go')).toBe(false)
+    expect(matcher.isPageFile('/app/foo' + sep + 'layout.go')).toBe(false)
   })
   it('maps grouped Go routes without changing page extensions', async () => {
     const mapped = await createPagesMapping({
@@ -60,6 +67,17 @@ describe('native route discovery', () => {
           pageType: PAGE_TYPES.APP,
         })
       ).rejects.toThrow('requires Turbopack')
+      for (const pageFilePath of ['/app/page.go', '/app/layout.go']) {
+        await expect(
+          getAppPageStaticInfo({
+            pageFilePath,
+            nextConfig: { experimental: { goRoutes: true } },
+            isDev: true,
+            page: '/route',
+            pageType: PAGE_TYPES.APP,
+          })
+        ).rejects.toThrow('requires Turbopack')
+      }
       process.env.TURBOPACK = '1'
       await expect(
         getAppPageStaticInfo({
@@ -73,6 +91,21 @@ describe('native route discovery', () => {
         type: PAGE_TYPES.APP,
         config: { dynamic: 'force-dynamic' },
       })
+      // page.go/layout.go share the Turbopack-only, force-dynamic treatment.
+      for (const pageFilePath of ['/app/page.go', '/app/layout.go']) {
+        await expect(
+          getAppPageStaticInfo({
+            pageFilePath,
+            nextConfig: { experimental: { goRoutes: true } },
+            isDev: true,
+            page: '/route',
+            pageType: PAGE_TYPES.APP,
+          })
+        ).resolves.toMatchObject({
+          type: PAGE_TYPES.APP,
+          config: { dynamic: 'force-dynamic' },
+        })
+      }
     } finally {
       if (saved === undefined) delete process.env.TURBOPACK
       else process.env.TURBOPACK = saved

@@ -523,7 +523,9 @@ export function generateValidatorFile(
 
   // Generate validations for different route types
   const appPageValidations = generateValidations(
-    Array.from(routesManifest.appPagePaths).sort(),
+    Array.from(routesManifest.appPagePaths)
+      .filter((filePath) => !filePath.endsWith('page.go'))
+      .sort(),
     'AppPageConfig',
     routesManifest.filePathToRoute
   )
@@ -774,7 +776,9 @@ export function generateValidatorFileStrict(
 
   // Generate validations for different route types
   const appPageValidations = generateValidations(
-    Array.from(routesManifest.appPagePaths).sort(),
+    Array.from(routesManifest.appPagePaths)
+      .filter((filePath) => !filePath.endsWith('page.go'))
+      .sort(),
     'AppPageConfig',
     routesManifest.filePathToRoute
   )

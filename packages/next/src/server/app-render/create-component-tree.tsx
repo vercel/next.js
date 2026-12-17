@@ -21,8 +21,13 @@ import {
 } from '../../lib/client-and-server-references'
 import { getLayoutOrPageModule } from '../lib/app-dir-module'
 import type { LoaderTree } from '../lib/app-dir-module'
+import type {
+  GoLayoutNode,
+  GoLayoutResponse,
+} from '../lib/native-layout.external'
 import { interopDefault } from './interop-default'
 import { parseLoaderTree } from '../../shared/lib/router/utils/parse-loader-tree'
+import { normalizeAppPath } from '../../shared/lib/router/utils/app-paths'
 import type { AppRenderContext, GetDynamicParamFromSegment } from './app-render'
 import { createComponentStylesAndScripts } from './create-component-styles-and-scripts'
 import { getLayerAssets } from './get-layer-assets'
@@ -138,6 +143,7 @@ async function createComponentTreeInternal(
     MetadataOutlet,
     isPrerendering,
     hintTree,
+    parallelRouteKey: slotKey,
   }: {
     loaderTree: LoaderTree
     parentParams: Params
@@ -153,6 +159,7 @@ async function createComponentTreeInternal(
     MetadataOutlet: ComponentType<{ tree: LoaderTree }> | null
     isPrerendering: boolean
     hintTree: PrefetchHints | null
+    parallelRouteKey?: string
   },
   isRoot: boolean,
   workUnitStore: WorkUnitStore
@@ -163,6 +170,7 @@ async function createComponentTreeInternal(
     componentMod: {
       createElement,
       Fragment,
+      Suspense,
       SegmentViewNode,
       HTTPAccessFallbackBoundary,
       LayoutRouter,
@@ -246,7 +254,23 @@ async function createComponentTreeInternal(
     : []
 
   const isLayout = typeof layout !== 'undefined'
+  // A root `layout.go` arrives in the loader tree as a stub module (see
+  // `base_loader_tree.rs`); its tuple path is the detection signal. The Go
+  // worker renders the segment instead of the stub component.
+  const isGoLayout =
+    isLayout &&
+    // Only the root layout may be Go; discovery enforces this, and the
+    // guard keeps a stray nested layout.go from reaching the worker.
+    !rootLayoutIncluded &&
+    typeof layout?.[1] === 'string' &&
+    (layout[1] as string).endsWith('.go')
   const isPage = typeof page !== 'undefined'
+  // A `page.go` arrives like `layout.go`: as a stub module whose tuple path
+  // ends in `.go`. The Go worker renders the page segment per request.
+  const isGoPage =
+    isPage &&
+    typeof page?.[1] === 'string' &&
+    (page[1] as string).endsWith('.go')
   const { mod: layoutOrPageMod, modType } = await getTracer().trace(
     NextNodeServerSpan.getLayoutOrPageModule,
     {
@@ -629,6 +653,10 @@ async function createComponentTreeInternal(
                   : null,
               isPrerendering,
               hintTree: childHintTree,
+              // Slot subtrees nest a `children` key above their `__PAGE__`
+              // node; only a named slot replaces the inherited one.
+              parallelRouteKey:
+                parallelRouteKey === 'children' ? slotKey : parallelRouteKey,
             },
             false,
             workUnitStore
@@ -827,7 +855,53 @@ async function createComponentTreeInternal(
 
     // Assign searchParams to props if this is a page
     let pageElement: React.ReactNode
-    if (isClientComponent) {
+    if (isGoPage) {
+      if (process.env.NEXT_RUNTIME === 'edge') {
+        throw new InvariantError(
+          'page.go is not supported in the Edge Runtime; use page.tsx'
+        )
+      }
+      const { renderGoPage } =
+        require('../lib/native-layout.external') as typeof import('../lib/native-layout.external')
+      const response: GoLayoutResponse = await renderGoPage(
+        ctx.renderOpts.distDir ?? `${dir}/.next`,
+        !!process.env.__NEXT_DEV_SERVER,
+        goPageDescriptorEntry(pagePath, page?.[1], slotKey),
+        {
+          method: ctx.requestMethod ?? 'GET',
+          url: `${ctx.url.pathname}${ctx.url.search ?? ''}`,
+          headers: collectGoRequestHeaders(workUnitStore),
+          params: goValues(currentParams, true),
+          searchParams: goValues(ctx.query),
+          slots: [],
+        },
+        'renderSignal' in workUnitStore ? workUnitStore.renderSignal : undefined
+      )
+      applyGoCookies(response, workUnitStore)
+      if (response.redirect) {
+        const status = response.redirect.status ?? 307
+        pageElement = createElement(ThrowGoLayoutControlFlow, {
+          digest: `NEXT_REDIRECT;replace;${response.redirect.url};${status};`,
+          message: `Redirect (${status}): ${response.redirect.url}`,
+          key: cacheNodeKey,
+        })
+      } else if (response.notFound) {
+        pageElement = createElement(ThrowGoLayoutControlFlow, {
+          digest: 'NEXT_HTTP_ERROR_FALLBACK;404',
+          message: 'NEXT_HTTP_ERROR_FALLBACK;404',
+          key: cacheNodeKey,
+        })
+      } else {
+        pageElement = convertGoLayoutNode(
+          response.node!,
+          {},
+          createElement,
+          Fragment,
+          Suspense,
+          response.deferred
+        )
+      }
+    } else if (isClientComponent) {
       if (cacheComponents) {
         // Params are omitted when Cache Components is enabled
         pageElement = createElement(ClientPageRoot, {
@@ -1038,6 +1112,106 @@ async function createComponentTreeInternal(
           },
           layerAssets,
           clientSegment
+        )
+      }
+    } else if (isGoLayout) {
+      // `layout.go` renders through a Go worker; the JSON node tree it
+      // returns becomes ordinary React elements (slots substituted with
+      // the parallel-route elements above) so Flight, SSR and hydration
+      // flow through the standard pipeline unchanged.
+      if (process.env.NEXT_RUNTIME === 'edge') {
+        throw new InvariantError(
+          'layout.go is not supported in the Edge Runtime; use layout.tsx'
+        )
+      }
+      const { renderGoLayout } =
+        require('../lib/native-layout.external') as typeof import('../lib/native-layout.external')
+      const headers = collectGoRequestHeaders(workUnitStore)
+      const response: GoLayoutResponse = await renderGoLayout(
+        ctx.renderOpts.distDir ?? `${dir}/.next`,
+        !!process.env.__NEXT_DEV_SERVER,
+        {
+          method: ctx.requestMethod ?? 'GET',
+          url: `${ctx.url.pathname}${ctx.url.search ?? ''}`,
+          headers,
+          params: goValues(currentParams, true),
+          searchParams: goValues(ctx.query),
+          slots: Object.keys(parallelRouteProps),
+        },
+        'renderSignal' in workUnitStore ? workUnitStore.renderSignal : undefined
+      )
+      applyGoCookies(response, workUnitStore)
+      // Redirect/notFound are deferred into a component Flight renders:
+      // throwing during tree construction bypasses the Flight error
+      // handling that turns a server component's redirect()/notFound()
+      // into a response.
+      let controlFlowElement: React.ReactNode | undefined
+      if (response.redirect) {
+        const status = response.redirect.status ?? 307
+        controlFlowElement = createElement(ThrowGoLayoutControlFlow, {
+          digest: `NEXT_REDIRECT;replace;${response.redirect.url};${status};`,
+          message: `Redirect (${status}): ${response.redirect.url}`,
+          key: cacheNodeKey,
+        })
+      } else if (response.notFound) {
+        controlFlowElement = createElement(ThrowGoLayoutControlFlow, {
+          digest: 'NEXT_HTTP_ERROR_FALLBACK;404',
+          message: 'NEXT_HTTP_ERROR_FALLBACK;404',
+          key: cacheNodeKey,
+        })
+      }
+      const node = response.node!
+      let goElement: React.ReactNode
+      if (controlFlowElement) {
+        goElement = controlFlowElement
+      } else {
+        if (rootLayoutAtThisLevel) {
+          ensureGoLayoutHead(node)
+        }
+        goElement = convertGoLayoutNode(
+          node,
+          parallelRouteProps,
+          createElement,
+          Fragment,
+          Suspense,
+          response.deferred
+        )
+      }
+      if (
+        !controlFlowElement &&
+        isRootLayoutWithChildrenSlotAndAtLeastOneMoreSlot
+      ) {
+        segmentNode = createElement(
+          HTTPAccessFallbackBoundary,
+          {
+            key: cacheNodeKey,
+            notFound: notFoundElement
+              ? createElement(
+                  Fragment,
+                  null,
+                  layerAssets,
+                  convertGoLayoutNode(
+                    node,
+                    { ...parallelRouteProps, children: notFoundElement },
+                    createElement,
+                    Fragment,
+                    Suspense,
+                    response.deferred
+                  )
+                )
+              : undefined,
+          },
+          layerAssets,
+          goElement
+        )
+      } else {
+        segmentNode = createElement(
+          Fragment,
+          {
+            key: cacheNodeKey,
+          },
+          layerAssets,
+          goElement
         )
       }
     } else {
@@ -1284,6 +1458,367 @@ async function createBoundaryConventionElement({
       : element
 
   return [wrappedElement, pagePath] as const
+}
+
+type GoCreateElement = (
+  type: any,
+  props: any,
+  ...children: any[]
+) => React.ReactNode
+
+/**
+ * Collects request headers for a Go worker call. Null-prototype map: a
+ * header or param literally named `constructor`/`toString` must not resolve
+ * through the prototype. Prerenders have no request headers to send.
+ */
+function collectGoRequestHeaders(
+  workUnitStore: WorkUnitStore
+): Record<string, string[]> {
+  const headers: Record<string, string[]> = Object.create(null)
+  switch (workUnitStore.type) {
+    case 'request':
+      workUnitStore.headers.forEach((value, name) => {
+        ;(headers[name] ??= []).push(value)
+      })
+      break
+    case 'prerender':
+    case 'prerender-runtime':
+    case 'prerender-legacy':
+    case 'cache':
+    case 'private-cache':
+    case 'prerender-client':
+    case 'validation-client':
+    case 'unstable-cache':
+    case 'build-time-generator':
+      break
+    default:
+      workUnitStore satisfies never
+  }
+  return headers
+}
+
+function goValues(
+  record: Record<string, unknown>,
+  decode = false
+): Record<string, string[]> {
+  const out: Record<string, string[]> = Object.create(null)
+  for (const [key, value] of Object.entries(record)) {
+    out[key] = (Array.isArray(value) ? value : [value]).map((entry) => {
+      const stringValue = String(entry)
+      if (!decode) return stringValue
+      // Route params arrive percent-encoded in segment keys; TSX pages
+      // receive them decoded, so Go workers get the same values.
+      try {
+        return decodeURIComponent(stringValue)
+      } catch {
+        return stringValue
+      }
+    })
+  }
+  return out
+}
+
+/** Applies cookies a Go layout/page set to the request store, if any. */
+function applyGoCookies(
+  response: GoLayoutResponse,
+  workUnitStore: WorkUnitStore
+): void {
+  if (!response.setCookies) return
+  switch (workUnitStore.type) {
+    case 'request':
+      {
+        // The cookie store keys by name; dedupe identical (name, path,
+        // domain) entries keeping the last, so repeats don't collapse
+        // unrelated distinct cookies silently beyond store semantics.
+        // (Conflicting same-name/different-path cookies are rejected by the
+        // Go handler before they reach here.)
+        const byKey = new Map<string, (typeof response.setCookies)[number]>()
+        for (const cookie of response.setCookies) {
+          byKey.set(
+            `${cookie.name}\n${cookie.path ?? ''}\n${cookie.domain ?? ''}`,
+            cookie
+          )
+        }
+        for (const cookie of byKey.values()) {
+          workUnitStore.mutableCookies.set({
+            name: cookie.name,
+            value: cookie.value,
+            ...(cookie.path ? { path: cookie.path } : null),
+            ...(cookie.domain ? { domain: cookie.domain } : null),
+            ...(cookie.maxAge !== undefined ? { maxAge: cookie.maxAge } : null),
+            ...(cookie.expires !== undefined
+              ? { expires: new Date(cookie.expires * 1000) }
+              : null),
+            ...(cookie.httpOnly ? { httpOnly: true } : null),
+            ...(cookie.secure ? { secure: true } : null),
+            ...(cookie.sameSite
+              ? {
+                  sameSite: cookie.sameSite.toLowerCase() as
+                    | 'lax'
+                    | 'strict'
+                    | 'none',
+                }
+              : null),
+          })
+        }
+      }
+      break
+    case 'prerender':
+    case 'prerender-runtime':
+    case 'prerender-legacy':
+    case 'cache':
+    case 'private-cache':
+    case 'prerender-client':
+    case 'validation-client':
+    case 'unstable-cache':
+    case 'build-time-generator':
+      break
+    default:
+      workUnitStore satisfies never
+  }
+}
+
+/**
+ * Descriptor entry for a `page.go`, mirroring Rust's
+ * `go_page_descriptor_base`: `app<route>[.<slot>].native.json`. The route
+ * comes from the normalized page path with intercept markers (`(.)photo`)
+ * stripped; the slot comes from the rendered parallel slot, falling back
+ * to the `@<slot>` directory in the page's source path (intercepted pages
+ * render through a slot subtree whose key does not survive to the page
+ * segment in every tree shape).
+ */
+function goPageDescriptorEntry(
+  pagePath: string,
+  pageFilePath: string | undefined,
+  slotKey: string | undefined
+): string {
+  const route =
+    normalizeAppPath(pagePath)
+      .split('/')
+      .map((segment) => segment.replace(/^\(.*?\)/, ''))
+      .join('/') || '/'
+  let slot = slotKey && slotKey !== 'children' ? slotKey : undefined
+  if (!slot && pageFilePath) {
+    slot = pageFilePath.match(/[\\/]@([^\\/]+)[\\/]/)?.[1]
+  }
+  if (!slot) {
+    return `app${route}.native.json`
+  }
+  // Slot descriptors carry an FNV-1a suffix of the encoded selection key
+  // (`route#slot`, `encodeURIComponent` per part) so a literal route
+  // segment like `foo.modal` can never collide with the `@modal` slot of
+  // `/foo`. Mirrors `go_page_descriptor_base`/`go_page_selection_key`.
+  const selectionKey = `${encodeURIComponent(route)}#${encodeURIComponent(slot)}`
+  let hash = BigInt('14695981039346656037')
+  for (const byte of new TextEncoder().encode(selectionKey)) {
+    hash ^= BigInt(byte)
+    hash = (hash * BigInt('1099511628211')) & BigInt('0xffffffffffffffff')
+  }
+  return `app${route}.s${hash.toString(16).padStart(16, '0')}.native.json`
+}
+
+/**
+ * Server component that throws a Go layout control-flow signal (redirect /
+ * not-found digest) when Flight renders it, so the request follows the same
+ * handling as `redirect()` / `notFound()` thrown from a TSX layout.
+ */
+function ThrowGoLayoutControlFlow(props: {
+  digest: string
+  message: string
+}): never {
+  const error = new Error(props.message) as Error & { digest: string }
+  error.digest = props.digest
+  throw error
+}
+
+/**
+ * Converts a `layout.go` JSON node tree into React elements. Slot nodes are
+ * replaced with the already-created parallel-route elements, so the Go tree
+ * composes with Flight/SSR exactly like a TSX layout returning host elements
+ * around `{children}`.
+ */
+function convertGoLayoutNode(
+  node: GoLayoutNode,
+  slots: { [key: string]: React.ReactNode },
+  createElement: GoCreateElement,
+  Fragment: ComponentType<any>,
+  Suspense: ComponentType<any>,
+  deferred?: Map<number, Promise<GoLayoutNode>>
+): React.ReactNode {
+  switch (node.t) {
+    case 'text':
+      return node.text
+    case 'slot':
+      return slots[node.name] ?? null
+    case 'deferred': {
+      const promise = deferred?.get(node.id)
+      if (!promise) return null
+      // Async server component: Flight streams the shell with the fallback
+      // first and swaps this subtree in when the Go worker frame arrives.
+      const DeferredGoNode = async () =>
+        convertGoLayoutNode(
+          await promise,
+          slots,
+          createElement,
+          Fragment,
+          Suspense,
+          deferred
+        )
+      return createElement(
+        Suspense,
+        { fallback: null },
+        createElement(DeferredGoNode, null)
+      )
+    }
+    case 'fragment':
+      return createElement(
+        Fragment,
+        null,
+        ...(node.children ?? []).map((child) =>
+          convertGoLayoutNode(
+            child,
+            slots,
+            createElement,
+            Fragment,
+            Suspense,
+            deferred
+          )
+        )
+      )
+    case 'element': {
+      const props: Record<string, unknown> = {}
+      for (const [name, value] of node.attrs ?? []) {
+        // Go authors write HTML attribute names; React DOM wants props.
+        // `style` in particular must be an object, not a CSS string.
+        if (name === 'class') {
+          props.className = value
+        } else if (name === 'for') {
+          props.htmlFor = value
+        } else if (name === 'style' && typeof value === 'string') {
+          props.style = parseStyleString(value)
+        } else {
+          props[name] = value
+        }
+      }
+      return createElement(
+        node.tag,
+        props,
+        ...(node.children ?? []).map((child) =>
+          convertGoLayoutNode(
+            child,
+            slots,
+            createElement,
+            Fragment,
+            Suspense,
+            deferred
+          )
+        )
+      )
+    }
+  }
+}
+
+/**
+ * Parses a CSS declaration string (`"color:red; margin-top: 1px"`) into the
+ * style object React DOM requires. Custom properties (`--x`) keep their
+ * name; vendor prefixes camel-case (`-webkit-line-clamp` → `WebkitLineClamp`,
+ * `-ms-transform` → `msTransform`). Declarations without a colon are skipped.
+ */
+/**
+ * Splits a CSS declaration list on top-level semicolons only — semicolons
+ * inside quoted strings (`--label:'a;b'`) or parentheses
+ * (`url(data:image/png;base64,...)`) stay part of their declaration.
+ */
+function splitCssDeclarations(css: string): string[] {
+  const declarations: string[] = []
+  let depth = 0
+  let quote: string | null = null
+  let start = 0
+  for (let i = 0; i < css.length; i++) {
+    const char = css[i]
+    if (!quote && char === '\\') {
+      // Escaped character outside quotes (e.g. `\;` in a custom property):
+      // never a delimiter.
+      i++
+      continue
+    }
+    if (quote) {
+      if (char === '\\') {
+        i++
+      } else if (char === quote) {
+        quote = null
+      }
+      continue
+    }
+    if (char === '"' || char === "'") {
+      quote = char
+    } else if (char === '(') {
+      depth++
+    } else if (char === ')') {
+      depth = Math.max(0, depth - 1)
+    } else if (char === ';' && depth === 0) {
+      declarations.push(css.slice(start, i))
+      start = i + 1
+    }
+  }
+  declarations.push(css.slice(start))
+  return declarations
+}
+
+function parseStyleString(css: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const declaration of splitCssDeclarations(css)) {
+    const separator = declaration.indexOf(':')
+    if (separator < 0) continue
+    const property = declaration.slice(0, separator).trim()
+    const value = declaration.slice(separator + 1).trim()
+    if (!property || !value) continue
+    let key: string
+    if (property.startsWith('--')) {
+      key = property
+    } else if (property.startsWith('-ms-')) {
+      key =
+        'ms' +
+        property
+          .slice(4)
+          .replace(/-([a-z])/g, (_, char: string) => char.toUpperCase())
+          .replace(/^./, (char) => char.toUpperCase())
+    } else if (property.startsWith('-')) {
+      key = property
+        .slice(1)
+        .replace(/-([a-z])/g, (_, char: string) => char.toUpperCase())
+        .replace(/^./, (char) => char.toUpperCase())
+    } else {
+      key = property.replace(/-([a-z])/g, (_, char: string) =>
+        char.toUpperCase()
+      )
+    }
+    out[key] = value
+  }
+  return out
+}
+
+/**
+ * React DOM hoists metadata and Next.js injects required scripts into
+ * `<head>`. A TSX root layout that omits `<head>` still hydrates because
+ * React creates it; do the same for a Go root `<html>` so server-inserted
+ * HTML has somewhere to go.
+ */
+function ensureGoLayoutHead(node: GoLayoutNode): void {
+  if (node.t !== 'element' || node.tag !== 'html') return
+  node.children ??= []
+  if (
+    !node.children.some(
+      (child) => child.t === 'element' && child.tag === 'head'
+    )
+  ) {
+    node.children.unshift({
+      t: 'element',
+      tag: 'head',
+      attrs: [],
+      children: [],
+    })
+  }
 }
 
 function createTransportNode(

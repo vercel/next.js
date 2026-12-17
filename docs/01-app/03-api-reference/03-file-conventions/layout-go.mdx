@@ -1,0 +1,84 @@
+---
+title: layout.go
+description: API reference for building an experimental Go root layout with the layout.go file convention.
+version: experimental
+---
+
+> **Good to know:** `layout.go` is experimental and currently supports the **root layout only** (`app/layout.go` or `src/app/layout.go`). It requires `experimental.goRoutes` and Turbopack. Nested `layout.go` files, the Edge Runtime, and adapter deployments are not supported. With `output: "export"`, the layout prerenders at build time (no request headers or cookies) — unlike `route.go`/`proxy.go`, which remain incompatible with static export.
+
+`layout.go` defines the root [layout](/docs/app/api-reference/file-conventions/layout) in Go. Next.js compiles it to a worker executable; on each request the worker returns a node tree, and Next.js renders it as the document shell around your React pages, nested layouts, and Client Components — with normal server rendering and hydration.
+
+```go filename="app/layout.go" highlight={9}
+package layout
+
+import (
+	"nextjs.org/go/layout"
+)
+
+func Layout(ctx *layout.Context, props layout.Props) layout.Node {
+	return layout.Html(layout.Attrs{layout.A("lang", "en")},
+		layout.Head(layout.Attrs{},
+			layout.Title(layout.Attrs{}, layout.Text("My App")),
+		),
+		layout.Body(layout.Attrs{},
+			layout.Div(layout.Attrs{layout.A("class", "shell")}, props.Children),
+		),
+	)
+}
+```
+
+> **Good to know:** To import `nextjs.org/go/layout`, your project needs a Go module (`go mod init example.com/app`). `next dev` and `next build` add the `nextjs.org/go` requirement and a local replacement pointing at the SDK in your installed `next` package, the same way they do for [`route.go`](/docs/app/api-reference/file-conventions/route-go) and [`proxy.go`](/docs/app/api-reference/file-conventions/proxy-go).
+
+## Setup
+
+Enable the experiment in your Next.js configuration:
+
+```ts filename="next.config.ts" switcher
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  experimental: { goRoutes: true },
+}
+
+export default nextConfig
+```
+
+Install Go 1.24 or newer on `PATH`, or set `TURBOPACK_GO` to its executable path. `layout.go` must declare `func Layout(*layout.Context, layout.Props) layout.Node`, must not use `package main` (Next.js generates the program entrypoint), and cannot coexist with a `layout.tsx`/`layout.ts` root layout.
+
+A Go root layout always renders dynamically: pages under it are rendered per request, which is how the layout reads request headers and cookies.
+
+## Reference
+
+### `Layout(ctx, props)`
+
+Both arguments are required. `props.Children` is the slot node for the wrapped React segment tree — place it where the page content should render. Parallel route slots are available as `props.Slots["modal"]` (a `layout.Slot("modal")` node), `props.Params` holds route params (catch-all params are slices, like `ParamValues` in `route.go`; use `layout.Param(props, "slug")` for the joined form), and `props.SearchParams` is a `url.Values`.
+
+The returned tree is built with the SDK's typed builders (`layout.Html`, `layout.Body`, `layout.Div`, …), `layout.El(tag, attrs, children...)`, `layout.Text("…")` for literal text, and `layout.Fragment(...)`. Attributes are `layout.A("class", "shell")` and `layout.BoolA("hidden")`. The root layout should render `<html>` and `<body>`; if `<head>` is omitted, Next.js inserts an empty one so metadata and built-in scripts have a mount point.
+
+### `ctx`
+
+`ctx.Request` is the incoming `*http.Request` (method, URL, headers, cookies — after Next.js proxy processing). Helpers:
+
+| Method | Behavior |
+| --- | --- |
+| `ctx.Header(name)` | First value of a request header, or `""`. |
+| `ctx.Cookie(name)` | The named request cookie, delegating to `http.Request.Cookie`. |
+| `ctx.SetCookie(cookie)` | Records a cookie for Next.js to set on the response. `Path`, `Domain`, `MaxAge`, `Expires`, `HttpOnly`, `Secure`, and `SameSite` are preserved; set `MaxAge` (seconds) or `Expires` to give the cookie a lifetime. |
+| `ctx.Redirect(url)` | Aborts the layout with a `307` redirect to `url`. Does not return. |
+| `ctx.NotFound()` | Aborts the layout with a 404 (`notFound()` semantics). Does not return. |
+
+### Streaming with `layout.Defer`
+
+Wrap slow subtrees in `layout.Defer(func() layout.Node { … })`: the shell streams to the browser first (with a `null` fallback where the deferred subtree will land), and the deferred result streams in when ready. Deferred functions run on worker goroutines after `Layout` returns and may not retain mutable request state; nested deferred nodes are an error, and cookies must be set in `Layout` itself, not inside a deferred function. Redirect/not-found panics inside a deferred function behave like `ctx.Redirect`/`ctx.NotFound`.
+
+The shell itself waits for the Go response before the first byte is sent. That is deliberate: it keeps redirect, not-found, and error status codes correct, which early flushing under `Suspense` would turn into `200` responses with the error encoded in the Flight payload (verified experimentally).
+
+### Children from React
+
+`props.Children` and each `props.Slots[name]` are rendered by Node.js from your `.tsx` segments and substituted into the Go tree wherever the slot node appears. Client Components inside those segments hydrate normally.
+
+## Limitations
+
+- Root layout only; nested `layout.go` files are ignored.
+- Turbopack and `experimental.goRoutes: true` are required; the Edge Runtime and adapter deployments are not supported.
+- During a static prerender (including `output: "export"`) the layout runs without request headers or cookies; because Go root layouts make pages dynamic, request-dependent shells are rendered per request in practice.

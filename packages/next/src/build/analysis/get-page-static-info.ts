@@ -662,6 +662,41 @@ export async function getAppPageStaticInfo({
       hadUnsupportedValue: false,
     }
   }
+  if (/(?:^|[\\/])page\.go$/.test(pageFilePath)) {
+    if (!process.env.TURBOPACK)
+      throw new Error('page.go requires Turbopack; remove --webpack')
+    // A Go page renders per request through a Go worker (SSR only), except
+    // under static export, where it prerenders at build time like any page.
+    return {
+      type: PAGE_TYPES.APP,
+      config:
+        nextConfig.output === 'export'
+          ? undefined
+          : { dynamic: 'force-dynamic' },
+      runtime: undefined,
+      preferredRegion: undefined,
+      maxDuration: undefined,
+      hadUnsupportedValue: false,
+    }
+  }
+  if (/(?:^|[\\/])layout\.go$/.test(pageFilePath)) {
+    if (!process.env.TURBOPACK)
+      throw new Error('layout.go requires Turbopack; remove --webpack')
+    // A Go root layout renders per-request through a Go worker (it can read
+    // headers/cookies), so pages under it are dynamic, like route.go —
+    // except under static export, where it prerenders at build time.
+    return {
+      type: PAGE_TYPES.APP,
+      config:
+        nextConfig.output === 'export'
+          ? undefined
+          : { dynamic: 'force-dynamic' },
+      runtime: undefined,
+      preferredRegion: undefined,
+      maxDuration: undefined,
+      hadUnsupportedValue: false,
+    }
+  }
   const content = tryToReadFile(pageFilePath, !isDev)
   if (!content || !PARSE_PATTERN.test(content)) {
     return {

@@ -336,12 +336,13 @@ pub async fn find_app_dir(project_path: FileSystemPath) -> Result<Vc<OptionAppDi
 async fn get_directory_tree(
     dir: FileSystemPath,
     page_extensions: Vc<Vec<RcStr>>,
+    is_root: bool,
 ) -> Result<Vc<DirectoryTree>> {
     let span = tracing::info_span!(
         "read app directory tree",
         name = display(dir.to_string_ref().await?)
     );
-    get_directory_tree_internal(dir, page_extensions)
+    get_directory_tree_internal(dir, page_extensions, is_root)
         .instrument(span)
         .await
 }
@@ -349,6 +350,7 @@ async fn get_directory_tree(
 async fn get_directory_tree_internal(
     dir: FileSystemPath,
     page_extensions: Vc<Vec<RcStr>>,
+    is_root: bool,
 ) -> Result<Vc<DirectoryTree>> {
     // DETERMINISM: Entries are sorted by full name below before selecting modules and metadata.
     let DirectoryContent::Entries(entries) = &*dir.read_dir().await? else {
@@ -385,12 +387,52 @@ async fn get_directory_tree_internal(
                 if basename.ends_with(".d.ts") {
                     continue;
                 }
+                if basename == "layout.go" && !is_root {
+                    // Warn instead of silently ignoring: the user likely
+                    // expects this nested layout to render.
+                    DirectoryTreeIssue {
+                        app_dir: dir.clone(),
+                        severity: IssueSeverity::Warning,
+                        message: StyledString::Text(format!("{} is ignored: only the root layout can be a layout.go. Use a .tsx layout for nested segments, or move this layout to the app root.", file.path).into()).resolved_cell(),
+                    }.resolved_cell().emit();
+                    continue;
+                }
                 if let Some((stem, ext)) = basename.split_once('.')
-                    && (page_extensions_value.iter().any(|e| e == ext) || basename == "route.go")
+                    // Only the root layout may be a Go module in v1. Nested
+                    // layout.go files are ignored even when `go` is a
+                    // configured page extension, like other non-convention
+                    // .go files.
+                    && !(basename == "layout.go" && !is_root)
+                    && (page_extensions_value.iter().any(|e| e == ext)
+                        || basename == "route.go"
+                        || basename == "page.go"
+                        || (is_root && basename == "layout.go"))
                 {
                     match stem {
-                        "page" => modules.page = Some(file.clone()),
-                        "layout" => modules.layout = Some(file.clone()),
+                        "page" => {
+                            if let Some(existing) = &modules.page
+                                && (ext == "go" || existing.path.ends_with(".go"))
+                            {
+                                DirectoryTreeIssue {
+                                    app_dir: dir.clone(),
+                                    severity: IssueSeverity::Error,
+                                    message: StyledString::Text(format!("Conflicting App Router pages: {} and {}", existing.path, file.path).into()).resolved_cell(),
+                                }.resolved_cell().emit();
+                            }
+                            modules.page = Some(file.clone());
+                        },
+                        "layout" => {
+                            if let Some(existing) = &modules.layout
+                                && (ext == "go" || existing.path.ends_with(".go"))
+                            {
+                                DirectoryTreeIssue {
+                                    app_dir: dir.clone(),
+                                    severity: IssueSeverity::Error,
+                                    message: StyledString::Text(format!("Conflicting App Router layouts: {} and {}", existing.path, file.path).into()).resolved_cell(),
+                                }.resolved_cell().emit();
+                            }
+                            modules.layout = Some(file.clone());
+                        },
                         "error" => modules.error = Some(file.clone()),
                         "global-error" => modules.global_error = Some(file.clone()),
                         "global-not-found" => modules.global_not_found = Some(file.clone()),
@@ -476,7 +518,7 @@ async fn get_directory_tree_internal(
             DirectoryEntry::Directory(dir)
                 // appDir ignores paths starting with an underscore
                 if !basename.starts_with('_') => {
-                    let result = get_directory_tree(dir.clone(), page_extensions)
+                    let result = get_directory_tree(dir.clone(), page_extensions, false)
                         .to_resolved()
                         .await?;
                     subdirectories.insert(basename.clone(), result);
@@ -989,7 +1031,7 @@ pub fn get_entrypoints(
 ) -> Vc<Entrypoints> {
     directory_tree_to_entrypoints(
         app_dir.clone(),
-        get_directory_tree(app_dir.clone(), page_extensions),
+        get_directory_tree(app_dir.clone(), page_extensions, true),
         get_global_metadata(app_dir, page_extensions),
         is_global_not_found_enabled,
         explicit_parallel_route_children,

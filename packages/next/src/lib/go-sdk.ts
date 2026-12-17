@@ -149,6 +149,10 @@ async function scanProject(
       (entry) =>
         entry.isFile() &&
         ((entry.name === 'route.go' && isInside(appDir, current)) ||
+          (entry.name === 'page.go' && isInside(appDir, current)) ||
+          // Only the root layout is served; nested layout.go files are
+          // ignored by discovery and must not trigger SDK setup warnings.
+          (entry.name === 'layout.go' && current === appDir) ||
           (entry.name === 'proxy.go' &&
             (current === dir || current === srcDir)))
     )

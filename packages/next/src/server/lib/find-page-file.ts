@@ -95,6 +95,18 @@ export function createValidFileMatcher(
 ) {
   const isNativeRoute = (filePath: string) =>
     /(?:^|[\\/])route\.go$/.test(filePath)
+  const isNativePage = (filePath: string) =>
+    /(?:^|[\\/])page\.go$/.test(filePath)
+  // Only the root layout may be Go (see app_structure.rs): a nested
+  // layout.go is not a convention file for TypeScript discovery either.
+  const isNativeLayout = (filePath: string) => {
+    if (!/(?:^|[\\/])layout\.go$/.test(filePath)) return false
+    if (!appDirPath) return false
+    const prefixes = [appDirPath + sep, appDirPath + (sep === '/' ? '\\' : '/')]
+    if (!prefixes.some((prefix) => filePath.startsWith(prefix))) return false
+    const rest = filePath.slice(appDirPath.length + 1)
+    return !rest.includes('/') && !rest.includes('\\')
+  }
   // Helper to create extension regex pattern
   const extPattern = `(?:${pageExtensions
     .map((extension) => escapeStringRegexp(extension))
@@ -148,6 +160,7 @@ export function createValidFileMatcher(
   function isAppRouterPage(filePath: string) {
     return (
       isNativeRoute(filePath) ||
+      isNativePage(filePath) ||
       leafOnlyPageFileRegex.test(filePath) ||
       isMetadataFile(filePath)
     )
@@ -159,6 +172,12 @@ export function createValidFileMatcher(
   }
 
   function isAppLayoutPage(filePath: string) {
+    // A `layout.go` is a layout only at the app root (see isNativeLayout);
+    // with `go` in pageExtensions the generic pattern would otherwise
+    // accept nested files Rust ignores.
+    if (/(?:^|[\\/])layout\.go$/.test(filePath)) {
+      return isNativeLayout(filePath)
+    }
     return leafOnlyLayoutFileRegex.test(filePath)
   }
 
@@ -170,7 +189,9 @@ export function createValidFileMatcher(
     return (
       (appDirPath &&
         filePath.startsWith(appDirPath + sep) &&
-        isNativeRoute(filePath)) ||
+        (isNativeRoute(filePath) ||
+          isNativePage(filePath) ||
+          isNativeLayout(filePath))) ||
       validExtensionFileRegex.test(filePath) ||
       isMetadataFile(filePath)
     )

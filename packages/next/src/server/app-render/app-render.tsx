@@ -428,6 +428,8 @@ export type AppRenderContext = {
   isPossibleServerAction: boolean
   couldBeIntercepted: boolean
   requestTimestamp: number
+  /** The incoming HTTP method, when this render serves a request. */
+  requestMethod?: string
   appUsingSizeAdjustment: boolean
   flightRouterState?: FlightRouterState
   requestId: string
@@ -2549,7 +2551,8 @@ async function prepareAppPageRender(
   generateRequestId: GenerateRequestId,
   missingPrefetchHintPolicy: MissingPrefetchHintPolicy,
   renderCapabilities: AppRenderCapabilities,
-  devResponseLifecycle: DevResponseLifecycle | null
+  devResponseLifecycle: DevResponseLifecycle | null,
+  requestMethod?: string
 ): Promise<PreparedAppPageRender> {
   const isNotFoundPath = pagePath === '/404'
   if (isNotFoundPath) {
@@ -2678,6 +2681,7 @@ async function prepareAppPageRender(
     couldBeIntercepted:
       !!process.env.__NEXT_DEV_SERVER || routeMatch.couldBeIntercepted,
     requestTimestamp,
+    requestMethod,
     appUsingSizeAdjustment,
     flightRouterState,
     requestId,
@@ -3199,7 +3203,8 @@ async function renderToHTMLOrFlightImpl(
       isPossiblyPartialResponse: false,
       supportsPerSegmentPrefetching: renderOpts.cacheComponents,
     },
-    devResponseLifecycle
+    devResponseLifecycle,
+    req.method
   )
   return renderAppPage(
     req,

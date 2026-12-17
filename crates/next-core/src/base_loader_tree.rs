@@ -1,15 +1,39 @@
 use anyhow::Result;
-use turbo_rcstr::RcStr;
+use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{FxIndexMap, ResolvedVc, ValueToStringRef, Vc};
-use turbo_tasks_fs::FileSystemPath;
+use turbo_tasks_fs::{File, FileContent, FileSystemPath};
 use turbopack::{ModuleAssetContext, transition::Transition};
 use turbopack_core::{
+    asset::AssetContent,
     file_source::FileSource,
+    ident::AssetIdent,
     module::Module,
     reference_type::{EcmaScriptModulesReferenceSubType, ReferenceType},
     source::Source,
+    virtual_source::VirtualSource,
 };
 use turbopack_ecmascript::{magic_identifier, utils::StringifyJs};
+
+/// The shared stub module for a Go layout/page. Normally the stub carries
+/// `dynamic = 'force-dynamic'` so segment config derived from the compiled
+/// module (build-time prerender registration) matches the TS static-info
+/// treatment: a Go segment renders per request, never into a headerless
+/// static shell. Static exports drop the dynamic export so the Go tree
+/// prerenders at build time instead.
+#[turbo_tasks::function]
+fn go_layout_stub_source(
+    ident: ResolvedVc<AssetIdent>,
+    force_dynamic: bool,
+) -> Result<Vc<Box<dyn Source>>> {
+    let code = if force_dynamic {
+        "export const dynamic = 'force-dynamic';\nexport default function GoLayoutStub() { return \
+         null; }\n"
+    } else {
+        "export default function GoLayoutStub() { return null; }\n"
+    };
+    let content = AssetContent::file(FileContent::Content(File::from(code)).cell());
+    Ok(Vc::upcast(VirtualSource::new_with_ident(*ident, content)))
+}
 
 pub struct BaseLoaderTreeBuilder {
     pub inner_assets: FxIndexMap<RcStr, ResolvedVc<Box<dyn Module>>>,
@@ -17,6 +41,7 @@ pub struct BaseLoaderTreeBuilder {
     pub imports: Vec<(u32, RcStr)>,
     pub module_asset_context: ResolvedVc<ModuleAssetContext>,
     pub server_component_transition: ResolvedVc<Box<dyn Transition>>,
+    pub go_stub_force_dynamic: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +88,7 @@ impl BaseLoaderTreeBuilder {
             imports: Vec::new(),
             module_asset_context,
             server_component_transition,
+            go_stub_force_dynamic: true,
         }
     }
 
@@ -118,10 +144,27 @@ impl BaseLoaderTreeBuilder {
 
         self.create_module_getter_declaration(position, &identifier, &format!("MODULE_{i}"));
 
-        let module = self
-            .process_source(Vc::upcast(FileSource::new(path.clone())))
-            .to_resolved()
-            .await?;
+        let module = if path.path.ends_with(".go") {
+            // A Go layout is executed by a Go worker, never parsed as JS. The
+            // loader tree only needs a module whose default export exists; the
+            // renderer detects the `.go` path in the tuple and renders through
+            // the Go layout boundary instead of this component.
+            let ident = AssetIdent::from_path(path.clone())
+                .with_modifier(rcstr!("next-go-layout"))
+                .rename_as("*.tsx")
+                .into_vc()
+                .to_resolved()
+                .await?;
+            // Memoized by ident: every endpoint's loader tree must share one
+            // stub module, or the whole-app graph sees duplicate idents for
+            // distinct VirtualSource cells.
+            let source = go_layout_stub_source(*ident, self.go_stub_force_dynamic);
+            self.process_source(source).to_resolved().await?
+        } else {
+            self.process_source(Vc::upcast(FileSource::new(path.clone())))
+                .to_resolved()
+                .await?
+        };
 
         self.inner_assets
             .insert(format!("MODULE_{i}").into(), module);
