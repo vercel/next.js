@@ -1036,7 +1036,12 @@ async function callTool<T>(
     }),
   }).catch((error) =>
     printAndExit(
-      `Could not reach the dev server at ${devServerUrl.origin}: ${error.message}`
+      `Could not reach the dev server at ${devServerUrl.origin}: ${error.message}` +
+        // Node does not trust the self-signed certificate of
+        // `next dev --experimental-https`.
+        (devServerUrl.protocol === 'https:'
+          ? '\nThe dev server uses HTTPS, and next check cannot verify a self-signed certificate. Run next dev without --experimental-https for the check.'
+          : '')
     )
   )
   const text = await response.text()
