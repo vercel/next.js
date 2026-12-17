@@ -2796,7 +2796,10 @@ async fn resolve_relative_request(
         if let PatternMatch::Directory(matched_pattern, path) = m {
             // Undo `AddedFragment` / `AddedExtension` / `ReplacedExtension` so every valid
             // `(request_key, fragment)` interpretation is produced (including dynamic patterns
-            // matching literal `#` directory names), mirroring the file-match loop above.
+            // matching literal `#` directory names). Deduplicate only per directory so an empty
+            // directory cannot suppress later fallback directories before `merge_results` checks
+            // which candidates actually resolved.
+            dir_keys.clear();
             let mut matched_any = false;
             for (undone_pattern, dir_fragment) in modifications
                 .iter()
@@ -2810,7 +2813,7 @@ async fn resolve_relative_request(
                     );
                 }
             }
-            if !matched_any && dir_keys.insert(matched_pattern.clone()) {
+            if !matched_any {
                 results.push(
                     resolve_into_folder(path.clone(), options, query.clone(), fragment.clone())
                         .with_request(matched_pattern.clone()),
@@ -4466,6 +4469,16 @@ mod tests {
         create_dir_all(&hash_ext_dir_path).unwrap();
         std::fs::write(hash_ext_dir_path.join("index.js"), "").unwrap();
 
+        create_dir_all(scratch.path().join("empty-dir")).unwrap();
+        let fallback_hash_dir_path = scratch.path().join("empty-dir#bar");
+        create_dir_all(&fallback_hash_dir_path).unwrap();
+        std::fs::write(fallback_hash_dir_path.join("index.js"), "").unwrap();
+
+        create_dir_all(scratch.path().join("empty-ext")).unwrap();
+        let fallback_ext_dir_path = scratch.path().join("empty-ext.js");
+        create_dir_all(&fallback_ext_dir_path).unwrap();
+        std::fs::write(fallback_ext_dir_path.join("index.js"), "").unwrap();
+
         let pkg_path = scratch.path().join("node_modules/pkg");
         create_dir_all(&pkg_path).unwrap();
         std::fs::write(pkg_path.join("package.json"), r#"{"main":"./main.js"}"#).unwrap();
@@ -4527,6 +4540,8 @@ mod tests {
                     rcstr!("./dir?q=1#frag"),
                     rcstr!("./literal#dir"),
                     rcstr!("./literal#ext"),
+                    rcstr!("./empty-dir#bar"),
+                    rcstr!("./empty-ext"),
                     rcstr!("pkg?q=2#h"),
                     rcstr!("pkg-main-query"),
                     rcstr!("pkg-main-query?override"),
@@ -4549,6 +4564,16 @@ mod tests {
                     ),
                     (
                         "literal#ext.js/index.js".to_string(),
+                        String::new(),
+                        String::new()
+                    ),
+                    (
+                        "empty-dir#bar/index.js".to_string(),
+                        String::new(),
+                        String::new()
+                    ),
+                    (
+                        "empty-ext.js/index.js".to_string(),
                         String::new(),
                         String::new()
                     ),
