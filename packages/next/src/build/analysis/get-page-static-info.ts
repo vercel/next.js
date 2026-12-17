@@ -698,7 +698,9 @@ function warnAboutUnsupportedValue(
  */
 function reportDestructuredSegmentConfigs(
   destructuredExports: Set<string> | undefined,
-  isDev: boolean
+  isDev: boolean,
+  page: string,
+  pageFilePath: string
 ) {
   if (process.env.TURBOPACK || !destructuredExports?.size) {
     return
@@ -712,13 +714,18 @@ function reportDestructuredSegmentConfigs(
     return `Route segment config "${name}" cannot be destructured. Use \`${replacement}\` instead.`
   })
 
+  // Name the entry too: the pattern can sit in a layout that the reported route
+  // inherits, in which case the route's own file looks fine.
+  const entry = page ? `route "${page}" (${pageFilePath})` : `"${pageFilePath}"`
+  const message = `${lines.join('\n')}\nIn ${entry}.`
+
   // A build has to fail; the dev server keeps serving and reports instead.
   if (isDev) {
-    for (const line of lines) {
+    for (const line of message.split('\n')) {
       Log.error(line)
     }
   } else {
-    throw new Error(lines.join('\n'))
+    throw new Error(message)
   }
 }
 
@@ -782,7 +789,12 @@ export async function getAppPageStaticInfo({
     'experimental_ppr',
   ])
 
-  reportDestructuredSegmentConfigs(destructuredExports, isDev)
+  reportDestructuredSegmentConfigs(
+    destructuredExports,
+    isDev,
+    page,
+    pageFilePath
+  )
 
   const exportedConfig: Record<string, unknown> = {}
   if (exports) {
@@ -954,7 +966,12 @@ export async function getPagesPageStaticInfo({
   // while the runtime still reads the exported value, so it would silently be
   // ignored. Report it instead, one line per name so that a pattern hiding
   // several configs reports all of them.
-  reportDestructuredSegmentConfigs(destructuredExports, isDev)
+  reportDestructuredSegmentConfigs(
+    destructuredExports,
+    isDev,
+    page,
+    pageFilePath
+  )
 
   const exportedConfig: Record<string, unknown> = {}
   if (exports) {
