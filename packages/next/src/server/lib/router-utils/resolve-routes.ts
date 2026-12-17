@@ -40,12 +40,20 @@ import {
   matchHas,
   prepareDestination,
 } from '../../../shared/lib/router/utils/prepare-destination'
+import { getRenderedSearch } from '../../../shared/lib/router/utils/querystring'
 import type { TLSSocket } from 'tls'
+import type { ParsedUrlQuery } from 'querystring'
 import {
   NEXT_REWRITTEN_PATH_HEADER,
   NEXT_REWRITTEN_QUERY_HEADER,
+  NEXT_RSC_UNION_QUERY,
   RSC_HEADER,
 } from '../../../client/components/app-router-headers'
+
+function getSearchWithoutRscQuery(query: ParsedUrlQuery): string {
+  const { [NEXT_RSC_UNION_QUERY]: _, ...rest } = query
+  return getRenderedSearch(rest)
+}
 
 const debug = setupDebug('next:router-server:resolve-routes')
 
@@ -948,11 +956,18 @@ export function getResolveRoutes(
               resHeaders[NEXT_REWRITTEN_PATH_HEADER] =
                 parsedDestination.pathname
             }
-            if (parsedUrl.search !== parsedDestination.search) {
+            // The page renders with the merged query (the request's query plus
+            // any query in the destination), not only the destination's own
+            // search string. Compare without the `_rsc` cache-busting param,
+            // which is not part of the rendered search.
+            const renderedSearch = getSearchWithoutRscQuery(
+              parsedDestination.query
+            )
+            if (getSearchWithoutRscQuery(parsedUrl.query) !== renderedSearch) {
               res.setHeader(
                 NEXT_REWRITTEN_QUERY_HEADER,
                 // remove the leading ? from the search
-                parsedDestination.search.slice(1)
+                renderedSearch.slice(1)
               )
             }
           }
