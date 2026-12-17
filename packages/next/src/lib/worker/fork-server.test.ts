@@ -293,6 +293,36 @@ describe('ForkServerWorkerProcess exit', () => {
     await new Promise((resolve) => setImmediate(resolve))
     expect(created!.events).toEqual([{ exit: [null, 'SIGKILL'] }])
   })
+
+  it('kills a worker whose message pipe failed', async () => {
+    const { worker, channel } = createWorker()
+    // Don't signal the fake pid.
+    const kill = jest.spyOn(worker, 'kill').mockReturnValue(true)
+    const consoleError = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+    try {
+      channel.write('not json\n')
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(kill).toHaveBeenCalledWith('SIGKILL')
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining('Lost the message channel to worker 1'),
+        expect.any(SyntaxError)
+      )
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
+  it('leaves a worker whose message pipe broke to its exit report', async () => {
+    const { worker, channel } = createWorker()
+    const kill = jest.spyOn(worker, 'kill').mockReturnValue(true)
+    const error: NodeJS.ErrnoException = new Error('write EPIPE')
+    error.code = 'EPIPE'
+    channel.destroy(error)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(kill).not.toHaveBeenCalled()
+  })
 })
 
 // ---------------------------------------------------------------------------
