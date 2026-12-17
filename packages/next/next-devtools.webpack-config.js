@@ -30,15 +30,10 @@ function shouldIgnorePath(modulePath) {
 /**
  * @param {Object} options
  * @param {boolean} options.dev
- * @param {string} [options.outputDir]
  * @param {Partial<webpack.Configuration>} options.rest
  * @returns {webpack.Configuration}
  */
-module.exports = ({
-  dev,
-  outputDir = 'dist/compiled/next-devtools',
-  ...rest
-}) => {
+module.exports = ({ dev, ...rest }) => {
   // The overlay builds before dist exists. Resolve the checked-in copies that
   // copy_ncced would otherwise have to finish installing first.
   const compiled = path.join(__dirname, 'src/compiled')
@@ -50,7 +45,7 @@ module.exports = ({
     target,
     mode: dev ? 'development' : 'production',
     output: {
-      path: path.join(__dirname, outputDir),
+      path: path.join(__dirname, 'dist/compiled/next-devtools'),
       filename: `index.js`,
       iife: false,
       library: {
