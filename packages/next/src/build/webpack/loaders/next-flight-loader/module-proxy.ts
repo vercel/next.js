@@ -1,4 +1,4 @@
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import { createClientModuleProxy } from 'react-server-dom-webpack/server'
 
 // Re-assign to make it typed.

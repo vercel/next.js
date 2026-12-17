@@ -233,7 +233,7 @@ pub async fn well_known_function_call<'a>(
             if allow_project_root_tracing
                 && let Some(cwd) = &*compile_time_info.environment().cwd().await?
             {
-                format!("/ROOT/{}", cwd.path).into()
+                crate::references::as_abs_path(cwd.clone()).into()
             } else {
                 JsValue::unknown(
                     JsValue::call_from_parts(

@@ -296,12 +296,13 @@ async function main() {
     })
   }
 
-  if (isCanary || isReleaseCandidate || isBeta || isPreview) {
-    await createGitHubRelease(githubToken, {
-      tagName,
-      githubRequest: mockRequest,
-    })
-  }
+  // Every release type gets a draft GitHub release. Prereleases are un-drafted
+  // automatically after the npm publish; stable drafts stay drafts until a
+  // maintainer publishes them.
+  await createGitHubRelease(githubToken, {
+    tagName,
+    githubRequest: mockRequest,
+  })
 
   console.log('Release process is finished')
 }
