@@ -87,10 +87,18 @@ if (targets.length === 0) {
 
 function buildImage() {
   console.log(`Building Docker image: ${DOCKER_IMAGE}`)
+  // Minimal context: the Dockerfile only COPYs rust-toolchain.toml and the
+  // glibc sysroot manifest + installer (keep in sync with the "Build Docker
+  // builder image" step in .github/workflows/build_and_deploy.yml).
   const ctx = fs.mkdtempSync(path.join(os.tmpdir(), 'next-swc-docker-'))
   fs.copyFileSync(
     path.join(REPO_ROOT, 'rust-toolchain.toml'),
     path.join(ctx, 'rust-toolchain.toml')
+  )
+  fs.cpSync(
+    path.join(REPO_ROOT, 'scripts/glibc-sysroot'),
+    path.join(ctx, 'glibc-sysroot'),
+    { recursive: true }
   )
   try {
     execFileSync(

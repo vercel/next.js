@@ -34,12 +34,26 @@
     },
     "build-native-release": {
       "dependsOn": ["rust-fingerprint"],
-      "inputs": ["../../target/.rust-fingerprint"],
+      // The Linux builds run in the next-swc-builder image and link GNU targets
+      // against the glibc sysroot from scripts/glibc-sysroot/, so those inputs
+      // change the output too. (build_and_deploy.yml adds the same files to its
+      // native binary cache key.)
+      "inputs": [
+        "../../target/.rust-fingerprint",
+        "../../scripts/native-builder.Dockerfile",
+        "../../scripts/docker-native-build.sh",
+        "../../scripts/glibc-sysroot/**",
+      ],
       "outputs": ["native/*.node", "native/index.d.ts"],
     },
     "build-native-release-with-assertions": {
       "dependsOn": ["rust-fingerprint"],
-      "inputs": ["../../target/.rust-fingerprint"],
+      "inputs": [
+        "../../target/.rust-fingerprint",
+        "../../scripts/native-builder.Dockerfile",
+        "../../scripts/docker-native-build.sh",
+        "../../scripts/glibc-sysroot/**",
+      ],
       "outputs": ["native/*.node", "native/index.d.ts"],
     },
     "build-wasm": {
