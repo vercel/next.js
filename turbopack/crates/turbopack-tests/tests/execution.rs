@@ -14,8 +14,8 @@ use tracing_subscriber::{Registry, layer::SubscriberExt, util::SubscriberInitExt
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
     Completion, Effects, NonLocalValue, OperationVc, ReadRef, ResolvedVc, TurboTasks, ValueDefault,
-    Vc, debug::ValueDebugFormat, read_strongly_consistent_and_apply_effects,
-    resolve_strongly_consistent_and_take_and_apply_effects, take_effects,
+    Vc, debug::ValueDebugFormat, read_effects, read_strongly_consistent_and_apply_effects,
+    resolve_strongly_consistent_and_apply_effects,
 };
 use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
 use turbo_tasks_env::CommandLineProcessEnv;
@@ -285,7 +285,7 @@ async fn run(resource: PathBuf, snapshot_mode: IssueSnapshotMode) -> Result<JsRe
         if result.diagnostics_only {
             // Only the severities are checked, so the issues need no import traces.
             let issues = run_result_op
-                .peek_issues()
+                .read_issues()
                 .get_plain_issues(&IssueFilter::everything(), ModuleGraphs::value_default())
                 .await?;
             if !issues.iter().any(|issue| {
@@ -314,7 +314,7 @@ async fn run(resource: PathBuf, snapshot_mode: IssueSnapshotMode) -> Result<JsRe
         let op = run_inner_operation(resource, snapshot_mode);
         // Collectibles are only stable after a strongly consistent read of their source.
         let result = op.read_strongly_consistent().await?.clone();
-        let effects = take_effects(op).await?;
+        let effects = read_effects(op).await?;
         Ok(JsResultWithEffects { result, effects }.cell())
     }
 
@@ -670,7 +670,7 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
         // The page must be on disk before the test loads it. Like the evaluate pool does for the
         // Node.js chunks, apply the effects from inside this task. They may be applied again when
         // this task is invalidated, which only rewrites the same files.
-        let browser_module_graphs = resolve_strongly_consistent_and_take_and_apply_effects(
+        let browser_module_graphs = resolve_strongly_consistent_and_apply_effects(
             emit_browser_page_operation(prepared_test),
         )
         .await?;
@@ -1066,7 +1066,7 @@ async fn snapshot_issues(
     };
 
     let plain_issues = run_result_op
-        .peek_issues()
+        .read_issues()
         .get_plain_issues(&IssueFilter::everything(), module_graphs)
         .await?;
 
