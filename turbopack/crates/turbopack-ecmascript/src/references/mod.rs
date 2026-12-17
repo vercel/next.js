@@ -514,10 +514,10 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             return CodeGens::empty().to_resolved().await;
         }
 
-        let mut code_gens = std::mem::take(&mut self.code_gens);
-        code_gens.shrink_to_fit();
-        #[cfg(debug_assertions)]
-        let code_gens = code_gens.into_iter().collect::<Vec<_>>();
+        // Collecting into a boxed slice drops any spare capacity.
+        let code_gens = std::mem::take(&mut self.code_gens)
+            .into_iter()
+            .collect::<Box<[_]>>();
 
         Ok(CodeGens {
             code_gens,
