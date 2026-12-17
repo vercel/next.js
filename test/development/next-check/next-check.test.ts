@@ -21,8 +21,18 @@ describe('next check', () => {
     })
   })
 
-  it('with next check app, reports the errors of every route and exits with an error', async () => {
-    const result = await next.runCommand(['check', 'app', '--no-browser'])
+  it('reports the errors of each path given and exits with an error', async () => {
+    const result = await next.runCommand([
+      'check',
+      'route',
+      '/',
+      '/streaming',
+      '/blocking',
+      '/throws',
+      '/blog/[slug]',
+      '/users/[id]',
+      '--no-browser',
+    ])
 
     expect(result.code).toBe(1)
     expect(result.cliOutput).toMatch(/✓ \/ {2}200/)
@@ -44,10 +54,9 @@ describe('next check', () => {
     )
     expect(result.cliOutput).toMatch(/- \/users\/\[id\] {2}skipped/)
     expect(result.cliOutput).toContain(
-      'Errors found. Fix them and run next check app again.'
+      'Errors found. Fix them and run next check route / /streaming /blocking /throws /blog/[slug] /users/[id] again.'
     )
-    // Every route was checked, and the next steps follow a clean check.
-    expect(result.cliOutput).not.toContain('Not checked:')
+    // The next steps follow a clean check.
     expect(result.cliOutput).not.toContain('Next:')
   })
 
@@ -93,7 +102,7 @@ describe('next check', () => {
     // A path given for a dynamic route covers its pattern.
     expect(result.cliOutput).toContain(
       'Not checked: /, /blocking, /blocking-allowed, /client-error, /console-warning, /hydration, /team, /throws and 2 more.' +
-        ' Check the ones your change can affect, in one command, such as next check route / /blocking. Every route, which is slower: next check app.'
+        ' Check the ones your change can affect, in one command, such as next check route / /blocking.'
     )
     expect(result.cliOutput).toContain('Next:')
     expect(result.cliOutput).toContain('Interactions, layout and focus:')
@@ -496,12 +505,12 @@ describe('next check', () => {
     expect(result.cliOutput).toContain('the browser is not given --header')
   })
 
-  it('names the subcommands when a path is given without one', async () => {
+  it('names the route subcommand when a path is given without one', async () => {
     const result = await next.runCommand(['check', '/streaming'])
 
     expect(result.code).toBe(1)
     expect(result.cliOutput).toContain(
-      'To check paths, run next check route /streaming. To check every route, run next check app.'
+      'To check paths, run next check route /streaming'
     )
   })
 

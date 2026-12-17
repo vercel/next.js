@@ -31,7 +31,6 @@ export type NextCheckOptions = {
   url?: string
   json?: boolean
   browser?: boolean
-  all?: boolean
   /** `name=value`, sent with each request and set in the browser. */
   cookie?: string[]
   /** `Name: value`, sent with each request to the dev server. */
@@ -166,17 +165,18 @@ const BUILD_REMINDER = `While developing, stay on next dev: next check for error
  * the app's other routes and what a check does not cover. A clean result does
  * not mention building, so it is not read as a cue to build: the one final
  * build is asked for where no route is given and in AGENTS.md.
- * Requesting every route from a dev server compiles them one by one,
- * so that is its own command (`next check app`).
+ * Requesting every route from a dev server compiles them one by one, so there
+ * is no way to ask for all of them: a path is always given, and the build is
+ * what covers every route.
  */
 export async function nextCheck(
   options: NextCheckOptions,
   routes: string[],
   directory: string | undefined
 ): Promise<void> {
-  if (routes.length === 0 && !options.all) {
+  if (routes.length === 0) {
     return printAndExit(
-      `Pass the routes your change can affect, in one command, such as next check route /dashboard /settings. For every route: next check app. ${BUILD_REMINDER}`
+      `Pass the routes your change can affect, in one command, such as next check route /dashboard /settings. ${BUILD_REMINDER}`
     )
   }
   // What a signed-in visitor's request carries. A cookie is set in the
@@ -251,7 +251,7 @@ export async function nextCheck(
   try {
     result = await checkRoutes(
       devServerUrl,
-      options.all ? undefined : routes,
+      routes,
       started ? 'started' : 'running',
       path.dirname(await lockfilePath(projectDir)),
       options.browser === false || withHeaders ? null : findBrowser(projectDir),
@@ -270,8 +270,8 @@ export async function nextCheck(
     printResult(
       result,
       [
-        options.all ? 'next check app' : 'next check route',
-        !options.all && routes.join(' '),
+        'next check route',
+        routes.join(' '),
         directory,
         options.url && `--url ${options.url}`,
         // Named, not repeated: a session is a secret.
@@ -285,7 +285,7 @@ export async function nextCheck(
   process.exit(result.ok ? 0 : 1)
 }
 
-// Keep compilation and browser memory bounded even for every route.
+// Keep compilation and browser memory bounded however many paths are given.
 async function inBatches<T>(
   items: T[],
   visit: (item: T, index: number) => Promise<void>,
@@ -308,8 +308,7 @@ async function inBatches<T>(
 
 async function checkRoutes(
   devServerUrl: URL,
-  /** `undefined`: every route of the app. */
-  only: string[] | undefined,
+  routes: string[],
   devServer: CheckResult['devServer'],
   distDir: string,
   /** `null`: not asked for. `undefined`: none found. */
@@ -323,7 +322,6 @@ async function checkRoutes(
   basePath = ''
 ): Promise<CheckResult> {
   const appRoutes = await listRoutes(devServerUrl)
-  const routes = only ?? appRoutes
   // The results that answered with a page, which a browser can load.
   const documents = new Set<RouteResult>()
   const request = async (pathname: string, requestId?: string) => {
@@ -666,17 +664,14 @@ async function checkRoutes(
   const buildErrors = (errors.buildErrors ?? []).map((e) => e.message)
   const configErrors = errors.configErrors ?? []
   // A path given for a dynamic route covers the route's pattern.
-  const notChecked = only
-    ? appRoutes.filter(
-        (route) =>
-          !only.some(
-            (asked) =>
-              pathnameOf(asked) === route || matchesPattern(route, asked)
-          ) &&
-          // A path that a rewrite or the proxy sent to this route checked it.
-          !results.some((r) => r.servedBy === route)
-      )
-    : []
+  const notChecked = appRoutes.filter(
+    (route) =>
+      !routes.some(
+        (asked) => pathnameOf(asked) === route || matchesPattern(route, asked)
+      ) &&
+      // A path that a rewrite or the proxy sent to this route checked it.
+      !results.some((r) => r.servedBy === route)
+  )
   return {
     ok:
       buildErrors.length === 0 &&
@@ -1344,8 +1339,7 @@ function printResult(result: CheckResult, command: string) {
         ' Check the ones your change can affect, in one command' +
         (example.length > 0
           ? `, such as next check route ${example.join(' ')}.`
-          : '.') +
-        ' Every route, which is slower: next check app.'
+          : '.')
     )
   }
   if (!result.ok) return

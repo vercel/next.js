@@ -663,26 +663,25 @@ program
 
 const collect = (value: string, previous: string[] = []) => [...previous, value]
 
-// `next check <what>`: each scope that can be checked is its own subcommand,
-// so that another can be added beside them without changing these.
+// `next check <what>`: what is checked is a subcommand, so that another can
+// be added beside `route` without changing it.
 const check = program
   .command('check')
   .description(
-    'Checks the application on the dev server: `next check route <paths...>` for the paths given, `next check app` for every route.'
+    'Checks the application on the dev server: `next check route <paths...>` reports the errors of the paths given.'
   )
   .argument('[args...]')
   .action((args: string[]) => {
     if (args.length > 0) {
       console.error(
-        `next check ${args[0]} is not a command. To check paths, run next check route ${args.some((arg) => arg.startsWith('/')) ? args.join(' ') : '/dashboard'}. To check every route, run next check app.`
+        `next check ${args[0]} is not a command. To check paths, run next check route ${args.some((arg) => arg.startsWith('/')) ? args.join(' ') : '/dashboard'}`
       )
       process.exit(1)
     }
     check.help()
   })
-  .usage('<route|app> [options]')
+  .usage('route [paths...] [options]')
 
-// What both scopes take.
 const checkOptions = (command: Command) =>
   command
     .option('--url <url>', 'Override automatic dev server discovery.')
@@ -733,26 +732,6 @@ checkOptions(
     )
   })
   .usage('[paths...] [directory] [options]')
-
-checkOptions(
-  check
-    .command('app')
-    .description(
-      'Checks every route of the application. This compiles every route in development, which is slow and uses a lot of memory in a large application.'
-    )
-    .argument(
-      '[directory]',
-      `A directory on which to check the application. ${italic(
-        'If no directory is provided, the current directory will be used.'
-      )}`
-    )
-)
-  .action((directory: string | undefined, options: NextCheckOptions) =>
-    import('../cli/next-check.js').then((mod) =>
-      mod.nextCheck({ ...options, all: true }, [], directory)
-    )
-  )
-  .usage('[directory] [options]')
 
 const nextVersion = process.env.__NEXT_VERSION || 'unknown'
 program
