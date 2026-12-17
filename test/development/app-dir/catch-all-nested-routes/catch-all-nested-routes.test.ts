@@ -170,6 +170,30 @@ describe('catch-all-nested-routes', () => {
     })
   })
 
+  it('recovers after an app structure error when a pages router route was requested', async () => {
+    await expectOk('/legacy', '#legacy', 'legacy')
+    const file = 'app/section/[[...slug]]/extra/page.tsx'
+    const outputStart = next.cliOutput.length
+    try {
+      await next.patchFile(file, pageFile)
+      await retry(async () => {
+        const res = await next.fetch('/section')
+        expect(res.status).toBe(500)
+        expect(stripAnsi(next.cliOutput.slice(outputStart))).toContain(
+          "Routes in app/section/[[...slug]]/extra can't be nested inside the catch-all segment [[...slug]]"
+        )
+      }, 30_000)
+      // Compile the pages router route while the error exists. The error isn't
+      // caused by it, so it must not keep the error after the fix.
+      await next.fetch('/legacy')
+    } finally {
+      await next.deleteFile(file)
+    }
+
+    await expectValidRoutes()
+    await retry(() => expectOk('/legacy', '#legacy', 'legacy'), 30_000)
+  })
+
   it('starts the dev server when such files already exist', async () => {
     await expectReportedAndRecovered({
       restart: true,
