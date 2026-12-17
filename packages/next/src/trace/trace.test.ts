@@ -58,9 +58,7 @@ describe('Trace', () => {
   // closed. `closeAllTraces` only reaches the global reporter, so these have
   // to be tracked separately or cleanup cannot remove their directory.
   const reporters: Reporter[] = []
-  function makeJsonReporter(
-    ...args: Parameters<typeof createJsonReporter>
-  ): Reporter {
+  function makeJsonReporter(...args: Parameters<typeof createJsonReporter>) {
     const reporter = createJsonReporter(...args)
     reporters.push(reporter)
     return reporter
@@ -304,6 +302,98 @@ describe('Trace', () => {
 
       reporter.flushAll()
       expect(readSpanNames(join(distDir, 'trace'))).toEqual(['buffered'])
+    })
+
+    it('flushes dev batches from the first event without delaying later batches', async () => {
+      const dir = await makeTmpDir()
+      const file = join(dir, 'trace')
+      setGlobal('distDir', dir)
+      setGlobal('phase', PHASE_DEVELOPMENT_SERVER)
+      const reporter = makeJsonReporter({
+        filename: 'trace',
+        sizeLimit: Infinity,
+      })
+
+      jest.useFakeTimers()
+      try {
+        reporter.report(traceEvent('startup'))
+        jest.advanceTimersByTime(5000)
+        expect(fs.existsSync(file)).toBe(false)
+
+        reporter.setDevFlushEnabled(true)
+        jest.advanceTimersByTime(900)
+        reporter.report(traceEvent('later'))
+        expect(fs.existsSync(file)).toBe(false)
+        jest.advanceTimersByTime(100)
+        expect(readSpanNames(file)).toEqual(['startup', 'later'])
+        expect(jest.getTimerCount()).toBe(0)
+
+        reporter.report(traceEvent('new batch'))
+        jest.advanceTimersByTime(1000)
+        expect(readSpanNames(file)).toEqual(['startup', 'later', 'new batch'])
+      } finally {
+        reporter.close?.()
+        jest.useRealTimers()
+      }
+    })
+
+    it('cancels dev deadlines after flushing, replacing or closing output', async () => {
+      const first = await makeTmpDir()
+      const second = await makeTmpDir()
+      setGlobal('distDir', first)
+      setGlobal('phase', PHASE_DEVELOPMENT_SERVER)
+      const reporter = makeJsonReporter({
+        filename: 'trace',
+        sizeLimit: Infinity,
+      })
+
+      jest.useFakeTimers()
+      try {
+        reporter.setDevFlushEnabled(true)
+        reporter.report(traceEvent('explicit'))
+        reporter.flushAll()
+        expect(jest.getTimerCount()).toBe(0)
+        reporter.report(traceEvent('capacity'))
+        const oversized = 'a'.repeat(20 * 1024)
+        reporter.report(traceEvent(oversized))
+        expect(jest.getTimerCount()).toBe(0)
+        reporter.report(traceEvent('old output'))
+        setGlobal('distDir', second)
+        reporter.report(traceEvent('new output'))
+        expect(readSpanNames(join(first, 'trace'))).toEqual([
+          'explicit',
+          'capacity',
+          oversized,
+          'old output',
+        ])
+        expect(jest.getTimerCount()).toBe(1)
+        reporter.close?.()
+        expect(jest.getTimerCount()).toBe(0)
+        expect(readSpanNames(join(second, 'trace'))).toEqual(['new output'])
+      } finally {
+        reporter.close?.()
+        jest.useRealTimers()
+      }
+    })
+
+    it('does not time-flush production traces', async () => {
+      const dir = await makeTmpDir()
+      setGlobal('distDir', dir)
+      setGlobal('phase', PHASE_PRODUCTION_BUILD)
+      const reporter = makeJsonReporter({
+        filename: 'trace',
+        sizeLimit: Infinity,
+      })
+      jest.useFakeTimers()
+      try {
+        reporter.setDevFlushEnabled(true)
+        reporter.report(traceEvent('build'))
+        jest.advanceTimersByTime(5000)
+        expect(fs.existsSync(join(dir, 'trace'))).toBe(false)
+      } finally {
+        reporter.close?.()
+        jest.useRealTimers()
+      }
     })
 
     it('flushes on its own once the buffer fills', async () => {
