@@ -6,20 +6,21 @@ use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, TryJoinIterExt, Upcast, ValueToString, ValueToStringRef, Vc};
 use turbo_tasks_fs::FileSystemPath;
 use turbo_tasks_hash::HashAlgorithm;
+use turbopack_browser::BrowserChunkingContext;
 use turbopack_core::{
     asset::{Asset, AssetContent},
     chunk::{
-        AssetSuffix, Chunk, ChunkGroupResult, ChunkGroupType, ChunkItem,
-        ChunkItemOrBatchWithAsyncModuleInfo, ChunkItemWithAsyncModuleInfo, ChunkType,
-        ChunkableModule, ChunkingConfig, ChunkingConfigs, ChunkingContext, ContentHashing,
-        EmitOption, EmitOptions, EntryChunkGroupResult, EvaluatableAsset, SourceMapSourceType,
-        UnusedReferences, UrlBehavior, WorkerConfigurationOptions,
+        AssetSuffix, Chunk, ChunkGroupResult, ChunkItem, ChunkItemOrBatchWithAsyncModuleInfo,
+        ChunkItemWithAsyncModuleInfo, ChunkType, ChunkableModule, ChunkingConfig, ChunkingConfigs,
+        ChunkingContext, ContentHashing, EmitOption, EmitOptions, EntryChunkGroupResult,
+        EvaluatableAsset, SourceMapSourceType, UnusedReferences, UrlBehavior,
+        WorkerConfigurationOptions,
         availability_info::AvailabilityInfo,
         chunk_group::{MakeChunkGroupResult, make_chunk_group},
         chunk_id_strategy::ModuleIdStrategy,
         worker_type::WorkerType,
     },
-    environment::Environment,
+    environment::{EdgeWorkerEnvironment, Environment, ExecutionEnvironment, NodeJsVersion},
     ident::AssetIdent,
     module::Module,
     module_graph::{
@@ -40,11 +41,7 @@ use turbopack_ecmascript_runtime::RuntimeType;
 
 use crate::ecmascript::node::{
     chunk::EcmascriptBuildNodeChunk,
-    entry::{
-        chunk::EcmascriptBuildNodeEntryChunk, chunk_list::EcmascriptBuildNodeChunkList,
-        runtime::EcmascriptBuildNodeRuntimeChunk,
-    },
-    evaluated::chunk::EcmascriptBuildNodeEvaluatedChunk,
+    entry::{chunk::EcmascriptBuildNodeEntryChunk, chunk_list::EcmascriptBuildNodeChunkList},
 };
 
 /// A builder for [`Vc<NodeJsChunkingContext>`].
@@ -379,6 +376,51 @@ impl NodeJsChunkingContext {
     #[turbo_tasks::function]
     pub fn shared_runtime_chunk(&self) -> Vc<bool> {
         Vc::cell(self.shared_runtime_chunk)
+    }
+
+    #[turbo_tasks::function]
+    async fn evaluated_context(&self) -> Result<Vc<Box<dyn ChunkingContext>>> {
+        let mut builder = BrowserChunkingContext::builder(
+            self.root_path.clone(),
+            self.output_root.clone(),
+            self.output_root_to_root_path.clone(),
+            self.client_root.clone(),
+            self.chunk_root_path.clone(),
+            self.asset_root_path.clone(),
+            Environment::new(ExecutionEnvironment::EdgeWorker(
+                EdgeWorkerEnvironment {
+                    node_version: NodeJsVersion::default().resolved_cell(),
+                }
+                .resolved_cell(),
+            ))
+            .to_resolved()
+            .await?,
+            self.runtime_type,
+        )
+        .emit_options(self.emit_options.iter().copied())
+        .emitted_source_map_type(self.emitted_source_map_type)
+        .source_map_source_type(self.source_map_source_type)
+        .debug_ids(self.debug_ids)
+        .export_usage(self.export_usage)
+        .hash_salt(self.hash_salt)
+        .module_merging(self.enable_module_merging)
+        .worker_forwarded_globals(self.worker_forwarded_globals.clone())
+        .dynamic_chunk_content_loading(false);
+
+        if let Some(source_map_generation_options) = self.source_map_generation_options {
+            builder = builder.source_map_generation_options(source_map_generation_options);
+        }
+        if let Some(module_id_strategy) = self.module_id_strategy {
+            builder = builder.module_id_strategy(module_id_strategy);
+        }
+        if let Some(unused_references) = self.unused_references {
+            builder = builder.unused_references(unused_references);
+        }
+        for (ty, config) in &self.chunking_configs {
+            builder = builder.chunking_config(*ty, config.clone());
+        }
+
+        Ok(Vc::upcast(builder.build()))
     }
 }
 
@@ -718,86 +760,21 @@ impl ChunkingContext for NodeJsChunkingContext {
     }
 
     #[turbo_tasks::function]
-    async fn evaluated_chunk_group(
-        self: ResolvedVc<Self>,
+    fn evaluated_chunk_group(
+        self: Vc<Self>,
         ident: Vc<AssetIdent>,
         chunk_group: ChunkGroupKey,
-        module_graph: ResolvedVc<ModuleGraph>,
-        _extra_chunks: Vc<OutputAssets>,
+        module_graph: Vc<ModuleGraph>,
+        extra_chunks: Vc<OutputAssets>,
         availability_info: AvailabilityInfo,
-    ) -> Result<Vc<ChunkGroupResult>> {
-        let span = tracing::info_span!(
-            "chunking",
-            name = display(ident.to_string().await?),
-            chunking_type = "evaluated",
-        );
-        async move {
-            let chunk_group = module_graph
-                .chunk_group_info()
-                .get_chunk_group(chunk_group)
-                .await?;
-            let MakeChunkGroupResult {
-                chunks,
-                references,
-                availability_info,
-                async_loader_availability,
-            } = make_chunk_group(
-                smallvec![chunk_group.clone()],
-                module_graph,
-                ResolvedVc::upcast(self),
-                availability_info,
-            )
-            .await?;
-
-            let chunks = chunks.await?;
-
-            let mut assets = chunks
-                .iter()
-                .map(|chunk| self.generate_chunk(*chunk))
-                .try_join()
-                .await?;
-            let other_assets = Vc::cell(assets.clone());
-
-            let entries = Vc::cell(
-                chunk_group
-                    .entries()
-                    .map(|m| {
-                        ResolvedVc::try_downcast::<Box<dyn EvaluatableAsset>>(m)
-                            .context("evaluated_chunk_group entries must be evaluatable assets")
-                    })
-                    .collect::<Result<Vec<_>>>()?,
-            );
-
-            let include_async_module_runtime = *self.shared_runtime_chunk().await?
-                || *module_graph.has_async_modules().await?;
-            assets.push(ResolvedVc::upcast(
-                EcmascriptBuildNodeRuntimeChunk::new(
-                    *self,
-                    include_async_module_runtime,
-                    ChunkGroupType::Evaluated,
-                )
-                .to_resolved()
-                .await?,
-            ));
-
-            assets.push(ResolvedVc::upcast(
-                EcmascriptBuildNodeEvaluatedChunk::new(*self, ident, other_assets, entries)
-                .to_resolved()
-                .await?,
-            ));
-
-            Ok(ChunkGroupResult {
-                assets: ResolvedVc::cell(assets),
-                referenced_assets: OutputAssets::empty_resolved(),
-                references: ResolvedVc::cell(references),
-                availability_info,
-                chunk_group_bootstrap_params: None,
-                async_loader_availability: vec![async_loader_availability],
-            }
-            .cell())
-        }
-        .instrument(span)
-        .await
+    ) -> Vc<ChunkGroupResult> {
+        self.evaluated_context().evaluated_chunk_group(
+            ident,
+            chunk_group,
+            module_graph,
+            extra_chunks,
+            availability_info,
+        )
     }
 
     #[turbo_tasks::function]
