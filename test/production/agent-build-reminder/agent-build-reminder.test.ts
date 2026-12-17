@@ -5,6 +5,7 @@ describe('agent build reminder', () => {
   const { next } = nextTestSetup({
     files: __dirname,
     skipStart: true,
+    nextConfig: { experimental: { agentVerification: true } },
   })
 
   it('tells an agent that a build is not needed to test each change', async () => {

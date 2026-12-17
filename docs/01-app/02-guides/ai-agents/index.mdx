@@ -11,6 +11,7 @@ related:
     - app/api-reference/config/next-config-js/agentRules
     - app/api-reference/config/next-config-js/agentFeedback
     - app/api-reference/config/next-config-js/agentUpgrade
+    - app/api-reference/config/next-config-js/agentVerification
 ---
 
 AI coding agents may rely on training data that predates the Next.js version installed in a project. To help agents use current APIs and verify their work, Next.js provides and evaluates version-matched documentation, managed project instructions, agent-guided upgrades, runtime tools, structured errors, reusable Skills, and optional agent feedback. See the results in the [Next.js agent evaluations](https://nextjs.org/evals).
@@ -76,8 +77,6 @@ Next.js makes the bundled documentation discoverable through managed instruction
 ## This is NOT the Next.js you know
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
-
-To verify a change, run `next check route` with the paths it affects, such as `next check route /dashboard /settings`. It checks them on the dev server, so run `next build` once before you finish, not after each change.
 
 `next dev` restores this block if you remove it. Commit it with your changes to keep the working tree clean.
 
@@ -164,6 +163,10 @@ npx next@canary upgrade --agent=latest
 The experimental [`agentUpgrade`](/docs/app/api-reference/config/next-config-js/agentUpgrade) option shows security upgrade reminders during `next dev` and `next build` by default. See [Upgrade with a coding agent](/docs/app/guides/upgrading/agent-upgrade) for the available policies and workflow.
 
 When upgrade reminders are enabled, `next dev` also creates or updates a separate managed upgrade block in `AGENTS.md`. Set `experimental.agentUpgrade: false` to disable reminders and remove this block. Documentation rules and feedback instructions have independent settings.
+
+## Verification instructions
+
+The experimental [`agentVerification`](/docs/app/api-reference/config/next-config-js/agentVerification) option tells coding agents to verify a change with [`next check route`](/docs/app/api-reference/cli/next#next-check-options) on the development server and to build once at the end. It is disabled by default. When enabled, `next dev` adds a separate managed block to `AGENTS.md`, and `next build` ends with a one-line reminder when a coding agent runs it.
 
 <span id="step-2-give-agents-runtime-visibility" />
 

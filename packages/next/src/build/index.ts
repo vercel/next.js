@@ -5266,7 +5266,10 @@ export default async function build(
 
       // An agent that tests each change on the production server pays for a
       // build per edit. Said here because this is where that loop passes.
-      if ((await getAgentName()) !== null) {
+      if (
+        config.experimental.agentVerification === true &&
+        (await getAgentName()) !== null
+      ) {
         console.log(
           'Still changing code? A build is not needed to test each change: next check route <path> reports a route\'s errors on next dev, and interactions, console errors and "use cache" can be tested there too. Build once, after the last change.\n'
         )

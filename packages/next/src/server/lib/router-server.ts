@@ -1233,6 +1233,7 @@ export async function initialize(opts: {
     mcpServer: development?.config.experimental.mcpServer,
     agentRules: config.agentRules,
     agentFeedback: config.experimental.agentFeedback,
+    agentVerification: config.experimental.agentVerification,
     agentUpgrade: development
       ? development.config.experimental.agentUpgrade !== false
       : undefined,
