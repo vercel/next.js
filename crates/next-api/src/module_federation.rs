@@ -53,6 +53,10 @@ impl ModuleFederationEndpoint {
         let source: Vc<Box<dyn Source>> = *module_federation_container_source(
             self.project.project_path().owned().await?,
             &config,
+            self.app_project
+                .federation_provider_resolve_options()
+                .to_resolved()
+                .await?,
         )
         .await?;
         Ok(self

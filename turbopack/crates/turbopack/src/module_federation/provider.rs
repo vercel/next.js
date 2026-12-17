@@ -5,8 +5,8 @@ use turbo_tasks_fs::{FileContent, FileSystemPath};
 use turbopack_core::{
     reference_type::{EcmaScriptModulesReferenceSubType, ReferenceType},
     resolve::{
-        FindContextFileResult, find_context_file, options::ResolveOptions, package_json,
-        parse::Request, resolve,
+        FindContextFileResult, ResolveResult, find_context_file, options::ResolveOptions,
+        package_json, parse::Request, resolve,
     },
     source::Source,
 };
@@ -19,20 +19,37 @@ pub async fn infer_provider_version(
     import: RcStr,
     resolve_options: ResolvedVc<ResolveOptions>,
 ) -> Result<RcStr> {
-    let request = Request::parse_string(import);
+    let request = Request::parse_string(import.clone());
     if !matches!(&*request.await?, Request::Module { .. }) {
         // Relative files are local providers, not individual versioned packages.
         return Ok(rcstr!("0"));
     }
+    let result = resolve_provider_import(project_path, import, resolve_options).await?;
+    let result = result.await?;
+    resolved_provider_version(project_path, &result).await
+}
+
+pub async fn resolve_provider_import(
+    project_path: &FileSystemPath,
+    import: RcStr,
+    resolve_options: ResolvedVc<ResolveOptions>,
+) -> Result<ResolvedVc<ResolveResult>> {
     let reference_type =
         ReferenceType::EcmaScriptModules(EcmaScriptModulesReferenceSubType::DynamicImport);
-    let result = resolve(
+    Ok(resolve(
         project_path.clone(),
         reference_type.clone(),
-        request,
+        Request::parse_string(import),
         apply_esm_specific_options(*resolve_options, &reference_type),
     )
-    .await?;
+    .to_resolved()
+    .await?)
+}
+
+pub async fn resolved_provider_version(
+    project_path: &FileSystemPath,
+    result: &ResolveResult,
+) -> Result<RcStr> {
     let Some(source) = result.first_source() else {
         return Ok(rcstr!("0"));
     };

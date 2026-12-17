@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, bail};
+use semver::VersionReq;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, Vc};
 use turbo_tasks_fs::{FileContent, FileSystemEntryType, FileSystemPath};
@@ -10,7 +11,7 @@ use turbopack_core::{
         ResolveResult,
         options::{
             ImportMap, ImportMapResult, ImportMapping, ImportMappingReplacement,
-            ReplacedImportMapping,
+            ReplacedImportMapping, ResolveOptions,
         },
         parse::Request,
         pattern::Pattern,
@@ -21,7 +22,7 @@ use turbopack_ecmascript::utils::StringifyJs;
 
 use crate::module_federation::{
     config::{ModuleFederationConfig, ModuleFederationShared},
-    provider::infer_provider_version,
+    provider::{infer_provider_version, resolve_provider_import, resolved_provider_version},
 };
 
 fn shared_package_name(shared: &ModuleFederationShared) -> Option<RcStr> {
@@ -39,21 +40,86 @@ fn shared_package_name(shared: &ModuleFederationShared) -> Option<RcStr> {
     })
 }
 
-pub(crate) async fn shared_provider_version(
-    project_path: &FileSystemPath,
-    shared: &ModuleFederationShared,
-) -> Result<RcStr> {
-    if let Some(version) = &shared.version {
-        return Ok(version.clone());
+/// Only publish registry version ranges, never arbitrary package specifiers.
+fn dependency_version_range(specifier: &str) -> Option<&str> {
+    fn partial_version(value: &str) -> bool {
+        let value = value.strip_prefix('v').unwrap_or(value);
+        value.starts_with(|c: char| c.is_ascii_digit() || matches!(c, 'x' | 'X' | '*'))
+            && !value.contains(',')
+            && VersionReq::parse(value).is_ok()
     }
-    let Some(package) = shared
-        .package_name
-        .clone()
-        .or_else(|| shared.import.clone())
-    else {
-        return Ok(rcstr!("0"));
+
+    let specifier = specifier.trim();
+    specifier
+        .split("||")
+        .all(|group| {
+            let terms: Vec<_> = group.split_ascii_whitespace().collect();
+            if let [from, "-", to] = terms.as_slice() {
+                return partial_version(from) && partial_version(to);
+            }
+            let mut terms = terms.into_iter().peekable();
+            if terms.peek().is_none() {
+                return false;
+            }
+            while let Some(term) = terms.next() {
+                let operand = [">=", "<=", ">", "<", "=", "^", "~>", "~"]
+                    .into_iter()
+                    .find_map(|op| term.strip_prefix(op))
+                    .unwrap_or(term);
+                let operand = if operand.is_empty() {
+                    terms.next().unwrap_or_default()
+                } else {
+                    operand
+                };
+                if !partial_version(operand) {
+                    return false;
+                }
+            }
+            true
+        })
+        .then_some(specifier)
+}
+
+pub(crate) struct SharedProvider {
+    pub(crate) request: RcStr,
+    pub(crate) version: RcStr,
+    pub(crate) resolved: ResolvedVc<ResolveResult>,
+}
+
+pub(crate) async fn resolve_shared_provider(
+    project_path: &FileSystemPath,
+    index: usize,
+    shared: &ModuleFederationShared,
+    options: ResolvedVc<ResolveOptions>,
+) -> Result<Option<SharedProvider>> {
+    let Some(import) = &shared.import else {
+        return Ok(None);
     };
-    infer_provider_version(project_path, package).await
+    if shared.request.ends_with('/') {
+        return Ok(None);
+    }
+
+    // Resolve the original import once, before shared consumer aliases are installed.
+    // The generated factory then imports this exact result through an internal alias.
+    let resolved = resolve_provider_import(project_path, import.clone(), options).await?;
+    let version = if let Some(version) = &shared.version {
+        version.clone()
+    } else if let Some(package_name) = &shared.package_name {
+        infer_provider_version(project_path, package_name.clone(), options).await?
+    } else if matches!(
+        &*Request::parse_string(import.clone()).await?,
+        Request::Module { .. }
+    ) {
+        let result = resolved.await?;
+        resolved_provider_version(project_path, &result).await?
+    } else {
+        rcstr!("0")
+    };
+    Ok(Some(SharedProvider {
+        request: format!("__turbopack_module_federation_provider__/{index}").into(),
+        version,
+        resolved,
+    }))
 }
 
 async fn shared_fallback_location(
@@ -214,8 +280,9 @@ impl ImportMappingReplacement for ModuleFederationSharedReplacer {
                                 .get(field)
                                 .and_then(|dependencies| dependencies.get(package_name.as_str()))
                                 .and_then(serde_json::Value::as_str)
-                                .map(RcStr::from)
                         })
+                        .and_then(dependency_version_range)
+                        .map(RcStr::from)
                     } else {
                         None
                     }
@@ -380,5 +447,40 @@ __turbopack_export_namespace__({{ ...sharedModule }});
             ResolveResult::source(ResolvedVc::upcast(source)).resolved_cell(),
         )
         .cell())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dependency_version_range;
+
+    #[test]
+    fn infers_only_version_ranges_from_dependency_specifiers() {
+        for range in [
+            "1.2.3",
+            "^1.2.3",
+            "~ 1.2",
+            "v1.2.3",
+            "1.x",
+            "*",
+            ">=1.2.3 <2 || 3.x",
+            "1.2.3 - 2.4",
+            "^1.2.3-beta.1",
+        ] {
+            assert_eq!(dependency_version_range(range), Some(range));
+        }
+        for specifier in [
+            "",
+            "latest",
+            "workspace:^",
+            "file:../shared",
+            "npm:some-package@^1.0.0",
+            "git+https://example.invalid/repository.git#build-only",
+            "https://example.invalid/build-only.tgz",
+            "^1.0.0 || https://example.invalid/build-only.tgz",
+            "1.0.0 ||",
+        ] {
+            assert_eq!(dependency_version_range(specifier), None);
+        }
     }
 }

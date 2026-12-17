@@ -9545,6 +9545,7 @@ dependencies = [
  "either",
  "regex",
  "rustc-hash 2.1.1",
+ "semver",
  "serde",
  "serde_json",
  "smallvec",
