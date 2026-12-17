@@ -6,7 +6,6 @@ use either::Either;
 use indexmap::map::Entry;
 use petgraph::{algo::tarjan_scc, graphmap::DiGraphMap};
 use rustc_hash::{FxHashMap, FxHashSet};
-use smallvec::SmallVec;
 use tracing::Instrument;
 use turbo_bitset::Bitset;
 use turbo_rcstr::{RcStr, rcstr};
@@ -1357,7 +1356,7 @@ fn isolated_merged_chunk_group_parents(
     node: ResolvedVc<Box<dyn Module>>,
     merge_tag: &RcStr,
     chunk_groups_map: &FxIndexMap<ChunkGroupKey, FxIndexSet<ResolvedVc<Box<dyn Module>>>>,
-) -> SmallVec<[u32; 4]> {
+) -> Bitset {
     parents
         .iter()
         .filter(|&parent| {
@@ -1506,6 +1505,9 @@ pub async fn compute_chunk_group_info(
                     Inherit(ResolvedVc<Box<dyn Module>>),
                     ChunkGroup(It),
                 }
+                // Owns the parents of isolated merged chunk groups, so the iterator below can
+                // borrow them while `chunk_groups_map` is updated.
+                let isolated_merged_parents: Bitset;
                 let chunk_groups = if let Some((parent, ref_data, _)) = parent_info {
                     match &ref_data.chunking_type {
                         ChunkingType::Parallel { .. } => ChunkGroupInheritance::Inherit(parent),
@@ -1547,7 +1549,7 @@ pub async fn compute_chunk_group_info(
                             merge_tag: Some(merge_tag),
                             ..
                         } => {
-                            let parents = isolated_merged_chunk_group_parents(
+                            isolated_merged_parents = isolated_merged_chunk_group_parents(
                                 module_chunk_groups
                                     .get(&parent)
                                     .context("Module chunk group not found")?,
@@ -1556,13 +1558,12 @@ pub async fn compute_chunk_group_info(
                                 merge_tag,
                                 &chunk_groups_map,
                             );
-                            let chunk_groups =
-                                parents
-                                    .into_iter()
-                                    .map(|parent| ChunkGroupKey::IsolatedMerged {
-                                        parent: ChunkGroupId(parent),
-                                        merge_tag: merge_tag.clone(),
-                                    });
+                            let chunk_groups = isolated_merged_parents.iter().map(|parent| {
+                                ChunkGroupKey::IsolatedMerged {
+                                    parent: ChunkGroupId(parent),
+                                    merge_tag: merge_tag.clone(),
+                                }
+                            });
                             ChunkGroupInheritance::ChunkGroup(Either::Right(Either::Left(
                                 chunk_groups,
                             )))
