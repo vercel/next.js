@@ -40,8 +40,17 @@ while read -r ARCH SHA URL; do
   curl -fsSL --retry 3 -o "$RPM" "$URL"
   echo "$SHA  $RPM" | sha256sum -c --quiet -
   mkdir -p "$DEST/$ARCH"
-  (cd "$DEST/$ARCH" && rpm2cpio "$RPM" | cpio -idm --quiet --no-absolute-filenames)
-  rm -f "$RPM"
+  # Create the parent directories of every entry ourselves: the cpio shipped in
+  # the builder image (Ubuntu 20.04, 2.13) doesn't create them for symlink
+  # entries (e.g. lib/ld-linux-aarch64.so.1, whose directory no package in
+  # this manifest owns) and fails with ENOENT.
+  rpm2cpio "$RPM" > "$RPM.cpio"
+  (
+    cd "$DEST/$ARCH"
+    cpio -it --quiet < "$RPM.cpio" | while read -r ENTRY; do dirname "$ENTRY"; done | sort -u | xargs -d '\n' mkdir -p
+    cpio -idm --quiet --no-absolute-filenames < "$RPM.cpio"
+  )
+  rm -f "$RPM" "$RPM.cpio"
   COUNT=$((COUNT + 1))
 done < "$MANIFEST"
 
