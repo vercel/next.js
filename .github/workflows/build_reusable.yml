@@ -227,7 +227,7 @@ jobs:
           inputs.uploadNativeArtifact && inputs.skipNativeBuild != 'yes' && inputs.rustBuildProfile == 'release-with-assertions' &&
           ((inputs.seedNativeIncremental && github.event_name == 'push' && github.ref == 'refs/heads/canary') ||
            (!inputs.seedNativeIncremental && inputs.stepName == 'build-native' && github.event_name == 'pull_request' && github.base_ref == 'canary'))
-        run: echo "name=native-arm64-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', '.cargo/config.toml', '.github/scripts/native-incremental.sh') }}" >> "$GITHUB_OUTPUT"
+        run: echo "name=native-arm64-v2-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', '.cargo/config.toml', '.github/scripts/native-incremental.sh') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore canary native seed during setup
         id: restore-native-seed
@@ -436,6 +436,7 @@ jobs:
         env:
           RUST_BUILD_PROFILE: ${{ inputs.rustBuildProfile }}
           NATIVE_TARGET: ${{ steps.native-target.outputs.target }}
+          UPLOAD_NATIVE_ARTIFACT: ${{ inputs.uploadNativeArtifact }}
           SEED_NAME: ${{ steps.native-seed.outputs.name }}
           SEED_BUILD: ${{ inputs.seedNativeIncremental }}
         run: |
@@ -446,8 +447,18 @@ jobs:
             SECONDS=0
             trap 'echo "Native build step: ${SECONDS}s (including Turbo lookup and any retry)" >> "$GITHUB_STEP_SUMMARY"' EXIT
           fi
+          if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == ARM64 && "$RUST_BUILD_PROFILE" == release-with-assertions && "$UPLOAD_NATIVE_ARTIFACT" == true ]]; then
+            if [[ -z "${RUSTC_WRAPPER:-}" ]] && command -v sccache >/dev/null; then
+              sccache_stats=$(sccache --show-stats 2>/dev/null || true)
+              if [[ "$sccache_stats" == *vercel-artifacts* ]]; then
+                export RUSTC_WRAPPER=sccache
+                echo 'Using sccache with Vercel Artifacts for native build'
+              fi
+            fi
+          fi
           if [[ -n "$SEED_NAME" && ( "$SEED_BUILD" == true || -d "$RUNNER_TEMP/native-incremental" ) ]]; then
             export NATIVE_FALLBACK_WRAPPER="${RUSTC_WRAPPER:-}"
+            export NATIVE_SEED_BUILD="$SEED_BUILD"
             install -m 755 .github/scripts/native-incremental.sh "$RUNNER_TEMP/native-rustc"
             export RUSTC_WRAPPER="$RUNNER_TEMP/native-rustc"
             echo 'Using selective native incremental compilation'
@@ -496,15 +507,21 @@ jobs:
         run: |
           set -euo pipefail
           bash .github/scripts/native-incremental.sh --validate "$RUNNER_TEMP/native-incremental"
-          tar -C "$RUNNER_TEMP/native-incremental" -cf - . | zstd -1 -T4 -o "$RUNNER_TEMP/native.tar.zst"
-          echo "Native seed: $(du -h "$RUNNER_TEMP/native.tar.zst" | cut -f1) compressed" >> "$GITHUB_STEP_SUMMARY"
+          seed_dir="$RUNNER_TEMP/native-seed"
+          rm -rf "$seed_dir"
+          mkdir -p "$seed_dir"
+          bash .github/scripts/native-incremental.sh --crates |
+            xargs -P 4 -I {} bash -euo pipefail -c \
+              'tar -C "$1" -cf - "$3" | zstd -9 -T4 -q -f -o "$2/$3.tar.zst"' \
+              _ "$RUNNER_TEMP/native-incremental" "$seed_dir" {}
+          echo "Native seed: $(du -sh "$seed_dir" | cut -f1) compressed (per-crate zstd -9)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload canary native seed
         if: inputs.seedNativeIncremental && steps.native-seed.outputs.name != '' && github.event_name == 'push' && github.ref == 'refs/heads/canary'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ steps.native-seed.outputs.name }}
-          path: ${{ runner.temp }}/native.tar.zst
+          path: ${{ runner.temp }}/native-seed
           compression-level: 0
           if-no-files-found: error
           retention-days: 3

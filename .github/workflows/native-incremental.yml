@@ -12,6 +12,8 @@ on:
       - 'rust-toolchain.toml'
       - 'packages/next-swc/package.json'
       - '.github/scripts/native-incremental.sh'
+      - '.github/scripts/restore-native-incremental.sh'
+      - '.github/scripts/download-native-seed.py'
       - '.github/workflows/native-incremental.yml'
       - '.github/workflows/build_reusable.yml'
 
