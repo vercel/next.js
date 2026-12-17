@@ -291,9 +291,11 @@ impl EcmascriptChunkPlaceable for EcmascriptCssModule {
 
         let mut code = format!("{TURBOPACK_EXPORT_VALUE}({{\n");
         for (export_name, class_names) in &classes.0 {
+            // Computed keys, because a plain `__proto__` key is a prototype setter, which would
+            // drop a `.__proto__` class.
             writeln!(
                 code,
-                "  {}: {},",
+                "  [{}]: {},",
                 StringifyJs(export_name),
                 StringifyJs(&class_names.join(" "))
             )?;
