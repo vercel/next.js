@@ -1,6 +1,6 @@
 # Switchyard
 
-Switchyard is an experimental Go server in front of `next start`, enabled with `__NEXT_EXPERIMENTAL_SWITCHYARD=1`. It owns the public port and forwards each request to the Node server on a private loopback port (`main.go`). The Node side is `packages/next/src/server/lib/switchyard.ts`.
+Switchyard is an experimental Go server in front of `next start`, enabled with `next start --experimental-new-server` or with the environment variable `__NEXT_EXPERIMENTAL_SWITCHYARD=1`. It owns the public port and forwards requests to the Node server on a private loopback port (`main.go`). Once Node has sent it the app's route table, it sends a request for a `route.go` handler that Node would pass on unchanged straight to the handler's Go worker instead (`direct.go`, with the decision in the `routing` package). The Node side is `packages/next/src/server/lib/switchyard.ts`.
 
 ## Matching `next start`
 
@@ -11,6 +11,8 @@ Code that exists only to copy what Node does is marked with a `Node parity:` com
 ## Differences from `next start`
 
 What a client or the app sees differently with Switchyard on. Some are pinned by tests in `test/production/app-dir/switchyard`, which expect the two results side by side.
+
+The list covers requests that Switchyard forwards to Node. What else differs for a request that it sends straight to a `route.go` worker isn't listed here yet; the comments in `direct.go` name the known cases.
 
 ### Responses
 
