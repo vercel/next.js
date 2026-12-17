@@ -524,85 +524,75 @@ impl SingleModuleGraph {
 
         #[cfg(debug_assertions)]
         {
-            use std::sync::LazyLock;
-            static CHECK_FOR_DUPLICATE_MODULES: LazyLock<bool> = LazyLock::new(|| {
-                match std::env::var_os("TURBOPACK_TEMP_DISABLE_DUPLICATE_MODULES_CHECK") {
-                    Some(v) => v != "1" && v != "true",
-                    None => true,
+            let mut duplicates = FxHashSet::default();
+            let mut set = FxHashSet::default();
+            for &module in modules.keys() {
+                let ident = module.ident_string().await?;
+                if !set.insert(ident.clone()) {
+                    duplicates.insert(ident);
                 }
-            });
-            if *CHECK_FOR_DUPLICATE_MODULES {
-                let mut duplicates = FxHashSet::default();
-                let mut set = FxHashSet::default();
-                for &module in modules.keys() {
-                    let ident = module.ident_string().await?;
-                    if !set.insert(ident.clone()) {
-                        duplicates.insert(ident);
-                    }
-                }
-                if !duplicates.is_empty() {
-                    use turbo_tasks::TryFlatJoinIterExt;
+            }
+            if !duplicates.is_empty() {
+                use turbo_tasks::TryFlatJoinIterExt;
 
-                    let duplicates_clone = duplicates.clone();
-                    let duplicate_modules = modules
-                        .iter()
-                        .map(async |(&m, &idx)| {
-                            let id = m.ident_string().await?;
-                            if duplicates_clone.contains(&id) {
-                                // 3 is arbitrary but it is enough to reveal a little bit
-                                // of detail.
-                                let debug = m.value_debug_format(3).try_to_string().await?;
+                let duplicates_clone = duplicates.clone();
+                let duplicate_modules = modules
+                    .iter()
+                    .map(async |(&m, &idx)| {
+                        let id = m.ident_string().await?;
+                        if duplicates_clone.contains(&id) {
+                            // 3 is arbitrary but it is enough to reveal a little bit
+                            // of detail.
+                            let debug = m.value_debug_format(3).try_to_string().await?;
 
-                                // Collect reverse dependencies (parents) to help
-                                // diagnose how this module entered the graph.
-                                let parent_modules: Vec<_> = graph
-                                    .edges_directed(idx, petgraph::Direction::Incoming)
-                                    .filter_map(|edge| match graph.node_weight(edge.source()) {
-                                        Some(SingleModuleGraphNode::Module(m)) => Some(*m),
-                                        Some(SingleModuleGraphNode::VisitedModule {
-                                            module,
-                                            ..
-                                        }) => Some(*module),
-                                        None => None,
-                                    })
-                                    .collect();
-                                let parents: Vec<String> = parent_modules
-                                    .iter()
-                                    .map(async |p| {
-                                        let ident = p.ident_string().await?;
-                                        Ok((*ident).to_string())
-                                    })
-                                    .try_join()
-                                    .await?;
-
-                                Ok(Some((id, debug, parents)))
-                            } else {
-                                Ok(None)
-                            }
-                        })
-                        .try_flat_join()
-                        .await?;
-                    // group by ident
-                    let mut map: FxHashMap<_, Vec<(String, Vec<String>)>> = FxHashMap::default();
-                    for (key, debug, parents) in duplicate_modules {
-                        map.entry(key).or_default().push((debug, parents));
-                    }
-                    let result = map
-                        .into_iter()
-                        .map(|(ident, modules)| {
-                            let modules = modules
-                                .into_iter()
-                                .map(|(debug, parents)| {
-                                    format!("Module: {debug}, Parents: {parents:?}")
+                            // Collect reverse dependencies (parents) to help
+                            // diagnose how this module entered the graph.
+                            let parent_modules: Vec<_> = graph
+                                .edges_directed(idx, petgraph::Direction::Incoming)
+                                .filter_map(|edge| match graph.node_weight(edge.source()) {
+                                    Some(SingleModuleGraphNode::Module(m)) => Some(*m),
+                                    Some(SingleModuleGraphNode::VisitedModule {
+                                        module, ..
+                                    }) => Some(*module),
+                                    None => None,
                                 })
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            format!("Ident: {ident}\n{modules}")
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n\n");
-                    bail!("Duplicate module idents in graph: {result}");
+                                .collect();
+                            let parents: Vec<String> = parent_modules
+                                .iter()
+                                .map(async |p| {
+                                    let ident = p.ident_string().await?;
+                                    Ok((*ident).to_string())
+                                })
+                                .try_join()
+                                .await?;
+
+                            Ok(Some((id, debug, parents)))
+                        } else {
+                            Ok(None)
+                        }
+                    })
+                    .try_flat_join()
+                    .await?;
+                // group by ident
+                let mut map: FxHashMap<_, Vec<(String, Vec<String>)>> = FxHashMap::default();
+                for (key, debug, parents) in duplicate_modules {
+                    map.entry(key).or_default().push((debug, parents));
                 }
+                let result = map
+                    .into_iter()
+                    .map(|(ident, modules)| {
+                        let modules = modules
+                            .into_iter()
+                            .map(|(debug, parents)| {
+                                format!("Module: {debug}, Parents: {parents:?}")
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        format!("Ident: {ident}\n{modules}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                bail!("Duplicate module idents in graph: {result}");
             }
         }
 
