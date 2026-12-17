@@ -503,8 +503,8 @@ async function getDynamicStaleTime(tree: LoaderTree): Promise<number | null> {
   }
 
   const childPromises: Promise<number | null>[] = []
-  for (const parallelRouteKey in parallelRoutes) {
-    childPromises.push(getDynamicStaleTime(parallelRoutes[parallelRouteKey]))
+  for (const [, parallelRoute] of parallelRoutes) {
+    childPromises.push(getDynamicStaleTime(parallelRoute))
   }
   const childResults = await Promise.all(childPromises)
   for (const childResult of childResults) {
@@ -530,9 +530,7 @@ function createNotFoundLoaderTree(loaderTree: LoaderTree): LoaderTree {
 
   return [
     '',
-    {
-      children: [PAGE_SEGMENT_KEY, {}, notFoundTreeComponents, null],
-    },
+    [['children', [PAGE_SEGMENT_KEY, [], notFoundTreeComponents, null]]],
     // Always include global-error so that getGlobalErrorStyles can access it.
     // When global-not-found is present, use full components. Otherwise, keep
     // the root layout to render a complete HTML document.
@@ -6452,20 +6450,30 @@ async function stagedRenderWithCachesInDev({
           return
         }
 
-        runDevValidationInBackground(
-          prefetchMode,
-          navigationKind,
-          result,
-          requestStore,
-          validationDebugChannel,
-          ctx,
-          fallbackRouteParams,
-          prerenderResumeDataCache,
-          getDevRenderDidError,
-          createRequestStore,
-          getPayload,
-          onError,
-          validationGeneration
+        // Validation runs after the response ends, when the request's
+        // `after()` queue may already be running. Give validation its own
+        // context and exclude its fetches from the request's metrics.
+        const validationWorkStore: WorkStore = {
+          ...ctx.workStore,
+          afterContext: createNoopAfterContext(),
+          shouldTrackFetchMetrics: false,
+        }
+        workAsyncStorage.run(validationWorkStore, () =>
+          runDevValidationInBackground(
+            prefetchMode,
+            navigationKind,
+            result,
+            requestStore,
+            validationDebugChannel,
+            { ...ctx, workStore: validationWorkStore },
+            fallbackRouteParams,
+            prerenderResumeDataCache,
+            getDevRenderDidError,
+            createRequestStore,
+            getPayload,
+            onError,
+            validationGeneration
+          )
         )
       },
       () => {
@@ -6992,25 +7000,30 @@ export function toValidationRenderContext(
 }
 
 /**
- * Rebuilds the `WorkStore` the worker's dev validation runs under from the
- * transported snapshot, carrying only the fields the validation passes read.
- * `after()` callbacks are routed into a throwaway `AfterContext` whose hooks
- * no-op, because the validation render must not repeat those side effects, and
- * `after()` can't affect the rendered output.
+ * Validation only needs the rendered output. Since `onClose` never fires,
+ * `after()` callbacks never run, so validation can't repeat their side effects.
  */
-function buildDevValidationWorkStore(
-  message: DevValidationWorkerMessage
-): WorkStore {
+function createNoopAfterContext(): WorkStore['afterContext'] {
   const { AfterContext } =
     require('../after/after-context') as typeof import('../after/after-context')
 
-  const noopAfterContext = new AfterContext({
+  return new AfterContext({
     waitUntil(promise) {
       promise.catch(() => {})
     },
     onClose() {},
     onTaskError() {},
   })
+}
+
+/**
+ * Rebuilds the `WorkStore` the worker's dev validation runs under from the
+ * transported snapshot, carrying only the fields the validation passes read.
+ */
+function buildDevValidationWorkStore(
+  message: DevValidationWorkerMessage
+): WorkStore {
+  const noopAfterContext = createNoopAfterContext()
 
   return {
     page: message.page,

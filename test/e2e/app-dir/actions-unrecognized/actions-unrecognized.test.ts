@@ -103,12 +103,13 @@ describe('unrecognized server actions', () => {
 
           expect(res.status).toBe(expectedStatus)
 
+          // The response can reach the test before the server's stderr does.
+          await retry(async () => expect(getLogs()).toInclude(expectedError))
           const cliOutput = getLogs()
           expect(cliOutput).not.toContain('TypeError')
           expect(cliOutput).not.toContain(
             'Missing `origin` header from a forwarded Server Actions request'
           )
-          expect(cliOutput).toInclude(expectedError)
         }
       )
     })
