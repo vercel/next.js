@@ -475,7 +475,9 @@ func (t nodeHeaderLimitTransport) RoundTrip(r *http.Request) (*http.Response, er
 		}
 	}
 	if size >= limit {
-		res.Body.Close()
+		// The response is thrown away, so there's nothing to do with an
+		// error from closing its body.
+		_ = res.Body.Close()
 		return nil, errNodeHeaderLimit(limit)
 	}
 	return res, nil
