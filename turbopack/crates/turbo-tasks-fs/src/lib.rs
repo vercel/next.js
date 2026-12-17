@@ -17,6 +17,7 @@
 
 mod canonicalized_path_cache;
 mod cell_rope;
+mod clear;
 mod completion_with_timestamps;
 mod content;
 mod created_dirs;
