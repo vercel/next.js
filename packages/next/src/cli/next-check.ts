@@ -1,9 +1,13 @@
 import path from 'path'
 import {
+  closeSync,
   existsSync,
+  fstatSync,
   mkdtempSync,
-  readdirSync,
+  openSync,
   readFileSync,
+  readSync,
+  readdirSync,
   rmSync,
   statSync,
 } from 'fs'
@@ -382,7 +386,16 @@ async function checkRoutes(
       found: Pick<RouteResult, 'errors' | 'warnings'>
     ) => {
       browserFindings += found.errors.length + (found.warnings?.length ?? 0)
-      Object.assign(result, found)
+      // What the request itself found, such as a path no route serves or a
+      // response that never finished, is not something the overlay repeats.
+      const known = new Set(found.errors.map((e) => e.message))
+      Object.assign(result, {
+        ...found,
+        errors: [
+          ...result.errors.filter((e) => !known.has(e.message)),
+          ...found.errors,
+        ],
+      })
     }
     // A page's findings are matched by its pathname, so two paths of one
     // pathname, such as the same page with two queries, never load together.
@@ -809,10 +822,7 @@ async function checkInBrowser(
   const warnings = new Set<string>()
   if (connected && existsSync(logFile)) {
     // The offset is in bytes, so it is cut before the text is decoded.
-    for (const line of readFileSync(logFile)
-      .subarray(logOffset)
-      .toString('utf8')
-      .split('\n')) {
+    for (const line of readFrom(logFile, logOffset).split('\n')) {
       try {
         const row = JSON.parse(line)
         if (row.source === 'Browser' && row.level === 'WARN') {
@@ -1076,6 +1086,19 @@ async function findDevServer(projectDir: string): Promise<URL | undefined> {
     }
   }
   return parseUrl(info.appUrl)
+}
+
+/** The text a file gained after `offset`, without reading what came before. */
+function readFrom(file: string, offset: number): string {
+  const fd = openSync(file, 'r')
+  try {
+    const length = Math.max(0, fstatSync(fd).size - offset)
+    const buffer = Buffer.alloc(length)
+    readSync(fd, buffer, 0, length, offset)
+    return buffer.toString('utf8')
+  } finally {
+    closeSync(fd)
+  }
 }
 
 function startDevServer(projectDir: string, webpack: boolean): ChildProcess {
