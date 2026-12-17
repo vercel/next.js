@@ -1,8 +1,10 @@
 use anyhow::{Context, Result, bail};
+use bincode::{Decode, Encode};
+use rustc_hash::FxHashMap;
 use tracing::{Instrument, Level, Span};
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    ReadRef, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, ValueToString, Vc,
+    NonLocalValue, ReadRef, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, ValueToString, Vc,
     graph::{AdjacencyMap, GraphTraversal, Visit},
 };
 use turbo_tasks_fs::{File, FileContent, FileSystem, FileSystemPath, glob::Glob};
@@ -15,7 +17,10 @@ use turbopack_core::{
 };
 
 use crate::{
-    nft::{EndpointTraceResult, tracing_exclude_glob},
+    nft::{
+        AllRoutesTracingExcludes, EndpointTraceResult, TracedModuleDataIdents,
+        tracing_exclude_glob, tracing_exclude_glob_all_routes,
+    },
     nft_json_builder::NftJsonBuilder,
     project::Project,
 };
@@ -120,11 +125,6 @@ impl Asset for NftJsonAsset {
             let exclude_glob =
                 tracing_exclude_glob(this.page_name.clone(), project_path.clone(), next_config);
 
-            enum AssetOrModule {
-                Asset(ResolvedVc<Box<dyn OutputAsset>>),
-                Module(ResolvedVc<Box<dyn Module>>),
-            }
-
             // Collect referenced chunks (e.g. dynamic imports, etc).
             let all_assets = all_assets_from_entries_filtered(
                 Vc::cell(entries),
@@ -136,52 +136,90 @@ impl Asset for NftJsonAsset {
             let traced_files = this.traced_files.await?;
             let module_idents = traced_files.module_idents.keyed_reader().await?;
 
-            let result = all_assets
+            let asset_result = all_assets
                 .iter()
                 .filter(|a| **a != chunk)
-                .copied()
-                .map(AssetOrModule::Asset)
-                .chain(
-                    traced_files
-                        .modules
-                        .iter()
-                        .copied()
-                        .map(AssetOrModule::Module),
-                )
-                .map(async |referenced| {
-                    let (referenced_chunk_path, hash, symlink_target) = match referenced {
-                        AssetOrModule::Asset(v) => {
-                            let content = v.content().to_resolved().await?;
-                            (
-                                v.path().owned().await?,
-                                content
-                                    .hash(hash_salt, HashAlgorithm::Xxh3Hash128Hex)
-                                    .owned()
-                                    .await?,
-                                symlink_target(&*content.await?),
-                            )
-                        }
-                        AssetOrModule::Module(v) => {
-                            let ident = module_idents.get(&v).context("missing path for module")?;
-                            // Only modules that are part of this trace (after excludes) are hashed,
-                            // so excluded files are never read.
-                            let entry = traced_module_nft_entry(*v, hash_salt).await?;
-                            (
-                                ident.path.clone(),
-                                entry.hash.clone(),
-                                entry.symlink_target.clone(),
-                            )
-                        }
-                    };
-
-                    if referenced_chunk_path.has_extension(".map") {
+                .map(async |v| {
+                    let content = v.content().to_resolved().await?;
+                    let path = v.path().owned().await?;
+                    let hash = content
+                        .hash(hash_salt, HashAlgorithm::Xxh3Hash128Hex)
+                        .owned()
+                        .await?;
+                    let symlink_target = symlink_target(&*content.await?);
+                    if path.has_extension(".map") {
                         return Ok(None);
                     }
-
-                    Ok(Some((referenced_chunk_path, hash, symlink_target)))
+                    Ok(Some((path, hash, symlink_target)))
                 })
                 .try_flat_join()
                 .await?;
+
+            // Most traced modules are shared by many NFT files (e.g. everything traced from a
+            // root layout), so their paths and hashes are read from one map for the whole module
+            // graph, instead of calling a task per module and NFT file.
+            let exclude_glob =
+                match &*tracing_exclude_glob_all_routes(project_path.clone(), next_config).await? {
+                    AllRoutesTracingExcludes::None => Some(None),
+                    AllRoutesTracingExcludes::Glob(glob) => Some(Some(**glob)),
+                    AllRoutesTracingExcludes::Unknown => None,
+                };
+            let module_files = match exclude_glob {
+                Some(exclude_glob) => Some(
+                    traced_module_nft_files(*traced_files.module_idents, hash_salt, exclude_glob)
+                        .keyed_reader()
+                        .await?,
+                ),
+                None => None,
+            };
+
+            // Modules missing from the map (excluded from some route, or failed to hash) are
+            // hashed by this NFT file itself. Only modules that are part of this trace (after
+            // excludes) are hashed, so excluded files are never read.
+            let mut module_result = Vec::with_capacity(traced_files.modules.len());
+            let mut uncached_modules = Vec::new();
+            for &module in &traced_files.modules {
+                if let Some(file) = module_files.as_ref().and_then(|files| files.get(&module)) {
+                    module_result.push(Some((
+                        file.path.clone(),
+                        file.hash.clone(),
+                        file.symlink_target.clone(),
+                    )));
+                } else {
+                    uncached_modules.push((module_result.len(), module));
+                    module_result.push(None);
+                }
+            }
+            let uncached_result = uncached_modules
+                .into_iter()
+                .map(async |(index, module)| {
+                    let ident = module_idents
+                        .get(&module)
+                        .context("missing path for module")?;
+                    let entry = traced_module_nft_entry(*module, hash_salt).await?;
+                    Ok((
+                        index,
+                        (
+                            ident.path.clone(),
+                            entry.hash.clone(),
+                            entry.symlink_target.clone(),
+                        ),
+                    ))
+                })
+                .try_join()
+                .await?;
+            for (index, entry) in uncached_result {
+                module_result[index] = Some(entry);
+            }
+
+            let mut result = asset_result;
+            result.reserve(module_result.len());
+            for entry in module_result {
+                let entry = entry.context("missing NFT entry for module")?;
+                if !entry.0.has_extension(".map") {
+                    result.push(entry);
+                }
+            }
 
             for (path, hash, symlink_target) in result {
                 nft_json.add_with_symlink_target(path, hash, symlink_target.as_ref())?;
@@ -238,9 +276,10 @@ struct TracedModuleNftEntry {
 
 /// Reads and hashes the source of a traced module.
 ///
-/// This is one task per module, so that every NFT file that includes the module depends on it
-/// through a single call. The module's content is only read when an NFT file actually includes the
-/// module, so modules excluded from every trace are never read.
+/// This is one task per module, so that the module is read and hashed only once, by
+/// [`traced_module_nft_files`] or by the NFT files that include a module missing from it. Modules
+/// matching any route's `outputFileTracingExcludes` are only read when an NFT file actually
+/// includes them, so files excluded from every trace are never read.
 #[turbo_tasks::function]
 async fn traced_module_nft_entry(
     module: ResolvedVc<Box<dyn Module>>,
@@ -260,6 +299,69 @@ async fn traced_module_nft_entry(
         symlink_target: symlink_target(&*content.await?),
     }
     .cell())
+}
+
+/// The path, hash and symlink target of a traced module, see [`traced_module_nft_files`].
+#[derive(Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
+struct TracedModuleNftFile {
+    path: FileSystemPath,
+    hash: RcStr,
+    symlink_target: Option<FileSystemPath>,
+}
+
+#[turbo_tasks::value(transparent, cell = "keyed")]
+struct TracedModuleNftFiles(FxHashMap<ResolvedVc<Box<dyn Module>>, TracedModuleNftFile>);
+
+/// The NFT entries of the traced modules of a module graph.
+///
+/// NFT files read their entries from this keyed cell, so an NFT file depends on one cell (narrowed
+/// to the modules it includes) instead of calling a task per module. Most traced modules are
+/// shared by many NFT files, and on warm builds every re-executed NFT file would otherwise have to
+/// restore and read each of those tasks again.
+///
+/// Modules matching `exclude_glob` (the files excluded from any route, see
+/// [`tracing_exclude_glob_all_routes`]) are left out and never read here. NFT files that do include
+/// them hash them through [`traced_module_nft_entry`] themselves. Other modules of the graph are
+/// hashed here even if no NFT file ends up including them. When the excluded files are unknown,
+/// NFT files don't use this map at all.
+///
+/// Modules that fail to hash are left out too, so only the NFT files that include them report the
+/// error (through [`traced_module_nft_entry`]), instead of every NFT file failing.
+#[turbo_tasks::function]
+async fn traced_module_nft_files(
+    module_idents: Vc<TracedModuleDataIdents>,
+    hash_salt: Vc<RcStr>,
+    exclude_glob: Option<Vc<Glob>>,
+) -> Result<Vc<TracedModuleNftFiles>> {
+    let exclude_glob = if let Some(exclude_glob) = exclude_glob {
+        Some(exclude_glob.await?)
+    } else {
+        None
+    };
+    let module_idents = module_idents.await?;
+    let files = module_idents
+        .iter()
+        .filter(|(_, ident)| {
+            !exclude_glob
+                .as_ref()
+                .is_some_and(|glob| glob.matches(&ident.path.path))
+        })
+        .map(async |(&module, ident)| {
+            let Ok(entry) = traced_module_nft_entry(*module, hash_salt).await else {
+                return Ok(None);
+            };
+            Ok(Some((
+                module,
+                TracedModuleNftFile {
+                    path: ident.path.clone(),
+                    hash: entry.hash.clone(),
+                    symlink_target: entry.symlink_target.clone(),
+                },
+            )))
+        })
+        .try_flat_join()
+        .await?;
+    Ok(Vc::cell(files.into_iter().collect()))
 }
 
 fn symlink_target(content: &AssetContent) -> Option<FileSystemPath> {

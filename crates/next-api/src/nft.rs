@@ -265,42 +265,89 @@ pub async fn tracing_exclude_glob(
 
         for (route_glob, exclude_patterns) in output_file_tracing_excludes.iter() {
             if route_glob.await?.matches(&route) {
-                for (glob, root) in exclude_patterns {
-                    combined_excludes.insert(if root.path.is_empty() {
-                        glob.to_string()
-                    } else {
-                        format!("{root}/{glob}")
-                    });
-                }
+                add_exclude_patterns(&mut combined_excludes, exclude_patterns);
             }
         }
 
-        if combined_excludes.is_empty() {
-            Vc::cell(None)
-        } else {
-            let glob = Glob::new(
-                format!(
-                    "{{{}}}",
-                    combined_excludes
-                        .iter()
-                        .map(|s| s.as_str())
-                        .collect::<Vec<_>>()
-                        .join(",")
-                )
-                .into(),
-                GlobOptions {
-                    contains: true,
-                    ..Default::default()
-                },
-            )
-            .to_resolved()
-            .await?;
-
-            Vc::cell(Some(glob))
-        }
+        exclude_glob(combined_excludes).await?
     } else {
         Vc::cell(None)
     })
+}
+
+/// The files excluded from any route, see [`tracing_exclude_glob_all_routes`].
+#[turbo_tasks::value(shared)]
+pub enum AllRoutesTracingExcludes {
+    /// No route excludes any files.
+    None,
+    /// Matches the files excluded from any route.
+    Glob(ResolvedVc<Glob>),
+    /// The patterns can't be combined into one glob (e.g. a pattern of a route that is never
+    /// built is invalid), so it's unknown which files are excluded.
+    Unknown,
+}
+
+/// Like [`tracing_exclude_glob`], but matches the files excluded from any route, i.e. the union of
+/// all `outputFileTracingExcludes` patterns, regardless of the route they apply to.
+#[turbo_tasks::function]
+pub async fn tracing_exclude_glob_all_routes(
+    project_path: FileSystemPath,
+    next_config: ResolvedVc<NextConfig>,
+) -> Result<Vc<AllRoutesTracingExcludes>> {
+    let output_file_tracing_excludes = next_config
+        .output_file_tracing_excludes(project_path)
+        .await?;
+    let mut combined_excludes = BTreeSet::new();
+    for (_, exclude_patterns) in output_file_tracing_excludes.iter() {
+        add_exclude_patterns(&mut combined_excludes, exclude_patterns);
+    }
+    // Patterns are otherwise only parsed for the routes they apply to, so an error here must not
+    // fail routes that don't use them.
+    Ok(match exclude_glob(combined_excludes).await {
+        Ok(glob) => match *glob.await? {
+            Some(glob) => AllRoutesTracingExcludes::Glob(glob),
+            None => AllRoutesTracingExcludes::None,
+        },
+        Err(_) => AllRoutesTracingExcludes::Unknown,
+    }
+    .cell())
+}
+
+fn add_exclude_patterns(
+    combined_excludes: &mut BTreeSet<String>,
+    exclude_patterns: &[(RcStr, FileSystemPath)],
+) {
+    for (glob, root) in exclude_patterns {
+        combined_excludes.insert(if root.path.is_empty() {
+            glob.to_string()
+        } else {
+            format!("{root}/{glob}")
+        });
+    }
+}
+
+async fn exclude_glob(combined_excludes: BTreeSet<String>) -> Result<Vc<OptionGlob>> {
+    if combined_excludes.is_empty() {
+        return Ok(Vc::cell(None));
+    }
+    let glob = Glob::new(
+        format!(
+            "{{{}}}",
+            combined_excludes
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+        .into(),
+        GlobOptions {
+            contains: true,
+            ..Default::default()
+        },
+    )
+    .to_resolved()
+    .await?;
+    Ok(Vc::cell(Some(glob)))
 }
 
 #[turbo_tasks::function]
@@ -412,7 +459,8 @@ pub struct TracedModuleDataIdents(FxHashMap<ResolvedVc<Box<dyn Module>>, ReadRef
 ///
 /// Content hashes are intentionally not computed here: the graph also contains modules that the
 /// endpoints exclude from their traces (`outputFileTracingExcludes`). Those must never be read, so
-/// hashes are computed per emitted module when writing the NFT file instead.
+/// hashes are computed separately (see `traced_module_nft_files` in `nft_json.rs`), skipping the
+/// excluded files.
 #[turbo_tasks::function]
 async fn traced_module_idents_for_graph(
     module_graph: Vc<ModuleGraph>,
