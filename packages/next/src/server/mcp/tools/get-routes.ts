@@ -31,9 +31,10 @@ export function registerGetRoutesTool(
     'get_routes',
     {
       description:
-        'Get all routes that will become entry points in the Next.js application by scanning the filesystem. Returns routes grouped by router type (appRouter, pagesRouter). Dynamic segments appear as [param] or [...slug] patterns. API routes are included in their respective routers (e.g., /api/* routes from pages/ are in pagesRouter). Optional parameter: routerType ("app" | "pages") - filter by specific router type, omit to get all routes.',
+        'Get all routes that will become entry points in the Next.js application by scanning the filesystem. Returns routes grouped by router type (appRouter, pagesRouter). Dynamic segments appear as [param] or [...slug] patterns. API routes are included in their respective routers (e.g., /api/* routes from pages/ are in pagesRouter). Optional parameter: routerType ("app" | "pages") - filter by specific router type, omit to get all routes. Optional parameter: includeRouteHandlers (boolean, default true) - set to false to list pages only, without Route Handlers and API routes.',
       inputSchema: {
         routerType: z.union([z.literal('app'), z.literal('pages')]).optional(),
+        includeRouteHandlers: z.boolean().optional(),
       },
     },
     async (request) => {
@@ -91,13 +92,23 @@ export function registerGetRoutesTool(
         ])
 
         if (appResult) {
-          appRoutes = [...appResult.appRoutes, ...appResult.appRouteHandlers]
+          appRoutes = [
+            ...appResult.appRoutes,
+            ...(request.includeRouteHandlers === false
+              ? []
+              : appResult.appRouteHandlers),
+          ]
             .map((r) => r.route)
             .sort()
         }
 
         if (pagesResult) {
-          pageRoutes = [...pagesResult.pageRoutes, ...pagesResult.pageApiRoutes]
+          pageRoutes = [
+            ...pagesResult.pageRoutes,
+            ...(request.includeRouteHandlers === false
+              ? []
+              : pagesResult.pageApiRoutes),
+          ]
             .map((r) => r.route)
             .sort()
         }

@@ -35,6 +35,8 @@ describe('next check', () => {
     expect(result.cliOutput).toMatch(/app[\\/]blocking[\\/]page\.tsx:\d+:\d+/)
     expect(result.cliOutput).toContain('Cache Components validation: failed')
     expect(result.cliOutput).toMatch(/✗ \/throws {2}500/)
+    // A Route Handler is not a page: it is not requested.
+    expect(result.cliOutput).not.toContain('/feed')
     expect(result.cliOutput).toContain('Thrown while rendering')
     // A dynamic route is requested with a path from generateStaticParams.
     expect(result.cliOutput).toMatch(

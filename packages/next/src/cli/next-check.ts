@@ -345,7 +345,7 @@ async function checkRoutes(
         to.origin === devServerUrl.origin &&
         pathnameOf(to.pathname) === pathnameOf(basePath + pathname)
       ) {
-        requested = to.pathname.slice(basePath.length) + to.search
+        requested = (to.pathname.slice(basePath.length) || '/') + to.search
         response = await request(requested, requestId)
       }
     }
@@ -370,8 +370,8 @@ async function checkRoutes(
     // page that rendered. A route that answers 404 itself is its own result.
     if (
       response?.status === 404 &&
-      // Route handlers are not in the list of pages.
-      !pathname.startsWith('/api') &&
+      // A route handler's own 404 is its answer, not the not-found page.
+      response.document &&
       !appRoutes.some(
         (appRoute) =>
           appRoute === pathnameOf(pathname) ||
@@ -1035,12 +1035,10 @@ async function listRoutes(devServerUrl: URL): Promise<string[]> {
   const { appRouter = [], pagesRouter = [] } = await callTool<{
     appRouter?: string[]
     pagesRouter?: string[]
-  }>(devServerUrl, 'get_routes')
+  }>(devServerUrl, 'get_routes', { includeRouteHandlers: false })
   // Route handlers and API routes are requests with their own inputs: a GET
   // without them says little, so only pages are checked.
-  return [...new Set([...appRouter, ...pagesRouter])]
-    .filter((route) => !route.startsWith('/api/') && route !== '/api')
-    .sort()
+  return [...new Set([...appRouter, ...pagesRouter])].sort()
 }
 
 /** Calls a tool of the dev server's MCP endpoint and parses its JSON text result. */
