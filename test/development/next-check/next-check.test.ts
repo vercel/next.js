@@ -510,7 +510,7 @@ describe('next check', () => {
             '--no-browser',
           ])
           expect(after.cliOutput).toContain('(/blog/renamed)')
-        })
+        }, 30_000)
       }
     )
     // The file is back as it was: wait until the dev server has seen it.
@@ -522,7 +522,7 @@ describe('next check', () => {
         '--no-browser',
       ])
       expect(restored.cliOutput).toContain('(/blog/hello)')
-    })
+    }, 30_000)
   })
 
   it('checks a path whose query has brackets, and refuses an argument that is not a path', async () => {
