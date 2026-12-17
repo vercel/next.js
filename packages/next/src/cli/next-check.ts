@@ -123,7 +123,6 @@ export type CheckResult = {
   notChecked: string[]
 }
 
-const DEV_SERVER_DISCOVERY_TIMEOUT_MS = 1000
 const DEV_SERVER_START_TIMEOUT_MS = 60_000
 const ROUTE_TIMEOUT_MS = 60_000
 // Nine seconds at most, read often: the wait ends on a signal, not on a fixed time.
@@ -178,43 +177,44 @@ export async function nextCheck(
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.once(signal, () => process.exit(signal === 'SIGINT' ? 130 : 143))
   }
-  let started: ChildProcess | undefined
-  let devServerUrl = options.url
+  const config = await projectConfig(projectDir)
+  const existing = options.url
     ? parseUrl(options.url)
-    : await findDevServer(projectDir)
-  // A dev server that has only just started may not have written its lockfile.
-  for (
-    const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS;
-    !devServerUrl && Date.now() < deadline;
-  ) {
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    devServerUrl = await findDevServer(projectDir)
+    : findDevServer(config.lockfile)
+  // Starting next dev already arbitrates ownership with the project lock.
+  // If another dev server wins the race, use it and never stop it.
+  const child = existing
+    ? undefined
+    : startDevServer(projectDir, config.webpack)
+  const stop = () => {
+    if (child && child.exitCode === null && child.signalCode === null)
+      stopDevServer(child)
   }
-
-  if (!devServerUrl) {
-    const child = startDevServer(
-      projectDir,
-      (await projectConfig(projectDir)).webpack
-    )
-    started = child
-    // An error or a signal ends the process without running the `finally`
-    // below.
-    process.once('exit', () => stopDevServer(child))
-    devServerUrl = await waitForDevServer(projectDir, started)
-  }
-
+  if (child) process.once('exit', stop)
+  let chromium: ReturnType<typeof launchBrowser> | undefined
   let result: CheckResult
   try {
+    const ready = existing
+      ? { url: existing, state: 'running' as const }
+      : waitForDevServer(child!, config.lockfile)
+    const executable =
+      options.browser === false ? null : findBrowser(projectDir)
+    // Warm Chromium in parallel with startup and compilation. Navigation
+    // still waits for the server's own findings.
+    if (executable) chromium = launchBrowser(executable)
+    const server = await ready
     result = await checkRoutes(
-      devServerUrl,
+      server.url,
       routes,
-      started ? 'started' : 'running',
-      path.dirname(await lockfilePath(projectDir)),
-      options.browser === false ? null : findBrowser(projectDir),
-      (await projectConfig(projectDir)).basePath
+      server.state,
+      path.dirname(config.lockfile),
+      executable === null ? null : chromium,
+      config.basePath
     )
   } finally {
-    if (started) stopDevServer(started)
+    stop()
+    await Promise.all([chromium?.close(), child && waitForExit(child)])
+    process.off('exit', stop)
   }
 
   if (options.json) {
@@ -243,7 +243,7 @@ async function inBatches<T>(
   /** Runs after each batch, before the next one starts. */
   afterBatch?: () => Promise<void>
 ) {
-  for (let i = 0; i < items.length;) {
+  for (let i = 0; i < items.length; ) {
     const batch: Promise<void>[] = []
     const keys = new Set<string>()
     while (i < items.length && batch.length < MAX_CONCURRENCY) {
@@ -266,11 +266,13 @@ async function checkRoutes(
   devServer: CheckResult['devServer'],
   distDir: string,
   /** `null`: not asked for. `undefined`: none found. */
-  browser: string | null | undefined,
+  browser: ReturnType<typeof launchBrowser> | null | undefined,
   /** The app's `basePath`: routes are named without it. */
   basePath = ''
 ): Promise<CheckResult> {
-  const appRoutes = await listRoutes(devServerUrl)
+  // A single path can start compiling before get_routes finishes scanning
+  // the project. Multiple paths need that list up front for safe batching.
+  const routeList = listRoutes(devServerUrl)
   // The root of an app with a `basePath` is the base path itself: with a
   // final slash it redirects there, and would never be the page.
   const withBasePath = (pathname: string) =>
@@ -366,8 +368,9 @@ async function checkRoutes(
   const collected = new Map<string, ServerError>()
   // A rewritten path may not name the route that logs its error. Run
   // unknown paths and repeated patterns alone for the timestamp fallback.
-  const known = new Set(appRoutes)
-  const patterns = appRoutes.filter((route) => route.includes('['))
+  const batchRoutes = routes.length > 1 ? await routeList : []
+  const batchNames = new Set(batchRoutes)
+  const patterns = batchRoutes.filter((route) => route.includes('['))
   await inBatches(
     routes,
     async (route, index) => {
@@ -435,7 +438,7 @@ async function checkRoutes(
         response?.status === 404 &&
         // A route handler's own 404 is its answer, not the not-found page.
         response.document &&
-        !appRoutes.some(
+        !(await routeList).some(
           (appRoute) =>
             appRoute === pathnameOf(pathname) ||
             matchesPattern(appRoute, pathname)
@@ -451,7 +454,7 @@ async function checkRoutes(
     },
     (route) => {
       const pathname = pathnameOf(route)
-      return known.has(pathname)
+      return batchNames.has(pathname)
         ? pathname
         : patterns.find((pattern) => matchesPattern(pattern, pathname))
     },
@@ -467,51 +470,42 @@ async function checkRoutes(
     }
   )
 
+  const appRoutes = await routeList
+  const known = routes.length > 1 ? batchNames : new Set(appRoutes)
   requests.sort((a, b) => a.started - b.started)
   const validationRequestIds = requests.map(({ requestId }) => requestId)
   let browserFindings = 0
   let browserMs = 0
   const pages = results.filter((result) => documents.has(result))
   const browserStarted = Date.now()
-  // Chromium can start while validation runs. Only navigate once the
-  // server has reported the original requests' findings.
-  const chromium = browser && pages.length ? launchBrowser(browser) : null
-  let errors: ErrorsOutput
-  try {
-    errors = await settledErrors(devServerUrl, validationRequestIds)
-    if (chromium) {
-      const logFile = path.join(distDir, 'logs', 'next-development.log')
-      for (let i = 0; i < pages.length; i += MAX_CONCURRENCY) {
-        const group = pages.slice(i, i + MAX_CONCURRENCY)
-        const findings = await checkInBrowser(
-          chromium,
-          devServerUrl,
-          group.map((result) => withBasePath(result.path ?? result.route)),
-          logFile
-        ).catch((error: Error) =>
-          group.map(() => ({
-            errors: [
-              {
-                name: 'Error',
-                message:
-                  'The page did not load in the browser. ' + error.message,
-              },
-            ],
-            warnings: [],
-          }))
-        )
-        for (const [index, result] of group.entries()) {
-          const found = findings[index]
-          browserFindings += found.errors.length + found.warnings.length
-          result.errors.push(...found.errors)
-          result.warnings = found.warnings
-        }
+  let errors = await settledErrors(devServerUrl, validationRequestIds)
+  if (browser && pages.length) {
+    const logFile = path.join(distDir, 'logs', 'next-development.log')
+    for (let i = 0; i < pages.length; i += MAX_CONCURRENCY) {
+      const group = pages.slice(i, i + MAX_CONCURRENCY)
+      const findings = await checkInBrowser(
+        browser,
+        devServerUrl,
+        group.map((result) => withBasePath(result.path ?? result.route)),
+        logFile
+      ).catch((error: Error) =>
+        group.map(() => ({
+          errors: [
+            {
+              name: 'Error',
+              message: 'The page did not load in the browser. ' + error.message,
+            },
+          ],
+          warnings: [],
+        }))
+      )
+      for (const [index, result] of group.entries()) {
+        const found = findings[index]
+        browserFindings += found.errors.length + found.warnings.length
+        result.errors.push(...found.errors)
+        result.warnings = found.warnings
       }
     }
-  } finally {
-    await chromium?.close()
-  }
-  if (chromium) {
     browserMs = Date.now() - browserStarted
     // The browser's quiet window already allowed late server errors to
     // arrive. Take one last snapshot, keeping errors evicted by page loads.
@@ -1071,53 +1065,43 @@ type ProjectConfig = {
   /** The config only loads for webpack: the project runs `next dev --webpack`. */
   webpack: boolean
 }
-const projectConfigs = new Map<string, Promise<ProjectConfig>>()
-
-function projectConfig(projectDir: string): Promise<ProjectConfig> {
-  let config = projectConfigs.get(projectDir)
-  if (!config) {
-    const load = () =>
-      loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir, { silent: true })
-    // Sets the bundler the way `next dev` does, so that options only
-    // Turbopack supports are accepted.
-    parseBundlerArgs({})
-    config = load()
-      .then(
-        (loaded) => ({ loaded, webpack: false }),
-        async (error) => {
-          // Turbopack was only the default: a config with an option only
-          // webpack supports is loaded the way `next dev --webpack` does.
-          if (process.env.TURBOPACK !== 'auto') throw error
-          delete process.env.TURBOPACK
-          try {
-            return { loaded: await load(), webpack: true }
-          } catch {
-            throw error
-          }
+async function projectConfig(projectDir: string): Promise<ProjectConfig> {
+  const load = () =>
+    loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir, { silent: true })
+  // Sets the bundler the way `next dev` does, so that options only
+  // Turbopack supports are accepted.
+  parseBundlerArgs({})
+  return load()
+    .then(
+      (loaded) => ({ loaded, webpack: false }),
+      async (error) => {
+        // Turbopack was only the default: a config with an option only
+        // webpack supports is loaded the way `next dev --webpack` does.
+        if (process.env.TURBOPACK !== 'auto') throw error
+        delete process.env.TURBOPACK
+        try {
+          return { loaded: await load(), webpack: true }
+        } catch {
+          throw error
         }
-      )
-      .then(({ loaded, webpack }) => ({
-        lockfile: path.join(projectDir, loaded.distDir, 'lock'),
-        basePath: loaded.basePath ?? '',
-        // A `webpack` hook with no Turbopack config is a project that runs
-        // `next dev --webpack`: Turbopack does not start on it.
-        webpack:
-          webpack ||
-          (typeof loaded.webpack === 'function' &&
-            // Every loaded config is given `turbopack.root`: that one is not
-            // the project's own Turbopack config.
-            Object.keys(loaded.turbopack ?? {}).every((key) => key === 'root')),
-      }))
-    projectConfigs.set(projectDir, config)
-  }
-  return config
+      }
+    )
+    .then(({ loaded, webpack }) => ({
+      lockfile: path.join(projectDir, loaded.distDir, 'lock'),
+      basePath: loaded.basePath ?? '',
+      // A `webpack` hook with no Turbopack config is a project that runs
+      // `next dev --webpack`: Turbopack does not start on it.
+      webpack:
+        webpack ||
+        (typeof loaded.webpack === 'function' &&
+          // Every loaded config is given `turbopack.root`: that one is not
+          // the project's own Turbopack config.
+          Object.keys(loaded.turbopack ?? {}).every((key) => key === 'root')),
+    }))
 }
 
-const lockfilePath = (projectDir: string) =>
-  projectConfig(projectDir).then((config) => config.lockfile)
-
-async function findDevServer(projectDir: string): Promise<URL | undefined> {
-  const content = readLockfileContent(await lockfilePath(projectDir))
+function findDevServer(lockfile: string): URL | undefined {
+  const content = readLockfileContent(lockfile)
   const info = content ? parseDevServerInfo(content) : undefined
   if (!info || typeof info.appUrl !== 'string') return undefined
   // A crashed server can leave a readable file after the OS releases its lock.
@@ -1177,46 +1161,70 @@ function startDevServer(projectDir: string, webpack: boolean): ChildProcess {
       ...(webpack ? ['--webpack'] : []),
     ],
     {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      // The Turbopack default this process set for itself, next to
-      // `--webpack`, would be two bundlers to `next dev`.
-      env:
-        webpack && process.env.TURBOPACK === 'auto'
-          ? { ...process.env, TURBOPACK: undefined }
-          : process.env,
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      env: {
+        ...process.env,
+        NEXT_PRIVATE_CHECK_SERVER: '1',
+        // Avoid passing the implicit Turbopack default alongside --webpack.
+        ...(webpack && process.env.TURBOPACK === 'auto'
+          ? { TURBOPACK: undefined }
+          : undefined),
+      },
     }
   )
 }
 
-async function waitForDevServer(
-  projectDir: string,
-  child: ChildProcess
-): Promise<URL> {
-  const deadline = Date.now() + DEV_SERVER_START_TIMEOUT_MS
-  let exited = false
-  // Kept to show why the dev server did not start. Reading also drains the pipes.
-  let output = ''
-  child.stdout?.on('data', (chunk) => (output += chunk))
-  child.stderr?.on('data', (chunk) => (output += chunk))
-  child.once('exit', () => (exited = true))
-  while (Date.now() < deadline && !exited) {
-    const url = await findDevServer(projectDir)
-    // The lockfile is written before the server accepts connections.
-    if (
-      url &&
-      (await fetch(new URL('/_next/mcp', url), { method: 'HEAD' }).then(
-        () => true,
-        () => false
-      ))
-    ) {
-      return url
+function waitForExit(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null)
+    return Promise.resolve()
+  return new Promise((resolve) => child.once('exit', () => resolve()))
+}
+
+function waitForDevServer(
+  child: ChildProcess,
+  lockfile: string
+): Promise<{ url: URL; state: CheckResult['devServer'] }> {
+  // The lockfile is written before the server is ready. The dev CLI
+  // forwards its worker's ready message with the port selected by the OS.
+  return new Promise((resolve) => {
+    let output = ''
+    const drain = (chunk: Buffer) => {
+      output = (output + chunk).slice(-8192)
     }
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
-  stopDevServer(child)
-  return printAndExit(
-    `next check could not start a dev server.\n\n${output.trim()}`
-  )
+    child.stdout?.on('data', drain)
+    child.stderr?.on('data', drain)
+    const timer = setTimeout(() => {
+      printAndExit(
+        'next check timed out starting a dev server.\n\n' + output.trim()
+      )
+    }, DEV_SERVER_START_TIMEOUT_MS)
+    child.once('error', (error) => printAndExit(error.message))
+    const onExit = () => {
+      clearTimeout(timer)
+      const url = findDevServer(lockfile)
+      if (url) resolve({ url, state: 'running' })
+      else
+        printAndExit(
+          'next check could not start a dev server.\n\n' + output.trim()
+        )
+    }
+    child.once('exit', onExit)
+    child.once(
+      'message',
+      (msg: { nextServerReady?: boolean; port?: number }) => {
+        if (msg.nextServerReady && msg.port) {
+          clearTimeout(timer)
+          child.off('exit', onExit)
+          child.stdout?.off('data', drain).resume()
+          child.stderr?.off('data', drain).resume()
+          resolve({
+            url: new URL('http://127.0.0.1:' + msg.port),
+            state: 'started',
+          })
+        }
+      }
+    )
+  })
 }
 
 function parseUrl(value: string): URL {

@@ -21,6 +21,28 @@ describe('next check', () => {
     })
   })
 
+  it('starts a temporary server and releases it before the next check', async () => {
+    await next.stop()
+    try {
+      for (const route of ['/streaming', '/blog/hello']) {
+        const result = await next.runCommand([
+          'check',
+          'route',
+          route,
+          '--no-browser',
+          '--json',
+        ])
+        expect(result.code).toBe(0)
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          devServer: 'started',
+          routes: [{ route, status: 200, errors: [], validation: 'passed' }],
+        })
+      }
+    } finally {
+      await next.start()
+    }
+  })
+
   it('reports the errors of each path given and exits with an error', async () => {
     const result = await next.runCommand([
       'check',
