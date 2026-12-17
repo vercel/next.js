@@ -29,7 +29,7 @@ describe('App Router layout extension priority with a custom order', () => {
 describe('App Router layout extension priority with runtime exports', () => {
   const { next } = nextTestSetup({
     files: __dirname,
-    // Lazy gates don't skip deployment setup, so start only in the gated test.
+    // Defer startup to the gated hook so deployments get the setup timeout.
     skipStart: true,
     overrideFiles: {
       'app/layout.ts':
@@ -41,8 +41,11 @@ describe('App Router layout extension priority with runtime exports', () => {
     },
   })
 
-  it('uses the Node.js runtime from the selected layout, not the discarded layout', async () => {
+  beforeAll(async () => {
     await next.start()
+  })
+
+  it('uses the Node.js runtime from the selected layout, not the discarded layout', async () => {
     const $ = await next.render$('/')
     expect({
       layout: $('#layout').text(),
