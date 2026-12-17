@@ -33,11 +33,7 @@ import type {
   Entrypoints,
   NodeJsPartialHmrUpdate,
 } from '../../build/swc/types'
-import {
-  createDefineEnv,
-  getBindingsSync,
-  teardownTraceSubscriber,
-} from '../../build/swc'
+import { createDefineEnv, getBindingsSync } from '../../build/swc'
 import * as Log from '../../build/output/log'
 import { readGoProxyConfig } from '../../build/analysis/go-config'
 import type { ProxyMatcher } from '../../build/analysis/get-page-static-info'
@@ -572,7 +568,6 @@ export async function createHotReloaderTurbopack(
     compileTrackingClosed = true
     building.clear()
     stopCompileSpan()
-    teardownTraceSubscriber()
     setBundlerFindSourceMapImplementation(() => undefined)
     setBundlerFindSourceMapURLImplementation(() => null)
     if (process.env.__NEXT_DEV_WAIT_FOR_TURBOPACK_SHUTDOWN === '1') {
@@ -936,7 +931,6 @@ export async function createHotReloaderTurbopack(
       if (succeeded) readyIds.add(id)
       if (building.size === 0) {
         stopCompileSpan()
-        teardownTraceSubscriber()
         hmrEventHappened = false
         consoleStore.setState(
           {
