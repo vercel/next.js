@@ -545,6 +545,18 @@ impl AppProject {
     pub(crate) async fn route_module_context(self: Vc<Self>) -> Result<Vc<ModuleAssetContext>> {
         let transitions = [
             (
+                rcstr!("next-app-route"),
+                self.route_transition(NextRuntime::NodeJs)
+                    .to_resolved()
+                    .await?,
+            ),
+            (
+                rcstr!("next-app-edge-route"),
+                self.route_transition(NextRuntime::Edge)
+                    .to_resolved()
+                    .await?,
+            ),
+            (
                 CLIENT_TRANSITION_NAME.clone(),
                 self.ecmascript_client_reference_transition()
                     .to_resolved()
@@ -595,6 +607,18 @@ impl AppProject {
     #[turbo_tasks::function]
     async fn edge_route_module_context(self: Vc<Self>) -> Result<Vc<ModuleAssetContext>> {
         let transitions = [
+            (
+                rcstr!("next-app-route"),
+                self.route_transition(NextRuntime::NodeJs)
+                    .to_resolved()
+                    .await?,
+            ),
+            (
+                rcstr!("next-app-edge-route"),
+                self.route_transition(NextRuntime::Edge)
+                    .to_resolved()
+                    .await?,
+            ),
             (
                 CLIENT_TRANSITION_NAME.clone(),
                 self.edge_ecmascript_client_reference_transition()
