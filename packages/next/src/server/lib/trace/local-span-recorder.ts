@@ -1,5 +1,6 @@
 import type {
   AttributeValue,
+  Context,
   SpanStatus,
   Span,
   SpanContext,
@@ -25,7 +26,7 @@ import {
   getSpanStoreLinks,
   normalizeSpanStoreAttributes,
 } from './span-attributes'
-import { api } from './otel-api'
+import { api, getTracerInstance } from './otel-api'
 import { runSpanAsync, SpanRecording } from '../../../shared/lib/span-recording'
 import { getOrCreateGlobalAsyncLocalStorage } from '../../app-render/async-local-storage'
 import { getTimestamp } from './utils'
@@ -57,6 +58,8 @@ type LocalSpanOptions = {
   spanId?: string
   parentSpanId?: string
   delegateSpan?: Span
+  /** Starts the delegate; `name` defaults to the local name, `context` to the active one. */
+  openTelemetry?: { name?: string; options: SpanOptions; context?: Context }
   publicParentSpan?: Span
   isolateOpenTelemetry?: boolean
 }
@@ -73,7 +76,15 @@ export function createLocalSpanId(excludedId?: string): string {
 }
 
 export function createLocalSpan(options: LocalSpanOptions): Span {
-  return new LocalRecordingSpan(options)
+  let delegateSpan = options.delegateSpan
+  if (!delegateSpan && options.openTelemetry) {
+    delegateSpan = getTracerInstance().startSpan(
+      options.openTelemetry.name ?? options.name,
+      options.openTelemetry.options,
+      options.openTelemetry.context
+    )
+  }
+  return new LocalRecordingSpan({ ...options, delegateSpan })
 }
 
 export function getActiveLocalSpan(): Span | undefined {
@@ -155,23 +166,47 @@ export function withLocalSpan<T>(
   return getLocalSpanAsyncStorage().run({ span, publicContext, rootSpanId }, fn)
 }
 
+/**
+ * Runs `fn` with `span` as the active local span. A non-isolated span also
+ * makes its OpenTelemetry span active (or clears it), so nested Next.js spans
+ * export under it.
+ */
+export function runInLocalSpan<T>(span: Span, fn: () => T): T {
+  const { context, trace } = api
+  let publicContext = context.active()
+  if (!isOpenTelemetryIsolatedSpan(span)) {
+    const publicSpan = getOpenTelemetrySpan(span)
+    publicContext = publicSpan
+      ? trace.setSpan(publicContext, publicSpan)
+      : trace.deleteSpan(publicContext)
+  }
+  return context.with(publicContext, () =>
+    withLocalSpan(span, fn, trace.getSpanContext(publicContext))
+  )
+}
+
 type TraceLocalSpanOptions = Pick<
   LocalSpanOptions,
-  'name' | 'attributes' | 'links' | 'startTime'
+  'name' | 'attributes' | 'links' | 'startTime' | 'openTelemetry'
 > & { parentSpan?: Span | null }
 
-// Validation operations deliberately isolate local context from the app SDK.
+// Validation stays local unless it exports a delegate or inherits a public scope.
 export async function traceLocalSpan<T>(
   { parentSpan, ...options }: TraceLocalSpanOptions,
   fn: (span: Span) => T | Promise<T>
 ): Promise<T> {
   const parent = parentSpan === undefined ? getActiveLocalSpan() : parentSpan
-  const span = new LocalRecordingSpan({
+  const isolateOpenTelemetry =
+    !options.openTelemetry && (!parent || isOpenTelemetryIsolatedSpan(parent))
+  const span = createLocalSpan({
     ...options,
     parent,
-    isolateOpenTelemetry: true,
+    isolateOpenTelemetry,
+    publicParentSpan: isolateOpenTelemetry
+      ? undefined
+      : api.trace.getSpan(api.context.active()),
   })
-  return withLocalSpan(span, () =>
+  return runInLocalSpan(span, () =>
     runSpanAsync(
       () => fn(span),
       (error) => span.recordError(error),
@@ -191,6 +226,7 @@ export type LocalSpanRecorder = {
   isOpenTelemetryIsolatedSpan: typeof isOpenTelemetryIsolatedSpan
   isLocalSpanRecordingEnabled: typeof isLocalSpanRecordingEnabled
   isLocalSpanSinkActive: typeof isLocalSpanSinkActive
+  runInLocalSpan: typeof runInLocalSpan
   traceLocalSpan: typeof traceLocalSpan
   withLocalSpan: typeof withLocalSpan
 }
@@ -211,6 +247,7 @@ export function registerLocalSpanRecorder({
       ? isLocalSpanSinkActive
       : isLocalSpanRecordingEnabled,
     isLocalSpanSinkActive,
+    runInLocalSpan,
     traceLocalSpan,
     withLocalSpan,
   })
