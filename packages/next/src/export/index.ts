@@ -531,6 +531,7 @@ async function exportAppImpl(
         nextConfig.experimental.disableResumeDataCacheCompression ?? false,
       exposeTestingApi:
         nextConfig.experimental.exposeTestingApiInProductionBuild === true,
+      suspenseLayoutShiftWarning: false,
       externalBrowserRuntime:
         nextConfig.experimental.externalBrowserRuntime === true,
     },

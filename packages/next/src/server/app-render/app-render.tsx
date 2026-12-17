@@ -307,6 +307,10 @@ import type { GlobalErrorComponent } from '../../client/components/builtin/globa
 import { normalizeConventionFilePath } from './segment-explorer-path'
 import { htmlEscapeJsonString } from '../../shared/lib/htmlescape'
 import {
+  recordSuspenseReveals,
+  SUSPENSE_REVEALS_GLOBAL,
+} from '../../next-devtools/userspace/app/suspense-layout-shift-recorder'
+import {
   getDynamicParam,
   interpolateParallelRouteParams,
 } from '../../shared/lib/router/utils/get-dynamic-param'
@@ -3650,6 +3654,12 @@ async function renderToStream(
       bootstrapScriptContent += `;var __nextHmrInitialVersion=${htmlEscapeJsonString(
         JSON.stringify(initialHmrVersion)
       )};`
+    }
+    // Measure streamed Suspense boundaries from the document itself: one that
+    // is revealed before the page's scripts have loaded has no fallback left
+    // for the layout shift warning to measure.
+    if (ctx.renderOpts.experimental.suspenseLayoutShiftWarning) {
+      bootstrapScriptContent += `;self.${SUSPENSE_REVEALS_GLOBAL}=(${recordSuspenseReveals.toString()})()`
     }
   } else {
     turbopackBootstrap = getTurbopackBootstrap(
