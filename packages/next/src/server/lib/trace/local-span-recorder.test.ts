@@ -7,7 +7,6 @@ import { setFlagsFromString } from 'node:v8'
 import { SpanStatusCode, trace } from 'next/dist/compiled/@opentelemetry/api'
 import {
   createLocalSpan,
-  createRecordingSpan,
   getLocalParentSpan,
   getOpenTelemetrySpan,
   traceLocalSpan,
@@ -270,10 +269,10 @@ describe('local recording span', () => {
         setStatus: jest.fn(),
       }
     )
-    const span = createRecordingSpan(
-      { name: 'delegated span', delegateSpan: delegate },
-      () => {}
-    )
+    const span = createLocalSpan({
+      name: 'delegated span',
+      delegateSpan: delegate,
+    })
     const error = new TypeError('boom')
 
     span.recordError(error)
