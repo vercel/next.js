@@ -261,6 +261,23 @@ impl BrowserChunkingContextBuilder {
         self
     }
 
+    /// Enables commons chunking for development chunking of the chunk type `ty`, see
+    /// [`ChunkingContext::dev_chunking_configs`]. Has no effect for a chunk type that has a
+    /// [`BrowserChunkingContextBuilder::chunking_config`].
+    pub fn dev_chunking_config<T>(
+        mut self,
+        ty: ResolvedVc<T>,
+        chunking_config: ChunkingConfig,
+    ) -> Self
+    where
+        T: Upcast<Box<dyn ChunkType>>,
+    {
+        self.chunking_context
+            .dev_chunking_configs
+            .push((ResolvedVc::upcast_non_strict(ty), chunking_config));
+        self
+    }
+
     pub fn chunk_content_hashing(mut self, content_hashing: ContentHashing) -> Self {
         self.chunking_context.chunk_content_hashing = Some(content_hashing);
         self
@@ -420,6 +437,8 @@ pub struct BrowserChunkingContext {
     unused_references: Option<ResolvedVc<UnusedReferences>>,
     /// The chunking configs
     chunking_configs: Vec<(ResolvedVc<Box<dyn ChunkType>>, ChunkingConfig)>,
+    /// The chunking configs for commons chunking in development chunking
+    dev_chunking_configs: Vec<(ResolvedVc<Box<dyn ChunkType>>, ChunkingConfig)>,
     /// Whether to use absolute URLs for static assets (e.g. in CSS: `url("/absolute/path")`)
     should_use_absolute_url_references: bool,
     /// Global variable names to forward to workers (e.g. NEXT_DEPLOYMENT_ID)
@@ -490,6 +509,7 @@ impl BrowserChunkingContext {
                 export_usage: None,
                 unused_references: None,
                 chunking_configs: Default::default(),
+                dev_chunking_configs: Default::default(),
                 should_use_absolute_url_references: false,
                 worker_forwarded_globals: vec![],
                 chunk_loading_global: Default::default(),
@@ -866,6 +886,11 @@ impl ChunkingContext for BrowserChunkingContext {
     #[turbo_tasks::function]
     fn chunking_configs(&self) -> Vc<ChunkingConfigs> {
         Vc::cell(self.chunking_configs.iter().cloned().collect())
+    }
+
+    #[turbo_tasks::function]
+    fn dev_chunking_configs(&self) -> Vc<ChunkingConfigs> {
+        Vc::cell(self.dev_chunking_configs.iter().cloned().collect())
     }
 
     #[turbo_tasks::function]

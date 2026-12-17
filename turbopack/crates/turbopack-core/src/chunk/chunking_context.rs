@@ -503,6 +503,18 @@ pub trait ChunkingContext {
         Vc::cell(Default::default())
     }
 
+    /// Chunking configs for chunk types that use development chunking (no entry in
+    /// [`ChunkingContext::chunking_configs`]). For a non-style chunk type listed here, the chunk
+    /// items of a chunk group are first grouped by the set of chunk groups that contain them
+    /// ("commons"), then split by the development heuristics, and finally merged with the
+    /// production merging algorithm. Candidates of different sets of chunk groups are only merged
+    /// when both are smaller than `min_chunk_size`. Without an entry, development chunking only
+    /// uses the heuristics.
+    #[turbo_tasks::function]
+    fn dev_chunking_configs(self: Vc<Self>) -> Vc<ChunkingConfigs> {
+        Vc::cell(Default::default())
+    }
+
     #[turbo_tasks::function]
     fn batching_config(self: Vc<Self>) -> Vc<BatchingConfig> {
         BatchingConfig::new(BatchingConfig {

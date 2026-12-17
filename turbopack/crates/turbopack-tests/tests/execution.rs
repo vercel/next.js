@@ -354,13 +354,21 @@ struct TestOptions {
     minify: bool,
     #[serde(default)]
     production_chunking: bool,
-    /// `max_chunk_size` of the ecmascript chunking config when `production_chunking` is enabled.
+    /// Enables commons chunking for development chunking (see
+    /// `ChunkingContext::dev_chunking_configs`). Defaults to a min chunk size of 10 000, a max
+    /// chunk count per group of 60, a max chunk size of 1 000 000 and a request cost of 10 000,
+    /// overridden by `min_chunk_size`, `max_chunk_count_per_group`, `max_chunk_size` and
+    /// `request_cost` when set.
+    #[serde(default)]
+    dev_commons_chunking: bool,
+    /// `max_chunk_size` of the ecmascript chunking config when `production_chunking` or
+    /// `dev_commons_chunking` is enabled.
     #[serde(default)]
     max_chunk_size: usize,
-    /// Overrides `min_chunk_size` (default `2000`) when `production_chunking` is enabled.
+    /// Overrides `min_chunk_size` (default `2000`, or `10000` for `dev_commons_chunking`).
     #[serde(default)]
     min_chunk_size: Option<usize>,
-    /// Overrides `max_chunk_count_per_group` (default `40`) for production chunking.
+    /// Overrides `max_chunk_count_per_group` (default `40`, or `60` for `dev_commons_chunking`).
     #[serde(default)]
     max_chunk_count_per_group: Option<usize>,
     /// A tiny request cost makes merging different chunk groups unbeneficial.
@@ -416,6 +424,7 @@ impl Default for TestOptions {
             infer_module_side_effects: default_true(),
             minify: false,
             production_chunking: false,
+            dev_commons_chunking: false,
             max_chunk_size: 0,
             min_chunk_size: None,
             max_chunk_count_per_group: None,
@@ -793,6 +802,24 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
                 css_config,
             )
             .nested_async_availability(true);
+    }
+    if options.dev_commons_chunking {
+        // Sizes for development, where chunk items are not minified.
+        builder = builder.dev_chunking_config(
+            Vc::<EcmascriptChunkType>::default().to_resolved().await?,
+            ChunkingConfig {
+                min_chunk_size: options.min_chunk_size.unwrap_or(10_000),
+                max_chunk_count_per_group: options.max_chunk_count_per_group.unwrap_or(60),
+                max_merge_chunk_size: 100_000,
+                max_chunk_size: if options.max_chunk_size != 0 {
+                    options.max_chunk_size
+                } else {
+                    1_000_000
+                },
+                request_cost: Some(options.request_cost.unwrap_or(10_000)),
+                ..Default::default()
+            },
+        );
     }
     let chunking_context = builder.build();
 

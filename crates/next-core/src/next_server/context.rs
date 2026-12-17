@@ -49,7 +49,8 @@ use crate::{
     mode::NextMode,
     next_build::get_postcss_package_mapping,
     next_config::{
-        NextConfig, SERVER_CHUNKING_CONFIG_OPTION_NAMES, warn_on_adjusted_chunking_config,
+        NextConfig, SERVER_CHUNKING_CONFIG_OPTION_NAMES, dev_ecmascript_chunking_config,
+        warn_on_adjusted_chunking_config,
     },
     next_import_map::{get_next_edge_and_server_fallback_import_map, get_next_server_import_map},
     next_server::{
@@ -1178,6 +1179,11 @@ pub async fn get_server_chunking_context_with_client_assets(
                 },
             )
             .module_merging(*scope_hoisting.await?);
+    } else {
+        builder = builder.dev_chunking_config(
+            Vc::<EcmascriptChunkType>::default().to_resolved().await?,
+            dev_ecmascript_chunking_config(),
+        );
     }
 
     Ok(builder.build())
@@ -1267,7 +1273,12 @@ pub async fn get_server_chunking_context(
     .emit_options(minify_emit_options(minify, no_mangling, false).await?);
 
     if next_mode.is_development() {
-        builder = builder.source_map_source_type(SourceMapSourceType::AbsoluteFileUri);
+        builder = builder
+            .source_map_source_type(SourceMapSourceType::AbsoluteFileUri)
+            .dev_chunking_config(
+                Vc::<EcmascriptChunkType>::default().to_resolved().await?,
+                dev_ecmascript_chunking_config(),
+            );
     } else {
         // The sizes are of chunk items minified one by one before chunking, which are a few times
         // smaller than their unminified code: about 40% of what the defaults were tuned for.

@@ -15,8 +15,9 @@ use crate::{
         ChunkingConfig, ChunkingContext,
         chunking::{
             ChunkComponent, ChunkItemOrBatchWithInfo, SplitContext, batch_group_sort_key,
-            deterministic_grouping::deterministic_grouping, dev::expand_batches, item_sort_key,
-            make_chunk,
+            deterministic_grouping::deterministic_grouping,
+            dev::{dev_heuristic_buckets, expand_batches},
+            item_sort_key, make_chunk,
         },
     },
     module_graph::{ModuleGraph, chunk_group_info::ModuleToChunkGroups},
@@ -28,11 +29,28 @@ pub const DEFAULT_ESTIMATED_REQUEST_COST_BYTES: u64 = 200_000;
 /// Probability that a navigation stays within a cluster.
 const CLUSTER_NAVIGATION_PROBABILITY: f64 = 0.6;
 
+/// How [`make_production_chunks`] forms the initial chunk candidates and which candidates it may
+/// merge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CandidateMode {
+    /// Production chunking: one candidate per set of chunk groups. Any candidates may be merged
+    /// when the cost model sees a benefit.
+    Production,
+    /// Commons chunking for development: the chunk items of each set of chunk groups are split
+    /// into multiple candidates by the development heuristics (see
+    /// [`crate::chunk::chunking::dev::dev_heuristic_buckets`]). Candidates of different sets of
+    /// chunk groups are only merged (including into the remained chunk) when both are smaller
+    /// than `min_chunk_size`, so that bigger shared code is never duplicated by merging. Chunk
+    /// items without a module (e.g. async loaders) get a chunk of their own.
+    DevCommons,
+}
+
 pub async fn make_production_chunks(
     chunk_items: Vec<&ChunkItemOrBatchWithInfo>,
     batch_groups: Vec<ResolvedVc<ChunkItemBatchGroup>>,
     module_graph: Vc<ModuleGraph>,
     chunking_config: &ChunkingConfig,
+    mode: CandidateMode,
     mut split_context: SplitContext<'_>,
 ) -> Result<()> {
     let span_outer = tracing::info_span!(
@@ -167,9 +185,56 @@ pub async fn make_production_chunks(
             ..
         } = chunking_config;
 
+        // The initial candidates: one per set of chunk groups, or in `DevCommons` mode, the parts
+        // of each set of chunk groups that the development heuristics split it into.
+        let grouped_chunk_items: Vec<_> = match mode {
+            CandidateMode::Production => grouped_chunk_items.into_iter().collect(),
+            CandidateMode::DevCommons => {
+                let mut split = Vec::new();
+                for (key, group) in grouped_chunk_items {
+                    if key.is_none() {
+                        // Chunk items without a module (e.g. async loaders) are specific to this
+                        // chunk group. Keep them in a chunk of their own.
+                        make_chunk(
+                            group.chunk_items,
+                            group.batch_group.into_iter().collect(),
+                            Vec::new(),
+                            &mut String::new(),
+                            &mut split_context,
+                        )
+                        .await?;
+                        continue;
+                    }
+                    let GroupedChunkItems {
+                        chunk_items,
+                        batch_group,
+                    } = group;
+                    let mut batch_group = batch_group;
+                    for bucket in dev_heuristic_buckets(chunk_items)? {
+                        split.push((
+                            key,
+                            GroupedChunkItems {
+                                chunk_items: bucket,
+                                // Batch groups are only an optimization, keep them with the
+                                // first part.
+                                batch_group: batch_group.take(),
+                            },
+                        ));
+                    }
+                }
+                split
+            }
+        };
+        // Only in `DevCommons` mode: candidates of different sets of chunk groups may only be
+        // merged when both are smaller than this.
+        let cross_set_merge_limit = match mode {
+            CandidateMode::Production => None,
+            CandidateMode::DevCommons => Some(min_chunk_size),
+        };
+
         if min_chunk_size == 0 && max_chunk_count_per_group == 0 {
             span.record("chunks", grouped_chunk_items.len());
-            for group in grouped_chunk_items.into_values() {
+            for (_, group) in grouped_chunk_items {
                 let size = group
                     .chunk_items
                     .iter()
@@ -332,6 +397,14 @@ pub async fn make_production_chunks(
                             let overlap = overlap(&candidate.chunk_groups, &other.chunk_groups);
                             // It need to have at least one chunk group in common
                             if overlap < 1 {
+                                continue;
+                            }
+                            // Bigger candidates are never merged with candidates of a different
+                            // set of chunk groups, which would duplicate them.
+                            if let Some(limit) = cross_set_merge_limit
+                                && candidate.chunk_groups != other.chunk_groups
+                                && (candidate.size >= limit || other.size >= limit)
+                            {
                                 continue;
                             }
                             // Merging must not create chunks bigger than `max_chunk_size`
@@ -597,7 +670,11 @@ pub async fn make_production_chunks(
 
                 let mut remained = Vec::new();
                 for candidate in chunks_to_merge.into_iter() {
-                    if candidate.size > merge_threshold {
+                    // The remained chunk mixes all sets of chunk groups, so in `DevCommons` mode
+                    // it only takes candidates that are smaller than `min_chunk_size`.
+                    if candidate.size > merge_threshold
+                        || cross_set_merge_limit.is_some_and(|limit| candidate.size >= limit)
+                    {
                         let MergeCandidate {
                             size,
                             chunk_items,
