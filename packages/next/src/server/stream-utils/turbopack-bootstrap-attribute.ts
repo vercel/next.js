@@ -1,5 +1,5 @@
-import { htmlEscapeAttributeString } from '../../shared/lib/htmlescape'
 import { TURBOPACK_BOOTSTRAP_ATTRIBUTE } from '../get-page-files'
+import { indexOfUint8Array } from './uint8array-helpers'
 
 /**
  * The Turbopack runtime script that React writes as the App Router's bootstrap
@@ -24,7 +24,8 @@ const encoder = new TextEncoder()
 
 /**
  * Escapes an attribute value the way React's Fizz renderer does
- * (`escapeTextForBrowser`), so the tag React wrote can be matched exactly.
+ * (`escapeTextForBrowser`), so the tag React wrote can be matched exactly. Also
+ * used for the added attribute, so one routine escapes every attribute here.
  */
 function escapeLikeReact(value: string): string {
   return value.replace(/["&'<>]/g, (char) => {
@@ -69,20 +70,9 @@ function isPrefixAt(data: Uint8Array, offset: number, part: Uint8Array) {
   return true
 }
 
-function indexOfFrom(data: Uint8Array, part: Uint8Array, from: number) {
-  const first = part[0]
-  const last = data.length - part.length
-  // Find candidates with the native search for the first byte, and only
-  // compare the rest of `part` there.
-  for (let i = data.indexOf(first, from); i !== -1 && i <= last; ) {
-    if (startsWithAt(data, i, part)) return i
-    i = data.indexOf(first, i + 1)
-  }
-  return -1
-}
-
-function concat(a: Uint8Array, b: Uint8Array) {
-  if (a.length === 0) return b
+function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
+  // Use Node's native implementation when available.
+  if (typeof Buffer !== 'undefined') return Buffer.concat([a, b])
   const result = new Uint8Array(a.length + b.length)
   result.set(a)
   result.set(b, a.length)
@@ -157,12 +147,11 @@ export function createTurbopackBootstrapAttributeRewriter(
     )
   }
   const attribute = encoder.encode(
-    ` ${TURBOPACK_BOOTSTRAP_ATTRIBUTE}="${htmlEscapeAttributeString(
-      script.bootstrapData
-    )}"`
+    ` ${TURBOPACK_BOOTSTRAP_ATTRIBUTE}="${escapeLikeReact(script.bootstrapData)}"`
   )
 
-  let pending: Uint8Array = new Uint8Array(0)
+  /** Bytes held back from the previous chunk that may start the tag. */
+  let pending: Uint8Array | undefined
   let done = false
 
   /**
@@ -189,12 +178,12 @@ export function createTurbopackBootstrapAttributeRewriter(
   function push(chunk: Uint8Array): Uint8Array[] {
     if (done) return [chunk]
 
-    const data = concat(pending, chunk)
-    pending = new Uint8Array(0)
+    const data = pending ? concat(pending, chunk) : chunk
+    pending = undefined
 
     let searchFrom = 0
     while (true) {
-      const start = indexOfFrom(data, srcAttributeBytes, searchFrom)
+      const start = indexOfUint8Array(data, srcAttributeBytes, searchFrom)
       if (start === -1) {
         // Hold back the longest tail that could still become the `src`
         // attribute.
@@ -208,7 +197,7 @@ export function createTurbopackBootstrapAttributeRewriter(
         ) {
           keep--
         }
-        pending = data.slice(data.length - keep)
+        if (keep > 0) pending = data.slice(data.length - keep)
         return keep === data.length
           ? []
           : [data.subarray(0, data.length - keep)]
@@ -238,8 +227,8 @@ export function createTurbopackBootstrapAttributeRewriter(
   /** Returns the held-back bytes once the stream ends. */
   function flush(): Uint8Array[] {
     const rest = pending
-    pending = new Uint8Array(0)
-    return rest.length === 0 ? [] : [rest]
+    pending = undefined
+    return rest ? [rest] : []
   }
 
   return { push, flush }
