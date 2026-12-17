@@ -1328,6 +1328,49 @@ impl Deref for ChunkGroupId {
     }
 }
 
+/// Whether `chunk_group` is an isolated merged chunk group with `merge_tag`.
+pub(crate) fn is_isolated_merged_chunk_group_with_tag(
+    chunk_group: &ChunkGroupKey,
+    merge_tag: &RcStr,
+) -> bool {
+    matches!(
+        chunk_group,
+        ChunkGroupKey::IsolatedMerged {
+            merge_tag: group_merge_tag,
+            ..
+        } if group_merge_tag == merge_tag
+    )
+}
+
+/// Returns the chunk groups of the referencing module that an isolated merged chunk group with
+/// `merge_tag` is created for, when it references `node` with an isolated reference with
+/// `merge_tag`.
+///
+/// For a self-reference, an isolated merged chunk group with the same tag that already has `node`
+/// as an entry is skipped as a parent: the nested merged group would only contain `node` again,
+/// and it would create another nested merged group on every visit, so the traversal would never
+/// terminate. `ModuleBatches` skips the same references.
+fn isolated_merged_chunk_group_parents(
+    parents: &Bitset,
+    is_self_reference: bool,
+    node: ResolvedVc<Box<dyn Module>>,
+    merge_tag: &RcStr,
+    chunk_groups_map: &FxIndexMap<ChunkGroupKey, FxIndexSet<ResolvedVc<Box<dyn Module>>>>,
+) -> Bitset {
+    parents
+        .iter()
+        .filter(|&parent| {
+            !is_self_reference
+                || !matches!(
+                    chunk_groups_map.get_index(parent as usize),
+                    Some((key, entries))
+                        if is_isolated_merged_chunk_group_with_tag(key, merge_tag)
+                            && entries.contains(&node)
+                )
+        })
+        .collect()
+}
+
 pub async fn compute_chunk_group_info(
     graph: &ModuleGraph,
     collected_modules: &ReadRef<CollectedModules>,
@@ -1462,6 +1505,9 @@ pub async fn compute_chunk_group_info(
                     Inherit(ResolvedVc<Box<dyn Module>>),
                     ChunkGroup(It),
                 }
+                // Owns the parents of isolated merged chunk groups, so the iterator below can
+                // borrow them while `chunk_groups_map` is updated.
+                let isolated_merged_parents: Bitset;
                 let chunk_groups = if let Some((parent, ref_data, _)) = parent_info {
                     match &ref_data.chunking_type {
                         ChunkingType::Parallel { .. } => ChunkGroupInheritance::Inherit(parent),
@@ -1503,14 +1549,21 @@ pub async fn compute_chunk_group_info(
                             merge_tag: Some(merge_tag),
                             ..
                         } => {
-                            let parents = module_chunk_groups
-                                .get(&parent)
-                                .context("Module chunk group not found")?;
-                            let chunk_groups =
-                                parents.iter().map(|parent| ChunkGroupKey::IsolatedMerged {
+                            isolated_merged_parents = isolated_merged_chunk_group_parents(
+                                module_chunk_groups
+                                    .get(&parent)
+                                    .context("Module chunk group not found")?,
+                                parent == node,
+                                node,
+                                merge_tag,
+                                &chunk_groups_map,
+                            );
+                            let chunk_groups = isolated_merged_parents.iter().map(|parent| {
+                                ChunkGroupKey::IsolatedMerged {
                                     parent: ChunkGroupId(parent),
                                     merge_tag: merge_tag.clone(),
-                                });
+                                }
+                            });
                             ChunkGroupInheritance::ChunkGroup(Either::Right(Either::Left(
                                 chunk_groups,
                             )))
