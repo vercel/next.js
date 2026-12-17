@@ -67,6 +67,14 @@ const serializeEntries = (entries: Array<ClientLogEntry>) =>
     }
   })
 
+// Read once, when the page opens: a client navigation or a hash change must
+// not take the page's later logs out of its check. Only the opaque marker is
+// forwarded, never arbitrary fragments.
+const checkId =
+  typeof window === 'undefined'
+    ? undefined
+    : /^#next-check-([0-9a-f]{8})$/.exec(window.location.hash)?.[1]
+
 const flushBufferedEntries = (socket: WebSocket) => {
   if (logQueue.entries.length === 0) {
     return
@@ -74,8 +82,7 @@ const flushBufferedEntries = (socket: WebSocket) => {
 
   const payload = JSON.stringify({
     event: 'browser-logs',
-    // Only forward the opaque marker, never arbitrary fragments.
-    checkId: /^#next-check-([0-9a-f]{8})$/.exec(window.location.hash)?.[1],
+    checkId,
     entries: serializeEntries(logQueue.entries),
     router: logQueue.router,
     // needed for source mapping, we just assign the sourceType from the last error for the whole batch

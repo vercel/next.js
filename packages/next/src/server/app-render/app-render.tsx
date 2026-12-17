@@ -5,7 +5,10 @@ import {
   type DevValidationStatus,
 } from '../mcp/tools/next-instance-error-state'
 import { getValidatedDevRequestId } from '../lib/dev-request-id'
-import { recordRouteRendering } from '../mcp/tools/route-rendering-state'
+import {
+  forgetRouteRendering,
+  recordRouteRendering,
+} from '../mcp/tools/route-rendering-state'
 import type { PartialTransportData } from '../../shared/lib/rsc-transport'
 import type { RenderOpts, PreloadCallbacks } from './types'
 import type {
@@ -5051,6 +5054,9 @@ function runDevValidationInBackground(
                   }
 
                   if (workerResult.completed) {
+                    if (workerResult.errors?.length) {
+                      forgetRouteRendering(ctx.url.pathname)
+                    }
                     validationStatus = workerResult.errors?.length
                       ? 'failed'
                       : 'passed'
@@ -5115,6 +5121,9 @@ function runDevValidationInBackground(
                       )
                         ? 'failed'
                         : 'passed'
+                      if (validationStatus === 'failed') {
+                        forgetRouteRendering(ctx.url.pathname)
+                      }
                     }
 
                     if (

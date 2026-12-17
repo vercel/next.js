@@ -360,7 +360,10 @@ describe('next check', () => {
   })
 
   it('fails a path that no route serves when the browser loads it too', async () => {
-    const result = await next.runCommand(['check', 'route', '/does-not-exist'])
+    const result = await next.runCommand(
+      ['check', 'route', '/does-not-exist'],
+      { env: { CHROME_PATH: require('playwright').chromium.executablePath() } }
+    )
     expect(result.code).toBe(1)
     expect(result.cliOutput).toContain('The app has no page at this path.')
   })

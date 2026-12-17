@@ -59,3 +59,8 @@ export function recordRouteRendering(
   }
   entries.set(pathname, { pathname, route, rendering, timestamp: Date.now() })
 }
+
+/** A route that failed validation does not build, so it has no rendering. */
+export function forgetRouteRendering(pathname: string): void {
+  getRouteRenderings().delete(pathname)
+}
