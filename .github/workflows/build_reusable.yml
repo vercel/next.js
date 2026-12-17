@@ -468,15 +468,19 @@ jobs:
               log="$RUNNER_TEMP/native-build.log"
               native_build 2>&1 | tee "$log" || {
                 status=$?
-                # rustc can recover from a dep-graph warning. Only retry errors,
-                # not a warning followed by an unrelated source failure.
-                sed -E 's/\x1b\[[0-9;]*m//g' "$log" | grep -Ei \
+                sed -E 's/\x1b\[[0-9;]*m//g' "$log" > "$log.plain"
+                if ! grep -Eiq \
                   -e 'internal compiler error|the compiler unexpectedly panicked|unstable fingerprints' \
                   -e 'failed to (load|read) (the )?(incremental|dependency graph)' \
                   -e 'error: could not load dep-graph from|error: failed to (create|move) dependency graph' \
                   -e 'error: incremental compilation: could not create session directory lock file' \
                   -e 'error: could not create incremental compilation .*directory' \
-                  > /dev/null || exit "$status"
+                  "$log.plain"; then
+                  # A recoverable dep-graph warning only warrants a retry when
+                  # Cargo denies warnings, not when a source error follows it.
+                  grep -Fq 'warning: could not load dep-graph from' "$log.plain" || exit "$status"
+                  grep -Fq 'error: warnings are denied by `build.warnings` configuration' "$log.plain" || exit "$status"
+                fi
                 echo '::warning::Compiler failure with restored state; retrying once without incremental compilation'
                 echo "Native seed: compiler retry after ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"
                 export RUSTC_WRAPPER="$NATIVE_FALLBACK_WRAPPER"
