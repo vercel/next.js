@@ -124,21 +124,7 @@ impl CodeCells {
     #[turbo_tasks::function]
     pub async fn to_code(&self) -> Result<Vc<Code>> {
         let code = self.code.await?;
-        // This value and its code cell can be read from different executions while they are
-        // recomputed, so the offsets may not belong to these bytes. Fail instead of building a
-        // `Code` whose mappings point outside of (or into the wrong place in) its code.
-        let strict_directive = self
-            .strict_directive
-            .map(|start| start..start + STRICT_DIRECTIVE.len());
-        ensure!(
-            code.skip() == strict_directive
-                && self.mappings.is_sorted_by_key(|(index, _)| *index)
-                && self
-                    .mappings
-                    .last()
-                    .is_none_or(|(index, _)| *index <= code.rope().len()),
-            "the code's mappings don't match its bytes"
-        );
+        self.check_matches(&code)?;
         let mappings = self
             .mappings
             .iter()
@@ -166,7 +152,32 @@ impl CodeCells {
     pub fn code(&self) -> ResolvedVc<SkippableRope> {
         self.code
     }
+
+    /// This value and its code cell can be read from different executions while they are
+    /// recomputed, so the mapping offsets and strict directive may not belong to `code`. Fails
+    /// when that is detectable: the directive differs from the cell's skip range, or the offsets
+    /// are out of order or beyond the end of the code. Offsets from another execution that
+    /// happen to be in range can't be detected.
+    fn check_matches(&self, code: &SkippableRope) -> Result<()> {
+        let strict_directive = self
+            .strict_directive
+            .map(|start| start..start + STRICT_DIRECTIVE.len());
+        let len = code.rope().len();
+        ensure!(
+            code.skip() == strict_directive
+                && strict_directive
+                    .as_ref()
+                    .is_none_or(|directive| directive.end <= len)
+                && self.mappings.is_sorted_by_key(|(index, _)| *index)
+                && self.mappings.last().is_none_or(|(index, _)| *index <= len),
+            CODE_CELLS_MISMATCH
+        );
+        Ok(())
+    }
 }
+
+/// The error for [`CodeCells`] whose metadata doesn't match the code cell that was read with it.
+const CODE_CELLS_MISMATCH: &str = "the code's mappings don't match its bytes";
 
 impl Code {
     /// Rejects variants that were not generated for every mapped section.
@@ -914,8 +925,9 @@ impl CodeComposition {
             .iter()
             .map(async |cells| {
                 let cells = cells.await?;
-                let len = cells.code.await?.rope().len();
-                anyhow::Ok((cells, len))
+                let code = cells.code.await?;
+                cells.check_matches(&code)?;
+                anyhow::Ok((cells, code.rope().len()))
             })
             .try_join()
             .await?;
@@ -1796,9 +1808,9 @@ mod variant_tests {
         .unwrap();
     }
 
-    /// A code cell and the mapping offsets into it are separate cells, so they can be read from
-    /// different executions. Such a torn read fails instead of building a `Code` whose mappings
-    /// lie beyond its bytes.
+    /// A code cell and the metadata about it (mapping offsets, strict directive) are separate
+    /// cells, so they can be read from different executions. Readers fail on such a torn read
+    /// when it is detectable, instead of panicking or using offsets beyond the code.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn torn_code_cells_fail() {
         turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
@@ -1819,14 +1831,38 @@ mod variant_tests {
             .resolved_code_cells()
             .await?;
         // The old mapping offsets with the new, shorter bytes.
-        let torn = CodeCells {
+        let torn_offsets = CodeCells {
             code: new.code,
             ..(*old).clone()
         }
         .resolved_cell();
-        ensure!(torn.to_code().await.is_err(), "a torn read must fail");
+        // An old strict directive with the new, directive-free bytes.
+        let torn_directive = CodeCells {
+            strict_directive: Some(0),
+            ..(*new).clone()
+        }
+        .resolved_cell();
+        for torn in [torn_offsets, torn_directive] {
+            let error = torn.to_code().await.err().context("to_code must fail")?;
+            ensure!(is_mismatch(&error), "to_code: {error:#}");
+            let mut composition = CodeCompositionBuilder::new(false, Variants::Full.options());
+            composition.push_code_cells(torn, torn.await?.code());
+            let error = composition
+                .build()
+                .map_cells()
+                .await
+                .err()
+                .context("map_cells must fail")?;
+            ensure!(is_mismatch(&error), "map_cells: {error:#}");
+        }
         ensure!((*new).clone().resolved_cell().to_code().await.is_ok());
         Ok(Vc::cell(()))
+    }
+
+    fn is_mismatch(error: &anyhow::Error) -> bool {
+        error
+            .chain()
+            .any(|cause| cause.to_string().contains(CODE_CELLS_MISMATCH))
     }
 
     /// Generating a source map fails, rather than panicking or looping, when a section starts
@@ -1835,9 +1871,14 @@ mod variant_tests {
     fn source_map_section_beyond_the_code_fails() {
         let mut code = piece(Variants::Full, "a_longer_name", false);
         code.code = Rope::from("(()=>{\n");
+        let error = code
+            .generate_source_map_ref(None, SourceMapType::Full)
+            .unwrap_err();
         assert!(
-            code.generate_source_map_ref(None, SourceMapType::Full)
-                .is_err()
+            error
+                .to_string()
+                .contains("a source map section starts beyond the end of the code"),
+            "{error:#}"
         );
     }
 

@@ -28,7 +28,7 @@ use turbopack::{
         ModuleRuleEffect, RuleCondition, TypescriptTransformOptions,
     },
 };
-use turbopack_browser::BrowserChunkingContext;
+use turbopack_browser::{BrowserChunkingContext, ecmascript::EcmascriptBrowserChunk};
 use turbopack_core::{
     asset::{Asset, AssetContent},
     chunk::{
@@ -54,6 +54,7 @@ use turbopack_core::{
     },
     output::{OutputAsset, OutputAssets, OutputAssetsReference, OutputAssetsWithReferenced},
     reference_type::{EntryReferenceSubType, ReferenceType, ReferenceTypeCondition},
+    source_map::SourceMapAsset,
 };
 use turbopack_css::emit_options::CssEmitOptions;
 use turbopack_ecmascript::{
@@ -68,7 +69,7 @@ use turbopack_ecmascript_plugins::transform::{
 };
 use turbopack_ecmascript_runtime::RuntimeType;
 use turbopack_env::ProcessEnvAsset;
-use turbopack_nodejs::NodeJsChunkingContext;
+use turbopack_nodejs::{EcmascriptBuildNodeChunk, NodeJsChunkingContext};
 use turbopack_resolve::resolve_options_context::ResolveOptionsContext;
 use turbopack_test_utils::snapshot::{UPDATE, diff, expected, matches_expected, snapshot_issues};
 
@@ -789,8 +790,34 @@ async fn walk_asset(
         diff(path.clone(), asset.content()).await?;
     }
 
-    queue.extend(asset.references().all_assets().await?.iter().copied());
+    let references = asset.references().all_assets().await?;
+    check_chunk_source_maps_are_composed(asset, &references).await?;
+    queue.extend(references.iter().copied());
 
+    Ok(())
+}
+
+/// The source maps of browser and Node.js output chunks are composed from their items' map cells,
+/// so emitting them persists references to those cells instead of a copy of the map.
+async fn check_chunk_source_maps_are_composed(
+    asset: ResolvedVc<Box<dyn OutputAsset>>,
+    references: &[ResolvedVc<Box<dyn OutputAsset>>],
+) -> Result<()> {
+    if ResolvedVc::try_downcast_type::<EcmascriptBrowserChunk>(asset).is_none()
+        && ResolvedVc::try_downcast_type::<EcmascriptBuildNodeChunk>(asset).is_none()
+    {
+        return Ok(());
+    }
+    for &reference in references {
+        if ResolvedVc::try_downcast_type::<SourceMapAsset>(reference).is_some()
+            && !matches!(*reference.content().await?, AssetContent::Composed(_))
+        {
+            bail!(
+                "the source map of {} isn't composed",
+                asset.path().await?.path
+            );
+        }
+    }
     Ok(())
 }
 
