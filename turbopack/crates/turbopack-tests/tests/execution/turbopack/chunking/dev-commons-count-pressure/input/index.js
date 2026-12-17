@@ -1,4 +1,4 @@
-import { countChunksContaining, chunkModules } from '../../chunk-files.js'
+import { chunkModules } from '../../chunk-files.js'
 
 it('does not merge a large shared module across consumer sets under count pressure', async () => {
   const x = await import('./x.js')

@@ -307,7 +307,7 @@ pub async fn get_edge_chunking_context_with_client_assets(
             )
             .module_merging(*scope_hoisting.await?);
     } else {
-        builder = builder.dev_chunking_config(
+        builder = builder.chunking_config(
             Vc::<EcmascriptChunkType>::default().to_resolved().await?,
             dev_ecmascript_chunking_config(),
         );
@@ -437,7 +437,7 @@ pub async fn get_edge_chunking_context(
             )
             .module_merging(*scope_hoisting.await?);
     } else {
-        builder = builder.dev_chunking_config(
+        builder = builder.chunking_config(
             Vc::<EcmascriptChunkType>::default().to_resolved().await?,
             dev_ecmascript_chunking_config(),
         );

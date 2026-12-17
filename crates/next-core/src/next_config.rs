@@ -1624,10 +1624,11 @@ pub const EDGE_CHUNKING_CONFIG_OPTION_NAMES: ChunkingConfigOptionNames =
         max_merge_chunk_size: None,
     };
 
-/// The chunking config for commons chunking of JS in development (see
-/// `ChunkingContext::dev_chunking_configs`), used by the client, Node.js server and edge server
-/// chunking contexts. The sizes are of unminified chunk items. Requests are cheap in development,
-/// since chunks are served locally and uncompressed.
+/// The chunking config for JS in development, used by the client, Node.js server and edge server
+/// chunking contexts. Shared code is split by chunk groups to avoid duplication, the chunks are
+/// further split into app code and vendor packages, and small chunks are merged. The sizes are of
+/// unminified chunk items. Requests are cheap in development, since chunks are served locally and
+/// uncompressed.
 pub fn dev_ecmascript_chunking_config() -> ChunkingConfig {
     ChunkingConfig {
         min_chunk_size: 10_000,
@@ -1636,6 +1637,9 @@ pub fn dev_ecmascript_chunking_config() -> ChunkingConfig {
         max_chunk_size: 1_000_000,
         request_cost: Some(10_000),
         generate_component_chunks: false,
+        split_shared: true,
+        split_vendor_packages: true,
+        merge_small: true,
         ..Default::default()
     }
 }
@@ -3205,6 +3209,9 @@ mod tests {
         assert_eq!(config.max_chunk_size, 1_000_000);
         assert_eq!(config.request_cost, Some(10_000));
         assert!(!config.generate_component_chunks);
+        assert!(config.split_shared);
+        assert!(config.split_vendor_packages);
+        assert!(config.merge_small);
         // The sizes are consistent, so Turbopack doesn't adjust them.
         let normalized = config.normalized();
         assert_eq!(normalized.max_chunk_size, config.max_chunk_size);

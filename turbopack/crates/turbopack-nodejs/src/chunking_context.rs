@@ -165,23 +165,6 @@ impl NodeJsChunkingContextBuilder {
         self
     }
 
-    /// Enables commons chunking for development chunking of the chunk type `ty`, see
-    /// [`ChunkingContext::dev_chunking_configs`]. Has no effect for a chunk type that has a
-    /// [`NodeJsChunkingContextBuilder::chunking_config`].
-    pub fn dev_chunking_config<T>(
-        mut self,
-        ty: ResolvedVc<T>,
-        chunking_config: ChunkingConfig,
-    ) -> Self
-    where
-        T: Upcast<Box<dyn ChunkType>>,
-    {
-        self.chunking_context
-            .dev_chunking_configs
-            .push((ResolvedVc::upcast_non_strict(ty), chunking_config));
-        self
-    }
-
     pub fn debug_ids(mut self, debug_ids: bool) -> Self {
         self.chunking_context.debug_ids = debug_ids;
         self
@@ -277,8 +260,6 @@ pub struct NodeJsChunkingContext {
     source_map_source_type: SourceMapSourceType,
     /// The chunking configs
     chunking_configs: Vec<(ResolvedVc<Box<dyn ChunkType>>, ChunkingConfig)>,
-    /// The chunking configs for commons chunking in development chunking
-    dev_chunking_configs: Vec<(ResolvedVc<Box<dyn ChunkType>>, ChunkingConfig)>,
     /// Enable debug IDs for chunks and source maps.
     debug_ids: bool,
     /// Global variable names to forward to workers (e.g. NEXT_DEPLOYMENT_ID)
@@ -332,7 +313,6 @@ impl NodeJsChunkingContext {
                 export_usage: None,
                 unused_references: None,
                 chunking_configs: Default::default(),
-                dev_chunking_configs: Default::default(),
                 debug_ids: false,
                 worker_forwarded_globals: vec![],
                 asset_content_hashing: ContentHashing::Direct { length: 13 },
@@ -545,11 +525,6 @@ impl ChunkingContext for NodeJsChunkingContext {
     #[turbo_tasks::function]
     fn chunking_configs(&self) -> Result<Vc<ChunkingConfigs>> {
         Ok(Vc::cell(self.chunking_configs.iter().cloned().collect()))
-    }
-
-    #[turbo_tasks::function]
-    fn dev_chunking_configs(&self) -> Vc<ChunkingConfigs> {
-        Vc::cell(self.dev_chunking_configs.iter().cloned().collect())
     }
 
     #[turbo_tasks::function]

@@ -20,18 +20,17 @@ use crate::{
             ChunkItemOrBatchWithAsyncModuleInfo, ChunkItemOrBatchWithAsyncModuleInfos,
         },
         chunking::{
-            dev::{app_vendors_split, expand_batches},
-            production::{CandidateMode, make_production_chunks},
-            style_production::make_style_production_chunks,
+            production::make_production_chunks, style_production::make_style_production_chunks,
+            vendor_packages::expand_batches,
         },
     },
     module_graph::ModuleGraph,
 };
 
 mod deterministic_grouping;
-mod dev;
 mod production;
 mod style_production;
+mod vendor_packages;
 
 pub use production::DEFAULT_ESTIMATED_REQUEST_COST_BYTES;
 
@@ -296,7 +295,6 @@ pub async fn make_chunks(
     key_prefix: RcStr,
 ) -> Result<Vc<Chunks>> {
     let chunking_configs = &*chunking_context.chunking_configs().await?;
-    let dev_chunking_configs = &*chunking_context.dev_chunking_configs().await?;
     let chunk_items_or_batches = chunk_items_or_batches.await?;
     let batch_groups = batch_groups.await?;
 
@@ -333,18 +331,11 @@ pub async fn make_chunks(
         async {
             let chunking_config = chunking_configs.get(&ty);
             let is_style = *ty.is_style().await?;
-            // Commons chunking in development, see `ChunkingContext::dev_chunking_configs`.
-            let dev_chunking_config = if chunking_config.is_none() && !is_style {
-                dev_chunking_configs.get(&ty)
-            } else {
-                None
-            };
             let mut split_context = SplitContext {
                 ty,
                 chunking_context,
                 chunks: &mut chunks,
                 min_component_chunk_size: chunking_config
-                    .or(dev_chunking_config)
                     .filter(|config| config.generate_component_chunks)
                     .map(|config| config.min_component_chunk_size),
                 // The order of style chunk items is semantic (CSS cascade), so keep it.
@@ -352,7 +343,6 @@ pub async fn make_chunks(
             };
 
             if let Some(chunking_config) = chunking_config {
-                // Production chunking
                 if is_style {
                     make_style_production_chunks(
                         chunk_items,
@@ -363,51 +353,39 @@ pub async fn make_chunks(
                         split_context,
                     )
                     .await?;
+                } else if chunking_config.split_vendor_packages || !chunking_config.split_shared {
+                    // The path heuristics need expanded batches. Batch groups are only an
+                    // optimization and are keyed by sets of chunk groups, so they are dropped.
+                    let chunk_items = expand_batches(chunk_items, ty, chunking_context).await?;
+                    let chunk_items = chunk_items.iter().collect();
+                    make_production_chunks(
+                        chunk_items,
+                        Vec::new(),
+                        module_graph,
+                        chunking_config,
+                        split_context,
+                    )
+                    .await?;
                 } else {
                     make_production_chunks(
                         chunk_items,
                         batch_groups.into_iter().collect(),
                         module_graph,
                         chunking_config,
-                        CandidateMode::Production,
                         split_context,
                     )
                     .await?;
                 }
-            } else if let Some(dev_chunking_config) = dev_chunking_config {
-                // Development chunking with commons chunking
-                let chunk_items = expand_batches(chunk_items, ty, chunking_context).await?;
-                let chunk_items = chunk_items.iter().collect();
-                make_production_chunks(
+            } else {
+                // Without a chunking config, all chunk items go into a single chunk
+                make_chunk(
                     chunk_items,
                     Vec::new(),
-                    module_graph,
-                    dev_chunking_config,
-                    CandidateMode::DevCommons,
-                    split_context,
+                    Vec::new(),
+                    &mut format!("{key_prefix}{ty_name}"),
+                    &mut split_context,
                 )
                 .await?;
-            } else {
-                // Development chunking
-                if is_style {
-                    make_chunk(
-                        chunk_items,
-                        Vec::new(),
-                        Vec::new(),
-                        &mut format!("{key_prefix}{ty_name}"),
-                        &mut split_context,
-                    )
-                    .await?;
-                } else {
-                    let chunk_items = expand_batches(chunk_items, ty, chunking_context).await?;
-                    let chunk_items = chunk_items.iter().collect();
-                    app_vendors_split(
-                        chunk_items,
-                        format!("{key_prefix}{ty_name}"),
-                        &mut split_context,
-                    )
-                    .await?;
-                }
             }
 
             anyhow::Ok(())

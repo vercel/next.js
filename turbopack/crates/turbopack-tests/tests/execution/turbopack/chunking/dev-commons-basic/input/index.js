@@ -1,4 +1,4 @@
-import { countChunksContaining, chunkModules } from '../../chunk-files.js'
+import { countChunksContaining } from '../../chunk-files.js'
 
 it('emits a module shared by dynamic imports once', async () => {
   const a = await import('./a.js')

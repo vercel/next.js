@@ -6,7 +6,9 @@ use turbo_tasks_fs::FileSystemPath;
 use turbopack_browser::{BrowserChunkingContext, react_refresh::assert_can_resolve_react_refresh};
 use turbopack_cli_utils::runtime_entry::{RuntimeEntries, RuntimeEntry};
 use turbopack_core::{
-    chunk::{ChunkableModule, ChunkingContext, EvaluatableAsset, SourceMapSourceType},
+    chunk::{
+        ChunkableModule, ChunkingConfig, ChunkingContext, EvaluatableAsset, SourceMapSourceType,
+    },
     context::AssetContext,
     environment::Environment,
     file_source::FileSource,
@@ -26,6 +28,7 @@ use turbopack_dev_server::{
     html::{DevHtmlAsset, DevHtmlEntry},
     source::{ContentSource, asset_graph::AssetGraphContentSource},
 };
+use turbopack_ecmascript::chunk::EcmascriptChunkType;
 use turbopack_ecmascript_runtime::RuntimeType;
 use turbopack_node::execution_context::ExecutionContext;
 
@@ -59,6 +62,19 @@ pub async fn get_client_chunking_context(
         .source_map_source_type(SourceMapSourceType::AbsoluteFileUri)
         .dynamic_chunk_content_loading(true)
         .nested_async_availability(true)
+        // Splits JS into app code and vendor packages, so that a change of app code doesn't
+        // affect the vendor chunks.
+        .chunking_config(
+            Vc::<EcmascriptChunkType>::default().to_resolved().await?,
+            ChunkingConfig {
+                min_chunk_size: 100_000,
+                max_chunk_size: 1_000_000,
+                split_shared: false,
+                split_vendor_packages: true,
+                merge_small: false,
+                ..Default::default()
+            },
+        )
         .build(),
     ))
 }

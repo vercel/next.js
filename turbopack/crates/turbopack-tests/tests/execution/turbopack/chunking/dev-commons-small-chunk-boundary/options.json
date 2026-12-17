@@ -1,4 +1,5 @@
 {
-  "devCommonsChunking": true,
-  "scopeHoisting": false
+  "devChunking": true,
+  "scopeHoisting": false,
+  "maxChunkSize": 50000
 }
