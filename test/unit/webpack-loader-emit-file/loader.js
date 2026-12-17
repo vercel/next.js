@@ -4,6 +4,14 @@ module.exports = function (source) {
   const options = this.getOptions()
   if (options.invalidName) {
     this.emitFile(null, source)
+  } else if (options.ignoredInfo) {
+    this.emitFile('ignored-info.txt', source, undefined, {
+      custom: () => {},
+      get immutable() {
+        throw new Error('assetInfo must not be read')
+      },
+    })
+    this.emitFile('minimized.js', source, undefined, { minimized: true })
   } else if (options.duplicate) {
     this.emitFile(path.join('nested', 'asset.txt'), 'first')
     this.emitFile('./nested/asset.txt', 'dot')

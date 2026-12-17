@@ -34,6 +34,35 @@ pub struct EmittedFile {
     /// Unprocessed source map JSON value or original source filename, resolved once the
     /// destination's source map setting is known.
     pub source_map: Option<ResolvedVc<FileContent>>,
+    /// Whether the loader marked the asset as already minimized (`assetInfo.minimized`).
+    pub minimized: bool,
+}
+
+#[turbo_tasks::task_input]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Encode, Decode)]
+pub enum EmittedFileKind {
+    JavaScript,
+    Css,
+}
+
+#[turbo_tasks::value(shared)]
+pub enum MinifiedEmittedContent {
+    Minified {
+        content: ResolvedVc<FileContent>,
+        source_map: Option<ResolvedVc<FileContent>>,
+    },
+    Error(RcStr),
+}
+
+#[turbo_tasks::value_trait]
+pub trait EmittedFileMinifier {
+    #[turbo_tasks::function]
+    fn minify(
+        self: Vc<Self>,
+        content: ResolvedVc<FileContent>,
+        source_map: Option<ResolvedVc<FileContent>>,
+        kind: EmittedFileKind,
+    ) -> Vc<MinifiedEmittedContent>;
 }
 
 /// Redirects emitted files matching `from` to `to` with destination-specific settings (for example,
@@ -44,6 +73,7 @@ pub struct EmittedFilesRebase {
     pub from: FileSystemPath,
     pub to: FileSystemPath,
     pub source_maps: Option<SourceMapType>,
+    pub minifier: Option<ResolvedVc<Box<dyn EmittedFileMinifier>>>,
 }
 
 /// Where a transform writes the files it emits, like webpack's `output.path`.
@@ -58,6 +88,8 @@ pub struct EmittedFilesLocation {
     pub source_root: FileSystemPath,
     /// Source map setting for files written under `root`.
     pub source_maps: Option<SourceMapType>,
+    /// Minifier for JavaScript and CSS files written under `root`.
+    pub minifier: Option<ResolvedVc<Box<dyn EmittedFileMinifier>>>,
     /// Files inside `from` are written to the same relative path in `to` with its settings.
     pub rebase: Option<EmittedFilesRebase>,
 }
@@ -70,8 +102,12 @@ pub struct EmittedSourceMapOptions {
     pub ty: SourceMapType,
 }
 
-fn is_source_mappable(path: &FileSystemPath) -> bool {
-    matches!(path.extension(), Some("js" | "mjs" | "cjs" | "css"))
+fn emitted_file_kind(path: &FileSystemPath) -> Option<EmittedFileKind> {
+    match path.extension() {
+        Some("js" | "mjs" | "cjs") => Some(EmittedFileKind::JavaScript),
+        Some("css") => Some(EmittedFileKind::Css),
+        _ => None,
+    }
 }
 
 /// References `source` as an [`OutputAssetsReference`] if it implements the trait, letting
@@ -136,23 +172,30 @@ pub async fn emitted_files_output_assets(
                 .await?;
                 return Ok(None);
             };
-            let (path, source_maps) = if let Some(rebase) = &location.rebase
+            let (path, source_maps, minifier) = if let Some(rebase) = &location.rebase
                 && let Some(relative) = rebase.from.get_path_to(&path)
             {
-                (rebase.to.join(relative)?, rebase.source_maps)
+                (
+                    rebase.to.join(relative)?,
+                    rebase.source_maps,
+                    rebase.minifier,
+                )
             } else {
-                (path, location.source_maps)
+                (path, location.source_maps, location.minifier)
             };
-            let source_map = source_maps.filter(|_| is_source_mappable(&path)).map(|ty| {
-                EmittedSourceMapOptions {
-                    source_root: location.source_root.clone(),
-                    ty,
-                }
-            });
+            let kind = emitted_file_kind(&path);
+            let source_map =
+                source_maps
+                    .filter(|_| kind.is_some())
+                    .map(|ty| EmittedSourceMapOptions {
+                        source_root: location.source_root.clone(),
+                        ty,
+                    });
+            let minifier = minifier.filter(|_| kind.is_some());
             Ok(Some((
                 path.clone(),
                 ResolvedVc::upcast::<Box<dyn OutputAsset>>(
-                    EmittedOutputAsset::new(path, *vc, source_map)
+                    EmittedOutputAsset::new(path, *vc, source_map, minifier.map(|m| *m))
                         .to_resolved()
                         .await?,
                 ),
@@ -172,10 +215,17 @@ pub async fn emitted_files_output_assets(
 }
 
 #[turbo_tasks::value]
+struct ProcessedEmittedOutput {
+    content: ResolvedVc<FileContent>,
+    source_map: Option<ResolvedVc<FileContent>>,
+}
+
+#[turbo_tasks::value]
 pub struct EmittedOutputAsset {
     path: FileSystemPath,
     file: ResolvedVc<EmittedFile>,
     source_map: Option<EmittedSourceMapOptions>,
+    minifier: Option<ResolvedVc<Box<dyn EmittedFileMinifier>>>,
 }
 
 #[turbo_tasks::value_impl]
@@ -185,19 +235,25 @@ impl EmittedOutputAsset {
         path: FileSystemPath,
         file: ResolvedVc<EmittedFile>,
         source_map: Option<EmittedSourceMapOptions>,
+        minifier: Option<ResolvedVc<Box<dyn EmittedFileMinifier>>>,
     ) -> Vc<Self> {
         Self {
             path,
             file,
             source_map,
+            minifier,
         }
         .cell()
     }
 
     /// The emitted file content without the appended `sourceMappingURL` comment.
     #[turbo_tasks::function]
-    pub async fn emitted_content(&self) -> Result<Vc<FileContent>> {
-        Ok(*self.file.await?.content)
+    pub async fn emitted_content(self: Vc<Self>) -> Result<Vc<FileContent>> {
+        let this = self.await?;
+        if this.source_map.is_none() && this.minifier.is_none() {
+            return Ok(*this.file.await?.content);
+        }
+        Ok(*self.processed().await?.content)
     }
 
     /// Whether this asset emits a companion `.map` file.
@@ -207,39 +263,69 @@ impl EmittedOutputAsset {
         if this.source_map.is_none() {
             return Ok(Vc::cell(false));
         }
-        Ok(Vc::cell(self.prepared_source_map().await?.is_content()))
+        Ok(Vc::cell(self.processed().await?.source_map.is_some()))
     }
 
     #[turbo_tasks::function]
-    async fn prepared_source_map(&self) -> Result<Vc<FileContent>> {
-        let Some(options) = &self.source_map else {
-            return Ok(not_found_file_content());
-        };
+    async fn processed(&self) -> Result<Vc<ProcessedEmittedOutput>> {
         let file = self.file.await?;
-        let Some(raw) = file.source_map else {
-            return Ok(not_found_file_content());
-        };
-        match &*prepare_emitted_source_map(
-            *file.content,
-            *raw,
-            options.source_root.clone(),
-            options.ty,
-        )
-        .await?
+        let mut content = file.content;
+        let mut source_map = None;
+        if let Some(options) = &self.source_map
+            && let Some(raw) = file.source_map
         {
-            PreparedSourceMap::Map(map) => Ok(**map),
-            PreparedSourceMap::None => Ok(not_found_file_content()),
-            PreparedSourceMap::Invalid(error) => {
-                emitted_file_issue(
-                    file.origin.clone(),
-                    file.name.clone(),
-                    IssueSeverity::Warning,
-                    format!("has an invalid source map, which was omitted: {error}").into(),
-                )
-                .await?;
-                Ok(not_found_file_content())
+            match &*prepare_emitted_source_map(
+                *file.content,
+                *raw,
+                options.source_root.clone(),
+                options.ty,
+            )
+            .await?
+            {
+                PreparedSourceMap::Map(map) => source_map = Some(*map),
+                PreparedSourceMap::None => {}
+                PreparedSourceMap::Invalid(error) => {
+                    emitted_file_issue(
+                        file.origin.clone(),
+                        file.name.clone(),
+                        IssueSeverity::Warning,
+                        format!("has an invalid source map, which was omitted: {error}").into(),
+                    )
+                    .await?;
+                }
             }
         }
+        if let Some(minifier) = self.minifier
+            && let Some(kind) = emitted_file_kind(&self.path)
+            && (kind == EmittedFileKind::Css || !file.minimized)
+        {
+            match &*minifier
+                .minify(*content, source_map.map(|map| *map), kind)
+                .await?
+            {
+                MinifiedEmittedContent::Minified {
+                    content: minified_content,
+                    source_map: minified_map,
+                } => {
+                    content = *minified_content;
+                    source_map = *minified_map;
+                }
+                MinifiedEmittedContent::Error(error) => {
+                    emitted_file_issue(
+                        file.origin.clone(),
+                        file.name.clone(),
+                        IssueSeverity::Error,
+                        format!("could not be minified: {error}").into(),
+                    )
+                    .await?;
+                }
+            }
+        }
+        Ok(ProcessedEmittedOutput {
+            content,
+            source_map,
+        }
+        .cell())
     }
 }
 
@@ -256,7 +342,10 @@ impl GenerateSourceMap for EmittedOutputAsset {
     #[turbo_tasks::function]
     async fn generate_source_map(self: Vc<Self>, _ty: SourceMapType) -> Result<Vc<FileContent>> {
         let this = self.await?;
-        let FileContent::Content(file) = &*self.prepared_source_map().await? else {
+        let Some(map) = self.processed().await?.source_map else {
+            return Ok(not_found_file_content());
+        };
+        let FileContent::Content(file) = &*map.await? else {
             return Ok(not_found_file_content());
         };
         let mut map: JsonValue = serde_json::from_slice(&file.content().to_bytes())?;
@@ -552,6 +641,7 @@ mod tests {
             source_map: Some(
                 FileContent::Content(File::from(serde_json::to_vec(&map)?)).resolved_cell(),
             ),
+            minimized: false,
         }
         .cell();
         let asset = EmittedOutputAsset::new(
@@ -561,6 +651,7 @@ mod tests {
                 source_root: root,
                 ty: SourceMapType::Full,
             }),
+            None,
         );
         let content = asset.content().file_content().await?;
         assert!(

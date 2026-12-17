@@ -1,20 +1,28 @@
 use std::{collections::BTreeSet, str::FromStr};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use bincode::{Decode, Encode};
 use serde::Deserialize;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{OperationValue, ResolvedVc, Vc};
-use turbo_tasks_fs::FileSystemPath;
+use turbo_tasks::{OperationValue, PrettyPrintError, ResolvedVc, Vc};
+use turbo_tasks_fs::{File, FileContent, FileSystemPath, rope::Rope};
 use turbopack::module_options::{
     WebpackLoaderBuiltinConditionSet, WebpackLoaderBuiltinConditionSetMatch, WebpackLoadersOptions,
 };
 use turbopack_core::{
-    emitted_output::{EmittedFilesLocation, EmittedFilesRebase},
+    code_builder::{CodeBuilder, SectionMap},
+    emitted_output::{
+        EmittedFileKind, EmittedFileMinifier, EmittedFilesLocation, EmittedFilesRebase,
+        MinifiedEmittedContent,
+    },
+    environment::Environment,
     issue::{Issue, IssueSeverity, IssueStage, StyledString},
     resolve::{ExternalTraced, ExternalType, options::ImportMapping},
+    source_map::{SourceMapType, SourceMaps},
 };
+use turbopack_css::{LightningCssTargets, get_lightningcss_browser_targets, minify::minify_css};
+use turbopack_ecmascript::{emit_options::EcmascriptEmitOptions, minify::minify};
 
 use crate::{
     mode::NextMode,
@@ -182,19 +190,128 @@ pub async fn webpack_loader_options(
     )))
 }
 
+#[turbo_tasks::value]
+struct NextEmittedFileMinifier {
+    mangle: bool,
+    css_targets: ResolvedVc<LightningCssTargets>,
+}
+
+#[turbo_tasks::value_impl]
+impl EmittedFileMinifier for NextEmittedFileMinifier {
+    #[turbo_tasks::function]
+    async fn minify(
+        &self,
+        content: ResolvedVc<FileContent>,
+        source_map: Option<ResolvedVc<FileContent>>,
+        kind: EmittedFileKind,
+    ) -> Result<Vc<MinifiedEmittedContent>> {
+        let FileContent::Content(file) = &*content.await? else {
+            return Ok(MinifiedEmittedContent::Minified {
+                content,
+                source_map,
+            }
+            .cell());
+        };
+        let map = match source_map {
+            Some(map) => match &*map.await? {
+                FileContent::Content(map) => Some(map.content().clone()),
+                FileContent::NotFound => None,
+            },
+            None => None,
+        };
+        let result = match kind {
+            EmittedFileKind::Css => {
+                let targets = *self.css_targets.await?;
+                (|| -> Result<(Rope, Option<Rope>)> {
+                    let map = map.as_ref().map(|map| map.to_str()).transpose()?;
+                    let (code, map) =
+                        minify_css(&file.content().to_str()?, map.as_deref(), targets)?;
+                    Ok((Rope::from(code), map.map(Rope::from)))
+                })()
+            }
+            EmittedFileKind::JavaScript => (|| -> Result<(Rope, Option<Rope>)> {
+                let has_map = map.is_some();
+                let maps = SourceMaps::new(map.map(SectionMap::Raw), None);
+                let mut builder = CodeBuilder::new(false, maps.generation_options());
+                builder.push_source(file.content(), maps)?;
+                let options = if self.mangle {
+                    EcmascriptEmitOptions::builder().preset_minify_optimal_size()
+                } else {
+                    EcmascriptEmitOptions::builder().preset_minify_no_mangle()
+                }
+                .build();
+                let code = minify(
+                    builder.build(),
+                    has_map,
+                    options
+                        .standalone_minify_options
+                        .as_ref()
+                        .context("minify preset sets SWC options")?,
+                )?;
+                let map = has_map
+                    .then(|| code.generate_source_map_ref(None, SourceMapType::Full))
+                    .transpose()?;
+                Ok((code.into_source_code(), map))
+            })(),
+        };
+        Ok(match result {
+            Ok((code, map)) => MinifiedEmittedContent::Minified {
+                content: FileContent::Content(File::from(code)).resolved_cell(),
+                source_map: map.map(|map| FileContent::Content(File::from(map)).resolved_cell()),
+            }
+            .cell(),
+            Err(error) => {
+                MinifiedEmittedContent::Error(format!("{}", PrettyPrintError(&error)).into()).cell()
+            }
+        })
+    }
+}
+
+#[turbo_tasks::function]
+async fn emitted_file_minifier(
+    mangle: bool,
+    client_environment: ResolvedVc<Environment>,
+    next_config: Vc<NextConfig>,
+) -> Result<Vc<Box<dyn EmittedFileMinifier>>> {
+    let feature_flags = *next_config.lightningcss_feature_flags().await?;
+    let css_targets =
+        get_lightningcss_browser_targets(Some(*client_environment), true, feature_flags)
+            .to_resolved()
+            .await?;
+    Ok(Vc::upcast(
+        NextEmittedFileMinifier {
+            mangle,
+            css_targets,
+        }
+        .cell(),
+    ))
+}
+
 /// Where the browser compiler writes files emitted by loaders, like webpack's `output.path`.
 #[turbo_tasks::function]
 pub async fn client_emitted_files_location(
     project_path: FileSystemPath,
     client_root: FileSystemPath,
+    client_environment: ResolvedVc<Environment>,
     next_config: Vc<NextConfig>,
     mode: Vc<NextMode>,
+    mangle: bool,
 ) -> Result<Vc<EmittedFilesLocation>> {
+    let minifier = if *next_config.turbo_client_minify(mode).await? {
+        Some(
+            emitted_file_minifier(mangle, *client_environment, next_config)
+                .to_resolved()
+                .await?,
+        )
+    } else {
+        None
+    };
     Ok(EmittedFilesLocation {
         root: client_root.clone(),
         boundary: client_root,
         source_root: project_path,
         source_maps: *next_config.client_source_maps(mode).await?,
+        minifier,
         rebase: None,
     }
     .cell())
@@ -202,29 +319,47 @@ pub async fn client_emitted_files_location(
 
 /// Where a server compiler writes files emitted by loaders, like webpack's `output.path`. Files
 /// emitted into `static/` are public, so they are written to the client output with browser
-/// source-map settings.
+/// source-map and minification settings.
 #[turbo_tasks::function]
 pub async fn server_emitted_files_location(
     project_path: FileSystemPath,
     node_root: FileSystemPath,
     client_root: FileSystemPath,
+    client_environment: ResolvedVc<Environment>,
     next_runtime: NextRuntime,
     next_config: Vc<NextConfig>,
     mode: Vc<NextMode>,
+    mangle: bool,
 ) -> Result<Vc<EmittedFilesLocation>> {
     let output_path = match next_runtime {
         NextRuntime::NodeJs if !mode.await?.is_development() => "server/chunks",
         _ => "server",
+    };
+    let should_minify_server = match next_runtime {
+        NextRuntime::NodeJs => *next_config.turbo_server_minify(mode).await?,
+        NextRuntime::Edge => *next_config.turbo_edge_minify(mode).await?,
+    };
+    let should_minify_client = *next_config.turbo_client_minify(mode).await?;
+    let minifier = if should_minify_server || should_minify_client {
+        Some(
+            emitted_file_minifier(mangle, *client_environment, next_config)
+                .to_resolved()
+                .await?,
+        )
+    } else {
+        None
     };
     Ok(EmittedFilesLocation {
         root: node_root.join(output_path)?,
         boundary: node_root.clone(),
         source_root: project_path,
         source_maps: *next_config.server_source_maps().await?,
+        minifier: should_minify_server.then_some(minifier).flatten(),
         rebase: Some(EmittedFilesRebase {
             from: node_root.join("static")?,
             to: client_root.join("static")?,
             source_maps: *next_config.client_source_maps(mode).await?,
+            minifier: should_minify_client.then_some(minifier).flatten(),
         }),
     }
     .cell())
@@ -358,11 +493,24 @@ mod tests {
                     WebpackLoaderBuiltinCondition::Foreign,
                 ]);
 
+                let client_environment = turbopack_core::environment::Environment::new(
+                    turbopack_core::environment::ExecutionEnvironment::Browser(
+                        turbopack_core::environment::BrowserEnvironment {
+                            dom: true,
+                            web_worker: false,
+                            service_worker: false,
+                            browserslist_query: rcstr!("defaults"),
+                        }
+                        .resolved_cell(),
+                    ),
+                );
                 let emitted_files_location = client_emitted_files_location(
                     project_path.clone(),
                     project_path.clone(),
+                    client_environment,
                     next_config,
-                    crate::mode::NextMode::Build.cell(),
+                    crate::mode::NextMode::Development.cell(),
+                    true,
                 );
                 let browser = webpack_loader_options(
                     project_path.clone(),

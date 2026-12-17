@@ -1573,8 +1573,10 @@ impl Project {
         Ok(client_emitted_files_location(
             self.project_path().owned().await?,
             self.client_relative_path().owned().await?,
+            self.client_compile_time_info().environment(),
             self.next_config(),
             self.next_mode(),
+            !*self.no_mangling().await?,
         ))
     }
 
@@ -1587,9 +1589,11 @@ impl Project {
             self.project_path().owned().await?,
             self.node_root().owned().await?,
             self.client_relative_path().owned().await?,
+            self.client_compile_time_info().environment(),
             next_runtime,
             self.next_config(),
             self.next_mode(),
+            !*self.no_mangling().await?,
         ))
     }
 
