@@ -36,23 +36,6 @@ use crate::{
     references::{compose::CssModuleComposeReference, internal::InternalCssAssetReference},
 };
 
-/// Formats a class name as a key in the object literal of a CSS module's class names.
-///
-/// A plain `__proto__` key, quoted or not, is a prototype setter rather than a property. With a
-/// string value it's ignored, so a `.__proto__` class would be dropped. A computed key always
-/// defines an own data property.
-struct ClassMapKey<'a>(&'a str);
-
-impl std::fmt::Display for ClassMapKey<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.0 == "__proto__" {
-            write!(f, "[{}]", StringifyJs(self.0))
-        } else {
-            write!(f, "{}", StringifyJs(self.0))
-        }
-    }
-}
-
 /// A [CSS Module, as in `.module.css`][spec]. For a global CSS module, see [`CssModule`].
 ///
 /// [spec]: https://github.com/css-modules/css-modules
@@ -308,10 +291,12 @@ impl EcmascriptChunkPlaceable for EcmascriptCssModule {
 
         let mut code = format!("{TURBOPACK_EXPORT_VALUE}({{\n");
         for (export_name, class_names) in &classes.0 {
+            // Computed keys, because a plain `__proto__` key is a prototype setter, which would
+            // drop a `.__proto__` class.
             writeln!(
                 code,
-                "  {}: {},",
-                ClassMapKey(export_name),
+                "  [{}]: {},",
+                StringifyJs(export_name),
                 StringifyJs(&class_names.join(" "))
             )?;
         }
