@@ -70,7 +70,6 @@ export function draftMode(): Promise<DraftMode> {
       }
 
     // Otherwise, we fall through to providing an empty draft mode.
-    // eslint-disable-next-line no-fallthrough
     case 'prerender':
     case 'prerender-legacy':
       // Return empty draft mode

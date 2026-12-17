@@ -970,7 +970,7 @@ async fn inline_generated_module_context_options_operation() -> Result<Vc<()>> {
     use turbo_tasks_fs::{FileContent, VirtualFileSystem};
     use turbopack_core::{
         asset::AssetContent,
-        reference_type::EcmaScriptModulesReferenceSubType,
+        reference_type::{EcmaScriptModulesReferenceSubType, TurbopackUseAttributes},
         source_map::{SourceMapGenerationOptions, SourceMapType},
         virtual_source::VirtualSource,
     };
@@ -1060,11 +1060,13 @@ async fn inline_generated_module_context_options_operation() -> Result<Vc<()>> {
                 .process(
                     Vc::upcast(source),
                     ReferenceType::EcmaScriptModules(
-                        EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse {
-                            loader: None,
-                            rename_as,
-                            module_type: Some(kind.into()),
-                        },
+                        EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse(Box::new(
+                            TurbopackUseAttributes {
+                                loader: None,
+                                rename_as,
+                                module_type: Some(kind.into()),
+                            },
+                        )),
                     ),
                 )
                 .module()

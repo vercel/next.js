@@ -1,0 +1,11 @@
+.base {
+  color: red;
+}
+
+.extra {
+  font-weight: bold;
+}
+
+.shared {
+  composes: base;
+}

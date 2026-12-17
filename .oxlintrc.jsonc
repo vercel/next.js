@@ -1,0 +1,726 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  // Do not opt into presets or future rules via the default correctness category.
+  "categories": {
+    "correctness": "off",
+  },
+  "plugins": ["typescript", "react", "jest", "import"],
+  "jsPlugins": [
+    {
+      "name": "eslint-js",
+      "specifier": "oxlint-plugin-eslint",
+    },
+    {
+      "name": "react-js",
+      "specifier": "eslint-plugin-react",
+    },
+    {
+      "name": "hooks-js",
+      "specifier": "eslint-plugin-react-hooks",
+    },
+    {
+      "name": "jsdoc-js",
+      "specifier": "eslint-plugin-jsdoc",
+    },
+    {
+      "name": "import-js",
+      "specifier": "eslint-plugin-import",
+    },
+    {
+      "name": "@next/internal",
+      "specifier": "@next/eslint-plugin-internal",
+    },
+    { "name": "jest-js", "specifier": "eslint-plugin-jest" },
+    "eslint-plugin-eslint-plugin",
+    {
+      "name": "ts-js",
+      "specifier": "@typescript-eslint/eslint-plugin",
+    },
+  ],
+  "env": {
+    "builtin": true,
+    "es2020": true,
+    "browser": true,
+    "commonjs": true,
+    "node": true,
+    "jest": true,
+  },
+  "globals": {
+    "__turbopack_emit__": "writable",
+    "__turbopack_collect__": "writable",
+  },
+  "settings": {
+    "react": {
+      "version": "19.0.0",
+    },
+    "import/internal-regex": "^next/",
+  },
+  "ignorePatterns": [
+    "**/.*/**/*",
+    "**/node_modules",
+    "**/.next/**/*",
+    "**/_next/**/*",
+    "**/.vscode/**/*",
+    "**/dist/**/*",
+    "e2e-tests/**/*",
+    "examples/cms-sanity/sanity.types.ts",
+    "examples/with-eslint/**/*",
+    "examples/with-typescript-eslint-jest/**/*",
+    "examples/with-kea/**/*",
+    "examples/with-custom-babel-config/**/*",
+    "examples/with-flow/**/*",
+    "examples/with-jest/**/*",
+    "examples/with-mobx-state-tree/**/*",
+    "examples/with-mobx/**/*",
+    "packages/next/src/bundles/webpack/packages/*.runtime.js",
+    "packages/next/src/bundles/webpack/packages/lazy-compilation-*.js",
+    "packages/next/src/compiled/**/*",
+    "packages/next/wasm/@next",
+    "packages/react-refresh-utils/**/*.js",
+    "packages/react-dev-overlay/lib/**/*",
+    "**/__tmp__/**/*",
+    ".github/actions/next-stats-action/.work",
+    "packages/next-codemod/transforms/__testfixtures__/**/*",
+    "packages/next-codemod/transforms/__tests__/**/*",
+    "packages/next-codemod/bin/__testfixtures__/**/*",
+    "packages/next-codemod/**/*.js",
+    "packages/next-codemod/**/*.d.ts",
+    "packages/next-env/**/*.d.ts",
+    "packages/create-next-app/templates/**/*",
+    "test/development/basic/legacy-decorators/**/*.js",
+    "test/production/emit-decorator-metadata/**/*.js",
+    "test/**/*.graphql.ts",
+    "!test/**/*.test.*",
+    "test/e2e/app-dir/rsc-errors/app/swc/use-client/page.js",
+    "**/test-timings.json",
+    "crates/**/*",
+    "bench/nested-deps/**/*",
+    "bench/nested-deps-app-router/**/*",
+    "bench/heavy-npm-deps/**/*",
+    "packages/next-bundle-analyzer/index.d.ts",
+    "examples/with-typescript-graphql/lib/gql/",
+    "test/development/basic/hmr/components/parse-error.js",
+    "test/development/mcp-server/fixtures/default-template/app/build-error/page.tsx",
+    "test/development/mcp-server/fixtures/compilation-errors-app/app/syntax-error/page.tsx",
+    "test/production/debug-build-path/fixtures/with-compile-error/app/broken/page.tsx",
+    "packages/next-swc/native/index.d.ts",
+    "packages/next-swc/docs/assets/**/*",
+    "test/e2e/app-dir/server-source-maps/fixtures/default/internal-pkg/sourcemapped.js",
+    "test/e2e/app-dir/server-source-maps/fixtures/default/external-pkg/sourcemapped.js",
+    "test/development/next-lint-eslint-formatter-compact/**/*.js",
+    "test/production/eslint-config-next/fixture/**/*",
+    "test/e2e/app-dir/app-external/app/mixed/import/mixed-mod.mjs",
+    // Do not follow fixture directory symlinks and lint their targets twice.
+    "test/e2e/app-dir/next-condition/fixtures/*/sym-linked-packages/**",
+    "test/production/app-dir/symbolic-links/src/symlinked-package*/**",
+    "turbopack/crates/*/tests/**/*",
+    "turbopack/crates/*/js/src/compiled",
+    // Lint the eval entry point, not the intentionally broken fixture.
+    "evals/evals/*/**/*",
+    "!evals/evals/*/EVAL.ts",
+    // Only lint the JS and TS extensions covered by the repository rules.
+    "**/*.cts",
+    "**/*.cjs",
+    "**/*.vue",
+    "**/*.svelte",
+    "**/*.astro",
+    "**/*.html",
+  ],
+  "overrides": [
+    {
+      // JS plugins fill gaps in native rules, including our syntax selectors.
+      "files": ["**/*.{js,jsx,mjs,ts,tsx,mts}"],
+      "rules": {
+        "array-callback-return": "error",
+        "default-case": [
+          "error",
+          {
+            "commentPattern": "^no default$",
+          },
+        ],
+        "eqeqeq": ["error", "smart"],
+        "eslint-js/dot-location": ["error", "property"],
+        "eslint-js/new-parens": "error",
+        "eslint-js/no-fallthrough": "error",
+        "eslint-js/no-lone-blocks": "error",
+        "eslint-js/no-mixed-operators": [
+          "error",
+          {
+            "groups": [
+              ["&", "|", "^", "~", "<<", ">>", ">>>"],
+              ["==", "!=", "===", "!==", ">", ">=", "<", "<="],
+              ["&&", "||"],
+              ["in", "instanceof"],
+            ],
+            "allowSamePrecedence": false,
+          },
+        ],
+        "eslint-js/no-native-reassign": "error",
+        "eslint-js/no-negated-in-lhs": "error",
+        "eslint-js/no-new-object": "error",
+        "eslint-js/no-octal": "error",
+        "eslint-js/no-octal-escape": "error",
+        "eslint-js/no-restricted-syntax": [
+          "error",
+          "WithStatement",
+          {
+            "message": "substr() is deprecated, use slice() or substring() instead",
+            "selector": "MemberExpression > Identifier[name='substr']",
+          },
+          {
+            "selector": "BinaryExpression[left.object.name='workUnitStore'][left.property.name='type'][operator=/^(?:===|!==)$/]",
+            "message": "Use an exhaustive switch on `workUnitStore.type` (with a `never`-based default) instead of using if statements or ternaries.",
+          },
+          {
+            "selector": "BinaryExpression[left.type='ChainExpression'][left.expression.object.name='workUnitStore'][left.expression.property.name='type'][operator=/^(?:===|!==)$/]",
+            "message": "Use an exhaustive switch on `workUnitStore.type` (with a `never`-based default) instead of using if statements or ternaries.",
+          },
+        ],
+        "eslint-js/no-whitespace-before-property": "error",
+        "eslint-js/rest-spread-spacing": ["error", "never"],
+        "eslint-js/strict": ["error", "never"],
+        "no-array-constructor": "error",
+        "no-caller": "error",
+        "no-cond-assign": ["error", "except-parens"],
+        "no-control-regex": "error",
+        "no-delete-var": "error",
+        "no-duplicate-case": "error",
+        "no-empty-character-class": "error",
+        "no-empty-pattern": "error",
+        "no-eval": "error",
+        "no-ex-assign": "error",
+        "no-extend-native": "error",
+        "no-extra-bind": "error",
+        "no-extra-label": "error",
+        "no-implied-eval": "error",
+        "no-invalid-regexp": "error",
+        "no-iterator": "error",
+        "no-label-var": "error",
+        "no-labels": [
+          "error",
+          {
+            "allowLoop": true,
+            "allowSwitch": false,
+          },
+        ],
+        "no-loop-func": "error",
+        "no-multi-str": "error",
+        "no-new-func": "error",
+        "no-new-wrappers": "error",
+        "no-redeclare": [
+          "error",
+          {
+            "builtinGlobals": false,
+            "ignoreDeclarationMerge": true,
+          },
+        ],
+        "no-regex-spaces": "error",
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["*/next-devtools/dev-overlay*"],
+                "message": "Use `next/dist/compiled/next-devtools` (`src/next-devtools/dev-overlay/entrypoint.ts`) instead. Prefer `src/next-devtools/shared/` for shared utils.",
+              },
+            ],
+          },
+        ],
+        "no-script-url": "error",
+        "no-self-assign": "error",
+        "no-self-compare": "error",
+        "no-sequences": "error",
+        "no-shadow-restricted-names": "error",
+        "no-sparse-arrays": "error",
+        "no-template-curly-in-string": "error",
+        "no-throw-literal": "error",
+        "no-unexpected-multiline": "error",
+        "no-unused-expressions": [
+          "error",
+          {
+            "allowShortCircuit": true,
+            "allowTernary": true,
+            "allowTaggedTemplates": true,
+          },
+        ],
+        "no-unused-labels": "error",
+        "no-useless-computed-key": "error",
+        "no-useless-concat": "error",
+        "no-useless-constructor": "error",
+        "no-useless-escape": "error",
+        "no-useless-rename": [
+          "error",
+          {
+            "ignoreDestructuring": false,
+            "ignoreImport": false,
+            "ignoreExport": false,
+          },
+        ],
+        "react-js/forbid-foreign-prop-types": [
+          "error",
+          {
+            "allowInPropTypes": true,
+          },
+        ],
+        "react-js/jsx-uses-react": "error",
+        "react-js/jsx-uses-vars": "error",
+        "react-js/no-deprecated": "error",
+        "react-js/no-typos": "error",
+        "react/exhaustive-deps": "error",
+        "react/jsx-no-comment-textnodes": "error",
+        "react/jsx-no-duplicate-props": "error",
+        "react/jsx-no-target-blank": "error",
+        "react/jsx-no-undef": "error",
+        "react/jsx-pascal-case": [
+          "error",
+          {
+            "allowAllCaps": true,
+            "ignore": [],
+          },
+        ],
+        "react/no-danger-with-children": "error",
+        "react/no-direct-mutation-state": "error",
+        "react/no-is-mounted": "error",
+        "react/require-render-return": "error",
+        "react/rules-of-hooks": "error",
+        "react/style-prop-object": "error",
+        "require-yield": "error",
+        "typescript/prefer-as-const": "error",
+        "unicode-bom": ["error", "never"],
+        "use-isnan": "error",
+        "valid-typeof": "error",
+      },
+    },
+    {
+      // JavaScript only. The JS unused-vars rule sees usage marked by the React plugin.
+      "files": ["**/*.{js,jsx,mjs}"],
+      "rules": {
+        "eslint-js/no-dupe-args": "error",
+        "eslint-js/no-new-symbol": "error",
+        "eslint-js/no-unused-vars": [
+          "error",
+          {
+            "args": "none",
+            "caughtErrors": "none",
+            "ignoreRestSiblings": true,
+          },
+        ],
+        "getter-return": "error",
+        "no-const-assign": "error",
+        "no-dupe-class-members": "error",
+        "no-dupe-keys": "error",
+        "no-func-assign": "error",
+        "no-obj-calls": "error",
+        "no-this-before-super": "error",
+        "no-undef": "error",
+        "no-unreachable": "error",
+        "no-with": "error",
+      },
+    },
+    {
+      // TypeScript. The core rules shared with JavaScript above also handle TS syntax.
+      "files": ["**/*.{ts,tsx,mts}"],
+      "rules": {
+        "no-unused-vars": [
+          "error",
+          {
+            "args": "none",
+            "ignoreRestSiblings": true,
+            "argsIgnorePattern": "^_",
+            "caughtErrors": "none",
+            "caughtErrorsIgnorePattern": "^_",
+            "destructuredArrayIgnorePattern": "^_",
+            "varsIgnorePattern": "^_",
+          },
+        ],
+        "typescript/adjacent-overload-signatures": "error",
+        "typescript/consistent-type-assertions": "error",
+        "typescript/no-confusing-non-null-assertion": "error",
+        "typescript/no-duplicate-enum-values": "error",
+        "typescript/no-extra-non-null-assertion": "error",
+        "typescript/no-misused-new": "error",
+        "typescript/no-non-null-asserted-optional-chain": "error",
+        "typescript/no-unnecessary-type-constraint": "error",
+        "typescript/no-unsafe-declaration-merging": "error",
+        "typescript/prefer-literal-enum-member": "error",
+        "typescript/prefer-namespace-keyword": "error",
+      },
+    },
+    {
+      // Only the CLI runs type-aware rules. Exhaustive union switches need no default.
+      "files": ["**/*.{ts,tsx}"],
+      "excludeFiles": [
+        "bench/**/*",
+        "evals/evals/**/*",
+        "evals/next-upgrade/cases/**/*",
+        "evals/next-upgrade/results/**/*",
+        "evals/next-upgrade/shared/**/*",
+        "evals/next-upgrade/verifier/upgrade.ts",
+        "evals/next-upgrade/verifier/nudge.ts",
+        "evals/next-upgrade/verifier/judge/**/*",
+        "evals/next-upgrade/apps/member-dashboard/behavior.spec.ts",
+        "examples/**/*",
+        "test/**/*",
+        "**/*.d.ts",
+        "turbopack/**/*",
+      ],
+      "rules": {
+        "default-case": "off",
+        "typescript/switch-exhaustiveness-check": [
+          "error",
+          {
+            "requireDefaultForNonUnion": true,
+          },
+        ],
+      },
+    },
+    {
+      // Jest, including our test wrappers.
+      "files": [
+        "test/**/*.js",
+        "test/**/*.ts",
+        "test/**/*.tsx",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+      ],
+      "excludeFiles": ["test/tmp/**"],
+      "rules": {
+        "jest/no-alias-methods": "error",
+        "jest/no-commented-out-tests": "warn",
+        "jest/no-deprecated-functions": "error",
+        "jest/no-done-callback": "error",
+        "jest-js/no-focused-tests": "error",
+        "jest-js/no-identical-title": "error",
+        "jest/no-jasmine-globals": "error",
+        "jest/no-mocks-import": "error",
+        "jest/no-standalone-expect": [
+          "error",
+          {
+            "additionalTestBlockFunctions": [
+              "retry",
+              "itSkipDeploy",
+              "itCI",
+              "itHeaded",
+            ],
+          },
+        ],
+        "jest/no-test-prefixes": "error",
+        "jest/valid-describe-callback": "error",
+        "jest/valid-expect-in-promise": "error",
+        "jest/valid-expect": "error",
+      },
+    },
+    {
+      // The compiler test calls it.skip or it through a local alias.
+      "files": ["test/e2e/react-compiler/react-compiler.test.ts"],
+      "rules": {
+        "jest/no-standalone-expect": [
+          "error",
+          {
+            "additionalTestBlockFunctions": [
+              "retry",
+              "itSkipDeploy",
+              "itCI",
+              "itHeaded",
+              "it_",
+            ],
+          },
+        ],
+      },
+    },
+    {
+      // File-local ESLint options are not read by Oxlint.
+      "files": ["test/e2e/app-dir/otel-middleware-trace-test-utils.ts"],
+      "rules": {
+        "jest/no-standalone-expect": [
+          "error",
+          {
+            "additionalTestBlockFunctions": ["traceTest"],
+          },
+        ],
+      },
+    },
+    {
+      "files": ["test/production/webpack-config-mainjs/client/polyfills.js"],
+      "rules": {
+        "no-extend-native": "off",
+      },
+    },
+    {
+      // The RSC fixture intentionally calls useState in a try block to detect the runtime.
+      "files": ["test/e2e/app-dir/rsc-basic/components/shared.js"],
+      "rules": {
+        "react/rules-of-hooks": "off",
+        "hooks-js/rules-of-hooks": "error",
+      },
+    },
+    {
+      // Packages, except build scripts.
+      "files": ["packages/**"],
+      "excludeFiles": [
+        "packages/next/taskfile*.js",
+        "packages/next/next-devtools.webpack-config.js",
+        "packages/next/next-runtime.webpack-config.js",
+      ],
+      "rules": {
+        "no-shadow": [
+          "error",
+          {
+            "builtinGlobals": false,
+          },
+        ],
+        "import-js/no-extraneous-dependencies": [
+          "error",
+          {
+            "devDependencies": false,
+          },
+        ],
+      },
+    },
+    {
+      "files": ["packages/**/*.{ts,tsx}"],
+      "rules": {
+        "@next/internal/typechecked-require": "error",
+        "jsdoc-js/no-types": "error",
+        "jsdoc-js/no-undefined-types": "error",
+        "no-shadow": [
+          "error",
+          {
+            "builtinGlobals": false,
+          },
+        ],
+        "no-unused-vars": [
+          "error",
+          {
+            "args": "all",
+            "argsIgnorePattern": "^_",
+            "caughtErrors": "none",
+            "ignoreRestSiblings": true,
+            "varsIgnorePattern": "^_",
+          },
+        ],
+        "typescript/consistent-type-imports": [
+          "error",
+          {
+            "disallowTypeAnnotations": false,
+          },
+        ],
+        "typescript/no-import-type-side-effects": "error",
+      },
+    },
+    {
+      // Ambient namespaces and variables can merge (e.g. webpack in compiled.d.ts).
+      "files": ["**/*.d.ts"],
+      "rules": {
+        "no-redeclare": "off",
+        "ts-js/no-redeclare": [
+          "error",
+          { "builtinGlobals": false, "ignoreDeclarationMerge": true },
+        ],
+      },
+    },
+    {
+      // Use the original rule for handwritten overloads followed by disabled, generated declarations.
+      "files": ["packages/next/src/build/swc/generated-native.d.ts"],
+      "rules": {
+        "typescript/adjacent-overload-signatures": "off",
+        "ts-js/adjacent-overload-signatures": "error",
+      },
+    },
+    {
+      // Keep fixture apps out of the assertion check: many intentionally misuse APIs.
+      "files": [
+        "packages/**/*.{ts,tsx,mts}",
+        "test/**/*.test.{ts,tsx}",
+        "test/lib/**/*.{ts,tsx}",
+      ],
+      "rules": {
+        "@next/internal/no-as-any": "error",
+        "@next/internal/require-disable-reason": [
+          "error",
+          {
+            "rules": ["@next/internal/no-as-any"],
+          },
+        ],
+      },
+    },
+    {
+      "files": ["packages/next/src/server/**/*.{js,jsx,ts,tsx}"],
+      "rules": {
+        "@next/internal/no-ambiguous-jsx": "error",
+      },
+    },
+    {
+      "files": ["packages/next/src/server/app-render/**/*.{ts,tsx}"],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "req",
+            "property": "url",
+            "message": "Use the explicit `requestUrl` input instead.",
+          },
+        ],
+      },
+    },
+    {
+      // Both import policies share one Oxlint rule, so keep the base restriction here too.
+      "files": ["packages/next/src/server/app-render/app-render.tsx"],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "req",
+            "property": "url",
+            "message": "Use the explicit `requestUrl` input instead.",
+          },
+          {
+            "object": "req",
+            "property": "headers",
+            "message": "Use the explicit `requestHeaders` input instead.",
+          },
+        ],
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "../../client/components/app-router-headers",
+                "importNames": ["NEXT_URL"],
+                "message": "Use the explicit route interception input instead.",
+              },
+            ],
+            "patterns": [
+              {
+                "group": ["*/next-devtools/dev-overlay*"],
+                "message": "Use `next/dist/compiled/next-devtools` (`src/next-devtools/dev-overlay/entrypoint.ts`) instead. Prefer `src/next-devtools/shared/` for shared utils.",
+              },
+              {
+                "group": ["**/request-meta"],
+                "allowTypeImports": true,
+                "message": "Pass request metadata through explicit render inputs.",
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      // The additional React Compiler rules apply only to the dev overlay.
+      "files": [
+        "packages/next/src/next-devtools/dev-overlay/**/*.tsx",
+        "packages/next/src/next-devtools/dev-overlay/**/*.ts",
+      ],
+      "rules": {
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "error",
+        "react/static-components": "error",
+        "react/use-memo": "error",
+        "react/preserve-manual-memoization": "error",
+        "react/incompatible-library": "warn",
+        "react/immutability": "error",
+        "react/globals": "error",
+        "react/refs": "error",
+        "react/set-state-in-effect": "error",
+        "react/error-boundaries": "error",
+        "react/purity": "error",
+        "react/set-state-in-render": "error",
+        "react/unsupported-syntax": "warn",
+        "hooks-js/gating": "error",
+        "hooks-js/config": "error",
+      },
+    },
+    {
+      // Lint the ESLint plugin itself and its RuleTester cases.
+      "files": [
+        "packages/eslint-plugin-next/**/*.js",
+        "test/unit/eslint-plugin-next/**/*.test.ts",
+      ],
+      "rules": {
+        "eslint-plugin/consistent-output": "error",
+        "eslint-plugin/fixer-return": "error",
+        "eslint-plugin/no-deprecated-context-methods": "error",
+        "eslint-plugin/no-deprecated-report-api": "error",
+        "eslint-plugin/no-identical-tests": "error",
+        "eslint-plugin/no-missing-message-ids": "error",
+        "eslint-plugin/no-missing-placeholders": "error",
+        "eslint-plugin/no-only-tests": "error",
+        "eslint-plugin/no-unused-message-ids": "error",
+        "eslint-plugin/no-unused-placeholders": "error",
+        "eslint-plugin/no-useless-token-range": "error",
+        "eslint-plugin/prefer-message-ids": "error",
+        "eslint-plugin/prefer-object-rule": "error",
+        "eslint-plugin/prefer-output-null": "error",
+        "eslint-plugin/require-meta-fixable": "error",
+        "eslint-plugin/require-meta-has-suggestions": "error",
+        "eslint-plugin/require-meta-schema": "error",
+        "eslint-plugin/require-meta-type": "error",
+        "eslint-plugin/prefer-replace-text": "error",
+        "eslint-plugin/report-message-format": [
+          "error",
+          ".+\\. See: https://nextjs.org/docs/messages/[a-z\\-]+$",
+        ],
+        "eslint-plugin/require-meta-docs-description": [
+          "error",
+          {
+            "pattern": ".+",
+          },
+        ],
+        "eslint-plugin/require-meta-docs-url": "error",
+      },
+    },
+    {
+      "files": ["examples/**/*"],
+      "rules": {
+        "import/no-anonymous-default-export": [
+          "error",
+          {
+            "allowArrowFunction": false,
+            "allowAnonymousClass": false,
+            "allowAnonymousFunction": false,
+            "allowArray": true,
+            "allowCallExpression": true,
+            "allowLiteral": true,
+            "allowObject": true,
+          },
+        ],
+        "no-use-before-define": [
+          "error",
+          {
+            "functions": true,
+            "classes": true,
+            "variables": true,
+            "enums": true,
+            "typedefs": true,
+          },
+        ],
+      },
+    },
+    {
+      // Oxlint does not read inline global declarations. Keep them file-local.
+      "files": [
+        "packages/next/src/server/route-modules/app-page/vendored/flight-select/server-impl.js",
+        "packages/next/src/server/route-modules/app-page/vendored/flight-select/load-sidecar.js",
+        "packages/next/src/server/route-modules/app-page/vendored/flight-select/client.node.js",
+      ],
+      "globals": {
+        "__non_webpack_require__": "readonly",
+      },
+    },
+    {
+      "files": [
+        "examples/with-firebase-cloud-messaging/public/firebase-messaging-sw.js",
+      ],
+      "globals": {
+        "importScripts": "readonly",
+        "firebase": "readonly",
+      },
+    },
+    {
+      "files": ["test/e2e/script-loader/pages/page4.js"],
+      "globals": {
+        "_": "readonly",
+      },
+    },
+  ],
+}

@@ -12,17 +12,11 @@ function checkDataRoute(data: any, page: string) {
   expect(data.pageProps).toHaveProperty('page', page)
 }
 
-// TODO(deploy-test-completion): Re-enable this suite in deploy mode.
-// This test skips deployment because env vars that are doubled underscore prefixed
-// are not supported.
+// TODO(deploy-test-completion): Verify data-route coverage in deploy mode.
 // @force-gate !deploy
 describe('i18n-data-route', () => {
   const { next } = nextTestSetup({
     files: __dirname,
-    env: {
-      // Disable internal header stripping so we can test the invoke output.
-      __NEXT_NO_STRIP_INTERNAL_HEADERS: '1',
-    },
   })
 
   describe('with locale prefix', () => {
