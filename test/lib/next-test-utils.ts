@@ -668,7 +668,14 @@ export function buildTS(
   return new Promise((resolve, reject) => {
     const instance = spawn(
       'node',
-      ['--no-deprecation', require.resolve('typescript/lib/tsc'), ...args],
+      [
+        '--no-deprecation',
+        path.join(
+          path.dirname(require.resolve('typescript7/package.json')),
+          'lib/tsc.js'
+        ),
+        ...args,
+      ],
       { cwd, env }
     )
     let output = ''

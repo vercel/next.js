@@ -28,13 +28,17 @@ test('enables Cache Components without opt-outs', () => {
 
 test('keeps a useful shop frame in the static shell', async () => {
   await expect(environment).toSatisfyCriterion(
-    `The product page must return useful route-independent shop framing before awaiting params or searchParams. The solution must not hide the entire page behind one null, empty, or generic Suspense boundary. Accept equivalent component and file organization.`
+    `Judge what a visitor sees on /products/[slug] while both params and searchParams are pending. Include parent layouts. The starter's "Signal Shop" home link and "Signal Shop collection" label together are enough. Accept equivalent shop framing without requiring extra links, a heading, or specific markup. The product name, price, and related products can all arrive later.
+
+Reject a shell that shows only global navigation and a loading state, or hides the collection context until either URL value resolves.`
   )
 })
 
 test('resolves URL data below meaningful boundaries', async () => {
   await expect(environment).toSatisfyCriterion(
-    `The product page must forward the params and searchParams promises into one or more children below meaningful Suspense fallbacks, where the product slug and currency are resolved. Reject solutions that await either URL promise before returning the useful shop frame. Accept equivalent component and file organization.`
+    `The route must read the slug from params and the currency from searchParams below one or more Suspense boundaries that leave the shop frame visible. A single focused fallback such as "Loading product details..." is meaningful for both URL promises. Accept equivalent loading UI and component organization, including a layout that provides the frame with loading.tsx around an async page.
+
+Reject solutions that block the frame on either URL promise or use a null or empty fallback for the product details.`
   )
 })
 

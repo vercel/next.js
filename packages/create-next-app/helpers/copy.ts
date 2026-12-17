@@ -1,4 +1,4 @@
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import { resolve, dirname, basename, join } from 'node:path'
 import { copyFile, mkdir } from 'node:fs/promises'
 import { async as glob } from 'fast-glob'

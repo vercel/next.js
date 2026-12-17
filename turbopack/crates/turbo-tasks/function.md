@@ -145,6 +145,24 @@ Note: `session_dependent` should be applied to the **leaf task** that directly r
 Tasks that transitively depend on a session-dependent task do not need this attribute — they will
 naturally re-execute when the session-dependent task they depend on produces a new result.
 
+### `skip_cell_serialization`
+
+Leaves the cell contents produced by the task out of the persistent cache. The task's inputs and
+cell metadata are still persisted. When a missing cell is read after a cache restore or eviction,
+the task is recomputed from its inputs without invalidating readers.
+
+Use this only for cheap interning functions whose cells contain data already present in their task
+inputs. On traits, add it to a default method body or to an implementation; a declaration without a
+body creates no task of its own. Prefer taking a `ReadRef<T>` and returning `ReadRef::cell(value)`,
+so the recomputed cell shares the restored task input allocation:
+
+```ignore
+#[turbo_tasks::function(skip_cell_serialization)]
+fn new_inner(value: ReadRef<MyValue>) -> Vc<MyValue> {
+    ReadRef::cell(value)
+}
+```
+
 [`OperationVc<T>`]: crate::OperationVc
 
 ## Plain trait methods
