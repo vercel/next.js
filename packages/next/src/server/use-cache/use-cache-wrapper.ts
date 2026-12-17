@@ -3808,26 +3808,30 @@ export async function cache(
 
           let pendingWrite: Promise<void> | undefined
 
-          // When draft mode is enabled, we must not save the cache entry.
-          if (!workStore.isDraftMode) {
-            const savedCacheResult = saveToResumeDataCache(
-              resumeDataCache,
-              serializedCacheKey,
-              pendingCacheResult,
-              logPrefix
-            )
+          // The Resume Data Cache is scoped to the current request, so we save
+          // the entry even in draft mode. A final prerender in this request
+          // (e.g. a runtime prefetch) must find the entries that the cache
+          // warming phase generated, or it reports an unexpected cache miss.
+          const savedCacheResult = saveToResumeDataCache(
+            resumeDataCache,
+            serializedCacheKey,
+            pendingCacheResult,
+            logPrefix
+          )
 
-            if (cacheHandler) {
-              pendingWrite = saveToCacheHandler(
-                cacheHandler,
-                id,
-                cacheHandlerKeyBase,
-                savedCacheResult,
-                rootParams
-              )
-              workStore.pendingRevalidateWrites ??= []
-              workStore.pendingRevalidateWrites.push(pendingWrite)
-            }
+          // When draft mode is enabled, we must not save the cache entry to
+          // the cache handler, as it might contain unpublished content that
+          // must not be served to other requests.
+          if (!workStore.isDraftMode && cacheHandler) {
+            pendingWrite = saveToCacheHandler(
+              cacheHandler,
+              id,
+              cacheHandlerKeyBase,
+              savedCacheResult,
+              rootParams
+            )
+            workStore.pendingRevalidateWrites ??= []
+            workStore.pendingRevalidateWrites.push(pendingWrite)
           }
 
           debug?.(
