@@ -36,7 +36,11 @@ describe('bfcache-regression', () => {
           await browser.elementById('toggle-home').click()
           await browser.back()
         } else {
-          await browser.elementByCss('a[href="/"]').click()
+          // The prefetch requested the page instead of reusing the BFCache
+          // entry, so the navigation needs no further request.
+          await act(async () => {
+            await browser.elementByCss('a[href="/"]').click()
+          }, 'no-requests')
         }
         await retry(async () => {
           expect(await browser.hasElementByCss('#count')).toBe(true)

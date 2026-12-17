@@ -2270,7 +2270,7 @@ export function isDeferredRsc(value: any): value is DeferredRsc {
 // When the response omits a requested segment, abortPendingCacheNode resolves
 // its deferred RSC to null. Unlike a pending RSC, it can never receive data.
 // Reusing it would suspend LayoutRouter indefinitely.
-function isAbortedRsc(value: unknown): boolean {
+export function isAbortedRsc(value: unknown): boolean {
   return (
     isDeferredRsc(value) && value.status === 'fulfilled' && value.value === null
   )
