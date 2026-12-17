@@ -664,9 +664,12 @@ program
 program
   .command('check')
   .description(
-    'Requests the given routes from the dev server and a headless browser, and reports the errors of each.'
+    'Requests the given paths from the dev server and a headless browser, and reports the errors of each.'
   )
-  .argument('[routes...]', 'Paths to check, such as /dashboard.')
+  .argument(
+    '[paths...]',
+    'Paths to check, such as /dashboard. A route pattern such as /blog/[slug] is checked with the first path of its generateStaticParams.'
+  )
   .option(
     '--all',
     'Checks every route. This compiles every route in development, which is slow and uses a lot of memory in a large application.'
@@ -696,7 +699,7 @@ program
       mod.nextCheck(options, routes, directory)
     )
   })
-  .usage('[routes...] [directory] [options]')
+  .usage('[paths...] [directory] [options]')
 
 const nextVersion = process.env.__NEXT_VERSION || 'unknown'
 program

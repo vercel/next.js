@@ -148,7 +148,7 @@ const BUILD_DOC = `${DOCS}/api-reference/cli/next.md`
 const BUILD_REMINDER = `While developing, stay on next dev: next check for errors and how a route renders, a browser for interactions and layout, a second request to see what "use cache" caches, instant() for navigations with Cache Components. Run next build once at the end, after the last change, for what only a build shows: the project-wide type check, every route prerendered, and production-only behavior such as link prefetching (next start). A build after each change or check is not needed. See ${BUILD_DOC}`
 
 /**
- * `next check [routes...]`: requests the given routes from the dev server,
+ * `next check [paths...]`: requests the given paths from the dev server,
  * loads each in a headless browser and reports what was recorded for each.
  * Uses the running dev server of the project, or starts one for the duration
  * of the check. The result ends with what was left out and what to do next:
