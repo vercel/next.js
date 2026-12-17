@@ -121,11 +121,15 @@ pub enum UnnormalizedModuleFederationRemotes {
 )]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct UnnormalizedModuleFederationSharedOptions {
-    pub import: Option<ModuleFederationSharedImport>,
+    pub import: Option<ModuleFederationSharedStringOrFalse>,
+    pub package_name: Option<RcStr>,
+    pub required_version: Option<ModuleFederationSharedStringOrFalse>,
     pub share_key: Option<RcStr>,
     pub share_scope: Option<RcStr>,
-    pub version: Option<RcStr>,
+    pub version: Option<ModuleFederationSharedStringOrFalse>,
     pub eager: Option<bool>,
+    pub singleton: Option<bool>,
+    pub strict_version: Option<bool>,
 }
 
 #[derive(
@@ -141,7 +145,7 @@ pub struct UnnormalizedModuleFederationSharedOptions {
     OperationValue,
 )]
 #[serde(untagged)]
-pub enum ModuleFederationSharedImport {
+pub enum ModuleFederationSharedStringOrFalse {
     String(RcStr),
     False(bool),
 }
@@ -350,10 +354,15 @@ pub struct ModuleFederationExpose {
 pub struct ModuleFederationShared {
     pub request: RcStr,
     pub import: Option<RcStr>,
+    pub package_name: Option<RcStr>,
+    pub required_version: Option<RcStr>,
+    pub required_version_disabled: bool,
     pub share_key: RcStr,
     pub share_scope: RcStr,
     pub version: Option<RcStr>,
     pub eager: bool,
+    pub singleton: bool,
+    pub strict_version: bool,
 }
 
 impl UnnormalizedModuleFederationRemotes {
@@ -492,27 +501,51 @@ impl UnnormalizedModuleFederationConfig {
                 let options = match shared {
                     UnnormalizedModuleFederationShared::String(import) => {
                         UnnormalizedModuleFederationSharedOptions {
-                            import: Some(ModuleFederationSharedImport::String(import)),
+                            import: Some(ModuleFederationSharedStringOrFalse::String(import)),
                             ..Default::default()
                         }
                     }
                     UnnormalizedModuleFederationShared::Options(options) => options,
                 };
                 let import = match options.import {
-                    Some(ModuleFederationSharedImport::String(import)) => Some(import),
-                    Some(ModuleFederationSharedImport::False(false)) => None,
-                    Some(ModuleFederationSharedImport::False(true)) => {
+                    Some(ModuleFederationSharedStringOrFalse::String(import)) => Some(import),
+                    Some(ModuleFederationSharedStringOrFalse::False(false)) => None,
+                    Some(ModuleFederationSharedStringOrFalse::False(true)) => {
                         bail!("Module Federation shared import must be a string or false")
                     }
                     None => Some(request.clone()),
                 };
+                let (required_version, required_version_disabled) = match options.required_version {
+                    Some(ModuleFederationSharedStringOrFalse::String(version)) => {
+                        (Some(version), false)
+                    }
+                    Some(ModuleFederationSharedStringOrFalse::False(false)) => (None, true),
+                    None => (None, false),
+                    Some(ModuleFederationSharedStringOrFalse::False(true)) => {
+                        bail!("Module Federation shared requiredVersion must be a string or false")
+                    }
+                };
+                let version = match options.version {
+                    Some(ModuleFederationSharedStringOrFalse::String(version)) => Some(version),
+                    // Webpack registers explicitly unversioned providers as "0".
+                    Some(ModuleFederationSharedStringOrFalse::False(false)) => Some("0".into()),
+                    Some(ModuleFederationSharedStringOrFalse::False(true)) => {
+                        bail!("Module Federation shared version must be a string or false")
+                    }
+                    None => None,
+                };
                 config.shared.push(ModuleFederationShared {
                     request: request.clone(),
                     import,
+                    package_name: options.package_name,
+                    required_version,
+                    required_version_disabled,
                     share_key: options.share_key.unwrap_or_else(|| request.clone()),
                     share_scope: options.share_scope.unwrap_or_else(|| share_scope.clone()),
-                    version: options.version,
+                    version,
                     eager: options.eager.unwrap_or(false),
+                    singleton: options.singleton.unwrap_or(false),
+                    strict_version: options.strict_version.unwrap_or(false),
                 });
             }
         }
@@ -593,7 +626,10 @@ pub fn validate_output_filename(filename: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use crate::module_federation::{UnnormalizedModuleFederationConfig, validate_output_filename};
+    use crate::module_federation::{
+        UnnormalizedModuleFederationConfig, UnnormalizedModuleFederationSharedOptions,
+        validate_output_filename,
+    };
 
     #[test]
     fn merges_duplicate_script_remotes_in_config_order() {
@@ -696,6 +732,22 @@ mod tests {
     }
 
     #[test]
+    fn deserializes_shared_consumer_options() {
+        let options = serde_json::from_str::<UnnormalizedModuleFederationSharedOptions>(
+            r#"{"import":"./fallback.js","requiredVersion":"^2.0.0","singleton":true,"strictVersion":true}"#,
+        )
+        .unwrap();
+        assert!(options.singleton.unwrap());
+        let disabled = serde_json::from_str::<UnnormalizedModuleFederationConfig>(
+            r#"{"shared":{"react":{"requiredVersion":false}}}"#,
+        )
+        .unwrap()
+        .normalize()
+        .unwrap();
+        assert!(disabled.shared[0].required_version_disabled);
+    }
+
+    #[test]
     fn validates_output_filenames() {
         assert!(validate_output_filename("remoteEntry.js").is_ok());
         assert!(validate_output_filename("nested/remoteEntry.js").is_ok());
@@ -713,18 +765,20 @@ mod tests {
     }
 
     #[test]
-    fn rejects_options_that_require_shared_consumer_support() {
-        for unsupported in [
-            r#"{"shared":{"react":{"singleton":true}}}"#,
-            r#"{"shared":{"react":{"strictVersion":true}}}"#,
-            r#"{"shared":{"react":{"packageName":"react"}}}"#,
-            r#"{"shared":{"react":{"requiredVersion":"^19"}}}"#,
-            r#"{"shared":{"react":{"version":false}}}"#,
+    fn normalizes_provider_versions() {
+        for (options, expected) in [
+            (r#"{}"#, None),
+            (r#"{"version":"7.0.0"}"#, Some("7.0.0")),
+            (r#"{"version":false}"#, Some("0")),
         ] {
-            assert!(
-                serde_json::from_str::<UnnormalizedModuleFederationConfig>(unsupported).is_err(),
-                "{unsupported}"
-            );
+            let source = format!(r#"{{"shared":{{"react":{options}}}}}"#);
+            let config: UnnormalizedModuleFederationConfig = serde_json::from_str(&source).unwrap();
+            let shared = &config.normalize().unwrap().shared[0];
+            assert_eq!(shared.version.as_deref(), expected);
+            assert!(!shared.required_version_disabled);
         }
+        let config: UnnormalizedModuleFederationConfig =
+            serde_json::from_str(r#"{"shared":{"react":{"version":true}}}"#).unwrap();
+        assert!(config.normalize().is_err());
     }
 }

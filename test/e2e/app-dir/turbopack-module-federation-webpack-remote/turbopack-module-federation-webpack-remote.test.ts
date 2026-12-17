@@ -34,6 +34,7 @@ async function buildRemote(
               './component': './component.js',
               './message': './message.js',
               './alias-message': './alias-message.js',
+              './versions': './versions.js',
             },
             shared: {
               'alias-share': {
@@ -41,10 +42,20 @@ async function buildRemote(
                 strictVersion: true,
                 requiredVersion: '^2.0.0',
               },
-              'shared-value': {
-                strictVersion: true,
-                requiredVersion: '^1.0.0',
-              },
+              ...(worker
+                ? {}
+                : {
+                    'shared-value': {
+                      import: false,
+                      singleton: true,
+                      strictVersion: true,
+                      requiredVersion: '^1.0.0',
+                    },
+                    'remote-shared': {
+                      singleton: true,
+                      version: '2.1.0',
+                    },
+                  }),
             },
           }),
         ],
@@ -59,6 +70,8 @@ async function buildRemote(
     )
   })
 }
+
+const NON_RANGE_DEPENDENCY = 'https://example.invalid/federation-build-only.tgz'
 
 // @force-gate turbopack
 describe('turbopack module federation with a webpack remote', () => {
@@ -91,6 +104,16 @@ describe('turbopack module federation with a webpack remote', () => {
     remoteServer = await startStaticServer(remoteOutput, undefined, remotePort)
     process.env.MF_REMOTE_ORIGIN = remoteOrigin
     process.env.NEXT_PUBLIC_MF_REMOTE_ORIGIN = remoteOrigin
+    // The package is installed by the fixture, not fetched from this specifier.
+    await next.patchFile('package.json', (source) => {
+      if (!source) throw new Error('Missing fixture package.json')
+      const manifest = JSON.parse(source)
+      manifest.dependencies = {
+        ...manifest.dependencies,
+        'default-shared': NON_RANGE_DEPENDENCY,
+      }
+      return JSON.stringify(manifest)
+    })
     await writeSharedProvider(next)
     await next.start()
   })
@@ -120,13 +143,52 @@ describe('turbopack module federation with a webpack remote', () => {
       expect(await browser.elementByCss('#aliased-provider').text()).toBe(
         '2.x provider chosen by the client resolver'
       )
+      expect(await browser.elementByCss('#host-shared-message').text()).toBe(
+        'Turbopack host sharing'
+      )
+      expect(await browser.elementByCss('#provider-versions').text()).toBe(
+        '1.2.0;0;7.0.0;1.2.0;0'
+      )
+      expect(await browser.elementByCss('#shared-message').text()).toBe(
+        'webpack remote sharing'
+      )
+      expect(await browser.elementByCss('#remote-shared-message').text()).toBe(
+        'webpack remote sharing'
+      )
+      expect(await browser.elementByCss('#strict-error').text()).toContain(
+        'No satisfying shared module for remote-shared'
+      )
+      expect(await browser.elementByCss('#fallback-message').text()).toBe(
+        'local fallback sharing'
+      )
+      expect(await browser.elementByCss('#default-shared-message').text()).toBe(
+        'default shared fallback'
+      )
       expect(await browser.elementByCss('#worker-message').text()).toBe(
-        'hello from Turbopack host sharing'
+        'hello from webpack fallback'
       )
       expect(await browser.elementByCss('#remote-script-count').text()).toBe(
         '1'
       )
+    }, 15_000)
+    const urls = (await browser.eval(
+      `performance.getEntriesByType('resource').map((entry) => entry.name)`
+    )) as string[]
+    const origin = new URL(next.url).origin
+    const scripts = urls.filter((url) => {
+      const asset = new URL(url)
+      return (
+        asset.origin === origin &&
+        asset.pathname.startsWith('/_next/static/') &&
+        asset.pathname.endsWith('.js')
+      )
     })
+    const sources = await Promise.all(
+      scripts.map((url) => fetch(url).then((response) => response.text()))
+    )
+    const clientOutput = sources.join('\n')
+    expect(clientOutput).toContain('default shared fallback')
+    expect(clientOutput).not.toContain('federation-build-only.tgz')
   })
 
   it('falls back when an existing script loaded without its container', async () => {
@@ -160,6 +222,7 @@ async function writeSharedProvider(
     'exports.value = "Turbopack host sharing"'
   )
   for (const [name, version, value] of [
+    ['default-shared', '1.0.0', 'default shared fallback'],
     ['alias-share', '1.0.0', 'wrong provider from node_modules'],
     [
       'aliased-shared-provider',
