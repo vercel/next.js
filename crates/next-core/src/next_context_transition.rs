@@ -4,7 +4,7 @@
 //!
 //! A derived context is registered as a named [`Transition`]. When source code opts into it via an
 //! import attribute (`import x from './foo' with { 'turbopack-transition': 'my-ctx' }`), Turbopack
-//! looks the name up in [`TransitionOptions::named_transitions`] and applies it. The transition
+//! looks the name up in `TransitionOptions::named_transitions` and applies it. The transition
 //! delegates to the inherited base context, then appends the configured overrides.
 
 use anyhow::Result;

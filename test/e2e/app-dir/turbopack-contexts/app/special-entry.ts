@@ -3,7 +3,6 @@
 import contextValue from '../value.special.js' with {
   'turbopack-transition': 'my-ctx',
 }
-// @ts-expect-error -- cond-pkg has no types
 import contextCond from 'cond-pkg' with { 'turbopack-transition': 'my-ctx' }
 
 export { contextValue, contextCond }
