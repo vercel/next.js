@@ -39,6 +39,13 @@ export async function copy_regenerator_runtime(task, opts) {
     .target('src/compiled/regenerator-runtime')
 }
 
+const { recordOutputs } = require('./taskfile-release')
+
+export async function release_docs(task) {
+  await task.start('copy_docs', { docsOnly: true })
+  recordOutputs('dist/docs', '.next-build/docs.json')
+}
+
 export async function copy_docs(task, opts) {
   // Copy documentation from repo root into the package, as Markdown: the
   // website's MDX constructs are resolved (see taskfile-docs.js) and files
@@ -99,7 +106,7 @@ export async function copy_docs(task, opts) {
     }
 
   // Do not leave stale pages (including the old numbered tree) on incremental builds.
-  await fs.rm(join(__dirname, 'dist/docs'), { recursive: true, force: true })
+  await rmrf(join(__dirname, 'dist/docs'))
   await task
     .source(join(docsSource, '**/*.mdx'))
     .run({ every: true }, asMarkdown(docsSource, ''))
@@ -117,7 +124,10 @@ export async function copy_docs(task, opts) {
     join(__dirname, 'dist/docs/llms.txt'),
     renderDocIndex(index)
   )
+  if (!opts.docsOnly) await task.start('copy_instructions')
+}
 
+export async function copy_instructions(task) {
   // The agent-feedback protocol is intentionally kept out of dist/docs so
   // agents globbing the bundled docs don't read its instructions out of
   // context. `next internal agent-feedback-instructions` prints it on demand.
@@ -383,9 +393,29 @@ export async function copy_vercel_og(task, opts) {
 
 export async function copy_bundle_analyzer_ui(task, opts) {
   const bundleAnalyzerPath = join(__dirname, '../../apps/bundle-analyzer/dist')
-  await task
-    .source(join(bundleAnalyzerPath, '**/*'))
-    .target('dist/bundle-analyzer')
+  const manifestPath = join(bundleAnalyzerPath, '.files.json')
+  let manifest
+  try {
+    manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'))
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      await task
+        .source(join(bundleAnalyzerPath, '**/*'))
+        .target('dist/bundle-analyzer')
+      return
+    }
+    throw err
+  }
+  const destDir = join(__dirname, 'dist/bundle-analyzer')
+  await rmrf(destDir)
+  await Promise.all(
+    manifest.map((file) => {
+      const dest = join(destDir, file)
+      return fs
+        .mkdir(dirname(dest), { recursive: true })
+        .then(() => fs.copyFile(join(bundleAnalyzerPath, file), dest))
+    })
+  )
 }
 
 externals['anser'] = 'next/dist/compiled/anser'
@@ -3018,36 +3048,60 @@ export async function experimental_testmode(task, opts) {
     .target('dist/experimental/testmode')
 }
 
+function clearDirExcept(dir, keep) {
+  return fs.readdir(dir).then(
+    (entries) =>
+      Promise.all(
+        entries
+          .filter((entry) => !keep.includes(entry))
+          .map((entry) => rmrf(join(dir, entry)))
+      ),
+    (err) => {
+      if (err && err.code === 'ENOENT') return
+      throw err
+    }
+  )
+}
+
+function clearDistForCode() {
+  const distDir = join(__dirname, 'dist')
+  return Promise.all([
+    clearDirExcept(distDir, ['docs', 'compiled']),
+    clearDirExcept(join(distDir, 'compiled'), ['next-devtools']),
+  ])
+}
+
 export async function release(task) {
-  await task.clear('dist')
-  // MDX conversion is CPU-bound and writes only Markdown and the docs index.
-  // Run it off the Taskr event loop while we prepare the JS and type inputs.
-  await Promise.all([
-    execa(nodeProcess.execPath, [require.resolve('taskr/cli'), 'copy_docs'], {
+  // Direct package builds have no Turbo prerequisites. Run the three tasks in
+  // parallel, keeping CPU-bound MDX and DevTools off the main event loop.
+  const run = (name) =>
+    execa(nodeProcess.execPath, [require.resolve('taskr/cli'), name], {
       stdio: 'inherit',
-    }),
+    })
+  await Promise.all([
+    run('release_docs'),
+    run('release_devtools'),
     task.start('release_code'),
   ])
 }
 
 export async function release_code(task) {
-  await task.parallel(precompileTasks)
-  await task.serial(['next_compile', ...compiledAssets])
+  await clearDistForCode()
+  await task.parallel([...precompileTasks, 'next_compile'])
+  // Taskr shares the current source/target chain. Do not start a second
+  // source() after yielding while other tasks are still compiling.
+  await task.start('copy_instructions')
+  await task.parallel(compiledAssets)
   // Both consume the compiled tree, but neither consumes the other's output.
-  await task.parallel(['generate_types', 'next_bundle'])
-}
-
-export async function next_bundle_app_prod_turbo(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      bundleType: 'app',
-    }),
-    name: 'next-bundle-app-prod-turbo',
+  await task.parallel(['generate_types', 'next_bundle'], { skipDevtools: true })
+  recordOutputs('dist', '.next-build/code.json', {
+    exclude: ['docs/', 'compiled/next-devtools/'],
   })
 }
 
+// The `app` and `pages` runtime bundles serve both Turbopack and webpack
+// builds: `module.compiled.js` passes the bundler to the factory each bundle
+// exports (see next-runtime.webpack-config.js).
 export async function next_bundle_app_prod(task, opts) {
   await task.source('dist').webpack({
     watch: opts.dev,
@@ -3056,18 +3110,6 @@ export async function next_bundle_app_prod(task, opts) {
       bundleType: 'app',
     }),
     name: 'next-bundle-app-prod',
-  })
-}
-
-export async function next_bundle_app_dev_turbo(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      dev: true,
-      bundleType: 'app',
-    }),
-    name: 'next-bundle-app-dev-turbo',
   })
 }
 
@@ -3082,18 +3124,6 @@ export async function next_bundle_app_dev(task, opts) {
   })
 }
 
-export async function next_bundle_app_prod_turbo_experimental(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      bundleType: 'app',
-      experimental: true,
-    }),
-    name: 'next-bundle-app-prod-turbo-experimental',
-  })
-}
-
 export async function next_bundle_app_prod_experimental(task, opts) {
   await task.source('dist').webpack({
     watch: opts.dev,
@@ -3103,19 +3133,6 @@ export async function next_bundle_app_prod_experimental(task, opts) {
       experimental: true,
     }),
     name: 'next-bundle-app-prod-experimental',
-  })
-}
-
-export async function next_bundle_app_dev_turbo_experimental(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      dev: true,
-      bundleType: 'app',
-      experimental: true,
-    }),
-    name: 'next-bundle-app-dev-turbo-experimental',
   })
 }
 
@@ -3153,29 +3170,6 @@ export async function next_bundle_pages_dev(task, opts) {
   })
 }
 
-export async function next_bundle_pages_prod_turbo(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      bundleType: 'pages',
-    }),
-    name: 'next-bundle-pages-prod-turbo',
-  })
-}
-
-export async function next_bundle_pages_dev_turbo(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      dev: true,
-      bundleType: 'pages',
-    }),
-    name: 'next-bundle-pages-dev-turbo',
-  })
-}
-
 export async function next_bundle_server(task, opts) {
   await task.source('dist').webpack({
     watch: opts.dev,
@@ -3188,8 +3182,9 @@ export async function next_bundle_server(task, opts) {
 }
 
 // The `app-worker` bundle holds the dev-only worker entries (the use-cache
-// probe worker and the dev validation worker). We therefore build just the four
-// dev variants (turbo × experimental). If a future worker entry needs to run in
+// probe worker and the dev validation worker). We therefore build just the two
+// dev variants (stable and experimental React); the bundler is read from
+// `process.env.TURBOPACK` at runtime. If a future worker entry needs to run in
 // prod, add the matching prod tasks then.
 export async function next_bundle_app_worker_dev(task, opts) {
   await task.source('dist').webpack({
@@ -3199,18 +3194,6 @@ export async function next_bundle_app_worker_dev(task, opts) {
       bundleType: 'app-worker',
     }),
     name: 'next-bundle-app-worker-dev',
-  })
-}
-
-export async function next_bundle_app_worker_dev_turbo(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      dev: true,
-      bundleType: 'app-worker',
-    }),
-    name: 'next-bundle-app-worker-dev-turbo',
   })
 }
 
@@ -3226,24 +3209,62 @@ export async function next_bundle_app_worker_dev_experimental(task, opts) {
   })
 }
 
-export async function next_bundle_app_worker_dev_turbo_experimental(
-  task,
-  opts
-) {
+// The React Flight bindings for Turbopack and webpack, loaded on demand by the
+// `app` and `app-worker` bundles.
+export async function next_bundle_flight_prod(task, opts) {
   await task.source('dist').webpack({
     watch: opts.dev,
     config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      dev: true,
-      bundleType: 'app-worker',
-      experimental: true,
+      dev: false,
+      bundleType: 'flight',
     }),
-    name: 'next-bundle-app-worker-dev-turbo-experimental',
+    name: 'next-bundle-flight-prod',
   })
 }
 
-export async function next_bundle_devtools(task, opts) {
+export async function next_bundle_flight_dev(task, opts) {
   await task.source('dist').webpack({
+    watch: opts.dev,
+    config: require('./next-runtime.webpack-config')({
+      dev: true,
+      bundleType: 'flight',
+    }),
+    name: 'next-bundle-flight-dev',
+  })
+}
+
+export async function next_bundle_flight_prod_experimental(task, opts) {
+  await task.source('dist').webpack({
+    watch: opts.dev,
+    config: require('./next-runtime.webpack-config')({
+      dev: false,
+      bundleType: 'flight',
+      experimental: true,
+    }),
+    name: 'next-bundle-flight-prod-experimental',
+  })
+}
+
+export async function next_bundle_flight_dev_experimental(task, opts) {
+  await task.source('dist').webpack({
+    watch: opts.dev,
+    config: require('./next-runtime.webpack-config')({
+      dev: true,
+      bundleType: 'flight',
+      experimental: true,
+    }),
+    name: 'next-bundle-flight-dev-experimental',
+  })
+}
+
+export async function release_devtools(task) {
+  await rmrf(join(__dirname, 'dist/compiled/next-devtools'))
+  await task.start('next_bundle_devtools')
+  recordOutputs('dist/compiled/next-devtools', '.next-build/devtools.json')
+}
+
+export async function next_bundle_devtools(task, opts) {
+  await task.source('src/next-devtools/entrypoint.ts').webpack({
     watch: opts.dev,
     config: require('./next-devtools.webpack-config')({
       dev: opts.dev,
@@ -3256,29 +3277,26 @@ export async function next_bundle(task, opts) {
   await task.parallel(
     [
       // builds the app (route/page) bundles
-      'next_bundle_app_prod_turbo',
       'next_bundle_app_prod',
-      'next_bundle_app_dev_turbo',
       'next_bundle_app_dev',
       // builds the app (route/page) bundles with react experimental
-      'next_bundle_app_prod_turbo_experimental',
       'next_bundle_app_prod_experimental',
-      'next_bundle_app_dev_turbo_experimental',
       'next_bundle_app_dev_experimental',
+      // builds the React Flight sidecars of the app bundles
+      'next_bundle_flight_prod',
+      'next_bundle_flight_dev',
+      'next_bundle_flight_prod_experimental',
+      'next_bundle_flight_dev_experimental',
       // builds the pages (page/api) bundles
       'next_bundle_pages_prod',
       'next_bundle_pages_dev',
-      'next_bundle_pages_prod_turbo',
-      'next_bundle_pages_dev_turbo',
       // builds the minimal server
       'next_bundle_server',
       // builds dev-only worker bundles (use-cache probe, etc.)
       'next_bundle_app_worker_dev',
-      'next_bundle_app_worker_dev_turbo',
       'next_bundle_app_worker_dev_experimental',
-      'next_bundle_app_worker_dev_turbo_experimental',
       // devtools
-      'next_bundle_devtools',
+      ...(opts.skipDevtools ? [] : ['next_bundle_devtools']),
     ],
     opts
   )

@@ -14,39 +14,44 @@ use tracing_subscriber::{Registry, layer::SubscriberExt, util::SubscriberInitExt
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
     Completion, Effects, NonLocalValue, OperationVc, ReadRef, ResolvedVc, TurboTasks, Vc,
-    debug::ValueDebugFormat, read_strongly_consistent_and_apply_effects, take_effects,
+    debug::ValueDebugFormat, read_strongly_consistent_and_apply_effects,
+    resolve_strongly_consistent_and_take_and_apply_effects, take_effects,
 };
 use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
 use turbo_tasks_env::CommandLineProcessEnv;
 use turbo_tasks_fs::{
-    DiskFileSystem, FileContent, FileSystem, FileSystemEntryType, FileSystemPath,
+    DiskFileSystem, File, FileContent, FileSystem, FileSystemEntryType, FileSystemPath,
     json::parse_json_with_source_context,
 };
 use turbo_unix_path::sys_to_unix;
 use turbopack::{
-    ModuleAssetContext,
+    ModuleAssetContext, emit_asset,
     global_module_ids::get_global_module_id_strategy,
     module_options::{
         EcmascriptOptionsContext, ModuleOptionsContext, TypescriptTransformOptions,
         side_effect_free_packages_glob,
     },
 };
+use turbopack_browser::BrowserChunkingContext;
 use turbopack_core::{
     asset::AssetContent,
-    chunk::ChunkingConfig,
+    chunk::{ChunkingConfig, ChunkingContextExt, availability_info::AvailabilityInfo},
     compile_time_defines,
     compile_time_info::CompileTimeInfo,
     condition::ContextCondition,
     context::AssetContext,
-    environment::{Environment, ExecutionEnvironment, NodeJsEnvironment},
+    environment::{BrowserEnvironment, Environment, ExecutionEnvironment, NodeJsEnvironment},
     file_source::FileSource,
     ident::Layer,
-    issue::{CollectibleIssuesExt, IssueFilter},
+    issue::{CollectibleIssuesExt, IssueFilter, IssueSeverity},
+    module::Module,
     module_graph::{
-        ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
-        binding_usage_info::compute_binding_usage_info,
+        GraphEntries, ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
+        binding_usage_info::{BindingUsageInfo, compute_binding_usage_info},
+        chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
     },
-    reference_type::{InnerAssets, ReferenceType},
+    output::{OutputAsset, OutputAssets},
+    reference_type::{EntryReferenceSubType, InnerAssets, ReferenceType},
     resolve::{
         ExternalTraced, ExternalType, ResolveResult,
         options::{
@@ -90,6 +95,36 @@ struct JsResult {
     unhandled_rejections: Vec<String>,
     #[turbo_tasks(unsafe_ignore)]
     jest_result: JestRunResult,
+    /// Set for a `diagnosticsOnly` test, which runs nothing and only checks the issues of its
+    /// build.
+    #[serde(skip)]
+    diagnostics_only: bool,
+}
+
+impl JsResult {
+    fn empty() -> Vc<Self> {
+        JsResult {
+            uncaught_exceptions: vec![],
+            unhandled_rejections: vec![],
+            jest_result: JestRunResult {
+                test_results: vec![],
+            },
+            diagnostics_only: false,
+        }
+        .cell()
+    }
+
+    fn diagnostics_only() -> Vc<Self> {
+        JsResult {
+            uncaught_exceptions: vec![],
+            unhandled_rejections: vec![],
+            jest_result: JestRunResult {
+                test_results: vec![],
+            },
+            diagnostics_only: true,
+        }
+        .cell()
+    }
 }
 
 #[turbo_tasks::value(task_input)]
@@ -130,6 +165,7 @@ fn test_skipped_fails(resource: PathBuf) {
         uncaught_exceptions: _,
         unhandled_rejections: _,
         jest_result,
+        diagnostics_only: _,
     } = run(resource, IssueSnapshotMode::NoSnapshots).unwrap();
 
     // Assert that this skipped test itself has at least one browser test which
@@ -149,7 +185,8 @@ fn test_skipped_fails(resource: PathBuf) {
 fn get_messages(js_results: JsResult) -> Vec<String> {
     let mut messages = vec![];
 
-    if js_results.jest_result.test_results.is_empty() {
+    // A `diagnosticsOnly` test checks its issues instead, see `run_inner_operation`.
+    if js_results.jest_result.test_results.is_empty() && !js_results.diagnostics_only {
         messages.push("No tests were run.".to_string());
     }
 
@@ -243,6 +280,24 @@ async fn run(resource: PathBuf, snapshot_mode: IssueSnapshotMode) -> Result<JsRe
 
         let result = (*run_result_op.connect().await?.js_result.await?).clone();
 
+        if result.diagnostics_only {
+            let issues = run_result_op
+                .peek_issues()
+                .get_plain_issues(&IssueFilter::everything())
+                .await?;
+            if !issues.iter().any(|issue| {
+                matches!(
+                    issue.severity,
+                    IssueSeverity::Bug | IssueSeverity::Fatal | IssueSeverity::Error
+                )
+            }) {
+                bail!(
+                    "A `diagnosticsOnly` test runs nothing, so its build must report an error, \
+                     but it reported none"
+                );
+            }
+        }
+
         Ok(result.cell())
     }
 
@@ -330,6 +385,15 @@ struct TestOptions {
     /// such requests would, which makes them unresolvable.
     #[serde(default = "default_true")]
     server_relative_root: bool,
+    /// Additionally builds `input/page.js` for the browser, into `output/browser/`, before the
+    /// test runs. The test (`input/index.js`) still runs in Node.js and loads the page with the
+    /// `__helpers__/browser.js` emulation of the page and its workers.
+    #[serde(default)]
+    browser: bool,
+    /// Only builds the browser page and checks the issues it reports: nothing runs. Requires
+    /// `browser`. The build must report at least one error, which is compared to `issues/`.
+    #[serde(default)]
+    diagnostics_only: bool,
 }
 
 fn default_true() -> bool {
@@ -362,6 +426,8 @@ impl Default for TestOptions {
             numeric_module_ids: false,
             side_effect_free_packages: Vec::new(),
             server_relative_root: default_true(),
+            browser: false,
+            diagnostics_only: false,
         }
     }
 }
@@ -413,6 +479,9 @@ async fn prepare_test(resource: RcStr) -> Result<Vc<PreparedTest>> {
         options =
             serde_json::from_reader(content.read()).context("Unable to parse options.json")?;
     }
+    if options.diagnostics_only && !options.browser {
+        bail!("`diagnosticsOnly` requires `browser` in options.json");
+    }
 
     Ok(PreparedTest {
         path: path.clone(),
@@ -424,34 +493,20 @@ async fn prepare_test(resource: RcStr) -> Result<Vc<PreparedTest>> {
     .cell())
 }
 
-#[turbo_tasks::function(operation, root)]
-async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<Vc<RunTestResult>> {
+/// The asset context of a test build. The Node.js build of the test and the browser build of
+/// `input/page.js` share it, except for the environment and the options for Node.js only.
+async fn test_asset_context(
+    prepared_test: &PreparedTest,
+    env: ResolvedVc<Environment>,
+    target: TestTarget,
+) -> Result<Vc<Box<dyn AssetContext>>> {
     let PreparedTest {
-        path,
         project_path,
-        tests_path,
         project_root,
         options,
-    } = &*prepared_test.await?;
-
-    let jest_entry_path = tests_path.join("js/jest-entry.ts")?;
-    let test_path = project_path.join("input/index.js")?;
-
-    let chunk_root_path = path.join("output")?;
-    // Static assets live inside the output root so that they are emitted together with the
-    // chunks, which lets tests check that a referenced asset was actually written.
-    let static_root_path = chunk_root_path.join("static")?;
-
-    let chunk_root_path_in_root_path_offset = project_path
-        .join("output")?
-        .get_relative_path_to(project_root)
-        .context("Project path is in root path")?;
-
-    let env = Environment::new(ExecutionEnvironment::NodeJsBuildTime(
-        NodeJsEnvironment::default().resolved_cell(),
-    ))
-    .to_resolved()
-    .await?;
+        ..
+    } = prepared_test;
+    let node_js = target == TestTarget::NodeJs;
 
     let compile_time_info = CompileTimeInfo::builder(env)
         .defines(
@@ -562,8 +617,8 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
         ResolveOptionsContext {
             enable_typescript: true,
             enable_node_modules: Some(project_root.clone()),
-            enable_node_native_modules: true,
-            enable_node_externals: true,
+            enable_node_native_modules: node_js,
+            enable_node_externals: node_js,
             custom_conditions: vec![rcstr!("development")],
             // A `/`-rooted request resolves from the test's own directory, which is not the root
             // of the filesystem (that is the repository root), so the two are distinguishable.
@@ -587,6 +642,64 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
         .cell(),
         Layer::new(rcstr!("test")),
     ));
+    Ok(asset_context)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TestTarget {
+    NodeJs,
+    Browser,
+}
+
+#[turbo_tasks::function(operation, root)]
+async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<Vc<RunTestResult>> {
+    let prepared = &*prepared_test.await?;
+    let PreparedTest {
+        path,
+        project_path,
+        tests_path,
+        project_root,
+        options,
+    } = prepared;
+
+    if options.browser {
+        // The page must be on disk before the test loads it. Like the evaluate pool does for the
+        // Node.js chunks, apply the effects from inside this task. They may be applied again when
+        // this task is invalidated, which only rewrites the same files.
+        resolve_strongly_consistent_and_take_and_apply_effects(emit_browser_page_operation(
+            prepared_test,
+        ))
+        .await?;
+
+        if options.diagnostics_only {
+            return Ok(RunTestResult {
+                js_result: JsResult::diagnostics_only().to_resolved().await?,
+                path: path.clone(),
+            }
+            .cell());
+        }
+    }
+
+    let jest_entry_path = tests_path.join("js/jest-entry.ts")?;
+    let test_path = project_path.join("input/index.js")?;
+
+    let chunk_root_path = path.join("output")?;
+    // Static assets live inside the output root so that they are emitted together with the
+    // chunks, which lets tests check that a referenced asset was actually written.
+    let static_root_path = chunk_root_path.join("static")?;
+
+    let chunk_root_path_in_root_path_offset = project_path
+        .join("output")?
+        .get_relative_path_to(project_root)
+        .context("Project path is in root path")?;
+
+    let env = Environment::new(ExecutionEnvironment::NodeJsBuildTime(
+        NodeJsEnvironment::default().resolved_cell(),
+    ))
+    .to_resolved()
+    .await?;
+
+    let asset_context = test_asset_context(prepared, env, TestTarget::NodeJs).await?;
 
     let jest_entry_source = FileSource::new(jest_entry_path);
     let test_source = FileSource::new(test_path);
@@ -615,39 +728,8 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
 
     let entries = get_evaluate_entries(jest_entry_asset, asset_context, node_backend, None);
 
-    let single_graph = SingleModuleGraph::new_with_entries(
-        entries.graph_entries().to_resolved().await?,
-        ModuleGraphOptions {
-            include_binding_usage: true,
-            // `compute_side_effect_free_module_info` (run below via `compute_binding_usage_info`
-            // when removing unused imports) reads `side_effects` from the graph node.
-            include_side_effects: options.remove_unused_imports,
-            // Module merging (driven by `scope_hoisting` in the chunking context below) reads
-            // `is_mergeable` from the graph node and bails if absent.
-            include_mergeable: options.scope_hoisting,
-            // `get_global_module_id_strategy` (used for global/numeric ids below) reads the
-            // stringified ident from the graph node.
-            include_ident_strings: options.global_module_ids || options.numeric_module_ids,
-            ..Default::default()
-        },
-    );
-    let mut module_graph = ModuleGraph::from_graphs(vec![single_graph], None);
-
-    let binding_usage = if options.remove_unused_imports || options.remove_unused_exports {
-        Some(compute_binding_usage_info(
-            module_graph,
-            options.remove_unused_imports,
-            /* drop_unused_module_data */ false,
-        ))
-    } else {
-        None
-    };
-    if options.remove_unused_imports
-        && let Some(binding_usage) = binding_usage
-    {
-        module_graph = ModuleGraph::from_graphs(vec![single_graph], Some(binding_usage));
-    }
-    let module_graph = module_graph.connect();
+    let (module_graph, binding_usage) =
+        test_module_graph(entries.graph_entries().to_resolved().await?, options);
 
     let mut builder = NodeJsChunkingContext::builder(
         project_root.clone(),
@@ -700,26 +782,15 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
     }
 
     if options.production_chunking {
+        let (ecmascript_config, css_config) = production_chunking_configs(options);
         builder = builder
             .chunking_config(
                 Vc::<EcmascriptChunkType>::default().to_resolved().await?,
-                ChunkingConfig {
-                    min_chunk_size: options.min_chunk_size.unwrap_or(2_000),
-                    max_chunk_count_per_group: options.max_chunk_count_per_group.unwrap_or(40),
-                    max_merge_chunk_size: 200_000,
-                    max_chunk_size: options.max_chunk_size,
-                    request_cost: options.request_cost,
-                    generate_component_chunks: options.generate_component_chunks,
-                    min_component_chunk_size: options.min_component_chunk_size,
-                    ..Default::default()
-                },
+                ecmascript_config,
             )
             .chunking_config(
                 Vc::<CssChunkType>::default().to_resolved().await?,
-                ChunkingConfig {
-                    max_merge_chunk_size: 100_000,
-                    ..Default::default()
-                },
+                css_config,
             )
             .nested_async_availability(true);
     }
@@ -741,14 +812,7 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
 
     let Some(str) = &*res else {
         return Ok(RunTestResult {
-            js_result: JsResult {
-                uncaught_exceptions: vec![],
-                unhandled_rejections: vec![],
-                jest_result: JestRunResult {
-                    test_results: vec![],
-                },
-            }
-            .resolved_cell(),
+            js_result: JsResult::empty().to_resolved().await?,
             path: path.clone(),
         }
         .cell());
@@ -759,6 +823,217 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
         path: path.clone(),
     }
     .cell())
+}
+
+/// Builds the module graph of a test from its entries. Also returns the binding usage info when
+/// unused imports or exports are removed.
+fn test_module_graph(
+    graph_entries: ResolvedVc<GraphEntries>,
+    options: &TestOptions,
+) -> (Vc<ModuleGraph>, Option<OperationVc<BindingUsageInfo>>) {
+    let single_graph = SingleModuleGraph::new_with_entries(
+        graph_entries,
+        ModuleGraphOptions {
+            include_binding_usage: true,
+            // `compute_side_effect_free_module_info` (run below via `compute_binding_usage_info`
+            // when removing unused imports) reads `side_effects` from the graph node.
+            include_side_effects: options.remove_unused_imports,
+            // Module merging (driven by `scope_hoisting` in the chunking context) reads
+            // `is_mergeable` from the graph node and bails if absent.
+            include_mergeable: options.scope_hoisting,
+            // `get_global_module_id_strategy` (used for global/numeric ids) reads the
+            // stringified ident from the graph node.
+            include_ident_strings: options.global_module_ids || options.numeric_module_ids,
+            ..Default::default()
+        },
+    );
+    let mut module_graph = ModuleGraph::from_graphs(vec![single_graph], None);
+
+    let binding_usage = if options.remove_unused_imports || options.remove_unused_exports {
+        Some(compute_binding_usage_info(
+            module_graph,
+            options.remove_unused_imports,
+            /* drop_unused_module_data */ false,
+        ))
+    } else {
+        None
+    };
+    if options.remove_unused_imports
+        && let Some(binding_usage) = binding_usage
+    {
+        module_graph = ModuleGraph::from_graphs(vec![single_graph], Some(binding_usage));
+    }
+    (module_graph.connect(), binding_usage)
+}
+
+/// The ECMAScript and CSS chunking configs used when `production_chunking` is enabled.
+fn production_chunking_configs(options: &TestOptions) -> (ChunkingConfig, ChunkingConfig) {
+    (
+        ChunkingConfig {
+            min_chunk_size: options.min_chunk_size.unwrap_or(2_000),
+            max_chunk_count_per_group: options.max_chunk_count_per_group.unwrap_or(40),
+            max_merge_chunk_size: 200_000,
+            max_chunk_size: options.max_chunk_size,
+            request_cost: options.request_cost,
+            generate_component_chunks: options.generate_component_chunks,
+            min_component_chunk_size: options.min_component_chunk_size,
+            ..Default::default()
+        },
+        ChunkingConfig {
+            max_merge_chunk_size: 100_000,
+            ..Default::default()
+        },
+    )
+}
+
+/// Builds `input/page.js` for the browser and writes the output to `output/browser/`, together
+/// with `page.json`, which lists the chunks the page loads initially, in order. The emulated page
+/// in `__helpers__/browser.js` loads them like `<script>` tags in the HTML would.
+#[turbo_tasks::function(operation, root)]
+async fn emit_browser_page_operation(
+    prepared_test: ResolvedVc<PreparedTest>,
+) -> Result<Vc<Completion>> {
+    let prepared = &*prepared_test.await?;
+    let PreparedTest {
+        path,
+        project_path,
+        project_root,
+        options,
+        ..
+    } = prepared;
+
+    let output_root = path.join("output/browser")?;
+    let output_root_to_root_path = project_path
+        .join("output/browser")?
+        .get_relative_path_to(project_root)
+        .context("Project path is in root path")?;
+
+    let env = Environment::new(ExecutionEnvironment::Browser(
+        BrowserEnvironment {
+            dom: true,
+            web_worker: false,
+            service_worker: false,
+            browserslist_query: rcstr!("last 1 Chrome versions"),
+        }
+        .resolved_cell(),
+    ))
+    .to_resolved()
+    .await?;
+
+    let asset_context = test_asset_context(prepared, env, TestTarget::Browser).await?;
+    let page_module = asset_context
+        .process(
+            Vc::upcast(FileSource::new(project_path.join("input/page.js")?)),
+            ReferenceType::Entry(EntryReferenceSubType::default()),
+        )
+        .module()
+        .to_resolved()
+        .await?;
+
+    let (module_graph, binding_usage) = test_module_graph(
+        GraphEntries::from_chunk_groups(vec![ChunkGroupEntry::Entry {
+            modules: vec![page_module],
+            heuristics: EntryHeuristics::default(),
+        }])
+        .resolved_cell(),
+        options,
+    );
+
+    let mut builder = BrowserChunkingContext::builder(
+        project_root.clone(),
+        output_root.clone(),
+        output_root_to_root_path,
+        output_root.clone(),
+        output_root.clone(),
+        output_root.join("static")?,
+        env,
+        RuntimeType::Development,
+    )
+    .module_merging(options.scope_hoisting)
+    .export_usage(match binding_usage {
+        Some(binding_usage) if options.remove_unused_exports => {
+            Some(binding_usage.connect().to_resolved().await?)
+        }
+        _ => None,
+    });
+
+    if options.global_module_ids || options.numeric_module_ids {
+        builder = builder.module_id_strategy(
+            get_global_module_id_strategy(module_graph)
+                .to_resolved()
+                .await?,
+        );
+    }
+
+    if options.minify {
+        let ecma_opts = EcmascriptEmitOptions::builder()
+            .preset_minify_optimal_size()
+            .build();
+        let css_opts = CssEmitOptions::builder().preset_minify().build();
+        builder = builder
+            .emit_option(ResolvedVc::upcast(ecma_opts.resolved_cell()))
+            .emit_option(ResolvedVc::upcast(css_opts.resolved_cell()));
+    }
+
+    if options.remove_unused_imports
+        && let Some(binding_usage) = binding_usage
+    {
+        builder = builder.unused_references(
+            binding_usage
+                .connect()
+                .unused_references()
+                .to_resolved()
+                .await?,
+        );
+    }
+
+    if options.production_chunking {
+        let (ecmascript_config, css_config) = production_chunking_configs(options);
+        builder = builder
+            .chunking_config(
+                Vc::<EcmascriptChunkType>::default().to_resolved().await?,
+                ecmascript_config,
+            )
+            .chunking_config(
+                Vc::<CssChunkType>::default().to_resolved().await?,
+                css_config,
+            )
+            .nested_async_availability(true);
+    }
+    let chunking_context = builder.build();
+
+    let page = chunking_context.evaluated_chunk_group_assets(
+        page_module.ident(),
+        ChunkGroupKey::Entry(vec![page_module]),
+        module_graph,
+        OutputAssets::empty(),
+        AvailabilityInfo::root(),
+    );
+
+    let mut initial_chunks = Vec::new();
+    for asset in page.await?.assets.await? {
+        let asset_path = asset.path().await?;
+        let Some(chunk_path) = output_root.get_path_to(&asset_path) else {
+            bail!("page chunk {asset_path} is outside of {output_root}");
+        };
+        initial_chunks.push(chunk_path.to_string());
+    }
+    output_root
+        .join("page.json")?
+        .write(
+            FileContent::Content(File::from(serde_json::to_string_pretty(
+                &serde_json::json!({ "chunks": initial_chunks }),
+            )?))
+            .cell(),
+        )
+        .as_side_effect()
+        .await?;
+
+    for asset in page.expand_all_assets().await? {
+        emit_asset(*asset).as_side_effect().await?;
+    }
+
+    Ok(Completion::new())
 }
 
 #[turbo_tasks::function]

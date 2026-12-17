@@ -401,6 +401,7 @@ impl EvaluateContext for TestEvaluateContext {
     type RequestMessage = serde_json::Value;
     type ResponseMessage = serde_json::Value;
     type State = ();
+    type Output = ();
 
     fn pool(&self) -> OperationVc<EvaluatePool> {
         unreachable!()
