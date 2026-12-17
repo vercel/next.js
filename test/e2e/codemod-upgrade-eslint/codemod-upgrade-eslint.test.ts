@@ -15,6 +15,18 @@ const codemodBin = path.join(
   '../../../packages/next-codemod/bin/next-codemod.js'
 )
 
+// The repo's pnpm pin, reused in pnpm fixtures so Corepack resolves pnpm from
+// its cache rather than downloading a new version through the mock registry.
+const repoPackageManager: string | undefined = (() => {
+  try {
+    return JSON.parse(
+      fs.readFileSync(path.join(__dirname, '../../../package.json'), 'utf8')
+    ).packageManager
+  } catch {
+    return undefined
+  }
+})()
+
 interface FakePackageVersion {
   version: string
   peerDependencies?: Record<string, string>
@@ -281,6 +293,12 @@ describe('codemod upgrade eslint e2e', () => {
           name: options.name,
           version: '1.0.0',
           private: true,
+          // Pin the repo's pnpm so Corepack reuses the cached pnpm instead of
+          // downloading a new one (its binary fetch would hit the mock
+          // registry and 404).
+          ...(options.packageManager === 'pnpm' && repoPackageManager
+            ? { packageManager: repoPackageManager }
+            : {}),
           ...(options.scripts ? { scripts: options.scripts } : {}),
           dependencies: {
             next: options.nextVersion,
