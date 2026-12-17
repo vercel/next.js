@@ -515,7 +515,8 @@ pub async fn get_app_client_references_chunks(
 ///
 /// A consumer that decodes a Flight payload in a server context (with `rscModuleMapping` as the
 /// server consumer manifest), without having rendered the server components that loaded the
-/// proxies (e.g. the dev validation worker), loads these chunks to be able to require any proxy.
+/// proxies (e.g. the dev validation worker, or a `use cache` hit in a process that never ran the
+/// dynamic import that loads a proxy), loads these chunks to be able to require any proxy.
 ///
 /// Requires the client reference modules to be created with `rsc_chunk_group: true`.
 #[turbo_tasks::function]
