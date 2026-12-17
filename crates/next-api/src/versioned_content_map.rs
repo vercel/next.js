@@ -1,6 +1,6 @@
 use anyhow::Result;
 use bincode::{Decode, Encode};
-use next_core::emit_assets;
+use next_core::{check_duplicates, emit_assets};
 use rustc_hash::{FxHashMap, FxHashSet};
 use turbo_frozenmap::FrozenSet;
 use turbo_rcstr::RcStr;
@@ -11,6 +11,7 @@ use turbo_tasks::{
 use turbo_tasks_fs::{FileContent, FileSystemPath};
 use turbopack_core::{
     asset::{Asset, AssetContent},
+    emitted_output::EmittedOutputAsset,
     output::{ExpandedOutputAssets, OptionOutputAsset, OutputAsset},
     source_map::{GenerateSourceMap, SourceMapType},
     version::OptionVersionedContent,
@@ -219,6 +220,8 @@ impl VersionedContentMap {
             // Any error should result in an empty list, which removes all assets from the map
             .ok();
 
+        // Emitted files can share a path across endpoints without sharing content.
+        let mut shared_emitted_files = Vec::new();
         self.map_path_to_op.update_conditionally(|map| {
             let mut changed = false;
 
@@ -227,11 +230,25 @@ impl VersionedContentMap {
             // get current map's keys, subtract keys that don't exist in operation
             let mut stale_assets = map.0.keys().cloned().collect::<FxHashSet<_>>();
 
-            for (k, _) in entries.iter().flatten() {
+            for (k, asset) in entries.iter().flatten() {
                 let set = &mut map.0.entry(k.clone()).or_default().0;
                 let inserted = !set.contains(&assets_operation);
                 if inserted {
                     set.insert(GcRoot::pin(tt.clone(), assets_operation));
+                }
+                if ResolvedVc::try_downcast_type::<EmittedOutputAsset>(*asset).is_some()
+                    && set.len() > 1
+                {
+                    // Compare non-first endpoints only against the first (representative) endpoint,
+                    // and the first endpoint against all others. By transitivity this detects
+                    // every conflict in O(N) instead of O(N^2) when a shared layout emits a file.
+                    let first = **set.first().unwrap();
+                    let others = if first == assets_operation {
+                        set.iter().skip(1).map(|pin| **pin).collect()
+                    } else {
+                        vec![first]
+                    };
+                    shared_emitted_files.push((k.clone(), *asset, others));
                 }
                 stale_assets.remove(k);
                 changed = changed || inserted;
@@ -254,15 +271,30 @@ impl VersionedContentMap {
         // Make sure all written client assets are up-to-date
         emit_assets(
             assets_operation.connect(),
-            node_root,
+            node_root.clone(),
             client_relative_path,
             client_output_path,
         )
         .as_side_effect()
         .await?;
+        // Dev emits endpoints separately; also compare shared emitted files across endpoints
+        // using keyed lookups so unrelated asset changes in other endpoints don't invalidate this.
+        for (path, asset, others) in shared_emitted_files {
+            let mut assets = vec![asset];
+            for op in others {
+                if let Ok(Some(other)) = get_entries(op).read_strongly_consistent().get(&path).await
+                    && *other != asset
+                {
+                    assets.push(*other);
+                }
+            }
+            if assets.len() > 1 {
+                check_duplicates(&path, &assets, &node_root).await?;
+            }
+        }
         let map_entry = Vc::cell(Some(MapEntry {
             assets_operation,
-            path_to_asset: entries.iter().flatten().cloned().collect(),
+            path_to_asset: entries.as_deref().cloned().unwrap_or_default(),
         }));
         Ok(map_entry)
     }
@@ -350,22 +382,21 @@ impl VersionedContentMap {
     }
 }
 
-type GetEntriesResultT = Vec<(FileSystemPath, ResolvedVc<Box<dyn OutputAsset>>)>;
-
-#[turbo_tasks::value(transparent)]
-struct GetEntriesResult(GetEntriesResultT);
+#[turbo_tasks::value(transparent, cell = "keyed")]
+struct GetEntriesResult(FxHashMap<FileSystemPath, ResolvedVc<Box<dyn OutputAsset>>>);
 
 #[turbo_tasks::function(operation, root)]
 async fn get_entries(assets: OperationVc<ExpandedOutputAssets>) -> Result<Vc<GetEntriesResult>> {
     let assets_ref = assets.connect().await?;
-    let entries = assets_ref
+    let mut entries = FxHashMap::with_capacity_and_hasher(assets_ref.len(), Default::default());
+    for (path, asset) in assets_ref
         .iter()
-        .map(async |&asset| {
-            let path = asset.path().owned().await?;
-            Ok((path, asset))
-        })
+        .map(async |&asset| Ok((asset.path().owned().await?, asset)))
         .try_join()
-        .await?;
+        .await?
+    {
+        entries.entry(path).or_insert(asset);
+    }
     Ok(Vc::cell(entries))
 }
 
