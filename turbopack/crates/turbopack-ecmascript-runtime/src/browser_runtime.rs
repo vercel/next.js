@@ -269,7 +269,7 @@ pub async fn get_browser_runtime_code(
 
     // Registering chunks/chunk lists depends on the BACKEND variable set by the specific
     // runtime code, so it must be appended after it. `registerChunk` handles both queued forms:
-    // chunk-registration arrays and inlined entry-only params objects.
+    // chunk-registration arrays and bare `[otherChunks, runtimeModuleIds]` params tuples.
     writedoc!(
         code,
         r#"
@@ -297,7 +297,7 @@ pub async fn get_browser_runtime_code(
             )
             .await?,
         )?;
-        writeln!(code, "registerBootstrapFromScript(registerChunk);")?;
+        writeln!(code, "registerBootstrapFromScript();")?;
     }
     writedoc!(
         code,
