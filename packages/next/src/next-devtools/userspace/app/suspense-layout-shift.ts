@@ -366,11 +366,12 @@ export function watchSuspenseLayoutShifts(
   // The document's inline script has usually started measuring already. A
   // page without it (a test, a document that was not rendered by the dev
   // server) is measured from here on.
-  const shared = self as unknown as Record<
+  const globals = self as unknown as Record<
     string,
     SuspenseRevealRecorder | undefined
   >
-  const recorder = (shared[SUSPENSE_REVEALS_GLOBAL] ??= recordSuspenseReveals())
+  const recorder = (globals[SUSPENSE_REVEALS_GLOBAL] ??=
+    recordSuspenseReveals())
   const { describe } = recorder
 
   let waiting: {
@@ -622,8 +623,8 @@ export function watchSuspenseLayoutShifts(
     recorder.stop()
     recorder.onReveal = undefined
     recorder.onIdle = undefined
-    if (shared[SUSPENSE_REVEALS_GLOBAL] === recorder) {
-      shared[SUSPENSE_REVEALS_GLOBAL] = undefined
+    if (globals[SUSPENSE_REVEALS_GLOBAL] === recorder) {
+      globals[SUSPENSE_REVEALS_GLOBAL] = undefined
     }
     shiftObserver?.disconnect()
     clearTimeout(reportTimer)

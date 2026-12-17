@@ -21,8 +21,20 @@ export async function HiddenField() {
   return <input type="hidden" id="tracking" name="tracking" value="1" />
 }
 
-export async function Rows({ count }: { count: number }) {
-  await waitForRows()
+/** A wait that several boundaries can share, so they are revealed together. */
+export function wait(): Promise<void> {
+  return waitForRows()
+}
+
+export async function Rows({
+  count,
+  after,
+}: {
+  count: number
+  /** Wait for this and not for a timer of its own. */
+  after?: Promise<void>
+}) {
+  await (after ?? waitForRows())
   return (
     <ul id="rows" style={{ margin: 0, padding: 0, listStyle: 'none' }}>
       {Array.from({ length: count }, (_, i) => (
