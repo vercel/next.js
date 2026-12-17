@@ -514,6 +514,23 @@ describe('next check', () => {
     )
   })
 
+  it('checks a path whose query has brackets, and refuses an argument that is not a path', async () => {
+    const result = await next.runCommand([
+      'check',
+      'route',
+      '/streaming?filter[tag]=a',
+      '--no-browser',
+    ])
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toMatch(/✓ \/streaming\?filter\[tag\]=a {2}200/)
+
+    const typo = await next.runCommand(['check', 'route', 'streaming'])
+    expect(typo.code).toBe(1)
+    expect(typo.cliOutput).toContain(
+      'streaming is not a path or the directory of the application. A path starts with a slash: next check route /streaming'
+    )
+  })
+
   it('reports validation separately for requests to the same path', async () => {
     const result = await next.runCommand([
       'check',

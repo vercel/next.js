@@ -727,6 +727,19 @@ checkOptions(
     const routes = args.filter(
       (arg) => arg !== directory && arg.startsWith('/')
     )
+    // Anything else was meant as a path or is a typo: say so instead of
+    // leaving it out of the check.
+    const unknown = args.filter(
+      (arg) =>
+        (arg !== directory && !arg.startsWith('/')) ||
+        (arg === directory && !existsSync(arg))
+    )
+    if (unknown.length > 0) {
+      console.error(
+        `${unknown.join(', ')} ${unknown.length > 1 ? 'are not paths' : 'is not a path'} or the directory of the application. A path starts with a slash: next check route /${unknown[0].replace(/^\.?\/*/, '')}`
+      )
+      process.exit(1)
+    }
     return import('../cli/next-check.js').then((mod) =>
       mod.nextCheck(options, routes, directory)
     )

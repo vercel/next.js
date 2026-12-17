@@ -326,10 +326,16 @@ async function checkRoutes(
   basePath = ''
 ): Promise<CheckResult> {
   const appRoutes = await listRoutes(devServerUrl)
+  // The root of an app with a `basePath` is the base path itself: with a
+  // final slash it redirects there, and would never be the page.
+  const withBasePath = (pathname: string) =>
+    basePath && /^\/($|[?#])/.test(pathname)
+      ? basePath + pathname.slice(1)
+      : basePath + pathname
   // The results that answered with a page, which a browser can load.
   const documents = new Set<RouteResult>()
   const request = async (pathname: string, requestId?: string) => {
-    const url = new URL(basePath + pathname, devServerUrl)
+    const url = new URL(withBasePath(pathname), devServerUrl)
     // A path such as `//example.com` resolves to another host: only the dev
     // server is ever requested.
     if (url.origin !== devServerUrl.origin) return null
@@ -365,7 +371,9 @@ async function checkRoutes(
 
   // The dev server works out a dynamic route's `generateStaticParams` paths
   // when the route is first requested, so ask for each one once.
-  const dynamicRoutes = routes.filter((route) => route.includes('['))
+  // A pattern is in the pathname: a query such as `?filter[tag]=a` is not one.
+  const isPattern = (route: string) => pathnameOf(route).includes('[')
+  const dynamicRoutes = routes.filter(isPattern)
   // How each of those requests answered: a failure there is why a route has
   // no path to check, which is not the same as a route without static params.
   const discovery = new Map<string, number | undefined>()
@@ -409,7 +417,7 @@ async function checkRoutes(
   await inBatches(
     routes,
     async (route, index) => {
-      const pathname = route.includes('[') ? staticPaths.get(route) : route
+      const pathname = isPattern(route) ? staticPaths.get(route) : route
       if (pathname === undefined) {
         results[index] = {
           route,
@@ -434,7 +442,7 @@ async function checkRoutes(
         const to = new URL(response.location, devServerUrl)
         if (
           to.origin === devServerUrl.origin &&
-          pathnameOf(to.pathname) === pathnameOf(basePath + pathname)
+          pathnameOf(to.pathname) === pathnameOf(withBasePath(pathname))
         ) {
           requested = (to.pathname.slice(basePath.length) || '/') + to.search
           response = await request(requested, requestId)
@@ -523,7 +531,7 @@ async function checkRoutes(
         const findings = await checkInBrowser(
           chromium,
           devServerUrl,
-          group.map((result) => basePath + (result.path ?? result.route)),
+          group.map((result) => withBasePath(result.path ?? result.route)),
           logFile
         ).catch((error: Error) =>
           group.map(() => ({
@@ -1141,7 +1149,9 @@ function projectConfig(projectDir: string): Promise<ProjectConfig> {
         webpack:
           webpack ||
           (typeof loaded.webpack === 'function' &&
-            Object.keys(loaded.turbopack ?? {}).length === 0),
+            // Every loaded config is given `turbopack.root`: that one is not
+            // the project's own Turbopack config.
+            Object.keys(loaded.turbopack ?? {}).every((key) => key === 'root')),
       }))
     projectConfigs.set(projectDir, config)
   }
