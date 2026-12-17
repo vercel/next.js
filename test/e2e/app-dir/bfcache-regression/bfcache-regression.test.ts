@@ -1,9 +1,49 @@
 import { nextTestSetup } from 'e2e-utils'
 import { assertNoConsoleErrors, retry } from 'next-test-utils'
+import type { Page } from 'playwright'
+import { createRouterAct } from 'router-act'
 
 describe('bfcache-regression', () => {
   const { next, isTurbopack } = nextTestSetup({
     files: __dirname,
+  })
+
+  // @force-gate prefetching
+  describe('full prefetch after a shallow pathname change and refresh', () => {
+    for (const method of ['back', 'push']) {
+      it(`restores the original page on ${method}`, async () => {
+        let page!: Page
+        const browser = await next.browser('/', {
+          beforePageLoad(p: Page) {
+            page = p
+          },
+        })
+        const act = createRouterAct(page)
+
+        // The refresh requests /target-page with the tree for /. Its response
+        // leaves the BFCache entry for / without any page data.
+        await browser.eval("history.pushState(null, '', '/target-page')")
+        await act(async () => {
+          await browser.eval('window.next.router.refresh()')
+        })
+        expect(await browser.elementByCss('h2').text()).toBe('Target Page')
+
+        // A full prefetch can source its data from the BFCache.
+        await act(async () => {
+          await browser.elementById('toggle-home').click()
+        })
+        if (method === 'back') {
+          await browser.elementById('toggle-home').click()
+          await browser.back()
+        } else {
+          await browser.elementByCss('a[href="/"]').click()
+        }
+        await retry(async () => {
+          expect(await browser.hasElementByCss('#count')).toBe(true)
+        })
+        expect(new URL(await browser.url()).pathname).toBe('/')
+      })
+    }
   })
 
   // Development documents are served with `no-store`, so a back navigation
