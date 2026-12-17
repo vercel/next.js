@@ -6,6 +6,7 @@ use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, TryJoinIterExt, Upcast, ValueToString, ValueToStringRef, Vc};
 use turbo_tasks_fs::FileSystemPath;
 use turbo_tasks_hash::HashAlgorithm;
+use turbopack_browser::BrowserChunkingContext;
 use turbopack_core::{
     asset::{Asset, AssetContent},
     chunk::{
@@ -18,7 +19,7 @@ use turbopack_core::{
         chunk_group::{MakeChunkGroupResult, make_chunk_group},
         chunk_id_strategy::ModuleIdStrategy,
     },
-    environment::Environment,
+    environment::{EdgeWorkerEnvironment, Environment, ExecutionEnvironment, NodeJsVersion},
     ident::AssetIdent,
     module::Module,
     module_graph::{
@@ -384,6 +385,52 @@ impl NodeJsChunkingContext {
     pub fn shared_runtime_chunk(&self) -> Vc<bool> {
         Vc::cell(self.shared_runtime_chunk)
     }
+
+    #[turbo_tasks::function]
+    async fn evaluated_context(&self) -> Result<Vc<Box<dyn ChunkingContext>>> {
+        let mut builder = BrowserChunkingContext::builder(
+            self.root_path.clone(),
+            self.output_root.clone(),
+            self.output_root_to_root_path.clone(),
+            self.client_root.clone(),
+            self.chunk_root_path.clone(),
+            self.asset_root_path.clone(),
+            Environment::new(ExecutionEnvironment::EdgeWorker(
+                EdgeWorkerEnvironment {
+                    node_version: NodeJsVersion::default().resolved_cell(),
+                }
+                .resolved_cell(),
+            ))
+            .to_resolved()
+            .await?,
+            self.runtime_type,
+        )
+        .emit_options(self.emit_options.iter().copied())
+        .minify_before_chunking(self.minify_before_chunking)
+        .emitted_source_map_type(self.emitted_source_map_type)
+        .source_map_source_type(self.source_map_source_type)
+        .debug_ids(self.debug_ids)
+        .export_usage(self.export_usage)
+        .hash_salt(self.hash_salt)
+        .module_merging(self.enable_module_merging)
+        .worker_forwarded_globals(self.worker_forwarded_globals.clone())
+        .dynamic_chunk_content_loading(false);
+
+        if let Some(source_map_generation_options) = self.source_map_generation_options {
+            builder = builder.source_map_generation_options(source_map_generation_options);
+        }
+        if let Some(module_id_strategy) = self.module_id_strategy {
+            builder = builder.module_id_strategy(module_id_strategy);
+        }
+        if let Some(unused_references) = self.unused_references {
+            builder = builder.unused_references(unused_references);
+        }
+        for (ty, config) in &self.chunking_configs {
+            builder = builder.chunking_config(*ty, config.clone());
+        }
+
+        Ok(Vc::upcast(builder.build()))
+    }
 }
 
 impl NodeJsChunkingContext {
@@ -729,13 +776,19 @@ impl ChunkingContext for NodeJsChunkingContext {
     #[turbo_tasks::function]
     fn evaluated_chunk_group(
         self: Vc<Self>,
-        _ident: Vc<AssetIdent>,
-        _chunk_group: ChunkGroupKey,
-        _module_graph: Vc<ModuleGraph>,
-        _extra_chunks: Vc<OutputAssets>,
-        _availability_info: AvailabilityInfo,
-    ) -> Result<Vc<ChunkGroupResult>> {
-        bail!("the Node.js chunking context does not support evaluated chunk groups")
+        ident: Vc<AssetIdent>,
+        chunk_group: ChunkGroupKey,
+        module_graph: Vc<ModuleGraph>,
+        extra_chunks: Vc<OutputAssets>,
+        availability_info: AvailabilityInfo,
+    ) -> Vc<ChunkGroupResult> {
+        self.evaluated_context().evaluated_chunk_group(
+            ident,
+            chunk_group,
+            module_graph,
+            extra_chunks,
+            availability_info,
+        )
     }
 
     #[turbo_tasks::function]
