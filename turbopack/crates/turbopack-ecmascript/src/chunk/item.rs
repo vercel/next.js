@@ -304,11 +304,21 @@ pub(crate) async fn chunk_item_factory_content(
         Some(options) => ChunkItemFactoryContent::Minified {
             // Reading the content here surfaces a generation error before minifying rather than
             // inside it.
-            strict: content.await?.options.strict,
+            strict: *chunk_item_content_strict(content).await?,
             factory: minified_module_factory(content, source_maps, options),
         },
         None => ChunkItemFactoryContent::Unminified(content),
     })
+}
+
+/// Whether a chunk item's factory must run in strict mode, see [`chunk_item_factory_content`].
+///
+/// A task of its own so that its output is persisted: the content isn't (it only lives in memory,
+/// and the module content it's made from only persists a hash), so reading it after a cache
+/// restore would regenerate the module's code.
+#[turbo_tasks::function]
+async fn chunk_item_content_strict(content: Vc<EcmascriptChunkItemContent>) -> Result<Vc<bool>> {
+    Ok(Vc::cell(content.await?.options.strict))
 }
 
 #[turbo_tasks::value]
