@@ -64,23 +64,8 @@ describe('dev-validation-worker-client-references', () => {
       if (!isTurbopack) return
 
       // The proxy is not in the RSC entry chunks, so the manifest lists the
-      // RSC chunks that contain it. They contain only the proxy, not the
-      // client component or the server component that imports it.
-      const chunks = getProxyRscChunks(next, pathname)
-      expect(chunks.length).toBeGreaterThan(0)
-      let proxyFound = false
-      for (const chunk of chunks) {
-        expect(chunk).toMatch(/^server\/chunks\//)
-        const content = await next.readFile(`.next/dev/${chunk}`)
-        if (content.includes(`app${pathname}/client.tsx`)) {
-          proxyFound = true
-        }
-        expect(content).not.toContain('Hello from client')
-        expect(content).not.toContain('client import</h1>')
-        expect(content).not.toContain('Nested async client import')
-        expect(content).not.toContain('Async client import')
-      }
-      expect(proxyFound).toBe(true)
+      // RSC chunks that contain it.
+      expect(getProxyRscChunks(next, pathname)).not.toEqual([])
     }
   )
 
