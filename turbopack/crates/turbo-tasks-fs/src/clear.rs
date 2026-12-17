@@ -3,6 +3,7 @@
 
 use std::{
     any::Any,
+    collections::hash_map::Entry,
     fs::FileType,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
@@ -14,15 +15,20 @@ use std::{
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use futures::future::join_all;
-use rustc_hash::FxHashSet;
+use futures::{
+    FutureExt,
+    future::{BoxFuture, join_all},
+};
+use rustc_hash::FxHashMap;
 use tracing::Instrument;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{ApplyError, CapturedEffect, CapturedEffects, Effects, NonLocalValue};
 
 use crate::{
     DiskFileSystem, FileSystemPath,
-    disk::{CapturedWriteEffect, CapturedWriteLinkEffect, DiskFileSystemInner},
+    disk::{
+        CapturedWriteEffect, CapturedWriteLinkEffect, ConcurrencyLimitedExt, DiskFileSystemInner,
+    },
     error::AnyhowWrapper,
     retry::retry_blocking,
 };
@@ -48,12 +54,12 @@ impl DiskFileSystem {
         &self,
         effects: &Effects,
         dir: &FileSystemPath,
-        keep: impl IntoIterator<Item = RcStr>,
+        keep: Arc<Vec<RcStr>>,
     ) -> Effects {
         effects.with_additional_effect(Box::new(ClearEffect {
             inner: self.inner.clone(),
             dir: Arc::new(self.to_sys_path_raw(dir)),
-            keep: Arc::new(keep.into_iter().collect()),
+            keep,
             effects: effects.captured(),
         }))
     }
@@ -64,7 +70,8 @@ impl DiskFileSystem {
 struct ClearEffect {
     inner: Arc<DiskFileSystemInner>,
     dir: Arc<PathBuf>,
-    keep: Arc<FxHashSet<RcStr>>,
+    /// Paths relative to `dir`, using `/` as separator.
+    keep: Arc<Vec<RcStr>>,
     /// The effects applied together with this one.
     effects: CapturedEffects,
 }
@@ -73,8 +80,12 @@ struct ClearEffect {
 impl CapturedEffect for ClearEffect {
     fn key(&self) -> Box<[u8]> {
         // File effects use the absolute path as key, which never contains a NUL byte.
-        let mut key = b"\0clear\0".to_vec();
-        key.extend_from_slice(self.dir.as_os_str().as_encoded_bytes());
+        const PREFIX: &[u8] = b"\0clear\0";
+        let dir = self.dir.as_os_str().as_encoded_bytes();
+        let mut key = Vec::with_capacity(PREFIX.len() + dir.len());
+        key.extend_from_slice(PREFIX);
+        key.extend_from_slice(dir);
+        // The capacity is exact, so this doesn't reallocate.
         key.into_boxed_slice()
     }
 
@@ -91,8 +102,8 @@ impl CapturedEffect for ClearEffect {
             removed_directories = tracing::field::Empty
         );
         async {
-            let state = Arc::new(self.state());
-            let result = clear_dir(state.clone(), (*self.dir).clone(), RcStr::default()).await;
+            let state = self.state();
+            let result = clear_dir(&state, (*self.dir).clone()).await;
             span.record("removed_files", state.removed_files.load(Ordering::Relaxed));
             span.record(
                 "removed_directories",
@@ -107,152 +118,137 @@ impl CapturedEffect for ClearEffect {
 }
 
 impl ClearEffect {
-    /// Collects the written paths of the effects. The paths are shared with the effects, not
-    /// copied.
-    fn state(&self) -> ClearState {
-        let mut written = Vec::new();
-        for effect in self.effects.iter() {
+    /// The paths that are kept as a whole, relative to `dir`: the paths written (or removed) by
+    /// the effects, and the `keep` paths. They borrow from the effects and from `keep`.
+    fn kept_paths(&self) -> impl Iterator<Item = &Path> {
+        let written = self.effects.iter().filter_map(|effect| {
             let effect: &dyn Any = effect;
             let (full_path, inner) =
                 if let Some(effect) = effect.downcast_ref::<CapturedWriteEffect>() {
                     (&effect.full_path, &effect.inner)
-                } else if let Some(effect) = effect.downcast_ref::<CapturedWriteLinkEffect>() {
-                    (&effect.full_path, &effect.inner)
                 } else {
-                    continue;
+                    let effect = effect.downcast_ref::<CapturedWriteLinkEffect>()?;
+                    (&effect.full_path, &effect.inner)
                 };
-            if Arc::ptr_eq(inner, &self.inner)
-                && full_path.starts_with(&*self.dir)
-                && **full_path != *self.dir
-            {
-                written.push(full_path.clone());
+            if !Arc::ptr_eq(inner, &self.inner) {
+                return None;
             }
+            full_path
+                .strip_prefix(&*self.dir)
+                .ok()
+                .filter(|relative| !relative.as_os_str().is_empty())
+        });
+        // `Path` treats `/` as a separator on all platforms.
+        let keep = self.keep.iter().map(|path| Path::new(path.as_str()));
+        written.chain(keep)
+    }
+
+    /// Collects the kept paths and their ancestors. The paths are shared with the effects and
+    /// with `keep`, not copied.
+    fn state(&self) -> ClearState<'_> {
+        let mut paths = FxHashMap::default();
+        for path in self.kept_paths() {
+            paths.insert(path, PathKind::Kept);
         }
-        // `Path`s are ordered by their components, so the descendants of a path directly follow
-        // it.
-        written.sort_unstable();
-        written.dedup();
-        let mut keep_ancestors = FxHashSet::default();
-        for path in self.keep.iter() {
-            let mut end = path.len();
-            while let Some(pos) = path[..end].rfind('/') {
-                if !keep_ancestors.insert(RcStr::from(&path[..pos])) {
+        for path in self.kept_paths() {
+            for ancestor in path.ancestors().skip(1) {
+                if ancestor.as_os_str().is_empty() {
                     break;
                 }
-                end = pos;
+                match paths.entry(ancestor) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(PathKind::Ancestor);
+                    }
+                    // Its ancestors have been added already.
+                    Entry::Occupied(entry) if *entry.get() == PathKind::Ancestor => break,
+                    // A kept path stays kept as a whole. When a written path is in the way of
+                    // another written path, the write replaces it.
+                    Entry::Occupied(_) => {}
+                }
             }
         }
         ClearState {
-            written,
-            keep: self.keep.clone(),
-            keep_ancestors,
+            inner: &self.inner,
+            dir: &self.dir,
+            paths,
             removed_files: AtomicUsize::new(0),
             removed_directories: AtomicUsize::new(0),
         }
     }
 }
 
-struct ClearState {
-    /// The written (or removed) paths, sorted.
-    written: Vec<Arc<PathBuf>>,
-    /// The kept paths, relative to the cleared directory.
-    keep: Arc<FxHashSet<RcStr>>,
-    /// The ancestor directories of `keep`, relative to the cleared directory.
-    keep_ancestors: FxHashSet<RcStr>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathKind {
+    /// The entry is left untouched as a whole.
+    Kept,
+    /// The entry is the ancestor directory of a kept path, and is traversed.
+    Ancestor,
+}
+
+struct ClearState<'a> {
+    inner: &'a DiskFileSystemInner,
+    /// The cleared directory.
+    dir: &'a Path,
+    /// The kept paths and their ancestors, relative to `dir`.
+    paths: FxHashMap<&'a Path, PathKind>,
     removed_files: AtomicUsize,
     removed_directories: AtomicUsize,
 }
 
-/// How a path relates to the written paths.
-#[derive(PartialEq, Eq)]
-enum Written {
-    /// The path is written.
-    Path,
-    /// Paths below the path are written.
-    Ancestor,
-    No,
-}
-
-impl ClearState {
-    fn written(&self, path: &Path) -> Written {
-        match self
-            .written
-            .binary_search_by(|written| written.as_path().cmp(path))
-        {
-            Ok(_) => Written::Path,
-            // The first path after `path` is below it, if any path is.
-            Err(idx) => match self.written.get(idx) {
-                Some(next) if next.starts_with(path) => Written::Ancestor,
-                _ => Written::No,
-            },
-        }
-    }
-}
-
-/// Clears `dir` (with the path `relative` relative to the cleared directory).
+/// Clears `dir`.
 ///
-/// Directories that are traversed are cleared in parallel on separate tasks. All of them are
-/// awaited, even when an error occurs, so no removal continues after this returns. File system
-/// operations are blocking, but short, like elsewhere in this crate.
-async fn clear_dir(state: Arc<ClearState>, dir: PathBuf, relative: RcStr) -> Result<()> {
-    let entries = match read_dir(&dir).await {
-        Ok(entries) => entries,
-        // Nothing to clear.
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err).with_context(|| format!("reading directory {dir:?} failed")),
-    };
-
-    let mut subdirectories = Vec::new();
-    let mut first_error = None;
-    for (name, file_type) in entries {
-        let path = dir.join(&name);
-        let relative = if relative.is_empty() {
-            RcStr::from(name)
-        } else {
-            RcStr::from(format!("{relative}/{name}"))
-        };
-        let written = state.written(&path);
-        if state.keep.contains(&relative) || written == Written::Path {
-            // When a written file is in the way of a written directory or the other way around,
-            // the write replaces it.
-            continue;
-        }
-        // `file_type` comes from `read_dir`, so it doesn't follow links: links are removed, not
-        // their targets.
-        let is_ancestor = written == Written::Ancestor || state.keep_ancestors.contains(&relative);
-        let result = if is_ancestor {
-            if file_type.is_dir() {
-                subdirectories.push(tokio::spawn(clear_dir(state.clone(), path, relative)));
-            }
-            continue;
-        } else if file_type.is_dir() {
-            remove_dir_all(&path).await.map(|()| {
-                state.removed_directories.fetch_add(1, Ordering::Relaxed);
-            })
-        } else {
-            remove(&path, is_dir_link(&path, file_type))
-                .await
-                .map(|()| {
-                    state.removed_files.fetch_add(1, Ordering::Relaxed);
-                })
-        };
-        if let Err(err) = result {
-            // Keep going, so all spawned subdirectory clears are awaited below.
-            first_error.get_or_insert(err);
-        }
-    }
-
-    for result in join_all(subdirectories).await {
-        if let Err(err) = result
-            .context("clearing a subdirectory panicked")
-            .and_then(|result| result)
+/// The entries of a directory, including traversed subdirectories, are handled concurrently. All
+/// of them are awaited, even when an error occurs, so no removal continues after this returns.
+/// File system operations are limited by the semaphores of the file system.
+fn clear_dir<'a>(state: &'a ClearState<'a>, dir: PathBuf) -> BoxFuture<'a, Result<()>> {
+    async move {
+        let entries = match read_dir(&dir)
+            .concurrency_limited(&state.inner.read_semaphore)
+            .await
         {
-            first_error.get_or_insert(err);
-        }
+            Ok(entries) => entries,
+            // Nothing to clear.
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(err) => {
+                return Err(err).with_context(|| format!("reading directory {dir:?} failed"));
+            }
+        };
+        // Reports the first error.
+        join_all(
+            entries
+                .into_iter()
+                .map(|(name, file_type)| clear_entry(state, dir.join(name), file_type)),
+        )
+        .await
+        .into_iter()
+        .collect()
     }
-    match first_error {
-        Some(err) => Err(err),
-        None => Ok(()),
+    .boxed()
+}
+
+/// Removes the entry at `path`, unless it is kept, or traverses it if it is an ancestor of a
+/// kept path.
+async fn clear_entry(state: &ClearState<'_>, path: PathBuf, file_type: FileType) -> Result<()> {
+    let relative = path
+        .strip_prefix(state.dir)
+        .with_context(|| format!("{path:?} is not in {:?}", state.dir))?;
+    // `file_type` comes from `read_dir`, so it doesn't follow links: links are removed, not their
+    // targets.
+    match state.paths.get(relative).copied() {
+        Some(PathKind::Kept) => Ok(()),
+        Some(PathKind::Ancestor) if file_type.is_dir() => clear_dir(state, path).await,
+        // A file or a link where a directory is written: the write replaces it.
+        Some(PathKind::Ancestor) => Ok(()),
+        None if file_type.is_dir() => {
+            remove_dir_all(state.inner, &path).await?;
+            state.removed_directories.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        None => {
+            remove(state.inner, &path, is_dir_link(&path, file_type)).await?;
+            state.removed_files.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
     }
 }
 
@@ -292,7 +288,7 @@ fn is_dir_link(_path: &Path, _file_type: FileType) -> bool {
     false
 }
 
-async fn remove(path: &Path, is_dir_link: bool) -> Result<()> {
+async fn remove(inner: &DiskFileSystemInner, path: &Path, is_dir_link: bool) -> Result<()> {
     retry_blocking(|| {
         if is_dir_link {
             std::fs::remove_dir(path)
@@ -300,14 +296,16 @@ async fn remove(path: &Path, is_dir_link: bool) -> Result<()> {
             std::fs::remove_file(path)
         }
     })
+    .concurrency_limited(&inner.write_semaphore)
     .await
     .or_else(ignore_not_found)
     .with_context(|| format!("removing {path:?} failed"))
 }
 
 /// Removes a directory with its content. Links inside of it are removed, not followed.
-async fn remove_dir_all(path: &Path) -> Result<()> {
+async fn remove_dir_all(inner: &DiskFileSystemInner, path: &Path) -> Result<()> {
     retry_blocking(|| std::fs::remove_dir_all(path))
+        .concurrency_limited(&inner.write_semaphore)
         .await
         .or_else(ignore_not_found)
         .with_context(|| format!("removing directory {path:?} failed"))
@@ -323,7 +321,7 @@ fn ignore_not_found(err: io::Error) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path};
+    use std::{fs, path::Path, sync::Arc};
 
     use turbo_rcstr::{RcStr, rcstr};
     use turbo_tasks::{Effects, Vc, read_strongly_consistent_and_apply_effects, take_effects};
@@ -388,7 +386,7 @@ mod tests {
         let effects = take_effects(op).await?;
         let fs = test_fs(root.clone()).await?;
         let out = test_fs(root).root().await?.join("out")?;
-        Ok(fs.with_clear_effect(&effects, &out, keep).cell())
+        Ok(fs.with_clear_effect(&effects, &out, Arc::new(keep)).cell())
     }
 
     fn write_file(path: &Path, content: &str) {
