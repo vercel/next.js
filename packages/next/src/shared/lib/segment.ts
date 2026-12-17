@@ -1,4 +1,5 @@
 import type { FlightRouterState, Segment } from './app-router-types'
+import { getFlightRouterStateParallelRoute } from './router/utils/flight-router-state-parallel-routes'
 
 export function getSegmentValue(segment: Segment) {
   return Array.isArray(segment) ? segment[1] : segment
@@ -39,14 +40,15 @@ export function getSelectedLayoutSegmentPath(
   first = true,
   segmentPath: string[] = []
 ): string[] {
-  let node: FlightRouterState
+  let node: FlightRouterState | undefined
   if (first) {
     // Use the provided parallel route key on the first parallel route
-    node = tree[1][parallelRouteKey]
+    node = getFlightRouterStateParallelRoute(tree[1], parallelRouteKey)
   } else {
-    // After first parallel route prefer children, if there's no children pick the first parallel route.
-    const parallelRoutes = tree[1]
-    node = parallelRoutes.children ?? Object.values(parallelRoutes)[0]
+    // After first parallel route prefer children, if there's no children pick
+    // the first parallel route. `children` is always at index 0 when present,
+    // so this is the first entry either way.
+    node = tree[1][0]?.[1]
   }
 
   if (!node) return segmentPath

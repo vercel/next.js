@@ -6,8 +6,10 @@ import {
 } from './vary-path'
 import type {
   FlightRouterState,
+  FlightRouterStateParallelRoutes,
   CacheNode,
 } from '../../../shared/lib/app-router-types'
+import { addFlightRouterStateParallelRoute } from '../../../shared/lib/router/utils/flight-router-state-parallel-routes'
 import {
   PrefetchHint,
   StaticPrefetchDisabled,
@@ -1579,18 +1581,22 @@ function diffRouteTreeAgainstCurrent(
   //   same segments again.
   const oldSlots = oldTree.slots
   const newTreeChildren = newTree.slots
-  let requestTreeChildren: Record<string, FlightRouterState> = {}
+  let requestTreeChildren: FlightRouterStateParallelRoutes = []
   if (newTreeChildren !== null) {
     for (const [parallelRouteKey, newTreeChild] of newTreeChildren) {
       const oldTreeChild = oldSlots?.get(parallelRouteKey)
-      requestTreeChildren[parallelRouteKey] = diffSegmentAgainstCurrent(
-        now,
-        task,
-        route,
-        oldTreeChild,
-        newTreeChild,
-        spawnedEntries,
-        legacyStage
+      addFlightRouterStateParallelRoute(
+        requestTreeChildren,
+        parallelRouteKey,
+        diffSegmentAgainstCurrent(
+          now,
+          task,
+          route,
+          oldTreeChild,
+          newTreeChild,
+          spawnedEntries,
+          legacyStage
+        )
       )
     }
   }
@@ -1805,7 +1811,7 @@ function pingPPRDisabledRouteTreeUpToLoadingBoundary(
     default:
       segment satisfies never
   }
-  const requestTreeChildren: Record<string, FlightRouterState> = {}
+  const requestTreeChildren: FlightRouterStateParallelRoutes = []
   if (tree.slots !== null) {
     if (
       refetchMarkerContext === 'refetch' &&
@@ -1814,12 +1820,17 @@ function pingPPRDisabledRouteTreeUpToLoadingBoundary(
       // This request renders this segment, and the server stops at its
       // loading boundary, so none of its children come back.
       for (const [parallelRouteKey, childTree] of tree.slots) {
-        requestTreeChildren[parallelRouteKey] =
+        addFlightRouterStateParallelRoute(
+          requestTreeChildren,
+          parallelRouteKey,
           convertRouteTreeToFlightRouterState(childTree)
+        )
       }
     } else {
       for (const [parallelRouteKey, childTree] of tree.slots) {
-        requestTreeChildren[parallelRouteKey] =
+        addFlightRouterStateParallelRoute(
+          requestTreeChildren,
+          parallelRouteKey,
           pingPPRDisabledRouteTreeUpToLoadingBoundary(
             now,
             task,
@@ -1828,6 +1839,7 @@ function pingPPRDisabledRouteTreeUpToLoadingBoundary(
             refetchMarkerContext,
             spawnedEntries
           )
+        )
       }
     }
   }
@@ -2005,10 +2017,12 @@ function pingRouteTreeAndIncludeDynamicData(
     blockTaskOnPendingResponse(task, spawnedSegment)
   }
 
-  const requestTreeChildren: Record<string, FlightRouterState> = {}
+  const requestTreeChildren: FlightRouterStateParallelRoutes = []
   if (tree.slots !== null) {
     for (const [parallelRouteKey, childTree] of tree.slots) {
-      requestTreeChildren[parallelRouteKey] =
+      addFlightRouterStateParallelRoute(
+        requestTreeChildren,
+        parallelRouteKey,
         pingRouteTreeAndIncludeDynamicData(
           now,
           task,
@@ -2019,6 +2033,7 @@ function pingRouteTreeAndIncludeDynamicData(
           stage,
           completeness
         )
+      )
     }
   }
 
@@ -2072,18 +2087,22 @@ function pingRuntimePrefetches(
       Completeness.CacheComplete
     )
   }
-  let requestTreeChildren: Record<string, FlightRouterState> = {}
+  let requestTreeChildren: FlightRouterStateParallelRoutes = []
   const slots = tree.slots
   if (slots !== null) {
     for (const [parallelRouteKey, childTree] of slots) {
-      requestTreeChildren[parallelRouteKey] = pingRuntimePrefetches(
-        now,
-        task,
-        route,
-        childTree,
-        spawnedRuntimePrefetches,
-        spawnedEntries,
-        stage
+      addFlightRouterStateParallelRoute(
+        requestTreeChildren,
+        parallelRouteKey,
+        pingRuntimePrefetches(
+          now,
+          task,
+          route,
+          childTree,
+          spawnedRuntimePrefetches,
+          spawnedEntries,
+          stage
+        )
       )
     }
   }

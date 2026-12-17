@@ -10,7 +10,7 @@ const NEXT_ROUTER_PREFETCH_HEADER = 'next-router-prefetch'
 // head is missing. Mirrors MetadataOnlyRequestTree in the segment cache.
 const METADATA_ONLY_REQUEST_TREE = JSON.stringify([
   '',
-  {},
+  [],
   null,
   'metadata-only',
 ])

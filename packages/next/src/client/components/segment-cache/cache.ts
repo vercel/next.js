@@ -91,10 +91,12 @@ import {
 import type {
   DynamicNavigationFlightResponse,
   FlightRouterState,
+  FlightRouterStateParallelRoutes,
   InitialRSCPayload,
   NavigationFlightResponse,
   PrefetchFlightResponse,
 } from '../../../shared/lib/app-router-types'
+import { addFlightRouterStateParallelRoute } from '../../../shared/lib/router/utils/flight-router-state-parallel-routes'
 import { prepareFlightRouterStateForRequest } from '../../flight-data-helpers'
 import { STATIC_STALETIME_MS } from '../router-reducer/reducers/navigate-reducer'
 import { pingVisibleLinks } from '../links'
@@ -405,7 +407,7 @@ const isOutputExportMode =
 
 export const MetadataOnlyRequestTree: FlightRouterState = [
   '',
-  {},
+  [],
   null,
   'metadata-only',
 ]
@@ -1782,8 +1784,7 @@ export function convertFlightRouterStateToRouteTree(
   let slots: Map<string, RouteTree<null>> | null = null
 
   const parallelRoutes = flightRouterState[1]
-  for (let parallelRouteKey in parallelRoutes) {
-    const childRouterState = parallelRoutes[parallelRouteKey]
+  for (const [parallelRouteKey, childRouterState] of parallelRoutes) {
     const childSegment = childRouterState[0]
     // TODO: Eventually, the param values will not be included in the response
     // from the server. We'll instead fill them in on the client by parsing
@@ -1815,12 +1816,15 @@ export function convertFlightRouterStateToRouteTree(
 export function convertRouteTreeToFlightRouterState<TData>(
   routeTree: RouteTree<TData>
 ): FlightRouterState {
-  const parallelRoutes: Record<string, FlightRouterState> = {}
+  const parallelRoutes: FlightRouterStateParallelRoutes = []
   const slots = routeTree.slots
   if (slots !== null) {
     for (const [parallelRouteKey, childTree] of slots) {
-      parallelRoutes[parallelRouteKey] =
+      addFlightRouterStateParallelRoute(
+        parallelRoutes,
+        parallelRouteKey,
         convertRouteTreeToFlightRouterState(childTree)
+      )
     }
   }
   const flightRouterState: FlightRouterState = [

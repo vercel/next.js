@@ -1,5 +1,6 @@
 import type {
   FlightRouterState,
+  FlightRouterStateParallelRoutes,
   FlightSegmentPath,
   Segment,
   InitialRSCPayload,
@@ -183,12 +184,13 @@ function stripClientOnlyDataFromFlightRouterState(
   // Strip client-only data from the segment
   const cleanedSegment = stripClientOnlyDataFromSegment(segment)
 
-  // Recursively process parallel routes
-  const cleanedParallelRoutes: { [key: string]: FlightRouterState } = {}
-  for (const [key, childState] of Object.entries(parallelRoutes)) {
-    cleanedParallelRoutes[key] =
-      stripClientOnlyDataFromFlightRouterState(childState)
-  }
+  // Recursively process parallel routes, preserving their order (`children`
+  // stays at index 0).
+  const cleanedParallelRoutes: FlightRouterStateParallelRoutes =
+    parallelRoutes.map(([key, childState]) => [
+      key,
+      stripClientOnlyDataFromFlightRouterState(childState),
+    ])
 
   const result: FlightRouterState = [cleanedSegment, cleanedParallelRoutes]
   if (refreshMarker) {

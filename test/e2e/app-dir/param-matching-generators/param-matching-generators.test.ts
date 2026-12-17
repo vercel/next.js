@@ -25,7 +25,7 @@ describe('param-matching-generators', () => {
             typeof segment === 'string' ? segment : `[${segment[0]}]`
           )
         }
-        for (const child of Object.values(tree[1])) visit(child)
+        for (const [, child] of tree[1]) visit(child)
       }
       visit(window.history.state.__PRIVATE_NEXTJS_INTERNALS_TREE.tree)
       return closedSegments
