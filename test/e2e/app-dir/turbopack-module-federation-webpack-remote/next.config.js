@@ -6,19 +6,36 @@ const nextConfig = {
   experimental: {
     turbopackModuleFederation: {
       name: 'nextHost',
+      runtimePlugins: [['./runtime-plugin.js', { marker: 'plugin ran' }]],
       remotes: [
-        'preloadedCatalog@/no-container.js',
+        {
+          preloadedCatalog: {
+            external: `preloadedCatalog@${process.env.MF_REMOTE_ORIGIN}/no-container.js`,
+            shareScope: 'preloaded',
+          },
+        },
         {
           catalog: `catalog@${process.env.MF_REMOTE_ORIGIN}/browser/remoteEntry.js`,
+          fallbackCatalog: [
+            `missingCatalog@${process.env.MF_REMOTE_ORIGIN}/missing/remoteEntry.js`,
+            `catalog@${process.env.MF_REMOTE_ORIGIN}/browser/remoteEntry.js`,
+          ],
           workerCatalog: {
             external: `workerCatalog@${process.env.MF_REMOTE_ORIGIN}/worker/remoteEntry.js`,
             shareScope: 'worker',
           },
-          preloadedCatalog: `catalog@${process.env.MF_REMOTE_ORIGIN}/browser/remoteEntry.js`,
-          missingCatalog: 'missingCatalog@/no-container.js',
+          preloadedCatalog: {
+            external: `catalog@${process.env.MF_REMOTE_ORIGIN}/browser/remoteEntry.js`,
+            shareScope: 'preloaded',
+          },
+          missingCatalog: {
+            external: `missingCatalog@${process.env.MF_REMOTE_ORIGIN}/no-container.js`,
+            shareScope: 'preloaded-missing',
+          },
         },
       ],
       shared: {
+        react: { singleton: true, eager: true, requiredVersion: false },
         'alias-share': 'alias-share',
         'shared-value': 'shared-value',
         'unversioned-value': {

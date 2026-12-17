@@ -1,7 +1,9 @@
+import { copyFile } from 'fs/promises'
 import { join } from 'path'
 import type { Server } from 'http'
 import { nextTestSetup } from 'e2e-utils'
 import { findPort, retry, startStaticServer } from 'next-test-utils'
+import { observeRemoteScripts } from '../../../lib/observe-federation-remote-scripts'
 
 const webpack = require('next/dist/compiled/webpack/webpack')
   .webpack as typeof import('webpack')
@@ -34,7 +36,7 @@ async function buildRemote(
               './component': './component.js',
               './message': './message.js',
               './alias-message': './alias-message.js',
-              './versions': './versions.js',
+              './standalone-message': './standalone-message.js',
             },
             shared: {
               'alias-share': {
@@ -45,6 +47,7 @@ async function buildRemote(
               ...(worker
                 ? {}
                 : {
+                    react: { singleton: true, requiredVersion: false },
                     'shared-value': {
                       import: false,
                       singleton: true,
@@ -77,6 +80,7 @@ const NON_RANGE_DEPENDENCY = 'https://example.invalid/federation-build-only.tgz'
 describe('turbopack module federation with a webpack remote', () => {
   const { next, skipped } = nextTestSetup({
     files: __dirname,
+    dependencies: { '@module-federation/runtime-tools': '2.9.0' },
     skipStart: true,
     // The separately launched webpack server is not reachable from a deployed fixture.
     skipDeployment: true,
@@ -103,6 +107,10 @@ describe('turbopack module federation with a webpack remote', () => {
       join(remoteOutput, 'worker'),
       remoteOrigin,
       true
+    )
+    await copyFile(
+      join(next.testDir, 'public/no-container.js'),
+      join(remoteOutput, 'no-container.js')
     )
     remoteServer = await startStaticServer(remoteOutput, undefined, remotePort)
     process.env.MF_REMOTE_ORIGIN = remoteOrigin
@@ -135,13 +143,39 @@ describe('turbopack module federation with a webpack remote', () => {
   })
 
   it('loads a module exposed by webpack', async () => {
-    const browser = await next.browser('/')
+    const browser = await next.browser('/', {
+      beforePageLoad: observeRemoteScripts(
+        `${remoteOrigin}/browser/remoteEntry.js`
+      ),
+    })
+    await browser.waitForElementByCss('#remote-message[data-settled="true"]')
     await retry(async () => {
       expect(await browser.elementByCss('#remote-message').text()).toBe(
         'hello from Turbopack host sharing'
       )
       expect(await browser.elementByCss('#remote-react-component').text()).toBe(
         'next/dynamic from webpack remote'
+      )
+      expect(await browser.elementByCss('#enhanced-runtime-name').text()).toBe(
+        'nextHost'
+      )
+      expect(
+        await browser.elementByCss('#enhanced-runtime-isolation').text()
+      ).toBe('isolated')
+      expect(
+        await browser.elementByCss('#enhanced-share-strategy').text()
+      ).toBe('version-first')
+      expect(
+        await browser.elementByCss('#enhanced-dynamic-message').text()
+      ).toBe('hello from Turbopack host sharing')
+      expect(await browser.elementByCss('#enhanced-plugin-marker').text()).toBe(
+        'plugin ran'
+      )
+      expect(
+        await browser.elementByCss('#enhanced-fallback-remote').text()
+      ).toBe('hello from Turbopack host sharing')
+      expect(await browser.elementByCss('#static-shared-value').text()).toBe(
+        'Turbopack host sharing'
       )
       expect(await browser.elementByCss('#aliased-provider').text()).toBe(
         '2.x provider chosen by the client resolver'
@@ -170,14 +204,14 @@ describe('turbopack module federation with a webpack remote', () => {
       expect(await browser.elementByCss('#worker-message').text()).toBe(
         'hello from webpack fallback'
       )
-      expect(await browser.elementByCss('#remote-script-count').text()).toBe(
-        '1'
-      )
+      expect(
+        await browser.eval('window.__countFederationRemoteScripts()')
+      ).toBe(1)
       expect(await browser.elementByCss('#union-range').text()).toBe(
         'range v1.5.0'
       )
       expect(await browser.elementByCss('#hyphen-range').text()).toBe(
-        'range v1.5.0'
+        'range v2.3.0'
       )
       expect(await browser.elementByCss('#caret-range').text()).toBe(
         'range v1.5.0'
@@ -207,6 +241,11 @@ describe('turbopack module federation with a webpack remote', () => {
     const clientOutput = sources.join('\n')
     expect(clientOutput).toContain('default shared fallback')
     expect(clientOutput).not.toContain('federation-build-only.tgz')
+    expect(
+      await browser.eval(
+        `performance.getEntriesByType('resource').some((entry) => entry.name.includes('/missing/remoteEntry.js'))`
+      )
+    ).toBe(true)
   })
 
   it('loads a rebuilt remote after a browser reload', async () => {
@@ -246,21 +285,46 @@ export { remoteShared }
     )
   })
 
+  async function openWithLoadedScript() {
+    const url = `${remoteOrigin}/no-container.js`
+    const browser = await next.browser('/preloaded-remotes', {
+      beforePageLoad: observeRemoteScripts(url),
+    })
+    // Insert exactly one tag and wait for it to finish before requesting the remote.
+    await browser.eval(`new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.onload = resolve;
+      script.onerror = reject;
+      script.src = ${JSON.stringify(url)};
+      document.head.appendChild(script);
+    })`)
+    return browser
+  }
+
   it('falls back when an existing script loaded without its container', async () => {
-    const browser = await next.browser('/preloaded-remotes')
+    const browser = await openWithLoadedScript()
+    await browser.elementByCss('#load-fallback').click()
     await retry(async () => {
       expect(await browser.elementByCss('#fallback').text()).toBe(
-        'hello from Turbopack host sharing'
+        'hello from the script fallback'
       )
-      expect(await browser.elementByCss('#missing').text()).toContain(
-        'Timed out waiting for existing script /no-container.js'
+    }, 35_000)
+    expect(await browser.eval('window.__countFederationRemoteScripts()')).toBe(
+      1
+    )
+  })
+
+  it('reports a missing container after an existing script has loaded', async () => {
+    const browser = await openWithLoadedScript()
+    await browser.elementByCss('#load-missing').click()
+    await retry(async () => {
+      expect(await browser.elementByCss('#missing').text()).toMatch(
+        /RUNTIME-00[18]/
       )
-    }, 15_000)
-    expect(
-      await browser.eval(
-        `document.head.querySelectorAll('script[src="/no-container.js"]').length`
-      )
-    ).toBe(1)
+    }, 35_000)
+    expect(await browser.eval('window.__countFederationRemoteScripts()')).toBe(
+      1
+    )
   })
 })
 
@@ -300,6 +364,7 @@ async function writeSharedProvider(
 describe('server-side webpack federation imports', () => {
   const { next, skipped, isNextDev } = nextTestSetup({
     files: __dirname,
+    dependencies: { '@module-federation/runtime-tools': '2.9.0' },
     skipStart: true,
     // These cases change the fixture on disk and assert local build diagnostics.
     skipDeployment: true,

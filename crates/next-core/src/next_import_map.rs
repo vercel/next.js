@@ -58,9 +58,12 @@ async fn insert_module_federation_aliases(
     import_map: &mut ImportMap,
     project_path: &FileSystemPath,
     next_config: Vc<NextConfig>,
+    app_router: bool,
     provider_resolve_options: ResolvedVc<ResolveOptions>,
 ) -> Result<()> {
-    let config = next_config.turbopack_module_federation().await?;
+    let config = next_config
+        .turbopack_module_federation_for_client(app_router)
+        .await?;
     apply_module_federation_import_map(
         import_map,
         project_path.clone(),
@@ -192,8 +195,14 @@ pub async fn get_next_client_import_map(
     .await?;
 
     if let Some(options) = provider_resolve_options {
-        insert_module_federation_aliases(&mut import_map, &project_path, next_config, options)
-            .await?;
+        insert_module_federation_aliases(
+            &mut import_map,
+            &project_path,
+            next_config,
+            matches!(ty, ClientContextType::App { .. }),
+            options,
+        )
+        .await?;
     }
 
     match &ty {

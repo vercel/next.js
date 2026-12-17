@@ -17,7 +17,7 @@ function createIsolatedRuntime(runtimePath, sourcePath, chunkPath, moduleId) {
   return runtime.m(moduleId).exports
 }
 
-it('isolates module federation state between runtimes', () => {
+it('does not attach federation state to generic Turbopack runtimes', () => {
   // The harness executes from the fixture root and emits this run's runtime in output/.
   // Keep its original cache entry intact while instantiating independent copies.
   const runtimePath = path.join(
@@ -43,14 +43,8 @@ it('isolates module federation state between runtimes', () => {
       'second-module'
     )
 
-    first.shareScopes.default = { react: {} }
-    first.initScopes.default = ['first']
-    first.remoteInitializations.catalog = Promise.resolve('first')
-
-    expect(second).not.toBe(first)
-    expect(second.shareScopes.default).toBeUndefined()
-    expect(second.initScopes.default).toBeUndefined()
-    expect(second.remoteInitializations.catalog).toBeUndefined()
+    expect(first).toBeUndefined()
+    expect(second).toBeUndefined()
   } finally {
     if (originalRuntime) nativeRequire.cache[runtimePath] = originalRuntime
     else delete nativeRequire.cache[runtimePath]
