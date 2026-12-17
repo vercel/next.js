@@ -243,7 +243,8 @@ async function inBatches<T>(
   /** Runs after each batch, before the next one starts. */
   afterBatch?: () => Promise<void>
 ) {
-  for (let i = 0; i < items.length; ) {
+  let i = 0
+  while (i < items.length) {
     const batch: Promise<void>[] = []
     const keys = new Set<string>()
     while (i < items.length && batch.length < MAX_CONCURRENCY) {
