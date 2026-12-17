@@ -2,7 +2,10 @@
 module.exports = {
   cacheComponents: true,
   async rewrites() {
-    return [{ source: '/rewritten', destination: '/throws' }]
+    return [
+      { source: '/rewritten', destination: '/throws' },
+      { source: '/post/:slug', destination: '/blog/:slug' },
+    ]
   },
   async redirects() {
     return [{ source: '/moved', destination: '/streaming', permanent: false }]

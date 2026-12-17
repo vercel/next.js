@@ -35,6 +35,8 @@ describe('next check', () => {
     expect(result.cliOutput).toMatch(/app[\\/]blocking[\\/]page\.tsx:\d+:\d+/)
     expect(result.cliOutput).toContain('Cache Components validation: failed')
     expect(result.cliOutput).toMatch(/✗ \/throws {2}500/)
+    // A Route Handler is not a page: it is not requested.
+    expect(result.cliOutput).not.toContain('/feed')
     expect(result.cliOutput).toContain('Thrown while rendering')
     // A dynamic route is requested with a path from generateStaticParams.
     expect(result.cliOutput).toMatch(
@@ -422,6 +424,21 @@ describe('next check', () => {
         ],
       },
     ])
+  })
+
+  it('checks the route a rewritten path renders, under the path that was asked for', async () => {
+    const result = await next.runCommand([
+      'check',
+      '/post/hello?ref=home',
+      '--no-browser',
+    ])
+
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toContain(
+      '/post/hello?ref=home (rewritten to /blog/[slug])  200'
+    )
+    // The route the path rendered is not listed as left out.
+    expect(result.cliOutput).not.toContain('/blog/[slug],')
   })
 
   it('reports validation separately for requests to the same path', async () => {

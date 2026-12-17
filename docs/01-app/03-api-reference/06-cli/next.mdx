@@ -297,6 +297,8 @@ Most of what you verify while changing a route works on the development server, 
 > - For custom viewports, screenshots, and interactions, use the [browser inspection guide](/docs/app/guides/ai-agents#browser-inspection-with-agent-browser).
 > - A route that redirects is listed with its destination and is not checked. Pass the destination to check it.
 > - `next check` launches headless Chromium directly at its default viewport. It can use a browser binary installed by Playwright, a system Chrome installation, or the executable at `CHROME_PATH`.
+> - A path is requested as given, query string included, so pass the URL a visitor opens: `next check "/post/123?tab=reviews"`. When a rewrite or the proxy sends it to another route, the result names that route.
+> - `--all` requests each route by the path of its file. For a route that visitors reach through a rewrite or the proxy, pass the public path instead.
 > - With `--all`, a dynamic route such as `/blog/[slug]` is checked with the first path from [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params). Without one, pass a path: `next check /blog/hello`.
 
 ### `next upgrade` options

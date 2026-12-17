@@ -86,6 +86,11 @@ type RouteResult = {
   skipped?: string
   /** Where the route redirected to. The destination is not checked. */
   redirect?: string
+  /**
+   * The route that rendered the path, when it is not the one the path names:
+   * a rewrite or the proxy sent the request there.
+   */
+  servedBy?: string
   errors: CheckError[]
   validation?: DevValidationStatus
   /**
@@ -370,7 +375,7 @@ async function checkRoutes(
           to.origin === devServerUrl.origin &&
           pathnameOf(to.pathname) === pathnameOf(basePath + pathname)
         ) {
-          requested = to.pathname.slice(basePath.length) + to.search
+          requested = (to.pathname.slice(basePath.length) || '/') + to.search
           response = await request(requested, requestId)
         }
       }
@@ -395,8 +400,8 @@ async function checkRoutes(
       // page that rendered. A route that answers 404 itself is its own result.
       if (
         response?.status === 404 &&
-        // Route handlers are not in the list of pages.
-        !pathname.startsWith('/api') &&
+        // A route handler's own 404 is its answer, not the not-found page.
+        response.document &&
         !appRoutes.some(
           (appRoute) =>
             appRoute === pathnameOf(pathname) ||
@@ -577,7 +582,17 @@ async function checkRoutes(
         (r.pathname === pathname || r.pathname === basePath + pathname) &&
         Date.parse(r.timestamp) >= started
     )
-    if (entry) result.rendering = entry.rendering
+    if (entry) {
+      result.rendering = entry.rendering
+      if (
+        entry.route &&
+        // The not-found page is no route of the app.
+        known.has(entry.route) &&
+        entry.route !== pathname &&
+        !matchesPattern(entry.route, pathname)
+      )
+        result.servedBy = entry.route
+    }
   }
 
   const buildErrors = (errors.buildErrors ?? []).map((e) => e.message)
@@ -589,7 +604,9 @@ async function checkRoutes(
           !only.some(
             (asked) =>
               pathnameOf(asked) === route || matchesPattern(route, asked)
-          )
+          ) &&
+          // A path that a rewrite or the proxy sent to this route checked it.
+          !results.some((r) => r.servedBy === route)
       )
     : []
   return {
@@ -938,12 +955,10 @@ async function listRoutes(devServerUrl: URL): Promise<string[]> {
   const { appRouter = [], pagesRouter = [] } = await callTool<{
     appRouter?: string[]
     pagesRouter?: string[]
-  }>(devServerUrl, 'get_routes')
+  }>(devServerUrl, 'get_routes', { includeRouteHandlers: false })
   // Route handlers and API routes are requests with their own inputs: a GET
   // without them says little, so only pages are checked.
-  return [...new Set([...appRouter, ...pagesRouter])]
-    .filter((route) => !route.startsWith('/api/') && route !== '/api')
-    .sort()
+  return [...new Set([...appRouter, ...pagesRouter])].sort()
 }
 
 /** Calls a tool of the dev server's MCP endpoint and parses its JSON text result. */
@@ -1137,7 +1152,8 @@ function parseUrl(value: string): URL {
 }
 
 const label = (r: RouteResult) =>
-  r.path === undefined ? r.route : `${r.route} (${r.path})`
+  (r.path === undefined ? r.route : `${r.route} (${r.path})`) +
+  (r.servedBy === undefined ? '' : ` (rewritten to ${r.servedBy})`)
 
 // The symbols and names of the `next build` route table.
 const RENDERINGS: Record<RouteRendering, string> = {
