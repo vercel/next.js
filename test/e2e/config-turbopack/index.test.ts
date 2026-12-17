@@ -1,6 +1,6 @@
 /* eslint-disable jest/no-standalone-expect */
 import { nextTestSetup } from 'e2e-utils'
-import { page, WARNING_MESSAGE } from './test-utils'
+import { MIGRATION_GUIDE_URL, page, WARNING_MESSAGE } from './test-utils'
 
 const itif = (condition: boolean) => (condition ? it : it.skip)
 
@@ -36,11 +36,13 @@ const itif = (condition: boolean) => (condition ? it : it.skip)
             }
 
           expect(next.cliOutput).toContain(WARNING_MESSAGE)
+          expect(next.cliOutput).toContain(MIGRATION_GUIDE_URL)
         })
         itif(isNextStart)('errors', async () => {
           const { exitCode, cliOutput } = await next.build()
           expect(exitCode).toBe(1)
           expect(cliOutput).toContain(WARNING_MESSAGE)
+          expect(cliOutput).toContain(MIGRATION_GUIDE_URL)
         })
       })
     })
