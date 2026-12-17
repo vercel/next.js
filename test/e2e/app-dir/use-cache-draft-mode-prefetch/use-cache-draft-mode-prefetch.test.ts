@@ -11,6 +11,10 @@ describe('use-cache-draft-mode-prefetch', () => {
     files: __dirname,
   })
 
+  // Deployment runtime logs become available with a delay, so the test polls
+  // them for up to a minute after the prefetch and navigation.
+  const LOG_POLL_TIMEOUT = 60_000
+
   it('does not log a cache miss after cache warming when prefetching in Draft Mode', async () => {
     let page!: Playwright.Page
     // The route handler enables Draft Mode and redirects to the home page.
@@ -46,14 +50,14 @@ describe('use-cache-draft-mode-prefetch', () => {
       return
     }
 
-    // Asserting that a log is absent needs to know that the logs of the
-    // prefetch are available. A marker that is logged after the prefetch tells
-    // when they should be.
+    // Asserting that a log is absent needs the logs of the prefetch to be
+    // available. Waiting for a marker that is logged after the prefetch makes
+    // that likely, though logs of separate requests aren't strictly ordered.
     const marker = `${Date.now()}-${Math.random().toString(36).slice(2)}`
     const markerResponse = await next.fetch(`/log-marker?marker=${marker}`)
     expect(markerResponse.status).toBe(200)
 
-    const deadline = Date.now() + 60_000
+    const deadline = Date.now() + LOG_POLL_TIMEOUT
     let output = ''
     await retry(
       async () => {
@@ -65,12 +69,12 @@ describe('use-cache-draft-mode-prefetch', () => {
           : getOutput()
         expect(output).toContain(`log-marker: ${marker}`)
       },
-      60_000,
+      LOG_POLL_TIMEOUT,
       1_000
     )
 
     expect(output).not.toContain(
       'Unexpected cache miss after cache warming phase'
     )
-  })
+  }, 120_000)
 })
