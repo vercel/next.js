@@ -726,6 +726,43 @@ fn persist_changes(#[case] mmap: bool) -> Result<()> {
     Ok(())
 }
 
+#[rstest]
+#[case::mmap(true)]
+#[case::file(false)]
+fn rename_database_directory_after_shutdown(#[case] mmap: bool) -> Result<()> {
+    let tempdir = tempfile::tempdir()?;
+    let path = tempdir.path().join("db");
+    let renamed = tempdir.path().join("renamed");
+
+    // Spread the keys across many SSTs so a lookup can finish while other SSTs are still opening.
+    let mut config = config_with_mmap::<1>(mmap);
+    config.family_configs[0].initial_shard_bits = crate::shard::ShardBits::new(8);
+    {
+        let db = open_db_with_config(&path, config.clone())?;
+        let batch = db.write_batch()?;
+        for key in 0..4096u32 {
+            batch.put(0, key.to_be_bytes().to_vec(), vec![1u8].into())?;
+        }
+        db.commit_write_batch(batch)?;
+        db.shutdown();
+    }
+
+    let key = 42u32.to_be_bytes();
+    {
+        let db = open_db_with_config(&path, config.clone())?;
+        assert_eq!(db.get(0, &key)?.as_deref(), Some(&[1u8][..]));
+        db.clear_cache();
+        db.shutdown();
+    }
+
+    // On Windows an open SST can prevent renaming the directory.
+    fs::rename(&path, &renamed)?;
+    let db = open_db_with_config(&renamed, config)?;
+    assert_eq!(db.get(0, &key)?.as_deref(), Some(&[1u8][..]));
+    db.shutdown();
+    Ok(())
+}
+
 // This 50-iteration compaction/restore stress test exceeded 20 minutes under Miri.
 #[cfg(not(miri))]
 #[rstest]
