@@ -60,6 +60,15 @@ describe('webpack loader emitFile IPC', () => {
     ])
   })
 
+  it('transports a source map object', async () => {
+    const result = await run({ map: true })
+    expect(result.assets[0]).toEqual({
+      file: 'mapped.txt',
+      content: 'source',
+      sourceMap: { version: 3, sources: ['input.emit'], mappings: '' },
+    })
+  })
+
   it('collects files from pitch functions', async () => {
     const result = await run({ pitch: true })
     expect(result.source).toBe('export default "pitched"')

@@ -10,9 +10,11 @@ use turbo_tasks_fs::{FileContent, FileSystemPath};
 use turbo_tasks_hash::{encode_hex, hash_xxh3_hash64};
 use turbopack_core::{
     asset::{Asset, AssetContent},
+    emitted_output::EmittedOutputAsset,
     issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString},
     output::{ExpandedOutputAssets, OutputAsset, OutputAssets},
     reference::all_assets_from_entries,
+    source_map::SourceMapAsset,
 };
 
 /// Emits all assets transitively reachable from the given chunks, that are
@@ -87,7 +89,24 @@ pub async fn emit_assets(
             let node_root = node_root.clone();
 
             async move {
-                let asset = *assets.first().unwrap();
+                let mut asset = *assets.first().unwrap();
+                // When identical emitted files share a path and only some carry a source map,
+                // emit one with a map so its `sourceMappingURL` matches the emitted `.map` file.
+                if assets.len() > 1
+                    && let Some(emitted) =
+                        ResolvedVc::try_downcast_type::<EmittedOutputAsset>(asset)
+                    && !*emitted.has_source_map().await?
+                {
+                    for &candidate in &assets[1..] {
+                        if let Some(candidate_emitted) =
+                            ResolvedVc::try_downcast_type::<EmittedOutputAsset>(candidate)
+                            && *candidate_emitted.has_source_map().await?
+                        {
+                            asset = candidate;
+                            break;
+                        }
+                    }
+                }
                 let span = tracing::info_span!(
                     "emit asset",
                     name = %path.to_string_ref().await?
@@ -158,63 +177,44 @@ async fn emit_to_path(asset: Vc<Box<dyn OutputAsset>>, path: FileSystemPath) -> 
 /// returns a description of the difference.
 #[turbo_tasks::function]
 async fn assets_diff(
-    asset1: Vc<Box<dyn OutputAsset>>,
-    asset2: Vc<Box<dyn OutputAsset>>,
+    asset1: ResolvedVc<Box<dyn OutputAsset>>,
+    asset2: ResolvedVc<Box<dyn OutputAsset>>,
     extension: RcStr,
     node_root: FileSystemPath,
 ) -> Result<Vc<Option<RcStr>>> {
+    if let (Some(emitted1), Some(emitted2)) = (
+        ResolvedVc::try_downcast_type::<EmittedOutputAsset>(asset1),
+        ResolvedVc::try_downcast_type::<EmittedOutputAsset>(asset2),
+    ) {
+        return Ok(Vc::cell(
+            file_contents_diff(
+                emitted1.emitted_content(),
+                emitted2.emitted_content(),
+                &extension,
+                &node_root,
+            )
+            .await?
+            .map(Into::into),
+        ));
+    }
+    if let (Some(map1), Some(map2)) = (
+        ResolvedVc::try_downcast_type::<SourceMapAsset>(asset1),
+        ResolvedVc::try_downcast_type::<SourceMapAsset>(asset2),
+    ) && ResolvedVc::try_downcast_type::<EmittedOutputAsset>(map1.await?.generate_source_map())
+        .is_some()
+        && ResolvedVc::try_downcast_type::<EmittedOutputAsset>(map2.await?.generate_source_map())
+            .is_some()
+    {
+        // Identical emitted files with different source maps are not a conflict; first map wins.
+        return Ok(Vc::cell(None));
+    }
+
     let content1 = asset1.content().await?;
     let content2 = asset2.content().await?;
 
     let detail = match (&*content1, &*content2) {
         (AssetContent::File(content1), AssetContent::File(content2)) => {
-            let content1 = content1.await?;
-            let content2 = content2.await?;
-
-            match (&*content1, &*content2) {
-                (FileContent::NotFound, FileContent::NotFound) => None,
-                (FileContent::Content(file1), FileContent::Content(file2)) => {
-                    if file1 == file2 {
-                        None
-                    } else {
-                        // Write both versions under node_root as <hash>.<ext> so the
-                        // user can diff them.
-                        let ext = &*extension;
-                        let hash1 = encode_hex(hash_xxh3_hash64(file1.content().content_hash()));
-                        let hash2 = encode_hex(hash_xxh3_hash64(file2.content().content_hash()));
-                        let name1 = if ext.is_empty() {
-                            hash1
-                        } else {
-                            format!("{hash1}.{ext}")
-                        };
-                        let name2 = if ext.is_empty() {
-                            hash2
-                        } else {
-                            format!("{hash2}.{ext}")
-                        };
-                        let path1 = node_root.join(&name1)?;
-                        let path2 = node_root.join(&name2)?;
-                        path1
-                            .write(FileContent::Content(file1.clone()).cell())
-                            .as_side_effect()
-                            .await?;
-                        path2
-                            .write(FileContent::Content(file2.clone()).cell())
-                            .as_side_effect()
-                            .await?;
-                        Some(format!(
-                            "file content differs, written to:\n  {}\n  {}",
-                            path1.to_string_ref().await?,
-                            path2.to_string_ref().await?,
-                        ))
-                    }
-                }
-                _ => Some(
-                    "assets at the same path have mismatched file content types (one task wants \
-                     to write the file, another wants to delete it)"
-                        .into(),
-                ),
-            }
+            file_contents_diff(**content1, **content2, &extension, &node_root).await?
         }
         (AssetContent::Redirect(content1), AssetContent::Redirect(content2)) => {
             if content1.target == content2.target && content1.target_type == content2.target_type {
@@ -235,6 +235,60 @@ async fn assets_diff(
     };
 
     Ok(Vc::cell(detail.map(|d| d.into())))
+}
+
+async fn file_contents_diff(
+    content1: Vc<FileContent>,
+    content2: Vc<FileContent>,
+    extension: &str,
+    node_root: &FileSystemPath,
+) -> Result<Option<String>> {
+    let content1 = content1.await?;
+    let content2 = content2.await?;
+
+    Ok(match (&*content1, &*content2) {
+        (FileContent::NotFound, FileContent::NotFound) => None,
+        (FileContent::Content(file1), FileContent::Content(file2)) => {
+            if file1 == file2 {
+                None
+            } else {
+                // Write both versions under node_root as <hash>.<ext> so the
+                // user can diff them.
+                let hash1 = encode_hex(hash_xxh3_hash64(file1.content().content_hash()));
+                let hash2 = encode_hex(hash_xxh3_hash64(file2.content().content_hash()));
+                let name1 = if extension.is_empty() {
+                    hash1
+                } else {
+                    format!("{hash1}.{extension}")
+                };
+                let name2 = if extension.is_empty() {
+                    hash2
+                } else {
+                    format!("{hash2}.{extension}")
+                };
+                let path1 = node_root.join(&name1)?;
+                let path2 = node_root.join(&name2)?;
+                path1
+                    .write(FileContent::Content(file1.clone()).cell())
+                    .as_side_effect()
+                    .await?;
+                path2
+                    .write(FileContent::Content(file2.clone()).cell())
+                    .as_side_effect()
+                    .await?;
+                Some(format!(
+                    "file content differs, written to:\n  {}\n  {}",
+                    path1.to_string_ref().await?,
+                    path2.to_string_ref().await?,
+                ))
+            }
+        }
+        _ => Some(
+            "assets at the same path have mismatched file content types (one task wants to write \
+             the file, another wants to delete it)"
+                .into(),
+        ),
+    })
 }
 
 #[turbo_tasks::value]

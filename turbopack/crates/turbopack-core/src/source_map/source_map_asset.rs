@@ -71,6 +71,12 @@ impl SourceMapAsset {
     }
 }
 
+impl SourceMapAsset {
+    pub fn generate_source_map(&self) -> ResolvedVc<Box<dyn GenerateSourceMap>> {
+        self.generate_source_map
+    }
+}
+
 #[turbo_tasks::value_impl]
 impl OutputAssetsReference for SourceMapAsset {}
 

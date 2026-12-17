@@ -1571,7 +1571,10 @@ impl Project {
         self: Vc<Self>,
     ) -> Result<Vc<EmittedFilesLocation>> {
         Ok(client_emitted_files_location(
+            self.project_path().owned().await?,
             self.client_relative_path().owned().await?,
+            self.next_config(),
+            self.next_mode(),
         ))
     }
 
@@ -1581,9 +1584,11 @@ impl Project {
         next_runtime: NextRuntime,
     ) -> Result<Vc<EmittedFilesLocation>> {
         Ok(server_emitted_files_location(
+            self.project_path().owned().await?,
             self.node_root().owned().await?,
             self.client_relative_path().owned().await?,
             next_runtime,
+            self.next_config(),
             self.next_mode(),
         ))
     }

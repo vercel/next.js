@@ -14,6 +14,7 @@ use turbopack_core::{
         ExpandOutputAssetsInput, OutputAsset, OutputAssets, OutputAssetsReference,
         expand_output_assets,
     },
+    source_map::SourceMapAsset,
 };
 
 use crate::{
@@ -110,9 +111,19 @@ pub async fn expand_outputs(
     let mut output_assets = output_assets
         .into_iter()
         .map(async |asset| {
-            // Loader and PostCSS emitted files use arbitrary user-chosen paths that Turbopack does
-            // not content-hash, so they are not immutable static assets.
-            if ResolvedVc::try_downcast_type::<EmittedOutputAsset>(asset).is_some() {
+            // Loader and PostCSS emitted files (and their companion source maps) use arbitrary
+            // user-chosen paths that Turbopack does not content-hash, so they are not immutable
+            // static assets.
+            if ResolvedVc::try_downcast_type::<EmittedOutputAsset>(asset).is_some()
+                || matches!(
+                    ResolvedVc::try_downcast_type::<SourceMapAsset>(asset),
+                    Some(map)
+                        if ResolvedVc::try_downcast_type::<EmittedOutputAsset>(
+                            map.await?.generate_source_map()
+                        )
+                        .is_some()
+                )
+            {
                 return Ok(None);
             }
             if let Some(path) = root.get_path_to(&*asset.path().await?) {

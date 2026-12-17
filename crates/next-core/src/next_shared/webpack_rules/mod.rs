@@ -11,7 +11,7 @@ use turbopack::module_options::{
     WebpackLoaderBuiltinConditionSet, WebpackLoaderBuiltinConditionSetMatch, WebpackLoadersOptions,
 };
 use turbopack_core::{
-    emitted_output::EmittedFilesLocation,
+    emitted_output::{EmittedFilesLocation, EmittedFilesRebase},
     issue::{Issue, IssueSeverity, IssueStage, StyledString},
     resolve::{ExternalTraced, ExternalType, options::ImportMapping},
 };
@@ -184,22 +184,32 @@ pub async fn webpack_loader_options(
 
 /// Where the browser compiler writes files emitted by loaders, like webpack's `output.path`.
 #[turbo_tasks::function]
-pub fn client_emitted_files_location(client_root: FileSystemPath) -> Vc<EmittedFilesLocation> {
-    EmittedFilesLocation {
+pub async fn client_emitted_files_location(
+    project_path: FileSystemPath,
+    client_root: FileSystemPath,
+    next_config: Vc<NextConfig>,
+    mode: Vc<NextMode>,
+) -> Result<Vc<EmittedFilesLocation>> {
+    Ok(EmittedFilesLocation {
         root: client_root.clone(),
         boundary: client_root,
+        source_root: project_path,
+        source_maps: *next_config.client_source_maps(mode).await?,
         rebase: None,
     }
-    .cell()
+    .cell())
 }
 
 /// Where a server compiler writes files emitted by loaders, like webpack's `output.path`. Files
-/// emitted into `static/` are public, so they are written to the client output.
+/// emitted into `static/` are public, so they are written to the client output with browser
+/// source-map settings.
 #[turbo_tasks::function]
 pub async fn server_emitted_files_location(
+    project_path: FileSystemPath,
     node_root: FileSystemPath,
     client_root: FileSystemPath,
     next_runtime: NextRuntime,
+    next_config: Vc<NextConfig>,
     mode: Vc<NextMode>,
 ) -> Result<Vc<EmittedFilesLocation>> {
     let output_path = match next_runtime {
@@ -209,7 +219,13 @@ pub async fn server_emitted_files_location(
     Ok(EmittedFilesLocation {
         root: node_root.join(output_path)?,
         boundary: node_root.clone(),
-        rebase: Some((node_root.join("static")?, client_root.join("static")?)),
+        source_root: project_path,
+        source_maps: *next_config.server_source_maps().await?,
+        rebase: Some(EmittedFilesRebase {
+            from: node_root.join("static")?,
+            to: client_root.join("static")?,
+            source_maps: *next_config.client_source_maps(mode).await?,
+        }),
     }
     .cell())
 }
@@ -342,7 +358,12 @@ mod tests {
                     WebpackLoaderBuiltinCondition::Foreign,
                 ]);
 
-                let emitted_files_location = client_emitted_files_location(project_path.clone());
+                let emitted_files_location = client_emitted_files_location(
+                    project_path.clone(),
+                    project_path.clone(),
+                    next_config,
+                    crate::mode::NextMode::Build.cell(),
+                );
                 let browser = webpack_loader_options(
                     project_path.clone(),
                     next_config,

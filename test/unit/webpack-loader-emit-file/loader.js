@@ -11,6 +11,12 @@ module.exports = function (source) {
     this.emitFile('/nested/asset.txt?v=1', 'middle')
     this.emitFile('/leading/slash.txt?query=1', 'normalized')
     this.emitFile('nested/asset.txt?v=2', 'last')
+  } else if (options.map) {
+    this.emitFile('mapped.txt', source, {
+      version: 3,
+      sources: ['input.emit'],
+      mappings: '',
+    })
   } else {
     this.emitFile('text.txt', source, null, { immutable: true })
     this.emitFile('binary.bin', Buffer.from([0, 255, 128, 10]))

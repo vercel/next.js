@@ -227,6 +227,7 @@ type ResolveOptions = {
 interface EmittedAsset {
   file: string
   content: string | { binary: string }
+  sourceMap?: string | object | null | false
 }
 
 const transform = (
@@ -307,7 +308,11 @@ const transform = (
           target,
           mode,
           sourceMap,
-          emitFile(name: string, content: string | Buffer) {
+          emitFile(
+            name: string,
+            content: string | Buffer,
+            emittedSourceMap?: string | object | null | false
+          ) {
             if (typeof name !== 'string') {
               throw new TypeError(
                 'emitFile(name, content): name must be a string'
@@ -327,6 +332,7 @@ const transform = (
               content: Buffer.isBuffer(content)
                 ? { binary: content.toString('base64') }
                 : content,
+              sourceMap: emittedSourceMap || undefined,
             })
           },
           utils: { absolutify, contextify, createHash },
