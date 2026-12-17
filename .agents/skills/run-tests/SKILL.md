@@ -23,8 +23,8 @@ The basic commands are in the root `AGENTS.md`. For flaky tests, read
 1. Run `pnpm install --frozen-lockfile`. If you are deliberately building native
    bindings from source and the native postinstall fails, use
    `NEXT_SKIP_NATIVE_POSTINSTALL=1` (see `scripts/install-native.mjs`).
-2. Build JS with workspace dependencies: `pnpm build`. In a fresh checkout, a bare
-   `pnpm --filter=next build` can miss workspace outputs such as polyfills.
+2. Build JS with workspace dependencies: `pnpm build` (or `pnpm build --filter=next`
+   for `next` and its workspace prerequisites).
 3. Install the browser version that matches the repo's Playwright:
    `pnpm exec playwright install chromium`. A different Chromium can still fail
    with `Executable doesn't exist`.
