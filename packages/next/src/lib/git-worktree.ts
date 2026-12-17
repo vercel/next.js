@@ -1,5 +1,13 @@
-import { readFileSync, readdirSync, statSync } from 'fs'
-import { basename, dirname, join, resolve } from 'path'
+import { readFileSync, readdirSync, realpathSync, statSync } from 'fs'
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'path'
 
 // Detects linked worktrees from the files git writes, without spawning git.
 // References for the layouts handled here:
@@ -100,8 +108,46 @@ export function getGitWorktreeInfo(cwd: string): GitWorktreeInfo | undefined {
   return {
     worktreeRoot: dirname(found),
     mainRepoRoot: projectRoot,
-    isChild: dirname(found).startsWith(projectRoot),
+    isChild: isPathInside(dirname(found), projectRoot),
   }
+}
+
+// Paths from git metadata and paths derived from the cwd can spell the same
+// directory differently (symlinks, Windows 8.3 short names such as
+// `C:\Users\RUNNER~1`, or case on case-insensitive filesystems), so compare
+// filesystem identity rather than strings.
+export function isSameDirectory(a: string, b: string): boolean {
+  if (resolve(a) === resolve(b)) return true
+  try {
+    const statA = statSync(a, { bigint: true })
+    const statB = statSync(b, { bigint: true })
+    // Some filesystems report no inode numbers; don't treat those as equal.
+    return (
+      statA.ino !== BigInt(0) &&
+      statA.ino === statB.ino &&
+      statA.dev === statB.dev
+    )
+  } catch {
+    return false
+  }
+}
+
+function realpathOrResolve(p: string): string {
+  try {
+    return realpathSync.native(p)
+  } catch {
+    return resolve(p)
+  }
+}
+
+// Whether `child` is `parent` or inside it, comparing canonical paths so that
+// aliases match and `/repo/main-wt` isn't treated as inside `/repo/main`.
+function isPathInside(child: string, parent: string): boolean {
+  const rel = relative(realpathOrResolve(parent), realpathOrResolve(child))
+  return (
+    rel === '' ||
+    (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+  )
 }
 
 export function listLinkedWorktreeRoots(mainRepoRoot: string): string[] {

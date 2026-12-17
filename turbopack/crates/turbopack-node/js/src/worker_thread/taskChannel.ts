@@ -9,7 +9,8 @@ export interface TaskMessage {
 }
 
 export interface Binding {
-  recvTaskMessageInWorker(workerId: number): Promise<TaskMessage>
+  /** Resolves to `null` once this worker was terminated. */
+  recvTaskMessageInWorker(workerId: number): Promise<TaskMessage | null>
   sendTaskMessage(msg: TaskMessage): void
   workerCreated(workerId: number): void
 }

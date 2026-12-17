@@ -56,7 +56,7 @@ export function getFlightStream<T>(
 
     // react-server-dom-webpack/client.edge must not be hoisted for require cache clearing to work correctly
     const { createFromReadableStream } =
-      // eslint-disable-next-line import/no-extraneous-dependencies
+      // oxlint-disable-next-line import-js/no-extraneous-dependencies
       require('react-server-dom-webpack/client') as typeof import('react-server-dom-webpack/client')
 
     newResponse = createFromReadableStream<T>(flightStream, {
@@ -94,7 +94,7 @@ export function getFlightStream<T>(
 
       // react-server-dom-webpack/client.edge must not be hoisted for require cache clearing to work correctly
       const { createFromNodeStream } =
-        // eslint-disable-next-line import/no-extraneous-dependencies
+        // oxlint-disable-next-line import-js/no-extraneous-dependencies
         require('react-server-dom-webpack/client') as typeof import('react-server-dom-webpack/client')
 
       newResponse = createFromNodeStream<T>(

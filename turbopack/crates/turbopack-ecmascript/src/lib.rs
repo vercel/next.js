@@ -16,7 +16,6 @@ pub mod chunk;
 pub mod chunk_list;
 pub mod code_gen;
 mod collect_module;
-pub mod content_type_source_transform;
 mod directive;
 pub mod embed_js;
 pub mod emit_options;
@@ -98,9 +97,11 @@ use turbopack_core::{
     },
     compile_time_info::CompileTimeInfo,
     context::AssetContext,
+    emitted_output::source_output_assets,
     ident::AssetIdent,
     module::{Module, ModuleSideEffects},
     module_graph::ModuleGraph,
+    output::OutputAssetsWithReferenced,
     reference::ModuleReferences,
     reference_type::InnerAssets,
     resolve::{FindContextFileResult, find_context_file, origin::ResolveOrigin, package_json},
@@ -999,6 +1000,15 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleAsset {
         }
         .instrument(span)
         .await
+    }
+
+    #[turbo_tasks::function]
+    fn chunk_item_output_assets(
+        &self,
+        _chunking_context: Vc<Box<dyn ChunkingContext>>,
+        _module_graph: Vc<ModuleGraph>,
+    ) -> Vc<OutputAssetsWithReferenced> {
+        source_output_assets(*self.source)
     }
 }
 
@@ -2022,7 +2032,7 @@ async fn process_parse_result(
                                 .await?
                                 .exports
                                 .iter()
-                                .filter(|(_, e)| matches!(e, export::EsmExport::LocalBinding(_, _)))
+                                .filter(|(_, e)| matches!(e, export::EsmExport::LocalBinding(_)))
                                 .map(|(name, e)| {
                                     if let Some(((sym, ctxt), _)) = export_contexts.get(name) {
                                         Ok((sym.clone(), *ctxt))

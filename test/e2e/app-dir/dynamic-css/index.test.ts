@@ -16,6 +16,12 @@ describe('app dir - dynamic css', () => {
     expect(preloadJsChunks.attr('fetchpriority')).toContain(`low`)
   })
 
+  it('should preload css of nested dynamic components during SSR', async () => {
+    const $ = await next.render$('/nested')
+    const cssLinks = $('link[rel="stylesheet"][data-precedence="dynamic"]')
+    expect(cssLinks.length).toBe(2)
+  })
+
   it('should only apply corresponding css for page loaded that /ssr', async () => {
     const browser = await next.browser('/ssr')
     await retry(async () => {

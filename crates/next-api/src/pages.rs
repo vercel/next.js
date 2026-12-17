@@ -80,7 +80,7 @@ use crate::{
         DynamicImportEntriesWithImporter, NextDynamicGraphs, validate_pages_css_imports,
     },
     nft::{EndpointTraceResult, trace_endpoint},
-    nft_json::NftJsonAsset,
+    nft_json::{NftJsonAsset, pages_prerender_manifest_path},
     paths::{
         all_asset_paths, all_paths_in_root, get_asset_paths_from_root, get_js_paths_from_root,
         get_wasm_paths_from_root, paths_to_bindings, wasm_paths_to_bindings,
@@ -384,6 +384,7 @@ impl PagesProject {
             self.project().next_config(),
             self.project().encryption_key(),
             self.project().client_source_map_generation_options(),
+            self.project().client_emitted_files_location(),
         ))
     }
 
@@ -473,6 +474,8 @@ impl PagesProject {
             self.project().client_compile_time_info().environment(),
             *self.project().should_trace().await?,
             self.project().server_source_map_generation_options(),
+            self.project()
+                .server_emitted_files_location(NextRuntime::NodeJs),
         ))
     }
 
@@ -493,6 +496,8 @@ impl PagesProject {
             // There is no NFT on edge,
             false,
             self.project().server_source_map_generation_options(),
+            self.project()
+                .server_emitted_files_location(NextRuntime::Edge),
         ))
     }
 
@@ -512,6 +517,8 @@ impl PagesProject {
             self.project().client_compile_time_info().environment(),
             *self.project().should_trace().await?,
             self.project().server_source_map_generation_options(),
+            self.project()
+                .server_emitted_files_location(NextRuntime::NodeJs),
         ))
     }
 
@@ -532,6 +539,8 @@ impl PagesProject {
             // There is no NFT on edge
             false,
             self.project().server_source_map_generation_options(),
+            self.project()
+                .server_emitted_files_location(NextRuntime::Edge),
         ))
     }
 
@@ -1254,6 +1263,9 @@ impl PageEndpoint {
                         NftJsonAsset::new(
                             project,
                             Some(pages_function_name(&this.original_name).into()),
+                            // `_app` and `_document` are not route modules and never load one.
+                            (!matches!(&*this.original_name, "/_app" | "/_document"))
+                                .then(|| pages_prerender_manifest_path(&this.pathname)),
                             *ssr_entry_chunk,
                             additional_assets,
                             self.trace_result(),

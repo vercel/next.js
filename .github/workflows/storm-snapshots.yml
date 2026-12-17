@@ -27,11 +27,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: vercel-labs/cnc/.github/actions/storm@bceac73bd428a2bb3b3fc2de89b94fbba2d0e7ac # main
-        with:
-          oidc-broker: ${{ vars.STORM_OIDC_BROKER }}
-          save-shared-snapshot: 'off'
-          command: snapshots build --all-suites --base "$GITHUB_SHA" --shared --credential vercel-oidc
+      - uses: ./.github/actions/setup-storm
+
+      - name: Build shared Storm runner snapshot
+        env:
+          STORM_OIDC_BROKER: ${{ vars.STORM_OIDC_BROKER }}
+        run: |
+          set -euo pipefail
+          storm snapshots build --all-suites --base "$GITHUB_SHA" --shared --credential vercel-oidc-broker
 
   prune:
     if: github.repository == 'vercel/next.js' && github.ref == 'refs/heads/canary' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -45,9 +48,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: vercel-labs/cnc/.github/actions/storm@bceac73bd428a2bb3b3fc2de89b94fbba2d0e7ac # main
-        with:
-          oidc-broker: ${{ vars.STORM_OIDC_BROKER }}
-          fetch-base: 'false'
-          save-shared-snapshot: 'off'
-          command: snapshots prune --credential vercel-oidc
+      - uses: ./.github/actions/setup-storm
+
+      - name: Prune expired shared Storm runner snapshots
+        env:
+          STORM_OIDC_BROKER: ${{ vars.STORM_OIDC_BROKER }}
+        run: |
+          set -euo pipefail
+          storm snapshots prune --credential vercel-oidc-broker

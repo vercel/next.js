@@ -18,15 +18,14 @@ import {
   type InstantValidationCaseContext,
 } from './harness.util'
 
-export function registerClientTests(ctx: InstantValidationCaseContext) {
+export function registerClientComponentTests(
+  ctx: InstantValidationCaseContext
+) {
   const {
-    next,
     isNextDev,
-    isClientNav,
     navigateTo,
     expectNoDevValidationErrors,
     getInstantInsight,
-    getCliOutputSinceMark,
     prerender,
   } = ctx
 
@@ -178,6 +177,17 @@ export function registerClientTests(ctx: InstantValidationCaseContext) {
       }
     })
   })
+}
+
+export function registerClientErrorTests(ctx: InstantValidationCaseContext) {
+  const {
+    next,
+    isNextDev,
+    isClientNav,
+    navigateTo,
+    getCliOutputSinceMark,
+    prerender,
+  } = ctx
 
   describe('client errors', () => {
     function removeExpectedError(

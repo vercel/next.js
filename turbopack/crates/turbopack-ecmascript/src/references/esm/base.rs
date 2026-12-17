@@ -24,13 +24,13 @@ use turbopack_core::{
     chunk::{ChunkingContext, ChunkingType, ModuleChunkItemIdExt},
     issue::{
         Issue, IssueExt, IssueSeverity, IssueSource, IssueStage, StyledString,
-        code_gen::CodeGenerationIssue,
+        analyze::AnalyzeIssue, code_gen::CodeGenerationIssue,
     },
     loader::{ResolvedWebpackLoaderItem, WebpackLoaderItem},
     module::{Module, ModuleSideEffects},
     module_graph::binding_usage_info::ModuleExportUsageInfo,
     reference::ModuleReference,
-    reference_type::{EcmaScriptModulesReferenceSubType, ReferenceType},
+    reference_type::{EcmaScriptModulesReferenceSubType, ReferenceType, TurbopackUseAttributes},
     resolve::{
         BindingUsage, ExportUsage, ExternalType, ImportUsage, ModulePart, ModuleResolveResult,
         ModuleResolveResultItem, RequestKey, ResolveErrorMode,
@@ -269,14 +269,14 @@ impl ReferencedAsset {
                     let exports = exports.expand_exports(ModuleExportUsageInfo::all()).await?;
                     let esm_export = exports.exports.get(export);
                     match esm_export {
-                        Some(EsmExport::LocalBinding(_name, liveness)) => {
+                        Some(EsmExport::LocalBinding(binding)) => {
                             // A local binding in a module that is merged in the same group. Use the
                             // export name as identifier, it will be replaced with the actual
                             // variable name during AST merging.
                             return Ok(Some(ReferencedAssetIdent::LocalBinding {
                                 ident: export.clone(),
                                 ctxt,
-                                liveness: *liveness,
+                                liveness: binding.liveness,
                             }));
                         }
                         Some(b @ EsmExport::ImportedBinding(esm_ref, _, _))
@@ -517,9 +517,11 @@ pub struct EsmAssetReferenceOptions {
 struct EsmReferenceExtras {
     /// `turbopackLoader` configuration (drives `ImportWithTurbopackUse`).
     turbopack_loader: Option<WebpackLoaderItem>,
-    /// `turbopackAs` rename configuration.
+    /// `turbopackAs` rename configuration (drives `ImportWithTurbopackUse`, also without a
+    /// loader).
     turbopack_rename_as: Option<RcStr>,
-    /// `turbopackModuleType` override (distinct from the `with { type: ... }` attribute).
+    /// `turbopackModuleType` override (drives `ImportWithTurbopackUse`, also without a loader;
+    /// distinct from the `with { type: ... }` attribute).
     turbopack_module_type: Option<RcStr>,
     /// The `with { type: ... }` attribute (drives `ImportWithType`).
     module_type: Option<RcStr>,
@@ -677,6 +679,12 @@ impl EsmAssetReference {
         .await
     }
 
+    pub fn has_internal_binding(&self) -> bool {
+        self.extras
+            .as_deref()
+            .is_some_and(|e| e.internal_binding.is_some())
+    }
+
     /// Builds a copy of this reference for a single resolved namespace export
     /// (`import * as ns from 'foo'; ns.bar` → behave like `import { bar } from 'foo'`).
     ///
@@ -716,31 +724,66 @@ impl ModuleReference for EsmAssetReference {
         if let Some(resolved) = extras.and_then(|e| e.resolve_override) {
             return Ok(*ModuleResolveResult::module(resolved));
         }
-        let ty = if let Some(loader) = extras.and_then(|e| e.turbopack_loader.as_ref()) {
-            // Resolve the loader path relative to the importing file
-            let origin_ref = self.origin.into_trait_ref().await?;
-            let origin_path = origin_ref.origin_path();
-            let loader_request = Request::parse(loader.loader.clone().into());
-            let resolved = resolve(
-                origin_path.parent(),
-                ReferenceType::Loader,
-                loader_request,
-                origin_ref.resolve_options(),
-            );
-            let loader_fs_path = if let Some(source) = resolved.await?.first_source() {
-                source.ident().await?.path.clone()
-            } else {
-                bail!("Unable to resolve turbopackLoader '{}'", loader.loader);
-            };
-
-            EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse {
-                loader: ResolvedWebpackLoaderItem {
+        let ty = if let Some(extras) = extras
+            && (extras.turbopack_loader.is_some()
+                || extras.turbopack_rename_as.is_some()
+                || extras.turbopack_module_type.is_some())
+        {
+            let loader = if let Some(loader) = &extras.turbopack_loader {
+                // Resolve the loader path relative to the importing file
+                let origin_ref = self.origin.into_trait_ref().await?;
+                let origin_path = origin_ref.origin_path();
+                let loader_request = Request::parse(loader.loader.clone().into());
+                let resolved = resolve(
+                    origin_path.parent(),
+                    ReferenceType::Loader,
+                    loader_request,
+                    origin_ref.resolve_options(),
+                );
+                let loader_fs_path = if let Some(source) = resolved.await?.first_source() {
+                    source.ident().await?.path.clone()
+                } else {
+                    bail!("Unable to resolve turbopackLoader '{}'", loader.loader);
+                };
+                Some(ResolvedWebpackLoaderItem {
                     loader: loader_fs_path,
                     options: loader.options.clone(),
+                })
+            } else {
+                None
+            };
+
+            // `turbopackModuleType` sets the module type directly, without matching the module
+            // rules for the (renamed) file, so a `turbopackAs` rename would have no effect.
+            let rename_as = if extras.turbopack_rename_as.is_some()
+                && extras.turbopack_module_type.is_some()
+            {
+                AnalyzeIssue::new(
+                    IssueSeverity::Error,
+                    self.module.ident(),
+                    rcstr!("turbopackAs and turbopackModuleType can't be combined"),
+                    rcstr!(
+                        "The turbopackModuleType import attribute sets the module type directly, \
+                         so the turbopackAs rename has no effect. Remove one of them."
+                    ),
+                    None,
+                    Some(self.issue_source),
+                )
+                .to_resolved()
+                .await?
+                .emit();
+                None
+            } else {
+                extras.turbopack_rename_as.clone()
+            };
+
+            EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse(Box::new(
+                TurbopackUseAttributes {
+                    loader,
+                    rename_as,
+                    module_type: extras.turbopack_module_type.clone(),
                 },
-                rename_as: extras.and_then(|e| e.turbopack_rename_as.clone()),
-                module_type: extras.and_then(|e| e.turbopack_module_type.clone()),
-            }
+            ))
         } else if let Some(module_type) = extras.and_then(|e| e.module_type.as_ref()) {
             EcmaScriptModulesReferenceSubType::ImportWithType(module_type.clone())
         } else if let Some(part) = &self.export_name {

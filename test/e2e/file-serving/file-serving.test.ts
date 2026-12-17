@@ -1,4 +1,4 @@
-/* eslint-disable jest/no-identical-title */
+/* oxlint-disable jest-js/no-identical-title */
 import fs from 'fs-extra'
 import { join } from 'path'
 import { nextTestSetup } from 'e2e-utils'

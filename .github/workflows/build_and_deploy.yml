@@ -164,7 +164,7 @@ jobs:
           corepack enable
 
       - id: get-store-path
-        run: echo STORE_PATH=$(pnpm store path) >> $GITHUB_OUTPUT
+        uses: ./.github/actions/get-pnpm-store-path
 
       - uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         timeout-minutes: 5
@@ -554,6 +554,40 @@ jobs:
           name: wasm-binaries-${{matrix.target}}
           path: crates/wasm/pkg-*
 
+  build-switchyard:
+    if: ${{ needs.deploy-target.outputs.value != 'skipped' }}
+    needs:
+      - deploy-target
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup node
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+          check-latest: true
+          package-manager-cache: false
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/next/src/server/switchyard/go.mod
+          cache-dependency-path: packages/next/src/server/switchyard/go.sum
+
+      - name: Build Switchyard binaries
+        run: node scripts/build-switchyard.js
+
+      - name: Upload Switchyard artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: switchyard-binaries
+          path: packages/next-swc/native/switchyard-*
+
   deploy-tarball:
     if: ${{ needs.deploy-target.outputs.value != 'production' }}
     name: Prepare preview tarball
@@ -563,6 +597,7 @@ jobs:
       - build
       - build-wasm
       - build-native
+      - build-switchyard
     steps:
       # https://github.com/actions/virtual-environments/issues/1187
       - name: tune linux network
@@ -599,6 +634,11 @@ jobs:
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
+          name: switchyard-binaries
+          path: packages/next-swc/native
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
           pattern: wasm-binaries-*
           merge-multiple: true
           path: crates/wasm
@@ -612,6 +652,9 @@ jobs:
         # github.event.after is the pushed head commit. For
         # workflow_dispatch, github.sha is the head commit.
         run: node scripts/create-preview-tarballs.js "${{ github.event.pull_request.head.sha || github.event.after || github.sha }}" "${{ runner.temp }}/preview-tarballs" "${{ vars.PREVIEW_BUILDS_BASE_URL }}"
+
+      - name: Verify Switchyard in preview tarballs
+        run: bash scripts/check-switchyard-tarballs.sh "${{ runner.temp }}/preview-tarballs"
 
       - name: Persist tarballs
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -630,6 +673,7 @@ jobs:
       - build
       - build-wasm
       - build-native
+      - build-switchyard
     permissions:
       contents: write
       id-token: write
@@ -666,6 +710,11 @@ jobs:
         with:
           pattern: next-swc-binaries-*
           merge-multiple: true
+          path: packages/next-swc/native
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: switchyard-binaries
           path: packages/next-swc/native
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -716,7 +765,7 @@ jobs:
           corepack enable
 
       - id: get-store-path
-        run: echo STORE_PATH=$(pnpm store path) >> $GITHUB_OUTPUT
+        uses: ./.github/actions/get-pnpm-store-path
 
       - uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         timeout-minutes: 5
@@ -781,7 +830,12 @@ jobs:
           SLACK_WEBHOOK_URL: ${{ env.SLACK_WEBHOOK_URL }}
 
   buildPassed:
-    needs: ['deploy-target', 'build', 'build-wasm', 'build-native']
+    needs:
+      - deploy-target
+      - build
+      - build-wasm
+      - build-native
+      - build-switchyard
     if: ${{ always() && needs.deploy-target.outputs.value != '' }}
     # Coupled with retry logic in retry_test.yml
     name: thank you, build

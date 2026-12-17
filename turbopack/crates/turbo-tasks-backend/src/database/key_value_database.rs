@@ -1,5 +1,9 @@
-use turbo_persistence::{Compression, FamilyConfig, FamilyKind, shard::ShardBits};
+//! The key spaces of the persistent cache database.
 
+use turbo_persistence::{Compression, FamilyConfig, FamilyKind, KeyHash, shard::ShardBits};
+
+/// Logical key namespaces within the database, each stored as a separate `turbo-persistence`
+/// family.
 #[derive(Debug, Clone, Copy)]
 pub enum KeySpace {
     Infra = 0,
@@ -35,19 +39,25 @@ impl KeySpace {
     /// Returns the persistence configuration for this keyspace.
     pub const fn family_config(&self) -> FamilyConfig {
         match self {
-            KeySpace::Infra | KeySpace::TaskMeta => FamilyConfig {
+            KeySpace::Infra => FamilyConfig {
                 name: self.name(),
                 kind: FamilyKind::SingleValue,
                 compression: Compression::Lz4,
-                initial_shard_bits: ShardBits::new(match self {
-                    KeySpace::Infra => 0,
-                    _ => 2,
-                }),
+                key_hash: KeyHash::Xxh3,
+                initial_shard_bits: ShardBits::new(0),
+            },
+            KeySpace::TaskMeta => FamilyConfig {
+                name: self.name(),
+                kind: FamilyKind::SingleValue,
+                compression: Compression::Zstd3,
+                key_hash: KeyHash::ChunkedLeU32,
+                initial_shard_bits: ShardBits::new(2),
             },
             KeySpace::TaskData => FamilyConfig {
                 name: self.name(),
                 kind: FamilyKind::SingleValue,
                 compression: Compression::Zstd3,
+                key_hash: KeyHash::ChunkedLeU32,
                 initial_shard_bits: ShardBits::new(3),
             },
             KeySpace::TaskCache => FamilyConfig {
@@ -55,6 +65,7 @@ impl KeySpace {
                 // TaskCache uses hash-based lookups with potential collisions.
                 kind: FamilyKind::MultiValue,
                 compression: Compression::Lz4,
+                key_hash: KeyHash::Xxh3,
                 initial_shard_bits: ShardBits::new(0),
             },
         }

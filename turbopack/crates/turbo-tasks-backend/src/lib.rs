@@ -1,3 +1,22 @@
+//! The execution and persistence backend for `turbo-tasks`.
+//!
+//! This crate provides [`TurboTasksBackend`], the implementation of the `turbo-tasks` `Backend`
+//! trait used by Turbopack. It manages task scheduling, dependency tracking, invalidation
+//! propagation, and persistent caching of computation results.
+//!
+//! # Getting started
+//!
+//! Create a backend with [`TurboTasksBackend::new`], passing [`BackendOptions`] and a
+//! [`TurboBackingStorage`]:
+//!
+//! - [`turbo_backing_storage`]: On-disk storage using `turbo-persistence`.
+//! - [`noop_backing_storage`]: In-memory only, no persistence (e.g. for tests).
+//!
+//! # Architecture
+//!
+//! See the crate's `README.md` for an overview of the architecture: snapshot-based persistence,
+//! the aggregation tree, and the task storage schema.
+
 #![feature(current_thread_id)]
 #![feature(deref_patterns)]
 #![feature(thread_id_value)]
