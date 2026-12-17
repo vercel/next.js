@@ -661,40 +661,63 @@ program
   )
   .usage('[directory] [options]')
 
-program
+const collect = (value: string, previous: string[] = []) => [...previous, value]
+
+// `next check <what>`: each scope that can be checked is its own subcommand,
+// so that another can be added beside them without changing these.
+const check = program
   .command('check')
   .description(
-    'Requests the given paths from the dev server and a headless browser, and reports the errors of each.'
+    'Checks the application on the dev server: `next check route <paths...>` for the paths given, `next check app` for every route.'
   )
-  .argument(
-    '[paths...]',
-    'Paths to check, such as /dashboard. A route pattern such as /blog/[slug] is checked with the first path of its generateStaticParams.'
-  )
-  .option(
-    '--all',
-    'Checks every route. This compiles every route in development, which is slow and uses a lot of memory in a large application.'
-  )
-  .option('--url <url>', 'Override automatic dev server discovery.')
-  .option('--json', 'Output the result as JSON.')
-  .option(
-    '--no-browser',
-    'Skips loading each route in a headless browser, which reports hydration errors, client errors and console warnings. Faster, and enough when only the server errors and validation are needed again.'
-  )
-  .option(
-    '--cookie <name=value>',
-    'A cookie to send with each request and set in the browser, such as a session. Can be repeated.',
-    (value: string, previous: string[] = []) => [...previous, value]
-  )
-  .option(
-    '--header <name: value>',
-    'A header to send with each request to the dev server. Can be repeated. The browser is not given it, so the browser pass is skipped.',
-    (value: string, previous: string[] = []) => [...previous, value]
-  )
+  .argument('[args...]')
+  .action((args: string[]) => {
+    if (args.length > 0) {
+      console.error(
+        `next check ${args[0]} is not a command. To check paths, run next check route ${args.some((arg) => arg.startsWith('/')) ? args.join(' ') : '/dashboard'}. To check every route, run next check app.`
+      )
+      process.exit(1)
+    }
+    check.help()
+  })
+  .usage('<route|app> [options]')
+
+// What both scopes take.
+const checkOptions = (command: Command) =>
+  command
+    .option('--url <url>', 'Override automatic dev server discovery.')
+    .option('--json', 'Output the result as JSON.')
+    .option(
+      '--no-browser',
+      'Skips loading each route in a headless browser, which reports hydration errors, client errors and console warnings. Faster, and enough when only the server errors and validation are needed again.'
+    )
+    .option(
+      '--cookie <name=value>',
+      'A cookie to send with each request and set in the browser, such as a session. Can be repeated.',
+      collect
+    )
+    .option(
+      '--header <name: value>',
+      'A header to send with each request to the dev server. Can be repeated. The browser is not given it, so the browser pass is skipped.',
+      collect
+    )
+
+checkOptions(
+  check
+    .command('route')
+    .description(
+      'Requests the given paths from the dev server and a headless browser, and reports the errors of each.'
+    )
+    .argument(
+      '[paths...]',
+      'Paths to check, as a visitor opens them, such as /dashboard or "/search?q=shoes". A route pattern such as /blog/[slug] is checked with the first path of its generateStaticParams.'
+    )
+)
   .action((args: string[], options: NextCheckOptions) => {
-    // `next check /a /b ./app-dir`: an argument that is not a path of the app
-    // is the directory of the application. An absolute directory starts with
-    // a slash too: it is the one that holds a project. Not the one the command
-    // runs in, though: from `/app`, `next check /app` names the route.
+    // `next check route /a /b ./app-dir`: an argument that is not a path of
+    // the app is the directory of the application. An absolute directory
+    // starts with a slash too: it is the one that holds a project. Not the one
+    // the command runs in, though: from `/app`, `/app` names the route.
     const holdsCwd = (dir: string) =>
       !path.relative(dir, process.cwd()).startsWith('..')
     const directory = args.find(
@@ -710,6 +733,26 @@ program
     )
   })
   .usage('[paths...] [directory] [options]')
+
+checkOptions(
+  check
+    .command('app')
+    .description(
+      'Checks every route of the application. This compiles every route in development, which is slow and uses a lot of memory in a large application.'
+    )
+    .argument(
+      '[directory]',
+      `A directory on which to check the application. ${italic(
+        'If no directory is provided, the current directory will be used.'
+      )}`
+    )
+)
+  .action((directory: string | undefined, options: NextCheckOptions) =>
+    import('../cli/next-check.js').then((mod) =>
+      mod.nextCheck({ ...options, all: true }, [], directory)
+    )
+  )
+  .usage('[directory] [options]')
 
 const nextVersion = process.env.__NEXT_VERSION || 'unknown'
 program

@@ -21,8 +21,8 @@ describe('next check', () => {
     })
   })
 
-  it('with --all, reports the errors of every route and exits with an error', async () => {
-    const result = await next.runCommand(['check', '--all', '--no-browser'])
+  it('with next check app, reports the errors of every route and exits with an error', async () => {
+    const result = await next.runCommand(['check', 'app', '--no-browser'])
 
     expect(result.code).toBe(1)
     expect(result.cliOutput).toMatch(/✓ \/ {2}200/)
@@ -44,7 +44,7 @@ describe('next check', () => {
     )
     expect(result.cliOutput).toMatch(/- \/users\/\[id\] {2}skipped/)
     expect(result.cliOutput).toContain(
-      'Errors found. Fix them and run next check --all again.'
+      'Errors found. Fix them and run next check app again.'
     )
     // Every route was checked, and the next steps follow a clean check.
     expect(result.cliOutput).not.toContain('Not checked:')
@@ -52,7 +52,7 @@ describe('next check', () => {
   })
 
   it('without a route, says what to pass and when a production build is useful', async () => {
-    const result = await next.runCommand(['check'])
+    const result = await next.runCommand(['check', 'route'])
 
     expect(result.code).toBe(1)
     expect(result.cliOutput).toContain(
@@ -70,6 +70,7 @@ describe('next check', () => {
   it('after a clean check, lists the routes it left out and what to do next', async () => {
     const result = await next.runCommand([
       'check',
+      'route',
       '/streaming',
       '/blog/hello',
       '--no-browser',
@@ -87,12 +88,12 @@ describe('next check', () => {
       'Not checked for: hydration and client errors (--no-browser), layout, interactions.'
     )
     expect(result.cliOutput).toContain(
-      'run next check /streaming /blog/hello again after your next change'
+      'run next check route /streaming /blog/hello again after your next change'
     )
     // A path given for a dynamic route covers its pattern.
     expect(result.cliOutput).toContain(
       'Not checked: /, /blocking, /blocking-allowed, /client-error, /console-warning, /hydration, /team, /throws and 2 more.' +
-        ' Check the ones your change can affect, in one command, such as next check / /blocking.'
+        ' Check the ones your change can affect, in one command, such as next check route / /blocking. Every route, which is slower: next check app.'
     )
     expect(result.cliOutput).toContain('Next:')
     expect(result.cliOutput).toContain('Interactions, layout and focus:')
@@ -124,6 +125,7 @@ describe('next check', () => {
   it('after a failed check, says which command to run again', async () => {
     const result = await next.runCommand([
       'check',
+      'route',
       '/streaming',
       '/throws',
       '--no-browser',
@@ -131,7 +133,7 @@ describe('next check', () => {
 
     expect(result.code).toBe(1)
     expect(result.cliOutput).toContain(
-      'Errors found. Fix them and run next check /streaming /throws again.'
+      'Errors found. Fix them and run next check route /streaming /throws again.'
     )
     expect(result.cliOutput).toContain('Not checked: /, /blocking,')
     expect(result.cliOutput).not.toContain('Next:')
@@ -140,6 +142,7 @@ describe('next check', () => {
   it('checks the routes it is given', async () => {
     const result = await next.runCommand([
       'check',
+      'route',
       '/streaming',
       '/throws',
       '/blog/hello',
@@ -182,6 +185,7 @@ describe('next check', () => {
   it('checks one route and reports it as JSON', async () => {
     const result = await next.runCommand([
       'check',
+      'route',
       '/streaming',
       '--no-browser',
       '--json',
@@ -227,6 +231,7 @@ describe('next check', () => {
   it('prints config warnings without failing a healthy route', async () => {
     const result = await next.runCommand([
       'check',
+      'route',
       '/streaming',
       '--no-browser',
     ])
@@ -239,6 +244,7 @@ describe('next check', () => {
   it('checks a dynamic route without generateStaticParams when given a path', async () => {
     const result = await next.runCommand([
       'check',
+      'route',
       '/users/1',
       '--no-browser',
       '--json',
@@ -260,6 +266,7 @@ describe('next check', () => {
     const result = await next.runCommand(
       [
         'check',
+        'route',
         '/client-error',
         '/hydration',
         '/console-warning',
@@ -310,6 +317,7 @@ describe('next check', () => {
   it('fails a path that no route of the app serves', async () => {
     const result = await next.runCommand([
       'check',
+      'route',
       '/does-not-exist',
       '--no-browser',
     ])
@@ -319,7 +327,7 @@ describe('next check', () => {
   })
 
   it('fails a path that no route serves when the browser loads it too', async () => {
-    const result = await next.runCommand(['check', '/does-not-exist'])
+    const result = await next.runCommand(['check', 'route', '/does-not-exist'])
     expect(result.code).toBe(1)
     expect(result.cliOutput).toContain('The app has no page at this path.')
   })
@@ -328,6 +336,7 @@ describe('next check', () => {
     const result = await next.runCommand(
       [
         'check',
+        'route',
         '/console-warning?label=first',
         '/console-warning?label=second',
         '--json',
@@ -343,7 +352,7 @@ describe('next check', () => {
 
   it('loads several routes in the browser at the same time', async () => {
     const result = await next.runCommand(
-      ['check', '/client-error', '/hydration', '/streaming', '--json'],
+      ['check', 'route', '/client-error', '/hydration', '/streaming', '--json'],
       {
         // The test app has no Playwright of its own.
         env: { CHROME_PATH: require('playwright').chromium.executablePath() },
@@ -368,6 +377,7 @@ describe('next check', () => {
   it('does not request a path that resolves to another host', async () => {
     const result = await next.runCommand([
       'check',
+      'route',
       '//example.com/',
       '--no-browser',
       '--json',
@@ -380,9 +390,10 @@ describe('next check', () => {
   })
 
   it('does not report an error again that an earlier check reported', async () => {
-    await next.runCommand(['check', '/throws', '--no-browser'])
+    await next.runCommand(['check', 'route', '/throws', '--no-browser'])
     const result = await next.runCommand([
       'check',
+      'route',
       '/streaming',
       '--no-browser',
       '--json',
@@ -394,6 +405,7 @@ describe('next check', () => {
   it('reports the errors of a rewritten path under the path that was asked for', async () => {
     const result = await next.runCommand([
       'check',
+      'route',
       '/streaming',
       '/rewritten',
       '--no-browser',
@@ -431,6 +443,7 @@ describe('next check', () => {
   it('checks the route a rewritten path renders, under the path that was asked for', async () => {
     const result = await next.runCommand([
       'check',
+      'route',
       '/post/hello?ref=home',
       '--no-browser',
     ])
@@ -444,13 +457,14 @@ describe('next check', () => {
   })
 
   it('checks a page behind a sign-in with the cookie it is given, in the browser too', async () => {
-    const signedOut = await next.runCommand(['check', '/vault'])
+    const signedOut = await next.runCommand(['check', 'route', '/vault'])
     expect(signedOut.cliOutput).toContain(
-      '/vault  307 redirects to /login, not checked. To check it signed in, pass the session: --cookie "name=value"'
+      '/vault  307 redirects to /login, not checked. Check that path, or pass what the request needs to get the page: --cookie "name=value", --header "Name: value"'
     )
 
     const result = await next.runCommand([
       'check',
+      'route',
       '/vault',
       '--cookie',
       'session=abc',
@@ -465,13 +479,14 @@ describe('next check', () => {
     // A session is a secret: the command to run again does not repeat it.
     expect(result.cliOutput).not.toContain('session=abc')
     expect(result.cliOutput).toContain(
-      'run next check /vault with the same --cookie again'
+      'run next check route /vault with the same --cookie again'
     )
   })
 
   it('sends a header with the request and says the browser was not given it', async () => {
     const result = await next.runCommand([
       'check',
+      'route',
       '/team',
       '--header',
       'X-Team: docs',
@@ -481,9 +496,19 @@ describe('next check', () => {
     expect(result.cliOutput).toContain('the browser is not given --header')
   })
 
+  it('names the subcommands when a path is given without one', async () => {
+    const result = await next.runCommand(['check', '/streaming'])
+
+    expect(result.code).toBe(1)
+    expect(result.cliOutput).toContain(
+      'To check paths, run next check route /streaming. To check every route, run next check app.'
+    )
+  })
+
   it('reports validation separately for requests to the same path', async () => {
     const result = await next.runCommand([
       'check',
+      'route',
       '/streaming',
       '/streaming?bypass=1',
       '/blocking',
@@ -517,7 +542,12 @@ describe('next check', () => {
   })
 
   it('says where a route redirects to instead of passing it', async () => {
-    const result = await next.runCommand(['check', '/moved', '--no-browser'])
+    const result = await next.runCommand([
+      'check',
+      'route',
+      '/moved',
+      '--no-browser',
+    ])
 
     expect(result.code).toBe(0)
     expect(result.cliOutput).toMatch(
@@ -529,6 +559,7 @@ describe('next check', () => {
   it('says how each page rendered, as the route table of next build would', async () => {
     const result = await next.runCommand([
       'check',
+      'route',
       '/',
       '/streaming',
       '/throws',

@@ -159,7 +159,7 @@ const BUILD_DOC = `${DOCS}/api-reference/cli/next.md`
 const BUILD_REMINDER = `While developing, stay on next dev: next check for errors and how a route renders, a browser for interactions and layout, a second request to see what "use cache" caches, instant() for navigations with Cache Components. Run next build once at the end, after the last change, for what only a build shows: the project-wide type check, every route prerendered, and production-only behavior such as link prefetching (next start). A build after each change or check is not needed. See ${BUILD_DOC}`
 
 /**
- * `next check [paths...]`: requests the given paths from the dev server,
+ * `next check route [paths...]`: requests the given paths from the dev server,
  * loads each in a headless browser and reports what was recorded for each.
  * Uses the running dev server of the project, or starts one for the duration
  * of the check. The result ends with what was left out and what to do next:
@@ -167,7 +167,7 @@ const BUILD_REMINDER = `While developing, stay on next dev: next check for error
  * not mention building, so it is not read as a cue to build: the one final
  * build is asked for where no route is given and in AGENTS.md.
  * Requesting every route from a dev server compiles them one by one,
- * so that is opt-in (`--all`).
+ * so that is its own command (`next check app`).
  */
 export async function nextCheck(
   options: NextCheckOptions,
@@ -176,7 +176,7 @@ export async function nextCheck(
 ): Promise<void> {
   if (routes.length === 0 && !options.all) {
     return printAndExit(
-      `Pass the routes your change can affect, in one command, such as next check /dashboard /settings. ${BUILD_REMINDER}`
+      `Pass the routes your change can affect, in one command, such as next check route /dashboard /settings. For every route: next check app. ${BUILD_REMINDER}`
     )
   }
   // What a signed-in visitor's request carries. A cookie is set in the
@@ -270,8 +270,8 @@ export async function nextCheck(
     printResult(
       result,
       [
-        'next check',
-        options.all ? '--all' : routes.join(' '),
+        options.all ? 'next check app' : 'next check route',
+        !options.all && routes.join(' '),
         directory,
         options.url && `--url ${options.url}`,
         // Named, not repeated: a session is a secret.
@@ -285,7 +285,7 @@ export async function nextCheck(
   process.exit(result.ok ? 0 : 1)
 }
 
-// Keep compilation and browser memory bounded even for --all.
+// Keep compilation and browser memory bounded even for every route.
 async function inBatches<T>(
   items: T[],
   visit: (item: T, index: number) => Promise<void>,
@@ -413,8 +413,8 @@ async function checkRoutes(
           // param, so this is said and not counted as the route's error.
           skipped:
             (discovery.get(route) ?? 0) >= 500
-              ? `requesting it to find its generateStaticParams paths answered ${discovery.get(route)}, so there is no path to check. Pass a path: next check /blog/hello`
-              : 'no generateStaticParams. Pass a path: next check /blog/hello',
+              ? `requesting it to find its generateStaticParams paths answered ${discovery.get(route)}, so there is no path to check. Pass a path: next check route /blog/hello`
+              : 'no generateStaticParams. Pass a path: next check route /blog/hello',
           errors: [],
         }
         return
@@ -1244,11 +1244,9 @@ function printResult(result: CheckResult, command: string) {
     if (r.redirect !== undefined && r.errors.length === 0) {
       line(
         yellow('-'),
-        `${r.route}  ${r.status} redirects to ${r.redirect}, not checked` +
-          // A page behind a sign-in answers like this without a session.
-          (/log-?in|sign-?in|auth/i.test(r.redirect)
-            ? '. To check it signed in, pass the session: --cookie "name=value"'
-            : '')
+        // A redirect can be the page's own, or the answer to a request
+        // without a session. Which one is not guessed.
+        `${r.route}  ${r.status} redirects to ${r.redirect}, not checked. Check that path, or pass what the request needs to get the page: --cookie "name=value", --header "Name: value"`
       )
     } else if (r.skipped !== undefined) {
       line(yellow('-'), `${r.route}  skipped, ${r.skipped}`)
@@ -1342,8 +1340,9 @@ function printResult(result: CheckResult, command: string) {
       `\nNot checked: ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}.` +
         ' Check the ones your change can affect, in one command' +
         (example.length > 0
-          ? `, such as next check ${example.join(' ')}.`
-          : '.')
+          ? `, such as next check route ${example.join(' ')}.`
+          : '.') +
+        ' Every route, which is slower: next check app.'
     )
   }
   if (!result.ok) return

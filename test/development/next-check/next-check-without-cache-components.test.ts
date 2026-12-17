@@ -85,6 +85,7 @@ describe('next check without Cache Components', () => {
   it('says whether each page rendered as static or dynamic', async () => {
     const result = await next.runCommand([
       'check',
+      'route',
       '/',
       '/dynamic',
       '/search',
