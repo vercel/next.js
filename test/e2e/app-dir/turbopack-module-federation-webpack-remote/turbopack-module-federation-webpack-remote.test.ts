@@ -74,6 +74,9 @@ describe('turbopack module federation with a webpack remote', () => {
   })
   let remoteServer: Server
   let sharedPackage: string
+  let remoteOrigin: string
+  let remoteContext: string
+  let remoteOutput: string
 
   beforeAll(async () => {
     const remotePort = await findPort()
@@ -91,9 +94,9 @@ describe('turbopack module federation with a webpack remote', () => {
       join(sharedPackage, 'index.js'),
       `export const value = 'default shared fallback'`
     )
-    const remoteOrigin = `http://localhost:${remotePort}`
-    const remoteOutput = join(next.testDir, 'remote-dist')
-    const remoteContext = join(next.testDir, 'remote')
+    remoteOrigin = `http://localhost:${remotePort}`
+    remoteOutput = join(next.testDir, 'remote-dist')
+    remoteContext = join(next.testDir, 'remote')
     await buildRemote(
       remoteContext,
       join(remoteOutput, 'browser'),
@@ -189,32 +192,65 @@ describe('turbopack module federation with a webpack remote', () => {
     })
   })
 
-  async function expectRejectedRemote(runtime: 'nodejs' | 'edge') {
+  it('loads a rebuilt remote after a browser reload', async () => {
+    const browser = await next.browser('/')
+    await retry(async () => {
+      expect(await browser.elementByCss('#remote-message').text()).toBe(
+        'hello from Turbopack host sharing'
+      )
+    })
+
+    await next.patchFile(
+      'remote/message.js',
+      `import { value } from 'shared-value'
+import { value as remoteShared } from 'remote-shared'
+
+export const message = \`updated from \${value}\`
+export { remoteShared }
+`
+    )
+    await buildRemote(
+      remoteContext,
+      join(remoteOutput, 'browser'),
+      remoteOrigin
+    )
+    await browser.refresh()
+
+    await retry(async () => {
+      expect(await browser.elementByCss('#remote-message').text()).toBe(
+        'updated from Turbopack host sharing'
+      )
+    })
+  })
+
+  async function expectRejectedRemote(runtime: 'nodejs' | 'edge' | 'component') {
     const diagnostic =
       'Module Federation remotes are only supported in browser client code'
     const pathname = `/server-federation-${runtime}`
-    await next.patchFile(
-      `app${pathname}/route.js`,
-      `import { message } from 'catalog/message'
-       export const runtime = '${runtime}'
-       export function GET() { return new Response(message) }`,
-      async () => {
-        if (isNextDev) {
-          const outputStart = next.cliOutput.length
-          await retry(async () => {
-            // A newly added route may not be visible until the watcher runs.
-            const response = await next.fetch(pathname)
-            expect(response.status).toBe(500)
-            expect(next.cliOutput.slice(outputStart)).toContain(diagnostic)
-          })
-        } else {
-          await next.stop()
-          const build = await next.build()
-          expect(build.exitCode).not.toBe(0)
-          expect(build.cliOutput).toContain(diagnostic)
-        }
+    const entry = runtime === 'component' ? 'page.jsx' : 'route.js'
+    const source =
+      runtime === 'component'
+        ? `import { message } from 'catalog/message'
+           export default function Page() { return <p>{message}</p> }`
+        : `import { message } from 'catalog/message'
+           export const runtime = '${runtime}'
+           export function GET() { return new Response(message) }`
+    await next.patchFile(`app${pathname}/${entry}`, source, async () => {
+      if (isNextDev) {
+        const outputStart = next.cliOutput.length
+        await retry(async () => {
+          // A newly added route may not be visible until the watcher runs.
+          const response = await next.fetch(pathname)
+          expect(response.status).toBe(500)
+          expect(next.cliOutput.slice(outputStart)).toContain(diagnostic)
+        })
+      } else {
+        await next.stop()
+        const build = await next.build()
+        expect(build.exitCode).not.toBe(0)
+        expect(build.cliOutput).toContain(diagnostic)
       }
-    )
+    })
   }
 
   it('rejects a remote in a Node.js route', async () => {
@@ -225,5 +261,9 @@ describe('turbopack module federation with a webpack remote', () => {
   // @force-gate !cacheComponents
   it('rejects a remote in an Edge route', async () => {
     await expectRejectedRemote('edge')
+  })
+
+  it('rejects a remote in a Server Component', async () => {
+    await expectRejectedRemote('component')
   })
 })
