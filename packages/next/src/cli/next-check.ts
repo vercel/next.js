@@ -87,6 +87,11 @@ type RouteResult = {
   skipped?: string
   /** Where the route redirected to. The destination is not checked. */
   redirect?: string
+  /**
+   * The route that rendered the path, when it is not the one the path names:
+   * a rewrite or the proxy sent the request there.
+   */
+  servedBy?: string
   errors: CheckError[]
   validation?: DevValidationStatus
   /**
@@ -560,7 +565,17 @@ async function checkRoutes(
         (r.pathname === pathname || r.pathname === basePath + pathname) &&
         Date.parse(r.timestamp) >= started
     )
-    if (entry) result.rendering = entry.rendering
+    if (entry) {
+      result.rendering = entry.rendering
+      if (
+        entry.route &&
+        // The not-found page is no route of the app.
+        appRoutes.includes(entry.route) &&
+        entry.route !== pathname &&
+        !matchesPattern(entry.route, pathname)
+      )
+        result.servedBy = entry.route
+    }
   }
 
   const buildErrors = (errors.buildErrors ?? []).map((e) => e.message)
@@ -572,7 +587,9 @@ async function checkRoutes(
           !only.some(
             (asked) =>
               pathnameOf(asked) === route || matchesPattern(route, asked)
-          )
+          ) &&
+          // A path that a rewrite or the proxy sent to this route checked it.
+          !results.some((r) => r.servedBy === route)
       )
     : []
   return {
@@ -1217,7 +1234,8 @@ function parseUrl(value: string): URL {
 }
 
 const label = (r: RouteResult) =>
-  r.path === undefined ? r.route : `${r.route} (${r.path})`
+  (r.path === undefined ? r.route : `${r.route} (${r.path})`) +
+  (r.servedBy === undefined ? '' : ` (rewritten to ${r.servedBy})`)
 
 // The symbols and names of the `next build` route table.
 const RENDERINGS: Record<RouteRendering, string> = {
