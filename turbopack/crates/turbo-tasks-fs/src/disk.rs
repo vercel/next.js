@@ -2271,7 +2271,7 @@ mod tests {
         use super::extract_effects_operation;
         use crate::{
             CellRope, CellRopeBuilder, ComposedFile, DiskFileSystem, File, FileContent, FileMeta,
-            FileSystemPath, Permissions, PersistedFileContent,
+            FileSystemPath, Permissions, PersistedFileContent, SkippableRope,
             disk::{
                 PreparedWrite, WriteEffectContent, capture_composed, composed_content_hash,
                 prepare_composed_write, prepare_write,
@@ -2396,6 +2396,33 @@ mod tests {
             builder.build_cell()
         }
 
+        #[turbo_tasks::function]
+        fn rope_cell(text: RcStr) -> Vc<Rope> {
+            Rope::from(text.to_string()).cell()
+        }
+
+        #[turbo_tasks::function]
+        fn skippable_cell(text: RcStr, start: usize, end: usize) -> Vc<SkippableRope> {
+            SkippableRope::new(Rope::from(text.to_string()), Some(start..end)).cell()
+        }
+
+        /// The bytes `same` spread over every kind of segment: inline bytes, a nested rope
+        /// referencing a cell, and a cell with a skipped range. The flattened [`Rope`] then has
+        /// a different structure than a flat file's single buffer.
+        #[turbo_tasks::function]
+        async fn segmented_same_rope() -> Result<Vc<CellRope>> {
+            let mut nested = CellRopeBuilder::default();
+            nested.push_cell(rope_cell(rcstr!("a")).to_resolved().await?);
+            let mut builder = CellRopeBuilder::default();
+            builder += "s";
+            builder.push_rope(nested.build_resolved_cell());
+            builder.push_skippable(
+                skippable_cell(rcstr!("m--e"), 1, 3).to_resolved().await?,
+                true,
+            );
+            Ok(builder.build_cell())
+        }
+
         #[turbo_tasks::function(operation, root)]
         fn same_rope_operation() -> Vc<CellRope> {
             same_rope()
@@ -2432,8 +2459,17 @@ mod tests {
         }
 
         #[turbo_tasks::function(operation, root)]
-        async fn prepare_composed_operation(executable: bool) -> Result<Vc<PreparedWrite>> {
-            let rope = same_rope().to_resolved().await?;
+        async fn prepare_composed_operation(
+            executable: bool,
+            segmented: bool,
+        ) -> Result<Vc<PreparedWrite>> {
+            let rope = if segmented {
+                segmented_same_rope()
+            } else {
+                same_rope()
+            }
+            .to_resolved()
+            .await?;
             Ok(prepare_composed_write(
                 ComposedFile::new(rope, meta(executable)).cell(),
             ))
@@ -2447,8 +2483,8 @@ mod tests {
         }
 
         /// A composed write persists only the rope, with the hash a flat write of the same bytes
-        /// and meta gets, so switching a path between the two doesn't rewrite an unchanged file,
-        /// while a meta-only change does.
+        /// and meta gets, however the rope is segmented, so switching a path between the two
+        /// doesn't rewrite an unchanged file, while a meta-only change does.
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn composed_and_flat_writes_of_the_same_bytes_share_their_hash() {
             let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
@@ -2457,23 +2493,28 @@ mod tests {
             ));
             tt.run_once(async move {
                 for executable in [false, true] {
-                    let composed = prepare_composed_operation(executable)
-                        .read_strongly_consistent()
-                        .await?;
                     let flat = prepare_flat_operation(executable)
                         .read_strongly_consistent()
                         .await?;
-                    assert!(matches!(
-                        composed.content,
-                        WriteEffectContent::Composed { .. }
-                    ));
                     assert!(matches!(flat.content, WriteEffectContent::Flat(_)));
-                    assert_eq!(composed.content_hash, flat.content_hash);
+                    for segmented in [false, true] {
+                        let composed = prepare_composed_operation(executable, segmented)
+                            .read_strongly_consistent()
+                            .await?;
+                        assert!(matches!(
+                            composed.content,
+                            WriteEffectContent::Composed { .. }
+                        ));
+                        assert_eq!(
+                            composed.content_hash, flat.content_hash,
+                            "executable: {executable}, segmented: {segmented}"
+                        );
+                    }
                 }
-                let plain = prepare_composed_operation(false)
+                let plain = prepare_composed_operation(false, false)
                     .read_strongly_consistent()
                     .await?;
-                let script = prepare_composed_operation(true)
+                let script = prepare_composed_operation(true, false)
                     .read_strongly_consistent()
                     .await?;
                 assert_ne!(plain.content_hash, script.content_hash);

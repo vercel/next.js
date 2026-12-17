@@ -798,10 +798,14 @@ async fn same_content(
     a: ResolvedVc<Box<dyn OutputAsset>>,
     b: ResolvedVc<Box<dyn OutputAsset>>,
 ) -> Result<bool> {
-    Ok(match (&*a.content().await?, &*b.content().await?) {
-        (AssetContent::File(a), AssetContent::File(b)) => *a.await? == *b.await?,
+    let (a, b) = (a.content().await?, b.content().await?);
+    Ok(match (&*a, &*b) {
         (AssetContent::Redirect(a), AssetContent::Redirect(b)) => a == b,
-        _ => false,
+        // Flat and composed files are interchangeable: compare their bytes and meta.
+        (a, b) => match (a.as_file_content(), b.as_file_content()) {
+            (Some(a), Some(b)) => *a.await? == *b.await?,
+            _ => false,
+        },
     })
 }
 
