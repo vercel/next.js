@@ -1,4 +1,4 @@
-;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="17ba610c-d037-3c19-f8af-00399f6d6b2e")}catch(e){}}();
+;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="f769f8e6-47c2-126b-3fb5-7ea927485470")}catch(e){}}();
 (globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push([
     "output/0rv8_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js",
     [["output/0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_03ibyvsq4xsbk.js"],["[project]/turbopack/crates/turbopack-tests/tests/snapshot/debug-ids/browser/input/index.js [test] (ecmascript)"]]
@@ -2433,7 +2433,10 @@ let BACKEND;
             if (params == null) {
                 return;
             }
-            const [otherChunks, runtimeModuleIds] = params;
+            // Indexed access instead of destructuring, which needs array helpers
+            // when compiled for legacy targets.
+            const otherChunks = params[0];
+            const runtimeModuleIds = params[1];
             for (const otherChunkData of otherChunks){
                 const otherChunkPath = getChunkPath(otherChunkData);
                 const otherChunkUrl = getChunkRelativeUrl(otherChunkPath);
@@ -2737,5 +2740,5 @@ chunkListsToRegister.forEach(registerChunkList);
 })();
 
 
-//# debugId=17ba610c-d037-3c19-f8af-00399f6d6b2e
+//# debugId=f769f8e6-47c2-126b-3fb5-7ea927485470
 //# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js.map

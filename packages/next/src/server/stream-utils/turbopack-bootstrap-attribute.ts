@@ -70,8 +70,13 @@ function isPrefixAt(data: Uint8Array, offset: number, part: Uint8Array) {
 }
 
 function indexOfFrom(data: Uint8Array, part: Uint8Array, from: number) {
-  for (let i = from; i <= data.length - part.length; i++) {
+  const first = part[0]
+  const last = data.length - part.length
+  // Find candidates with the native search for the first byte, and only
+  // compare the rest of `part` there.
+  for (let i = data.indexOf(first, from); i !== -1 && i <= last; ) {
     if (startsWithAt(data, i, part)) return i
+    i = data.indexOf(first, i + 1)
   }
   return -1
 }
@@ -212,8 +217,9 @@ export function createTurbopackBootstrapAttributeRewriter(
       const match = matchTagAt(data, start)
       if (match === 'match') {
         done = true
-        // Emit the decorated tag in one chunk, so that later transforms that
-        // insert HTML between chunks can't split it.
+        // Emit the decorated tag in one chunk, together with what came before
+        // it, so that later transforms that insert HTML between chunks can't
+        // split it or insert before it.
         const insertAt = start + srcAttributeBytes.length
         const result = new Uint8Array(data.length + attribute.length)
         result.set(data.subarray(0, insertAt))
