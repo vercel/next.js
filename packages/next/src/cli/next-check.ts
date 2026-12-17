@@ -168,7 +168,9 @@ export async function nextCheck(
 ): Promise<void> {
   if (routes.length === 0) {
     return printAndExit(
-      `Pass the routes your change can affect, in one command, such as next check route /dashboard /settings. ${BUILD_REMINDER}`
+      `Pass the routes your change can affect, in one command, such as next check route /dashboard /settings. ${BUILD_REMINDER}`,
+      // 2 is a mistake in the command, 1 is errors found in the application.
+      2
     )
   }
   const projectDir = getProjectDir(directory)

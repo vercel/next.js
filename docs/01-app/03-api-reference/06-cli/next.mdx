@@ -235,7 +235,7 @@ Pass the routes a change can affect. For each route, the result shows:
 
 After the routes, the result lists the application's other routes, which were not checked, and what a check does not cover, such as interactions and layout. Each of those names the page of the bundled documentation that explains it.
 
-`next check` exits with a non-zero code when it finds an error.
+`next check` exits with `1` when it finds an error in the application, and with `2` when the command itself is wrong, such as an unknown option or an argument that is not a path.
 
 #### How long a check waits
 

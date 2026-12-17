@@ -557,16 +557,29 @@ describe('next check', () => {
       '/streaming',
       'app/blocking',
     ])
-    expect(source.code).toBe(1)
+    // A mistake in the command exits 2; errors in the application exit 1.
+    expect(source.code).toBe(2)
     expect(source.cliOutput).toContain(
       'app/blocking is not a path or the directory of the application.'
     )
 
     const typo = await next.runCommand(['check', 'route', 'streaming'])
-    expect(typo.code).toBe(1)
+    expect(typo.code).toBe(2)
     expect(typo.cliOutput).toContain(
       'streaming is not a path or the directory of the application. A path starts with a slash: next check route /streaming'
     )
+
+    const option = await next.runCommand([
+      'check',
+      'route',
+      '/streaming',
+      '--bogus',
+    ])
+    expect(option.code).toBe(2)
+
+    const help = await next.runCommand(['check', 'route', '--help'])
+    expect(help.code).toBe(0)
+    expect(help.cliOutput).toContain('next check route /dashboard')
   })
 
   it('reports validation separately for requests to the same path', async () => {

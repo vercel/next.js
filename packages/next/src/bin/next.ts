@@ -674,7 +674,8 @@ const check = program
       console.error(
         `next check ${args[0]} is not a command. To check paths, run next check route ${args.some((arg) => arg.startsWith('/')) ? args.join(' ') : '/dashboard'}`
       )
-      process.exit(1)
+      // 2 is a mistake in the command, 1 is errors found in the application.
+      process.exit(2)
     }
     check.help()
   })
@@ -726,13 +727,23 @@ checkOptions(
       console.error(
         `${unknown.join(', ')} ${unknown.length > 1 ? 'are not paths' : 'is not a path'} or the directory of the application. A path starts with a slash: next check route /${unknown[0].replace(/^\.?\/*/, '')}`
       )
-      process.exit(1)
+      process.exit(2)
     }
     return import('../cli/next-check.js').then((mod) =>
       mod.nextCheck(options, routes, directory)
     )
   })
   .usage('[paths...] [directory] [options]')
+  .addHelpText(
+    'after',
+    `
+Examples:
+  next check route /dashboard
+  next check route /dashboard "/search?q=shoes" --no-browser
+  next check route "/blog/[slug]" --json`
+  )
+  // An unknown option is a mistake in the command too.
+  .exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : 2))
 
 const nextVersion = process.env.__NEXT_VERSION || 'unknown'
 program
