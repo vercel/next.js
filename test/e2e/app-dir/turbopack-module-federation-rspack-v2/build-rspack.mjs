@@ -55,10 +55,18 @@ await new Promise((resolve, reject) => {
                   './component': './component.js',
                   './message': './message.js',
                   './versions': './versions.js',
+                  ...(worker
+                    ? {}
+                    : { './alias-message': './alias-message.js' }),
                 },
                 shared: worker
                   ? {}
                   : {
+                      'alias-share': {
+                        import: false,
+                        strictVersion: true,
+                        requiredVersion: '^2.0.0',
+                      },
                       'shared-value': {
                         singleton: true,
                         requiredVersion: '^1.0.0',

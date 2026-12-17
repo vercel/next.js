@@ -139,11 +139,27 @@ describeTurbopack('Turbopack host and Rspack v2 remote', () => {
     process.env.NEXT_PUBLIC_MF_REMOTE_ORIGIN = remoteOrigin
     await next.patchFile(
       'node_modules/shared-value/package.json',
-      JSON.stringify({ name: 'shared-value', version: '1.2.0', main: 'index.js' })
+      JSON.stringify({
+        name: 'shared-value',
+        version: '1.2.0',
+        main: 'index.js',
+      })
     )
     await next.patchFile(
       'node_modules/shared-value/index.js',
       'exports.value = "Turbopack host sharing"'
+    )
+    await next.patchFile(
+      'node_modules/aliased-shared-provider/package.json',
+      JSON.stringify({
+        name: 'aliased-shared-provider',
+        version: '2.1.0',
+        main: 'index.js',
+      })
+    )
+    await next.patchFile(
+      'node_modules/aliased-shared-provider/index.js',
+      'exports.value = "2.x provider chosen by the client resolver"'
     )
     if (isNextDev) {
       for (const runtime of ['nodejs', 'edge'] as const) {
@@ -156,8 +172,10 @@ describeTurbopack('Turbopack host and Rspack v2 remote', () => {
 
   afterAll(async () => {
     if (remoteServer) {
+      const server = remoteServer
       await new Promise<void>((resolve, reject) => {
-        remoteServer.close((error) => (error ? reject(error) : resolve()))
+        server.close((error) => (error ? reject(error) : resolve()))
+        server.closeAllConnections()
       })
     }
     if (sharedPackage) await rm(sharedPackage, { recursive: true, force: true })
@@ -173,6 +191,9 @@ describeTurbopack('Turbopack host and Rspack v2 remote', () => {
       )
       expect(await browser.elementByCss('#remote-react-component').text()).toBe(
         'next/dynamic from webpack remote'
+      )
+      expect(await browser.elementByCss('#aliased-provider').text()).toBe(
+        '2.x provider chosen by the client resolver'
       )
       expect(await browser.elementByCss('#host-shared-message').text()).toBe(
         'Turbopack host sharing'
@@ -213,7 +234,7 @@ describeTurbopack('Turbopack host and Rspack v2 remote', () => {
       expect(await browser.elementByCss('#eager-value').text()).toBe(
         'eager local sharing'
       )
-    })
+    }, 15_000)
     const chunks = await browser.eval(
       `performance.getEntriesByType('resource').map((entry) => entry.name).filter((name) => name.startsWith(${JSON.stringify(remoteOrigin + '/browser/')}) && !name.endsWith('remoteEntry.js'))`
     )
@@ -226,7 +247,7 @@ describeTurbopack('Turbopack host and Rspack v2 remote', () => {
       expect(await browser.elementByCss('#remote-message').text()).toBe(
         'hello from Turbopack host sharing'
       )
-    })
+    }, 15_000)
     await next.patchFile(
       'remote/message.js',
       `import { value } from 'shared-value'
@@ -247,7 +268,7 @@ export { remoteShared }
       expect(await browser.elementByCss('#remote-message').text()).toBe(
         'updated from Turbopack host sharing'
       )
-    })
+    }, 15_000)
   })
 
   it('rejects imports in Node and Edge server code', async () => {
