@@ -1,4 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
+import { NO_AGENT_ENV } from '../../development/app-dir/agent-rules-auto-generate/agent-rules.util'
 
 describe('agent build reminder', () => {
   const { next } = nextTestSetup({
@@ -14,17 +15,7 @@ describe('agent build reminder', () => {
   })
 
   it('says nothing when no agent runs the build', async () => {
-    const { cliOutput } = await next.build({
-      env: {
-        AI_AGENT: '',
-        CLAUDECODE: '',
-        CLAUDE_CODE: '',
-        CODEX_SANDBOX: '',
-        CODEX_CI: '',
-        CODEX_THREAD_ID: '',
-        CURSOR_AGENT: '',
-      },
-    })
+    const { cliOutput } = await next.build({ env: NO_AGENT_ENV })
     expect(cliOutput).not.toContain('A build is not needed to test each change')
   })
 })
