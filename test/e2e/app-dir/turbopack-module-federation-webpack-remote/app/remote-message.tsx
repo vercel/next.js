@@ -11,23 +11,65 @@ const RemoteComponent = dynamic(
 
 export function RemoteMessage() {
   const [message, setMessage] = useState('loading')
+  const [hostShared, setHostShared] = useState('loading')
+  const [shared, setShared] = useState('loading')
+  const [remoteShared, setRemoteShared] = useState('loading')
+  const [strictError, setStrictError] = useState('loading')
+  const [fallback, setFallback] = useState('loading')
+  const [defaultShared, setDefaultShared] = useState('loading')
   const [workerMessage, setWorkerMessage] = useState('loading')
   const [scriptCount, setScriptCount] = useState('loading')
+  const [providerVersions, setProviderVersions] = useState('loading')
 
   useEffect(() => {
-    const remoteEntry = `${process.env.NEXT_PUBLIC_MF_REMOTE_ORIGIN}/browser/remoteEntry.js`
-    // Insert the remote entry first. Federation should attach to this in-flight script rather
-    // than adding a duplicate tag.
-    if (
-      !Array.from(document.scripts).some((script) => script.src === remoteEntry)
-    ) {
-      const script = document.createElement('script')
-      script.src = remoteEntry
-      document.head.appendChild(script)
-    }
-    // @ts-expect-error -- provided by Module Federation at runtime
-    import('catalog/message').then((module) => {
-      setMessage(module.message ?? `missing export: ${JSON.stringify(module)}`)
+    async function load() {
+      const remoteEntry = `${process.env.NEXT_PUBLIC_MF_REMOTE_ORIGIN}/browser/remoteEntry.js`
+      // Insert the remote entry first. Federation should attach to this in-flight script rather
+      // than adding a duplicate tag.
+      if (
+        !Array.from(document.scripts).some(
+          (script) => script.src === remoteEntry
+        )
+      ) {
+        const script = document.createElement('script')
+        script.src = remoteEntry
+        document.head.appendChild(script)
+      }
+
+      // Exercise the shared keys before loading the message expose, without
+      // serializing independent dev lazy-compilation requests.
+      const [
+        fallbackModule,
+        defaultSharedModule,
+        hostSharedModule,
+        sharedModule,
+        strictMismatch,
+      ] = await Promise.all([
+        import('local-fallback'),
+        import('default-shared'),
+        // @ts-expect-error -- configured as a shared module at runtime
+        import('shared-value'),
+        // @ts-expect-error -- provided by the remote share scope at runtime
+        import('remote-shared'),
+        // @ts-expect-error -- configured to exercise a strict version mismatch
+        import('strict-remote-shared').then(
+          () => 'strict version unexpectedly accepted',
+          (error: Error) => error.message
+        ),
+      ])
+      setFallback(fallbackModule.value)
+      setDefaultShared(defaultSharedModule.value)
+      setHostShared(hostSharedModule.value)
+      setShared(sharedModule.value)
+      setStrictError(strictMismatch)
+      const [remote, versions] = await Promise.all([
+        // @ts-expect-error -- provided by Module Federation at runtime
+        import('catalog/message'),
+        import('catalog/versions'),
+      ])
+      setMessage(remote.message)
+      setRemoteShared(remote.remoteShared)
+      setProviderVersions(versions.getProviderVersions().join(';'))
       setScriptCount(
         String(
           Array.from(document.scripts).filter(
@@ -35,7 +77,8 @@ export function RemoteMessage() {
           ).length
         )
       )
-    })
+    }
+    load().catch((error) => setMessage(`error: ${error.stack ?? error}`))
 
     const worker = new Worker(
       new URL('./federation-worker.ts', import.meta.url),
@@ -52,8 +95,15 @@ export function RemoteMessage() {
     <>
       <p id="remote-message">{message}</p>
       <RemoteComponent />
+      <p id="host-shared-message">{hostShared}</p>
+      <p id="shared-message">{shared}</p>
+      <p id="remote-shared-message">{remoteShared}</p>
+      <p id="strict-error">{strictError}</p>
+      <p id="fallback-message">{fallback}</p>
+      <p id="default-shared-message">{defaultShared}</p>
       <p id="worker-message">{workerMessage}</p>
       <p id="remote-script-count">{scriptCount}</p>
+      <p id="provider-versions">{providerVersions}</p>
     </>
   )
 }
