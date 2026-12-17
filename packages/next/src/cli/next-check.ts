@@ -558,6 +558,7 @@ async function checkRoutes(
           r.skipped !== undefined ||
           (r.errors.length === 0 &&
             r.validation !== 'failed' &&
+            r.validation !== 'pending' &&
             r.status !== null &&
             r.status < 500)
       ),
@@ -662,6 +663,10 @@ async function checkInBrowser(
   let stopping = false
   const pages = pathnames.map((pathname) => {
     const profile = mkdtempSync(path.join(os.tmpdir(), 'next-check-'))
+    // The dev server may have other tabs open on the same path, such as the
+    // developer's own. A fragment never reaches the server and tells this
+    // page's reports from theirs.
+    const marker = `#next-check-${randomBytes(4).toString('hex')}`
     const child = spawn(
       browser,
       [
@@ -678,13 +683,12 @@ async function checkInBrowser(
         // which is why Playwright launches without it too. The only pages
         // loaded are the project's own, from its dev server.
         ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
-        new URL(pathname, devServerUrl).href,
+        new URL(pathname, devServerUrl).href.split('#')[0] + marker,
       ],
       { stdio: ['ignore', 'ignore', 'pipe'] }
     )
     const state = {
-      // A path can be given with a query: the page is still that path.
-      page: pathnameOf(pathname),
+      marker,
       profile,
       child,
       exited: new Promise((resolve) => {
@@ -754,12 +758,11 @@ async function checkInBrowser(
       const logSize = existsSync(logFile) ? statSync(logFile).size : 0
       for (const page of pages) {
         page.loaded ||=
-          state.loadedPages?.some((url) => pathnameOf(url) === page.page) ??
-          false
+          state.loadedPages?.some((url) => url.endsWith(page.marker)) ?? false
         // Still streaming: keep what was found so far, but it is not settled.
         const streaming = state.loadedPages !== undefined && !page.loaded
-        const session = (state.sessionErrors ?? []).filter(
-          (e) => pathnameOf(e.url) === page.page
+        const session = (state.sessionErrors ?? []).filter((e) =>
+          e.url.endsWith(page.marker)
         )
         const current = JSON.stringify(session) + logSize
         page.unchanged =
@@ -1203,6 +1206,7 @@ function printResult(result: CheckResult, command: string) {
     } else if (
       r.errors.length === 0 &&
       r.validation !== 'failed' &&
+      r.validation !== 'pending' &&
       r.status !== null &&
       r.status < 500
     ) {
@@ -1220,7 +1224,7 @@ function printResult(result: CheckResult, command: string) {
     }
     if (r.validation !== undefined) {
       console.log(
-        `    Cache Components validation: ${r.validation === 'pending' ? 'still running' : r.validation}`
+        `    Cache Components validation: ${r.validation === 'pending' ? 'still running, so this route is not checked yet. Run the check again' : r.validation}`
       )
     }
   }

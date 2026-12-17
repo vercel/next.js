@@ -680,10 +680,14 @@ program
   .action((args: string[], options: NextCheckOptions) => {
     // `next check /a /b ./app-dir`: an argument that is not a path of the app
     // is the directory of the application. An absolute directory starts with
-    // a slash too: it is the one that holds a project.
+    // a slash too: it is the one that holds a project. Not the one the command
+    // runs in, though: from `/app`, `next check /app` names the route.
+    const holdsCwd = (dir: string) =>
+      !path.relative(dir, process.cwd()).startsWith('..')
     const directory = args.find(
       (arg) =>
-        !arg.startsWith('/') || existsSync(path.join(arg, 'package.json'))
+        !arg.startsWith('/') ||
+        (existsSync(path.join(arg, 'package.json')) && !holdsCwd(arg))
     )
     const routes = args.filter(
       (arg) => arg !== directory && arg.startsWith('/')
