@@ -10,7 +10,7 @@ describe('agent build reminder', () => {
   it('tells an agent that a build is not needed to test each change', async () => {
     const { cliOutput } = await next.build({ env: { AI_AGENT: 'test' } })
     expect(cliOutput).toContain(
-      'A build is not needed to test each change: next check <route>'
+      'A build is not needed to test each change: next check route <path>'
     )
   })
 
