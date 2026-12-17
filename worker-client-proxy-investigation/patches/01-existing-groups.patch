@@ -1,0 +1,558 @@
+diff --git a/crates/next-api/src/app.rs b/crates/next-api/src/app.rs
+index 71d1edc63df..ef75c72d8bd 100644
+--- a/crates/next-api/src/app.rs
++++ b/crates/next-api/src/app.rs
+@@ -17,6 +17,7 @@ use next_core::{
+         AppEntry, AppPage, AppPath, get_app_client_references_chunks,
+         get_app_client_shared_chunk_group, get_app_page_entry, get_app_route_entry,
+         get_client_references_chunks_for_hmr, metadata::route::get_app_metadata_route_entry,
++        rsc_client_reference_proxy_chunks::RscProxyChunkGroups,
+     },
+     next_client::{
+         ClientContextType, get_client_module_options_context, get_client_resolve_options_context,
+@@ -3138,6 +3139,12 @@ struct AppEndpoint {
+     page: AppPage,
+ }
+ 
++#[turbo_tasks::value]
++struct AppEntryChunks {
++    chunks: ResolvedVc<OutputAssetsWithReferenced>,
++    rsc_proxy_chunk_groups: ResolvedVc<RscProxyChunkGroups>,
++}
++
+ #[turbo_tasks::value_impl]
+ impl AppEndpoint {
+     #[turbo_tasks::function]
+@@ -3603,7 +3610,7 @@ impl AppEndpoint {
+ 
+         let server_action_manifest_loader = server_action_manifest.loader;
+ 
+-        let app_entry_chunks = self
++        let app_entry_output = self
+             .app_entry_chunks(
+                 *client_references,
+                 *server_action_manifest_loader,
+@@ -3611,12 +3618,12 @@ impl AppEndpoint {
+                 process_client_assets,
+                 *module_graphs.full,
+             )
+-            .to_resolved()
+             .await?;
+-        let expanded_app_entry_chunks = app_entry_chunks.expand_all_assets();
+-        let all_app_entry_chunks = app_entry_chunks.all_assets().await?;
++        let app_entry_chunk_group = app_entry_output.chunks;
++        let expanded_app_entry_chunks = app_entry_chunk_group.expand_all_assets();
++        let all_app_entry_chunks = app_entry_chunk_group.all_assets().await?;
+         server_assets.extend(all_app_entry_chunks.iter().copied());
+-        let app_entry_chunk_group_ref = app_entry_chunks.await?;
++        let app_entry_chunk_group_ref = app_entry_chunk_group.await?;
+         let app_entry_chunks = app_entry_chunk_group_ref.assets;
+         let app_entry_chunks_ref = app_entry_chunks.await?;
+ 
+@@ -3688,6 +3695,7 @@ impl AppEndpoint {
+                     entry_name: app_entry.original_name.clone(),
+                     client_references,
+                     client_references_chunks,
++                    rsc_proxy_chunk_groups: app_entry_output.rsc_proxy_chunk_groups,
+                     hmr_chunk_list: page_hmr_chunk_list,
+                     client_chunking_context,
+                     ssr_chunking_context,
+@@ -3987,37 +3995,43 @@ impl AppEndpoint {
+         server_action_manifest_loader: ResolvedVc<Box<dyn EvaluatableAsset>>,
+         server_path: FileSystemPath,
+         process_client_assets: bool,
+-        module_graph: Vc<ModuleGraph>,
+-    ) -> Result<Vc<OutputAssetsWithReferenced>> {
++        module_graph: ResolvedVc<ModuleGraph>,
++    ) -> Result<Vc<AppEntryChunks>> {
+         let this = self.await?;
+         let project = this.app_project.project();
+         let app_entry = self.app_endpoint_entry().await?;
+         let runtime = app_entry.config.await?.runtime.unwrap_or_default();
+ 
+-        let chunking_context = project.runtime_chunking_context(process_client_assets, runtime);
++        let chunking_context = project
++            .runtime_chunking_context(process_client_assets, runtime)
++            .to_resolved()
++            .await?;
+ 
+-        Ok(match runtime {
++        let (chunks, preceding_chunk_group) = match runtime {
+             NextRuntime::Edge => {
+                 let chunk_group1 = chunking_context.chunk_group(
+                     server_action_manifest_loader.ident(),
+                     smallvec![ChunkGroupKey::Shared(ResolvedVc::upcast(
+                         server_action_manifest_loader,
+                     ))],
+-                    module_graph,
++                    *module_graph,
+                     AvailabilityInfo::root(),
+                 );
+ 
+                 let chunk_group2_assets = chunking_context.evaluated_chunk_group_assets(
+                     app_entry.rsc_entry.ident(),
+                     ChunkGroupKey::Entry(vec![app_entry.rsc_entry]),
+-                    module_graph,
++                    *module_graph,
+                     OutputAssets::empty(),
+                     chunk_group1.await?.availability_info,
+                 );
+ 
+-                chunk_group1
+-                    .output_assets_with_referenced()
+-                    .concatenate(chunk_group2_assets)
++                (
++                    chunk_group1
++                        .output_assets_with_referenced()
++                        .concatenate(chunk_group2_assets),
++                    chunk_group1.to_resolved().await?,
++                )
+             }
+             NextRuntime::NodeJs => {
+                 async {
+@@ -4085,7 +4099,7 @@ impl AppEndpoint {
+                                         .with_modifier(rcstr!("server-utils"))
+                                         .into_vc(),
+                                         smallvec![group],
+-                                        module_graph,
++                                        *module_graph,
+                                         AvailabilityInfo::root(),
+                                     )
+                                     .to_resolved()
+@@ -4120,7 +4134,7 @@ impl AppEndpoint {
+                                 smallvec![ChunkGroupKey::Shared(ResolvedVc::upcast(
+                                     server_component
+                                 ))],
+-                                module_graph,
++                                *module_graph,
+                                 current_chunk_group.await?.availability_info,
+                             );
+ 
+@@ -4141,7 +4155,7 @@ impl AppEndpoint {
+                             smallvec![ChunkGroupKey::Shared(ResolvedVc::upcast(
+                                 server_action_manifest_loader,
+                             ))],
+-                            module_graph,
++                            *module_graph,
+                             current_chunk_group.await?.availability_info,
+                         );
+ 
+@@ -4156,7 +4170,7 @@ impl AppEndpoint {
+                     let current_availability_info = chunk_group.availability_info;
+                     let current_chunks = chunk_group.assets;
+ 
+-                    anyhow::Ok(
++                    anyhow::Ok((
+                         OutputAssetsWithReferenced {
+                             assets: ResolvedVc::cell(vec![
+                                 chunking_context
+@@ -4166,7 +4180,7 @@ impl AppEndpoint {
+                                             original_name = app_entry.original_name
+                                         ))?,
+                                         entry_chunk_group,
+-                                        module_graph,
++                                        *module_graph,
+                                         *current_chunks,
+                                         current_referenced_assets,
+                                         current_availability_info,
+@@ -4178,12 +4192,24 @@ impl AppEndpoint {
+                             references: ResolvedVc::cell(vec![]),
+                         }
+                         .cell(),
+-                    )
++                        current_chunk_group,
++                    ))
+                 }
+                 .instrument(tracing::trace_span!("server node entrypoint"))
+                 .await?
+             }
+-        })
++        };
++        Ok(AppEntryChunks {
++            chunks: chunks.to_resolved().await?,
++            rsc_proxy_chunk_groups: RscProxyChunkGroups {
++                entry: app_entry.rsc_entry,
++                preceding_chunk_group,
++                module_graph,
++                chunking_context,
++            }
++            .resolved_cell(),
++        }
++        .cell())
+     }
+ 
+     #[turbo_tasks::function]
+diff --git a/crates/next-core/src/next_app/mod.rs b/crates/next-core/src/next_app/mod.rs
+index 278c5ca0b12..6dc0e861a2e 100644
+--- a/crates/next-core/src/next_app/mod.rs
++++ b/crates/next-core/src/next_app/mod.rs
+@@ -4,6 +4,7 @@ pub mod app_entry;
+ pub mod app_page_entry;
+ pub mod app_route_entry;
+ pub mod metadata;
++pub mod rsc_client_reference_proxy_chunks;
+ 
+ use std::{
+     cmp::Ordering,
+diff --git a/crates/next-core/src/next_manifests/client_reference_manifest.rs b/crates/next-core/src/next_manifests/client_reference_manifest.rs
+index 49204f32c77..9cf73c49db5 100644
+--- a/crates/next-core/src/next_manifests/client_reference_manifest.rs
++++ b/crates/next-core/src/next_manifests/client_reference_manifest.rs
+@@ -25,7 +25,12 @@ use turbopack_ecmascript::utils::StringifyJs;
+ 
+ use crate::{
+     mode::NextMode,
+-    next_app::ClientReferencesChunks,
++    next_app::{
++        ClientReferencesChunks,
++        rsc_client_reference_proxy_chunks::{
++            RscProxyChunkGroups, get_rsc_client_reference_proxy_chunks,
++        },
++    },
+     next_client_reference::{
+         ClientReferenceGraphResult, ClientReferenceType, EcmascriptClientReferenceModule,
+     },
+@@ -205,6 +210,8 @@ pub struct ClientReferenceManifest {
+     pub entry_name: RcStr,
+     pub client_references: ResolvedVc<ClientReferenceGraphResult>,
+     pub client_references_chunks: ResolvedVc<ClientReferencesChunks>,
++    /// Existing RSC chunk groups used to load proxies in another isolate.
++    pub rsc_proxy_chunk_groups: ResolvedVc<RscProxyChunkGroups>,
+     /// In development, the page's HMR chunk list register chunk(s). They are appended to the
+     /// chunks of every client component (`clientModules[].chunks`), so when a client-side
+     /// navigation loads the page's client components, it also loads the chunk list and
+@@ -267,6 +274,7 @@ async fn build_manifest(
+         entry_name,
+         client_references,
+         client_references_chunks,
++        rsc_proxy_chunk_groups,
+         hmr_chunk_list,
+         client_chunking_context,
+         ssr_chunking_context,
+@@ -547,12 +555,24 @@ async fn build_manifest(
+                     },
+                 );
+ 
++                let rsc_proxy_chunks = get_rsc_client_reference_proxy_chunks(
++                    *client_reference_module,
++                    **rsc_proxy_chunk_groups,
++                )
++                .await?;
++                references.extend(rsc_proxy_chunks.iter());
++                let rsc_proxy_chunks_paths =
++                    cached_chunk_paths(&mut ssr_chunk_path_cache, rsc_proxy_chunks.iter().copied())
++                        .await?
++                        .filter_map(|(_, path)| node_root_ref.get_path_to(&path).map(RcStr::from))
++                        .collect::<Vec<_>>();
++
+                 let mut rsc_manifest_node = ManifestNode::default();
+                 rsc_manifest_node.module_exports.insert(
+                     rcstr!("*"),
+                     ManifestNodeEntry {
+                         id: rsc_chunk_item_id.into(),
+-                        chunks: chunk_tables.chunk_paths([]),
++                        chunks: chunk_tables.chunk_paths(rsc_proxy_chunks_paths),
+                         r#async: rsc_is_async,
+                     },
+                 );
+diff --git a/turbopack/crates/turbopack-core/src/module_graph/chunk_group_info.rs b/turbopack/crates/turbopack-core/src/module_graph/chunk_group_info.rs
+index 9890ff8d1f8..7053bf9666f 100644
+--- a/turbopack/crates/turbopack-core/src/module_graph/chunk_group_info.rs
++++ b/turbopack/crates/turbopack-core/src/module_graph/chunk_group_info.rs
+@@ -25,6 +25,12 @@ use crate::{
+ #[turbo_tasks::value(transparent, cell = "keyed")]
+ pub struct ModuleToChunkGroups(FxHashMap<ResolvedVc<Box<dyn Module>>, Bitset>);
+ 
++/// For each shared chunk group, the chunk groups with a shared reference into it. Chunking
++/// traverses these references synchronously, so a parent can include the shared group's modules
++/// without adding that group to its returned availability. Keyed by chunk-group index.
++#[turbo_tasks::value(transparent, cell = "keyed")]
++pub struct SharedChunkGroupParents(FxHashMap<u32, Bitset>);
++
+ /// See [`ChunkGroupInfo::chunk_group_ident_hashes`].
+ #[turbo_tasks::value(transparent)]
+ pub struct ChunkGroupIdentHashes(#[bincode(fixint)] Vec<u64>);
+@@ -250,6 +256,7 @@ pub fn chunk_group_at(chunk_groups: &[ChunkGroup], index: usize) -> Result<&Chun
+ #[turbo_tasks::value]
+ pub struct ChunkGroupInfo {
+     pub module_chunk_groups: ResolvedVc<ModuleToChunkGroups>,
++    pub shared_chunk_group_parents: ResolvedVc<SharedChunkGroupParents>,
+     /// For each async module, the chunk groups that contain its async loader.
+     pub async_loader_chunk_groups: ResolvedVc<ModuleToChunkGroups>,
+     /// For each async module, the parts of an availability that chunking its async chunk group
+@@ -301,6 +308,11 @@ impl ChunkGroupInfo {
+         *self.module_chunk_groups
+     }
+ 
++    #[turbo_tasks::function]
++    pub fn shared_chunk_group_parents(&self) -> Vc<SharedChunkGroupParents> {
++        *self.shared_chunk_group_parents
++    }
++
+     /// The modules grouped by the chunk groups that contain them, with the identity of each group
+     /// of modules. Computed once per graph, so that identifying the modules of an availability
+     /// only needs to visit each distinct set of chunk groups, not each module.
+@@ -1338,12 +1350,17 @@ pub async fn compute_chunk_group_info(
+             }
+         }
+ 
++        let shared_chunk_group_parents = compute_shared_chunk_group_parents(
++            &chunk_groups_map,
++            &module_chunk_groups,
++            &shared_references,
++        )?;
+         let async_loader_relevant_chunk_groups = compute_async_loader_relevant_chunk_groups(
+             &chunk_groups_map,
+             &module_chunk_groups,
+             &async_loader_chunk_groups,
+             &async_references,
+-            &shared_references,
++            &shared_chunk_group_parents,
+             collected_modules,
+         )?;
+ 
+@@ -1355,6 +1372,7 @@ pub async fn compute_chunk_group_info(
+ 
+         Ok(ChunkGroupInfo {
+             module_chunk_groups: ResolvedVc::cell(module_chunk_groups),
++            shared_chunk_group_parents: ResolvedVc::cell(shared_chunk_group_parents),
+             async_loader_chunk_groups: ResolvedVc::cell(async_loader_chunk_groups),
+             async_loader_relevant_chunk_groups: ResolvedVc::cell(
+                 async_loader_relevant_chunk_groups,
+@@ -1418,6 +1436,34 @@ type SharedReference = (
+     Option<RcStr>,
+ );
+ 
++fn compute_shared_chunk_group_parents(
++    chunk_groups_map: &FxIndexMap<ChunkGroupKey, FxIndexSet<ResolvedVc<Box<dyn Module>>>>,
++    module_chunk_groups: &FxHashMap<ResolvedVc<Box<dyn Module>>, Bitset>,
++    shared_references: &FxHashSet<SharedReference>,
++) -> Result<FxHashMap<u32, Bitset>> {
++    let mut parents = FxHashMap::<u32, Bitset>::default();
++    for (parent, child, merge_tag) in shared_references {
++        for group in module_chunk_groups
++            .get(parent)
++            .context("Module chunk group not found for shared reference")?
++            .iter()
++        {
++            let key = match merge_tag {
++                None => ChunkGroupKey::Shared(*child),
++                Some(merge_tag) => ChunkGroupKey::SharedMerged {
++                    parent: ChunkGroupId(group),
++                    merge_tag: merge_tag.clone(),
++                },
++            };
++            let target = chunk_groups_map
++                .get_index_of(&key)
++                .context("Shared chunk group not found")?;
++            parents.entry(target as u32).or_default().insert(group);
++        }
++    }
++    Ok(parents)
++}
++
+ /// Computes [`AsyncLoaderRelevantChunkGroups`] for every async chunk group whose chunking is fully
+ /// known (see the opaque chunk groups below; the others get no entry and keep their availability).
+ ///
+@@ -1457,7 +1503,7 @@ fn compute_async_loader_relevant_chunk_groups<'a>(
+     module_chunk_groups: &'a FxHashMap<ResolvedVc<Box<dyn Module>>, Bitset>,
+     async_loader_chunk_groups: &'a FxHashMap<ResolvedVc<Box<dyn Module>>, Bitset>,
+     async_references: &FxHashSet<AsyncReference>,
+-    shared_references: &FxHashSet<SharedReference>,
++    shared_chunk_group_parents: &FxHashMap<u32, Bitset>,
+     collected_modules: &ReadRef<CollectedModules>,
+ ) -> Result<FxHashMap<ResolvedVc<Box<dyn Module>>, AsyncLoaderRelevantChunkGroups>> {
+     let _span = tracing::info_span!("compute async loader relevant chunk groups").entered();
+@@ -1523,16 +1569,8 @@ fn compute_async_loader_relevant_chunk_groups<'a>(
+         }
+     }
+ 
+-    for (parent, child, merge_tag) in shared_references {
+-        for group in outside_activatable(groups_of(parent)?) {
+-            let key = match merge_tag {
+-                None => ChunkGroupKey::Shared(*child),
+-                Some(merge_tag) => ChunkGroupKey::SharedMerged {
+-                    parent: ChunkGroupId(group),
+-                    merge_tag: merge_tag.clone(),
+-                },
+-            };
+-            let target = index_of(&key).context("Shared chunk group not found")?;
++    for (&target, parents) in shared_chunk_group_parents {
++        for group in parents.iter().filter(|group| !activatable.contains(*group)) {
+             graph.add_edge(group, target, ());
+         }
+     }
+diff --git a/crates/next-core/src/next_app/rsc_client_reference_proxy_chunks.rs b/crates/next-core/src/next_app/rsc_client_reference_proxy_chunks.rs
+new file mode 100644
+index 00000000000..bd8df76289f
+--- /dev/null
++++ b/crates/next-core/src/next_app/rsc_client_reference_proxy_chunks.rs
+@@ -0,0 +1,168 @@
++use std::collections::VecDeque;
++
++use anyhow::{Context, Result};
++use rustc_hash::FxHashSet;
++use smallvec::smallvec;
++use turbo_tasks::{FxIndexSet, ResolvedVc, Vc, turbobail};
++use turbopack_core::{
++    chunk::{ChunkGroupResult, ChunkableModule, ChunkingContext},
++    module::Module,
++    module_graph::{
++        ModuleGraph,
++        chunk_group_info::{ChunkGroup, ChunkGroupKey},
++    },
++    output::OutputAssets,
++};
++use turbopack_ecmascript::async_chunk::module::AsyncLoaderModule;
++
++use crate::next_client_reference::EcmascriptClientReferenceModule;
++
++/// The existing server entry's chunks and loader availability. Proxy manifest entries reuse
++/// these results and only resolve additional async groups on the path to the requested proxy.
++#[turbo_tasks::value(shared)]
++pub struct RscProxyChunkGroups {
++    pub entry: ResolvedVc<Box<dyn Module>>,
++    pub preceding_chunk_group: ResolvedVc<ChunkGroupResult>,
++    pub module_graph: ResolvedVc<ModuleGraph>,
++    pub chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
++}
++
++#[turbo_tasks::value_impl]
++impl RscProxyChunkGroups {
++    /// Request the entry's module chunks with the same inputs as its output wrapper. This
++    /// reuses the chunking tasks, without including bootstrap code or walking output assets.
++    /// Only manifest consumers request this result.
++    #[turbo_tasks::function]
++    async fn entry_chunk_group(&self) -> Result<Vc<ChunkGroupResult>> {
++        let entry_chunks = self.chunking_context.chunk_group(
++            self.entry.ident(),
++            smallvec![ChunkGroupKey::Entry(vec![self.entry])],
++            *self.module_graph,
++            self.preceding_chunk_group.await?.availability_info,
++        );
++        Ok(self.preceding_chunk_group.concatenate(entry_chunks))
++    }
++}
++
++/// A Flight consumer in another isolate has not executed the imports that reached this proxy.
++/// Include the entry chunks and the async groups on one path to it, with the availability used
++/// by their actual loaders. This also supplies dependencies omitted from the async chunks.
++#[turbo_tasks::function]
++pub async fn get_rsc_client_reference_proxy_chunks(
++    proxy: ResolvedVc<EcmascriptClientReferenceModule>,
++    proxy_chunk_groups: ResolvedVc<RscProxyChunkGroups>,
++) -> Result<Vc<OutputAssets>> {
++    let groups = proxy_chunk_groups.await?;
++    let mut chunk_group = proxy_chunk_groups.entry_chunk_group().to_resolved().await?;
++    // Without async splitting (e.g. Edge), the entry already includes modules behind import().
++    if groups
++        .chunking_context
++        .chunk_loading()
++        .await?
++        .can_split_async()
++    {
++        let path = proxy_async_path(ResolvedVc::upcast(proxy), chunk_group, &groups).await?;
++        for module in path {
++            chunk_group = rsc_proxy_async_chunk_group(
++                *module,
++                *chunk_group,
++                *groups.module_graph,
++                *groups.chunking_context,
++            )
++            .to_resolved()
++            .await?;
++        }
++    }
++
++    let chunks = chunk_group.await?.assets.await?;
++    let chunks = chunks.iter().copied().collect::<FxIndexSet<_>>();
++    Ok(Vc::cell(chunks.into_iter().collect()))
++}
++
++/// Search backwards through shared groups and async loaders until reaching the entry's chunks.
++/// Shared references are synchronous: their modules can be inlined into their parent's chunks
++/// even though their own group isn't in the returned availability. Keyed reads avoid visiting
++/// unrelated modules or outputs. Isolated references are not followed.
++async fn proxy_async_path(
++    proxy: ResolvedVc<Box<dyn Module>>,
++    entry_chunk_group: ResolvedVc<ChunkGroupResult>,
++    groups: &RscProxyChunkGroups,
++) -> Result<Vec<ResolvedVc<Box<dyn ChunkableModule>>>> {
++    let info = groups.module_graph.chunk_group_info();
++    let entry = entry_chunk_group.await?;
++    let available = entry
++        .availability_info
++        .available_chunk_groups()
++        .context("Server entry has no available chunk groups")?
++        .await?;
++    let available = available.chunk_groups(groups.module_graph)?;
++    let mut pending = VecDeque::new();
++    if let Some(indices) = info.module_chunk_groups().get(&proxy).await? {
++        pending.extend(indices.iter().map(|index| (index, vec![])));
++    }
++    let mut visited = FxHashSet::default();
++    while let Some((index, mut path)) = pending.pop_front() {
++        if !visited.insert(index) {
++            continue;
++        }
++        if available.contains(index) {
++            path.reverse();
++            return Ok(path);
++        }
++        let group = info
++            .chunk_groups()
++            .get(&(index as usize))
++            .await?
++            .context("Client reference proxy's chunk group is missing")?;
++        match *group {
++            ChunkGroup::Async(module) => {
++                let chunkable = ResolvedVc::try_downcast::<Box<dyn ChunkableModule>>(module)
++                    .context("Async ancestor of a client reference proxy is not chunkable")?;
++                path.push(chunkable);
++                if entry
++                    .find_async_loader_availability_info(chunkable)
++                    .await?
++                    .is_some()
++                {
++                    path.reverse();
++                    return Ok(path);
++                }
++                if let Some(loaders) = info.async_loader_chunk_groups().get(&module).await? {
++                    pending.extend(loaders.iter().map(|index| (index, path.clone())));
++                }
++            }
++            ChunkGroup::Shared(_) | ChunkGroup::SharedMerged { .. } => {
++                if let Some(parents) = info.shared_chunk_group_parents().get(&index).await? {
++                    pending.extend(parents.iter().map(|index| (index, path.clone())));
++                }
++            }
++            _ => {}
++        }
++    }
++    turbobail!(
++        "No path from the server entry to the chunk groups of client reference proxy {}",
++        proxy.ident()
++    )
++}
++
++/// Cache each step independently so proxies reached through the same imports share the result.
++#[turbo_tasks::function]
++async fn rsc_proxy_async_chunk_group(
++    module: ResolvedVc<Box<dyn ChunkableModule>>,
++    parent: ResolvedVc<ChunkGroupResult>,
++    module_graph: ResolvedVc<ModuleGraph>,
++    chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
++) -> Result<Vc<ChunkGroupResult>> {
++    let availability = parent
++        .await?
++        .find_async_loader_availability_info(module)
++        .await?
++        .context("No recorded async loader for the client reference proxy's import path")?;
++    let group = AsyncLoaderModule::new(*module, *chunking_context, availability)
++        .chunk_group_result(*module_graph)
++        .await?;
++    Ok(match *group {
++        Some(group) => parent.concatenate(*group),
++        None => *parent,
++    })
++}
