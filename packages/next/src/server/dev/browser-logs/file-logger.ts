@@ -6,6 +6,7 @@ export interface LogEntry {
   source: 'Server' | 'Browser'
   level: string
   message: string
+  checkId?: string
 }
 
 // Logging server and browser logs to a file
@@ -59,8 +60,7 @@ export class FileLogger {
   }
 
   private formatLogEntry(entry: LogEntry): string {
-    const { timestamp, source, level, message } = entry
-    return JSON.stringify({ timestamp, source, level, message }) + '\n'
+    return JSON.stringify(entry) + '\n'
   }
 
   private scheduleFlush(): void {
@@ -117,7 +117,12 @@ export class FileLogger {
     this.scheduleFlush()
   }
 
-  log(source: 'Server' | 'Browser', level: string, message: string): void {
+  log(
+    source: 'Server' | 'Browser',
+    level: string,
+    message: string,
+    checkId?: string
+  ): void {
     // Don't log anything if mcpServer is disabled
     if (!this.isEnabled()) {
       return
@@ -128,6 +133,8 @@ export class FileLogger {
       source,
       level,
       message,
+      ...(typeof checkId === 'string' &&
+        /^[0-9a-f]{8}$/.test(checkId) && { checkId }),
     }
 
     const formattedEntry = this.formatLogEntry(logEntry)
@@ -138,8 +145,8 @@ export class FileLogger {
     this.log('Server', level, message)
   }
 
-  logBrowser(level: string, message: string): void {
-    this.log('Browser', level, message)
+  logBrowser(level: string, message: string, checkId?: string): void {
+    this.log('Browser', level, message, checkId)
   }
 
   // Force flush all queued logs immediately

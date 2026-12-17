@@ -626,6 +626,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
             case 'browser-logs': {
               await receiveBrowserLogsWebpack({
                 entries: payload.entries,
+                checkId: payload.checkId,
                 router: payload.router,
                 sourceType: payload.sourceType,
                 clientStats: () => this.clientStats,

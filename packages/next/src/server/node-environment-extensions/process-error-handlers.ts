@@ -27,7 +27,13 @@ function unhandledRejectionListener(reason: unknown) {
     // Required lazily: this module loads before AsyncLocalStorage is set up.
     const { workAsyncStorage } =
       require('../app-render/work-async-storage.external') as typeof import('../app-render/work-async-storage.external')
-    recordServerRuntimeError(reason, workAsyncStorage.getStore()?.route ?? null)
+    const store = workAsyncStorage.getStore()
+    recordServerRuntimeError(
+      reason,
+      store?.route ?? null,
+      null,
+      store?.requestId
+    )
   }
 }
 

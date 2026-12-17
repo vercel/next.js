@@ -320,6 +320,23 @@ describe('next check', () => {
     expect(result.cliOutput).toContain('The app has no page at this path.')
   })
 
+  it('keeps warnings separate for two queries on the same page', async () => {
+    const result = await next.runCommand(
+      [
+        'check',
+        '/console-warning?label=first',
+        '/console-warning?label=second',
+        '--json',
+      ],
+      { env: { CHROME_PATH: require('playwright').chromium.executablePath() } }
+    )
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout).routes).toMatchObject([
+      { warnings: [expect.stringContaining('first')] },
+      { warnings: [expect.stringContaining('second')] },
+    ])
+  })
+
   it('loads several routes in the browser at the same time', async () => {
     const result = await next.runCommand(
       ['check', '/client-error', '/hydration', '/streaming', '--json'],

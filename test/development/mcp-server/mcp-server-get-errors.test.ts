@@ -6,7 +6,11 @@ import { chromium, firefox, webkit } from 'playwright'
 import type { Browser } from 'playwright'
 import WebSocket from 'ws'
 
-async function callGetErrorsAt(url: string, id: string) {
+async function callGetErrorsAt(
+  url: string,
+  id: string,
+  args: Record<string, unknown> = {}
+) {
   const response = await fetch(`${url}/_next/mcp`, {
     method: 'POST',
     headers: {
@@ -17,7 +21,7 @@ async function callGetErrorsAt(url: string, id: string) {
       jsonrpc: '2.0',
       id,
       method: 'tools/call',
-      params: { name: 'get_errors', arguments: {} },
+      params: { name: 'get_errors', arguments: args },
     }),
   })
 
@@ -199,6 +203,31 @@ describe('mcp-server get_errors tool without a browser session', () => {
           })
         )
       }, 20_000)
+    } finally {
+      socket.terminate()
+    }
+  })
+
+  it('can read server errors and validation without querying connected tabs', async () => {
+    const socket = await connectToHmr(next.url)
+    const requests: string[] = []
+    try {
+      socket.on('message', (message, isBinary) => {
+        if (!isBinary) requests.push(JSON.parse(message.toString()).type)
+      })
+      const server = JSON.parse(
+        await callGetErrorsAt(next.url, 'server', { scope: 'server' })
+      )
+      expect(server.browserConnected).toBe(true)
+      expect(server.sessionErrors).toEqual([])
+      const progress = JSON.parse(
+        await callGetErrorsAt(next.url, 'progress', {
+          scope: 'validation',
+          validationRequestIds: ['abcdef01'],
+        })
+      )
+      expect(progress).toEqual({ validation: {} })
+      expect(requests).not.toContain('requestCurrentErrorState')
     } finally {
       socket.terminate()
     }
