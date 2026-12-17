@@ -453,49 +453,6 @@ jobs:
           # Keep in sync with the next.js repo's root package.json
           version: 0.42.0
 
-  devlow-bench:
-    name: Run devlow benchmarks
-    needs: ['optimize-ci', 'changes', 'build-next', 'build-native']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && github.event_name != 'pull_request' }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        mode:
-          - '-F turbopack=false'
-          - '-F turbopack=true'
-        selector:
-          - '--scenario=heavy-npm-deps-dev -F page=homepage'
-          - '--scenario=heavy-npm-deps-build -F page=homepage'
-          - '--scenario=heavy-npm-deps-build-turbo-cache-enabled -F page=homepage'
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      afterBuild: |
-        ./node_modules/.bin/devlow-bench ./scripts/devlow-bench.mjs \
-          --datadog=ubuntu-latest-16-core-arm-oss \
-          ${{ matrix.mode }} \
-          ${{ matrix.selector }}
-      stepName: 'devlow-bench-${{ matrix.mode }}-${{ matrix.selector }}'
-    secrets: inherit
-
-  test-devlow:
-    name: test devlow package
-    needs: ['optimize-ci', 'changes']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      skipNativeBuild: 'yes'
-      stepName: 'test-devlow'
-      afterBuild: |
-        pnpm run --filter=devlow-bench test
-    secrets: inherit
-
   test-turbopack-dev:
     name: test turbopack dev
     needs:

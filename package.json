@@ -176,7 +176,6 @@
     "@typescript-eslint/parser": "8.46.0",
     "@vercel/agent-eval": "2.2.1",
     "@vercel/blob": "2.3.2",
-    "@vercel/devlow-bench": "workspace:*",
     "@vercel/kv": "3.0.0",
     "@vercel/og": "1.0.1",
     "@vercel/sandbox": "1.8.0",
