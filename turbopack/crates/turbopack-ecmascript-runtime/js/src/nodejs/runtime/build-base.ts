@@ -102,8 +102,3 @@ function getOrInstantiateRuntimeModule(
     instantiateRuntimeModule(chunkPath, moduleId)
   )
 }
-
-module.exports = (sourcePath: ChunkPath) => ({
-  m: (id: ModuleId) => getOrInstantiateRuntimeModule(sourcePath, id),
-  c: (chunkData: ChunkData) => loadRuntimeChunk(sourcePath, chunkData),
-})
