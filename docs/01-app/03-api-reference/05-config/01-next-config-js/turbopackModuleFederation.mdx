@@ -168,6 +168,8 @@ module.exports = {
 
 Shared entries support `eager`, `import`, `packageName`, `requiredVersion`, `shareKey`, `shareScope`, `singleton`, `strictVersion`, and `version`. Before choosing a provider, Turbopack initializes every configured remote in the entry's share scope so a compatible higher remote version can win over the host fallback.
 
+When `version` is omitted, Next.js infers the provider version from the installed package when available. Supply a string to override it, or set `version: false` to skip inference and register the provider as `"0"`. This does not change the consumer's `requiredVersion`.
+
 When `requiredVersion` is omitted, Next.js looks for the package in the project's `optionalDependencies`, `dependencies`, `peerDependencies`, and `devDependencies`, in that order. Set `requiredVersion: false` to disable the range constraint. Set `import: false` to require another container to provide the module.
 
 A key ending in `/` shares package subpaths. For example, `'design-system/'` also matches `design-system/button`.
