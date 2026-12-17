@@ -1,6 +1,8 @@
 //! The on-disk [`DiskFileSystem`] implementation and its supporting helpers.
 
 use std::{
+    any::Any,
+    collections::hash_map::Entry,
     env,
     ffi::OsString,
     fmt::{self, Debug, Formatter},
@@ -19,7 +21,7 @@ use bincode::{Decode, Encode};
 use futures::FutureExt;
 #[cfg(windows)]
 use omnipath::WinPathExt;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use tokio::{
     runtime::Handle,
     sync::{RwLock, RwLockReadGuard},
@@ -27,9 +29,10 @@ use tokio::{
 use tracing::Instrument;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    CapturedEffect, Completion, Effect, EffectExt, EffectStateStorage, InvalidationReason,
-    Invalidator, NonLocalValue, OperationVc, ReadRef, ResolvedVc, TurboTasksApi, ValueToString, Vc,
-    debug::ValueDebugFormat, turbo_tasks_weak, turbobail,
+    CapturedEffect, Completion, Effect, EffectBatchValidator, EffectError, EffectExt,
+    EffectStateStorage, InvalidationReason, Invalidator, NonLocalValue, OperationVc, ReadRef,
+    ResolvedVc, TurboTasksApi, ValueToString, Vc, debug::ValueDebugFormat, turbo_tasks_weak,
+    turbobail,
 };
 use turbo_tasks_hash::{hash_xxh3_hash64, hash_xxh3_hash128};
 use turbo_unix_path::{normalize_path, sys_to_unix, unix_to_sys};
@@ -42,6 +45,7 @@ use crate::{
     FileSystemPathOption, LinkContent, LinkTarget, Mtime, PersistedFileContent,
     RawDirectoryContent, RawDirectoryEntry, WriteLinkContent, WriteLinkTargetType,
     canonicalized_path_cache::CanonicalizedPathWalkCache,
+    casing::{Casing, EntryKind, fold_case},
     completion_with_timestamps::system_time_to_nanos,
     created_dirs::CreatedDirs,
     invalidation::Write,
@@ -325,12 +329,16 @@ pub(crate) struct DiskFileSystemInner {
     pub(crate) tokio_handle: Handle,
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     #[bincode(skip)]
-    effect_state_storage: EffectStateStorage,
+    pub(crate) effect_state_storage: EffectStateStorage,
     /// Directories created by write effects of this filesystem in the current session. Writes into
     /// them skip comparing with the existing file, see [`CreatedDirs`].
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     #[bincode(skip)]
-    created_dirs: CreatedDirs,
+    pub(crate) created_dirs: CreatedDirs,
+    /// Keeps the spelling of written paths exact, see [`Casing`].
+    #[turbo_tasks(debug_ignore, unsafe_ignore)]
+    #[bincode(skip)]
+    pub(crate) casing: Casing,
     map: OperationVc<DiskFileSystemMap>,
 }
 
@@ -408,6 +416,7 @@ impl DiskFileSystemInner {
     pub(crate) fn invalidate(&self) {
         let _span = tracing::info_span!("invalidate filesystem", name = &*self.root).entered();
         self.created_dirs.clear();
+        self.casing.clear();
         let Some(turbo_tasks) = self.turbo_tasks.upgrade() else {
             return;
         };
@@ -433,6 +442,7 @@ impl DiskFileSystemInner {
     ) {
         let _span = tracing::info_span!("invalidate filesystem", name = &*self.root).entered();
         self.created_dirs.clear();
+        self.casing.clear();
         let Some(turbo_tasks) = self.turbo_tasks.upgrade() else {
             return;
         };
@@ -969,6 +979,7 @@ impl DiskFileSystem {
                 tokio_handle: Handle::current(),
                 effect_state_storage: EffectStateStorage::default(),
                 created_dirs: CreatedDirs::default(),
+                casing: Casing::default(),
                 map,
             }),
         };
@@ -1009,10 +1020,27 @@ impl CapturedEffect for CapturedWriteLinkEffect {
             .content
             .as_ref()
             .map(|content| async || self.apply_inner(content).await.map_err(AnyhowWrapper::from));
+        let key = self.key();
+        // When the effect state shows that the write is skipped, there is nothing to check.
+        let check = || {
+            self.content.is_some()
+                && !self
+                    .inner
+                    .effect_state_storage
+                    .matches_applied(&key, self.content_hash)
+        };
         self.inner
-            .effect_state_storage
-            .run_apply::<AnyhowWrapper, _, _>(self.key(), self.content_hash, body)
+            .casing
+            .apply_write(&self.inner, &self.full_path, EntryKind::Link, check, || {
+                self.inner
+                    .effect_state_storage
+                    .run_apply::<AnyhowWrapper, _, _>(key.clone(), self.content_hash, body)
+            })
             .await
+    }
+
+    fn batch_validator(&self) -> Option<Arc<dyn EffectBatchValidator>> {
+        Some(self.inner.clone())
     }
 }
 
@@ -1023,6 +1051,12 @@ impl CapturedWriteLinkEffect {
     ) -> anyhow::Result<()> {
         let full_path = self.full_path.clone();
 
+        #[cfg(test)]
+        self.inner
+            .casing
+            .test_hooks
+            .pause_at_write(&full_path)
+            .await;
         let _lock = self.inner.lock_path(full_path.clone()).await;
 
         let (target, target_type) = target;
@@ -1142,13 +1176,16 @@ impl CapturedWriteLinkEffect {
                 // path, or a file at the path of a parent directory: remove it and try once more.
                 Err(_)
                     if !removed_conflicting_entry
-                        && remove_conflicting_entry(self.inner.root_path(), &full_path).is_ok() =>
+                        && remove_conflicting_entry_of(&self.inner, &full_path).is_ok() =>
                 {
                     removed_conflicting_entry = true;
                 }
                 Err(err) => return Err(err).with_context(err_context),
             }
         }
+        self.inner
+            .casing
+            .record_written(&self.inner, &full_path, EntryKind::Link);
 
         // Invalidate any read tasks tracking this path so they re-read the new content
         self.inner.invalidate_from_write(&self.full_path);
@@ -1710,7 +1747,7 @@ impl FileSystem for DiskFileSystem {
     }
 }
 
-fn remove_symbolic_link_dir_helper(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_symbolic_link_dir_helper(path: &Path) -> io::Result<()> {
     let result = if cfg!(windows) {
         // Junction points on Windows are treated as directories, and therefore need
         // `remove_dir`:
@@ -1998,10 +2035,36 @@ impl CapturedEffect for CapturedWriteEffect {
             .content
             .as_ref()
             .map(|content| async || self.apply_inner(content).await.map_err(AnyhowWrapper::from));
+        let key = self.key();
+        // Removals keep removing by the requested name. When the effect state shows that the
+        // write is skipped, there is nothing to check either.
+        let check = || {
+            matches!(
+                self.content.as_deref(),
+                Some(PersistedFileContent::Content(..))
+            ) && !self
+                .inner
+                .effect_state_storage
+                .matches_applied(&key, self.content_hash)
+        };
         self.inner
-            .effect_state_storage
-            .run_apply::<AnyhowWrapper, _, _>(self.key(), self.content_hash, body)
+            .casing
+            .apply_write(
+                &self.inner,
+                &self.full_path,
+                EntryKind::Other,
+                check,
+                || {
+                    self.inner
+                        .effect_state_storage
+                        .run_apply::<AnyhowWrapper, _, _>(key.clone(), self.content_hash, body)
+                },
+            )
             .await
+    }
+
+    fn batch_validator(&self) -> Option<Arc<dyn EffectBatchValidator>> {
+        Some(self.inner.clone())
     }
 }
 
@@ -2009,6 +2072,8 @@ impl CapturedWriteEffect {
     async fn apply_inner(&self, content: &ReadRef<PersistedFileContent>) -> anyhow::Result<()> {
         let full_path = &self.full_path;
 
+        #[cfg(test)]
+        self.inner.casing.test_hooks.pause_at_write(full_path).await;
         let _lock = self.inner.lock_path(full_path.clone()).await;
 
         // Files in a directory that this filesystem created in the current session are
@@ -2100,8 +2165,7 @@ impl CapturedWriteEffect {
                         // and try once more.
                         Err(_)
                             if !removed_conflicting_entry
-                                && remove_conflicting_entry(self.inner.root_path(), full_path)
-                                    .is_ok() =>
+                                && remove_conflicting_entry_of(&self.inner, full_path).is_ok() =>
                         {
                             removed_conflicting_entry = true;
                         }
@@ -2111,6 +2175,9 @@ impl CapturedWriteEffect {
                         }
                     }
                 }
+                self.inner
+                    .casing
+                    .record_written(&self.inner, full_path, EntryKind::Other);
             }
             PersistedFileContent::NotFound => {
                 retry_blocking(|| std::fs::remove_file(&**full_path))
@@ -2125,6 +2192,15 @@ impl CapturedWriteEffect {
                         }
                     })
                     .with_context(|| format!("removing {full_path:?} failed"))?;
+                #[cfg(test)]
+                self.inner
+                    .casing
+                    .test_hooks
+                    .pause_at_removed(full_path)
+                    .await;
+                self.inner
+                    .casing
+                    .record_removed_by_name(&self.inner, full_path);
             }
         }
 
@@ -2133,6 +2209,62 @@ impl CapturedWriteEffect {
 
         Ok(())
     }
+}
+
+/// Rejects a batch of write and link effects that requests two spellings of the same path, e.g.
+/// `Foo/a.js` and `foo/b.js`: their paths and ancestor directories below the root must not only
+/// differ in case. On a case-insensitive file system they can't both be written with their
+/// spelling, so this is rejected on every file system.
+impl EffectBatchValidator for DiskFileSystemInner {
+    fn validate(&self, effects: &[&dyn CapturedEffect]) -> Result<(), Arc<dyn EffectError>> {
+        let root = self.root_path();
+        // The spellings by case-folded path, with a requested path that contains it.
+        let mut spellings: FxHashMap<String, (&Path, &Path)> = FxHashMap::default();
+        for effect in effects {
+            let effect: &dyn Any = *effect;
+            let full_path = if let Some(effect) = effect.downcast_ref::<CapturedWriteEffect>() {
+                &effect.full_path
+            } else if let Some(effect) = effect.downcast_ref::<CapturedWriteLinkEffect>() {
+                &effect.full_path
+            } else {
+                continue;
+            };
+            let Ok(relative) = full_path.strip_prefix(root) else {
+                continue;
+            };
+            for path in relative.ancestors() {
+                if path.as_os_str().is_empty() {
+                    break;
+                }
+                match spellings.entry(fold_case(path)) {
+                    Entry::Vacant(entry) => {
+                        entry.insert((path, full_path));
+                    }
+                    // The ancestors have been checked already.
+                    Entry::Occupied(entry) if entry.get().0 == path => break,
+                    Entry::Occupied(entry) => {
+                        let (_, other) = entry.get();
+                        return Err(Arc::new(AnyhowWrapper::from(anyhow!(
+                            "{other:?} and {full_path:?} are written in the same batch, but their \
+                             paths only differ in case ({:?} and {path:?}), which can't both be \
+                             written on a case-insensitive file system",
+                            entry.get().0
+                        ))));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// [`remove_conflicting_entry`] below the root of `inner`, and forgets what was known about the
+/// removed entry (see [`Casing::record_replaced`]).
+fn remove_conflicting_entry_of(inner: &DiskFileSystemInner, path: &Path) -> io::Result<()> {
+    if let Some(removed) = remove_conflicting_entry(inner.root_path(), path)? {
+        inner.casing.record_replaced(inner, &removed);
+    }
+    Ok(())
 }
 
 /// Removes the entry that prevents writing a file or a link at `path`, e.g. because a previous
@@ -2152,9 +2284,11 @@ impl CapturedWriteEffect {
 /// This is only called after a write failed, so it doesn't cost anything for successful writes.
 /// The write is attempted again afterwards, even when nothing was removed, as a concurrent write
 /// might have replaced the entry.
-fn remove_conflicting_entry(root: &Path, path: &Path) -> io::Result<()> {
+///
+/// Returns the path of the removed entry (if any), so that what is known about it can be forgotten.
+fn remove_conflicting_entry(root: &Path, path: &Path) -> io::Result<Option<PathBuf>> {
     if path == root || !path.starts_with(root) {
-        return Ok(());
+        return Ok(None);
     }
     let mut ancestors = path
         .ancestors()
@@ -2166,27 +2300,35 @@ fn remove_conflicting_entry(root: &Path, path: &Path) -> io::Result<()> {
     for ancestor in ancestors {
         match std::fs::symlink_metadata(ancestor) {
             // Nothing below exists, so there is nothing in the way.
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err),
             // Checked first: on Windows, junction points are reported as directories too.
             Ok(meta) if meta.is_symlink() => {
                 if std::fs::metadata(ancestor).is_ok_and(|meta| meta.is_dir()) {
-                    return Ok(());
+                    return Ok(None);
                 }
-                return remove_unless_replaced_by_dir(ancestor, remove_symbolic_link_dir_helper);
+                remove_unless_replaced_by_dir(ancestor, remove_symbolic_link_dir_helper)?;
+                return Ok(Some(ancestor.to_owned()));
             }
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => {
-                return remove_unless_replaced_by_dir(ancestor, |path| std::fs::remove_file(path));
+                remove_unless_replaced_by_dir(ancestor, |path| std::fs::remove_file(path))?;
+                return Ok(Some(ancestor.to_owned()));
             }
         }
     }
     match std::fs::symlink_metadata(path) {
         // Checked first: on Windows, junction points are reported as directories too.
-        Ok(meta) if meta.is_symlink() => remove_symbolic_link_dir_helper(path),
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path).or_else(ignore_not_found),
-        Ok(_) => Ok(()),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Ok(meta) if meta.is_symlink() => {
+            remove_symbolic_link_dir_helper(path)?;
+            Ok(Some(path.to_owned()))
+        }
+        Ok(meta) if meta.is_dir() => {
+            std::fs::remove_dir_all(path).or_else(ignore_not_found)?;
+            Ok(Some(path.to_owned()))
+        }
+        Ok(_) => Ok(None),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err),
     }
 }

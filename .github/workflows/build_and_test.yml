@@ -143,6 +143,11 @@ jobs:
       stepName: 'build-native-windows'
       runs_on_labels: '["windows-latest-8-core-oss"]'
       uploadNativeArtifact: true
+      # Runs the Rust test of output casing corrections on a case-insensitive file system, after
+      # the native binary has been uploaded.
+      afterBuild: |
+        set -euo pipefail
+        cargo test -p turbo-tasks-fs --lib -- --exact clear::tests::corrects_spelling_on_case_insensitive_file_systems
 
     secrets: inherit
 
@@ -967,7 +972,8 @@ jobs:
           test/e2e/app-dir/app-edge/app-edge.test.ts \
           test/e2e/app-dir/proxy-runtime-nodejs/proxy-runtime-nodejs.test.ts \
           test/e2e/app-dir/turbopack-additional-roots/turbopack-additional-roots.test.ts \
-          test/development/app-dir/segment-explorer/segment-explorer.test.ts
+          test/development/app-dir/segment-explorer/segment-explorer.test.ts \
+          test/development/app-dir/turbopack-output-case-rename/turbopack-output-case-rename.test.ts
       stepName: 'test-dev-windows'
       runs_on_labels: '["windows-latest-8-core-oss"]'
     secrets: inherit
@@ -1039,7 +1045,8 @@ jobs:
           test/e2e/app-dir/metadata-edge/index.test.ts \
           test/e2e/app-dir/non-root-project-monorepo/non-root-project-monorepo.test.ts \
           test/e2e/app-dir/proxy-runtime-nodejs/proxy-runtime-nodejs.test.ts \
-          test/e2e/incremental-cache-path-traversal/index.test.ts
+          test/e2e/incremental-cache-path-traversal/index.test.ts \
+          test/production/app-dir/clean-distdir-case-rename/clean-distdir-case-rename.test.ts
       stepName: 'test-prod-windows'
       runs_on_labels: '["windows-latest-8-core-oss"]'
     secrets: inherit
