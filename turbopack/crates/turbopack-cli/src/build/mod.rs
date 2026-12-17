@@ -491,12 +491,7 @@ async fn build_assets(
             }
 
             match *node_env.await? {
-                NodeEnv::Development => {
-                    builder = builder.chunking_config(
-                        Vc::<EcmascriptChunkType>::default().to_resolved().await?,
-                        dev_ecmascript_chunking_config(),
-                    );
-                }
+                NodeEnv::Development => {}
                 NodeEnv::Production => {
                     builder = builder
                         .chunking_config(
@@ -549,12 +544,7 @@ async fn build_assets(
             }
 
             match *node_env.await? {
-                NodeEnv::Development => {
-                    builder = builder.chunking_config(
-                        Vc::<EcmascriptChunkType>::default().to_resolved().await?,
-                        dev_ecmascript_chunking_config(),
-                    );
-                }
+                NodeEnv::Development => {}
                 NodeEnv::Production => {
                     builder = builder
                         .chunking_config(
