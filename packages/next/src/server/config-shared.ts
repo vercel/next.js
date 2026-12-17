@@ -2570,7 +2570,7 @@ export const defaultConfig = Object.freeze({
   experimental: {
     agentUpgrade: 'security',
     agentFeedback: false,
-    agentVerification: false,
+    agentVerification: true,
     coldCacheBadge: false,
     devValidationWorker: true,
     useSkewCookie: false,
@@ -2674,7 +2674,7 @@ export const defaultConfig = Object.freeze({
     hideLogsAfterAbort: false,
     mcpServer: true,
     exposeRuntimeErrorsToHMR: false,
-    suspenseLayoutShiftWarning: false,
+    suspenseLayoutShiftWarning: true,
     turbopackLazyDynamicImports: true,
     turbopackLazyDynamicImportsSSR: true,
     turbopackFileSystemCacheForDev: true,
