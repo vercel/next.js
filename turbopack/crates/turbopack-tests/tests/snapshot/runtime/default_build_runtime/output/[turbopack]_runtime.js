@@ -940,24 +940,24 @@ function instantiateModule(id, sourceType, sourceData) {
         // and contains e.g. a `require("something")` call.
         throw new Error(factoryNotAvailableMessage(id, sourceType, sourceData));
     }
-    const module1 = createModuleWithDirection(id);
-    const exports = module1.exports;
-    moduleCache.set(id, module1);
-    const context = new Context(module1, exports);
+    const module = createModuleWithDirection(id);
+    const exports = module.exports;
+    moduleCache.set(id, module);
+    const context = new Context(module, exports);
     // NOTE(alexkirsz) This can fail when the module encounters a runtime error.
     try {
-        moduleFactory(context, module1, exports);
+        moduleFactory(context, module, exports);
     } catch (error) {
-        module1.error = error;
+        module.error = error;
         throw error;
     }
     ;
-    module1.loaded = true;
-    if (module1.namespaceObject && module1.exports !== module1.namespaceObject) {
+    module.loaded = true;
+    if (module.namespaceObject && module.exports !== module.namespaceObject) {
         // in case of a circular dependency: cjs1 -> esm2 -> cjs1
-        interopEsm(module1.exports, module1.namespaceObject);
+        interopEsm(module.exports, module.namespaceObject);
     }
-    return module1;
+    return module;
 }
 /**
  * Retrieves a module from the cache, or instantiate it if it is not cached.
@@ -976,6 +976,7 @@ function getOrInstantiateModuleFromParent(id, sourceModule) {
 function getOrInstantiateRuntimeModule(chunkPath, moduleId) {
     return getCachedModule(moduleCache, moduleId) ?? instantiateRuntimeModule(chunkPath, moduleId);
 }
+/// <reference path="./build-base.ts" />
 module.exports = (sourcePath)=>({
         m: (id)=>getOrInstantiateRuntimeModule(sourcePath, id),
         c: (chunkData)=>loadRuntimeChunk(sourcePath, chunkData)
