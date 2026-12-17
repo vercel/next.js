@@ -288,6 +288,9 @@ async function checkRoutes(
     basePath && /^\/($|[?#])/.test(pathname)
       ? basePath + pathname.slice(1)
       : basePath + pathname
+  // The 404s for a path that is no route of the app. One that a rewrite sent
+  // to a route is that route's own answer, which is only known afterwards.
+  const noPage = new Map<RouteResult, CheckError>()
   // The results that answered with a page, which a browser can load.
   const documents = new Set<RouteResult>()
   const request = async (
@@ -462,10 +465,12 @@ async function checkRoutes(
             matchesPattern(appRoute, pathname)
         )
       ) {
-        result.errors.push({
+        const absent: CheckError = {
           name: 'Error',
           message: 'The app has no page at this path.',
-        })
+        }
+        result.errors.push(absent)
+        noPage.set(result, absent)
       }
       results[index] = result
       requests.push({ result, started, requestId })
@@ -677,8 +682,13 @@ async function checkRoutes(
         known.has(entry.route) &&
         entry.route !== pathname &&
         !matchesPattern(entry.route, pathname)
-      )
+      ) {
         result.servedBy = entry.route
+        const absent = noPage.get(result)
+        if (absent) {
+          result.errors = result.errors.filter((error) => error !== absent)
+        }
+      }
     }
   }
 

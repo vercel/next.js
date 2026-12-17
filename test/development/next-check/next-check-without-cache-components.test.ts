@@ -55,8 +55,12 @@ describe('next check without Cache Components', () => {
         }
       `,
       'app/blog/[slug]/page.tsx': `
+        import { notFound } from 'next/navigation'
+
         export default async function Page({ params }) {
           const { slug } = await params
+          // A post that does not exist is this route's own 404.
+          if (slug === 'missing') notFound()
           return <p>post {slug}</p>
         }
       `,
@@ -70,6 +74,11 @@ describe('next check without Cache Components', () => {
           return <p>product {id}</p>
         }
       `,
+    },
+    nextConfig: {
+      async rewrites() {
+        return [{ source: '/post/:slug', destination: '/blog/:slug' }]
+      },
     },
   })
 
@@ -114,5 +123,32 @@ describe('next check without Cache Components', () => {
     )
     expect(result.cliOutput).toMatch(/✓ \/blog\/hello {2}200 {2}ƒ Dynamic/)
     expect(result.cliOutput).toMatch(/✓ \/product\/1 {2}200 {2}○ Static/)
+  })
+
+  it('does not call a rewritten path absent when the route it renders answers 404', async () => {
+    const check = async (pathname: string) => {
+      const result = await next.runCommand([
+        'check',
+        'route',
+        pathname,
+        '--no-browser',
+        '--json',
+      ])
+      const output = result.cliOutput
+      return {
+        code: result.code,
+        route: JSON.parse(output.slice(output.indexOf('{'))).routes[0],
+      }
+    }
+    const direct = await check('/blog/missing')
+    const rewritten = await check('/post/missing')
+
+    expect(direct.route).toMatchObject({ status: 404, errors: [] })
+    expect(rewritten.route).toMatchObject({
+      status: 404,
+      errors: [],
+      servedBy: '/blog/[slug]',
+    })
+    expect(rewritten.code).toBe(direct.code)
   })
 })

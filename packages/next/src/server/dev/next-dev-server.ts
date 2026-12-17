@@ -800,14 +800,6 @@ export default class DevServer extends Server {
                 `Page "${page}" is missing exported function "generateStaticParams()", which is required with "output: export" config. See more info here: https://nextjs.org/docs/messages/generate-static-params`
               )
             }
-
-            if (
-              !prerenderedRoutes.some((item) => item.pathname === urlPathname)
-            ) {
-              throw new Error(
-                `Page "${page}" is missing param "${pathname}" in "generateStaticParams()", which is required with "output: export" config.`
-              )
-            }
           }
         }
 
@@ -916,6 +908,18 @@ export default class DevServer extends Server {
             JSON.stringify(existingManifest, null, 2)
           )
         }
+        // After the paths are written: a request for the pattern itself is
+        // how `next check` finds the paths the route does generate.
+        if (
+          isAppPath &&
+          this.nextConfig.output === 'export' &&
+          !prerenderedRoutes?.some((item) => item.pathname === urlPathname)
+        ) {
+          throw new Error(
+            `Page "${page}" is missing param "${pathname}" in "generateStaticParams()", which is required with "output: export" config.`
+          )
+        }
+
         this.staticPathsCache.set(pathname, value)
 
         // Since generateStaticParams runs in the background, the
