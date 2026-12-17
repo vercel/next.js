@@ -152,6 +152,21 @@ const isTurbopack = Boolean(process.env.IS_TURBOPACK_TEST)
         expect(
           nft.files.some((f: string) => f.includes('quickjs-assets'))
         ).toBe(true)
+        const vmBundleRel = nft.files.find((f: string) =>
+          f.includes('workflow-vm-')
+        )
+        expect(vmBundleRel).toBeDefined()
+        expect(
+          fs.existsSync(
+            path.resolve(
+              path.join(
+                next.testDir,
+                '.next/server/app/.well-known/workflow/v1/flow'
+              ),
+              vmBundleRel
+            )
+          )
+        ).toBe(true)
       })
     }
 

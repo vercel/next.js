@@ -112,9 +112,9 @@ use crate::{
     sri_manifest::get_sri_manifest_asset,
     workflows::{
         build_workflow_bundle, create_workflow_flow_route_source,
-        create_workflow_webhook_route_source, create_workflows_manifest_asset,
-        workflow_flow_app_page, workflow_flow_pathname, workflow_webhook_app_page,
-        workflow_webhook_pathname,
+        create_workflow_vm_bundle_asset, create_workflow_webhook_route_source,
+        create_workflows_manifest_asset, workflow_flow_app_page, workflow_flow_pathname,
+        workflow_webhook_app_page, workflow_webhook_pathname,
     },
 };
 
@@ -4034,7 +4034,7 @@ impl AppEndpoint {
                     server_assets.insert(app_paths_manifest_output);
                 }
 
-                if matches!(this.ty, AppEndpointType::WorkflowFlow) {
+                let workflow_vm_asset = if matches!(this.ty, AppEndpointType::WorkflowFlow) {
                     let route_module_context = this.app_project.route_module_context();
                     let base_graph = project.workflow_discovery_base_graph();
                     let bundle = build_workflow_bundle(project, route_module_context, base_graph);
@@ -4043,7 +4043,15 @@ impl AppEndpoint {
                             .to_resolved()
                             .await?;
                     server_assets.insert(ResolvedVc::upcast(workflows_manifest));
-                }
+                    let vm_bundle_asset =
+                        create_workflow_vm_bundle_asset(node_root.clone(), bundle)
+                            .to_resolved()
+                            .await?;
+                    server_assets.insert(ResolvedVc::upcast(vm_bundle_asset));
+                    Some(ResolvedVc::upcast::<Box<dyn OutputAsset>>(vm_bundle_asset))
+                } else {
+                    None
+                };
 
                 let loadable_manifest_output = if emit_manifests == EmitManifests::Full {
                     // create react-loadable-manifest for next/dynamic
@@ -4094,6 +4102,9 @@ impl AppEndpoint {
                             .chain(loadable_manifest_output.iter().flat_map(|m| &**m))
                             .map(|m| **m),
                     );
+                    if let Some(vm_asset) = workflow_vm_asset {
+                        additional_assets.push(*vm_asset);
+                    }
                     server_assets.insert(ResolvedVc::upcast(
                         NftJsonAsset::new(
                             project,

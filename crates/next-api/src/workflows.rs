@@ -190,6 +190,7 @@ pub struct WorkflowBundleResult {
     pub serde_files: Vec<FileSystemPath>,
     pub manifest_json: RcStr,
     pub vm_code: RcStr,
+    pub vm_bundle_rel_path: RcStr,
 }
 
 async fn resolve_optional_module(
@@ -688,21 +689,17 @@ pub async fn build_workflow_bundle(
     serde_files_sorted.sort_by(|a, b| a.path.cmp(&b.path));
 
     let manifest_json: RcStr = serde_json::to_string_pretty(&merged_manifest)?.into();
+    let vm_hash = turbo_tasks_hash::hash_xxh3_hash64(vm_code.as_bytes());
+    let vm_bundle_rel_path: RcStr = format!("server/chunks/workflow-vm-{vm_hash:016x}.js").into();
 
     Ok(WorkflowBundleResult {
         step_files: step_files_sorted,
         serde_files: serde_files_sorted,
         manifest_json,
         vm_code,
+        vm_bundle_rel_path,
     }
     .cell())
-}
-
-fn encode_js_string_literal(input: &str) -> Result<String> {
-    let json = serde_json::to_string(input)?;
-    Ok(json
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029"))
 }
 
 /// Generates the virtual App Route handler source for `<prefix>/.well-known/workflow/v1/flow`.
@@ -728,6 +725,8 @@ pub async fn create_workflow_flow_route_source(
     let route_path = route_dir.join("route.mjs")?;
 
     let mut code = String::new();
+    code.push_str("import { readFileSync } from 'node:fs';\n");
+    code.push_str("import { resolve } from 'node:path';\n");
     code.push_str("import 'workflow/internal/builtins';\n");
 
     let mut seen: FxHashSet<FileSystemPath> = FxHashSet::default();
@@ -764,8 +763,8 @@ pub async fn create_workflow_flow_route_source(
         code.push_str(&format!("void [{}];\n", namespaces.join(", ")));
     }
     code.push_str(&format!(
-        "const workflowCode = {};\n",
-        encode_js_string_literal(&bundle.vm_code)?
+        "const workflowCode = readFileSync(/* turbopackIgnore: true */ resolve(__turbopack_runtime_root__, {}), 'utf8');\n",
+        serde_json::to_string(bundle.vm_bundle_rel_path.as_str())?
     ));
 
     let mut opt_fields = Vec::new();
@@ -847,7 +846,22 @@ export const OPTIONS = handler;
     Ok(Vc::upcast(source))
 }
 
-    /// Emits `.next/diagnostics/workflows-manifest.json` from the discovered workflow manifest.
+/// Emits `.next/server/chunks/workflow-vm-<hash>.js` as a first-class Turbopack output asset
+/// read from disk by the virtual flow route via `__turbopack_runtime_root__`.
+#[turbo_tasks::function]
+pub async fn create_workflow_vm_bundle_asset(
+    node_root: FileSystemPath,
+    bundle: Vc<WorkflowBundleResult>,
+) -> Result<Vc<VirtualOutputAsset>> {
+    let bundle = bundle.await?;
+    let asset_path = node_root.join(&bundle.vm_bundle_rel_path)?;
+    Ok(VirtualOutputAsset::new(
+        asset_path,
+        AssetContent::file(FileContent::Content(File::from(bundle.vm_code.clone())).cell()),
+    ))
+}
+
+/// Emits `.next/diagnostics/workflows-manifest.json` from the discovered workflow manifest.
 #[turbo_tasks::function]
 pub async fn create_workflows_manifest_asset(
     node_root: FileSystemPath,
