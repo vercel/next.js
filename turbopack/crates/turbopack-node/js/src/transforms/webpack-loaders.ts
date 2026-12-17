@@ -7,6 +7,7 @@ import {
 import { structuredError } from '../error'
 import {
   getReadEnvVariables,
+  normalizeEmittedFileName,
   type IpcInfoMessage,
   type IpcRequestMessage,
   type TransformIpc,
@@ -223,6 +224,11 @@ type ResolveOptions = {
   importFields?: string[]
 }
 
+interface EmittedAsset {
+  file: string
+  content: string | { binary: string }
+}
+
 const transform = (
   ipc: TransformIpc,
   content: string | { binary: string },
@@ -233,7 +239,11 @@ const transform = (
   mode: 'development' | 'production',
   sourceMap: boolean,
   inputSourceMap: Record<string, unknown> | null
-) => {
+): Promise<{
+  source: string | { binary: string } | null
+  map?: string
+  assets: EmittedAsset[]
+}> => {
   return new Promise((resolve, reject) => {
     const resource = pathResolve(contextDir, name)
     const resourceDir = dirname(resource)
@@ -272,6 +282,7 @@ const transform = (
       }
       buildDependencyRequests.set(dependency, resolved)
     }
+    const emittedAssets = new Map<string, EmittedAsset>()
 
     const logs: Array<{
       time: number
@@ -296,6 +307,28 @@ const transform = (
           target,
           mode,
           sourceMap,
+          emitFile(name: string, content: string | Buffer) {
+            if (typeof name !== 'string') {
+              throw new TypeError(
+                'emitFile(name, content): name must be a string'
+              )
+            }
+            if (typeof content !== 'string' && !Buffer.isBuffer(content)) {
+              throw new TypeError(
+                'emitFile(name, content): content must be a string or Buffer'
+              )
+            }
+            const file = normalizeEmittedFileName(name)
+            // Re-insert so iteration order reflects last-write order even for
+            // path aliases that only resolve to the same target on the Rust side.
+            emittedAssets.delete(file)
+            emittedAssets.set(file, {
+              file,
+              content: Buffer.isBuffer(content)
+                ? { binary: content.toString('base64') }
+                : content,
+            })
+          },
           utils: { absolutify, contextify, createHash },
           getOptions(schema?: any) {
             const entry = loaderContext.loaders[loaderContext.loaderIndex]
@@ -849,6 +882,7 @@ const transform = (
         if (!result.result) return reject(new Error('No result from loaders'))
         const [source, map] = result.result
         const resolvedValue = {
+          assets: [...emittedAssets.values()],
           source: Buffer.isBuffer(source)
             ? { binary: source.toString('base64') }
             : source,

@@ -15,7 +15,7 @@ async function Content() {
     after(() => {
       console.log('[next-after-dev-validation] after callback ran')
     })
-    return <p>Fallback rendered.</p>
+    return <p id="content">Fallback rendered.</p>
   }
 }
 
