@@ -149,6 +149,8 @@ func refuseHeaderFields(w http.ResponseWriter) {
 		return
 	}
 	defer conn.Close()
-	rw.WriteString(nodeHeaderFieldsTooLarge)
-	rw.Flush()
+	// An error means the client is gone already, and the connection is closed
+	// either way.
+	_, _ = rw.WriteString(nodeHeaderFieldsTooLarge)
+	_ = rw.Flush()
 }
