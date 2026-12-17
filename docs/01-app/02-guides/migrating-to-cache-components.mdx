@@ -17,17 +17,6 @@ When [Cache Components](/docs/app/api-reference/config/next-config-js/cacheCompo
 
 The migration is driven by **instant navigation validation**. With Cache Components enabled, Next.js validates in development whether navigating into each route renders instantly, and surfaces the code that would block it as an error or insight.
 
-<AgentsOnly>
-
-> **For coding agents**
->
-> - **Check route errors.** Start with [`next check`](/docs/app/api-reference/cli/next#next-check-options) on the routes you changed. It uses the existing dev server or starts one and opens the routes in headless Chromium when available. Add `--no-browser` for faster checks when you only need server diagnostics or have already verified the browser behavior. See [development diagnostics](/docs/app/guides/ai-agents#runtime-visibility).
-> - **Verify instant navigation and prefetching.** With Cache Components enabled, use [`instant()` from `@next/playwright`](/docs/app/guides/testing/playwright#testing-instant-navigations) against `next dev`. Check the static shell on initial load and the prefetched UI on a link click while dynamic content is paused.
-> - **Check layout and interactions.** Open the app in a browser on the development server. [`agent-browser`](/docs/app/guides/ai-agents#browser-inspection-with-agent-browser) can resize the viewport. Use [React introspection](/docs/app/guides/ai-agents/react-introspection) to inspect components and Suspense boundaries.
-> - **Verify production when needed.** Development checks are usually enough while you iterate. If you need to verify production behavior during final checks or reproduce a production-only issue, run [`next build`](/docs/app/api-reference/cli/next#next-build-options) and test the result with [`next start`](/docs/app/api-reference/cli/next#next-start-options).
-
-</AgentsOnly>
-
 ## Use the adoption skill (recommended)
 
 The [`next-cache-components-adoption`](/docs/app/guides/ai-agents#next-cache-components-adoption) skill drives this migration with a coding agent, one feature at a time, checking in at every feature boundary. It supports two modes:
@@ -114,6 +103,12 @@ You don't have to migrate every route at once. `instant = false` lets you get th
 4. **Convert one route at a time.** Remove `instant = false` from a route, then resolve its insights by caching data with [`use cache`](/docs/app/api-reference/directives/use-cache) or wrapping runtime data in [`<Suspense>`](https://react.dev/reference/react/Suspense). Repeat until no routes opt out.
 
 ## Following validation
+
+<AgentsOnly>
+
+> After changing a route, run [`next check`](/docs/app/api-reference/cli/next#next-check-options) with its path. It reports the same validation as the dev overlay and how the route rendered (static, partial prerender or dynamic), one route at a time, without a production build.
+
+</AgentsOnly>
 
 Cache Components validates your routes in development and surfaces errors and insights in the dev overlay. Some look like this, naming the affected component and pointing at a fix:
 

@@ -343,6 +343,15 @@ export async function handleRouteType({
       const writtenEndpoint = await route.endpoint.writeToDisk()
       hooks?.handleWrittenEndpoint(key, writtenEndpoint, false)
 
+      if (dev) {
+        hooks?.subscribeToChanges(
+          key,
+          /** includeIssues= */ true,
+          route.endpoint,
+          () => undefined
+        )
+      }
+
       const type = writtenEndpoint.value.type
 
       await manifestLoader.loadPagesManifest(page)

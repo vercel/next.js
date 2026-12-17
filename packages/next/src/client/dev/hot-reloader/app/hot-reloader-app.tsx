@@ -584,6 +584,9 @@ export function processMessage(
         requestId: message.requestId,
         errorState,
         url: window.location.href,
+        // Not `complete`: that also waits for images and other subresources,
+        // which may never arrive.
+        loaded: document.readyState !== 'loading',
       }
       sendMessage(JSON.stringify(response))
       return

@@ -129,7 +129,10 @@ import { ensureLeadingSlash } from '../../../shared/lib/page-path/ensure-leading
 import { Lockfile, type DevServerInfo } from '../../../build/lockfile'
 import { deobfuscateText } from '../../../shared/lib/magic-identifier'
 import { RouteKind } from '../../route-kind'
-import { recordServerRuntimeError } from '../../mcp/tools/next-instance-error-state'
+import {
+  clearServerRuntimeErrors,
+  recordServerRuntimeError,
+} from '../../mcp/tools/next-instance-error-state'
 import { workAsyncStorage } from '../../app-render/work-async-storage.external'
 
 export type SetupOpts = {
@@ -1634,7 +1637,11 @@ async function startWatcher(
         }
       }
     })
-    wp.on('aggregated', scheduleScan)
+    wp.on('aggregated', () => {
+      // Route additions and removals may not invalidate a compiled entry.
+      if (hadInitialScan) clearServerRuntimeErrors()
+      scheduleScan()
+    })
 
     wp.watch({ directories: [dir], startTime: 0 })
   })
@@ -1680,7 +1687,8 @@ async function startWatcher(
 
   function logErrorWithOriginalStack(
     err: unknown,
-    type?: 'unhandledRejection' | 'uncaughtException' | 'warning' | 'app-dir'
+    type?: 'unhandledRejection' | 'uncaughtException' | 'warning' | 'app-dir',
+    route?: string
   ) {
     if (err instanceof Error) {
       err.message = deobfuscateText(err.message)
@@ -1693,7 +1701,10 @@ async function startWatcher(
       // Expose server errors to the MCP `get_errors` tool, so they are
       // available even when no browser is connected. Compilation errors are
       // reported separately as build errors.
-      recordServerRuntimeError(err, workAsyncStorage.getStore()?.route ?? null)
+      recordServerRuntimeError(
+        err,
+        route ?? workAsyncStorage.getStore()?.route ?? null
+      )
     }
     if (err instanceof ModuleBuildError) {
       // Errors that may come from issues from the user's code

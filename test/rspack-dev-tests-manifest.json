@@ -2529,22 +2529,6 @@
     "flakey": [],
     "runtimeError": false
   },
-  "test/development/app-dir/turbopack-loader-file-dependencies/turbopack-loader-file-dependencies.test.ts": {
-    "passed": [
-      "turbopack-loader-file-dependencies should update when a missing dependency is created",
-      "turbopack-loader-file-dependencies should update when the dependency file changes"
-    ],
-    "failed": [],
-    "pending": [
-      "turbopack-loader-file-dependencies resolves .mjs build dependencies with ESM conditions",
-      "turbopack-loader-file-dependencies should update when a build dependency changes",
-      "turbopack-loader-file-dependencies updates when a nested file in a build dependency directory changes",
-      "turbopack-loader-file-dependencies updates when a package entry added as a build dependency changes",
-      "turbopack-loader-file-dependencies warns for unsupported build dependency inputs"
-    ],
-    "flakey": [],
-    "runtimeError": false
-  },
   "test/development/app-dir/turbopack-reexport-hmr/turbopack-reexport-hmr.test.ts": {
     "passed": [
       "Turbopack re-export HMR updates forwarded exports and namespace members without stale values"
@@ -2686,6 +2670,22 @@
     ],
     "failed": [],
     "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/development/app-dir/webpack-loader-file-dependencies/webpack-loader-file-dependencies.test.ts": {
+    "passed": [
+      "webpack-loader-file-dependencies should update when a missing dependency is created",
+      "webpack-loader-file-dependencies should update when the dependency file changes"
+    ],
+    "failed": [],
+    "pending": [
+      "webpack-loader-file-dependencies resolves .mjs build dependencies with ESM conditions",
+      "webpack-loader-file-dependencies should update when a build dependency changes",
+      "webpack-loader-file-dependencies updates when a nested file in a build dependency directory changes",
+      "webpack-loader-file-dependencies updates when a package entry added as a build dependency changes",
+      "webpack-loader-file-dependencies warns for unsupported build dependency inputs"
+    ],
     "flakey": [],
     "runtimeError": false
   },
@@ -5675,84 +5675,41 @@
   },
   "test/e2e/app-dir/adapter-route-navigation/adapter-route-navigation.test.ts": {
     "passed": [
-      "adapter route navigation, collapseAdapterRoutes: false navigates within acme/east without prefetching",
-      "adapter route navigation, collapseAdapterRoutes: false navigates within cash$2/east without prefetching",
-      "adapter route navigation, collapseAdapterRoutes: false navigates within cash$3/east without prefetching",
-      "adapter route navigation, collapseAdapterRoutes: false navigates within sparse/west without prefetching",
-      "adapter route navigation, collapseAdapterRoutes: false renders every parameter on a direct visit within acme/east",
-      "adapter route navigation, collapseAdapterRoutes: false renders every parameter on a direct visit within cash$2/east",
-      "adapter route navigation, collapseAdapterRoutes: false renders every parameter on a direct visit within cash$3/east",
-      "adapter route navigation, collapseAdapterRoutes: false renders every parameter on a direct visit within sparse/west",
-      "adapter route navigation, collapseAdapterRoutes: false returns 404 outside the base path"
+      "adapter route navigation navigates within acme/east without prefetching",
+      "adapter route navigation navigates within cash$2/east without prefetching",
+      "adapter route navigation navigates within cash$3/east without prefetching",
+      "adapter route navigation navigates within sparse/west without prefetching",
+      "adapter route navigation renders every parameter on a direct visit within acme/east",
+      "adapter route navigation renders every parameter on a direct visit within cash$2/east",
+      "adapter route navigation renders every parameter on a direct visit within cash$3/east",
+      "adapter route navigation renders every parameter on a direct visit within sparse/west",
+      "adapter route navigation returns 404 outside the base path"
     ],
     "failed": [],
     "pending": [
-      "adapter route navigation, collapseAdapterRoutes: false prefetches page content before navigation"
-    ],
-    "flakey": [],
-    "runtimeError": false
-  },
-  "test/e2e/app-dir/adapter-route-navigation/adapter-route-navigation-collapsed.test.ts": {
-    "passed": [
-      "adapter route navigation, collapseAdapterRoutes: true navigates within acme/east without prefetching",
-      "adapter route navigation, collapseAdapterRoutes: true navigates within cash$2/east without prefetching",
-      "adapter route navigation, collapseAdapterRoutes: true navigates within cash$3/east without prefetching",
-      "adapter route navigation, collapseAdapterRoutes: true navigates within sparse/west without prefetching",
-      "adapter route navigation, collapseAdapterRoutes: true renders every parameter on a direct visit within acme/east",
-      "adapter route navigation, collapseAdapterRoutes: true renders every parameter on a direct visit within cash$2/east",
-      "adapter route navigation, collapseAdapterRoutes: true renders every parameter on a direct visit within cash$3/east",
-      "adapter route navigation, collapseAdapterRoutes: true renders every parameter on a direct visit within sparse/west",
-      "adapter route navigation, collapseAdapterRoutes: true returns 404 outside the base path"
-    ],
-    "failed": [],
-    "pending": [
-      "adapter route navigation, collapseAdapterRoutes: true prefetches page content before navigation"
+      "adapter route navigation prefetches page content before navigation"
     ],
     "flakey": [],
     "runtimeError": false
   },
   "test/e2e/app-dir/adapter-rsc-query-leak/adapter-rsc-query-leak.test.ts": {
     "passed": [
-      "adapter query parameters, collapseAdapterRoutes: false no search parameters preserves search parameters after a non-draft Server Action",
-      "adapter query parameters, collapseAdapterRoutes: false no search parameters preserves search parameters in a fallback shell document for de",
-      "adapter query parameters, collapseAdapterRoutes: false no search parameters preserves search parameters in a fallback shell document for en",
-      "adapter query parameters, collapseAdapterRoutes: false no search parameters preserves search parameters in the document, draft mode: false",
-      "adapter query parameters, collapseAdapterRoutes: false no search parameters preserves search parameters in the document, draft mode: true",
-      "adapter query parameters, collapseAdapterRoutes: false no search parameters preserves search parameters when navigating through a fallback shell",
-      "adapter query parameters, collapseAdapterRoutes: false no search parameters preserves search parameters without retrying navigation, draft mode: false",
-      "adapter query parameters, collapseAdapterRoutes: false no search parameters preserves search parameters without retrying navigation, draft mode: true",
-      "adapter query parameters, collapseAdapterRoutes: false user search parameters preserves search parameters after a non-draft Server Action",
-      "adapter query parameters, collapseAdapterRoutes: false user search parameters preserves search parameters in a fallback shell document for de",
-      "adapter query parameters, collapseAdapterRoutes: false user search parameters preserves search parameters in a fallback shell document for en",
-      "adapter query parameters, collapseAdapterRoutes: false user search parameters preserves search parameters in the document, draft mode: false",
-      "adapter query parameters, collapseAdapterRoutes: false user search parameters preserves search parameters in the document, draft mode: true",
-      "adapter query parameters, collapseAdapterRoutes: false user search parameters preserves search parameters when navigating through a fallback shell",
-      "adapter query parameters, collapseAdapterRoutes: false user search parameters preserves search parameters without retrying navigation, draft mode: false",
-      "adapter query parameters, collapseAdapterRoutes: false user search parameters preserves search parameters without retrying navigation, draft mode: true"
-    ],
-    "failed": [],
-    "pending": [],
-    "flakey": [],
-    "runtimeError": false
-  },
-  "test/e2e/app-dir/adapter-rsc-query-leak/adapter-rsc-query-leak-collapsed.test.ts": {
-    "passed": [
-      "adapter query parameters, collapseAdapterRoutes: true no search parameters preserves search parameters after a non-draft Server Action",
-      "adapter query parameters, collapseAdapterRoutes: true no search parameters preserves search parameters in a fallback shell document for de",
-      "adapter query parameters, collapseAdapterRoutes: true no search parameters preserves search parameters in a fallback shell document for en",
-      "adapter query parameters, collapseAdapterRoutes: true no search parameters preserves search parameters in the document, draft mode: false",
-      "adapter query parameters, collapseAdapterRoutes: true no search parameters preserves search parameters in the document, draft mode: true",
-      "adapter query parameters, collapseAdapterRoutes: true no search parameters preserves search parameters when navigating through a fallback shell",
-      "adapter query parameters, collapseAdapterRoutes: true no search parameters preserves search parameters without retrying navigation, draft mode: false",
-      "adapter query parameters, collapseAdapterRoutes: true no search parameters preserves search parameters without retrying navigation, draft mode: true",
-      "adapter query parameters, collapseAdapterRoutes: true user search parameters preserves search parameters after a non-draft Server Action",
-      "adapter query parameters, collapseAdapterRoutes: true user search parameters preserves search parameters in a fallback shell document for de",
-      "adapter query parameters, collapseAdapterRoutes: true user search parameters preserves search parameters in a fallback shell document for en",
-      "adapter query parameters, collapseAdapterRoutes: true user search parameters preserves search parameters in the document, draft mode: false",
-      "adapter query parameters, collapseAdapterRoutes: true user search parameters preserves search parameters in the document, draft mode: true",
-      "adapter query parameters, collapseAdapterRoutes: true user search parameters preserves search parameters when navigating through a fallback shell",
-      "adapter query parameters, collapseAdapterRoutes: true user search parameters preserves search parameters without retrying navigation, draft mode: false",
-      "adapter query parameters, collapseAdapterRoutes: true user search parameters preserves search parameters without retrying navigation, draft mode: true"
+      "adapter query parameters no search parameters preserves search parameters after a non-draft Server Action",
+      "adapter query parameters no search parameters preserves search parameters in a fallback shell document for de",
+      "adapter query parameters no search parameters preserves search parameters in a fallback shell document for en",
+      "adapter query parameters no search parameters preserves search parameters in the document, draft mode: false",
+      "adapter query parameters no search parameters preserves search parameters in the document, draft mode: true",
+      "adapter query parameters no search parameters preserves search parameters when navigating through a fallback shell",
+      "adapter query parameters no search parameters preserves search parameters without retrying navigation, draft mode: false",
+      "adapter query parameters no search parameters preserves search parameters without retrying navigation, draft mode: true",
+      "adapter query parameters user search parameters preserves search parameters after a non-draft Server Action",
+      "adapter query parameters user search parameters preserves search parameters in a fallback shell document for de",
+      "adapter query parameters user search parameters preserves search parameters in a fallback shell document for en",
+      "adapter query parameters user search parameters preserves search parameters in the document, draft mode: false",
+      "adapter query parameters user search parameters preserves search parameters in the document, draft mode: true",
+      "adapter query parameters user search parameters preserves search parameters when navigating through a fallback shell",
+      "adapter query parameters user search parameters preserves search parameters without retrying navigation, draft mode: false",
+      "adapter query parameters user search parameters preserves search parameters without retrying navigation, draft mode: true"
     ],
     "failed": [],
     "pending": [],
@@ -13318,8 +13275,7 @@
   },
   "test/e2e/app-dir/parallel-routes-and-interception-from-root/parallel-routes-and-interception-from-root.test.ts": {
     "passed": [
-      "parallel-routes-and-interception-from-root, collapseAdapterRoutes: false should interpolate [locale] in \"/[locale]/example/(...)[locale]/intercepted\"",
-      "parallel-routes-and-interception-from-root, collapseAdapterRoutes: true should interpolate [locale] in \"/[locale]/example/(...)[locale]/intercepted\""
+      "parallel-routes-and-interception-from-root should interpolate [locale] in \"/[locale]/example/(...)[locale]/intercepted\""
     ],
     "failed": [],
     "pending": [],

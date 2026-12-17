@@ -21,10 +21,8 @@ import {
   parseValidPositiveInteger,
   type DebugAddress,
 } from '../server/lib/utils'
-import {
-  SUPPORTED_TEST_RUNNERS_LIST,
-  type NextTestOptions,
-} from '../cli/next-test.js'
+import type { NextTestOptions } from '../cli/next-test.js'
+import { SUPPORTED_TEST_RUNNERS_LIST } from '../shared/lib/constants'
 import type { NextTelemetryOptions } from '../cli/next-telemetry.js'
 import type { NextStartOptions } from '../cli/next-start.js'
 import type { NextInfoOptions } from '../cli/next-info.js'
@@ -96,6 +94,8 @@ class NextRootCommand extends Command {
       const commandName = event.name()
       const defaultEnv =
         commandName === 'dev' ||
+        // It reads the development config and checks a dev server.
+        commandName === 'check' ||
         (commandName === 'internal' &&
           actionCommand.name() === 'browser-warnings')
           ? 'development'
@@ -670,12 +670,12 @@ program
     '--all',
     'Checks every route. This compiles every route in development, which is slow and uses a lot of memory in a large application.'
   )
-  .option('--no-graph', 'Skip source tracing for the named pages.')
   .option('--url <url>', 'Override automatic dev server discovery.')
   .option('--json', 'Output the result as JSON.')
+  .option('--no-graph', 'Skip source tracing for the named pages.')
   .option(
     '--no-browser',
-    'Skips loading each route in a headless browser, which reports hydration errors, client errors and console warnings.'
+    'Skips loading each route in a headless browser, which reports hydration errors, client errors and console warnings. Faster, and enough when only the server errors and validation are needed again.'
   )
   .action((args: string[], options: NextCheckOptions) => {
     // `next check /a /b ./app-dir`: an argument that is not a path of the app
@@ -859,12 +859,6 @@ requestInsights
   )
   .option('--url <url>', 'Override automatic dev server discovery.')
   .option('--json', 'Output the complete request as JSON.')
-  .addOption(
-    new Option(
-      '--kind <kind>',
-      'Select the request or its Instant Insights entry when both share an ID.'
-    ).choices(['request', 'instant-insights'])
-  )
   .action(
     (requestId: string, directory: string, options: GetRequestInsightOptions) =>
       import('../cli/next-request-insights.js').then((mod) =>
@@ -929,9 +923,8 @@ internal
   )
   .action(
     async (directory: string | undefined, options: { logFile?: string }) => {
-      const { browserWarningsCli } = await import(
-        '../cli/internal/browser-warnings.js'
-      )
+      const { browserWarningsCli } =
+        await import('../cli/internal/browser-warnings.js')
       await browserWarningsCli(directory, options.logFile)
     }
   )

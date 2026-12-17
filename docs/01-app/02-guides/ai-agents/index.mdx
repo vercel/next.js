@@ -77,6 +77,8 @@ Next.js makes the bundled documentation discoverable through managed instruction
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 
+To verify a change, run `next check <route>` on the routes it affects. It checks them on the dev server, so run `next build` once before you finish, not after each change.
+
 `next dev` restores this block if you remove it. Commit it with your changes to keep the working tree clean.
 
 <!-- END:nextjs-agent-rules -->
@@ -187,7 +189,7 @@ To check routes from the command line, run [`next check`](/docs/app/api-referenc
 
 <AgentsOnly>
 
-> **For coding agents**: To verify your changes, run [`next check`](/docs/app/api-reference/cli/next#next-check-options) with the routes you changed, such as `next check /dashboard`. It loads each route once and reports its errors on the server and in a browser. Add `--no-browser` for faster checks when you only need server diagnostics or have already verified the browser behavior. To check an interaction, a navigation or how the page looks, open it in a browser yourself. Development checks are usually enough while you iterate. Use `next build` and `next start` when you need to verify production behavior.
+> **For coding agents**: After changing a route, run [`next check`](/docs/app/api-reference/cli/next#next-check-options) with its path, such as `next check /dashboard`, and follow what it prints. The result ends with the routes it did not check and what to do next. [Development or a production build](/docs/app/api-reference/cli/next#development-or-a-production-build) lists what works on the development server and what needs `next build`, with the reason for each.
 
 </AgentsOnly>
 

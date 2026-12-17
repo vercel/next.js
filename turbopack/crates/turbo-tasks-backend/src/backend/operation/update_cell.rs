@@ -1,3 +1,9 @@
+//! Cell content updates and dependent invalidation.
+//!
+//! [`update_cell`] writes new content to a task's cell and invalidates the tasks that depend on the
+//! cell. When the updated keys are known, dependents that read a hashed key of the cell are only
+//! invalidated if one of their keys was updated.
+
 use std::cell::LazyCell;
 
 use rustc_hash::FxHashSet;
@@ -22,6 +28,7 @@ use crate::{
     data::CellRef,
 };
 
+/// Updates the content of `cell` of `task_id` and invalidates the dependents of the cell.
 pub fn update_cell(
     task_id: TaskId,
     cell: CellId,
@@ -352,7 +359,6 @@ fn invalidate_cell_dependents(
             ));
         }
     }
-    ctx.schedule_tasks(&to_schedule);
     let mut task = ctx.task(cell_ref.task, TaskDataCategory::Data);
 
     if let Some(content) = content {
@@ -371,7 +377,11 @@ fn invalidate_cell_dependents(
         in_progress.event.notify(usize::MAX);
     }
 
+    // Propagate the new dirty state to the aggregating uppers before scheduling the dependents, so
+    // a scheduled dependent that waits for the dirty state of an aggregating task sees all tasks
+    // dirtied by this change (see `invalidate`).
     queue.execute(ctx);
+    ctx.schedule_tasks(&to_schedule);
 }
 
 #[cfg(test)]

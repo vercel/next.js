@@ -51,28 +51,18 @@ When you start your development server, `next-devtools-mcp` discovers and connec
 
 Through `nextjs_call`, agents can use the tools the Next.js development server exposes at `/_next/mcp`:
 
-- **`get_errors`**: Get build errors, server errors with the route they came from, and `next.config` warnings. Includes dev overlay errors for pages open in a browser.
+- **`get_errors`**: Get build errors for routes compiled so far, up to 20 server errors with their routes since the last code change or server restart, and warnings from loading `next.config`. Includes dev overlay errors for pages open in a browser. To check compilation issues across the app with Turbopack, use `get_compilation_issues`.
 - **`get_logs`**: Get the path to the development log file, which contains browser console logs and server output.
 - **`get_page_metadata`**: Get runtime metadata about what contributes to the current page render. Requires the page to be open in a browser.
 - **`get_project_metadata`**: Get the project path and dev server URL.
 - **`get_routes`**: Get all routes that will become entry points by scanning the filesystem. Returns routes grouped by router type (`appRouter`, `pagesRouter`). Dynamic segments appear as `[param]` or `[...slug]` patterns.
+- **`get_route_info`**: Get how the dev server last rendered each path it has served, in the terms of the `next build` route table: `static` or `dynamic`, and with [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) also `partial-prerender`. A path has an entry once it has been requested and its render could be classified.
 - **`get_server_action_by_id`**: Look up a Server Action by its ID to find its source file and export name.
 - **`get_compilation_issues`**: Build the module graph for all routes and return compilation issues such as resolve errors, missing modules, and transform errors. Doesn't require a browser session. Turbopack only.
 - **`compile_route`**: Compile a specific route without making an HTTP request to it. Accepts either a `routeSpecifier` (for example, `/blog/[slug]`, as returned by `get_routes`) or a `path` (for example, `/blog/hello-world`), which is resolved to the matching route. Returns any compilation issues for the route. Turbopack only.
 - **`get_request_insights`**: Get recent App Router request timelines, server fetches, and cache behavior captured by the local span recorder. Requires `experimental.requestInsights`.
 
 With the compilation tools, agents can check whether code compiles from the running dev server instead of running `next build` while they are still editing.
-
-<AgentsOnly>
-
-> **For coding agents**
->
-> - **Check route errors.** Start with [`next check`](/docs/app/api-reference/cli/next#next-check-options) on the routes you changed. It uses the existing dev server or starts one and opens the routes in headless Chromium when available. Add `--no-browser` for faster checks when you only need server diagnostics or have already verified the browser behavior. See [development diagnostics](/docs/app/guides/ai-agents#runtime-visibility).
-> - **Verify instant navigation and prefetching.** With Cache Components enabled, use [`instant()` from `@next/playwright`](/docs/app/guides/testing/playwright#testing-instant-navigations) against `next dev`. Check the static shell on initial load and the prefetched UI on a link click while dynamic content is paused.
-> - **Check layout and interactions.** Open the app in a browser on the development server. [`agent-browser`](/docs/app/guides/ai-agents#browser-inspection-with-agent-browser) can resize the viewport. Use [React introspection](/docs/app/guides/ai-agents/react-introspection) to inspect components and Suspense boundaries.
-> - **Verify production when needed.** Development checks are usually enough while you iterate. If you need to verify production behavior during final checks or reproduce a production-only issue, run [`next build`](/docs/app/api-reference/cli/next#next-build-options) and test the result with [`next start`](/docs/app/api-reference/cli/next#next-start-options).
-
-</AgentsOnly>
 
 ## Development workflow
 

@@ -1,6 +1,6 @@
 {
   "name": "@next/route-graph",
-  "version": "16.6.0-canary.11",
+  "version": "16.6.0-canary.18",
   "description": "Trace Next.js routes and audit cross-file React and Next.js behavior.",
   "repository": {
     "type": "git",

@@ -7,17 +7,16 @@ use tracing::{Instrument, field::Empty};
 use turbo_bitset::Bitset;
 use turbo_prehash::BuildHasherExt;
 use turbo_rcstr::RcStr;
-use turbo_tasks::{
-    FxIndexMap, FxIndexSet, MappedReadRef, ReadRef, ResolvedVc, TryJoinIterExt, ValueToString, Vc,
-};
+use turbo_tasks::{FxIndexMap, FxIndexSet, MappedReadRef, ReadRef, ResolvedVc, TryJoinIterExt, Vc};
 
 use crate::{
     chunk::{
-        ChunkItem, ChunkItemBatchGroup, ChunkItemBatchWithAsyncModuleInfo,
-        ChunkItemWithAsyncModuleInfo, ChunkingConfig, ChunkingContext,
+        ChunkItemBatchGroup, ChunkItemBatchWithAsyncModuleInfo, ChunkItemWithAsyncModuleInfo,
+        ChunkingConfig, ChunkingContext,
         chunking::{
-            ChunkComponent, ChunkItemOrBatchWithInfo, SplitContext,
-            deterministic_grouping::deterministic_grouping, dev::expand_batches, make_chunk,
+            ChunkComponent, ChunkItemOrBatchWithInfo, SplitContext, batch_group_sort_key,
+            deterministic_grouping::deterministic_grouping, dev::expand_batches, item_sort_key,
+            make_chunk,
         },
     },
     module_graph::{ModuleGraph, chunk_group_info::ModuleToChunkGroups},
@@ -653,6 +652,33 @@ pub async fn make_production_chunks(
 
             span.record("chunks", heap.len());
 
+            // Emit the chunks in a canonical order: by the smallest sort key of their items (see
+            // `smallest_sort_key`), or of their batch groups when no item has a key (see
+            // `batch_group_sort_key`). The order of the heap's own iterator depends on the sizes
+            // of all candidates, so a size change of one chunk would reorder the chunk list of the
+            // chunk group, and with it every output that lists these chunks. A module is in at
+            // most one candidate, so the keys of the candidates are unique.
+            let mut keyed_candidates = heap
+                .into_vec()
+                .into_iter()
+                .map(async |candidate| {
+                    let mut smallest = smallest_sort_key(&candidate.chunk_items).await?;
+                    if smallest.is_none() {
+                        for batch_group in &candidate.batch_groups {
+                            if let Some(key) = batch_group_sort_key(**batch_group).await?
+                                && smallest.as_ref().is_none_or(|smallest| &key < smallest)
+                            {
+                                smallest = Some(key);
+                            }
+                        }
+                    }
+                    Ok((smallest, candidate))
+                })
+                .try_join()
+                .await?;
+            // Only a candidate without any keyed item or batch group keeps its heap order here.
+            keyed_candidates.sort_by(|(a, _), (b, _)| a.cmp(b));
+
             let mut total_size = 0;
             for ChunkCandidate {
                 chunk_items,
@@ -660,7 +686,7 @@ pub async fn make_production_chunks(
                 size,
                 components,
                 ..
-            } in heap.into_iter()
+            } in keyed_candidates.into_iter().map(|(_, candidate)| candidate)
             {
                 total_size += size;
                 // Only chunks that were not merged can be bigger than `max_chunk_size`, since
@@ -688,7 +714,8 @@ pub async fn make_production_chunks(
 
 /// Groups the left-over merge candidates that form the remained chunk(s). This is a single group,
 /// unless they are bigger than `max_chunk_size` together. Then they are grouped deterministically,
-/// keyed by the smallest module identifier of each candidate, see [`deterministic_grouping`].
+/// keyed by the smallest sort key of each candidate (see [`smallest_sort_key`]), the same key that
+/// orders the emitted chunks, see [`deterministic_grouping`].
 /// Candidates are never split, so their components are kept.
 async fn group_remained_candidates<'l>(
     remained: Vec<MergeCandidate<'l>>,
@@ -708,7 +735,9 @@ async fn group_remained_candidates<'l>(
     let keyed = remained
         .into_iter()
         .map(async |candidate| {
-            let key = smallest_module_identifier(&candidate.chunk_items).await?;
+            let key = smallest_sort_key(&candidate.chunk_items)
+                .await?
+                .unwrap_or_default();
             let size = candidate.size;
             Ok((candidate, key, size))
         })
@@ -721,33 +750,18 @@ async fn group_remained_candidates<'l>(
     ))
 }
 
-/// Returns the smallest module identifier of the chunk items, including the chunk items in batches.
-async fn smallest_module_identifier(chunk_items: &[&ChunkItemOrBatchWithInfo]) -> Result<RcStr> {
+/// Returns the smallest sort key of the chunk items (see `item_sort_key`: the identifier of a chunk
+/// item, or of the first chunk item of a batch), or `None` when no item has a key.
+async fn smallest_sort_key(chunk_items: &[&ChunkItemOrBatchWithInfo]) -> Result<Option<RcStr>> {
     let mut smallest: Option<RcStr> = None;
     for item in chunk_items {
-        match item {
-            ChunkItemOrBatchWithInfo::ChunkItem { asset_ident, .. } => {
-                if smallest
-                    .as_ref()
-                    .is_none_or(|smallest| asset_ident < smallest)
-                {
-                    smallest = Some(asset_ident.clone());
-                }
-            }
-            ChunkItemOrBatchWithInfo::Batch { batch, .. } => {
-                for chunk_item in &batch.await?.chunk_items {
-                    let asset_ident = chunk_item.chunk_item.asset_ident().to_string().await?;
-                    if smallest
-                        .as_ref()
-                        .is_none_or(|smallest| &*asset_ident < smallest)
-                    {
-                        smallest = Some((*asset_ident).clone());
-                    }
-                }
-            }
+        if let Some(key) = item_sort_key(item).await?
+            && smallest.as_ref().is_none_or(|smallest| &key < smallest)
+        {
+            smallest = Some(key);
         }
     }
-    Ok(smallest.unwrap_or_default())
+    Ok(smallest)
 }
 
 /// Creates a chunk from `chunk_items` (with a total size of `size`), or several chunks when `size`

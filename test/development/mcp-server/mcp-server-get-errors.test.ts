@@ -27,6 +27,15 @@ async function callGetErrorsAt(url: string, id: string) {
   return result.result?.content?.[0]?.text
 }
 
+async function connectToHmr(url: string) {
+  const socket = new WebSocket(`${url.replace(/^http/, 'ws')}/_next/hmr`)
+  await new Promise<void>((resolve, reject) => {
+    socket.once('open', () => resolve())
+    socket.once('error', reject)
+  })
+  return socket
+}
+
 describe('mcp-server get_errors tool without a browser session', () => {
   const { next } = nextTestSetup({
     files: new FileRef(path.join(__dirname, 'fixtures', 'default-template')),
@@ -124,6 +133,203 @@ describe('mcp-server get_errors tool without a browser session', () => {
     })
   })
 
+  it('should keep server errors across route requests and clear them after a code change', async () => {
+    const failed = await next.fetch('/runtime-error')
+    expect(failed.status).toBe(500)
+    await failed.text()
+
+    const other = await next.fetch('/')
+    expect(other.status).toBe(200)
+    await other.text()
+
+    await retry(async () => {
+      const errors = await getErrors('server-error-before-edit-' + Date.now())
+      expect(errors.serverErrors).toContainEqual(
+        expect.objectContaining({
+          message: 'Test runtime error',
+          route: '/runtime-error',
+        })
+      )
+    })
+
+    await next.patchFile(
+      'app/runtime-error/page.tsx',
+      `export default function Page() { return <p>Fixed</p> }`,
+      async () => {
+        // The old code can serve requests until the rebuild is done, and they
+        // record the error again. It is gone once the fixed page is served.
+        await retry(async () => {
+          const fixed = await next.fetch('/runtime-error')
+          await fixed.text()
+          expect(fixed.status).toBe(200)
+
+          const errors = await getErrors(
+            'server-error-after-edit-' + Date.now()
+          )
+          expect(errors.browserConnected).toBe(false)
+          expect(errors.serverErrors).toEqual([])
+        })
+      }
+    )
+  })
+
+  // Run these before compiling the invalid build-error fixture. Turbopack
+  // can report a compiled route's build error on other routes, blocking their
+  // renders from reaching the runtime error we want to collect here.
+  it('should still return server errors when a connected browser does not respond', async () => {
+    // A bare HMR connection counts as a browser session.
+    const socket = await connectToHmr(next.url)
+    try {
+      await retry(async () => {
+        const response = await next.fetch('/runtime-error')
+        expect(response.status).toBe(500)
+        await response.text()
+
+        const errors = await getErrors('unresponsive-browser-' + Date.now())
+        expect(errors.browserConnected).toBe(true)
+        expect(errors.error).toBeUndefined()
+        expect(errors.note).toContain(
+          'Could not collect errors from the connected browser sessions'
+        )
+        expect(errors.sessionErrors).toEqual([])
+        expect(errors.serverErrors).toContainEqual(
+          expect.objectContaining({
+            route: '/runtime-error',
+            message: 'Test runtime error',
+          })
+        )
+      }, 20_000)
+    } finally {
+      socket.terminate()
+    }
+  })
+
+  it('should disclose when only some connected browser sessions respond', async () => {
+    const responding = await connectToHmr(next.url)
+    let unresponsive: WebSocket | undefined
+    try {
+      unresponsive = await connectToHmr(next.url)
+      responding.on('message', (message, isBinary) => {
+        if (isBinary) return
+        const { type, requestId } = JSON.parse(message.toString())
+        if (type !== 'requestCurrentErrorState') return
+        responding.send(
+          JSON.stringify({
+            event: 'mcp-error-state-response',
+            requestId,
+            errorState: null,
+            url: next.url,
+          })
+        )
+      })
+
+      await retry(async () => {
+        const response = await next.fetch('/runtime-error')
+        expect(response.status).toBe(500)
+        await response.text()
+
+        const errors = await getErrors('partial-browser-' + Date.now())
+        expect(errors.browserConnected).toBe(true)
+        expect(errors.note).toContain('1 of 2 browser sessions responded')
+        expect(errors.sessionErrors).toEqual([])
+        expect(errors.serverErrors).toContainEqual(
+          expect.objectContaining({
+            route: '/runtime-error',
+            message: 'Test runtime error',
+          })
+        )
+      })
+    } finally {
+      responding.terminate()
+      unresponsive?.terminate()
+    }
+  })
+
+  // Edge Runtime is incompatible with Cache Components.
+  // @force-gate !cacheComponents
+  it('should report a failed Edge request once with its route', async () => {
+    await next.patchFile(
+      'app/edge-runtime-error/route.ts',
+      `export const runtime = 'edge'
+export function GET() {
+  throw new Error('Test Edge request failure')
+}
+`,
+      async () => {
+        // The dev server may serve the new route a moment after the write.
+        await retry(async () => {
+          const res = await next.fetch('/edge-runtime-error')
+          await res.text()
+          expect(res.status).toBe(500)
+        })
+
+        await retry(async () => {
+          const errors = await getErrors('no-browser-edge-' + Date.now())
+          expect(errors.browserConnected).toBe(false)
+          expect(
+            errors.serverErrors.filter(
+              (error: { message: string }) =>
+                error.message === 'Test Edge request failure'
+            )
+          ).toEqual([
+            expect.objectContaining({
+              route: '/edge-runtime-error',
+              stack: expect.stringContaining('Test Edge request failure'),
+            }),
+          ])
+        })
+      }
+    )
+  })
+
+  // Turbopack prints a compilation warning when the route compiles. Only
+  // Turbopack reports this module format mismatch.
+  // @force-gate turbopack
+  it('should not print compilation warnings again on each call', async () => {
+    const warning = 'Specified module format (EcmaScript Modules)'
+    const countWarnings = () =>
+      stripAnsi(next.cliOutput).split(warning).length - 1
+
+    await next.patchFile(
+      'app/compilation-warning/esm/package.json',
+      '{ "type": "module" }\n',
+      async () => {
+        await next.patchFile(
+          'app/compilation-warning/esm/cjs.js',
+          'module.exports = { value: 1 }\n',
+          async () => {
+            await next.patchFile(
+              'app/compilation-warning/page.tsx',
+              `import * as lib from './esm/cjs.js'
+export default function Page() {
+  return <p>{Object.keys(lib).length}</p>
+}
+`,
+              async () => {
+                await retry(async () => {
+                  const res = await next.fetch('/compilation-warning')
+                  await res.text()
+                  expect(res.status).toBe(200)
+                  expect(countWarnings()).toBeGreaterThan(0)
+                })
+                const printed = countWarnings()
+
+                for (let i = 0; i < 3; i++) {
+                  const errors = await getErrors(
+                    `no-browser-warning-${i}-${Date.now()}`
+                  )
+                  expect(errors.browserConnected).toBe(false)
+                }
+
+                expect(countWarnings()).toBe(printed)
+              }
+            )
+          }
+        )
+      }
+    )
+  })
+
   it('should return build errors of compiled routes and clear them when fixed', async () => {
     await next.fetch('/build-error')
 
@@ -215,30 +421,6 @@ export default function Page() {
     )
   })
 
-  it('should still return server errors when a connected browser does not respond', async () => {
-    // A bare HMR connection counts as a browser session but never answers the
-    // error state request.
-    const socket = new WebSocket(`${next.url.replace(/^http/, 'ws')}/_next/hmr`)
-    await new Promise<void>((resolve, reject) => {
-      socket.once('open', () => resolve())
-      socket.once('error', reject)
-    })
-    try {
-      await retry(async () => {
-        const errors = await getErrors('unresponsive-browser-' + Date.now())
-        expect(errors.browserConnected).toBe(true)
-        expect(errors.error).toBeUndefined()
-        expect(errors.note).toContain(
-          'Could not collect errors from the connected browser sessions'
-        )
-        expect(errors.sessionErrors).toEqual([])
-        expect(errors.serverErrors.length).toBeGreaterThan(0)
-      }, 20_000)
-    } finally {
-      socket.terminate()
-    }
-  })
-
   it('should return next.config errors and reset server errors on restart', async () => {
     const originalConfig = await next.readFile('next.config.js')
     await next.stop()
@@ -272,6 +454,11 @@ export default function Page() {
 describe('mcp-server get_errors tool', () => {
   const { next } = nextTestSetup({
     files: new FileRef(path.join(__dirname, 'fixtures', 'default-template')),
+    // The config-warning test controls both options explicitly.
+    env: {
+      __NEXT_CACHE_COMPONENTS: 'false',
+      __NEXT_PARTIAL_PREFETCHING: 'false',
+    },
   })
 
   function callGetErrors(id: string) {
@@ -323,6 +510,59 @@ describe('mcp-server get_errors tool', () => {
     })
   })
 
+  it('reports compatibility warnings with and without a connected browser', async () => {
+    const originalConfig = await next.readFile('next.config.js')
+    await next.stop()
+
+    try {
+      await next.patchFile(
+        'next.config.js',
+        'module.exports = { cacheComponents: true, experimental: { useCache: true } }'
+      )
+      await next.start()
+
+      const disconnected = JSON.parse(await callGetErrors('config-warnings'))
+      expect(disconnected.configErrors).toEqual(
+        expect.arrayContaining([
+          {
+            name: 'Warning',
+            message: expect.stringContaining(
+              'Set `partialPrefetching` to either `true` or `false`.'
+            ),
+            stack: null,
+          },
+          {
+            name: 'Warning',
+            message: expect.stringContaining(
+              '`experimental.useCache` is no longer needed'
+            ),
+            stack: null,
+          },
+        ])
+      )
+
+      const browser = await next.browser('/')
+      try {
+        await retry(async () => {
+          const connected = JSON.parse(
+            await callGetErrors('config-warnings-browser')
+          )
+          expect(connected.error).toBeUndefined()
+          expect(connected.configErrors).toEqual(disconnected.configErrors)
+        })
+      } finally {
+        await browser.close()
+      }
+    } finally {
+      await next.stop()
+      await next.patchFile('next.config.js', originalConfig)
+      await next.start()
+    }
+
+    const fixed = JSON.parse(await callGetErrors('config-warnings-fixed'))
+    expect(fixed.configErrors).toEqual([])
+  })
+
   it('should return no errors for clean page', async () => {
     await next.browser('/')
     const errorsText = await callGetErrors('test-1')
@@ -332,6 +572,9 @@ describe('mcp-server get_errors tool', () => {
         "browserConnected": true,
         "buildErrors": [],
         "configErrors": [],
+        "loadedPages": [
+          "/",
+        ],
         "serverErrors": [],
         "sessionErrors": [],
       }

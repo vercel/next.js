@@ -430,6 +430,7 @@ impl ServerNftJsonAsset {
                     Either::Left(
                         [
                             "next/dist/server/lib/start-server",
+                            "next/dist/server/lib/switchyard",
                             "next/dist/server/next",
                             "next/dist/server/require-hook",
                         ]

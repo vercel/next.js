@@ -198,6 +198,11 @@ describe('storm starter cache invalidation', () => {
 })
 
 describe('storm host path forwarding', () => {
+  const runnerCommand =
+    process.platform === 'win32'
+      ? ['node', 'scripts/storm/run-tests.mjs']
+      : ['./scripts/storm/run-tests.mjs']
+
   it('normalizes absolute host test paths to repo-relative paths for the sandbox', () => {
     const repoRoot = makeTempDir('storm-paths-')
     try {
@@ -212,8 +217,7 @@ describe('storm host path forwarding', () => {
       expect(regular.finalArgs).toEqual([
         'exec',
         '--',
-        'node',
-        'scripts/storm/run-tests.mjs',
+        ...runnerCommand,
         testRel,
       ])
 
@@ -224,8 +228,7 @@ describe('storm host path forwarding', () => {
       expect(afterDoubleDash.finalArgs).toEqual([
         'exec',
         '--',
-        'node',
-        'scripts/storm/run-tests.mjs',
+        ...runnerCommand,
         '--mode',
         'start',
         '--bundler',
@@ -270,8 +273,7 @@ describe('storm host path forwarding', () => {
         '--show-failures=false',
         '--require-snapshot',
         '--',
-        'node',
-        'scripts/storm/run-tests.mjs',
+        ...runnerCommand,
         '--group',
         '{sandbox+1}/{sandboxes}',
         '--mode',

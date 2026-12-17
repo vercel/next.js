@@ -129,6 +129,8 @@ The following options are available for the `next start` command:
 | `--experimental-cpu-prof`               | Enables CPU profiling using V8's inspector. Profiles are saved to `.next-profiles/` on exit.                    |
 | `--experimental-new-server`             | Uses the experimental Switchyard server. Requires a Switchyard binary.                                          |
 
+To use Switchyard with `output: 'standalone'`, run `node .next/standalone/server.js --experimental-new-server`. Build on the same operating system and CPU architecture as the deployment target. Next.js copies only the build machine's Switchyard binary, if available, into the standalone output. The default Node.js server doesn't require this binary.
+
 ### `next info` options
 
 `next info` prints relevant details about the current system which can be used to report Next.js bugs when opening a [GitHub issue](https://github.com/vercel/next.js/issues). This information includes Operating System platform/arch/version, Binaries (Node.js, npm, Yarn, pnpm), package versions (`next`, `react`, `react-dom`), and more.
@@ -223,22 +225,74 @@ To ensure `next-env.d.ts` is present before type-checking run `next typegen`. Th
 next check /dashboard /settings
 ```
 
-Use `next check` on changed routes as you iterate. Use `next build` when you need to check the whole application in production mode.
+Pass the routes a change can affect. For each route, the result shows:
+
+- **Status and errors.** The response status and the errors recorded while the route rendered on the server and loaded in the browser, with source-mapped stacks when the development server provides them. A `404` for a path that no route of the application serves fails the check. Warnings, such as an incompatible setting in `next.config`, are listed and do not fail the check.
+- **Validation.** With Cache Components, whether [instant navigation validation](/docs/app/guides/instant-navigation#validate-instant-navigation) passed, failed, was skipped, or was still running when the command stopped waiting. A request that bypasses the server caches skips validation.
+- **Rendering.** How the route rendered: `○ Static`, `◐ Partial Prerender` (with Cache Components) or `ƒ Dynamic`, the same labels as the route table of `next build`.
+
+After the routes, the result lists the application's other routes, which were not checked, and what a check does not cover, such as interactions and layout. Each of those names the page of the bundled documentation that explains it.
+
+`next check` exits with a non-zero code when it finds an error.
+
+#### How long a check waits
+
+The command waits for the development server to report that it is done, within a limit, rather than for a fixed time:
+
+- After requesting a route, until validation has completed for that request.
+- In the browser, until the document has been received in full, so every Suspense boundary of the initial load has its content. Up to four routes load in the browser at the same time.
+
+A route that waits on slow data takes that long to check.
+
+#### JSON output
+
+With `--json`, the result is a single JSON object:
+
+| Field                 | Description                                                                                                                                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`                  | `false` when an error was found.                                                                                                                                             |
+| `routes[].status`     | The response status, or `null` when the request failed.                                                                                                                      |
+| `routes[].errors[]`   | The errors of the route, each with `name`, `message` and, when available, `stack`.                                                                                           |
+| `routes[].warnings[]` | Console warnings from the browser.                                                                                                                                           |
+| `routes[].validation` | `passed`, `failed`, `skipped` or `pending`.                                                                                                                                  |
+| `routes[].rendering`  | `static`, `partial-prerender` or `dynamic`.                                                                                                                                  |
+| `notChecked`          | The application's routes that were not checked.                                                                                                                              |
+| `browser`             | `checked`, `skipped` or `not found`.                                                                                                                                         |
+| `browserFindings`     | How many errors and warnings the browser returned. `0` means the next check of the same routes can use `--no-browser` when only the server errors and validation are needed. |
+| `browserMs`           | How long the browser took, in milliseconds.                                                                                                                                  |
 
 With `@next/route-graph` installed, the same command also shows source locations for data reads and Suspense boundaries. See [Tracing data reads in a route](/docs/app/guides/route-graph) for installation, example output, full traces, and the app-wide audit.
 
 The following options are available for the `next check` command:
 
-| Option         | Description                                                                                                                                                         |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `-h, --help`   | Show all available options.                                                                                                                                         |
-| `[routes...]`  | Paths to check, such as `/dashboard`.                                                                                                                               |
-| `[directory]`  | The directory of the application. If not provided, the current directory will be used.                                                                              |
-| `--all`        | Checks every route. This compiles every route in development, which is slow and uses a lot of memory in a large application. Prefer passing the routes you changed. |
-| `--no-graph`   | Skips source tracing for this check.                                                                                                                                |
-| `--no-browser` | Skips loading each route in a headless browser.                                                                                                                     |
-| `--json`       | Outputs the result as JSON.                                                                                                                                         |
-| `--url <url>`  | The URL of the development server to check. By default, the project's server is discovered.                                                                         |
+| Option         | Description                                                                                                                                                                                                                                                                                                                |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-h, --help`   | Show all available options.                                                                                                                                                                                                                                                                                                |
+| `[routes...]`  | Paths to check, such as `/dashboard`.                                                                                                                                                                                                                                                                                      |
+| `[directory]`  | The directory of the application. If not provided, the current directory will be used.                                                                                                                                                                                                                                     |
+| `--all`        | Checks every route. This compiles every route in development, which is slow and uses a lot of memory in a large application. Prefer passing the routes you changed.                                                                                                                                                        |
+| `--no-browser` | Skips loading each route in a headless browser. Faster, without hydration errors, client errors and console warnings. Enough when only the server errors and validation are needed again: `next build` does not load a browser either. The browser pass only reports errors; it does not show how a page looks or behaves. |
+| `--no-graph`   | Skips source tracing for this check. |
+| `--json`       | Outputs the result as JSON.                                                                                                                                                                                                                                                                                                |
+| `--url <url>`  | The URL of the development server to check. By default, the project's server is discovered.                                                                                                                                                                                                                                |
+
+#### Development or a production build
+
+Most of what you verify while changing a route works on the development server, which is already running and only compiles the routes you request. A production build compiles and prerenders the whole application, so it is the slower check and the one to run once, after your last change. When a coding agent runs `next build`, the build's output ends with a one-line reminder of this.
+
+| What to verify                                                                                 | Where                                                               | Why                                                                                                                                                                                                  |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Errors of a route: render errors, hydration errors, client errors, Cache Components validation | `next dev`, with `next check`                                       | The development server records them as the route renders, with source-mapped stacks. A build does not render dynamic pages or load a browser.                                                        |
+| How a route renders: static, partial prerender or dynamic                                      | `next dev`, with `next check`                                       | With Cache Components, validation works this out per request, as the route table of `next build` does for every route.                                                                               |
+| Interactions, layout and focus                                                                 | `next dev`, in a browser you drive                                  | The page behaves the same. See [browser inspection](/docs/app/guides/ai-agents#browser-inspection-with-agent-browser).                                                                               |
+| What [`"use cache"`](/docs/app/api-reference/directives/use-cache) caches                      | `next dev`, by requesting the route twice                           | Entries are reused in development as in production. A request sent with `Cache-Control: no-cache`, such as a hard reload, skips the cache, and development reads uncached data again to validate it. |
+| What a navigation shows instantly                                                              | `next dev`, with [`instant()`](/docs/app/guides/testing/playwright) | With Cache Components. The assertion does not depend on prefetch requests being made.                                                                                                                |
+| Type errors anywhere in the project, and that every route compiles                             | `next build`                                                        | The development server compiles only the routes that were requested.                                                                                                                                 |
+| That every route prerenders, including every `generateStaticParams` path                       | `next build`                                                        | Development renders on demand, one path at a time.                                                                                                                                                   |
+| Link prefetching as it happens                                                                 | `next build`, then `next start`                                     | [Automatic prefetching](/docs/app/guides/prefetching) runs only in production.                                                                                                                       |
+| Load time, bundle size and the final CSS order                                                 | `next build`, then `next start`                                     | Development is not minified and compiles on demand, and CSS can be ordered differently.                                                                                                              |
+| Production error pages and the response headers of a prerendered page                          | `next build`, then `next start`                                     | Development keeps the original error for debugging and renders every request on demand.                                                                                                              |
+| Caching of pages without Cache Components                                                      | `next build`, then `next start`                                     | In development those pages are always rendered on demand.                                                                                                                                            |
 
 > **Good to know**:
 >
@@ -348,15 +402,14 @@ The `list` subcommand (alias `ls`) lists recent requests.
 
 ### `next experimental-request-insights get` options
 
-The `get` subcommand inspects one request.
+The `get` subcommand inspects one request, followed by the [Instant Navigation validation](/docs/app/guides/instant-navigation#validate-instant-navigation) renders it started (`instant-insights` entries). If the request is no longer retained, its ID still returns those entries.
 
-| Option          | Description                                                                        |
-| --------------- | ---------------------------------------------------------------------------------- |
-| `<request-id>`  | A full request ID or unambiguous prefix.                                           |
-| `[directory]`   | A directory containing the Next.js application. Defaults to the current directory. |
-| `--url <url>`   | Override automatic discovery with the running development server's URL.            |
-| `--json`        | Output the complete request, including span attributes, as JSON.                   |
-| `--kind <kind>` | Select `request` or `instant-insights` when both share an ID.                      |
+| Option         | Description                                                                        |
+| -------------- | ---------------------------------------------------------------------------------- |
+| `<request-id>` | A full request ID or unambiguous prefix.                                           |
+| `[directory]`  | A directory containing the Next.js application. Defaults to the current directory. |
+| `--url <url>`  | Override automatic discovery with the running development server's URL.            |
+| `--json`       | Output the complete request, including span attributes, as JSON.                   |
 
 ## Examples
 

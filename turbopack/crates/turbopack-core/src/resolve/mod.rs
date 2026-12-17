@@ -1905,9 +1905,8 @@ async fn get_matching_before_resolve_plugins(
         .map(async |plugin| {
             Ok(
                 if plugin
-                    .into_trait_ref()
-                    .await?
                     .before_resolve_condition()
+                    .await?
                     .await?
                     .matches(&request_ref)
                 {
@@ -1956,7 +1955,7 @@ async fn handle_after_resolve_plugins(
         .after_resolve_plugins
         .iter()
         .map(async |p| {
-            let condition = p.into_trait_ref().await?.after_resolve_condition().await?;
+            let condition = p.after_resolve_condition().await?.await?;
             Ok((*p, condition))
         })
         .try_join()

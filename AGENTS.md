@@ -439,6 +439,7 @@ Use skills for conditional, deep workflows. Keep baseline iteration/build/test p
 - `$rust-turbopack` - Rust/Turbopack build, test, snapshot, and benchmarking workflow (cargo, nextest, UPDATE=1, clippy, Miri, wasi)
 - `$gate-tests` - `@gate`/`@force-gate` test directives: replacing `it.skip`/fake-green skips, conditions, variant-shard fixtures
 - `$run-tests` - test bootstrap in a fresh checkout, CI env matching, fixture gitignore traps, flaky-test reproduction
+- `$storm-concurrency` - use Storm test traces and sandbox CPU and memory to tune sandbox count and test file concurrency
 - `$authoring-skills` - how to create and maintain skills in `.agents/skills/`
 
 ## Commit and PR Style

@@ -55,6 +55,7 @@ import {
   getConventionPathByType,
   isNextjsBuiltinFilePath,
 } from './segment-explorer-path'
+import { trackDynamicDataInDynamicRender } from './dynamic-rendering'
 
 type CreateComponentTreeProps = {
   loaderTree: LoaderTree
@@ -356,7 +357,11 @@ async function createComponentTreeInternal(
         }
         break
       case 'request':
-        // A request store doesn't have a revalidate property.
+        // A request store doesn't have a revalidate property. In dev, track
+        // `revalidate = 0`, which makes the page dynamic in a build.
+        if (defaultRevalidate === 0 && !workStore.forceStatic) {
+          trackDynamicDataInDynamicRender(workUnitStore)
+        }
         break
       // createComponentTree is not called for these stores:
       case 'cache':

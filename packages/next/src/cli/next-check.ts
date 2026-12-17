@@ -8,17 +8,20 @@ import {
   statSync,
 } from 'fs'
 import os from 'os'
+import { randomBytes } from 'node:crypto'
 import { spawn, type ChildProcess } from 'child_process'
+import { NEXT_REQUEST_ID_HEADER } from '../client/components/app-router-headers'
+import type { DevValidationStatus } from '../server/mcp/tools/next-instance-error-state'
 import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
-import type { RouteSource } from './next-check-route-source'
-import type { NextConfigComplete } from '../server/config-shared'
 import { getProjectDir } from '../lib/get-project-dir'
 import {
   PHASE_DEVELOPMENT_SERVER,
   PRERENDER_MANIFEST,
 } from '../shared/lib/constants'
 import loadConfig from '../server/config'
+import type { FormattedErrorsOutput } from '../server/mcp/tools/utils/format-errors'
 import { parseBundlerArgs } from '../lib/bundler'
+import type { RouteSource } from './next-check-route-source'
 import { printAndExit } from '../server/lib/utils'
 import { bold, green, red, yellow } from '../lib/picocolors'
 
@@ -37,17 +40,38 @@ type ServerError = {
   /** When the dev server recorded it, as an ISO date. */
   timestamp: string
   route: string | null
+  requestId?: string
 }
 
+type ConfigErrors = FormattedErrorsOutput['configErrors']
+
 type ErrorsOutput = {
-  configErrors?: unknown[]
+  configErrors?: ConfigErrors
   buildErrors?: { message: string }[]
   serverErrors?: ServerError[]
   browserConnected?: boolean
-  sessionErrors?: {
-    url: string
-    buildError: string | null
-    runtimeErrors: { errorName: string; message: string }[]
+  validation?: Record<string, DevValidationStatus>
+  sessionErrors?: FormattedErrorsOutput['sessionErrors']
+  /** Pages whose document has finished loading. Absent on older dev servers. */
+  loadedPages?: string[]
+}
+
+type CheckError = {
+  name: string
+  message: string
+  /** Source-mapped stack when the dev server provides it. */
+  stack?: string
+}
+
+type RouteRendering = 'static' | 'partial-prerender' | 'dynamic'
+
+type RouteInfoOutput = {
+  routes?: {
+    pathname: string
+    route: string | null
+    rendering: RouteRendering
+    /** When the dev server recorded it, as an ISO date. */
+    timestamp: string
   }[]
 }
 
@@ -62,7 +86,13 @@ export type RouteResult = {
   skipped?: string
   /** Where the route redirected to. The destination is not checked. */
   redirect?: string
-  errors: { name: string; message: string }[]
+  errors: CheckError[]
+  validation?: DevValidationStatus
+  /**
+   * How the page rendered, in the terms of the `next build` route table.
+   * Absent when the dev server could not classify the render.
+   */
+  rendering?: RouteRendering
   /** With `--browser`: what the page warned about in the browser console. */
   warnings?: string[]
 }
@@ -72,30 +102,60 @@ export type CheckResult = {
   devServer: 'running' | 'started'
   routes: RouteResult[]
   buildErrors: string[]
-  configErrors: unknown[]
+  configErrors: ConfigErrors
   /** Server errors that no checked route was rendering. */
-  otherErrors: { name: string; message: string }[]
+  otherErrors: CheckError[]
+  /** Why the source of the checked pages could not be traced. */
+  sourceNote?: string
   /** `not found`: no browser to load the pages in. */
   browser: 'checked' | 'skipped' | 'not found'
-  sourceNote?: string
+  /**
+   * How many errors and warnings the browser pass returned, when it ran.
+   * The overlay shows server errors too, so this is an upper bound on what
+   * only a browser shows; `0` means the browser added nothing.
+   */
+  browserFindings?: number
+  /** How long the browser pass took, in milliseconds, when it ran. */
+  browserMs?: number
+  /** The app's other pages, which this check did not request. */
+  notChecked: string[]
 }
 
 const DEV_SERVER_DISCOVERY_TIMEOUT_MS = 1000
 const DEV_SERVER_START_TIMEOUT_MS = 60_000
 const ROUTE_TIMEOUT_MS = 60_000
-const SETTLE_INTERVAL_MS = 750
-const SETTLE_READS = 12
+// Nine seconds at most, read often: the wait ends on a signal, not on a fixed time.
+const SETTLE_INTERVAL_MS = 250
+const SETTLE_READS = 36
 const STATIC_PARAMS_TIMEOUT_MS = 10_000
 const BROWSER_TIMEOUT_MS = 20_000
+// Pages loaded in the browser at the same time: a route that waits on data
+// then costs the wait once per group, not once per route.
+const BROWSER_PAGES = 4
 
-const BUILD_REMINDER =
-  'Development checks are usually enough while you iterate. Use next build when you need a production build for final verification or to reproduce a production-only issue.'
+const NOT_CHECKED_SHOWN = 8
+
+// The docs that ship with the installed version, which an agent can read
+// offline. Each next step names the page it comes from.
+const DOCS = 'node_modules/next/dist/docs/app'
+const BROWSER_DOC = `${DOCS}/guides/ai-agents/index.md`
+const INSTANT_DOC = `${DOCS}/guides/testing/playwright.md`
+const CACHE_DOC = `${DOCS}/api-reference/directives/use-cache.md`
+
+const BUILD_DOC = `${DOCS}/api-reference/cli/next.md`
+
+// What works on next dev and what only a build shows. The same list, with
+// the reason for each line, is in the CLI docs under next check.
+const BUILD_REMINDER = `While developing, stay on next dev: next check for errors and how a route renders, a browser for interactions and layout, a second request to see what "use cache" caches, instant() for navigations with Cache Components. Run next build once at the end, after the last change, for what only a build shows: the project-wide type check, every route prerendered, and production-only behavior such as link prefetching (next start). A build after each change or check is not needed. See ${BUILD_DOC}`
 
 /**
  * `next check [routes...]`: requests the given routes from the dev server,
  * loads each in a headless browser and reports what was recorded for each.
  * Uses the running dev server of the project, or starts one for the duration
- * of the check. The result describes when a production build is useful.
+ * of the check. The result ends with what was left out and what to do next:
+ * the app's other routes and what a check does not cover. A clean result does
+ * not mention building, so it is not read as a cue to build: the one final
+ * build is asked for where no route is given and in AGENTS.md.
  * Requesting every route from a dev server compiles them one by one,
  * so that is opt-in (`--all`).
  */
@@ -106,11 +166,10 @@ export async function nextCheck(
 ): Promise<void> {
   if (routes.length === 0 && !options.all) {
     return printAndExit(
-      `Pass the routes to check, such as next check /dashboard. ${BUILD_REMINDER}`
+      `Pass the routes your change can affect, in one command, such as next check /dashboard /settings. ${BUILD_REMINDER}`
     )
   }
   const projectDir = getProjectDir(directory)
-  const config = await projectConfig(projectDir)
   let started: ChildProcess | undefined
   let devServerUrl = options.url
     ? parseUrl(options.url)
@@ -119,21 +178,32 @@ export async function nextCheck(
   for (
     const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS;
     !devServerUrl && Date.now() < deadline;
-
   ) {
     await new Promise((resolve) => setTimeout(resolve, 50))
     devServerUrl = await findDevServer(projectDir)
   }
 
   if (!devServerUrl) {
-    started = startDevServer(projectDir)
+    const child = startDevServer(
+      projectDir,
+      (await projectConfig(projectDir)).webpack
+    )
+    started = child
+    // An error ends the process without running the `finally` below, and so
+    // does a signal, such as the one a timeout sends.
+    process.once('exit', () => child.kill())
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+      process.once(signal, () => {
+        child.kill()
+        process.exit(signal === 'SIGINT' ? 130 : 143)
+      })
+    }
     devServerUrl = await waitForDevServer(projectDir, started)
   }
 
+  const config = await projectConfig(projectDir)
   const pagesToTrace: RouteResult[] | undefined =
-    !options.all &&
-    options.graph !== false &&
-    config.experimental.nextCheckRouteGraph !== false
+    !options.all && options.graph !== false && config.routeGraph !== false
       ? []
       : undefined
   let result: CheckResult
@@ -144,6 +214,7 @@ export async function nextCheck(
       started ? 'started' : 'running',
       path.dirname(await lockfilePath(projectDir)),
       options.browser === false ? null : findBrowser(projectDir),
+      config.basePath,
       pagesToTrace
     )
   } finally {
@@ -165,7 +236,7 @@ export async function nextCheck(
             pagesToTrace,
             config.basePath
           )
-        } else if (config.experimental.nextCheckRouteGraph) {
+        } else if (config.routeGraph) {
           result.sourceNote =
             'Route source unavailable: install the matching @next/route-graph development dependency.'
         }
@@ -178,7 +249,10 @@ export async function nextCheck(
   if (options.json) {
     console.log(JSON.stringify(result, null, 2))
   } else {
-    printResult(result)
+    printResult(
+      result,
+      options.all ? 'next check --all' : `next check ${routes.join(' ')}`
+    )
   }
   process.exit(result.ok ? 0 : 1)
 }
@@ -191,16 +265,23 @@ async function checkRoutes(
   distDir: string,
   /** `null`: not asked for. `undefined`: none found. */
   browser: string | null | undefined,
+  /** The app's `basePath`: routes are named without it. */
+  basePath = '',
+  /** Collects the pages whose source is traced afterwards. */
   pagesToTrace?: RouteResult[]
 ): Promise<CheckResult> {
-  const routes = only ?? (await listRoutes(devServerUrl))
-  const request = async (pathname: string) => {
-    const url = new URL(pathname, devServerUrl)
+  const appRoutes = await listRoutes(devServerUrl)
+  const routes = only ?? appRoutes
+  const request = async (pathname: string, requestId?: string) => {
+    const url = new URL(basePath + pathname, devServerUrl)
     // A path such as `//example.com` resolves to another host: only the dev
     // server is ever requested.
     if (url.origin !== devServerUrl.origin) return null
     return fetch(url, {
-      headers: { Accept: 'text/html' },
+      headers: {
+        Accept: 'text/html',
+        ...(requestId && { [NEXT_REQUEST_ID_HEADER]: requestId }),
+      },
       redirect: 'manual',
       signal: AbortSignal.timeout(ROUTE_TIMEOUT_MS),
     }).then(
@@ -240,7 +321,11 @@ async function checkRoutes(
   )
 
   const results: RouteResult[] = []
-  const requests: { result: RouteResult; started: number }[] = []
+  const requests: {
+    result: RouteResult
+    started: number
+    requestId: string
+  }[] = []
   for (const route of routes) {
     const pathname = route.includes('[') ? staticPaths.get(route) : route
     if (pathname === undefined) {
@@ -254,77 +339,213 @@ async function checkRoutes(
     }
     // One at a time, so the errors of one request are not attributed to another.
     const started = Date.now()
-    const response = await request(pathname)
+    const requestId = randomBytes(4).toString('hex')
+    let requested = pathname
+    let response = await request(requested, requestId)
+    // `trailingSlash` redirects a path to the same page with or without its
+    // final slash: that is still this route, so it is followed.
+    if (response?.location) {
+      const to = new URL(response.location, devServerUrl)
+      if (
+        to.origin === devServerUrl.origin &&
+        pathnameOf(to.pathname) === pathnameOf(basePath + pathname)
+      ) {
+        requested = to.pathname.slice(basePath.length) + to.search
+        response = await request(requested, requestId)
+      }
+    }
     const result: RouteResult = {
       route,
       status: response?.status ?? null,
       errors: [],
     }
-    if (pathname !== route) result.path = pathname
+    if (requested !== route) result.path = requested
     // A redirect answers without rendering the route: say where it went
     // instead of reporting a page nobody looked at as passed.
     if (response?.location) result.redirect = response.location
     else if (response?.isPage && response.status !== 404)
       pagesToTrace?.push(result)
+    // A 404 for a path no route of the app serves is a mistyped path, not a
+    // page that rendered. A route that answers 404 itself is its own result.
+    if (
+      response?.status === 404 &&
+      // Route handlers are not in the list of pages.
+      !pathname.startsWith('/api') &&
+      !appRoutes.some(
+        (appRoute) =>
+          appRoute === pathnameOf(pathname) ||
+          matchesPattern(appRoute, pathname)
+      )
+    ) {
+      result.errors.push({
+        name: 'Error',
+        message: 'The app has no page at this path.',
+      })
+    }
     results.push(result)
-    requests.push({ result, started })
+    requests.push({ result, started, requestId })
   }
 
+  const validationRequestIds = requests.map(({ requestId }) => requestId)
+  let browserFindings = 0
+  let browserMs = 0
   if (browser) {
     // After the server's own findings have settled, so that what a page load
     // adds is the browser's.
-    await settledErrors(devServerUrl)
-    for (const result of results) {
-      // A redirect would load another page under this route's name.
-      if (
-        result.skipped !== undefined ||
-        result.status === null ||
-        result.redirect !== undefined
+    await settledErrors(devServerUrl, validationRequestIds)
+    const browserStarted = Date.now()
+    const browserPath = browser
+    const logFile = path.join(distDir, 'logs', 'next-development.log')
+    // A redirect would load another page under this route's name.
+    const pages = results.filter(
+      (result) =>
+        result.skipped === undefined &&
+        result.status !== null &&
+        result.redirect === undefined
+    )
+    const load = (group: RouteResult[]) =>
+      checkInBrowser(
+        browserPath,
+        devServerUrl,
+        group.map((result) => basePath + (result.path ?? result.route)),
+        logFile
       )
-        continue
-      Object.assign(
-        result,
-        await checkInBrowser(
-          browser,
-          devServerUrl,
-          result.path ?? result.route,
-          path.join(distDir, 'logs', 'next-development.log')
-        )
-      )
+    const assign = (
+      result: RouteResult,
+      found: Pick<RouteResult, 'errors' | 'warnings'>
+    ) => {
+      browserFindings += found.errors.length + (found.warnings?.length ?? 0)
+      Object.assign(result, found)
     }
+    for (let i = 0; i < pages.length; i += BROWSER_PAGES) {
+      const group = pages.slice(i, i + BROWSER_PAGES)
+      const found = group.length > 1 ? await load(group) : undefined
+      // The dev server's log does not say which page a console warning came
+      // from, and an older dev server does not say which page has loaded:
+      // then the pages are loaded one at a time.
+      if (found === undefined || found.warnings.length > 0 || !found.perPage) {
+        for (const result of group) {
+          const single = await load([result])
+          assign(result, {
+            errors: single.errors[0],
+            warnings: [...single.warnings, ...single.notLoaded[0]],
+          })
+        }
+      } else {
+        group.forEach((result, index) =>
+          assign(result, {
+            errors: found.errors[index],
+            warnings: found.notLoaded[index],
+          })
+        )
+      }
+    }
+    browserMs = Date.now() - browserStarted
   }
 
-  const errors = await settledErrors(devServerUrl)
+  const errors = await settledErrors(
+    devServerUrl,
+    validationRequestIds,
+    !browser
+  )
+  for (const { result, requestId } of requests) {
+    if (
+      result.redirect === undefined &&
+      result.status !== null &&
+      result.status < 500
+    ) {
+      result.validation = errors.validation?.[requestId]
+    }
+  }
   const otherErrors: CheckResult['otherErrors'] = []
   // The browser's request renders the route a second time, and the overlay
   // shows server errors too: one finding is reported once.
   const add = (list: CheckResult['otherErrors'], entry: (typeof list)[0]) => {
-    if (!list.some((e) => e.message === entry.message)) list.push(entry)
+    const existing = list.find((e) => e.message === entry.message)
+    if (!existing) list.push(entry)
+    else if (entry.stack) existing.stack = entry.stack
   }
   for (const result of results) {
     for (const entry of result.errors.splice(0)) add(result.errors, entry)
   }
-  for (const error of errors.serverErrors ?? []) {
+  // The errors that name their request first: an error that does not is then
+  // matched against what its route's requests already hold.
+  const ofRequest = (error: ServerError) =>
+    requests.some((r) => r.requestId === error.requestId)
+  const serverErrors = [...(errors.serverErrors ?? [])].sort(
+    (a, b) => Number(ofRequest(b)) - Number(ofRequest(a))
+  )
+  for (const error of serverErrors) {
     if (before.has(errorKey(error))) continue
-    const entry = { name: error.name, message: error.message }
+    const entry = {
+      name: error.name,
+      message: error.message,
+      ...(error.stack && { stack: error.stack }),
+    }
     // A path given for a dynamic route: its errors carry the route's pattern.
     // A rewritten path: its errors carry the route it was rewritten to, which
     // matches nothing that was asked for, so they go to the request that was
     // being served when they were recorded.
+    // Several checked paths can be paths of one dynamic route: the error
+    // then belongs to the one that already reported it, or to the request
+    // that was being served when it was recorded.
+    const recorded = Date.parse(error.timestamp)
+    const ofRoute = requests.filter(
+      (r) =>
+        r.result.route === error.route ||
+        (error.route !== null && matchesPattern(error.route, r.result.route))
+    )
     const owner =
-      results.find((r) => r.route === error.route) ??
-      results.find(
-        (r) => error.route !== null && matchesPattern(error.route, r.route)
-      ) ??
+      requests.find((r) => r.requestId === error.requestId)?.result ??
+      (
+        ofRoute.find((r) =>
+          r.result.errors.some((e) => e.message === error.message)
+        ) ??
+        ofRoute.findLast((r) => r.started <= recorded) ??
+        ofRoute[0]
+      )?.result ??
       (error.route !== null
-        ? requests.findLast((r) => r.started <= Date.parse(error.timestamp))
-            ?.result
+        ? requests.findLast((r) => r.started <= recorded)?.result
         : undefined)
     add(owner ? owner.errors : otherErrors, entry)
   }
 
+  // How each page rendered. It is recorded when validation starts, before the
+  // errors above settle, and only a render of this check counts: an entry from
+  // before the request says nothing about the code as it is now.
+  const { routes: renderings = [] } = await callTool<RouteInfoOutput>(
+    devServerUrl,
+    'get_route_info'
+  )
+  for (const { result, started } of requests) {
+    // A response that failed is not a rendering of the page.
+    if (
+      result.redirect !== undefined ||
+      result.status === null ||
+      result.status >= 500
+    )
+      continue
+    const pathname = (result.path ?? result.route).split(/[?#]/)[0]
+    const entry = renderings.find(
+      (r) =>
+        (r.pathname === pathname || r.pathname === basePath + pathname) &&
+        Date.parse(r.timestamp) >= started
+    )
+    if (entry) result.rendering = entry.rendering
+  }
+
   const buildErrors = (errors.buildErrors ?? []).map((e) => e.message)
   const configErrors = errors.configErrors ?? []
+  // A path given for a dynamic route covers the route's pattern.
+  const notChecked = only
+    ? appRoutes.filter(
+        (route) =>
+          !only.some(
+            (asked) =>
+              pathnameOf(asked) === route || matchesPattern(route, asked)
+          )
+      )
+    : []
   return {
     ok:
       buildErrors.length === 0 &&
@@ -332,158 +553,263 @@ async function checkRoutes(
       results.every(
         (r) =>
           r.skipped !== undefined ||
-          (r.errors.length === 0 && r.status !== null && r.status < 500)
+          (r.errors.length === 0 &&
+            r.validation !== 'failed' &&
+            r.status !== null &&
+            r.status < 500)
       ),
     devServer,
     routes: results,
     buildErrors,
     configErrors,
+    notChecked,
     otherErrors,
     browser: browser === null ? 'skipped' : browser ? 'checked' : 'not found',
+    ...(browser && { browserFindings, browserMs }),
   }
 }
 
 /** Whether `pathname` is a path of the dynamic route `pattern`. */
+/** `/dashboard/?tab=1` and `/dashboard` are the same page. */
+const pathnameOf = (asked: string) =>
+  asked.split(/[?#]/)[0].replace(/(?<=.)\/$/, '')
+
 function matchesPattern(pattern: string, pathname: string): boolean {
   if (!pattern.includes('[')) return false
   const source = pattern
     .split('/')
+    .slice(1)
     .map((segment) =>
+      // An optional catch-all also matches the path without it.
       /^\[\[\.\.\..+\]\]$/.test(segment)
-        ? '.*'
-        : /^\[\.\.\..+\]$/.test(segment)
-          ? '.+'
-          : /^\[.+\]$/.test(segment)
-            ? '[^/]+'
-            : segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        ? '(?:/.*)?'
+        : '/' +
+          (/^\[\.\.\..+\]$/.test(segment)
+            ? '.+'
+            : /^\[.+\]$/.test(segment)
+              ? '[^/]+'
+              : segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
     )
-    .join('/')
+    .join('')
   return new RegExp(`^${source}/?$`).test(pathname.split(/[?#]/)[0])
 }
 
-const errorKey = (error: ServerError) => `${error.timestamp} ${error.message}`
+const errorKey = (error: ServerError) =>
+  `${error.timestamp} ${error.route} ${error.requestId} ${error.message}`
 
 /**
- * Dev validation of a route finishes after its response, and nothing says
- * when: reads until two reads in a row agree.
+ * Dev validation finishes after its response. Wait for the requests still
+ * validating within the settle budget. When the dev server says validation
+ * has completed for every request, that is the signal the wait ends on.
+ * Without it (no validation status, or a request it has none for) errors
+ * from other requests get time to arrive: two reads that agree.
  */
-async function settledErrors(devServerUrl: URL): Promise<ErrorsOutput> {
-  let errors = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
+async function settledErrors(
+  devServerUrl: URL,
+  validationRequestIds?: string[],
+  waitForValidation = true
+): Promise<ErrorsOutput> {
+  const args = validationRequestIds?.length ? { validationRequestIds } : {}
+  let errors = await callTool<ErrorsOutput>(devServerUrl, 'get_errors', args)
   for (let i = 0; i < SETTLE_READS; i++) {
     await new Promise((resolve) => setTimeout(resolve, SETTLE_INTERVAL_MS))
-    const next = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
+    const next = await callTool<ErrorsOutput>(devServerUrl, 'get_errors', args)
+    const latest = next.serverErrors?.at(-1)
+    const previous = errors.serverErrors?.at(-1)
     const settled =
-      (next.serverErrors ?? []).length === (errors.serverErrors ?? []).length
+      (!waitForValidation ||
+        !Object.values(next.validation ?? {}).includes('pending')) &&
+      (next.serverErrors ?? []).length === (errors.serverErrors ?? []).length &&
+      (!latest ||
+        (previous !== undefined && errorKey(latest) === errorKey(previous)))
     errors = next
-    if (settled && i > 0) break
+    const completed =
+      waitForValidation &&
+      validationRequestIds !== undefined &&
+      validationRequestIds.length > 0 &&
+      validationRequestIds.every((id) => {
+        const status = next.validation?.[id]
+        return status !== undefined && status !== 'pending'
+      })
+    if (settled && (completed || i > 0)) break
   }
   return errors
 }
 
 /**
- * Loads one path in a headless browser and returns what only a browser
- * shows: the errors of the dev overlay (hydration, client errors) and the
- * console warnings the dev server logged for the page.
+ * Loads the paths in headless browsers, at the same time, and returns what
+ * only a browser shows: for each path the errors of the dev overlay
+ * (hydration, client errors), and the console warnings the dev server logged
+ * while they loaded. `perPage` is false when the dev server did not say which
+ * page had loaded, so several pages could not be told apart.
  */
 async function checkInBrowser(
   browser: string,
   devServerUrl: URL,
-  pathname: string,
+  pathnames: string[],
   logFile: string
-): Promise<Pick<RouteResult, 'errors' | 'warnings'>> {
+): Promise<{
+  errors: RouteResult['errors'][]
+  warnings: string[]
+  /** For each path, what to say when it had not finished loading in time. */
+  notLoaded: string[][]
+  perPage: boolean
+}> {
   const logOffset = existsSync(logFile) ? statSync(logFile).size : 0
-  const profile = mkdtempSync(path.join(os.tmpdir(), 'next-check-'))
-  const child = spawn(
-    browser,
-    [
-      // Not `--headless=new`: a headless shell only knows this form.
-      '--headless',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-gpu',
-      // A throwaway profile: never ask the OS keychain for a password store.
-      '--use-mock-keychain',
-      '--password-store=basic',
-      `--user-data-dir=${profile}`,
-      // Chromium's sandbox does not start in most containers and CI runners,
-      // which is why Playwright launches without it too. The only pages
-      // loaded are the project's own, from its dev server.
-      ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
-      new URL(pathname, devServerUrl).href,
-    ],
-    { stdio: ['ignore', 'ignore', 'pipe'] }
-  )
-  const exited = new Promise((resolve) => child.once('exit', resolve))
-  // Kept to say why the browser did not start. Reading also drains the pipe.
-  let browserOutput = ''
-  child.stderr?.on('data', (chunk) => {
-    browserOutput = (browserOutput + chunk).slice(-2000)
-  })
-  child.once('error', (error) => {
-    browserOutput = error.message
+  let stopping = false
+  const pages = pathnames.map((pathname) => {
+    const profile = mkdtempSync(path.join(os.tmpdir(), 'next-check-'))
+    const child = spawn(
+      browser,
+      [
+        // Not `--headless=new`: a headless shell only knows this form.
+        '--headless',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-gpu',
+        // A throwaway profile: never ask the OS keychain for a password store.
+        '--use-mock-keychain',
+        '--password-store=basic',
+        `--user-data-dir=${profile}`,
+        // Chromium's sandbox does not start in most containers and CI runners,
+        // which is why Playwright launches without it too. The only pages
+        // loaded are the project's own, from its dev server.
+        ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+        new URL(pathname, devServerUrl).href,
+      ],
+      { stdio: ['ignore', 'ignore', 'pipe'] }
+    )
+    const state = {
+      // A path can be given with a query: the page is still that path.
+      page: pathnameOf(pathname),
+      profile,
+      child,
+      exited: new Promise((resolve) => {
+        child.once('exit', resolve)
+        // A browser that could not be started never exits.
+        child.once('error', resolve)
+      }),
+      // Kept to say why the browser did not start. Reading also drains the pipe.
+      output: '',
+      // The browser went away before it was asked to.
+      died: false,
+      errors: [] as RouteResult['errors'],
+      loaded: false,
+      previous: '',
+      unchanged: 0,
+    }
+    child.stderr?.on('data', (chunk) => {
+      state.output = (state.output + chunk).slice(-2000)
+    })
+    child.once('error', (error) => {
+      state.output = error.message
+      state.died = true
+    })
+    child.once('exit', () => {
+      if (!stopping) state.died = true
+    })
+    return state
   })
 
-  const errors: RouteResult['errors'] = []
   let connected = false
-  let previous = ''
-  let unchanged = 0
+  let perPage = true
+  let reportsLoad = false
   const deadline = Date.now() + BROWSER_TIMEOUT_MS
   try {
-    // The page reports to the dev server after it has loaded, and nothing
-    // says when it is done: read until the findings stop changing.
-    while (Date.now() < deadline && unchanged < 3) {
+    // A page says when its document has finished loading: the HTML stream
+    // has ended, so every Suspense boundary has its content. Hydration and
+    // its errors follow, and nothing says when they are done: from then on,
+    // read until the findings stop changing. A dev server that does not
+    // report the load is read a little longer.
+    let settledReads = 3
+    while (
+      Date.now() < deadline &&
+      pages.some((page) => page.unchanged < settledReads)
+    ) {
       await new Promise((resolve) => setTimeout(resolve, 300))
       const state = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
       connected ||= state.browserConnected === true
       if (!connected) continue
-      const session = (state.sessionErrors ?? []).filter(
-        (e) => e.url.split(/[?#]/)[0] === pathname
-      )
-      const current =
-        JSON.stringify(session) +
-        (existsSync(logFile) ? statSync(logFile).size : 0)
-      unchanged = current === previous ? unchanged + 1 : 0
-      previous = current
-      errors.length = 0
-      for (const { buildError, runtimeErrors } of session) {
-        if (buildError)
-          errors.push({ name: 'Build error', message: buildError })
-        for (const e of runtimeErrors) {
-          errors.push({ name: e.errorName, message: e.message })
+      if (state.loadedPages !== undefined) {
+        settledReads = 2
+        reportsLoad = true
+      } else if (pages.length > 1) {
+        perPage = false
+        break
+      }
+      const logSize = existsSync(logFile) ? statSync(logFile).size : 0
+      for (const page of pages) {
+        page.loaded ||=
+          state.loadedPages?.some((url) => pathnameOf(url) === page.page) ??
+          false
+        // Still streaming: keep what was found so far, but it is not settled.
+        const streaming = state.loadedPages !== undefined && !page.loaded
+        const session = (state.sessionErrors ?? []).filter(
+          (e) => pathnameOf(e.url) === page.page
+        )
+        const current = JSON.stringify(session) + logSize
+        page.unchanged =
+          current === page.previous && !streaming ? page.unchanged + 1 : 0
+        page.previous = current
+        page.errors = []
+        for (const { buildError, runtimeErrors } of session) {
+          if (buildError)
+            page.errors.push({ name: 'Build error', message: buildError })
+          for (const e of runtimeErrors) {
+            const stack = e.stack
+              ?.map(
+                ({ methodName, file, line, column }) =>
+                  `    at ${methodName} (${file}${line == null ? '' : `:${line}`}${column == null ? '' : `:${column}`})`
+              )
+              .join('\n')
+            page.errors.push({
+              name: e.errorName,
+              message: e.message,
+              ...(stack && { stack }),
+            })
+          }
         }
       }
     }
   } finally {
-    child.kill()
-    await exited
-    try {
-      // Chromium subprocesses can still write to the profile after the
-      // main process exits.
-      rmSync(profile, { recursive: true, force: true, maxRetries: 5 })
-    } catch (error) {
-      // Preserve the browser findings if profile cleanup still fails.
-      console.warn(
-        `Could not remove the temporary Chromium profile: ${String(error)}`
-      )
-    }
-  }
-  if (!connected) {
-    const reason = browserOutput.trim().split('\n').pop()
-    return {
-      errors: [
-        {
-          name: 'Error',
-          message: `The page did not load in the browser.${reason ? ` ${reason}` : ''}`,
-        },
-      ],
-      warnings: [],
-    }
+    stopping = true
+    await Promise.all(
+      pages.map(async (page) => {
+        page.child.kill()
+        await page.exited
+        try {
+          // Chromium subprocesses can still write to the profile after the
+          // main process exits.
+          rmSync(page.profile, { recursive: true, force: true, maxRetries: 5 })
+        } catch (error) {
+          // Preserve the browser findings if profile cleanup still fails.
+          console.warn(
+            `Could not remove the temporary Chromium profile: ${String(error)}`
+          )
+        }
+      })
+    )
   }
 
+  const errors = pages.map((page) => {
+    // No page connected, or this page's browser went away before its page
+    // loaded.
+    if (connected && (page.loaded || !page.died)) return page.errors
+    const reason = page.output.trim().split('\n').pop()
+    return [
+      {
+        name: 'Error',
+        message: `The page did not load in the browser.${reason ? ` ${reason}` : ''}`,
+      },
+    ]
+  })
+
   const warnings = new Set<string>()
-  if (existsSync(logFile)) {
-    for (const line of readFileSync(logFile, 'utf8')
-      .slice(logOffset)
+  if (connected && existsSync(logFile)) {
+    // The offset is in bytes, so it is cut before the text is decoded.
+    for (const line of readFileSync(logFile)
+      .subarray(logOffset)
+      .toString('utf8')
       .split('\n')) {
       try {
         const row = JSON.parse(line)
@@ -493,7 +819,15 @@ async function checkInBrowser(
       } catch {}
     }
   }
-  return { errors, warnings: [...warnings] }
+  // A page still streaming at the time limit was not seen whole.
+  const notLoaded = pages.map((page) =>
+    connected && reportsLoad && !page.loaded && !page.died
+      ? [
+          `The page was still loading in the browser after ${BROWSER_TIMEOUT_MS / 1000} s, so its browser errors may be incomplete.`,
+        ]
+      : []
+  )
+  return { errors, warnings: [...warnings], notLoaded, perPage }
 }
 
 /**
@@ -639,7 +973,11 @@ async function listRoutes(devServerUrl: URL): Promise<string[]> {
 }
 
 /** Calls a tool of the dev server's MCP endpoint and parses its JSON text result. */
-async function callTool<T>(devServerUrl: URL, name: string): Promise<T> {
+async function callTool<T>(
+  devServerUrl: URL,
+  name: string,
+  args: Record<string, unknown> = {}
+): Promise<T> {
   const response = await fetch(new URL('/_next/mcp', devServerUrl), {
     method: 'POST',
     headers: {
@@ -650,7 +988,7 @@ async function callTool<T>(devServerUrl: URL, name: string): Promise<T> {
       jsonrpc: '2.0',
       id: `next-check-${name}`,
       method: 'tools/call',
-      params: { name, arguments: {} },
+      params: { name, arguments: args },
     }),
   }).catch((error) =>
     printAndExit(
@@ -672,39 +1010,59 @@ async function callTool<T>(devServerUrl: URL, name: string): Promise<T> {
   }
 }
 
-function sameDevServer(a: URL, b: URL) {
-  const local = (host: string) =>
-    ['localhost', '127.0.0.1', '[::1]'].includes(host)
-  return (
-    a.origin === b.origin ||
-    (a.protocol === b.protocol &&
-      a.port === b.port &&
-      local(a.hostname) &&
-      local(b.hostname))
-  )
-}
-
 // The config is loaded once per project: loading it runs the application's
 // config file, which can be slow or start work of its own.
-const configs = new Map<string, Promise<NextConfigComplete>>()
+type ProjectConfig = {
+  lockfile: string
+  basePath: string
+  /** The config only loads for webpack: the project runs `next dev --webpack`. */
+  webpack: boolean
+  /** `experimental.nextCheckRouteGraph`: `false` turns source tracing off. */
+  routeGraph: boolean | undefined
+}
+const projectConfigs = new Map<string, Promise<ProjectConfig>>()
 
-function projectConfig(projectDir: string) {
-  let config = configs.get(projectDir)
+function projectConfig(projectDir: string): Promise<ProjectConfig> {
+  let config = projectConfigs.get(projectDir)
   if (!config) {
+    const load = () =>
+      loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir, { silent: true })
+    // Sets the bundler the way `next dev` does, so that options only
+    // Turbopack supports are accepted.
     parseBundlerArgs({})
-    config = loadConfig(PHASE_DEVELOPMENT_SERVER, projectDir, { silent: true })
-    configs.set(projectDir, config)
+    config = load()
+      .then(
+        (loaded) => ({ loaded, webpack: false }),
+        async (error) => {
+          // Turbopack was only the default: a config with an option only
+          // webpack supports is loaded the way `next dev --webpack` does.
+          if (process.env.TURBOPACK !== 'auto') throw error
+          delete process.env.TURBOPACK
+          try {
+            return { loaded: await load(), webpack: true }
+          } catch {
+            throw error
+          }
+        }
+      )
+      .then(({ loaded, webpack }) => ({
+        lockfile: path.join(projectDir, loaded.distDir, 'lock'),
+        basePath: loaded.basePath ?? '',
+        routeGraph: loaded.experimental?.nextCheckRouteGraph,
+        // A `webpack` hook with no Turbopack config is a project that runs
+        // `next dev --webpack`: Turbopack does not start on it.
+        webpack:
+          webpack ||
+          (typeof loaded.webpack === 'function' &&
+            Object.keys(loaded.turbopack ?? {}).length === 0),
+      }))
+    projectConfigs.set(projectDir, config)
   }
   return config
 }
 
-async function lockfilePath(projectDir: string) {
-  return path.join(
-    projectDir,
-    (await projectConfig(projectDir)).distDir,
-    'lock'
-  )
-}
+const lockfilePath = (projectDir: string) =>
+  projectConfig(projectDir).then((config) => config.lockfile)
 
 async function findDevServer(projectDir: string): Promise<URL | undefined> {
   const content = readLockfileContent(await lockfilePath(projectDir))
@@ -721,12 +1079,33 @@ async function findDevServer(projectDir: string): Promise<URL | undefined> {
   return parseUrl(info.appUrl)
 }
 
-function startDevServer(projectDir: string): ChildProcess {
+function sameDevServer(a: URL, b: URL) {
+  const local = (host: string) =>
+    ['localhost', '127.0.0.1', '[::1]'].includes(host)
+  return (
+    a.origin === b.origin ||
+    (a.protocol === b.protocol &&
+      a.port === b.port &&
+      local(a.hostname) &&
+      local(b.hostname))
+  )
+}
+
+function startDevServer(projectDir: string, webpack: boolean): ChildProcess {
   // Port 0: any free port, so the check never collides with another server.
   // Loopback only: the server exists for this check, not for the network.
   return spawn(
     process.execPath,
-    [process.argv[1], 'dev', projectDir, '--port', '0', '-H', '127.0.0.1'],
+    [
+      process.argv[1],
+      'dev',
+      projectDir,
+      '--port',
+      '0',
+      '-H',
+      '127.0.0.1',
+      ...(webpack ? ['--webpack'] : []),
+    ],
     { stdio: ['ignore', 'pipe', 'pipe'], env: process.env }
   )
 }
@@ -775,7 +1154,24 @@ function parseUrl(value: string): URL {
 const label = (r: RouteResult) =>
   r.path === undefined ? r.route : `${r.route} (${r.path})`
 
-function printResult(result: CheckResult) {
+// The symbols and names of the `next build` route table.
+const RENDERINGS: Record<RouteRendering, string> = {
+  static: '○ Static',
+  'partial-prerender': '◐ Partial Prerender',
+  dynamic: 'ƒ Dynamic',
+}
+
+const rendering = (r: RouteResult) =>
+  r.rendering ? `  ${RENDERINGS[r.rendering]}` : ''
+
+function errorText(error: CheckError): string {
+  const message = `${error.name}: ${error.message}`
+  if (!error.stack) return message
+  if (error.stack.startsWith(message)) return error.stack.trimEnd()
+  return `${message}\n${error.stack.trimEnd()}`
+}
+
+function printResult(result: CheckResult, command: string) {
   const line = (mark: string, text: string) => console.log(`${mark} ${text}`)
   console.log(bold('\nnext check'))
   for (const r of result.routes) {
@@ -786,13 +1182,28 @@ function printResult(result: CheckResult) {
       )
     } else if (r.skipped !== undefined) {
       line(yellow('-'), `${r.route}  skipped, ${r.skipped}`)
-    } else if (r.errors.length === 0 && r.status !== null && r.status < 500) {
-      line(green('✓'), `${label(r)}  ${r.status}`)
+    } else if (
+      r.errors.length === 0 &&
+      r.validation !== 'failed' &&
+      r.status !== null &&
+      r.status < 500
+    ) {
+      line(green('✓'), `${label(r)}  ${r.status}${rendering(r)}`)
       for (const w of r.warnings ?? []) console.log(`    Warning: ${w}`)
     } else {
-      line(red('✗'), `${label(r)}  ${r.status ?? 'request failed'}`)
-      for (const e of r.errors) console.log(`    ${e.name}: ${e.message}`)
+      line(
+        red('✗'),
+        `${label(r)}  ${r.status ?? 'request failed'}${rendering(r)}`
+      )
+      for (const e of r.errors) {
+        console.log(errorText(e).replace(/^/gm, '    '))
+      }
       for (const w of r.warnings ?? []) console.log(`    Warning: ${w}`)
+    }
+    if (r.validation !== undefined) {
+      console.log(
+        `    Cache Components validation: ${r.validation === 'pending' ? 'still running' : r.validation}`
+      )
     }
     if (r.source) {
       console.log(`    Route source: ${r.source.file}`)
@@ -810,19 +1221,53 @@ function printResult(result: CheckResult) {
   if (result.sourceNote) console.log(result.sourceNote)
   for (const message of result.buildErrors)
     line(red('✗'), `build error\n${message}`)
-  for (const e of result.otherErrors) line(red('✗'), `${e.name}: ${e.message}`)
-  if (result.configErrors.length > 0) {
-    line(yellow('-'), `${result.configErrors.length} next.config warning(s)`)
+  for (const e of result.otherErrors) line(red('✗'), errorText(e))
+  for (const { message } of result.configErrors) {
+    line(yellow('-'), `next.config warning: ${message}`)
   }
   console.log(
     result.ok
       ? green('\nNo errors found.')
-      : red('\nErrors found. Fix them and run next check again.')
+      : red(`\nErrors found. Fix them and run ${command} again.`)
   )
+  // Only when the browser added nothing. It says what the browser is for and
+  // leaves the choice: a change to any component can cause a hydration error.
+  if (result.browser === 'checked' && result.browserFindings === 0) {
+    console.log(
+      `The headless browser took ${Math.max(1, Math.round((result.browserMs ?? 0) / 1000))} s and found no hydration errors, client errors or console warnings on these routes. When you only need the server errors and validation again, ${command} --no-browser skips it.`
+    )
+  }
   if (result.browser === 'not found') {
     console.log(
       'No browser found: hydration and client errors were not checked. Install Chrome or set CHROME_PATH.'
     )
   }
-  console.log(BUILD_REMINDER)
+  if (result.notChecked.length > 0) {
+    const shown = result.notChecked.slice(0, NOT_CHECKED_SHOWN)
+    const more = result.notChecked.length - shown.length
+    // A pattern is not a path to request: the example names pages as they are.
+    const example = result.notChecked
+      .filter((r) => !r.includes('['))
+      .slice(0, 2)
+    console.log(
+      `\nNot checked: ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}.` +
+        ' Check the ones your change can affect, in one command' +
+        (example.length > 0
+          ? `, such as next check ${example.join(' ')}.`
+          : '.')
+    )
+  }
+  if (!result.ok) return
+  console.log('\nNext:')
+  console.log(
+    `  Interactions, layout and focus: a check only reports errors, it does not show how a page looks or behaves. Test that on next dev, not on next start, in a browser you drive, such as agent-browser or Playwright. See ${BROWSER_DOC}`
+  )
+  if (result.routes.some((r) => r.validation !== undefined)) {
+    console.log(
+      `  Caching: "use cache" entries are reused on next dev too, so you can see what is cached there: request the route twice and the cached data is read once. A request sent with Cache-Control: no-cache, such as a hard reload, skips the cache. See ${CACHE_DOC}`
+    )
+    console.log(
+      `  Instant navigation: link prefetching only runs in production, but you do not need a build to check what a navigation shows instantly: assert it on next dev with instant() from @next/playwright. See ${INSTANT_DOC}`
+    )
+  }
 }

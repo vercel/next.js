@@ -117,6 +117,11 @@ export interface RenderOptsPartial {
   isOnDemandRevalidate?: boolean
   setCacheStatus?: (status: ServerCacheStatus, htmlRequestId: string) => void
   setIsrStatus?: (key: string, value: boolean | undefined) => void
+  /**
+   * In dev: the route has a dynamic segment and no `generateStaticParams`
+   * that returned params, which a build renders on demand.
+   */
+  devHasNoStaticParams?: boolean
   setReactDebugChannel?: (
     debugChannel: { readable: AnyStream },
     htmlRequestId: string,

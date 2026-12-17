@@ -7,6 +7,8 @@ pub mod chunking;
 pub mod chunking_context;
 pub(crate) mod data;
 pub(crate) mod evaluate;
+pub mod shared_worker_cycle;
+pub mod worker_type;
 
 use std::{fmt::Display, hash::Hash};
 
@@ -37,7 +39,7 @@ pub use crate::chunk::{
 };
 use crate::{
     asset::Asset,
-    chunk::availability_info::AvailabilityInfo,
+    chunk::{availability_info::AvailabilityInfo, worker_type::WorkerType},
     emit_collect::CollectingModule,
     ident::AssetIdent,
     module::Module,
@@ -375,6 +377,9 @@ pub enum ChunkingType {
         inherit_async: bool,
         merge_tag: Option<RcStr>,
     },
+    /// A worker loader is placed into the referencing chunk and loads the
+    /// separate chunk group in which the module is placed.
+    Worker { ty: WorkerType },
     /// The module not placed in chunk group, but its references are still followed. This is used
     /// for NFT, to list all unbundled files that are still needed at runtime (some static assets,
     /// or externals and their transitive dependencies).
@@ -398,6 +403,7 @@ impl Display for ChunkingType {
             }
             ChunkingType::Async => write!(f, "Async"),
             ChunkingType::PerEntry => write!(f, "PerEntry"),
+            ChunkingType::Worker { ty } => write!(f, "Worker({ty:?})"),
             ChunkingType::Isolated {
                 _ty,
                 merge_tag: Some(merge_tag),
@@ -485,6 +491,7 @@ impl ChunkingType {
             },
             ChunkingType::Async => ChunkingType::Async,
             ChunkingType::PerEntry => ChunkingType::PerEntry,
+            ChunkingType::Worker { ty } => ChunkingType::Worker { ty: *ty },
             ChunkingType::Isolated { _ty, merge_tag } => ChunkingType::Isolated {
                 _ty: *_ty,
                 merge_tag: merge_tag.clone(),
@@ -527,6 +534,10 @@ pub struct ChunkGroupContentInner {
     pub async_modules: OrderedAutoSet<ResolvedVc<Box<dyn ChunkableModule>>>,
     /// All modules that implement CollectingModule
     pub collecting_modules: OrderedAutoSet<ResolvedVc<Box<dyn CollectingModule>>>,
+    /// The worker entry modules reached over `ChunkingType::Worker` edges, with the worker type
+    /// from the edge. The real `WorkerLoaderModule` is created from each of these during
+    /// `make_chunk_group`, so it can be given this chunk group's availability info.
+    pub worker_modules: OrderedAutoSet<(ResolvedVc<Box<dyn ChunkableModule>>, WorkerType)>,
 }
 
 pub struct ChunkGroupContent {
@@ -552,6 +563,7 @@ pub trait ChunkItem: OutputAssetsReference {
     }
 
     /// The type of chunk this item should be assembled into.
+    #[turbo_tasks::plain_function]
     fn ty(&self) -> Vc<Box<dyn ChunkType>>;
 
     /// A temporary method to retrieve the module associated with this
@@ -559,6 +571,7 @@ pub trait ChunkItem: OutputAssetsReference {
     #[turbo_tasks::function]
     fn module(self: Vc<Self>) -> Vc<Box<dyn Module>>;
 
+    #[turbo_tasks::plain_function]
     fn chunking_context(&self) -> Vc<Box<dyn ChunkingContext>>;
 }
 
@@ -633,9 +646,8 @@ where
     async fn id(self: Vc<Self>) -> Result<ModuleId> {
         let chunk_item = Vc::upcast_non_strict(self);
         chunk_item
-            .into_trait_ref()
-            .await?
             .chunking_context()
+            .await?
             .chunk_item_id_strategy()
             .await?
             .get_id(chunk_item)
