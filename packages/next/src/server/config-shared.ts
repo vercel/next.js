@@ -1819,6 +1819,8 @@ export interface ExperimentalConfig {
   /**
    * Whether to report inlined system environment variables as warnings or errors.
    * Only supported for Turbopack.
+   *
+   * @default 'warn'
    */
   reportSystemEnvInlining?: 'error' | 'warn'
 }
@@ -2656,6 +2658,7 @@ export const defaultConfig = Object.freeze({
     explicitParallelRouteChildren: true,
     strictRouteMatching: true,
     browserDebugInfoInTerminal: 'warn',
+    reportSystemEnvInlining: 'warn',
     disableResumeDataCacheCompression: false,
     proxyClientMaxBodySize: 10_485_760, // 10MB
     hideLogsAfterAbort: false,

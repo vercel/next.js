@@ -9,7 +9,9 @@ import type { DynamicTrackingState } from './dynamic-rendering'
 import type { OpaqueFallbackRouteParams } from '../request/fallback-params'
 
 // Share the instance module in the next-shared layer
-import { workUnitAsyncStorageInstance } from './work-unit-async-storage-instance' with { 'turbopack-transition': 'next-shared' }
+import { workUnitAsyncStorageInstance } from './work-unit-async-storage-instance' with {
+  'turbopack-transition': 'next-shared',
+}
 import type { ServerComponentsHmrCache } from '../response-cache'
 import type { ResumeDataCache } from '../resume-data-cache/resume-data-cache'
 import type { Params } from '../request/params'
@@ -159,8 +161,7 @@ export type StaticPrerenderStoreModern = Exclude<
 >
 
 export interface PrerenderStoreModernClient
-  extends PrerenderStoreModernCommon,
-    StaticPrerenderStoreCommon {
+  extends PrerenderStoreModernCommon, StaticPrerenderStoreCommon {
   readonly type: 'prerender-client'
 }
 
@@ -173,8 +174,7 @@ export interface ValidationStoreClient extends PrerenderStoreModernCommon {
 }
 
 export interface PrerenderStoreModernServer
-  extends PrerenderStoreModernCommon,
-    StaticPrerenderStoreCommon {
+  extends PrerenderStoreModernCommon, StaticPrerenderStoreCommon {
   readonly type: 'prerender'
 
   readonly stagedRendering: StagedRenderingController | null
@@ -201,8 +201,7 @@ export interface PrerenderStoreModernServer
   readonly isFallbackUpgradeable: boolean
 }
 
-export interface PrerenderStoreModernRuntime
-  extends PrerenderStoreModernCommon {
+export interface PrerenderStoreModernRuntime extends PrerenderStoreModernCommon {
   readonly type: 'prerender-runtime'
 
   /**
@@ -227,8 +226,7 @@ export interface RevalidateStore {
 }
 
 interface PrerenderStoreModernCommon
-  extends CommonWorkUnitStore,
-    RevalidateStore {
+  extends CommonWorkUnitStore, RevalidateStore {
   /**
    * The render signal is aborted after React's `prerender` function is aborted
    * (using a separate signal), which happens in two cases:
@@ -300,8 +298,7 @@ interface StaticPrerenderStoreCommon {
 }
 
 export interface PrerenderStoreLegacy
-  extends CommonWorkUnitStore,
-    RevalidateStore {
+  extends CommonWorkUnitStore, RevalidateStore {
   readonly type: 'prerender-legacy'
   readonly rootParams: Params
 }
@@ -314,8 +311,10 @@ export type StaticPrerenderStore = Exclude<
   PrerenderStoreModernRuntime | ValidationStoreClient
 >
 
-export interface CommonCacheStore
-  extends Omit<CommonWorkUnitStore, 'implicitTags'> {
+export interface CommonCacheStore extends Omit<
+  CommonWorkUnitStore,
+  'implicitTags'
+> {
   /**
    * Whether this work unit will persist the results it consumes in a server
    * cache. This only describes the immediate consumer; it is not inherited

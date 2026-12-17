@@ -146,6 +146,22 @@ describe('detectContentType', () => {
     const buffer = await getImage('./images/test.tiff')
     expect(await detectContentType(buffer)).toBe('image/tiff')
   })
+  it('should return tiff for little-endian TIFF', async () => {
+    const buffer = Buffer.from('49492a00', 'hex')
+    expect(await detectContentType(buffer)).toBe('image/tiff')
+  })
+  it('should return tiff for big-endian TIFF', async () => {
+    const buffer = Buffer.from('4d4d002a', 'hex')
+    expect(await detectContentType(buffer)).toBe('image/tiff')
+  })
+  it('should return tiff for little-endian BigTIFF', async () => {
+    const buffer = Buffer.from('49492b00', 'hex')
+    expect(await detectContentType(buffer)).toBe('image/tiff')
+  })
+  it('should return tiff for big-endian BigTIFF', async () => {
+    const buffer = Buffer.from('4d4d002b', 'hex')
+    expect(await detectContentType(buffer)).toBe('image/tiff')
+  })
   it('should return bmp', async () => {
     const buffer = await getImage('./images/test.bmp')
     expect(await detectContentType(buffer)).toBe('image/bmp')

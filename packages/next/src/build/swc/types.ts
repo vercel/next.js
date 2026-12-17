@@ -16,13 +16,8 @@ import type {
   NapiTurbopackGcOptions,
   LockfileError,
   LockfileResult,
-  projectCompilationEventsSubscribe,
-  projectFeatureUsage,
-  projectInvalidateFileSystemCache,
-  projectOnExit,
-  projectShutdown,
-  projectUpdateInfoSubscribe,
 } from './generated-native'
+import type * as native from './generated-native'
 
 export type { TraceServerHandle, TraceQueryOptions, TraceQueryResult }
 export type { LockfileError }
@@ -345,7 +340,7 @@ export interface Project {
    * walks the whole-app module graph and will error if invoked from a
    * development project, because dev builds do not produce a complete graph.
    *
-   * @see {@link projectFeatureUsage}
+   * @see {@link native.projectFeatureUsage}
    */
   featureUsage(): Promise<BuildFeatureUsage[]>
 
@@ -387,24 +382,24 @@ export interface Project {
     currentDirectoryFileUrl: string
   ): Promise<TurbopackStackFrame | null>
 
-  /** @see {@link projectUpdateInfoSubscribe} */
+  /** @see {@link native.projectUpdateInfoSubscribe} */
   updateInfoSubscribe(
     aggregationMs: number
   ): AsyncIterableIterator<UpdateMessage>
 
-  /** @see {@link projectCompilationEventsSubscribe} */
+  /** @see {@link native.projectCompilationEventsSubscribe} */
   compilationEventsSubscribe(
     eventTypes?: string[]
   ): AsyncIterableIterator<CompilationEvent>
 
-  /** @see {@link projectInvalidateFileSystemCache} */
+  /** @see {@link native.projectInvalidateFileSystemCache} */
   invalidateFileSystemCache(): Promise<void>
 
-  /** @see {@link projectShutdown} */
-  shutdown(): ReturnType<typeof projectShutdown>
+  /** @see {@link native.projectShutdown} */
+  shutdown(): ReturnType<typeof native.projectShutdown>
 
-  /** @see {@link projectOnExit} */
-  onExit(): ReturnType<typeof projectOnExit>
+  /** @see {@link native.projectOnExit} */
+  onExit(): ReturnType<typeof native.projectOnExit>
 }
 
 export type Route =
@@ -527,8 +522,10 @@ export type WrittenEndpoint =
       config: EndpointConfig
     }
 
-export interface ProjectOptions
-  extends Omit<NapiProjectOptions, 'nextConfig' | 'additionalRoots' | 'env'> {
+export interface ProjectOptions extends Omit<
+  NapiProjectOptions,
+  'nextConfig' | 'additionalRoots' | 'env'
+> {
   /**
    * The next.config.js contents.
    */
@@ -540,8 +537,10 @@ export interface ProjectOptions
   env: Record<string, string>
 }
 
-export interface PartialProjectOptions
-  extends Omit<NapiPartialProjectOptions, 'nextConfig' | 'env'> {
+export interface PartialProjectOptions extends Omit<
+  NapiPartialProjectOptions,
+  'nextConfig' | 'env'
+> {
   /**
    * The next.config.js contents.
    */
