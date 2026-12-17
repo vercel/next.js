@@ -1207,21 +1207,50 @@ function printResult(result: CheckResult, command: string) {
   for (const { message } of result.configErrors) {
     line(yellow('-'), `next.config warning: ${message}`)
   }
-  console.log(
-    result.ok
-      ? green('\nNo errors found.')
-      : red(`\nErrors found. Fix them and run ${command} again.`)
-  )
-  // Only when the browser added nothing. It says what the browser is for and
-  // leaves the choice: a change to any component can cause a hydration error.
-  if (result.browser === 'checked' && result.browserFindings === 0) {
-    console.log(
-      `The headless browser took ${Math.max(1, Math.round((result.browserMs ?? 0) / 1000))} s and found no hydration errors, client errors or console warnings on these routes. When you only need the server errors and validation again, ${command} --no-browser skips it.`
+  if (!result.ok) {
+    console.log(red(`\nErrors found. Fix them and run ${command} again.`))
+    if (result.browser === 'not found') {
+      console.log(
+        'No browser found: hydration and client errors were not checked. Install Chrome or set CHROME_PATH.'
+      )
+    }
+  } else {
+    // Say what rendered and what was looked at: "no errors" alone reads as
+    // the whole app being fine.
+    const rendered = result.routes.filter(
+      (r) => r.redirect === undefined && r.skipped === undefined
     )
-  }
-  if (result.browser === 'not found') {
+    const clean = rendered.every((r) => !r.warnings?.length)
+      ? 'without errors or warnings'
+      : 'without errors'
     console.log(
-      'No browser found: hydration and client errors were not checked. Install Chrome or set CHROME_PATH.'
+      green(
+        rendered.length === 0
+          ? '\nNo errors found.'
+          : rendered.length <= 3
+            ? `\n${rendered.map(label).join(', ')} rendered ${clean}.`
+            : `\n${rendered.length} routes rendered ${clean}.`
+      )
+    )
+    const checked = ['server errors']
+    if (result.routes.some((r) => r.validation !== undefined))
+      checked.push('Cache Components validation')
+    const notChecked = ['layout', 'interactions']
+    if (result.browser === 'checked') {
+      checked.push(
+        `hydration and client errors in a headless browser (${Math.max(1, Math.round((result.browserMs ?? 0) / 1000))} s, --no-browser skips it)`
+      )
+    } else {
+      notChecked.unshift(
+        result.browser === 'skipped'
+          ? 'hydration and client errors (--no-browser)'
+          : 'hydration and client errors (no browser found: install Chrome or set CHROME_PATH)'
+      )
+    }
+    console.log(`  Checked for: ${checked.join(', ')}.`)
+    console.log(`  Not checked for: ${notChecked.join(', ')}.`)
+    console.log(
+      `  This is the code as it is now: run ${command} again after your next change.`
     )
   }
   if (result.notChecked.length > 0) {

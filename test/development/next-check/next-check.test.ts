@@ -74,6 +74,19 @@ describe('next check', () => {
     ])
 
     expect(result.code).toBe(0)
+    // The result names what rendered and what was looked at, not "no errors".
+    expect(result.cliOutput).toContain(
+      '/streaming, /blog/hello rendered without errors or warnings.'
+    )
+    expect(result.cliOutput).toContain(
+      'Checked for: server errors, Cache Components validation.'
+    )
+    expect(result.cliOutput).toContain(
+      'Not checked for: hydration and client errors (--no-browser), layout, interactions.'
+    )
+    expect(result.cliOutput).toContain(
+      'run next check /streaming /blog/hello again after your next change'
+    )
     // A path given for a dynamic route covers its pattern.
     expect(result.cliOutput).toContain(
       'Not checked: /, /blocking, /blocking-allowed, /client-error, /console-warning, /hydration, /throws, /users/[id].' +
@@ -103,7 +116,7 @@ describe('next check', () => {
     // A clean result is not a cue to build.
     expect(result.cliOutput).not.toContain('next build')
     // Nothing to skip: the browser was not used.
-    expect(result.cliOutput).not.toContain('The headless browser found nothing')
+    expect(result.cliOutput).not.toContain('in a headless browser')
   })
 
   it('after a failed check, says which command to run again', async () => {
