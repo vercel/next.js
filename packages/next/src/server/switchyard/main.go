@@ -159,7 +159,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	addr := ln.Addr().(*net.TCPAddr)
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		fmt.Fprintln(os.Stderr, "switchyard: the listener has no TCP address")
+		os.Exit(1)
+	}
 
 	f := newSwitchyard(newProxy(cfg.upstream, addr, cfg.upstreamIdle, token), addr, cfg.upstreamIdle)
 	srv := newServer(f, cfg.idleTimeout, cfg.headerTimeout, cfg.requestTimeout, cfg.maxHeaderBytes)
@@ -594,7 +598,9 @@ func stopReadingBody(body *requestBody, r *http.Request) {
 	if !ok {
 		return
 	}
-	socket.CloseRead()
+	// An error means the connection is closed already, which ends the reads
+	// as well.
+	_ = socket.CloseRead()
 	select {
 	case <-body.sent:
 	case <-time.After(time.Second):
