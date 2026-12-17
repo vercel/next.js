@@ -9533,7 +9533,6 @@
       "ppr for /suspense/node/nested/3 should not have the dynamic part",
       "ppr for /suspense/node/nested/3 should serve the static part",
       "ppr search parameters should render the page with the search parameters",
-      "ppr should indicate the feature is experimental",
       "ppr with suspense for /suspense/edge should eventually render the dynamic part",
       "ppr with suspense for /suspense/node should eventually render the dynamic part",
       "ppr without suspense for /no-suspense should immediately render the dynamic part"
@@ -11355,7 +11354,7 @@
       "segment cache (search params) prefetches new vary data for a query-only navigation from the active page",
       "segment cache (search params) stores prefetched data by its rewritten search params, not the original ones",
       "segment cache (search params) when fetching with PPR, does not include search params in the cache key",
-      "segment cache (search params) when fetching without PPR (e.g. prefetch=\"unstable_forceStale\"), includes the search params in the cache key"
+      "segment cache (search params) when fully prefetching, includes the search params in the cache key"
     ],
     "failed": [],
     "pending": [],
@@ -13390,8 +13389,8 @@
       "Config Experimental Warning development mode config with cpus should show the configured value for numerical features",
       "Config Experimental Warning development mode config with default value should not show warning with default value",
       "Config Experimental Warning development mode config with multiple experimental keys should show warning with config from object with experimental and multiple keys",
-      "Config Experimental Warning development mode config with ppr incremental should show the configured value for string features",
       "Config Experimental Warning development mode config with prerenderEarlyExit false should show warning with a symbol indicating that a default true value is set to false",
+      "Config Experimental Warning development mode config with proxyPrefetch strict should show the configured value for string features",
       "Config Experimental Warning development mode config with workerThreads from function should show warning with config from function with experimental",
       "Config Experimental Warning development mode config with workerThreads from object should show warning with config from object with experimental",
       "Config Experimental Warning development mode default config from function should not show warning with default config from function"
@@ -26333,7 +26332,7 @@
   },
   "test/production/errors-on-output-to-static/errors-on-output-to-static.test.ts": {
     "passed": [
-      "Errors on output to static Throws error when export out dir is static"
+      "Errors on output to static Throws error when `distDir` is set to static"
     ],
     "failed": [],
     "pending": [],

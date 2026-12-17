@@ -1,0 +1,30 @@
+name: Webpack tests
+
+# Keep label events out of build-and-test's concurrency group and required
+# check. An unrelated label must never cancel or supersede a real CI run.
+on:
+  pull_request:
+    types: [labeled, unlabeled, synchronize]
+
+permissions: {}
+
+# Removing the label or pushing a new commit supersedes the on-demand run.
+# On synchronize, build-and-test handles the new commit. Other labels get
+# their own groups so they can't cancel an active webpack run.
+concurrency:
+  group: webpack-label-${{ github.event.pull_request.number }}-${{ github.event.label.name || 'Webpack' }}
+  cancel-in-progress: true
+
+jobs:
+  webpack:
+    if: github.event.action == 'labeled' && github.event.label.name == 'Webpack'
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      id-token: write
+      pull-requests: read
+    uses: ./.github/workflows/build_and_test.yml
+    with:
+      webpack-only: true
+    secrets: inherit

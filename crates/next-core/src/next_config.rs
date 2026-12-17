@@ -2011,11 +2011,16 @@ impl NextConfig {
         self.images.clone().cell()
     }
 
+    /// Configured order, used to choose between files with the same convention stem.
+    #[turbo_tasks::function]
+    pub fn page_extensions_in_config_order(&self) -> Vc<Vec<RcStr>> {
+        Vc::cell(self.page_extensions.clone())
+    }
+
     #[turbo_tasks::function]
     pub fn page_extensions(&self) -> Vc<Vec<RcStr>> {
-        // Sort page extensions by length descending. This mirrors the Webpack behavior in Next.js,
-        // which just builds a regex alternative, which greedily matches the longest
-        // extension: https://github.com/vercel/next.js/blob/32476071fe331948d89a35c391eb578aed8de979/packages/next/src/build/entries.ts#L409
+        // Match longer suffixes first so `index.page.ts` has basename `index` when both
+        // `page.ts` and `ts` are configured. This is not the order for ranking candidates.
         let mut extensions = self.page_extensions.clone();
         extensions.sort_by_key(|ext| std::cmp::Reverse(ext.len()));
         Vc::cell(extensions)

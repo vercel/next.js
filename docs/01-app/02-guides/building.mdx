@@ -97,7 +97,7 @@ The option disables server minification, enables server source maps, and prevent
 
 ### Build specific routes
 
-Use [`--debug-build-paths`](/docs/app/api-reference/cli/next#building-specific-routes) to compile and prerender selected routes while debugging a large application. The option accepts comma-separated paths and glob patterns. Prefix a pattern with `!` to exclude it. You can also combine it with `--debug-prerender`.
+Use [`--debug-build-paths`](/docs/app/api-reference/cli/next#building-specific-routes) to compile and prerender selected routes while debugging a large application. The option accepts comma-separated file paths relative to the project root, such as `app/dashboard/page.tsx`, and glob patterns. URL paths such as `/dashboard` don't match any files. Prefix a pattern with `!` to exclude it. You can also combine it with `--debug-prerender`.
 
 Only matching routes appear in the route table. When you select an App Router route, Next.js also includes the built-in `/_not-found` route.
 

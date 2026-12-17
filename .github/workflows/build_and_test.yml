@@ -1,6 +1,13 @@
 name: build-and-test
 
 on:
+  # The label workflow runs alongside, not instead of, the required PR checks.
+  workflow_call:
+    inputs:
+      webpack-only:
+        description: Run webpack tests without repeating the regular PR checks.
+        type: boolean
+        default: false
   push:
     branches: ['canary', 'releases/**']
   pull_request:
@@ -55,17 +62,6 @@ jobs:
           node scripts/run-for-change.mjs --type bundled-docs \
             --exec bash -c 'echo "changed=true" >> "$GITHUB_OUTPUT"'
 
-      - name: check for turbopack only change
-        id: turbopack-change
-        run: |
-          set -euo pipefail
-          TURBOPACK_ONLY="$(node scripts/run-for-change.mjs --not --type turbopack --exec echo 'false')"
-          {
-            echo "TURBOPACK_ONLY<<EOF"
-            echo "$TURBOPACK_ONLY"
-            echo 'EOF'
-          } >> "$GITHUB_OUTPUT"
-
       - name: check for Switchyard change
         id: switchyard-change
         run: |
@@ -91,11 +87,15 @@ jobs:
       bundled-docs: ${{ steps.bundled-docs.outputs.changed == 'true' }}
       docs-only: ${{ steps.docs-change.outputs.DOCS_ONLY != 'false' }}
       is-release: ${{ steps.is-release.outputs.IS_RELEASE == 'true' }}
-      # Pull requests only, so canary and release run all Webpack tests.
-      turbopack-only: >-
+      # Both sets of tests share the build and timing jobs. Adding the label
+      # requests just webpack; subsequent commits run both sets together.
+      standard-tests: ${{ !inputs.webpack-only && steps.docs-change.outputs.DOCS_ONLY == 'false' }}
+      webpack: >-
         ${{
-          github.event_name == 'pull_request' &&
-          steps.turbopack-change.outputs.TURBOPACK_ONLY != 'false'
+          steps.docs-change.outputs.DOCS_ONLY == 'false' && (
+            (github.event_name == 'push' && github.ref == 'refs/heads/canary') ||
+            (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'Webpack'))
+          )
         }}
       # test-switchyard-prod runs on every canary push, and on pull requests
       # only when Switchyard's files change.
@@ -118,6 +118,7 @@ jobs:
   build-native:
     name: build-native
     permissions:
+      actions: read # Download the canary incremental seed on Linux PRs.
       contents: read
       id-token: write
     uses: ./.github/workflows/build_reusable.yml
@@ -163,6 +164,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: ['changes']
     if: ${{ needs.changes.outputs.docs-only == 'false' }}
+    outputs:
+      flakes: ${{ steps.changed-tests.outputs.flakes }}
+      deploy: ${{ steps.changed-tests.outputs.deploy }}
     steps:
       - name: Setup Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
@@ -186,7 +190,7 @@ jobs:
       # job does not bottleneck the larger test matrix.
       - name: Get pnpm store directory
         id: get-store-path
-        run: echo STORE_PATH="$(pnpm store path)" >> "$GITHUB_OUTPUT"
+        uses: ./.github/actions/get-pnpm-store-path
 
       - name: Cache pnpm store
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
@@ -199,6 +203,11 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install
+
+      - name: Group changed tests
+        if: ${{ !inputs.webpack-only }}
+        id: changed-tests
+        run: node scripts/changed-test-matrix.mjs
 
       - name: Fetch test timings
         run: exec node run-tests.js --timings --write-timings -g 1/1
@@ -226,6 +235,7 @@ jobs:
   lint:
     name: lint
     needs: ['build-next']
+    if: ${{ !inputs.webpack-only }}
     permissions:
       contents: read
       id-token: write
@@ -255,6 +265,7 @@ jobs:
 
   validate-docs-links:
     needs: ['optimize-ci']
+    if: ${{ !inputs.webpack-only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -276,7 +287,7 @@ jobs:
   validate-bundled-docs:
     name: Validate bundled Markdown
     needs: changes
-    if: ${{ needs.changes.outputs.bundled-docs == 'true' }}
+    if: ${{ !inputs.webpack-only && needs.changes.outputs.bundled-docs == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -308,6 +319,7 @@ jobs:
   check-types-precompiled:
     name: types and precompiled
     needs: ['changes', 'build-native', 'build-next']
+    if: ${{ !inputs.webpack-only }}
 
     permissions:
       contents: read
@@ -322,7 +334,7 @@ jobs:
   test-cargo-unit:
     name: test cargo unit
     needs: ['changes', 'build-next']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.changes.outputs.standard-tests == 'true' }}
 
     permissions:
       contents: read
@@ -351,7 +363,7 @@ jobs:
   test-cargo-unit-miri:
     name: test cargo unit (miri)
     needs: ['changes', 'build-next']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.changes.outputs.standard-tests == 'true' }}
 
     permissions:
       contents: read
@@ -369,7 +381,7 @@ jobs:
   test-turbopack-nft:
     name: test Turbopack NFT compatibility
     needs: ['changes']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.changes.outputs.standard-tests == 'true' }}
 
     permissions:
       contents: read
@@ -389,7 +401,7 @@ jobs:
   test-bench:
     name: test cargo benches
     needs: ['optimize-ci', 'changes', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
 
     permissions:
       contents: read
@@ -400,7 +412,7 @@ jobs:
   rust-check:
     name: rust check
     needs: ['changes', 'build-next']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.changes.outputs.standard-tests == 'true' }}
 
     permissions:
       contents: read
@@ -417,7 +429,7 @@ jobs:
   rustdoc-check:
     name: rustdoc check
     needs: ['changes', 'build-next']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.changes.outputs.standard-tests == 'true' }}
 
     permissions:
       contents: read
@@ -433,6 +445,7 @@ jobs:
 
   ast-grep:
     needs: ['changes', 'build-next']
+    if: ${{ !inputs.webpack-only }}
     runs-on: ubuntu-latest
     name: ast-grep lint
     steps:
@@ -445,49 +458,6 @@ jobs:
           # Keep in sync with the next.js repo's root package.json
           version: 0.42.0
 
-  devlow-bench:
-    name: Run devlow benchmarks
-    needs: ['optimize-ci', 'changes', 'build-next', 'build-native']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && github.event_name != 'pull_request' }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        mode:
-          - '-F turbopack=false'
-          - '-F turbopack=true'
-        selector:
-          - '--scenario=heavy-npm-deps-dev -F page=homepage'
-          - '--scenario=heavy-npm-deps-build -F page=homepage'
-          - '--scenario=heavy-npm-deps-build-turbo-cache-enabled -F page=homepage'
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      afterBuild: |
-        ./node_modules/.bin/devlow-bench ./scripts/devlow-bench.mjs \
-          --datadog=ubuntu-latest-16-core-arm-oss \
-          ${{ matrix.mode }} \
-          ${{ matrix.selector }}
-      stepName: 'devlow-bench-${{ matrix.mode }}-${{ matrix.selector }}'
-    secrets: inherit
-
-  test-devlow:
-    name: test devlow package
-    needs: ['optimize-ci', 'changes']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      skipNativeBuild: 'yes'
-      stepName: 'test-devlow'
-      afterBuild: |
-        pnpm run --filter=devlow-bench test
-    secrets: inherit
-
   test-turbopack-dev:
     name: test turbopack dev
     needs:
@@ -498,7 +468,7 @@ jobs:
         'build-native',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
 
     strategy:
       fail-fast: false
@@ -526,7 +496,8 @@ jobs:
           --test-pattern '^(test\/(development|e2e))/.*\.test\.(js|jsx|ts|tsx)$' \
           --timings \
           --require-timings \
-          -g ${{ matrix.group }}
+          -g ${{ matrix.group }} \
+          --concurrency 10
       testTimingsArtifact: 'test-timings'
       stepName: 'test-turbopack-dev-react-${{ matrix.react }}-${{ matrix.group }}'
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
@@ -542,7 +513,7 @@ jobs:
         'build-native',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
 
     strategy:
       fail-fast: false
@@ -567,9 +538,11 @@ jobs:
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
         export RUST_BACKTRACE=1
 
-        exec node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production
+        exec node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production --concurrency 10
       testTimingsArtifact: 'test-timings'
       stepName: 'test-turbopack-production-react-${{ matrix.react }}-${{ matrix.group }}'
+      # Compile the Go standard library once before native routes build in parallel.
+      goBuildCacheTestMode: start
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
     secrets: inherit
 
@@ -583,7 +556,7 @@ jobs:
         'build-native',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.rspack == 'true' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' && needs.changes.outputs.rspack == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -632,7 +605,7 @@ jobs:
         'build-native',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.rspack == 'true' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' && needs.changes.outputs.rspack == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -670,7 +643,7 @@ jobs:
   test-next-swc-wasm:
     name: test next-swc wasm
     needs: ['optimize-ci', 'changes', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.webpack == 'true' }}
 
     permissions:
       contents: read
@@ -704,7 +677,7 @@ jobs:
   test-next-napi-bindings-wasi:
     name: test next-swc wasi
     needs: ['optimize-ci', 'changes', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
 
     permissions:
       contents: read
@@ -743,7 +716,7 @@ jobs:
   test-unit:
     name: test unit
     needs: ['changes', 'build-next', 'build-native']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.changes.outputs.standard-tests == 'true' }}
 
     strategy:
       fail-fast: false
@@ -763,10 +736,10 @@ jobs:
     secrets: inherit
 
   # TODO: Remove this once we bump minimum Node.js version to v22
-  test-next-config-ts-native-ts-dev:
-    name: test next-config-ts-native-ts dev
+  test-next-config-ts-native-ts:
+    name: test next-config-ts-native-ts
     needs: ['changes', 'build-next', 'build-native']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.changes.outputs.standard-tests == 'true' }}
 
     strategy:
       fail-fast: false
@@ -783,44 +756,19 @@ jobs:
     with:
       nodeVersion: ${{ matrix.node }}
       afterBuild: |
+        set -euo pipefail
         export __NEXT_NODE_NATIVE_TS_LOADER_ENABLED=true
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
-        NEXT_TEST_MODE=dev NODE_OPTIONS=--experimental-transform-types exec node run-tests.js test/e2e/app-dir/next-config-ts-native-ts/**/*.test.ts test/e2e/app-dir/next-config-ts-native-mts/**/*.test.ts
-      stepName: 'test-next-config-ts-native-ts-dev-${{ matrix.node }}'
-
-    secrets: inherit
-
-  # TODO: Remove this once we bump minimum Node.js version to v22
-  test-next-config-ts-native-ts-prod:
-    name: test next-config-ts-native-ts prod
-    needs: ['changes', 'build-next', 'build-native']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        # Playwright hangs on Node 24.16+, we can remove this exact node version
-        # pin once we update to playwright 1.60.0 or newer.
-        node: [22, '24.15.0']
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      nodeVersion: ${{ matrix.node }}
-      afterBuild: |
-        export __NEXT_NODE_NATIVE_TS_LOADER_ENABLED=true
-        export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
-        NEXT_TEST_MODE=start NODE_OPTIONS=--experimental-transform-types exec node run-tests.js test/e2e/app-dir/next-config-ts-native-ts/**/*.test.ts test/e2e/app-dir/next-config-ts-native-mts/**/*.test.ts
-      stepName: 'test-next-config-ts-native-ts-prod-${{ matrix.node }}'
+        export NODE_OPTIONS=--experimental-transform-types
+        exec node scripts/run-native-ts-config-tests.mjs test/e2e/app-dir/next-config-ts-native-{ts,mts}/**/*.test.ts
+      stepName: 'test-next-config-ts-native-ts-${{ matrix.node }}'
 
     secrets: inherit
 
   test-unit-windows:
     name: test unit windows
     needs: ['changes', 'build-native-windows', 'build-next']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.changes.outputs.standard-tests == 'true' }}
 
     strategy:
       fail-fast: false
@@ -840,15 +788,15 @@ jobs:
 
     secrets: inherit
 
-  test-new-tests-dev:
-    name: Test new and changed tests for flakes (dev)
-    needs: ['optimize-ci', 'changes', 'build-native', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+  test-new-tests:
+    name: Test new and changed tests for flakes (${{ matrix.mode == 'dev' && 'dev' || 'prod' }}) (${{ matrix.group }})
+    needs: ['optimize-ci', 'fetch-test-timings', 'build-native', 'build-next']
+    if: ${{ !inputs.webpack-only && needs.optimize-ci.outputs.skip == 'false' && needs.fetch-test-timings.outputs.flakes != '[]' }}
 
     strategy:
       fail-fast: false
       matrix:
-        group: [1/5, 2/5, 3/5, 4/5, 5/5]
+        include: ${{ fromJSON(needs.fetch-test-timings.outputs.flakes) }}
 
     permissions:
       contents: read
@@ -859,41 +807,12 @@ jobs:
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
         node scripts/test-new-tests.mjs \
           --flake-detection \
-          --mode dev \
+          --mode ${{ matrix.mode }} \
           --group ${{ matrix.group }}
-      stepName: 'test-new-tests-dev-${{matrix.group}}'
+      stepName: 'test-new-tests-${{ matrix.mode }}-${{ matrix.group }}'
       timeout_minutes: 120 # Increase the default timeout as tests are intentionally run multiple times to detect flakes
       # Each changed suite runs three times concurrently; share one warm Go build cache.
-      goBuildCacheTestMode: dev
-      goBuildCacheTestGroup: ${{ matrix.group }}
-
-    secrets: inherit
-
-  test-new-tests-start:
-    name: Test new and changed tests for flakes (prod)
-    needs: ['optimize-ci', 'changes', 'build-native', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        group: [1/5, 2/5, 3/5, 4/5, 5/5]
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      afterBuild: |
-        export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
-        node scripts/test-new-tests.mjs \
-          --flake-detection \
-          --mode start \
-          --group ${{ matrix.group }}
-      stepName: 'test-new-tests-start-${{matrix.group}}'
-      timeout_minutes: 120 # Increase the default timeout as tests are intentionally run multiple times to detect flakes
-      # Each changed suite runs three times concurrently; share one warm Go build cache.
-      goBuildCacheTestMode: start
+      goBuildCacheTestMode: ${{ matrix.mode }}
       goBuildCacheTestGroup: ${{ matrix.group }}
     secrets: inherit
 
@@ -907,10 +826,10 @@ jobs:
   # do not occupy large runners while the tarballs are still being built.
   wait-for-preview-tarball:
     name: Wait for preview tarball
-    needs: ['optimize-ci', 'changes']
-    # `docs-only` and `is-release` mirror the cases where `build-and-deploy`
-    # resolves its deploy target to `skipped` and never publishes a tarball.
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.is-release == 'false' }}
+    needs: ['optimize-ci', 'changes', 'fetch-test-timings']
+    # Only wait in regular CI, and never on docs-only or release changes:
+    # `build-and-deploy` skips publishing a preview tarball for those.
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' && needs.changes.outputs.is-release == 'false' && needs.fetch-test-timings.outputs.deploy != '[]' }}
     runs-on: ubuntu-latest
     # Outer bound only. The script gives up first, so a tarball that never
     # arrives is reported by it rather than by the runner killing the job.
@@ -942,24 +861,13 @@ jobs:
 
   test-new-tests-deploy:
     name: Test new and changed tests when deployed (${{ matrix.cache-components && 'cache components, ' || '' }}${{ matrix.builder }}, ${{ matrix.group }})
-    needs: ['optimize-ci', 'changes', 'wait-for-preview-tarball']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    needs: ['optimize-ci', 'fetch-test-timings', 'wait-for-preview-tarball']
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.fetch-test-timings.outputs.deploy != '[]' }}
 
     strategy:
       fail-fast: false
       matrix:
-        group: [1/5, 2/5, 3/5, 4/5, 5/5]
-        # Deploy with the Next.js adapter (NEXT_ENABLE_ADAPTER=1) and with the
-        # non-adapter builder (NEXT_ENABLE_ADAPTER=0), like the release deploy
-        # tests do.
-        builder: [adapter, non-adapter]
-        # Run without and with cache components (__NEXT_CACHE_COMPONENTS=true).
-        cache-components: [false, true]
-        exclude:
-          # The release deploy tests don't run cache components with the
-          # non-adapter builder.
-          - builder: non-adapter
-            cache-components: true
+        include: ${{ fromJSON(needs.fetch-test-timings.outputs.deploy) }}
 
     permissions:
       contents: read
@@ -1000,7 +908,7 @@ jobs:
         'build-next',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.turbopack-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.webpack == 'true' }}
 
     strategy:
       fail-fast: false
@@ -1026,7 +934,8 @@ jobs:
           --timings \
           --require-timings \
           -g ${{ matrix.group }} \
-          --type development
+          --type development \
+          --concurrency 10
       testTimingsArtifact: 'test-timings'
       stepName: 'test-dev-react-${{ matrix.react }}-${{ matrix.group }}'
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
@@ -1035,7 +944,7 @@ jobs:
   test-dev-windows:
     name: test dev windows
     needs: ['optimize-ci', 'changes', 'build-native-windows', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
 
     permissions:
       contents: read
@@ -1066,7 +975,7 @@ jobs:
   test-integration-windows:
     name: test integration windows
     needs: ['optimize-ci', 'changes', 'build-native-windows', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
 
     permissions:
       contents: read
@@ -1106,10 +1015,20 @@ jobs:
         set -euo pipefail
         export NEXT_TEST_MODE=start
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
+
+        # Root params use a webpack loader, so cover Windows path handling with webpack.
+        if [ "${{ needs.changes.outputs.webpack }}" = "true" ]; then
+          IS_WEBPACK_TEST=1 node run-tests.js --type production \
+            test/e2e/app-dir/app-root-params-getters/simple.test.ts
+        fi
+        if [ "${{ inputs.webpack-only }}" = "true" ]; then
+          exit 0
+        fi
+
         export IS_TURBOPACK_TEST=1
         export TURBOPACK_BUILD=1
 
-        node run-tests.js --type production \
+        exec node run-tests.js --type production \
           test/e2e/app-dir/app/index.test.ts \
           test/e2e/app-dir/app/app-basic-rendering.test.ts \
           test/e2e/app-dir/app/app-basic-rendering-data.test.ts \
@@ -1121,13 +1040,6 @@ jobs:
           test/e2e/app-dir/non-root-project-monorepo/non-root-project-monorepo.test.ts \
           test/e2e/app-dir/proxy-runtime-nodejs/proxy-runtime-nodejs.test.ts \
           test/e2e/incremental-cache-path-traversal/index.test.ts
-
-        # Root params use a webpack loader, so cover Windows path handling with webpack.
-        unset IS_TURBOPACK_TEST TURBOPACK_BUILD
-        export IS_WEBPACK_TEST=1
-
-        exec node run-tests.js --type production \
-          test/e2e/app-dir/app-root-params-getters/simple.test.ts
       stepName: 'test-prod-windows'
       runs_on_labels: '["windows-latest-8-core-oss"]'
     secrets: inherit
@@ -1142,7 +1054,7 @@ jobs:
         'build-next',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.turbopack-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.webpack == 'true' }}
 
     strategy:
       fail-fast: false
@@ -1164,7 +1076,7 @@ jobs:
         export NEXT_TEST_REACT_VERSION="${{ matrix.react }}"
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
 
-        exec node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production
+        exec node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production --concurrency 10
       testTimingsArtifact: 'test-timings'
       stepName: 'test-prod-react-${{ matrix.react }}-${{ matrix.group }}'
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
@@ -1173,7 +1085,7 @@ jobs:
   test-firefox-safari:
     name: test firefox and safari
     needs: ['optimize-ci', 'changes', 'build-native', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
 
     permissions:
       contents: read
@@ -1220,7 +1132,7 @@ jobs:
         'build-next',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
 
     strategy:
       fail-fast: false
@@ -1258,7 +1170,7 @@ jobs:
         'build-next',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
 
     strategy:
       fail-fast: false
@@ -1299,6 +1211,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        exclude:
+          # Only the first shard has a webpack test.
+          - group: ${{ inputs.webpack-only && '2/2' }}
         group: [1/2, 2/2]
     permissions:
       contents: read
@@ -1320,6 +1235,17 @@ jobs:
         export GORACE="halt_on_error=1"
         export __NEXT_EXPERIMENTAL_SWITCHYARD_BINARY="$RUNNER_TEMP/switchyard"
         export __NEXT_EXPERIMENTAL_SWITCHYARD=1
+
+        if [ "${{ matrix.group }}" = "1/2" ] && [ "${{ needs.changes.outputs.webpack }}" = "true" ]; then
+          # The passed-test cache keys by mode and file, not bundler. A webpack
+          # pass must not skip the same standalone test under Turbopack below.
+          NEXT_TEST_MODE=start IS_WEBPACK_TEST=1 NEXT_TEST_SKIP_RESULT_CACHE=1 \
+            node run-tests.js \
+              test/production/app-dir/switchyard/switchyard-standalone.test.ts
+        fi
+        if [ "${{ inputs.webpack-only }}" = "true" ]; then
+          exit 0
+        fi
 
         # Switchyard's own checks, first and in one group. The tests take
         # about 2 s; building the linter takes about 20 s.
@@ -1344,9 +1270,6 @@ jobs:
             node run-tests.js \
               test/production/app-dir/switchyard/switchyard.test.ts \
               test/production/app-dir/switchyard/switchyard-process.test.ts \
-              test/production/app-dir/switchyard/switchyard-standalone.test.ts
-          NEXT_TEST_MODE=start IS_WEBPACK_TEST=1 IS_TURBOPACK_TEST= TURBOPACK_BUILD= \
-            node run-tests.js \
               test/production/app-dir/switchyard/switchyard-standalone.test.ts
         else
           # route.go requests Switchyard sends to Go workers directly, and the
@@ -1389,8 +1312,7 @@ jobs:
       - validate-bundled-docs
       - check-types-precompiled
       - test-unit
-      - test-next-config-ts-native-ts-dev
-      - test-next-config-ts-native-ts-prod
+      - test-next-config-ts-native-ts
       - test-dev
       - test-prod
       - test-firefox-safari
@@ -1402,8 +1324,7 @@ jobs:
       - test-next-swc-wasm
       - test-next-napi-bindings-wasi
       - test-turbopack-dev
-      - test-new-tests-dev
-      - test-new-tests-start
+      - test-new-tests
       - wait-for-preview-tarball
       - test-new-tests-deploy
       - test-turbopack-production

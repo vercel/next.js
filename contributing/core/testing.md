@@ -138,6 +138,12 @@ If you want to run a test against both Turbopack and Webpack, use Jest's `--proj
 pnpm test-dev test/e2e/app-dir/app/ --projects jest.config.*
 ```
 
+### Webpack tests in CI
+
+The build-and-test workflow runs webpack tests on pushes to `canary`, not on ordinary PRs.
+Add the `Webpack` label to a PR to run them on the current revision and on subsequent pushes.
+Remove the label to skip them on future pushes. Documentation-only changes still skip runtime tests.
+
 ### Deploy Tests
 
 Deploy tests verify that Next.js works correctly when deployed to Vercel.
