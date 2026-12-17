@@ -564,8 +564,12 @@ async function getReleaseCommits(fromTag, tagCommitSha) {
  * Create the GitHub release for an exact, already-created tag, replacing the
  * third-party `release` CLI (which always published the highest-semver tag
  * reachable from HEAD -- once an ad-hoc `@preview` tag lands on canary it would
- * hijack every canary release). The release is created as a prerelease draft;
- * `publish-release.js` un-drafts it once the npm publish succeeds.
+ * hijack every canary release). The release is always created as a draft:
+ * - prerelease versions (canary, rc, beta, preview) are marked as prereleases,
+ *   and the build-and-deploy workflow un-drafts them (`undraft-release.js`)
+ *   once the npm publish succeeds.
+ * - stable versions are not marked as prereleases and stay drafts until a
+ *   maintainer reviews and publishes them by hand.
  *
  * @param {string} token GitHub API token with repo access
  * @param {object} options
@@ -578,6 +582,7 @@ async function createGitHubRelease(
   { tagName, githubRequest: request = githubRequest }
 ) {
   const newVersion = tagName.replace(/^v/, '')
+  const isPrerelease = semver.prerelease(newVersion) != null
   const tagCommitSha = await git(['rev-list', '-n', '1', tagName], {
     captureOutput: true,
   })
@@ -602,11 +607,15 @@ async function createGitHubRelease(
     tag_name: tagName,
     name: tagName,
     body: changelog || 'Initial release',
-    prerelease: true,
+    prerelease: isPrerelease,
     draft: true,
   })
 
-  console.log(`Created draft prerelease ${tagName}`)
+  console.log(
+    isPrerelease
+      ? `Created draft prerelease ${tagName}`
+      : `Created draft release ${tagName} (publish it manually)`
+  )
 }
 
 module.exports = {
