@@ -2820,6 +2820,7 @@ export interface NextConfigRuntime {
     | 'disableResumeDataCacheCompression'
     | 'cachedNavigations'
     | 'exposeTestingApiInProductionBuild'
+    | 'suspenseLayoutShiftWarning'
     | 'instantInsights'
     | 'requestInsights'
     | 'externalBrowserRuntime'
@@ -2896,6 +2897,7 @@ export function getNextConfigRuntime(
     disableResumeDataCacheCompression: ex.disableResumeDataCacheCompression,
     cachedNavigations: ex.cachedNavigations,
     exposeTestingApiInProductionBuild: ex.exposeTestingApiInProductionBuild,
+    suspenseLayoutShiftWarning: ex.suspenseLayoutShiftWarning,
     instantInsights: ex.instantInsights,
     requestInsights: ex.requestInsights,
     externalBrowserRuntime: ex.externalBrowserRuntime,
