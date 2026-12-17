@@ -5,7 +5,7 @@ use turbo_tasks_fs::FileSystemPath;
 use turbopack_core::{
     asset::{Asset, AssetContent},
     chunk::ChunkingContext,
-    output::{OutputAsset, OutputAssetsReference},
+    output::{OutputAsset, OutputAssets, OutputAssetsReference, OutputAssetsWithReferenced},
     source::Source,
 };
 
@@ -34,7 +34,17 @@ impl WebAssemblyAsset {
 }
 
 #[turbo_tasks::value_impl]
-impl OutputAssetsReference for WebAssemblyAsset {}
+impl OutputAssetsReference for WebAssemblyAsset {
+    #[turbo_tasks::function]
+    fn references(&self) -> Vc<OutputAssetsWithReferenced> {
+        OutputAssetsWithReferenced {
+            assets: OutputAssets::empty_resolved(),
+            referenced_assets: OutputAssets::empty_resolved(),
+            references: ResolvedVc::cell(vec![ResolvedVc::upcast(self.source)]),
+        }
+        .cell()
+    }
+}
 
 #[turbo_tasks::value_impl]
 impl OutputAsset for WebAssemblyAsset {

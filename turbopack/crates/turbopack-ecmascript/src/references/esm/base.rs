@@ -30,7 +30,7 @@ use turbopack_core::{
     module::{Module, ModuleSideEffects},
     module_graph::binding_usage_info::ModuleExportUsageInfo,
     reference::ModuleReference,
-    reference_type::{EcmaScriptModulesReferenceSubType, ReferenceType},
+    reference_type::{EcmaScriptModulesReferenceSubType, ReferenceType, TurbopackUseAttributes},
     resolve::{
         BindingUsage, ExportUsage, ExternalType, ImportUsage, ModulePart, ModuleResolveResult,
         ModuleResolveResultItem, RequestKey, ResolveErrorMode,
@@ -269,14 +269,14 @@ impl ReferencedAsset {
                     let exports = exports.expand_exports(ModuleExportUsageInfo::all()).await?;
                     let esm_export = exports.exports.get(export);
                     match esm_export {
-                        Some(EsmExport::LocalBinding(_name, liveness)) => {
+                        Some(EsmExport::LocalBinding(binding)) => {
                             // A local binding in a module that is merged in the same group. Use the
                             // export name as identifier, it will be replaced with the actual
                             // variable name during AST merging.
                             return Ok(Some(ReferencedAssetIdent::LocalBinding {
                                 ident: export.clone(),
                                 ctxt,
-                                liveness: *liveness,
+                                liveness: binding.liveness,
                             }));
                         }
                         Some(b @ EsmExport::ImportedBinding(esm_ref, _, _))
@@ -777,11 +777,13 @@ impl ModuleReference for EsmAssetReference {
                 extras.turbopack_rename_as.clone()
             };
 
-            EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse {
-                loader,
-                rename_as,
-                module_type: extras.turbopack_module_type.clone(),
-            }
+            EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse(Box::new(
+                TurbopackUseAttributes {
+                    loader,
+                    rename_as,
+                    module_type: extras.turbopack_module_type.clone(),
+                },
+            ))
         } else if let Some(module_type) = extras.and_then(|e| e.module_type.as_ref()) {
             EcmaScriptModulesReferenceSubType::ImportWithType(module_type.clone())
         } else if let Some(part) = &self.export_name {

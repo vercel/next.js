@@ -26,7 +26,6 @@ export function getProjectDir(dir?: string, exitOnEnoent = true) {
           'build',
           'dev',
           'info',
-          'lint',
           'start',
           'telemetry',
           'experimental-test',
