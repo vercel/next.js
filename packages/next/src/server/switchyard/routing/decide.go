@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"math"
 	"strings"
 	"unicode/utf8"
 )
@@ -54,11 +55,10 @@ func (t *Table) Decide(r Request) Decision {
 			return node(why)
 		}
 	}
-	logical, segments, why := t.logicalPath(path)
-	if why != "" {
+	if why := t.checkPath(path); why != "" {
 		return node(why)
 	}
-	return t.match(logical, segments)
+	return t.match(path)
 }
 
 // headersNodeHandles are request headers that make Node or its HTTP client
@@ -95,19 +95,28 @@ func (t *Table) checkRequest(r Request) string {
 	// changed; Switchyard's proxy puts them back. "close" and "keep-alive"
 	// name no other header.
 	for _, v := range r.Header["Connection"] {
-		for _, token := range strings.Split(v, ",") {
+		remaining := v
+		for {
+			token, next, hasComma := strings.Cut(remaining, ",")
 			switch strings.ToLower(strings.TrimSpace(token)) {
 			case "", "close", "keep-alive":
 			default:
 				return "Connection names a header"
 			}
+			if !hasComma {
+				break
+			}
+			remaining = next
 		}
 	}
-	for _, names := range [][]string{headersNodeHandles, t.nodeHeaders} {
-		for _, name := range names {
-			if _, ok := r.Header[name]; ok {
-				return "header " + name
-			}
+	for _, name := range headersNodeHandles {
+		if _, ok := r.Header[name]; ok {
+			return "header " + name
+		}
+	}
+	for _, name := range t.nodeHeaders {
+		if _, ok := r.Header[name]; ok {
+			return "header " + name
 		}
 	}
 	// One line per name (repeated names go to Node below), plus Host.
@@ -281,50 +290,91 @@ func isDigits(s string) bool {
 	return s != ""
 }
 
-// logicalPath checks the path and returns it and its segments, or why the
-// request goes to Node.
-func (t *Table) logicalPath(path string) (string, []string, string) {
+// checkPath checks the path and returns why the request goes to Node, or ""
+// when the path is safe to route directly.
+func (t *Table) checkPath(path string) string {
 	if !strings.HasPrefix(path, "/") {
-		return "", nil, "target not in origin form"
+		return "target not in origin form"
 	}
 	for _, prefix := range t.nodePrefixes {
 		if strings.HasPrefix(path, prefix) {
-			return "", nil, "node prefix " + prefix
+			return "node prefix " + prefix
 		}
 	}
 	if path == "/" {
-		return path, nil, ""
+		return ""
 	}
-	segments := strings.Split(path[1:], "/")
-	for _, s := range segments {
+	remaining := path[1:]
+	for {
+		seg, next, hasSlash := strings.Cut(remaining, "/")
 		switch {
-		case s == "":
-			return "", nil, "empty segment or trailing slash"
-		case s == "." || s == "..":
-			return "", nil, "dot segment"
-		case !plain(s):
-			return "", nil, "path characters"
+		case seg == "":
+			return "empty segment or trailing slash"
+		case seg == "." || seg == "..":
+			return "dot segment"
+		case !plain(seg):
+			return "path characters"
 		}
+		if !hasSlash {
+			break
+		}
+		remaining = next
 	}
-	return path, segments, ""
+	return ""
 }
 
 // match repeats Node's choice of route: exact paths first, then dynamic
 // routes in Node's order.
-func (t *Table) match(path string, segments []string) Decision {
+func (t *Table) match(path string) Decision {
 	if _, ok := t.nodeExact[path]; ok {
 		return node("exact Node route")
 	}
 	if route, ok := t.goExact[path]; ok {
 		return Decision{Route: route}
 	}
-	for _, d := range t.dynamic {
-		if matches(d.path, segments) {
-			if d.route == "" {
-				return node("dynamic Node route")
-			}
-			return Decision{Route: d.route}
+	if d, ok := t.matchDynamic(path); ok {
+		if d.route == "" {
+			return node("dynamic Node route")
 		}
+		return Decision{Route: d.route}
 	}
 	return node("no route")
+}
+
+// matchDynamic walks the literal-prefix index along path and returns the
+// matching dynamic route with the lowest original table index.
+func (t *Table) matchDynamic(path string) (dynamicRoute, bool) {
+	node := t.dynamicRoot
+	if node == nil {
+		return dynamicRoute{}, false
+	}
+	remaining := ""
+	if path != "/" {
+		remaining = path[1:]
+	}
+	bestOrder := math.MaxInt
+	var best dynamicRoute
+	for {
+		for _, r := range node.routes {
+			if r.order >= bestOrder {
+				break
+			}
+			if matchesPath(r.tail, remaining) {
+				bestOrder = r.order
+				best = r
+				break
+			}
+		}
+		if remaining == "" || node.minChildOrder >= bestOrder {
+			break
+		}
+		seg, next, _ := strings.Cut(remaining, "/")
+		child := node.lookupChild(seg)
+		if child == nil || child.minOrder >= bestOrder {
+			break
+		}
+		node = child
+		remaining = next
+	}
+	return best, bestOrder != math.MaxInt
 }
