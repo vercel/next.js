@@ -49,6 +49,31 @@ describe('suspense-layout-shift-warning', () => {
     )
   })
 
+  it('warns for a boundary that is revealed before the scripts of the page have loaded', async () => {
+    const outputIndex = next.cliOutput.length
+    // The content arrives after 1.5s. With nothing cached and several pages
+    // loading at once, the page's scripts can take longer than that.
+    const browser = await next.browser('/shift', {
+      async beforePageLoad(page) {
+        await page.route('**/_next/static/**', async (route) => {
+          await new Promise((resolve) => setTimeout(resolve, 3000))
+          await route.continue()
+        })
+      },
+    })
+    await browser.waitForElementByCss('#rows')
+
+    await retry(() => {
+      expect(warnings(next.cliOutput.slice(outputIndex))).toHaveLength(1)
+    }, 15_000)
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toContain(
+      'Fallback <ul.fallback> in <main> 600px → 200px, replaced by <ul#rows>. <footer#footer> moved 400px up.'
+    )
+    expect(warnings(next.cliOutput.slice(outputIndex))[0]).toMatch(
+      /Suspense layout shift in <Page> \(app\/shift\/page\.tsx:\d+\)\./
+    )
+  })
+
   it('measures a fallback and content wrapped in display: contents', async () => {
     const outputIndex = next.cliOutput.length
     const browser = await next.browser('/display-contents')

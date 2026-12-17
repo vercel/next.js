@@ -333,6 +333,20 @@ export function formatSuspenseLayoutShift(shift: SuspenseLayoutShift): string {
   return message.join(' ')
 }
 
+// How long a boundary revealed before hydration is given to hydrate, so that
+// its warning can name the component that renders it.
+const HYDRATION_WAIT_MS = 1000
+
+/** What `read` returns, asked again for a moment while it returns nothing. */
+async function hydrated<T>(read: () => T | null): Promise<T | null> {
+  const until = Date.now() + HYDRATION_WAIT_MS
+  for (;;) {
+    const value = read()
+    if (value !== null || Date.now() >= until) return value
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+}
+
 export function watchSuspenseLayoutShifts(
   /**
    * `nodes` are the fallback as it was, the revealed content and what moved,
@@ -367,6 +381,8 @@ export function watchSuspenseLayoutShifts(
     was?: Element
     kind: { fallback: string; parent?: string; allowed?: true }
     marker: Comment
+    /** Revealed before this file loaded, so possibly before hydration. */
+    early?: true
   }[] = []
   // The browser's record of what visibly moved. Keep it only while reports
   // are waiting to be sent, so unrelated layout shifts do not accumulate.
@@ -518,6 +534,7 @@ export function watchSuspenseLayoutShifts(
         was,
         kind,
         marker,
+        early,
       } of revealed) {
         if (count(shift, kind)) continue
         const browser = findBrowserMovement(
@@ -532,23 +549,28 @@ export function watchSuspenseLayoutShifts(
             : 0
         // React knows the boundary by its own marker once it has hydrated.
         // The content is asked second: its nearest boundary can be a nested
-        // one that never showed a fallback.
-        const origin = boundaryOf(marker, content)
-        const full: SuspenseLayoutShift = {
-          ...(origin ? { boundary: origin.boundary } : null),
-          ...shift,
-          movement: movement && {
-            element: describe(movement.element),
-            by: movement.by,
-          },
-          ...(score > 0 ? { score } : null),
-        }
+        // one that never showed a fallback. A boundary that was revealed
+        // before this file loaded may not have hydrated yet: it is asked
+        // again for a moment.
+        const origin = early
+          ? hydrated(() => boundaryOf(marker, content))
+          : Promise.resolve(boundaryOf(marker, content))
         // The source line needs the development server; the warning does not
         // wait on it for longer than a second.
         print(
-          sourceOf(origin?.frame).then((boundarySource) =>
-            boundarySource ? { ...full, boundarySource } : full
-          ),
+          origin.then(async (found) => {
+            const boundarySource = await sourceOf(found?.frame)
+            return {
+              ...(found ? { boundary: found.boundary } : null),
+              ...shift,
+              movement: movement && {
+                element: describe(movement.element),
+                by: movement.by,
+              },
+              ...(score > 0 ? { score } : null),
+              ...(boundarySource ? { boundarySource } : null),
+            }
+          }),
           { was, content, moved: movement?.element }
         )
       }
@@ -561,7 +583,7 @@ export function watchSuspenseLayoutShifts(
     if (recorder.idle && reportTimer === undefined) shiftObserver?.disconnect()
   }
 
-  const onReveal = (reveal: SuspenseReveal) => {
+  const onReveal = (reveal: SuspenseReveal, early = false) => {
     const { allowedReason, candidates, revealedAt, revealed, was, marker } =
       reveal
     if (allowedReason !== null && !reportAllowed) return
@@ -587,11 +609,12 @@ export function watchSuspenseLayoutShifts(
       ...(was ? { was } : null),
       kind: { ...reveal.kind, ...(allowed ? { allowed: true } : null) },
       marker,
+      ...(early ? { early: true } : null),
     })
   }
   // What was revealed before this file loaded, then every reveal as it happens.
-  for (const reveal of recorder.reveals.splice(0)) onReveal(reveal)
-  recorder.onReveal = onReveal
+  for (const reveal of recorder.reveals.splice(0)) onReveal(reveal, true)
+  recorder.onReveal = (reveal) => onReveal(reveal)
   recorder.onIdle = stopIfIdle
   stopIfIdle()
 
