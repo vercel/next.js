@@ -1,4 +1,4 @@
-declare module 'preloadedCatalog/message' {
+declare module 'preloadedCatalog/standalone-message' {
   export const message: string
 }
 

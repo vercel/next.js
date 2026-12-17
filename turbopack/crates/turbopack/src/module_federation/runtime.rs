@@ -7,17 +7,15 @@ use turbo_tasks_fs::{FileContent, FileSystemPath};
 use turbopack_core::{asset::AssetContent, source::Source, virtual_source::VirtualSource};
 use turbopack_ecmascript::utils::StringifyJs;
 
-use crate::module_federation::{
-    config::ModuleFederationConfig,
-    shared::{resolved_fallback_request, shared_provider_version},
-};
+use crate::module_federation::{config::ModuleFederationConfig, shared::SharedProvider};
 
 /// An import that is shared by the app bootstrap, federated imports and the container entry.
 pub const FEDERATION_RUNTIME_REQUEST: &str = "__turbopack_module_federation_runtime__";
 
-pub async fn module_federation_runtime_source(
+pub(crate) async fn module_federation_runtime_source(
     project_path: FileSystemPath,
     config: &ModuleFederationConfig,
+    providers: &[Option<SharedProvider>],
 ) -> Result<ResolvedVc<Box<dyn Source>>> {
     config.validate_runtime(&project_path).await?;
     let name = config.host_name(&project_path).await?;
@@ -51,26 +49,21 @@ pub async fn module_federation_runtime_source(
 
     let mut providers_by_key = BTreeMap::<RcStr, Vec<String>>::new();
     let mut eager_imports = String::new();
-    for provider in &config.shared {
-        if provider.request.ends_with('/') {
-            continue;
-        }
-        let Some(import) = &provider.import else {
+    for (provider, resolved) in config.shared.iter().zip(providers) {
+        let Some(resolved) = resolved else {
             continue;
         };
-        let version = shared_provider_version(&project_path, provider).await?;
-        let import = resolved_fallback_request(&project_path, import).await?;
         let get = if provider.eager {
             let index = eager_imports.lines().count();
             eager_imports.push_str(&format!(
                 "import * as eagerShared_{index} from {};\n",
-                StringifyJs(&import)
+                StringifyJs(&resolved.request)
             ));
             format!("get:()=>()=>eagerShared_{index},lib:()=>eagerShared_{index},loaded:true")
         } else {
             format!(
                 "get:()=>import({}).then((module)=>()=>module)",
-                StringifyJs(&import)
+                StringifyJs(&resolved.request)
             )
         };
         providers_by_key
@@ -79,7 +72,7 @@ pub async fn module_federation_runtime_source(
             .push(format!(
                 "{{version:{},scope:[{}],shareConfig:{{requiredVersion:false,singleton:{},eager:\
                  {},strictVersion:{}}},{get}}}",
-                StringifyJs(&version),
+                StringifyJs(&resolved.version),
                 StringifyJs(&provider.share_scope),
                 provider.singleton,
                 provider.eager,

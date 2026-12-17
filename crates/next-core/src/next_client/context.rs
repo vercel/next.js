@@ -159,10 +159,7 @@ pub async fn get_client_resolve_options_context(
     execution_context: Vc<ExecutionContext>,
 ) -> Result<Vc<ResolveOptionsContext>> {
     let federation = next_config.turbopack_module_federation().await?;
-    let provider_resolve_options = if federation.remotes.is_empty() && federation.shared.is_empty()
-    {
-        None
-    } else {
+    let provider_resolve_options = if federation.is_enabled() {
         Some(get_federation_provider_resolve_options(
             project_path.clone(),
             ty.clone(),
@@ -170,6 +167,8 @@ pub async fn get_client_resolve_options_context(
             next_config,
             execution_context,
         ))
+    } else {
+        None
     };
     Ok(get_client_resolve_options_context_with_federation(
         project_path,
