@@ -117,11 +117,19 @@ export function launchBrowser(
     },
     async open(url: string) {
       const { browserContextId } = await send('Target.createBrowserContext')
-      if (cookies.length > 0) {
-        await send('Storage.setCookies', { browserContextId, cookies })
+      const dispose = () =>
+        send('Target.disposeBrowserContext', { browserContextId })
+      try {
+        if (cookies.length > 0) {
+          await send('Storage.setCookies', { browserContextId, cookies })
+        }
+        await send('Target.createTarget', { browserContextId, url })
+      } catch (error) {
+        // A context whose page never opened is not left behind.
+        await dispose().catch(() => {})
+        throw error
       }
-      await send('Target.createTarget', { browserContextId, url })
-      return () => send('Target.disposeBrowserContext', { browserContextId })
+      return dispose
     },
     async close() {
       child.kill()

@@ -289,7 +289,9 @@ export async function nextCheck(
 async function inBatches<T>(
   items: T[],
   visit: (item: T, index: number) => Promise<void>,
-  key?: (item: T) => string | undefined
+  key?: (item: T) => string | undefined,
+  /** Runs after each batch, before the next one starts. */
+  afterBatch?: () => Promise<void>
 ) {
   for (let i = 0; i < items.length;) {
     const batch: Promise<void>[] = []
@@ -303,6 +305,8 @@ async function inBatches<T>(
       if (key && !id) break
     }
     await Promise.all(batch)
+    // Not after the last one: what follows the batches reads for itself.
+    if (i < items.length) await afterBatch?.()
   }
 }
 
@@ -365,11 +369,12 @@ async function checkRoutes(
   // How each of those requests answered: a failure there is why a route has
   // no path to check, which is not the same as a route without static params.
   const discovery = new Map<string, number | undefined>()
+  // What a made-up param fails on is not a finding, however late it arrives.
+  const discoveryIds = new Set<string>()
   await inBatches(dynamicRoutes, async (route) => {
-    discovery.set(
-      route,
-      (await request(route, randomBytes(4).toString('hex')))?.status
-    )
+    const id = randomBytes(4).toString('hex')
+    discoveryIds.add(id)
+    discovery.set(route, (await request(route, id))?.status)
   })
   const staticPaths = readStaticPaths(
     path.join(distDir, PRERENDER_MANIFEST),
@@ -381,7 +386,7 @@ async function checkRoutes(
   const before = new Set(
     (
       (dynamicRoutes.length > 0
-        ? await settledErrors(devServerUrl)
+        ? await settledErrors(devServerUrl, [...discoveryIds])
         : await callTool<ErrorsOutput>(devServerUrl, 'get_errors', {
             scope: 'server',
           })
@@ -395,6 +400,8 @@ async function checkRoutes(
     started: number
     requestId: string
   }[] = []
+  // Errors read between batches, by key.
+  const collected = new Map<string, ServerError>()
   // A rewritten path may not name the route that logs its error. Run
   // unknown paths and repeated patterns alone for the timestamp fallback.
   const known = new Set(appRoutes)
@@ -475,6 +482,16 @@ async function checkRoutes(
       return known.has(pathname)
         ? pathname
         : patterns.find((pattern) => matchesPattern(pattern, pathname))
+    },
+    // The dev server keeps its latest errors only: with many failing paths
+    // the first ones would be gone by the time the last batch has answered.
+    async () => {
+      const { serverErrors = [] } = await callTool<ErrorsOutput>(
+        devServerUrl,
+        'get_errors',
+        { scope: 'server' }
+      )
+      for (const error of serverErrors) collected.set(errorKey(error), error)
     }
   )
 
@@ -551,6 +568,18 @@ async function checkRoutes(
       ],
     }
   }
+  {
+    const seen = new Set(errors.serverErrors?.map(errorKey))
+    errors = {
+      ...errors,
+      serverErrors: [
+        ...[...collected.values()].filter(
+          (error) => !seen.has(errorKey(error))
+        ),
+        ...(errors.serverErrors ?? []),
+      ],
+    }
+  }
   for (const { result, requestId } of requests) {
     if (
       result.redirect === undefined &&
@@ -580,6 +609,7 @@ async function checkRoutes(
   )
   for (const error of serverErrors) {
     if (before.has(errorKey(error))) continue
+    if (discoveryIds.has(error.requestId ?? '')) continue
     const entry = {
       name: error.name,
       message: error.message,
@@ -602,6 +632,9 @@ async function checkRoutes(
       // A path given with a query or a final slash: the error carries the
       // route alone.
       const asked = pathnameOf(r.result.path ?? r.result.route)
+      // A path that is a route of its own is not a path of the dynamic route
+      // beside it: `/blog/new` does not take an error of `/blog/[slug]`.
+      if (known.has(asked)) return error.route === asked
       return (
         r.result.route === error.route ||
         asked === error.route ||
