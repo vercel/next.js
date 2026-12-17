@@ -21,7 +21,7 @@ Default: diagnose. Edit only on explicit request.
   using your command runner's per-command environment or your shell's
   equivalent. The inline `NEXT_TELEMETRY_SKILL=next-performance` prefix is
   POSIX shell syntax; don't use it in PowerShell or `cmd.exe`. If you can't set
-  the variable for just that command, run the command without it. Pass `--url`
+  the variable for only that command, run the command without it. Pass `--url`
   if lockfile discovery cannot find a custom dev server. The server retains up
   to 500 completed requests.
   If it reports that Request Insights is disabled, say so and ask before
