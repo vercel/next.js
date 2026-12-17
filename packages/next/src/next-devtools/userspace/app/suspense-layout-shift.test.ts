@@ -94,3 +94,49 @@ describe('what the Suspense layout shift warning assumes', () => {
     expect(source()).toContain(includes)
   })
 })
+
+// `suspenseLayoutShifts()` in `@next/playwright` reads this module's compiled
+// file from the installed `next` and runs it in a test's page. What it relies
+// on is written down here, so that a change to the module that would break the
+// helper fails next to the module.
+const detector = () =>
+  readFileSync(join(__dirname, 'suspense-layout-shift.ts'), 'utf8')
+const helper = () =>
+  readFileSync(
+    join(
+      __dirname,
+      '../../../../../next-playwright/src/suspense-layout-shifts.ts'
+    ),
+    'utf8'
+  )
+
+describe('what suspenseLayoutShifts() in @next/playwright assumes', () => {
+  it('the module is at the path the helper reads', () => {
+    expect(helper()).toContain(
+      "'next/dist/next-devtools/userspace/app/suspense-layout-shift.js'"
+    )
+    expect(__filename).toContain(
+      join('next-devtools', 'userspace', 'app', 'suspense-layout-shift.test.ts')
+    )
+  })
+
+  it('the module exports the watcher and the formatter by these names', () => {
+    expect(detector()).toContain('export function watchSuspenseLayoutShifts(')
+    expect(detector()).toContain('export function formatSuspenseLayoutShift(')
+    expect(helper()).toContain('detector.watchSuspenseLayoutShifts(')
+    expect(helper()).toContain('detector.formatSuspenseLayoutShift(')
+  })
+
+  it('the module runs on its own: no imports, and one build-time constant', () => {
+    expect(detector()).not.toMatch(/^import |\brequire\(/m)
+    expect(detector().match(/process\.env\.\w+/g)).toEqual([
+      'process.env.__NEXT_DIST_DIR',
+    ])
+  })
+
+  it('the fallback element follows a label that says Fallback', () => {
+    expect(detector()).toContain(
+      "['\\nFallback (no longer on the page):', was]"
+    )
+  })
+})
