@@ -85,7 +85,7 @@ describe('next check', () => {
   it('without a route, says what to pass and when a production build is useful', async () => {
     const result = await next.runCommand(['check', 'route'])
 
-    expect(result.code).toBe(1)
+    expect(result.code).toBe(2)
     expect(result.cliOutput).toContain(
       'Pass the routes your change can affect, in one command'
     )
