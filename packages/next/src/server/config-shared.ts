@@ -2570,7 +2570,7 @@ export const defaultConfig = Object.freeze({
   experimental: {
     agentUpgrade: 'security',
     agentFeedback: false,
-    agentVerification: false,
+    agentVerification: true,
     coldCacheBadge: false,
     devValidationWorker: true,
     useSkewCookie: false,
