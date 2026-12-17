@@ -431,6 +431,14 @@ export const experimentalSchema = {
     ])
     .optional(),
   goRoutes: z.boolean().optional(),
+  workflows: z
+    .union([
+      z.boolean(),
+      z.strictObject({
+        routePrefix: z.string().optional(),
+      }),
+    ])
+    .optional(),
   turbopackFileSystemCacheForDev: z.boolean().optional(),
   turbopackFileSystemCacheForBuild: z.boolean().optional(),
   turbopackSeedCacheFromWorktree: z.boolean().optional(),

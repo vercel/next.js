@@ -2,6 +2,7 @@ use anyhow::Result;
 use next_custom_transforms::transforms::strip_page_exports::ExportFilter;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{ResolvedVc, Vc};
+use turbo_tasks_fs::FileSystemPath;
 use turbopack::module_options::{ModuleRule, ModuleRuleEffect, RuleCondition};
 use turbopack_core::reference_type::{CssReferenceSubType, ReferenceTypeCondition};
 
@@ -11,11 +12,12 @@ use crate::{
     next_pages::PAGE_DATA_ENTRY_TAG,
     next_server::context::ServerContextType,
     next_shared::transforms::{
-        get_next_debug_instant_stack_rule, get_next_dynamic_transform_rule,
+        WorkflowTransformMode, get_next_debug_instant_stack_rule, get_next_dynamic_transform_rule,
         get_next_empty_gsp_rule, get_next_font_transform_rule, get_next_image_rule,
         get_next_lint_transform_rule, get_next_modularize_imports_rule,
         get_next_pages_transforms_rule, get_next_track_dynamic_imports_transform_rule,
-        get_server_actions_transform_rule, next_cjs_optimizer::get_next_cjs_optimizer_rule,
+        get_next_workflows_transform_rule, get_server_actions_transform_rule,
+        next_cjs_optimizer::get_next_cjs_optimizer_rule,
         next_disallow_re_export_all_in_page::get_next_disallow_export_all_in_page_rule,
         next_edge_node_api_assert::next_edge_node_api_assert,
         next_middleware_dynamic_assert::get_middleware_dynamic_assert_rule,
@@ -28,6 +30,7 @@ use crate::{
 /// transforms.
 pub async fn get_next_server_transforms_rules(
     next_config: Vc<NextConfig>,
+    project_path: &FileSystemPath,
     context_ty: ServerContextType,
     mode: Vc<NextMode>,
     foreign_code: bool,
@@ -38,6 +41,17 @@ pub async fn get_next_server_transforms_rules(
 
     let modularize_imports_config = next_config.modularize_imports();
     let mdx_rs: bool = next_config.mdx_rs().await?.is_some();
+
+    if *next_config.enable_workflows().await? {
+        rules.push(
+            get_next_workflows_transform_rule(
+                project_path.clone(),
+                WorkflowTransformMode::Step,
+                mdx_rs,
+            )
+            .await?,
+        );
+    }
 
     if !foreign_code {
         rules.push(get_next_lint_transform_rule(mdx_rs).await?);

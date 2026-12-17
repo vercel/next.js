@@ -400,6 +400,7 @@ pub async fn get_server_module_options_context(
     let next_mode = mode.await?;
     let mut next_server_rules = get_next_server_transforms_rules(
         next_config,
+        &project_path,
         ty.clone(),
         mode,
         false,
@@ -409,6 +410,7 @@ pub async fn get_server_module_options_context(
     .await?;
     let mut foreign_next_server_rules = get_next_server_transforms_rules(
         next_config,
+        &project_path,
         ty.clone(),
         mode,
         true,

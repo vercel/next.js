@@ -40,6 +40,11 @@ use next_core::{
         get_tracing_compile_time_info,
     },
     next_telemetry::ProjectFeatureUsageSummary,
+    next_workflows::{
+        WorkflowVmChunkingContextOptions, get_workflow_vm_chunking_context,
+        get_workflow_vm_compile_time_info, get_workflow_vm_module_options_context,
+        get_workflow_vm_resolve_options_context,
+    },
     parse_segment_config_from_source,
     segment_config::ParseSegmentMode,
     util::{NextRuntime, OptionEnvMap},
@@ -2031,6 +2036,176 @@ impl Project {
             ),
             Layer::new_with_user_friendly_name(rcstr!("service-worker"), rcstr!("Service Worker")),
         )))
+    }
+
+    /// Lightweight module graph for discovering workflow/step/serde modules.
+    ///
+    /// - In production builds (`per_page_module_graph == false`), reuses the already-computed
+    ///   `whole_app_module_graphs().base` with zero extra graph work.
+    /// - In development (`per_page_module_graph == true`), processes only the raw user source
+    ///   files (App routes/pages/layouts, instrumentation, middleware) directly in
+    ///   `route_module_context` — avoiding Next.js route templates, client runtime entries,
+    ///   React Refresh, DevTools, and Pages Router built-ins.
+    #[turbo_tasks::function]
+    pub async fn workflow_discovery_base_graph(self: ResolvedVc<Self>) -> Result<Vc<ModuleGraph>> {
+        if !*self.per_page_module_graph().await? {
+            return Ok(*self.whole_app_module_graphs().await?.base);
+        }
+
+        fn collect_loader_tree_files(
+            tree: &next_core::app_structure::AppPageLoaderTree,
+            out: &mut FxHashSet<FileSystemPath>,
+        ) {
+            let m = &tree.modules;
+            for path in [
+                &m.page,
+                &m.layout,
+                &m.error,
+                &m.global_error,
+                &m.global_not_found,
+                &m.loading,
+                &m.template,
+                &m.forbidden,
+                &m.unauthorized,
+                &m.not_found,
+                &m.default,
+                &m.route,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                out.insert(path.clone());
+            }
+            for child in tree.parallel_routes.values() {
+                collect_loader_tree_files(child, out);
+            }
+        }
+
+        let Some(app_project) = *self.app_project().await? else {
+            return Ok(ModuleGraph::from_graphs(vec![], None).connect());
+        };
+        let route_context: Vc<Box<dyn AssetContext>> = Vc::upcast(app_project.route_module_context());
+
+        let mut source_paths: FxHashSet<FileSystemPath> = FxHashSet::default();
+        let app_entrypoints = app_project.app_entrypoints().await?;
+        for entrypoint in app_entrypoints.values() {
+            match entrypoint {
+                next_core::app_structure::Entrypoint::AppRoute { path, .. } => {
+                    source_paths.insert(path.clone());
+                }
+                next_core::app_structure::Entrypoint::AppPage {
+                    loader_tree,
+                    participating_page_files,
+                    ..
+                } => {
+                    for p in participating_page_files {
+                        source_paths.insert(p.clone());
+                    }
+                    collect_loader_tree_files(&*loader_tree.await?, &mut source_paths);
+                }
+                next_core::app_structure::Entrypoint::AppMetadata { .. }
+                | next_core::app_structure::Entrypoint::AppGoRoute { .. } => {}
+            }
+        }
+
+        if let FindContextFileResult::Found(fs_path, _) = &*self.find_middleware().await? {
+            source_paths.insert(fs_path.clone());
+        }
+        if let Some(instrumentation_source) = *self.instrumentation_source().await? {
+            source_paths.insert(instrumentation_source.ident().await?.path.clone());
+        }
+
+        let mut sorted_paths: Vec<FileSystemPath> = source_paths.into_iter().collect();
+        sorted_paths.sort_by(|a, b| a.path.cmp(&b.path));
+
+        let modules: Vec<ResolvedVc<Box<dyn Module>>> = sorted_paths
+            .into_iter()
+            .map(|path| async move {
+                route_context
+                    .process(
+                        Vc::upcast(FileSource::new(path)),
+                        ReferenceType::Entry(
+                            turbopack_core::reference_type::EntryReferenceSubType::default(),
+                        ),
+                    )
+                    .module()
+                    .to_resolved()
+                    .await
+            })
+            .try_join()
+            .await?;
+
+        let entries = GraphEntries::from_chunk_groups(vec![ChunkGroupEntry::Entry {
+            modules,
+            heuristics: EntryHeuristics::default(),
+        }])
+        .resolved_cell();
+
+        let single_graph = SingleModuleGraph::new_with_entries(
+            entries,
+            ModuleGraphOptions {
+                include_ident_strings: false,
+                include_side_effects: false,
+                include_mergeable: false,
+                include_traced: false,
+                include_binding_usage: false,
+                force_activated: false,
+            },
+        );
+        Ok(ModuleGraph::from_graphs(vec![single_graph], None).connect())
+    }
+
+    #[turbo_tasks::function]
+    pub(super) async fn workflow_vm_compile_time_info(
+        self: Vc<Self>,
+    ) -> Result<Vc<CompileTimeInfo>> {
+        let this = self.await?;
+        Ok(get_workflow_vm_compile_time_info(
+            self.current_node_js_version(),
+            import_meta_env_base_url(this.next_config).await?,
+        ))
+    }
+
+    #[turbo_tasks::function]
+    pub(super) async fn workflow_vm_asset_context(
+        self: Vc<Self>,
+    ) -> Result<Vc<Box<dyn AssetContext>>> {
+        let compile_time_info = self.workflow_vm_compile_time_info();
+        Ok(Vc::upcast(ModuleAssetContext::new(
+            TransitionOptions::default().cell(),
+            compile_time_info,
+            get_workflow_vm_module_options_context(
+                self.project_path().owned().await?,
+                self.next_mode(),
+                self.next_config(),
+                compile_time_info.environment(),
+                self.server_source_map_generation_options(),
+            ),
+            get_workflow_vm_resolve_options_context(
+                self.project_path().owned().await?,
+                self.next_config(),
+            ),
+            Layer::new_with_user_friendly_name(rcstr!("workflow-vm"), rcstr!("Workflow VM")),
+        )))
+    }
+
+    #[turbo_tasks::function]
+    pub(super) async fn workflow_vm_chunking_context(
+        self: Vc<Self>,
+    ) -> Result<Vc<Box<dyn ChunkingContext>>> {
+        Ok(get_workflow_vm_chunking_context(
+            WorkflowVmChunkingContextOptions {
+                root_path: self.project_root_path().owned().await?,
+                output_root: self.node_root().owned().await?,
+                output_root_to_root_path: self.node_root_to_root_path().owned().await?,
+                environment: self.workflow_vm_compile_time_info().environment(),
+                minify: Vc::cell(false),
+                emitted_source_map_type: Vc::cell(None),
+                source_map_generation_options: self.server_source_map_generation_options(),
+                no_mangling: Vc::cell(true),
+                hash_salt: self.next_config().output_hash_salt().to_resolved().await?,
+            },
+        ))
     }
 
     // Proxy and instrumentation stay eager: the lazy activation hook rebuilds route entries,

@@ -31,6 +31,7 @@ pub mod next_server_component;
 pub mod next_server_utility;
 mod next_shared;
 pub mod next_telemetry;
+pub mod next_workflows;
 mod page_loader;
 pub mod pages_structure;
 pub mod raw_ecmascript_module;

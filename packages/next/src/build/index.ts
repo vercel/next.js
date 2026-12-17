@@ -935,6 +935,13 @@ export interface FunctionsConfigManifest {
     {
       maxDuration?: number | undefined
       regions?: string[] | string
+      experimentalTriggers?: Array<{
+        type: 'queue/v2beta'
+        topic: string
+        consumer: string
+        retryAfterSeconds?: number
+        initialDelaySeconds?: number
+      }>
       matchers?: Array<{
         regexp: string
         originalSource: string
@@ -1895,6 +1902,26 @@ export default async function build(
       let discoveredAppPageKeys: string[] | undefined
       let emittedAppPageKeys: string[] | undefined
       if (discovery.mappedAppPages) {
+        if (
+          config.experimental.workflows &&
+          appDir &&
+          bundler === Bundler.Turbopack
+        ) {
+          const routePrefix =
+            typeof config.experimental.workflows === 'object'
+              ? (config.experimental.workflows.routePrefix ?? '')
+              : ''
+          const virtualFlowKey = `${routePrefix}/.well-known/workflow/v1/flow/route`
+          const virtualWebhookKey = `${routePrefix}/.well-known/workflow/v1/webhook/[token]/route`
+          if (!(virtualFlowKey in discovery.mappedAppPages)) {
+            discovery.mappedAppPages[virtualFlowKey] =
+              `next-virtual-workflow-route:${virtualFlowKey}.js`
+          }
+          if (!(virtualWebhookKey in discovery.mappedAppPages)) {
+            discovery.mappedAppPages[virtualWebhookKey] =
+              `next-virtual-workflow-route:${virtualWebhookKey}.js`
+          }
+        }
         discoveredAppPageKeys = Object.keys(discovery.mappedAppPages)
         for (const appKey of discoveredAppPageKeys) {
           const normalizedAppPageKey = normalizeAppPath(appKey)
@@ -2874,28 +2901,33 @@ export default async function build(
                   }
                 }
 
-                const pageFilePath = isAppBuiltinPage(pagePath)
-                  ? pagePath
-                  : path.join(
-                      (pageType === 'pages' ? pagesDir : appDir) || '',
-                      pagePath
-                    )
+                const isVirtualWorkflowRoute = pagePath.startsWith(
+                  'next-virtual-workflow-route:'
+                )
+                const pageFilePath =
+                  isAppBuiltinPage(pagePath) || isVirtualWorkflowRoute
+                    ? pagePath
+                    : path.join(
+                        (pageType === 'pages' ? pagesDir : appDir) || '',
+                        pagePath
+                      )
 
                 const isInsideAppDir = pageType === 'app'
-                const staticInfo = pagePath
-                  ? await getStaticInfoIncludingLayouts({
-                      isInsideAppDir,
-                      pageFilePath,
-                      pageExtensions: config.pageExtensions,
-                      appDir,
-                      config,
-                      isDev: false,
-                      // If this route is an App Router page route, inherit the
-                      // route segment configs (e.g. `runtime`) from the layout by
-                      // passing the `originalAppPath`, which should end with `/page`.
-                      page: isInsideAppDir ? originalAppPath! : page,
-                    })
-                  : undefined
+                const staticInfo =
+                  pagePath && !isVirtualWorkflowRoute
+                    ? await getStaticInfoIncludingLayouts({
+                        isInsideAppDir,
+                        pageFilePath,
+                        pageExtensions: config.pageExtensions,
+                        appDir,
+                        config,
+                        isDev: false,
+                        // If this route is an App Router page route, inherit the
+                        // route segment configs (e.g. `runtime`) from the layout by
+                        // passing the `originalAppPath`, which should end with `/page`.
+                        page: isInsideAppDir ? originalAppPath! : page,
+                      })
+                    : undefined
 
                 if (staticInfo?.hadUnsupportedValue) {
                   errorFromUnsupportedSegmentConfig()
@@ -3363,6 +3395,49 @@ export default async function build(
               clientMiddlewareManifestJs
             )
           }
+        }
+      }
+
+      if (
+        config.experimental.workflows &&
+        appDir &&
+        bundler === Bundler.Turbopack
+      ) {
+        const routePrefix =
+          typeof config.experimental.workflows === 'object'
+            ? (config.experimental.workflows.routePrefix ?? '')
+            : ''
+        const flowRoute = `${routePrefix}/.well-known/workflow/v1/flow`
+        const queueNamespace = process.env.WORKFLOW_QUEUE_NAMESPACE
+        if (
+          queueNamespace !== undefined &&
+          !/^[a-z][a-z0-9]*$/.test(queueNamespace)
+        ) {
+          throw new Error(
+            `Invalid WORKFLOW_QUEUE_NAMESPACE "${queueNamespace}": must be lowercase alphanumeric, starting with a letter`
+          )
+        }
+        const topicPrefix = queueNamespace
+          ? `__${queueNamespace}_wkf_workflow_`
+          : '__wkf_workflow_'
+        const existingFlowFn = functionsConfigManifest.functions[flowRoute]
+        functionsConfigManifest.functions[flowRoute] = {
+          ...(existingFlowFn?.maxDuration !== undefined
+            ? { maxDuration: existingFlowFn.maxDuration }
+            : undefined),
+          ...(existingFlowFn?.regions !== undefined
+            ? { regions: existingFlowFn.regions }
+            : undefined),
+          runtime: 'nodejs',
+          experimentalTriggers: [
+            {
+              type: 'queue/v2beta',
+              topic: `${topicPrefix}*`,
+              consumer: 'default',
+              retryAfterSeconds: 5,
+              initialDelaySeconds: 0,
+            },
+          ],
         }
       }
 

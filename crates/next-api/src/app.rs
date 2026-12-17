@@ -46,8 +46,8 @@ use smallvec::smallvec;
 use tracing::{Instrument, field::Empty};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    FixintU64, NonLocalValue, OrderedAutoMap, OrderedJsonValue, ResolvedVc, TryJoinIterExt,
-    ValueToString, Vc, fxindexset,
+    FixintU64, FxIndexMap, NonLocalValue, OrderedAutoMap, OrderedJsonValue, ResolvedVc,
+    TryJoinIterExt, ValueToString, Vc, fxindexset,
 };
 use turbo_tasks_fs::{File, FileContent, FileSystemEntryType, FileSystemPath, to_sys_path};
 use turbo_tasks_hash::HashAlgorithm;
@@ -107,10 +107,21 @@ use crate::{
         AppPageRoute, Endpoint, EndpointOutput, EndpointOutputPaths, FirstLoadChunks, ModuleGraphs,
         Route, Routes,
     },
-    server_actions::{build_server_actions_loader, create_server_actions_manifest},
+    server_actions::{AllActions, build_server_actions_loader, create_server_actions_manifest},
     service_worker::service_worker_output_assets,
     sri_manifest::get_sri_manifest_asset,
+    workflows::{
+        build_workflow_bundle, create_workflow_flow_route_source,
+        create_workflow_webhook_route_source, create_workflows_manifest_asset,
+        workflow_flow_app_page, workflow_flow_pathname, workflow_webhook_app_page,
+        workflow_webhook_pathname,
+    },
 };
+
+#[turbo_tasks::function]
+fn empty_all_actions() -> Vc<AllActions> {
+    Vc::cell(Vec::new())
+}
 
 #[turbo_tasks::value]
 pub struct AppProject {
@@ -180,7 +191,7 @@ impl AppProject {
     }
 
     #[turbo_tasks::function]
-    fn app_entrypoints(&self) -> Vc<AppEntrypoints> {
+    pub(crate) fn app_entrypoints(&self) -> Vc<AppEntrypoints> {
         let conf = self.project.next_config();
         get_entrypoints(
             self.app_dir.clone(),
@@ -846,30 +857,82 @@ impl AppProject {
         app_route_filter: Option<Vec<RcStr>>,
     ) -> Result<Vc<Routes>> {
         let app_entrypoints = self.app_entrypoints();
-        Ok(Vc::cell(
-            app_entrypoints
-                .await?
-                .iter()
-                .filter(|(pathname, _)| {
-                    app_route_filter.as_ref().is_none_or(|app_routes| {
-                        app_routes
-                            .iter()
-                            .any(|route| route.as_str() == pathname.to_string())
-                    })
+        let mut routes: FxIndexMap<RcStr, Route> = app_entrypoints
+            .await?
+            .iter()
+            .filter(|(pathname, _)| {
+                app_route_filter.as_ref().is_none_or(|app_routes| {
+                    app_routes
+                        .iter()
+                        .any(|route| route.as_str() == pathname.to_string())
                 })
-                .map(async |(pathname, app_entrypoint)| {
-                    Ok((
-                        pathname.to_string().into(),
-                        app_entry_point_to_route(self, app_entrypoint.clone())
-                            .owned()
-                            .await?,
-                    ))
-                })
-                .try_join()
-                .await?
-                .into_iter()
-                .collect(),
-        ))
+            })
+            .map(async |(pathname, app_entrypoint)| {
+                Ok((
+                    pathname.to_string().into(),
+                    app_entry_point_to_route(self, app_entrypoint.clone())
+                        .owned()
+                        .await?,
+                ))
+            })
+            .try_join()
+            .await?
+            .into_iter()
+            .collect();
+
+        let next_config = self.project().next_config();
+        if *next_config.enable_workflows().await? {
+            let route_prefix = next_config.workflows_route_prefix().owned().await?;
+            let app_project = self.to_resolved().await?;
+
+            let flow_pathname = workflow_flow_pathname(&route_prefix);
+            let flow_matches_filter = app_route_filter
+                .as_ref()
+                .is_none_or(|app_routes| app_routes.iter().any(|r| r == &flow_pathname));
+            if flow_matches_filter && !routes.contains_key(&flow_pathname) {
+                let flow_page = workflow_flow_app_page(&route_prefix)?;
+                routes.insert(
+                    flow_pathname,
+                    Route::AppRoute {
+                        original_name: flow_page.to_string().into(),
+                        endpoint: ResolvedVc::upcast(
+                            AppEndpoint {
+                                ty: AppEndpointType::WorkflowFlow,
+                                app_project,
+                                page: flow_page,
+                            }
+                            .resolved_cell(),
+                        ),
+                        has_action_manifest: false,
+                    },
+                );
+            }
+
+            let webhook_pathname = workflow_webhook_pathname(&route_prefix);
+            let webhook_matches_filter = app_route_filter
+                .as_ref()
+                .is_none_or(|app_routes| app_routes.iter().any(|r| r == &webhook_pathname));
+            if webhook_matches_filter && !routes.contains_key(&webhook_pathname) {
+                let webhook_page = workflow_webhook_app_page(&route_prefix)?;
+                routes.insert(
+                    webhook_pathname,
+                    Route::AppRoute {
+                        original_name: webhook_page.to_string().into(),
+                        endpoint: ResolvedVc::upcast(
+                            AppEndpoint {
+                                ty: AppEndpointType::WorkflowWebhook,
+                                app_project,
+                                page: webhook_page,
+                            }
+                            .resolved_cell(),
+                        ),
+                        has_action_manifest: false,
+                    },
+                );
+            }
+        }
+
+        Ok(Vc::cell(routes.into()))
     }
 
     #[turbo_tasks::function]
@@ -882,13 +945,26 @@ impl AppProject {
     #[turbo_tasks::function]
     pub async fn route_keys(self: Vc<Self>) -> Result<Vc<Vec<RcStr>>> {
         let app_entrypoints = self.app_entrypoints();
-        Ok(Vc::cell(
-            app_entrypoints
-                .await?
-                .iter()
-                .map(|(pathname, _)| pathname.to_string().into())
-                .collect(),
-        ))
+        let mut keys: Vec<RcStr> = app_entrypoints
+            .await?
+            .iter()
+            .map(|(pathname, _)| pathname.to_string().into())
+            .collect();
+
+        let next_config = self.project().next_config();
+        if *next_config.enable_workflows().await? {
+            let route_prefix = next_config.workflows_route_prefix().owned().await?;
+            let flow_pathname = workflow_flow_pathname(&route_prefix);
+            if !keys.contains(&flow_pathname) {
+                keys.push(flow_pathname);
+            }
+            let webhook_pathname = workflow_webhook_pathname(&route_prefix);
+            if !keys.contains(&webhook_pathname) {
+                keys.push(webhook_pathname);
+            }
+        }
+
+        Ok(Vc::cell(keys))
     }
 
     #[turbo_tasks::function]
@@ -3129,6 +3205,8 @@ enum AppEndpointType {
     Metadata {
         metadata: MetadataItem,
     },
+    WorkflowFlow,
+    WorkflowWebhook,
 }
 
 #[turbo_tasks::value]
@@ -3188,16 +3266,60 @@ impl AppEndpoint {
     }
 
     #[turbo_tasks::function]
+    async fn app_workflow_flow_entry(
+        &self,
+        base_graph: Vc<ModuleGraph>,
+        next_config: Vc<NextConfig>,
+    ) -> Result<Vc<AppEntry>> {
+        let project = self.app_project.project();
+        let route_module_context = self.app_project.route_module_context();
+        let bundle = build_workflow_bundle(project, route_module_context, base_graph);
+        let source = create_workflow_flow_route_source(project, bundle);
+        Ok(get_app_route_entry(
+            route_module_context,
+            self.app_project.edge_route_module_context(),
+            source,
+            self.page.clone(),
+            project.project_path().owned().await?,
+            None,
+            next_config,
+        ))
+    }
+
+    #[turbo_tasks::function]
+    async fn app_workflow_webhook_entry(
+        &self,
+        next_config: Vc<NextConfig>,
+    ) -> Result<Vc<AppEntry>> {
+        let project_path = self.app_project.project().project_path().owned().await?;
+        let source = create_workflow_webhook_route_source(project_path.clone());
+        Ok(get_app_route_entry(
+            self.app_project.route_module_context(),
+            self.app_project.edge_route_module_context(),
+            source,
+            self.page.clone(),
+            project_path,
+            None,
+            next_config,
+        ))
+    }
+
+    #[turbo_tasks::function]
     async fn app_endpoint_entry(self: Vc<Self>) -> Result<Vc<AppEntry>> {
         let this = self.await?;
 
-        let next_config = self.await?.app_project.project().next_config();
+        let next_config = this.app_project.project().next_config();
         let app_entry = match &this.ty {
             AppEndpointType::Page { loader_tree, .. } => self.app_page_entry(**loader_tree),
             AppEndpointType::Route { path } => self.app_route_entry(path.clone(), next_config),
             AppEndpointType::Metadata { metadata } => {
                 self.app_metadata_entry(metadata.clone(), next_config)
             }
+            AppEndpointType::WorkflowFlow => {
+                let base_graph = this.app_project.project().workflow_discovery_base_graph();
+                self.app_workflow_flow_entry(base_graph, next_config)
+            }
+            AppEndpointType::WorkflowWebhook => self.app_workflow_webhook_entry(next_config),
         };
 
         Ok(app_entry)
@@ -3238,6 +3360,9 @@ impl AppEndpoint {
                     EmitManifests::Minimal,
                     matches!(metadata, MetadataItem::Dynamic { .. }),
                 ),
+                AppEndpointType::WorkflowFlow | AppEndpointType::WorkflowWebhook => {
+                    (false, false, EmitManifests::Minimal, false)
+                }
             };
 
         let node_root = project.node_root().owned().await?;
@@ -3574,14 +3699,21 @@ impl AppEndpoint {
             }
         }
 
-        let actions = ServerActionsGraphs::new(*module_graphs.base, per_page_module_graph)
-            .get_server_actions_for_endpoint(
-                *rsc_entry,
-                match runtime {
-                    NextRuntime::Edge => Vc::upcast(this.app_project.edge_rsc_module_context()),
-                    NextRuntime::NodeJs => Vc::upcast(this.app_project.rsc_module_context()),
-                },
-            );
+        let actions = if matches!(
+            this.ty,
+            AppEndpointType::WorkflowFlow | AppEndpointType::WorkflowWebhook
+        ) {
+            empty_all_actions()
+        } else {
+            ServerActionsGraphs::new(*module_graphs.base, per_page_module_graph)
+                .get_server_actions_for_endpoint(
+                    *rsc_entry,
+                    match runtime {
+                        NextRuntime::Edge => Vc::upcast(this.app_project.edge_rsc_module_context()),
+                        NextRuntime::NodeJs => Vc::upcast(this.app_project.rsc_module_context()),
+                    },
+                )
+        };
 
         let server_action_manifest = create_server_actions_manifest(
             actions,
@@ -3900,6 +4032,17 @@ impl AppEndpoint {
                     )
                     .await?;
                     server_assets.insert(app_paths_manifest_output);
+                }
+
+                if matches!(this.ty, AppEndpointType::WorkflowFlow) {
+                    let route_module_context = this.app_project.route_module_context();
+                    let base_graph = project.workflow_discovery_base_graph();
+                    let bundle = build_workflow_bundle(project, route_module_context, base_graph);
+                    let workflows_manifest =
+                        create_workflows_manifest_asset(node_root.clone(), bundle)
+                            .to_resolved()
+                            .await?;
+                    server_assets.insert(ResolvedVc::upcast(workflows_manifest));
                 }
 
                 let loadable_manifest_output = if emit_manifests == EmitManifests::Full {
@@ -4284,6 +4427,12 @@ impl Endpoint for AppEndpoint {
             AppEndpointType::Metadata { .. } => {
                 tracing::info_span!("app endpoint metadata", name = page_name)
             }
+            AppEndpointType::WorkflowFlow => {
+                tracing::info_span!("app endpoint workflow flow", name = page_name)
+            }
+            AppEndpointType::WorkflowWebhook => {
+                tracing::info_span!("app endpoint workflow webhook", name = page_name)
+            }
         };
 
         async move {
@@ -4560,6 +4709,12 @@ impl Endpoint for AppEndpoint {
     #[turbo_tasks::function]
     async fn entries(self: Vc<Self>) -> Result<Vc<GraphEntries>> {
         let this = self.await?;
+        if matches!(this.ty, AppEndpointType::WorkflowFlow) {
+            // WorkflowFlow discovers its dependencies from `base_graph` inside
+            // `additional_entries(base_graph)`, so it deliberately contributes no
+            // entries to `base_graph` to avoid any dependency cycle.
+            return Ok(GraphEntries::empty());
+        }
         let app_entry = self.app_endpoint_entry().await?;
         // The route's chunking heuristics from `experimental.turbopackChunking`. They are
         // attached to the route's entry chunk group.
@@ -4596,6 +4751,51 @@ impl Endpoint for AppEndpoint {
         graph: Vc<ModuleGraph>,
     ) -> Result<Vc<GraphEntries>> {
         let this = self.await?;
+        if matches!(this.ty, AppEndpointType::WorkflowFlow) {
+            let next_config = this.app_project.project().next_config();
+            let app_entry = self.app_workflow_flow_entry(graph, next_config).await?;
+            let heuristics = next_config
+                .turbopack_chunking()
+                .await?
+                .entry_heuristics_for(&app_entry.pathname);
+            let server_actions_loader = ResolvedVc::upcast(
+                build_server_actions_loader(
+                    this.app_project.project().project_path().owned().await?,
+                    app_entry.original_name.clone(),
+                    empty_all_actions(),
+                    Vc::upcast(this.app_project.rsc_module_context()),
+                )
+                .to_resolved()
+                .await?,
+            );
+            return Ok(GraphEntries::from_chunk_groups(vec![
+                ChunkGroupEntry::Entry {
+                    modules: vec![app_entry.rsc_entry],
+                    heuristics,
+                },
+                ChunkGroupEntry::Shared(server_actions_loader),
+            ])
+            .cell());
+        }
+        if matches!(this.ty, AppEndpointType::WorkflowWebhook) {
+            let app_entry = self.app_endpoint_entry().await?;
+            let server_actions_loader = ResolvedVc::upcast(
+                build_server_actions_loader(
+                    this.app_project.project().project_path().owned().await?,
+                    app_entry.original_name.clone(),
+                    empty_all_actions(),
+                    Vc::upcast(this.app_project.rsc_module_context()),
+                )
+                .to_resolved()
+                .await?,
+            );
+            return Ok(
+                GraphEntries::from_chunk_groups(vec![ChunkGroupEntry::Shared(
+                    server_actions_loader,
+                )])
+                .cell(),
+            );
+        }
         let app_entry = self.app_endpoint_entry().await?;
         let rsc_entry = app_entry.rsc_entry;
         let runtime = app_entry.config.await?.runtime.unwrap_or_default();

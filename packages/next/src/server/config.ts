@@ -1,6 +1,14 @@
-import { existsSync } from 'fs'
+import { existsSync, readFileSync } from 'fs'
 import { createRequire } from 'module'
-import { basename, extname, join, relative, isAbsolute, resolve } from 'path'
+import {
+  basename,
+  dirname,
+  extname,
+  join,
+  relative,
+  isAbsolute,
+  resolve,
+} from 'path'
 import { pathToFileURL } from 'url'
 import findUp from 'next/dist/compiled/find-up'
 import semver from 'next/dist/compiled/semver'
@@ -541,6 +549,170 @@ function assignDefaultsAndValidate(
       throw new Error(
         '`route.go` and `proxy.go` do not support `output: "export"`'
       )
+    }
+  }
+
+  if (result.experimental.workflows) {
+    if (result.output === 'export') {
+      throw new Error(
+        '`experimental.workflows` does not support `output: "export"`'
+      )
+    }
+    const rawRoutePrefix =
+      typeof result.experimental.workflows === 'object'
+        ? result.experimental.workflows.routePrefix
+        : undefined
+    const normalizedRoutePrefix = rawRoutePrefix
+      ? '/' + rawRoutePrefix.replace(/^\/+|\/+$/g, '')
+      : ''
+    result.experimental.workflows = normalizedRoutePrefix
+      ? { routePrefix: normalizedRoutePrefix }
+      : true
+
+    // Keep CLI-only dependencies of `@workflow/world-vercel` external so
+    // Turbopack never tries to bundle `@napi-rs/keyring` / `xdg-app-paths`.
+    const workflowExternalPackages = [
+      '@vercel/oidc',
+      '@vercel/cli-auth',
+      '@napi-rs/keyring',
+    ]
+    const workflowExternalSet = new Set([
+      ...workflowExternalPackages,
+      'server-only',
+      'client-only',
+    ])
+
+    // Warn and auto-remove any user-configured `serverExternalPackages` that
+    // contain `"use workflow"`, `"use step"`, or `@workflow/serde` so Turbopack
+    // compiles and registers them instead of leaving them uncompiled.
+    const existingExternals = result.serverExternalPackages ?? []
+    const removedWorkflowExternals: string[] = []
+    const filteredExternals: string[] = []
+    const dirRequire = createRequire(join(dir, 'package.json'))
+    for (const pkgName of existingExternals) {
+      if (
+        workflowExternalSet.has(pkgName) ||
+        pkgName.startsWith('.') ||
+        pkgName.startsWith('/') ||
+        pkgName.includes('*') ||
+        pkgName.includes(':')
+      ) {
+        filteredExternals.push(pkgName)
+        continue
+      }
+      let hasWorkflowCode = false
+      try {
+        const pkgJsonPath = dirRequire.resolve(`${pkgName}/package.json`)
+        const pkgJson = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as {
+          dependencies?: Record<string, unknown>
+          peerDependencies?: Record<string, unknown>
+        }
+        if (
+          Object.prototype.hasOwnProperty.call(
+            pkgJson.dependencies ?? {},
+            '@workflow/serde'
+          ) ||
+          Object.prototype.hasOwnProperty.call(
+            pkgJson.peerDependencies ?? {},
+            '@workflow/serde'
+          )
+        ) {
+          hasWorkflowCode = true
+        }
+      } catch {
+        // Best-effort only
+      }
+      if (!hasWorkflowCode) {
+        try {
+          const entryPath = dirRequire.resolve(pkgName)
+          const src = readFileSync(entryPath, 'utf8')
+          if (
+            src.includes('use workflow') ||
+            src.includes('use step') ||
+            src.includes('WORKFLOW_SERIALIZE') ||
+            src.includes('WORKFLOW_DESERIALIZE') ||
+            src.includes('workflow-serialize') ||
+            src.includes('workflow-deserialize')
+          ) {
+            hasWorkflowCode = true
+          }
+        } catch {
+          // Best-effort only
+        }
+      }
+      if (hasWorkflowCode) {
+        removedWorkflowExternals.push(pkgName)
+      } else {
+        filteredExternals.push(pkgName)
+      }
+    }
+    if (removedWorkflowExternals.length > 0) {
+      Log.warn(
+        `Workflow directives or @workflow/serde classes were detected in serverExternalPackages (${removedWorkflowExternals.join(', ')}). ` +
+          `Next.js removed them from serverExternalPackages for this build so they can be compiled. ` +
+          `Remove them from serverExternalPackages in next.config to silence this warning.`
+      )
+    }
+
+    result.serverExternalPackages = Array.from(
+      new Set([...filteredExternals, ...workflowExternalPackages])
+    )
+
+    // Ensure QuickJS engine assets shipped by `@workflow/core` are traced into
+    // the virtual flow route for standalone and serverless deployments (works
+    // for both hoisted npm/yarn and strict pnpm `.pnpm/` layouts).
+    let quickjsAssetsGlob =
+      './node_modules/@workflow/core/dist/runtime/quickjs-assets/**'
+    try {
+      let corePkgPath: string | undefined
+      try {
+        corePkgPath = dirRequire.resolve('@workflow/core/package.json')
+      } catch {
+        const workflowPkgPath = dirRequire.resolve('workflow/package.json')
+        const workflowRequire = createRequire(workflowPkgPath)
+        corePkgPath = workflowRequire.resolve('@workflow/core/package.json')
+      }
+      if (corePkgPath) {
+        const relQuickjsDir = relative(
+          dir,
+          join(dirname(corePkgPath), 'dist', 'runtime', 'quickjs-assets')
+        ).replace(/\\/g, '/')
+        if (relQuickjsDir && !relQuickjsDir.startsWith('..')) {
+          quickjsAssetsGlob = `./${relQuickjsDir}/**`
+        }
+      }
+    } catch {
+      // Fall back to default node_modules path
+    }
+    const flowRoutePath = `${normalizedRoutePrefix}/.well-known/workflow/v1/flow`
+    result.outputFileTracingIncludes = {
+      ...result.outputFileTracingIncludes,
+      [flowRoutePath]: Array.from(
+        new Set([
+          ...(result.outputFileTracingIncludes?.[flowRoutePath] ?? []),
+          quickjsAssetsGlob,
+        ])
+      ),
+    }
+
+    // Configure workflow basePath on globalThis so `workflow/api`'s `start()`
+    // resolves workflow URLs against `basePath` + `routePrefix`.
+    const workflowBasePath = `${result.basePath || ''}${normalizedRoutePrefix}`
+    ;(globalThis as Record<symbol, unknown>)[
+      Symbol.for('@workflow/core/basePath')
+    ] = workflowBasePath
+
+    // Default target world: local SQLite world outside Vercel, vercel world on Vercel.
+    if (!process.env.VERCEL_DEPLOYMENT_ID) {
+      if (!process.env.WORKFLOW_TARGET_WORLD) {
+        process.env.WORKFLOW_TARGET_WORLD = 'local'
+        process.env.WORKFLOW_LOCAL_DATA_DIR = join(
+          result.distDir || '.next',
+          'workflow-data'
+        )
+      }
+    } else if (!process.env.WORKFLOW_TARGET_WORLD) {
+      process.env.WORKFLOW_TARGET_WORLD = 'vercel'
     }
   }
 

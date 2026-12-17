@@ -1253,6 +1253,7 @@ pub struct ExperimentalConfig {
     /// route.
     strict_route_matching: Option<bool>,
     go_routes: Option<bool>,
+    workflows: Option<WorkflowsConfig>,
     img_opt_safe_mode: Option<ImgOptSafeMode>,
     /// Experimental Rust React compiler (Turbopack only); requires `reactCompiler`.
     turbopack_rust_react_compiler: Option<bool>,
@@ -1326,6 +1327,41 @@ impl ImgOptSafeMode {
         match self {
             ImgOptSafeMode::Bool(enabled) => *enabled,
             ImgOptSafeMode::Options { next_image } => next_image.unwrap_or(false),
+        }
+    }
+}
+
+/// `experimental.workflows`. Enables first-class Vercel Workflow support in Turbopack.
+#[derive(Clone, Debug, PartialEq, Deserialize, NonLocalValue, OperationValue, Encode, Decode)]
+#[serde(untagged)]
+pub enum WorkflowsConfig {
+    Bool(bool),
+    #[serde(rename_all = "camelCase")]
+    Options {
+        route_prefix: Option<RcStr>,
+    },
+}
+
+impl WorkflowsConfig {
+    fn is_enabled(&self) -> bool {
+        match self {
+            WorkflowsConfig::Bool(enabled) => *enabled,
+            WorkflowsConfig::Options { .. } => true,
+        }
+    }
+
+    fn route_prefix(&self) -> RcStr {
+        match self {
+            WorkflowsConfig::Bool(_) => RcStr::default(),
+            WorkflowsConfig::Options { route_prefix } => {
+                let raw = route_prefix.as_deref().unwrap_or("");
+                let trimmed = raw.trim_matches('/');
+                if trimmed.is_empty() {
+                    RcStr::default()
+                } else {
+                    format!("/{trimmed}").into()
+                }
+            }
         }
     }
 }
@@ -2047,6 +2083,27 @@ impl NextConfig {
     #[turbo_tasks::function]
     pub fn go_routes(&self) -> Vc<bool> {
         Vc::cell(self.experimental.go_routes.unwrap_or_default())
+    }
+
+    #[turbo_tasks::function]
+    pub fn enable_workflows(&self) -> Vc<bool> {
+        Vc::cell(
+            self.experimental
+                .workflows
+                .as_ref()
+                .is_some_and(WorkflowsConfig::is_enabled),
+        )
+    }
+
+    #[turbo_tasks::function]
+    pub fn workflows_route_prefix(&self) -> Vc<RcStr> {
+        Vc::cell(
+            self.experimental
+                .workflows
+                .as_ref()
+                .map(WorkflowsConfig::route_prefix)
+                .unwrap_or_default(),
+        )
     }
 
     #[turbo_tasks::function]

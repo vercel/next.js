@@ -35,3 +35,4 @@ mod service_worker;
 pub mod shutdown;
 mod sri_manifest;
 mod versioned_content_map;
+mod workflows;

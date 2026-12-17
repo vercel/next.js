@@ -965,6 +965,48 @@ async function startWatcher(
         routedPages.push(pageName)
       }
 
+      if (appDir && opts.turbo && nextConfig.experimental.workflows) {
+        const routePrefix =
+          typeof nextConfig.experimental.workflows === 'object'
+            ? (nextConfig.experimental.workflows.routePrefix ?? '')
+            : ''
+        const virtualWorkflowRoutes = [
+          {
+            pathname: `${routePrefix}/.well-known/workflow/v1/flow`,
+            appPath: `${routePrefix}/.well-known/workflow/v1/flow/route`,
+            filePath: path.join(
+              dir,
+              '.next-internal/workflow/flow/route.mjs'
+            ),
+          },
+          {
+            pathname: `${routePrefix}/.well-known/workflow/v1/webhook/[token]`,
+            appPath: `${routePrefix}/.well-known/workflow/v1/webhook/[token]/route`,
+            filePath: path.join(
+              dir,
+              '.next-internal/workflow/webhook/route.mjs'
+            ),
+          },
+        ]
+        for (const { pathname, appPath, filePath } of virtualWorkflowRoutes) {
+          if (!appPaths[pathname]) {
+            appPaths[pathname] = [appPath]
+            appRouteFilePaths.set(appPath, filePath)
+            if (useFileSystemPublicRoutes) {
+              appFiles.add(pathname)
+            }
+            appRouteHandlers.push({
+              route: pathname,
+              page: appPath,
+              filePath,
+            })
+            if (!routedPages.includes(pathname)) {
+              routedPages.push(pathname)
+            }
+          }
+        }
+      }
+
       const numConflicting = conflictingAppPagePaths.size
       conflictingPageChange = numConflicting - previousConflictingPagePaths.size
 
