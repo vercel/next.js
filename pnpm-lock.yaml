@@ -1332,6 +1332,9 @@ importers:
       '@next/env':
         specifier: workspace:*
         version: link:../next-env
+      '@next/route-graph':
+        specifier: workspace:*
+        version: link:../next-route-graph
       '@next/safe-image-optimization':
         specifier: 0.0.5
         version: 0.0.5

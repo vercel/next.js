@@ -15,10 +15,16 @@ export function loadRouteGraph(dir: string): RouteGraph | undefined {
   try {
     adapter = fromProject.resolve('@next/route-graph')
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'MODULE_NOT_FOUND') return
-    throw err
+    if ((err as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND') throw err
+    // Eval preview only: the trace ships as a dependency of next, so it is
+    // there without the app installing it.
+    try {
+      adapter = require.resolve('@next/route-graph')
+    } catch {
+      return
+    }
   }
-  return fromProject(adapter).openProject(dir)
+  return require(adapter).openProject(dir)
 }
 
 type Site = { label: string; location: string; detail?: string }
