@@ -40,7 +40,7 @@ use crate::{
         ecmascript_chunk_item,
     },
     code_gen::{CodeGeneration, CodeGenerationHoistedStmt, CodeGens},
-    export::Liveness,
+    export::{Liveness, LocalBinding},
     module_fragments::declaration_graph::{
         DeclLocation, build_declaration_layout, extract_binding_at_location,
     },
@@ -94,8 +94,8 @@ pub struct EcmascriptModuleSplitPart {
     pub is_init: bool,
     /// Sorted `(body_idx, Option<sorted kept declarator indices>)`.
     pub kept_items: Vec<(u32, Option<Vec<u32>>)>,
-    /// Public exports: `(exported_name, local_name, liveness)`.
-    pub public_exports: Vec<(RcStr, RcStr, Liveness)>,
+    /// Public exports: `(exported_name, local_binding)`.
+    pub public_exports: Vec<(RcStr, LocalBinding)>,
     /// Internal private exports exposed to consumer sibling parts.
     pub internal_exports: Vec<SplitPartInternalExport>,
     /// Subset of `full_module`'s `EsmAssetReference`s used by this part.
@@ -231,16 +231,20 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleSplitPart {
         let mut exports =
             Vec::with_capacity(self.public_exports.len() + self.internal_exports.len());
 
-        for (exported_name, local_name, liveness) in &self.public_exports {
+        for (exported_name, local_binding) in &self.public_exports {
             exports.push((
                 exported_name.clone(),
-                EsmExport::LocalBinding(local_name.clone(), *liveness),
+                EsmExport::LocalBinding(local_binding.clone()),
             ));
         }
         for internal in &self.internal_exports {
             exports.push((
                 internal.internal_export_name.clone(),
-                EsmExport::LocalBinding(internal.local_name.clone(), internal.liveness),
+                EsmExport::LocalBinding(LocalBinding {
+                    name: internal.local_name.clone(),
+                    liveness: internal.liveness,
+                    maybe_uses_this: true,
+                }),
             ));
         }
 
@@ -600,12 +604,12 @@ pub(crate) async fn materialize_ecmascript_split_parts(
         let mut public_exports = Vec::with_capacity(spec.public_exports.len());
         let mut used_exports: AutoSet<RcStr> = AutoSet::default();
         for export_name in &spec.public_exports {
-            let Some(EsmExport::LocalBinding(local_name, liveness)) =
+            let Some(EsmExport::LocalBinding(local_binding)) =
                 orig_esm_exports.exports.get(export_name)
             else {
                 bail!("expected LocalBinding for split export {export_name}");
             };
-            public_exports.push((export_name.clone(), local_name.clone(), *liveness));
+            public_exports.push((export_name.clone(), local_binding.clone()));
             used_exports.insert(export_name.clone());
         }
 
@@ -766,7 +770,7 @@ pub(crate) async fn materialize_ecmascript_split_parts(
             Some(
                 public_exports
                     .iter()
-                    .map(|(name, _, liveness)| (name.clone(), *liveness))
+                    .map(|(name, binding)| (name.clone(), binding.liveness))
                     .collect::<Vec<_>>(),
             )
         } else {

@@ -1709,7 +1709,7 @@ pub(crate) async fn compute_ecmascript_declaration_graph(
         if esm_exports_ref
             .exports
             .values()
-            .any(|e| !matches!(e, EsmExport::LocalBinding(_, _)))
+            .any(|e| !matches!(e, EsmExport::LocalBinding(_)))
         {
             return Ok(Vc::cell(None));
         }

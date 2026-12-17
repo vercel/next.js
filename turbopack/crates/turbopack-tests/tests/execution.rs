@@ -965,7 +965,9 @@ async fn emit_browser_page_operation(
     )
     .module_merging(options.scope_hoisting)
     .export_usage(match binding_usage {
-        Some(binding_usage) if options.remove_unused_exports => {
+        Some(binding_usage)
+            if options.remove_unused_exports || options.module_fragments_enabled =>
+        {
             Some(binding_usage.connect().to_resolved().await?)
         }
         _ => None,
