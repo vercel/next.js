@@ -620,8 +620,11 @@ async function checkRoutes(
         ofRoute.findLast((r) => r.started <= recorded) ??
         ofRoute[0]
       )?.result ??
-      (error.route !== null
-        ? requests.findLast((r) => r.started <= recorded)?.result
+      // An error of a route that was not asked for, such as an API route a
+      // page fetched: with one request it is that request's, with several it
+      // is nobody's in particular.
+      (error.route !== null && requests.length === 1
+        ? requests[0].result
         : undefined)
     add(owner ? owner.errors : otherErrors, entry)
   }
