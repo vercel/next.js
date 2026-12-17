@@ -231,6 +231,7 @@ describe('request insights', () => {
       'Request Insights fallback page',
       '/legacy/[slug]',
     ],
+    ['/catalog/error', 500, null, '/legacy/[slug]'],
     [
       '/unmatched-insight',
       404,
@@ -252,7 +253,10 @@ describe('request insights', () => {
   ])('records the request route for %s', async (url, status, marker, route) => {
     const response = await next.fetch(url)
     expect(response.status).toBe(status)
-    expect(await response.text()).toContain(marker)
+    const body = await response.text()
+    if (marker !== null) {
+      expect(body).toContain(marker)
+    }
 
     await retry(async () => {
       const snapshot = (await next
