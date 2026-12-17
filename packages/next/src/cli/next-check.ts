@@ -283,7 +283,12 @@ async function checkRoutes(
   // The dev server works out a dynamic route's `generateStaticParams` paths
   // when the route is first requested, so ask for each one once.
   const dynamicRoutes = routes.filter((route) => route.includes('['))
-  for (const route of dynamicRoutes) await request(route)
+  // How each of those requests answered: a failure there is why a route has
+  // no path to check, which is not the same as a route without static params.
+  const discovery = new Map<string, number | undefined>()
+  for (const route of dynamicRoutes) {
+    discovery.set(route, (await request(route))?.status)
+  }
   const staticPaths = await readStaticPaths(
     path.join(distDir, PRERENDER_MANIFEST),
     dynamicRoutes
@@ -312,7 +317,12 @@ async function checkRoutes(
       results.push({
         route,
         status: null,
-        skipped: 'no generateStaticParams. Pass a path: next check /blog/hello',
+        // Requested as its pattern, a healthy page can fail on a made-up
+        // param, so this is said and not counted as the route's error.
+        skipped:
+          (discovery.get(route) ?? 0) >= 500
+            ? `requesting it to find its generateStaticParams paths answered ${discovery.get(route)}, so there is no path to check. Pass a path: next check /blog/hello`
+            : 'no generateStaticParams. Pass a path: next check /blog/hello',
         errors: [],
       })
       continue
