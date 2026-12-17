@@ -5,9 +5,6 @@ import path from 'path'
 
 // Edge Runtime is not supported with Cache Components, and the edge compiler's
 // emitted files are part of what this suite covers.
-// Temporarily skip webpack: deploy packaging tries to read the query-suffixed
-// asset name as a filesystem path, so the fixture cannot deploy.
-// @force-gate !webpack
 // @force-gate !cacheComponents
 describe('webpack-loader-emit-file', () => {
   const { next, isNextDev, isNextDeploy, isTurbopack } = nextTestSetup({
@@ -104,6 +101,19 @@ describe('webpack-loader-emit-file', () => {
       )
       expect(response.status).toBe(200)
       expect(await response.text()).toBe('query-content')
+    }
+    if (!isNextDev && !isNextDeploy) {
+      const tracePath = path.join(next.distDir, 'server/app/page.js.nft.json')
+      const trace = JSON.parse(await next.readFile(tracePath)) as {
+        files: string[]
+      }
+      expect(trace.files.filter((file) => file.includes('?'))).toEqual([])
+      // Turbopack rebases static/ emissions to the client root and omits them
+      // from server traces; webpack traces them as auxiliary files and must
+      // record the unsuffixed disk path.
+      expect(trace.files.filter((file) => file.includes('query.txt'))).toEqual(
+        isTurbopack ? [] : ['../../static/media/query.txt']
+      )
     }
   })
 
