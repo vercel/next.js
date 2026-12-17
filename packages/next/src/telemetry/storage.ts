@@ -316,29 +316,29 @@ export class Telemetry {
     const child_process =
       require('child_process') as typeof import('child_process')
 
-    const args = [
-      require.resolve('./detached-flush'),
-      mode,
-      this.projectDir,
-      eventsFile,
-      // Use the same directory as the batch file, without reloading user config.
-      this.distDir,
-    ]
-    if (this.NEXT_TELEMETRY_DEBUG) {
-      child_process.spawnSync(process.execPath, args, {
+    // Keep a single spawn call: separate calls make Turbopack conservatively
+    // trace the telemetry directory into standalone output.
+    const debug = this.NEXT_TELEMETRY_DEBUG
+    const spawn = debug ? child_process.spawnSync : child_process.spawn
+    const child = spawn(
+      process.execPath,
+      [
+        require.resolve('./detached-flush'),
+        mode,
+        this.projectDir,
+        eventsFile,
+        // Use the same directory as the batch file, without reloading user config.
+        this.distDir,
+      ],
+      {
+        detached: !debug,
         windowsHide: true,
         shell: false,
-        stdio: 'inherit',
-      })
-    } else {
-      child_process
-        .spawn(process.execPath, args, {
-          detached: true,
-          windowsHide: true,
-          shell: false,
-          stdio: 'ignore',
-        })
-        .unref()
+        stdio: debug ? 'inherit' : 'ignore',
+      }
+    )
+    if ('unref' in child) {
+      child.unref()
     }
   }
 
