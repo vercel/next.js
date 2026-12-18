@@ -112,7 +112,10 @@
     "ci:test-unit:node22": "bash scripts/vercel-ci/run-test.sh unit 22",
     "ci:test-unit:node24": "bash scripts/vercel-ci/run-test.sh unit 24",
     "ci:test-next-config-ts-native-ts:node22": "bash scripts/vercel-ci/run-test.sh next-config-ts-native-ts 22",
-    "ci:test-next-config-ts-native-ts:node24": "bash scripts/vercel-ci/run-test.sh next-config-ts-native-ts 24"
+    "ci:test-next-config-ts-native-ts:node24": "bash scripts/vercel-ci/run-test.sh next-config-ts-native-ts 24",
+    "ci:test-firefox-safari": "bash scripts/vercel-ci/run-test.sh firefox-safari 24",
+    "ci:test-switchyard-prod:1": "bash scripts/vercel-ci/run-test.sh switchyard-prod 24 1/2",
+    "ci:test-switchyard-prod:2": "bash scripts/vercel-ci/run-test.sh switchyard-prod 24 2/2"
   },
   "peerDependencies": {
     "@next/mcp": "workspace:*",
