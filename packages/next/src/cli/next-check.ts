@@ -139,19 +139,19 @@ const BROWSER_TIMEOUT_MS = 20_000
 // then costs the wait once per group, not once per route.
 const MAX_CONCURRENCY = 4
 
-const NOT_CHECKED_SHOWN = 8
-
-// The docs that ship with the installed version, which an agent can read
-// offline. Each next step names the page it comes from.
+// How many of the routes that were not checked are named.
+const NOT_CHECKED_SHOWN = 5
 // How many of the checked pages are named in full for a browser to open.
 const PAGES_SHOWN = 3
-const DOCS = 'node_modules/next/dist/docs/app'
-const BROWSER_DOC = `${DOCS}/guides/ai-agents/index.md`
-const REACT_DOC = `${DOCS}/guides/ai-agents/react-introspection.md`
-const INSTANT_DOC = `${DOCS}/guides/testing/playwright.md`
-const CACHE_DOC = `${DOCS}/api-reference/directives/use-cache.md`
 
-const BUILD_DOC = `${DOCS}/api-reference/cli/next.md`
+// The docs page each next step comes from.
+const DOCS = 'https://nextjs.org/docs/app'
+const BROWSER_DOC = `${DOCS}/guides/ai-agents`
+const REACT_DOC = `${DOCS}/guides/ai-agents/react-introspection`
+const INSTANT_DOC = `${DOCS}/guides/testing/playwright`
+const CACHE_DOC = `${DOCS}/api-reference/directives/use-cache`
+// What works in development and what needs a build.
+const BUILD_DOC = `${DOCS}/api-reference/cli/next#development-or-a-production-build`
 
 // What works on next dev and what only a build shows. The same list, with
 // the reason for each line, is in the CLI docs under next check.
@@ -1453,23 +1453,35 @@ function printResult(
       `  This is the code as it is now: run ${command} again after your next change.`
     )
   }
+  // The app's other routes: the ones a change can affect are checked next.
+  const shown = result.notChecked.slice(0, NOT_CHECKED_SHOWN)
+  const more = result.notChecked.length - shown.length
+  const others = `${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}`
+  // A pattern is not a path to request: the example names pages as they are.
+  const example = result.notChecked.filter((r) => !r.includes('[')).slice(0, 2)
+  if (!result.ok) {
+    if (result.notChecked.length > 0) {
+      console.log(
+        `\nNot checked: ${others}.` +
+          ' Check the ones your change can affect, in one command' +
+          (example.length > 0
+            ? `, such as next check route ${example.join(' ')}.`
+            : '.')
+      )
+    }
+    return
+  }
+
+  // What to do after a clean check, in the order to do it.
+  const steps: string[] = []
   if (result.notChecked.length > 0) {
-    const shown = result.notChecked.slice(0, NOT_CHECKED_SHOWN)
-    const more = result.notChecked.length - shown.length
-    // A pattern is not a path to request: the example names pages as they are.
-    const example = result.notChecked
-      .filter((r) => !r.includes('['))
-      .slice(0, 2)
-    console.log(
-      `\nNot checked: ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}.` +
-        ' Check the ones your change can affect, in one command' +
+    steps.push(
+      `Check the other routes your change affects, in one command. Not checked: ${others}.` +
         (example.length > 0
-          ? `, such as next check route ${example.join(' ')}.`
-          : '.')
+          ? ` For example: next check route ${example.join(' ')}`
+          : '')
     )
   }
-  if (!result.ok) return
-  console.log('\nNext:')
   // Whichever browser the agent already has: a built-in one, or browser
   // automation. With a dev server that stays up, the pages are named in full,
   // so there is no port to find.
@@ -1485,20 +1497,27 @@ function printResult(
           )
           .slice(0, PAGES_SHOWN)
           .map((r) => pagesAt + (r.path ?? r.route))
-  console.log(
-    `  Interactions, layout and focus: a check only reports errors, it does not show how a page looks or behaves. Open the pages your change affects on next dev, not on next start, in the browser you already have, a built-in one or browser automation${pages.length > 0 ? `: ${pages.join(' ')}` : ''}. Errors and warnings from a page opened there are printed by the dev server too. See ${BROWSER_DOC}`
+  steps.push(
+    `Look at layout and interactions in the browser you already have, built in or browser automation${pages.length > 0 ? `: ${pages.join(' ')}` : ''}. A check reports errors, not how a page looks or behaves. The dev server prints the errors and warnings of the pages you open. ${BROWSER_DOC}`
   )
+  if (result.routes.some((r) => r.validation !== undefined)) {
+    steps.push(
+      `To see what "use cache" caches, request a route twice on the dev server: cached data is read once. ${CACHE_DOC}`
+    )
+    steps.push(
+      `To check what a navigation shows instantly, assert it with instant() from @next/playwright on the dev server. ${INSTANT_DOC}`
+    )
+  }
+  steps.push(
+    `When all your changes are done, run next build once. It type-checks the project and prerenders every route, which a check does not. It is not needed after each change or check. ${BUILD_DOC}`
+  )
+  console.log('\nNext steps:')
+  for (const [index, step] of steps.entries()) {
+    console.log(`  ${index + 1}. ${step}`)
+  }
   // Named so that an agent knows it exists and what it is for. It is not
   // installed with Next.js, and nothing here runs it.
   console.log(
-    `  React introspection: to find which component rendered something, or to list the Suspense boundaries of a page, use agent-browser if it is installed. See ${REACT_DOC}`
+    `  To find which component rendered something, or the Suspense boundaries of a page: agent-browser, if it is installed. ${REACT_DOC}`
   )
-  if (result.routes.some((r) => r.validation !== undefined)) {
-    console.log(
-      `  Caching: "use cache" entries are reused on next dev too, so you can see what is cached there: request the route twice and the cached data is read once. A request sent with Cache-Control: no-cache, such as a hard reload, skips the cache. See ${CACHE_DOC}`
-    )
-    console.log(
-      `  Instant navigation: link prefetching only runs in production, but you do not need a build to check what a navigation shows instantly: assert it on next dev with instant() from @next/playwright. See ${INSTANT_DOC}`
-    )
-  }
 }
