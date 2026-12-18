@@ -87,3 +87,14 @@ function ignoredShadowedGlobalThisUrl() {
 it('leaves an ignored new URL() through a shadowed globalThis to runtime', () => {
   expectUnbundledUrl(ignoredShadowedGlobalThisUrl(), 'missing-shadowed.txt')
 })
+
+function ignoredComputedGlobalThisUrl() {
+  return new globalThis['URL'](
+    /* turbopackIgnore: true */ './missing-computed.txt',
+    import.meta.url
+  )
+}
+
+it('leaves an ignored new globalThis["URL"]() to runtime', () => {
+  expectUnbundledUrl(ignoredComputedGlobalThisUrl(), 'missing-computed.txt')
+})

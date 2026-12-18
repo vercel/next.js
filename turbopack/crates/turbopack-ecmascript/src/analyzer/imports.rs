@@ -1773,21 +1773,24 @@ impl Visit for Analyzer<'_> {
     /// - new URL(/* turbopackIgnore: true */ url, import.meta.url)
     ///
     /// The same applies when the constructor is accessed through the global object, e.g.
-    /// `new globalThis.URL(/* turbopackIgnore: true */ url, import.meta.url)`. There, the object
-    /// must be the global (an unresolved identifier), not a local variable shadowing it. A bare
-    /// `URL`/`Worker` may still be a local alias of the global constructor (e.g.
-    /// `const URL = globalThis.URL`), so it isn't checked.
+    /// `new globalThis.URL(/* turbopackIgnore: true */ url, import.meta.url)` or
+    /// `new globalThis['URL'](...)`. There, the object must be the global (an unresolved
+    /// identifier), not a local variable shadowing it. A bare `URL`/`Worker` may still be a local
+    /// alias of the global constructor (e.g. `const URL = globalThis.URL`), so it isn't checked.
     fn visit_new_expr(&mut self, n: &NewExpr) {
         if let Some(comments) = self.comments {
-            let is_constructor_name = |sym: &Atom| sym == "Worker" || sym == "URL";
+            let is_constructor_name = |name: &str| name == "Worker" || name == "URL";
             let callee_span = match &*n.callee {
                 Expr::Ident(Ident { sym, .. }) if is_constructor_name(sym) => Some(n.span),
-                Expr::Member(MemberExpr {
-                    obj,
-                    prop: MemberProp::Ident(IdentName { sym, .. }),
-                    ..
-                }) if is_constructor_name(sym)
-                    && matches!(
+                Expr::Member(MemberExpr { obj, prop, .. })
+                    if match prop {
+                        MemberProp::Ident(IdentName { sym, .. }) => is_constructor_name(sym),
+                        MemberProp::Computed(ComputedPropName { expr, .. }) => matches!(
+                            &**expr,
+                            Expr::Lit(Lit::Str(s)) if is_constructor_name(&s.value.to_string_lossy())
+                        ),
+                        _ => false,
+                    } && matches!(
                         &**obj,
                         Expr::Ident(ident)
                             if (ident.sym == "globalThis" || ident.sym == "global")
