@@ -132,7 +132,11 @@ use crate::{
     references::{
         analyze_ecmascript_module,
         async_module::OptionAsyncModule,
-        esm::{UrlRewriteBehavior, base::EsmAssetReferences, export},
+        esm::{
+            UrlRewriteBehavior,
+            base::{EsmAssetReference, EsmAssetReferences},
+            export,
+        },
         exports::compute_ecmascript_module_exports,
     },
     side_effect_optimization::reference::EcmascriptModulePartReference,
@@ -641,7 +645,7 @@ impl EcmascriptAnalyzable for EcmascriptModuleAsset {
 
     #[turbo_tasks::function]
     async fn env_var_info(self: Vc<Self>) -> Result<Vc<EnvVarInfo>> {
-        Ok(*self.analyze().await?.env_var_info)
+        Ok(self.analyze().await?.env_var_info())
     }
 
     /// Generates module contents without an analysis pass. This is useful for
@@ -683,7 +687,7 @@ impl EcmascriptAnalyzable for EcmascriptModuleAsset {
             specified_module_type: module_type_result.module_type,
             chunking_context,
             references: analyze.references().to_resolved().await?,
-            esm_references: analyze_ref.esm_references,
+            esm_references: Some(analyze_ref.esm_references),
             part_references: vec![],
             code_generation: analyze_ref.code_generation,
             async_module: analyze_ref.async_module,
@@ -1078,7 +1082,8 @@ pub struct EcmascriptModuleContentOptions {
     chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
     references: ResolvedVc<ModuleReferences>,
     part_references: Vec<ResolvedVc<EcmascriptModulePartReference>>,
-    esm_references: ResolvedVc<EsmAssetReferences>,
+    /// `None` when the module has no ESM references.
+    esm_references: Option<ResolvedVc<EsmAssetReferences>>,
     code_generation: ResolvedVc<CodeGens>,
     async_module: ResolvedVc<OptionAsyncModule>,
     source_map_generation_options: SourceMapGenerationOptions,
@@ -1144,7 +1149,13 @@ impl EcmascriptModuleContentOptions {
 
         async {
             let async_module_ref = async_module.await?;
-            let esm_references_ref = esm_references.await?;
+            let esm_references_ref = match esm_references {
+                Some(esm_references) => Some(esm_references.await?),
+                None => None,
+            };
+            let esm_references: &[ResolvedVc<EsmAssetReference>] = esm_references_ref
+                .as_deref()
+                .map_or(&[], |references| references);
             // The export registration is computed first: when it can spell the whole module's
             // exports as one compact call, it also performs those imports, and reports which
             // references it subsumed so they don't emit them a second time.
@@ -1159,7 +1170,7 @@ impl EcmascriptModuleContentOptions {
                             export_registration_mode
                                 .unwrap_or_else(|| eval_context.imports.export_registration_mode()),
                             export_registration_mode
-                                .map(|_| (part_references.as_ref(), esm_references_ref.as_ref())),
+                                .map(|_| (part_references.as_ref(), esm_references)),
                             async_module_info.is_some(),
                         )
                         .await?;
@@ -1197,7 +1208,7 @@ impl EcmascriptModuleContentOptions {
                 .try_join()
                 .await?;
 
-            let esm_code_gens = esm_references_ref
+            let esm_code_gens = esm_references
                 .iter()
                 .map(|r| {
                     r.code_generation(

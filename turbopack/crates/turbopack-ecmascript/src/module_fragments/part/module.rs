@@ -62,7 +62,7 @@ impl EcmascriptAnalyzable for EcmascriptModulePartAsset {
 
     #[turbo_tasks::function]
     async fn env_var_info(self: Vc<Self>) -> Result<Vc<EnvVarInfo>> {
-        Ok(*self.analyze().await?.env_var_info)
+        Ok(self.analyze().await?.env_var_info())
     }
 
     #[turbo_tasks::function]
@@ -99,7 +99,7 @@ impl EcmascriptAnalyzable for EcmascriptModulePartAsset {
             specified_module_type: module_type_result.module_type,
             chunking_context,
             references: analyze.references().to_resolved().await?,
-            esm_references: analyze_ref.esm_references,
+            esm_references: Some(analyze_ref.esm_references),
             part_references: vec![],
             code_generation: analyze_ref.code_generation,
             async_module: analyze_ref.async_module,

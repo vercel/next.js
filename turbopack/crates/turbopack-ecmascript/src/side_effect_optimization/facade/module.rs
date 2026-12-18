@@ -73,7 +73,7 @@ impl EcmascriptModuleFacadeModule {
         &self,
     ) -> Result<(
         Vec<ResolvedVc<EcmascriptModulePartReference>>,
-        ResolvedVc<EsmAssetReferences>,
+        Option<ResolvedVc<EsmAssetReferences>>,
     )> {
         let Some(module) = ResolvedVc::try_sidecast::<Box<dyn EcmascriptAnalyzable>>(self.module)
         else {
@@ -116,7 +116,7 @@ impl EcmascriptModuleFacadeModule {
             }
         }
 
-        Ok((part_references, result.esm_reexport_references))
+        Ok((part_references, result.esm_reexport_references()))
     }
 }
 
@@ -141,11 +141,13 @@ impl Module for EcmascriptModuleFacadeModule {
     #[turbo_tasks::function]
     async fn references(&self) -> Result<Vc<ModuleReferences>> {
         let (part_references, esm_references) = self.specific_references().await?;
-        let references = part_references
+        let mut references: Vec<_> = part_references
             .iter()
             .map(|r| ResolvedVc::upcast(*r))
-            .chain(esm_references.await?.iter().map(|r| ResolvedVc::upcast(*r)))
             .collect();
+        if let Some(esm_references) = esm_references {
+            references.extend(esm_references.await?.iter().map(|r| ResolvedVc::upcast(*r)));
+        }
         Ok(Vc::cell(references))
     }
 
