@@ -9,8 +9,7 @@
     "build-native": "napi build --platform -p turbopack-nft-napi --manifest-path ../../Cargo.toml --no-js --no-dts-header -o native",
     "build-native-release": "napi build --platform -p turbopack-nft-napi --manifest-path ../../Cargo.toml --release --no-js --no-dts-header -o native",
     "test:unit": "pnpm run build-native && pnpm run build && node --test test/unit.test.js",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "ci:test-unit": "bash ../../scripts/vercel-ci/run-test.sh turbopack-nft"
+    "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "napi": {
     "binaryName": "turbopack-nft",

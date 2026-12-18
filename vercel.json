@@ -1,30 +1,6 @@
 {
   "github": {
     "silent": true,
-    "autoJobCancellation": true
-  },
-  "ci": {
-    "bootstrapping": {
-      "resources": {
-        "vcpus": 16
-      },
-      "installEnv": {
-        "NEXT_SKIP_NATIVE_POSTINSTALL": {
-          "constant": {
-            "value": "1"
-          }
-        },
-        "NEXT_TELEMETRY_DISABLED": {
-          "constant": {
-            "value": "1"
-          }
-        },
-        "BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA": {
-          "constant": {
-            "value": "1"
-          }
-        }
-      }
-    }
+    "autoJobCancelation": true
   }
 }

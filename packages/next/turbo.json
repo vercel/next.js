@@ -11,8 +11,7 @@
         "$TURBO_ROOT$/errors/**/*.mdx"
       ],
       "env": ["NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE"],
-      "outputs": [".next-build/docs/**", ".next-build/docs.json"],
-      "tags": ["ci:cpus:16"]
+      "outputs": [".next-build/docs/**", ".next-build/docs.json"]
     },
     "build:devtools": {
       "inputs": [
@@ -30,8 +29,7 @@
         "src/build/webpack/loaders/devtool/**"
       ],
       "env": ["NEXT_SERVER_NO_MANGLE"],
-      "outputs": [".next-build/devtools/**", ".next-build/devtools.json"],
-      "tags": ["ci:cpus:16"]
+      "outputs": [".next-build/devtools/**", ".next-build/devtools.json"]
     },
     "build:code": {
       "dependsOn": [
@@ -54,8 +52,7 @@
         "!dist/bundle-analyzer/**",
         "!dist/build/polyfills/polyfill-module.js",
         "!dist/build/polyfills/polyfill-nomodule.js"
-      ],
-      "tags": ["ci:cpus:16"]
+      ]
     },
     "build": {
       "dependsOn": [
@@ -73,12 +70,7 @@
         "dist/bundle-analyzer/**",
         "dist/build/polyfills/polyfill-module.js",
         "dist/build/polyfills/polyfill-nomodule.js"
-      ],
-      "tags": ["ci", "ci:cpus:16"]
-    },
-    "typescript": {
-      "dependsOn": ["^type-inputs"],
-      "tags": ["ci", "ci:cpus:16"]
+      ]
     }
   }
 }
