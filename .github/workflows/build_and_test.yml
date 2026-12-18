@@ -622,6 +622,7 @@ jobs:
         fi
         export NEXT_ENABLE_ADAPTER=${{ matrix.builder == 'adapter' && '1' || '0' }}
         export NEXT_TEST_DEPLOY_TARGET_VERCEL=1
+        export NEXT_TEST_VERCEL_ON_MISS_ENABLED=0
         export NEXT_E2E_TEST_TIMEOUT=240000
         export IS_TURBOPACK_TEST=1
         node scripts/test-new-tests.mjs \
