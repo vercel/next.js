@@ -137,10 +137,9 @@ describe('next check', () => {
     expect(result.cliOutput).toContain(
       "- What a route's prefetch contains: instant() from @next/playwright. https://nextjs.org/docs/app/guides/testing/playwright"
     )
-    // What only a build reports, without asking for one: when to build is in
-    // the agent rules.
+    // What only a build reports, and that it is for the end.
     expect(result.cliOutput).toContain(
-      '- Type errors and the prerendering of every route: a production build.'
+      '- Type errors and the prerendering of every route: next build, when you are finishing up, not after each change or check.'
     )
     // agent-browser is named for the case it is for.
     expect(result.cliOutput).toContain(

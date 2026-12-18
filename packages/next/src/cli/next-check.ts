@@ -1496,10 +1496,10 @@ function printResult(
       `What a route's prefetch contains: instant() from @next/playwright. ${INSTANT_DOC}`
     )
   }
-  // What a build reports and a check does not. When to build is in the agent
-  // rules: said here after every clean check, it reads as a cue to build.
+  // What a build reports and a check does not, with when to run it: named
+  // without the timing, it reads as a cue to build now.
   left.push(
-    'Type errors and the prerendering of every route: a production build.'
+    'Type errors and the prerendering of every route: next build, when you are finishing up, not after each change or check.'
   )
   console.log('\nNot covered:')
   for (const item of left) {
