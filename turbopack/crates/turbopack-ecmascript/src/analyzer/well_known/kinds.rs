@@ -34,6 +34,9 @@ pub enum WellKnownObjectKind {
     OsModuleDefault,
     NodeProcessModule,
     NodeProcessModuleDefault,
+    /// The global `process` variable. Unlike the imported `process` module
+    /// ([`Self::NodeProcessModuleDefault`]), it might not exist at runtime.
+    NodeProcessGlobal,
     NodeProcessArgv,
     NodeProcessEnv,
     NodePreGyp,
@@ -54,6 +57,61 @@ pub enum WellKnownObjectKind {
 }
 
 impl WellKnownObjectKind {
+    /// Whether this is a global variable (or a property of one) that might not exist at runtime,
+    /// or might have been overwritten. Its truthiness and nullishness are unknown, so that feature
+    /// detection like `if (process)` or `globalThis.Buffer ? a : b` isn't folded at compile time.
+    ///
+    /// Globals can be missing in older browsers (e.g. `globalThis`), in insecure contexts (e.g.
+    /// `navigator.serviceWorker`), or depending on the runtime (e.g. `process` in a browser). See
+    /// [`WellKnownFunctionKind::is_optional_global`] for the global functions.
+    ///
+    /// `global` ([`Self::NodeGlobal`]) is not optional, as it's always rewritten to the
+    /// Turbopack runtime's global object.
+    pub fn is_optional_global(&self) -> bool {
+        // No `_` arm: a new kind has to decide whether it is an optional global.
+        match self {
+            Self::ObjectConstructor
+            | Self::GlobalThis
+            | Self::NodeProcessGlobal
+            | Self::NodeBuffer
+            | Self::Navigator
+            | Self::NavigatorServiceWorker => true,
+            Self::ObjectPrototype
+            | Self::NodeGlobal
+            | Self::PathModule
+            | Self::PathModuleDefault
+            | Self::FsModule
+            | Self::FsModuleDefault
+            | Self::FsModulePromises
+            | Self::FsExtraModule
+            | Self::FsExtraModuleDefault
+            | Self::GracefulFsModule
+            | Self::GracefulFsModuleDefault
+            | Self::ModuleModule
+            | Self::ModuleModuleDefault
+            | Self::UrlModule
+            | Self::UrlModuleDefault
+            | Self::WorkerThreadsModule
+            | Self::WorkerThreadsModuleDefault
+            | Self::ChildProcessModule
+            | Self::ChildProcessModuleDefault
+            | Self::OsModule
+            | Self::OsModuleDefault
+            | Self::NodeProcessModule
+            | Self::NodeProcessModuleDefault
+            | Self::NodeProcessArgv
+            | Self::NodeProcessEnv
+            | Self::NodePreGyp
+            | Self::NodeExpressApp
+            | Self::NodeProtobufLoader
+            | Self::RequireCache
+            | Self::ImportMeta
+            | Self::ImportMetaEnv
+            | Self::Generator
+            | Self::ModuleHot => false,
+        }
+    }
+
     pub fn as_define_name(&self) -> Option<&[&str]> {
         match self {
             Self::ObjectConstructor => Some(&["Object"]),
@@ -65,7 +123,9 @@ impl WellKnownObjectKind {
             Self::ChildProcessModule => Some(&["child_process"]),
             Self::OsModule => Some(&["os"]),
             Self::WorkerThreadsModule => Some(&["worker_threads"]),
-            Self::NodeProcessModule | Self::NodeProcessModuleDefault => Some(&["process"]),
+            Self::NodeProcessModule | Self::NodeProcessModuleDefault | Self::NodeProcessGlobal => {
+                Some(&["process"])
+            }
             Self::NodeProcessArgv => Some(&["process", "argv"]),
             Self::NodeProcessEnv => Some(&["process", "env"]),
             Self::NodeBuffer => Some(&["Buffer"]),
@@ -136,6 +196,10 @@ impl WellKnownObjectKind {
             Self::NodeProcessModule | Self::NodeProcessModuleDefault => (
                 "process",
                 "The Node.js process module: https://nodejs.org/api/process.html",
+            ),
+            Self::NodeProcessGlobal => (
+                "process",
+                "The Node.js process global: https://nodejs.org/api/process.html",
             ),
             Self::NodeProcessArgv => (
                 "process.argv",
@@ -257,6 +321,71 @@ pub enum WellKnownFunctionKind<'a> {
 }
 
 impl WellKnownFunctionKind<'_> {
+    /// Whether this is a global function (or a property of a global) that might not exist at
+    /// runtime, or might have been overwritten. Its truthiness and nullishness are unknown, so that
+    /// feature detection like `typeof SharedWorker` or `Object.assign ? a : b` isn't folded at
+    /// compile time.
+    ///
+    /// Older browsers lack some of these (e.g. no `URL` constructor or `Object.assign` in IE11, no
+    /// `Object.hasOwn` before ES2022, no `SharedWorker` in older Safari), and Node.js lacks the
+    /// browser ones (`Worker`, `SharedWorker`). See [`WellKnownObjectKind::is_optional_global`]
+    /// for the global objects.
+    pub fn is_optional_global(&self) -> bool {
+        // No `_` arm: a new kind has to decide whether it is an optional global.
+        match self {
+            Self::ObjectAssign
+            | Self::ObjectHasOwn
+            | Self::URLConstructor
+            | Self::WorkerConstructor
+            | Self::SharedWorkerConstructor => true,
+            Self::ArrayFilter
+            | Self::ArrayForEach
+            | Self::ArrayMap
+            | Self::PathJoin
+            | Self::PathDirname
+            | Self::PathResolve(_)
+            | Self::Import
+            | Self::Require
+            | Self::RequireFrom(_)
+            | Self::RequireResolve
+            | Self::RequireContext
+            | Self::RequireContextRequire(_)
+            | Self::RequireContextRequireKeys(_)
+            | Self::RequireContextRequireResolve(_)
+            | Self::Define
+            | Self::FsReadMethod(_)
+            | Self::FsReadDir
+            | Self::PathToFileUrl
+            | Self::CreateRequire
+            | Self::ChildProcessSpawnMethod(_)
+            | Self::ChildProcessFork
+            | Self::OsArch
+            | Self::OsPlatform
+            | Self::OsEndianness
+            | Self::ProcessCwd
+            | Self::HasOwnProperty
+            | Self::PropertyIsEnumerable
+            | Self::ValueOf
+            | Self::FunctionCall
+            | Self::NodePreGypFind
+            | Self::NodeGypBuild
+            | Self::NodeBindings
+            | Self::NodeExpress
+            | Self::NodeExpressSet
+            | Self::NodeStrongGlobalize
+            | Self::NodeStrongGlobalizeSetRootDir
+            | Self::NodeResolveFrom
+            | Self::NodeProtobufLoad
+            | Self::NodeWorkerConstructor
+            | Self::ServiceWorkerRegister
+            | Self::ModuleHotAccept
+            | Self::ModuleHotDecline
+            | Self::ImportMetaGlob
+            | Self::TurbopackEmit
+            | Self::TurbopackCollect => false,
+        }
+    }
+
     pub fn as_define_name(&self) -> Option<&[&str]> {
         match self {
             Self::Import { .. } => Some(&["import"]),
