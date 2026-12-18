@@ -6,3 +6,12 @@ it('runs a worker created by the page', async () => {
   expect(await page.waitForMessage({ from: 'worker' })).toBe('hello')
   expect(page.errors).toEqual([])
 })
+
+it('runs a worker created through globalThis.Worker', async () => {
+  const page = loadPage(import.meta.url)
+
+  expect(await page.waitForMessage({ from: 'global-this-worker' })).toBe(
+    'hello from globalThis.Worker'
+  )
+  expect(page.errors).toEqual([])
+})

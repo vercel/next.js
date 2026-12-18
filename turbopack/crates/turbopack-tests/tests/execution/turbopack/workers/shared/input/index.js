@@ -8,3 +8,12 @@ it('connects to a shared worker created by the page', async () => {
   )
   expect(page.errors).toEqual([])
 })
+
+it('connects to a shared worker created through globalThis.SharedWorker', async () => {
+  const page = loadPage(import.meta.url)
+
+  expect(
+    await page.waitForMessage({ from: 'global-this-shared', to: 'page' })
+  ).toBe('hello from globalThis.SharedWorker')
+  expect(page.errors).toEqual([])
+})
