@@ -28,7 +28,7 @@ Set `__NEXT_SHOW_IGNORE_LISTED=true` to disable the ignore-list filtering in dev
 ## Shared Runtime Bundles
 
 - The `app` and `pages` runtime bundles serve Turbopack and webpack. `module.compiled.js` passes the user's inlined `process.env.TURBOPACK` to the factory each bundle exports; don't rely on reading that env var inside prebundled route code at `next start`.
-- App bundles load React Flight from `flight-{turbopack,webpack}-{server,client}[-experimental].runtime.{dev,prod}.js`. Their `require()` paths must stay static strings so file tracing can find them. A production App Router trace should contain the active channel/mode's four sidecars, not the entire `next-server` directory.
+- App bundles load React Flight from `flight-{turbopack,webpack}-{server,client}[-experimental].runtime.{dev,prod}.js`. `app-page/module.compiled.js` (compiled by the user's bundler) passes loaders for the active bundler's sidecars to the runtime factory, so the runtime bundle itself never references sidecar files; keep those `require()` paths static strings inside compile-time branches. A production App Router trace should contain only the active bundler's server and client sidecars for its channel/mode, not the other bundler's and not the entire `next-server` directory (known exception: Turbopack builds with `--debug-prerender` currently trace the whole directory). The dev worker bundles select sidecars at runtime via `flight-select/worker-sidecars.js`.
 - The dev worker bundles are entry scripts, so they read `process.env.TURBOPACK` at runtime from the parent env passed through `lib/worker`.
 
 ## User-Bundle Regression Guardrail
