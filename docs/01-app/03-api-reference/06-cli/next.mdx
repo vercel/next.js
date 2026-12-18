@@ -233,7 +233,7 @@ Pass the routes a change can affect. For each route, the result shows:
 - **Validation.** With Cache Components, whether [instant navigation validation](/docs/app/guides/instant-navigation#validate-instant-navigation) passed, failed, was skipped, or was still running when the command stopped waiting. A request that bypasses the server caches skips validation.
 - **Rendering.** How the route rendered: `○ Static`, `◐ Partial Prerender` (with Cache Components) or `ƒ Dynamic`, the same labels as the route table of `next build`.
 
-After the routes, the result lists the application's other routes, which were not checked, and what a check does not cover, such as interactions and layout. Each of those names the page of the bundled documentation that explains it.
+When every route is clean, the result ends with numbered next steps: check the other routes the change affects (it names up to five of the routes that were not checked), look at layout and interactions in a browser, and, when all changes are done, run `next build` once. With Cache Components, it also says how to see what `"use cache"` caches and how to assert what a navigation shows instantly. Each step links the documentation page that explains it. When a route has errors, the result lists the routes that were not checked and nothing else.
 
 `next check` exits with `1` when it finds an error in the application, and with `2` when the command itself is wrong, such as an unknown option or an argument that is not a path.
 
