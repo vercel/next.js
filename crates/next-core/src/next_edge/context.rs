@@ -190,6 +190,7 @@ pub struct EdgeChunkingContextOptions {
     pub no_mangling: Vc<bool>,
     pub scope_hoisting: Vc<bool>,
     pub nested_async_chunking: Vc<bool>,
+    pub debug_ids: Vc<bool>,
     pub client_root: FileSystemPath,
     pub client_static_folder_name: RcStr,
     pub asset_prefix: RcStr,
@@ -222,6 +223,7 @@ pub async fn get_edge_chunking_context_with_client_assets(
         no_mangling,
         scope_hoisting,
         nested_async_chunking,
+        debug_ids,
         client_root,
         client_static_folder_name,
         asset_prefix,
@@ -267,6 +269,7 @@ pub async fn get_edge_chunking_context_with_client_assets(
     .module_id_strategy(module_id_strategy.to_resolved().await?)
     .export_usage(*export_usage.await?)
     .unused_references(unused_references.to_resolved().await?)
+    .debug_ids(*debug_ids.await?)
     .hash_salt(hash_salt)
     .nested_async_availability(*nested_async_chunking.await?)
     .worker_forwarded_globals(worker_forwarded_globals())
@@ -330,6 +333,7 @@ pub async fn get_edge_chunking_context(
         no_mangling,
         scope_hoisting,
         nested_async_chunking,
+        debug_ids,
         client_root,
         client_static_folder_name,
         asset_prefix,
@@ -393,6 +397,7 @@ pub async fn get_edge_chunking_context(
     .module_id_strategy(module_id_strategy.to_resolved().await?)
     .export_usage(*export_usage.await?)
     .unused_references(unused_references.to_resolved().await?)
+    .debug_ids(*debug_ids.await?)
     .hash_salt(hash_salt)
     .nested_async_availability(*nested_async_chunking.await?)
     .worker_forwarded_globals(worker_forwarded_globals())
