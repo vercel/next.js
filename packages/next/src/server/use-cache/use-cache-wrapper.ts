@@ -1682,12 +1682,13 @@ async function generateCacheEntryImpl(
         // the same error in dev as during prerender. Cleared when
         // pendingCacheResult settles.
         //
-        // Skip the timeout only when the read began in the Dynamic stage, which
-        // mirrors prerender: a cache guarded by e.g. `await connection()` is a
-        // legitimate dynamic hole and isn't executed there. We use the stage
-        // captured at read start, not the current one, because the staged render
-        // may have advanced past it during the yield above.
-        if (stageAtReadStart !== RenderStage.Dynamic) {
+        // Reads that start in either dynamic stage are excluded from prerender.
+        // Use the stage captured at read start because the render may have
+        // advanced during the yield above.
+        if (
+          stageAtReadStart !== RenderStage.Dynamic_cache &&
+          stageAtReadStart !== RenderStage.Dynamic
+        ) {
           const devRenderAbortController = new AbortController()
           const fillTimeoutMs = getUseCacheFillTimeoutMs(
             workStore,
@@ -2872,7 +2873,7 @@ export async function cache(
                 await makeDevtoolsIOAwarePromise(
                   undefined,
                   workUnitStore,
-                  RENDER_STAGES_BY_DATA_KIND.sessionData
+                  RenderStage.ShellRuntime_cache
                 )
               }
               break
@@ -2993,7 +2994,7 @@ export async function cache(
                 if (!isPrefetchable) {
                   // An unprefetchable entry is excluded from prerenders, so it
                   // resolves in the dynamic stage.
-                  stage = RenderStage.Dynamic
+                  stage = RenderStage.Dynamic_cache
                 } else {
                   // If the entry would be be excluded from the shell, treat it as
                   // if it were static URL data.
@@ -3003,10 +3004,9 @@ export async function cache(
                     workUnitStore,
                     '"use cache" excluded from app shells due to a short staletime'
                   )
-                  stage =
-                    RENDER_STAGES_BY_DATA_KIND.staticUrlData[
-                      workUnitStore.needsRuntimeShell ? 'runtime' : 'static'
-                    ]
+                  stage = workUnitStore.needsRuntimeShell
+                    ? RenderStage.PrefetchRuntime_cache
+                    : RenderStage.PrefetchStatic_cache
                 }
                 debug?.(
                   logPrefix,
@@ -3623,7 +3623,7 @@ export async function cache(
                   cacheSignal.endRead()
                   cacheSignalReadEnded = true
                 }
-                const stage = RENDER_STAGES_BY_DATA_KIND.sessionData
+                const stage = RenderStage.ShellRuntime_cache
                 debug?.(
                   logPrefix,
                   'delaying entry',
@@ -3634,7 +3634,7 @@ export async function cache(
                 await makeDevtoolsIOAwarePromise(
                   undefined,
                   workUnitStore,
-                  RENDER_STAGES_BY_DATA_KIND.sessionData
+                  RenderStage.ShellRuntime_cache
                 )
               }
               break
@@ -3671,7 +3671,7 @@ export async function cache(
                 if (!isPrefetchable) {
                   // An unprefetchable entry is excluded from prerenders, so it
                   // resolves in the dynamic stage.
-                  stage = RenderStage.Dynamic
+                  stage = RenderStage.Dynamic_cache
                 } else {
                   // If the entry would be be excluded from the shell, treat it as
                   // if it were static URL data.
@@ -3681,10 +3681,9 @@ export async function cache(
                     workUnitStore,
                     '"use cache" excluded from app shells due to a short staletime'
                   )
-                  stage =
-                    RENDER_STAGES_BY_DATA_KIND.staticUrlData[
-                      workUnitStore.needsRuntimeShell ? 'runtime' : 'static'
-                    ]
+                  stage = workUnitStore.needsRuntimeShell
+                    ? RenderStage.PrefetchRuntime_cache
+                    : RenderStage.PrefetchStatic_cache
                 }
                 debug?.(
                   logPrefix,
