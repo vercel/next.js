@@ -17,6 +17,7 @@ describe('agent build reminder', () => {
     expect(cliOutput).toContain(
       'A build is not needed to test each change: next check route <path>'
     )
+    expect(cliOutput).toContain('interaction tests give the same result there')
   })
 
   it('says nothing to an agent in CI', async () => {
