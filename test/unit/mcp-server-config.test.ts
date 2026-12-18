@@ -37,4 +37,26 @@ describe('mcpServer config option', () => {
     expect(config.mcpServer).toBe(false)
     expect(config.experimental.mcpServer).toBe(false)
   })
+
+  it('preserves explicit false when __NEXT_EXPERIMENTAL_MCP_SERVER=true', async () => {
+    const prev = process.env.__NEXT_EXPERIMENTAL_MCP_SERVER
+    process.env.__NEXT_EXPERIMENTAL_MCP_SERVER = 'true'
+    try {
+      const topLevel = await load('env-top-level-false', { mcpServer: false })
+      expect(topLevel.mcpServer).toBe(false)
+      expect(topLevel.experimental.mcpServer).toBe(false)
+
+      const legacy = await load('env-experimental-false', {
+        experimental: { mcpServer: false },
+      })
+      expect(legacy.mcpServer).toBe(false)
+      expect(legacy.experimental.mcpServer).toBe(false)
+    } finally {
+      if (prev === undefined) {
+        delete process.env.__NEXT_EXPERIMENTAL_MCP_SERVER
+      } else {
+        process.env.__NEXT_EXPERIMENTAL_MCP_SERVER = prev
+      }
+    }
+  })
 })

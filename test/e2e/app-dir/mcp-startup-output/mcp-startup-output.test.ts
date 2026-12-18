@@ -166,6 +166,22 @@ describe('MCP startup output', () => {
         }
       )
     })
+
+    it('does not print the MCP endpoint when bound to a non-loopback hostname', async () => {
+      const lanIp = getNonLoopbackIPv4()
+      if (!lanIp) return
+      const port = await findPort()
+      const output = await captureStartup(
+        ['dev', next.testDir, '--hostname', lanIp, '--port', String(port)],
+        async () => {
+          await retry(async () => {
+            const response = await fetch(`http://${lanIp}:${port}/`)
+            expect(response.status).toBe(200)
+          })
+        }
+      )
+      expect(output).not.toMatch(/^- MCP:/m)
+    })
   })
 
   // @force-gate start

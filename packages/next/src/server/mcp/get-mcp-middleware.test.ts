@@ -27,12 +27,13 @@ function createMockRequest(
 function createMockResponse() {
   const headers = new Map<string, string>()
   let body = ''
-  const res = new EventEmitter() as ServerResponse & {
-    _body: () => string
-    _headers: Map<string, string>
-  }
+  let headersSent = false
+  const emitter = new EventEmitter()
+  Object.defineProperty(emitter, 'headersSent', {
+    get: () => headersSent,
+  })
+  const res = emitter as unknown as ServerResponse
   res.statusCode = 200
-  res.headersSent = false
   res.setHeader = ((
     name: string,
     value: string | number | readonly string[]
@@ -44,13 +45,15 @@ function createMockResponse() {
     if (chunk !== undefined) {
       body += String(chunk)
     }
-    res.headersSent = true
+    headersSent = true
     res.emit('close')
     return res
   }) as ServerResponse['end']
-  res._body = () => body
-  res._headers = headers
-  return res
+  return {
+    res,
+    getBody: () => body,
+    getHeaders: () => headers,
+  }
 }
 
 function createMiddleware() {
@@ -105,7 +108,7 @@ describe('MCP dev server loopback restriction', () => {
   it('passes through non-MCP paths from non-loopback peers', async () => {
     const middleware = createMiddleware()
     const next = jest.fn()
-    const res = createMockResponse()
+    const { res } = createMockResponse()
 
     await middleware(
       createMockRequest('/api/hello', {
@@ -138,13 +141,13 @@ describe('MCP dev server loopback restriction', () => {
   ])('rejects /_next/mcp requests for %s (403)', async (_label, reqOptions) => {
     const middleware = createMiddleware()
     const next = jest.fn()
-    const res = createMockResponse()
+    const { res, getBody } = createMockResponse()
 
     await middleware(createMockRequest('/_next/mcp', reqOptions), res, next)
 
     expect(next).not.toHaveBeenCalled()
     expect(res.statusCode).toBe(403)
-    expect(JSON.parse(res._body())).toMatchObject({
+    expect(JSON.parse(getBody())).toMatchObject({
       jsonrpc: '2.0',
       error: {
         code: -32000,

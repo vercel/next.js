@@ -1852,7 +1852,11 @@ function assignDefaultsAndValidate(
     result.htmlLimitedBots = HTML_LIMITED_BOT_UA_RE_STRING
   }
 
-  if (process.env.__NEXT_EXPERIMENTAL_MCP_SERVER === 'true') {
+  if (
+    userConfig.mcpServer === undefined &&
+    userConfig.experimental?.mcpServer === undefined &&
+    process.env.__NEXT_EXPERIMENTAL_MCP_SERVER === 'true'
+  ) {
     result.mcpServer = true
   }
 
