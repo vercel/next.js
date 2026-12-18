@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Result, bail};
 use bincode::{Decode, Encode};
 use bitfield::bitfield;
 use turbo_rcstr::RcStr;
@@ -56,7 +56,7 @@ impl AvailabilityInfo {
     ) -> Result<Self> {
         // Intern the key here, in the caller, so the availability tasks are keyed by id. See
         // `AvailableChunkGroups::new`.
-        let chunk_group = ChunkGroupId::new(chunk_group).await?;
+        let chunk_group = chunk_group_id_in_graph(module_graph, chunk_group).await?;
         Ok(Self {
             flags: self.flags,
             available_chunk_groups: Some(
@@ -94,7 +94,7 @@ impl AvailabilityInfo {
         // `AvailableChunkGroups::new`.
         let ids = chunk_groups
             .into_iter()
-            .map(ChunkGroupId::new)
+            .map(|chunk_group| chunk_group_id_in_graph(module_graph, chunk_group))
             .try_join()
             .await?;
         let chunk_groups = ChunkGroupIdSet::from_ids(module_graph, ids);
@@ -291,4 +291,27 @@ impl AvailabilityInfo {
             },
         )
     }
+}
+
+/// Interns `chunk_group` and checks that it is one of `module_graph`'s chunk groups. Interning
+/// doesn't need a graph, so without the check a foreign key would only fail later, when the
+/// availability is hashed. The keyed read only depends on this chunk group's membership, not on
+/// its index.
+async fn chunk_group_id_in_graph(
+    module_graph: ResolvedVc<ModuleGraph>,
+    chunk_group: ChunkGroupKey,
+) -> Result<ChunkGroupId> {
+    let chunk_group = ChunkGroupId::new(chunk_group).await?;
+    if !module_graph
+        .chunk_group_info()
+        .chunk_group_ids_in_graph()
+        .contains_key(&chunk_group)
+        .await?
+    {
+        bail!(
+            "chunk group {} is not part of the module graph",
+            chunk_group.debug_str().await?
+        );
+    }
+    Ok(chunk_group)
 }

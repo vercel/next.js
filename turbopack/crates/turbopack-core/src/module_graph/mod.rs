@@ -2616,7 +2616,8 @@ pub mod tests {
     use turbo_bitset::Bitset;
     use turbo_rcstr::{RcStr, rcstr};
     use turbo_tasks::{
-        ReadRef, ResolvedVc, State, TryFlatJoinIterExt, TryJoinIterExt, ValueToString, Vc,
+        Completion, ReadRef, ResolvedVc, State, TryFlatJoinIterExt, TryJoinIterExt, ValueToString,
+        Vc,
     };
     use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
     use turbo_tasks_fs::{FileSystem, FileSystemPath, VirtualFileSystem};
@@ -5975,6 +5976,49 @@ pub mod tests {
             );
             assert_eq!(after.indices.len(), 2);
             assert!(after.indices.contains(&after.index_of_a));
+            Ok(())
+        })
+        .await
+    }
+
+    #[turbo_tasks::function(operation, root)]
+    async fn with_chunk_group_operation(
+        module_graph: ResolvedVc<ModuleGraph>,
+        key: ChunkGroupKey,
+    ) -> Result<Vc<Completion>> {
+        AvailabilityInfo::root()
+            .with_chunk_group(module_graph, key)
+            .await?;
+        Ok(Completion::new())
+    }
+
+    /// Interning a chunk group key doesn't need a graph, so adding a chunk group to an availability
+    /// checks that it is one of the graph's chunk groups.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_with_chunk_group_not_in_graph() {
+        run_turbo_test(async {
+            let step_op = test_step_operation();
+            let step_vc = step_op.resolve().strongly_consistent().await?;
+            step_op.read_strongly_consistent().await?.set(1);
+            let graph = renumbering_chunk_group_test_graph(step_vc)
+                .read_strongly_consistent()
+                .await?;
+            let p1 = *graph.modules.get(&rcstr!("p1.js")).context("no p1.js")?;
+
+            with_chunk_group_operation(graph.module_graph, ChunkGroupKey::Entry(vec![p1]))
+                .read_strongly_consistent()
+                .await?;
+
+            // `p1.js` is an entry, it has no async chunk group.
+            let error = with_chunk_group_operation(graph.module_graph, ChunkGroupKey::Async(p1))
+                .read_strongly_consistent()
+                .await
+                .err()
+                .context("a chunk group that isn't part of the graph must be rejected")?;
+            assert!(
+                format!("{error:?}").contains("is not part of the module graph"),
+                "unexpected error: {error:?}"
+            );
             Ok(())
         })
         .await
