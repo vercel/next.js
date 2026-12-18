@@ -45,7 +45,7 @@ For a macOS arm64 release artifact, install the workspace dependencies and use t
 
 ```sh
 pnpm install --frozen-lockfile
-LLVM_ROOT="$HOME/.cache/next-native-llvm/18.1.8"
+LLVM_ROOT="$HOME/.cache/next-native-llvm/$(cat scripts/native-llvm-version.txt)"
 scripts/install-native-llvm.sh "$LLVM_ROOT"
 LLVM_BIN_DIR="$LLVM_ROOT/bin" pnpm --filter @next/swc run build-native-release --target aarch64-apple-darwin
 ```

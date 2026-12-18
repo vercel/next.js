@@ -5,11 +5,17 @@
 
 set -euo pipefail
 
-readonly LLVM_VERSION=18.1.8
+LLVM_VERSION=$(<"$(dirname "${BASH_SOURCE[0]}")/native-llvm-version.txt")
+readonly LLVM_VERSION
+readonly LLVM_MAJOR=${LLVM_VERSION%%.*}
 readonly DESTINATION=${1:?usage: install-native-llvm.sh <destination>}
 
 readonly BUILD_HOST=${NATIVE_LLVM_HOST:-"$(uname -s)-$(uname -m)"}
 
+# The SHA-256 pins are hashes of the full, unmodified binary archives from
+# https://github.com/llvm/llvm-project/releases/tag/llvmorg-18.1.8 (not hashes
+# of the extracted files). To update a pin, download the matching release asset
+# and run `shasum -a 256 <archive>` before updating the version and hashes.
 case "${BUILD_HOST}" in
   Linux-x86_64)
     readonly ARCHIVE_NAME="clang+llvm-${LLVM_VERSION}-x86_64-linux-gnu-ubuntu-18.04.tar.xz"
@@ -24,7 +30,7 @@ case "${BUILD_HOST}" in
   Darwin-arm64)
     readonly ARCHIVE_NAME="clang+llvm-${LLVM_VERSION}-arm64-apple-macos11.tar.xz"
     readonly ARCHIVE_SHA256=4573b7f25f46d2a9c8882993f091c52f416c83271db6f5b213c93f0bd0346a10
-    readonly RESOURCE_LIB="clang+llvm-${LLVM_VERSION}-arm64-apple-macos11/lib/clang/18/lib/darwin"
+    readonly RESOURCE_LIB="clang+llvm-${LLVM_VERSION}-arm64-apple-macos11/lib/clang/${LLVM_MAJOR}/lib/darwin"
     ;;
   *)
     echo "Unsupported LLVM build host: ${BUILD_HOST}" >&2
@@ -72,12 +78,12 @@ mkdir -p "${DESTINATION}"
 paths=(
   "${ARCHIVE_ROOT}/bin/clang"
   "${ARCHIVE_ROOT}/bin/clang++"
-  "${ARCHIVE_ROOT}/bin/clang-18"
+  "${ARCHIVE_ROOT}/bin/clang-${LLVM_MAJOR}"
   "${ARCHIVE_ROOT}/bin/llvm-ar"
   "${ARCHIVE_ROOT}/bin/llvm-objcopy"
   "${ARCHIVE_ROOT}/bin/llvm-ranlib"
   "${ARCHIVE_ROOT}/bin/llvm-strip"
-  "${ARCHIVE_ROOT}/lib/clang/18/include"
+  "${ARCHIVE_ROOT}/lib/clang/${LLVM_MAJOR}/include"
 )
 if [[ -n "${RESOURCE_LIB}" ]]; then
   paths+=("${RESOURCE_LIB}")

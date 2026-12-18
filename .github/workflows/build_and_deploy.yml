@@ -317,19 +317,21 @@ jobs:
         run: |
           set -euo pipefail
           enabled=$(node scripts/native-release.js --needs-llvm "$TARGET" "$BUILD_TASK")
+          version=$(<scripts/native-llvm-version.txt)
           echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Restore upstream LLVM for native LTO
         if: ${{ !matrix.docker && steps.native-lto.outputs.enabled == 'true' }}
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
-          path: ${{ runner.temp }}/llvm-18.1.8
-          key: native-llvm-18.1.8-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ runner.temp }}/llvm-${{ steps.native-lto.outputs.version }}
+          key: native-llvm-${{ steps.native-lto.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install upstream LLVM
         if: ${{ !matrix.docker && steps.native-lto.outputs.enabled == 'true' }}
         env:
-          LLVM_ROOT: ${{ runner.temp }}/llvm-18.1.8
+          LLVM_ROOT: ${{ runner.temp }}/llvm-${{ steps.native-lto.outputs.version }}
         run: |
           set -euo pipefail
           if [[ ! -x "$LLVM_ROOT/bin/clang" ]]; then
@@ -392,7 +394,7 @@ jobs:
           CTX_DIR="$(mktemp -d)"
           mkdir -p "$CTX_DIR/scripts"
           cp rust-toolchain.toml "$CTX_DIR/"
-          cp scripts/install-native-llvm.sh "$CTX_DIR/scripts/"
+          cp scripts/install-native-llvm.sh scripts/native-llvm-version.txt "$CTX_DIR/scripts/"
 
           CACHE_ARGS=()
           if [ -z "${NEXT_SKIP_BUILD_CACHE:-}" ]; then
@@ -469,7 +471,7 @@ jobs:
           BUILD_TASK: ${{ matrix.build_task }}
           MATRIX_OS: ${{ matrix.os }}
           TARGET: ${{ matrix.target }}
-          LLVM_BIN_DIR: ${{ runner.temp }}/llvm-18.1.8/bin
+          LLVM_BIN_DIR: ${{ runner.temp }}/llvm-${{ steps.native-lto.outputs.version }}/bin
           NATIVE_LTO: ${{ steps.native-lto.outputs.enabled }}
         run: |
           echo "Host arch: $(uname -m)"
@@ -483,6 +485,8 @@ jobs:
           TURBO_CACHE_FLAG="${NEXT_SKIP_BUILD_CACHE:+--force}"
           pnpm dlx turbo@${TURBO_VERSION} run "${BUILD_TASK}" ${TURBO_ARGS} ${TURBO_CACHE_FLAG} -- --target "${TARGET}"
 
+          # On Apple Silicon, check the Mach-O LC_BUILD_VERSION minimum OS
+          # matches our deployment target, not the SDK version used to build it.
           if [[ "$NATIVE_LTO" == 'true' ]]; then
             MIN_OS=$(otool -l packages/next-swc/native/next-swc.*.node | awk '$1 == "minos" { print $2; exit }')
             if [[ "${MIN_OS}" != "${MACOSX_DEPLOYMENT_TARGET}" ]]; then

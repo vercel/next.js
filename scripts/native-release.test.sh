@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
 
+# Smoke-test target selection, Cargo/N-API flag forwarding, and archive checks
+# for both Cargo layouts with stubbed tools. Also check which archive names and
+# checksums the installer selects, without downloading LLVM or compiling Rust.
+
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 release="$root/scripts/native-release.js"
+installer="$root/scripts/install-native-llvm.sh"
+llvm_version=$(<"$root/scripts/native-llvm-version.txt")
+llvm_major=${llvm_version%%.*}
+export TEST_PINNED_LLVM="$llvm_version"
 mkdir -p "$tmp/bin" "$tmp/llvm"
 export PATH="$tmp/bin:$PATH" LLVM_BIN_DIR="$tmp/llvm"
 export CARGO_TARGET_DIR="$tmp/target" INVOCATION="$tmp/invocation"
@@ -12,12 +20,14 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET
 
 cat > "$tmp/llvm/clang" <<'EOF'
 #!/usr/bin/env bash
-echo "clang version ${TEST_CLANG:-18.1.8}"
+echo "clang version ${TEST_CLANG:-$TEST_PINNED_LLVM}"
 EOF
 cat > "$tmp/llvm/llvm-ar" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
   t) echo bitcode.o ;;
+  # Return LLVM's raw bitcode magic (BC c0 de) so `file` recognizes the
+  # stub archive member. No real bitcode is needed to test the plumbing.
   p) printf '\x42\x43\xc0\xde\x00\x00\x00\x00' ;;
   *) exit 1 ;;
 esac
@@ -27,7 +37,7 @@ ln -s llvm-ar "$tmp/llvm/llvm-ranlib"
 cat > "$tmp/bin/rustc" <<'EOF'
 #!/usr/bin/env bash
 echo "host: ${TEST_HOST:-x86_64-unknown-linux-gnu}"
-echo "LLVM version: ${TEST_RUST_LLVM:-22.1.8}"
+echo "LLVM version: ${TEST_RUST_LLVM:-$TEST_PINNED_LLVM}"
 EOF
 cat > "$tmp/bin/napi" <<'EOF'
 #!/usr/bin/env bash
@@ -120,9 +130,9 @@ assert_failure() {
   grep -Fq "$expected" "$tmp/error"
 }
 assert_failure 'LLVM_BIN_DIR must point' LLVM_BIN_DIR=
-assert_failure 'Expected Clang 18.1.8' TEST_CLANG=18.1.9
-assert_failure 'Expected Clang 18.1.8' TEST_CLANG=18.1.8.1
-assert_failure 'rustc LLVM 17' TEST_RUST_LLVM=17.0.0
+assert_failure "Expected Clang $llvm_version" TEST_CLANG=0.0.0
+assert_failure "Expected Clang $llvm_version" TEST_CLANG="$llvm_version.1"
+assert_failure "cannot read Clang $llvm_major bitcode" TEST_RUST_LLVM="$((llvm_major - 1)).0.0"
 for variable in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS; do
   assert_failure "Unset $variable" "$variable="
 done
@@ -130,21 +140,21 @@ done
 assert_installer_config() {
   local host=$1 expected_archive=$2 expected_sha=$3 output
   output=$(NATIVE_LLVM_HOST="$host" NATIVE_LLVM_PRINT_CONFIG=1 \
-    "$root/scripts/install-native-llvm.sh" /unused)
+    "$installer" /unused)
   [[ $output == *"archive=$expected_archive"* ]]
   [[ $output == *"sha256=$expected_sha"* ]]
 }
 assert_installer_config Linux-x86_64 \
-  clang+llvm-18.1.8-x86_64-linux-gnu-ubuntu-18.04.tar.xz \
+  "clang+llvm-$llvm_version-x86_64-linux-gnu-ubuntu-18.04.tar.xz" \
   54ec30358afcc9fb8aa74307db3046f5187f9fb89fb37064cdde906e062ebf36
 assert_installer_config Linux-aarch64 \
-  clang+llvm-18.1.8-aarch64-linux-gnu.tar.xz \
+  "clang+llvm-$llvm_version-aarch64-linux-gnu.tar.xz" \
   dcaa1bebbfbb86953fdfbdc7f938800229f75ad26c5c9375ef242edad737d999
 assert_installer_config Darwin-arm64 \
-  clang+llvm-18.1.8-arm64-apple-macos11.tar.xz \
+  "clang+llvm-$llvm_version-arm64-apple-macos11.tar.xz" \
   4573b7f25f46d2a9c8882993f091c52f416c83271db6f5b213c93f0bd0346a10
 if NATIVE_LLVM_HOST=Linux-ppc64le NATIVE_LLVM_PRINT_CONFIG=1 \
-  "$root/scripts/install-native-llvm.sh" /unused >/dev/null 2>&1; then
+  "$installer" /unused >/dev/null 2>&1; then
   echo 'Expected unsupported LLVM build host to fail' >&2
   exit 1
 fi

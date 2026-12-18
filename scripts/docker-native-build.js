@@ -99,10 +99,12 @@ function buildImage() {
     path.join(REPO_ROOT, 'rust-toolchain.toml'),
     path.join(ctx, 'rust-toolchain.toml')
   )
-  fs.copyFileSync(
-    path.join(REPO_ROOT, 'scripts/install-native-llvm.sh'),
-    path.join(scriptsDir, 'install-native-llvm.sh')
-  )
+  for (const file of ['install-native-llvm.sh', 'native-llvm-version.txt']) {
+    fs.copyFileSync(
+      path.join(REPO_ROOT, 'scripts', file),
+      path.join(scriptsDir, file)
+    )
+  }
   const installNativeLlvm = targets.some(({ target }) =>
     usesNativeLto(target, buildTask)
   )

@@ -60,11 +60,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # the full 7.5 GB SDK. Target libc and headers still come from the GNU sysroots.
 # Excluded targets skip the large download and keep using the distro toolchain.
 ARG INSTALL_NATIVE_LLVM=1
-COPY scripts/install-native-llvm.sh /tmp/install-native-llvm.sh
+COPY scripts/install-native-llvm.sh scripts/native-llvm-version.txt /tmp/
+ENV NATIVE_LLVM_BIN=/opt/native-llvm/bin
 RUN if [ "$INSTALL_NATIVE_LLVM" = "1" ]; then \
-      /tmp/install-native-llvm.sh /opt/llvm-18.1.8; \
+      /tmp/install-native-llvm.sh "${NATIVE_LLVM_BIN%/bin}"; \
     fi && \
-    rm /tmp/install-native-llvm.sh
+    rm /tmp/install-native-llvm.sh /tmp/native-llvm-version.txt
 
 # Node.js 20 (glibc-linked, used as a build tool for all targets).
 # Installed from the official nodejs.org static tarball rather than via
@@ -110,7 +111,6 @@ RUN TOOLCHAIN=$(grep 'channel' /tmp/rust-toolchain.toml | sed 's/.*"\(.*\)".*/\1
     rm /tmp/rust-toolchain.toml
 
 ENV PATH="/root/.cargo/bin:${PATH}"
-ENV NATIVE_LLVM_BIN="/opt/llvm-18.1.8/bin"
 
 # Add all 4 Linux rustup targets
 RUN rustup target add \

@@ -129,7 +129,7 @@ case "$TARGET" in
     export "CFLAGS_${TARGET_US}=--target=aarch64-linux-musl --sysroot=/opt/aarch64-linux-musl-cross/aarch64-linux-musl --gcc-toolchain=/opt/aarch64-linux-musl-cross" ;;
 esac
 
-export LLVM_BIN_DIR="${NATIVE_LLVM_BIN:-/opt/llvm-18.1.8/bin}"
+export LLVM_BIN_DIR="${NATIVE_LLVM_BIN:-/opt/native-llvm/bin}"
 
 # aarch64 needs larger page size for jemalloc
 if [ "$ARCH" = "aarch64" ]; then

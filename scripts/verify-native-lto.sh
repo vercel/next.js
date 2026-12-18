@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 
+# Verify C build scripts honored -flto=thin: each required archive must contain
+# LLVM bitcode, and native members are rejected except where an archive is
+# expected to include assembly. This does not check what the linker optimized.
+
 set -euo pipefail
 
 : "${TARGET:?TARGET must be set}"

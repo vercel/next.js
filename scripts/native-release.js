@@ -1,5 +1,5 @@
 const { execFileSync } = require('node:child_process')
-const { accessSync, constants, existsSync } = require('node:fs')
+const { accessSync, constants, existsSync, readFileSync } = require('node:fs')
 const path = require('node:path')
 const { parseArgs } = require('node:util')
 
@@ -57,9 +57,14 @@ function configureLto(target, env, cargoArgs, hostVersion) {
       )
     }
   }
+  const pinnedVersion = readFileSync(
+    path.join(__dirname, 'native-llvm-version.txt'),
+    'utf8'
+  ).trim()
+  const pinnedMajor = pinnedVersion.split('.')[0]
   if (!env.LLVM_BIN_DIR) {
     throw new Error(
-      'LLVM_BIN_DIR must point to the pinned LLVM 18.1.8 bin directory'
+      `LLVM_BIN_DIR must point to the pinned LLVM ${pinnedVersion} bin directory`
     )
   }
   const bin = path.resolve(env.LLVM_BIN_DIR)
@@ -79,16 +84,18 @@ function configureLto(target, env, cargoArgs, hostVersion) {
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   const clangVersion = clang.match(/^clang version (\S+)/m)?.[1]
-  if (clangVersion !== '18.1.8') {
-    throw new Error(`Expected Clang 18.1.8, got ${clangVersion || 'unknown'}`)
+  if (clangVersion !== pinnedVersion) {
+    throw new Error(
+      `Expected Clang ${pinnedVersion}, got ${clangVersion || 'unknown'}`
+    )
   }
   const version = env.RUSTC
     ? rustVersion(env.RUSTC)
     : hostVersion || rustVersion('rustc')
   const llvmMajor = version.match(/^LLVM version: (\d+)\./m)?.[1]
-  if (!llvmMajor || Number(llvmMajor) < 18) {
+  if (!llvmMajor || Number(llvmMajor) < Number(pinnedMajor)) {
     throw new Error(
-      `rustc LLVM ${llvmMajor || 'unknown'} cannot read Clang 18 bitcode`
+      `rustc LLVM ${llvmMajor || 'unknown'} cannot read Clang ${pinnedMajor} bitcode`
     )
   }
 
