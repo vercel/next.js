@@ -10,10 +10,18 @@ const marker = opened ? `#next-check-${opened[1]}` : undefined
 /** The id of the check that opened this page, if one did. */
 export const checkId = opened?.[1]
 
-// A check of a path with a fragment carries it after the marker. The page is
-// given the fragment it was asked for before its components read it.
+// The marker is the check's, not the page's: before the page's components
+// read the URL, it is given the fragment it was asked for, which a check
+// carries after the marker, or none.
 if (opened && opened[2] !== undefined) {
   window.location.replace(`#${opened[2]}`)
+} else if (opened) {
+  // No fragment was asked for: the page opens without one, as a visit does.
+  window.history.replaceState(
+    window.history.state,
+    '',
+    window.location.pathname + window.location.search
+  )
 }
 
 /**

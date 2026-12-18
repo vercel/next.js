@@ -27,6 +27,8 @@ import { interopDefault } from '../lib/interop-default'
 import type { FormattedErrorsOutput } from '../server/mcp/tools/utils/format-errors'
 import { parseBundlerArgs } from '../lib/bundler'
 import { getSortedRoutes } from '../shared/lib/router/utils/sorted-routes'
+import { compile } from 'next/dist/compiled/path-to-regexp'
+import { getPathMatch } from '../shared/lib/router/utils/path-match'
 import { printAndExit } from '../server/lib/utils'
 import { bold, green, red, yellow } from '../lib/picocolors'
 
@@ -219,7 +221,8 @@ export async function nextCheck(
       server.state,
       path.dirname(config.lockfile),
       executable === null ? null : chromium,
-      config.basePath
+      config.basePath,
+      config.app
     )
   } finally {
     stop()
@@ -291,7 +294,8 @@ async function checkRoutes(
   /** `null`: not asked for. `undefined`: none found. */
   browser: ReturnType<typeof launchBrowser> | null | undefined,
   /** The app's `basePath`: routes are named without it. */
-  basePath = ''
+  basePath = '',
+  app: AppConfig = { rewrites: [] }
 ): Promise<CheckResult> {
   // A single path can start compiling before get_routes finishes scanning
   // the project. Multiple paths need that list up front for safe batching.
@@ -384,7 +388,8 @@ async function checkRoutes(
   })
   const staticPaths = readStaticPaths(
     path.join(distDir, PRERENDER_MANIFEST),
-    dynamicRoutes
+    dynamicRoutes,
+    app.i18n
   )
 
   // Errors recorded before the check, or by the requests above, are not this
@@ -426,6 +431,10 @@ async function checkRoutes(
             staticPath +
             (route.includes('?') ? route.slice(route.indexOf('?')) : '')
       if (pathname === undefined) {
+        // The Pages Router names its generated paths in another function.
+        const generates = pagesRoutes.has(pattern)
+          ? 'getStaticPaths'
+          : 'generateStaticParams'
         results[index] = {
           route,
           status: null,
@@ -433,8 +442,8 @@ async function checkRoutes(
           // param, so this is said and not counted as the route's error.
           skipped:
             (discovery.get(pattern) ?? 0) >= 500
-              ? `requesting it to find its generateStaticParams paths answered ${discovery.get(pattern)}, so there is no path to check. Pass a path: next check route /blog/hello`
-              : 'no generateStaticParams. Pass a path: next check route /blog/hello',
+              ? `requesting it to find its ${generates} paths answered ${discovery.get(pattern)}, so there is no path to check. Pass a path: next check route /blog/hello`
+              : `no ${generates} paths. Pass a path: next check route /blog/hello`,
           errors: [],
         }
         return
@@ -445,7 +454,13 @@ async function checkRoutes(
       let response = await request(requested, requestId)
       const to = samePage(response?.location, pathname)
       if (to) {
-        requested = (to.pathname.slice(basePath.length) || '/') + to.search
+        // The fragment that was asked for is not part of a redirect: it is
+        // kept for the browser pass.
+        const fragment = pathname.includes('#')
+          ? pathname.slice(pathname.indexOf('#'))
+          : ''
+        requested =
+          (to.pathname.slice(basePath.length) || '/') + to.search + fragment
         // Requested as the server gave it: mapping it back through the
         // base path would ask for the redirecting URL again.
         response = await request(to.pathname + to.search, requestId, true)
@@ -472,15 +487,27 @@ async function checkRoutes(
       }
       // A 404 for a path no route of the app serves is a mistyped path, not a
       // page that rendered. A route that answers 404 itself is its own result.
+      // Only a 404 needs the list: a single path does not wait for it.
+      const allRoutes = response?.status === 404 ? await routeList : []
       if (
         response?.status === 404 &&
         // A route handler's own 404 is its answer, not the not-found page.
         response.document &&
-        !(await routeList).some(
+        !allRoutes.some(
           (appRoute) =>
             appRoute === pathnameOf(pathname) ||
             matchesPattern(appRoute, pathname)
-        )
+        ) &&
+        // A rewrite sent this path to a Pages Router route: the 404 is that
+        // route's own answer. The App Router records the route it rendered,
+        // which is looked at afterwards; the Pages Router records none.
+        !app.rewrites.some((rewrite) => {
+          const sentTo = rewrittenTo(rewrite, pathnameOf(pathname))
+          return (
+            sentTo !== undefined &&
+            pagesRoutes.has(routeServing(sentTo, allRoutes) ?? '')
+          )
+        })
       ) {
         const absent: CheckError = {
           name: 'Error',
@@ -712,8 +739,11 @@ async function checkRoutes(
   const buildErrors = (errors.buildErrors ?? []).map((e) => e.message)
   const configErrors = errors.configErrors ?? []
   // A path given for a dynamic route covers the route's pattern.
+  // A route that was skipped for having no path was not checked.
   const covered = new Set(
-    routes.map((asked) => routeServing(pathnameOf(asked), appRoutes))
+    routes
+      .filter((_, index) => results[index]?.skipped === undefined)
+      .map((asked) => routeServing(pathnameOf(asked), appRoutes))
   )
   const notChecked = appRoutes.filter(
     (route) =>
@@ -765,6 +795,25 @@ async function checkRoutes(
 /** `/dashboard/?tab=1` and `/dashboard` are the same page. */
 const pathnameOf = (asked: string) =>
   asked.split(/[?#]/)[0].replace(/(?<=.)\/$/, '')
+
+/**
+ * The path a rewrite sends a path to, when its `source` matches and it stays
+ * in the app. Its `has` and `missing` are not looked at.
+ */
+function rewrittenTo(
+  rewrite: AppConfig['rewrites'][number],
+  pathname: string
+): string | undefined {
+  try {
+    const params = getPathMatch(rewrite.source)(pathname)
+    if (params === false || !rewrite.destination.startsWith('/')) {
+      return undefined
+    }
+    return compile(pathnameOf(rewrite.destination), { validate: false })(params)
+  } catch {
+    return undefined
+  }
+}
 
 /** Dynamic routes in the order the router tries them. */
 function byPrecedence(routes: string[]): string[] {
@@ -1084,7 +1133,11 @@ function playwrightBrowser(): string | undefined {
  * route. Discovery requests wait for the dev server's manifest update,
  * including when the route generates no paths.
  */
-function readStaticPaths(file: string, routes: string[]): Map<string, string> {
+function readStaticPaths(
+  file: string,
+  routes: string[],
+  i18n?: AppConfig['i18n']
+): Map<string, string> {
   const found = new Map<string, string>()
   if (!routes.length) return found
   try {
@@ -1100,12 +1153,30 @@ function readStaticPaths(file: string, routes: string[]): Map<string, string> {
       (route) =>
         [route, new RegExp(manifest.dynamicRoutes[route].routeRegex)] as const
     )
+    // The Pages Router writes a generated path with its locale first, the
+    // default locale included, and a route's pattern has none.
+    const locale = (p: string) =>
+      i18n?.locales.find((l) => p === `/${l}` || p.startsWith(`/${l}/`))
+    const unlocalized = (p: string) => {
+      const l = locale(p)
+      return l === undefined ? p : p.slice(l.length + 1) || '/'
+    }
     for (const route of routes) {
       if (!manifest.dynamicRoutes[route]) continue
       const pathname = paths.find(
-        (p) => matchers.find(([, matcher]) => matcher.test(p))?.[0] === route
+        (p) =>
+          matchers.find(([, matcher]) => matcher.test(unlocalized(p)))?.[0] ===
+          route
       )
-      if (pathname) found.set(route, pathname)
+      if (pathname) {
+        // The default locale's path is the one without a prefix.
+        found.set(
+          route,
+          locale(pathname) === i18n?.defaultLocale
+            ? unlocalized(pathname)
+            : pathname
+        )
+      }
     }
   } catch {}
   return found
@@ -1118,8 +1189,14 @@ async function listRoutes(devServerUrl: URL): Promise<string[]> {
   }>(devServerUrl, 'get_routes', { includeRouteHandlers: false })
   // Route handlers and API routes are requests with their own inputs: a GET
   // without them says little, so only pages are checked.
+  for (const route of pagesRouter) {
+    if (!appRouter.includes(route)) pagesRoutes.add(route)
+  }
   return [...new Set([...appRouter, ...pagesRouter])].sort()
 }
+
+/** The routes the Pages Router serves, known once the routes are listed. */
+const pagesRoutes = new Set<string>()
 
 /** Calls a tool of the dev server's MCP endpoint and parses its JSON text result. */
 async function callTool<T>(
@@ -1171,6 +1248,15 @@ type ProjectConfig = {
   basePath: string
   /** The config only loads for webpack: the project runs `next dev --webpack`. */
   webpack: boolean
+  app: AppConfig
+}
+
+/** What a check needs to know about how the app routes a path. */
+type AppConfig = {
+  /** Pages Router locales: generated paths carry one as their first segment. */
+  i18n?: { locales: readonly string[]; defaultLocale: string }
+  /** The app's rewrites: a path one sends to a route is a path of the app. */
+  rewrites: { source: string; destination: string }[]
 }
 async function projectConfig(projectDir: string): Promise<ProjectConfig> {
   const load = () =>
@@ -1214,10 +1300,34 @@ async function projectConfig(projectDir: string): Promise<ProjectConfig> {
     delete process.env.TURBOPACK
     paths = (await pathsInNewProcess(projectDir)) ?? paths
   }
+  let rewrites: AppConfig['rewrites'] = []
+  try {
+    const configured = await loaded.rewrites?.()
+    rewrites = (
+      Array.isArray(configured)
+        ? configured
+        : [
+            ...(configured?.beforeFiles ?? []),
+            ...(configured?.afterFiles ?? []),
+            ...(configured?.fallback ?? []),
+          ]
+    ).map(({ source, destination }) => ({ source, destination }))
+  } catch {
+    // A rewrites function that throws is the dev server's to report.
+  }
   return {
     lockfile: path.join(projectDir, paths.distDir, 'lock'),
     basePath: paths.basePath,
     webpack,
+    app: {
+      i18n: loaded.i18n
+        ? {
+            locales: loaded.i18n.locales,
+            defaultLocale: loaded.i18n.defaultLocale,
+          }
+        : undefined,
+      rewrites,
+    },
   }
 }
 
