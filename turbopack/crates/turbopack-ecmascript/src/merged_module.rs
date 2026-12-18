@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use turbo_tasks::{ResolvedVc, Vc};
+use turbo_tasks::{FxIndexSet, ResolvedVc, TryJoinIterExt, Vc};
 use turbopack_core::{
     chunk::{
         AsyncModuleInfo, ChunkableModule, ChunkingContext, MergeableModuleExposure,
@@ -8,6 +8,7 @@ use turbopack_core::{
     ident::AssetIdent,
     module::{Module, ModuleSideEffects},
     module_graph::ModuleGraph,
+    output::{OutputAssets, OutputAssetsReferences, OutputAssetsWithReferenced},
     reference::ModuleReferences,
 };
 
@@ -140,5 +141,63 @@ impl EcmascriptChunkPlaceable for MergedEcmascriptModule {
             chunking_context,
             async_module_options,
         ))
+    }
+
+    #[turbo_tasks::function]
+    async fn chunk_item_output_assets(
+        &self,
+        chunking_context: Vc<Box<dyn ChunkingContext>>,
+        module_graph: Vc<ModuleGraph>,
+    ) -> Result<Vc<OutputAssetsWithReferenced>> {
+        let outputs = self
+            .modules
+            .iter()
+            .map(async |(module, _)| {
+                let module = ResolvedVc::try_sidecast::<Box<dyn EcmascriptChunkPlaceable>>(*module)
+                    .context("expected EcmascriptChunkPlaceable")?;
+                let out = module
+                    .chunk_item_output_assets(chunking_context, module_graph)
+                    .await?;
+                Ok((
+                    out.assets.await?,
+                    out.referenced_assets.await?,
+                    out.references.await?,
+                ))
+            })
+            .try_join()
+            .await?;
+        let assets: FxIndexSet<_> = outputs
+            .iter()
+            .flat_map(|(a, _, _)| a.iter().copied())
+            .collect();
+        let referenced_assets: FxIndexSet<_> = outputs
+            .iter()
+            .flat_map(|(_, r, _)| r.iter().copied())
+            .collect();
+        let references: FxIndexSet<_> = outputs
+            .iter()
+            .flat_map(|(_, _, refs)| refs.iter().copied())
+            .collect();
+        if assets.is_empty() && referenced_assets.is_empty() && references.is_empty() {
+            return Ok(OutputAssetsWithReferenced::empty());
+        }
+        Ok(OutputAssetsWithReferenced {
+            assets: if assets.is_empty() {
+                OutputAssets::empty_resolved()
+            } else {
+                ResolvedVc::cell(assets.into_iter().collect())
+            },
+            referenced_assets: if referenced_assets.is_empty() {
+                OutputAssets::empty_resolved()
+            } else {
+                ResolvedVc::cell(referenced_assets.into_iter().collect())
+            },
+            references: if references.is_empty() {
+                OutputAssetsReferences::empty_resolved()
+            } else {
+                ResolvedVc::cell(references.into_iter().collect())
+            },
+        }
+        .cell())
     }
 }

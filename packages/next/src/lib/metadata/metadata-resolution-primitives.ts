@@ -21,7 +21,7 @@ import type { StaticMetadata } from './types/icons'
 import type { Params } from '../../server/request/params'
 import type { SearchParams } from '../../server/request/search-params'
 
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import 'server-only'
 
 import {
@@ -661,7 +661,6 @@ function inheritFromMetadata(
   }
 }
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
 const commonOgKeys = ['title', 'description', 'images'] as const
 export function postProcessMetadata(
   metadata: ResolvedMetadata,

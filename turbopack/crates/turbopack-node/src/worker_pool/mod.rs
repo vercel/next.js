@@ -18,10 +18,12 @@ use crate::{
     AssetsForSourceMapping,
     backend::{CreatePoolFuture, CreatePoolOptions, NodeBackend, NodePoolOptions},
     evaluate::{EvaluateOperation, EvaluatePool, Operation},
+    ids::TaskId,
     worker_permits::{IdleWorker, OperationPermits, WorkerPermits},
     worker_pool::{
         operation::{
-            TaskChannels, WorkerOperation, WorkerOptions, terminate_pool_worker, terminate_worker,
+            TaskChannels, WorkerOperation, WorkerOptions, is_worker_alive, terminate_pool_worker,
+            terminate_worker,
         },
         worker_thread::create_worker,
     },
@@ -70,8 +72,12 @@ impl WorkerThreadPool {
         let cwd: RcStr = cwd.to_string_lossy().into();
         let filename: RcStr = entrypoint.to_string_lossy().into();
         let worker_options = Arc::new(WorkerOptions { cwd, filename });
-        let state =
-            PoolStateOwner::new(worker_options.clone(), terminate_pool_worker, pool_options);
+        let state = PoolStateOwner::new(
+            worker_options.clone(),
+            terminate_pool_worker,
+            is_worker_alive,
+            pool_options,
+        );
         let concurrency = if debug { 1 } else { concurrency };
         let permits = WorkerPermits::new(state.stats.clone(), concurrency);
         EvaluatePool::new(
@@ -163,9 +169,9 @@ impl EvaluateOperation for WorkerThreadPool {
             let _guard = duration_span!("Node.js operation", blocking = true);
             let worker_options = self.worker_options.clone();
 
-            let task_id = OPERATION_TASK_ID.fetch_add(1, Ordering::Release);
+            let task_id = TaskId(OPERATION_TASK_ID.fetch_add(1, Ordering::Release));
 
-            if task_id == 0 {
+            if task_id.0 == 0 {
                 panic!("Node.js operation task id overflow")
             }
 
@@ -176,7 +182,14 @@ impl EvaluateOperation for WorkerThreadPool {
             let worker_options_for_drop = worker_options.clone();
 
             // Pre-allocate channels for this task to avoid HashMap lookups during communication
-            let channels = TaskChannels::new(task_id, worker_id);
+            let channels = match TaskChannels::new(task_id, worker_id) {
+                Ok(channels) => channels,
+                Err(err) => {
+                    // The worker is gone, so it's neither reused nor terminated.
+                    self.state.stats.lock().remove_worker();
+                    return Err(err);
+                }
+            };
 
             WorkerOperation {
                 worker_options,

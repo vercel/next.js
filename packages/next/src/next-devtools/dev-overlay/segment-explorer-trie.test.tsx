@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 /* eslint-disable @next/internal/typechecked-require -- Not a prod file */
-/* eslint-disable import/no-extraneous-dependencies -- Not a prod file */
+/* oxlint-disable import-js/no-extraneous-dependencies -- Not a prod file */
 
 import type { SegmentNodeState } from '../userspace/app/segment-explorer-node'
 import type * as SegmentExplorer from './segment-explorer-trie'

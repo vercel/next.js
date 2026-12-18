@@ -11,11 +11,12 @@ declare module 'private-next-rsc-action-encryption' {
 }
 
 declare module 'private-next-rsc-server-reference' {
+  // Generated cache wrappers forward `arguments` without declaring parameters.
   export function registerServerReference<T extends (...args: any[]) => any>(
     reference: T,
     id: string,
     exportName: string | null
-  ): T
+  ): Parameters<T> extends [] ? (...args: unknown[]) => ReturnType<T> : T
 }
 
 declare module 'private-next-rsc-action-client-wrapper' {

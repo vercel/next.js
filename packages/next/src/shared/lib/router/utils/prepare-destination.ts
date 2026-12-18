@@ -45,17 +45,41 @@ function unescapeSegments(str: string) {
   return str.replace(/__ESC_COLON_/gi, ':')
 }
 
+/**
+ * How `matchHas` evaluates a condition on a query key that is repeated in the
+ * request (`?a=1&a=2`, parsed as `a: ['1', '2']`).
+ *
+ * - `'last-value'`: only the last value is tested. Headers, redirects and
+ *   rewrites use this, and their destinations interpolate the capture of that
+ *   value.
+ * - `'every-value'`: a `has` condition matches when any value matches, and a
+ *   `missing` condition counts as present only when every value matches. The
+ *   Proxy matcher uses this because a route handler may read the first, the
+ *   last or all values of a repeated key: the Proxy has to run whenever any
+ *   value would require it, and may only be skipped when every value allows
+ *   it. Otherwise appending a benign duplicate, as in
+ *   `?resource=private&resource=public`, would skip a Proxy that guards
+ *   `resource=private`. Each value is tested like the value of a key that
+ *   occurs once, so an empty value never matches.
+ *
+ * `@next/routing` has the same two modes, except that its single-value mode
+ * tests the first value (`URLSearchParams.get`), a pre-existing difference
+ * between the two routers.
+ */
+export type RepeatedValueMode = 'last-value' | 'every-value'
+
 export function matchHas(
   req:
     | Pick<BaseNextRequest, 'headers' | 'cookies'>
     | Pick<IncomingMessage, 'headers'>,
   query: Params,
   has: RouteHas[] = [],
-  missing: RouteHas[] = []
+  missing: RouteHas[] = [],
+  repeatedValues: RepeatedValueMode = 'last-value'
 ): false | Params {
   const params: Params = {}
 
-  const hasMatch = (hasItem: RouteHas) => {
+  const hasMatch = (hasItem: RouteHas, isMissing: boolean) => {
     let value
     let key = hasItem.key
 
@@ -77,6 +101,18 @@ export function matchHas(
       }
       case 'query': {
         value = query[key!]
+        if (repeatedValues === 'every-value' && Array.isArray(value)) {
+          // Each value of a repeated key is tested like the value of a key
+          // that occurs once: it has to be non-empty and match the pattern,
+          // if any. `has` needs one such value. `missing` finds the key only
+          // when every value is one, because a handler may read any of them.
+          const pattern = hasItem.value
+            ? new RegExp(`^${hasItem.value}$`)
+            : undefined
+          const passes = (v: string) =>
+            v !== '' && (pattern === undefined || pattern.test(v))
+          return isMissing ? value.every(passes) : value.some(passes)
+        }
         break
       }
       case 'host': {
@@ -117,8 +153,8 @@ export function matchHas(
   }
 
   const allMatch =
-    has.every((item) => hasMatch(item)) &&
-    !missing.some((item) => hasMatch(item))
+    has.every((item) => hasMatch(item, false)) &&
+    !missing.some((item) => hasMatch(item, true))
 
   if (allMatch) {
     return params

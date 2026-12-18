@@ -425,9 +425,8 @@ export class Worker {
     }
 
     for (const method of exposedMethods) {
-      if (method.startsWith('_'))
-        continue
-        // Exposed methods are added dynamically, one per entry.
+      if (method.startsWith('_')) continue
+      // Exposed methods are added dynamically, one per entry.
       ;(this as Worker & Record<string, unknown>)[method] = (
         ...args: any[]
       ) => {
