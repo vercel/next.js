@@ -9,9 +9,10 @@ describe('agent build reminder', () => {
   })
 
   it('tells an agent that a build is not needed to test each change', async () => {
-    // The test run itself is CI: `CI=false` is how ci-info is told it is not.
+    // The test run itself is CI: this build is given an environment that is
+    // not.
     const { cliOutput } = await next.build({
-      env: { AI_AGENT: 'test', CI: 'false' },
+      env: { AI_AGENT: 'test', CI: '', GITHUB_ACTIONS: '' },
     })
     expect(cliOutput).toContain(
       'A build is not needed to test each change: next check route <path>'
