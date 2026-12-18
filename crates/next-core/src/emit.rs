@@ -166,9 +166,12 @@ async fn assets_diff(
     let content2 = asset2.content().await?;
 
     let detail = match (&*content1, &*content2) {
-        (AssetContent::File(content1), AssetContent::File(content2)) => {
-            let content1 = content1.await?;
-            let content2 = content2.await?;
+        (
+            AssetContent::File(_) | AssetContent::Composed(_),
+            AssetContent::File(_) | AssetContent::Composed(_),
+        ) => {
+            let content1 = asset1.content().file_content().await?;
+            let content2 = asset2.content().file_content().await?;
 
             match (&*content1, &*content2) {
                 (FileContent::NotFound, FileContent::NotFound) => None,

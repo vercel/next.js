@@ -404,27 +404,30 @@ pub async fn parse_css(
         let ident_str = &*source.ident().to_string().await?;
         Ok(match &*content.await? {
             AssetContent::Redirect(..) => ParseCssResult::Unparsable.cell(),
-            AssetContent::File(file_content) => match &*file_content.await? {
-                FileContent::NotFound => ParseCssResult::NotFound.cell(),
-                FileContent::Content(file) => match file.content().to_str() {
-                    Err(_err) => ParseCssResult::Unparsable.cell(),
-                    Ok(string) => {
-                        process_content(
-                            *file_content,
-                            string.into_owned(),
-                            ident_str,
-                            source,
-                            origin,
-                            import_context,
-                            ty,
-                            environment,
-                            feature_flags,
-                            module_css_debuggable_idents,
-                        )
-                        .await?
-                    }
-                },
-            },
+            AssetContent::File(_) | AssetContent::Composed(_) => {
+                let file_content = content.file_content().to_resolved().await?;
+                match &*file_content.await? {
+                    FileContent::NotFound => ParseCssResult::NotFound.cell(),
+                    FileContent::Content(file) => match file.content().to_str() {
+                        Err(_err) => ParseCssResult::Unparsable.cell(),
+                        Ok(string) => {
+                            process_content(
+                                file_content,
+                                string.into_owned(),
+                                ident_str,
+                                source,
+                                origin,
+                                import_context,
+                                ty,
+                                environment,
+                                feature_flags,
+                                module_css_debuggable_idents,
+                            )
+                            .await?
+                        }
+                    },
+                }
+            }
         })
     }
     .instrument(span)
