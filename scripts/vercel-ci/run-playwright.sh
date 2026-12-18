@@ -65,8 +65,8 @@ exec "$DOCKER_BIN" "${DOCKER_SUBCMD[@]}" \
           fi
           TARGET_VER="$(curl -fsSL https://nodejs.org/dist/index.json | jq -r "[.[] | select(.version | startswith(\"v${TARGET_VER}.\"))][0].version" | sed "s/^v//")"
         fi
-        curl -fsSL "https://nodejs.org/dist/v${TARGET_VER}/node-v${TARGET_VER}-linux-${NODE_ARCH}.tar.xz" \
-          | tar -xJ -C /usr/local --strip-components=1
+        curl -fsSL "https://nodejs.org/dist/v${TARGET_VER}/node-v${TARGET_VER}-linux-${NODE_ARCH}.tar.gz" \
+          | tar -xz -C /usr/local --strip-components=1
         ;;
     esac
 
