@@ -205,7 +205,8 @@ impl NextSegmentConfig {
             rsc,
             dynamic,
             dynamic_params,
-            revalidate,
+            // Sibling intervals may differ. The JavaScript loader-tree consumers use the shortest.
+            revalidate: _,
             max_duration,
             fetch_cache,
             runtime,
@@ -230,7 +231,6 @@ impl NextSegmentConfig {
             &parallel_config.dynamic_params,
             "dynamicParams",
         )?;
-        merge_parallel(revalidate, &parallel_config.revalidate, "revalidate")?;
         merge_parallel(max_duration, &parallel_config.max_duration, "maxDuration")?;
         merge_parallel(fetch_cache, &parallel_config.fetch_cache, "fetchCache")?;
         merge_parallel(runtime, &parallel_config.runtime, "runtime")?;
