@@ -45,8 +45,12 @@ export class FileLogger {
     // Cache Components patches `Date.now()` to report sync IO, and this logger
     // runs inside the patched server `console`, which can fire during a render.
     // `performance.timeOrigin + performance.now()` is an absolute epoch time
-    // that is safe to read there.
-    return new Date(performance.timeOrigin + performance.now()).toISOString()
+    // that is safe to read there. Guard `timeOrigin` in case fake timers
+    // replace global `performance` without preserving it.
+    const timeOrigin = Number.isFinite(performance.timeOrigin)
+      ? performance.timeOrigin
+      : 0
+    return new Date(timeOrigin + performance.now()).toISOString()
   }
 
   private formatLogEntry(entry: LogEntry): string {
