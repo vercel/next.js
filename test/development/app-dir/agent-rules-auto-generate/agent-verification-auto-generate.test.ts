@@ -29,12 +29,9 @@ describe('agent-verification auto-generate on next dev (enabled)', () => {
     expect(content).toContain(
       'To verify a change, run `next check route` with the paths it affects, such as `next check route /dashboard /settings`.'
     )
-    // What is tested on the dev server, and what `next start` is for.
+    // When to build, and what `next start` is for, in the same sentence.
     expect(content).toContain(
-      'It checks them on the dev server, where layout and interactions are tested too, in a browser.'
-    )
-    expect(content).toContain(
-      '`next start` is only needed for what runs only in production, such as link prefetching.'
+      'It checks them on the dev server, so run `next build` once before you finish, not after each change, and `next start` only for production-only behavior.'
     )
     expect(next.cliOutput).toContain(
       'Set `experimental.agentVerification: false` in next.config to disable.'
