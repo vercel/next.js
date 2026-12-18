@@ -1,4 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
+import execa from 'execa'
 import fs from 'fs'
 import path from 'path'
 import {
@@ -44,9 +45,7 @@ describe('agent-feedback auto-generate on next dev (enabled)', () => {
     expect(content).toContain(
       'Retain qualifying friction even if it is later fixed or worked around; record the final outcome during the reporting pass.'
     )
-    expect(content).toContain(
-      'npx --no-install next internal agent-feedback-instructions'
-    )
+    expect(content).toContain('next internal agent-feedback-instructions`')
     expect(content).not.toContain('node node_modules/next/dist/bin/next')
     expect(content).toContain('without piping or truncating its output')
     expect(content).toContain(
@@ -57,6 +56,31 @@ describe('agent-feedback auto-generate on next dev (enabled)', () => {
       'if it still returns no output, continue normally'
     )
     expect(content).not.toContain('"schemaVersion":3')
+  })
+
+  it('runs the generated command when Next.js is installed above the app', async () => {
+    const content = fs.readFileSync(
+      path.join(next.testDir, 'AGENTS.md'),
+      'utf-8'
+    )
+    const command = content.match(/run `(node [^`\n]+)` once/)?.[1]
+    expect(command).toBeDefined()
+
+    const workspaceDir = fs.mkdtempSync(path.join(next.testDir, 'workspace-'))
+    try {
+      fs.writeFileSync(
+        path.join(workspaceDir, 'package.json'),
+        JSON.stringify({ type: 'module', dependencies: { next: '*' } })
+      )
+      const { stdout } = await execa(`${command} --dry-run`, {
+        cwd: workspaceDir,
+        env: { NEXT_PRIVATE_SKIP_CANARY_CHECK: '1' },
+        shell: true,
+      })
+      expect(stdout).toContain('# Dry run')
+    } finally {
+      fs.rmSync(workspaceDir, { recursive: true, force: true })
+    }
   })
 
   it('is idempotent across dev server restarts', async () => {

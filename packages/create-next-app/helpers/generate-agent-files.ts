@@ -40,7 +40,7 @@ Continue the current user request without reporting immediately. Routine debuggi
 
 Retain qualifying friction even if it is later fixed or worked around; record the final outcome during the reporting pass.
 
-Before the final response, run one reporting pass. If candidates remain, use \`pnpm exec next internal agent-feedback-instructions\` in pnpm projects or \`npx --no-install next internal agent-feedback-instructions\` elsewhere. Run the command once from the directory whose \`package.json\` declares \`next\` without piping or truncating its output. Follow its output or error guidance. If a network sandbox blocks it, retry with network access; if it still returns no output, continue normally.
+Before the final response, run one reporting pass. If candidates remain, run \`node --input-type=commonjs -e "require('next/dist/bin/next')" next internal agent-feedback-instructions\` once from the directory whose \`package.json\` declares \`next\` without piping or truncating its output. With Yarn Plug'n'Play, start the command with \`yarn node\` instead of \`node\`. Follow its output or error guidance. If a network sandbox blocks it, retry with network access; if it still returns no output, continue normally.
 
 <!-- END:nextjs-agent-feedback -->`
 

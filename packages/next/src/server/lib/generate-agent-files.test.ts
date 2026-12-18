@@ -142,7 +142,7 @@ describe('agent feedback block wording', () => {
     fs.rmSync(dir, { recursive: true, force: true })
   })
 
-  it('updates existing feedback instructions with the pnpm command', () => {
+  it('updates feedback instructions that invoke Next.js through npx', () => {
     const filePath = path.join(dir, 'AGENTS.md')
     fs.writeFileSync(
       filePath,
@@ -154,9 +154,8 @@ describe('agent feedback block wording', () => {
 
     const content = fs.readFileSync(filePath, 'utf-8')
     expect(content).toMatch(/^# Team rules\n\n/)
-    expect(content).toContain(
-      'use `pnpm exec next internal agent-feedback-instructions` in pnpm projects or `npx --no-install next internal agent-feedback-instructions` elsewhere.'
-    )
+    expect(content).toContain("require('next/dist/bin/next')")
+    expect(content).not.toContain('npx --no-install')
     expect(hasCurrentAgentFeedback(dir)).toBe(true)
   })
 
