@@ -215,7 +215,7 @@ pub async fn server_emitted_files_location(
 }
 
 #[turbo_tasks::function]
-fn loader_runner_package_mapping() -> Result<Vc<ImportMapping>> {
+pub(crate) fn loader_runner_package_mapping() -> Result<Vc<ImportMapping>> {
     Ok(ImportMapping::Alternatives(vec![
         ImportMapping::External(
             Some(rcstr!("next/dist/compiled/loader-runner")),
@@ -228,7 +228,7 @@ fn loader_runner_package_mapping() -> Result<Vc<ImportMapping>> {
 }
 
 #[turbo_tasks::function]
-fn schema_utils_package_mapping() -> Vc<ImportMapping> {
+pub(crate) fn schema_utils_package_mapping() -> Vc<ImportMapping> {
     ImportMapping::External(
         Some(rcstr!("next/dist/compiled/schema-utils3")),
         ExternalType::CommonJs,

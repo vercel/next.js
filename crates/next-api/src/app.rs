@@ -28,6 +28,7 @@ use next_core::{
         NextEcmascriptClientReferenceTransition, ServerEntries, find_server_entries,
     },
     next_config::NextConfig,
+    next_context_transition::get_context_transitions,
     next_dynamic::NextDynamicTransition,
     next_edge::route_regex::get_named_middleware_regex,
     next_manifests::{
@@ -124,6 +125,56 @@ pub struct AppProject {
 pub struct OptionAppProject(Option<ResolvedVc<AppProject>>);
 
 pub static CLIENT_TRANSITION_NAME: RcStr = rcstr!("next-ecmascript-client-reference");
+
+/// Extend a built-in `named_transitions` map with the derived transitions configured via
+/// `experimental.turbopackContexts`. Each user context inherits from one of the built-in
+/// transitions already in the map.
+async fn extend_with_context_transitions(
+    project: Vc<Project>,
+    named_transitions: &mut FxHashMap<RcStr, ResolvedVc<Box<dyn Transition>>>,
+) -> Result<()> {
+    let project_path = project.project_path().owned().await?;
+    let derived = get_context_transitions(
+        project.next_config(),
+        &project_path,
+        named_transitions,
+        *project.next_mode().await?,
+    )
+    .await?;
+    named_transitions.extend(derived);
+    Ok(())
+}
+
+// Delay resolving the route context so it can refer back to this transition.
+#[turbo_tasks::value]
+struct RouteTransition {
+    app_project: ResolvedVc<AppProject>,
+    runtime: NextRuntime,
+}
+#[turbo_tasks::value_impl]
+impl RouteTransition {
+    #[turbo_tasks::function]
+    pub fn new(app_project: ResolvedVc<AppProject>, runtime: NextRuntime) -> Vc<RouteTransition> {
+        RouteTransition {
+            app_project,
+            runtime,
+        }
+        .cell()
+    }
+}
+#[turbo_tasks::value_impl]
+impl Transition for RouteTransition {
+    #[turbo_tasks::function]
+    fn process_context(
+        &self,
+        _module_asset_context: Vc<ModuleAssetContext>,
+    ) -> Vc<ModuleAssetContext> {
+        match self.runtime {
+            NextRuntime::NodeJs => self.app_project.route_module_context(),
+            NextRuntime::Edge => self.app_project.edge_route_module_context(),
+        }
+    }
+}
 
 #[turbo_tasks::value_impl]
 impl AppProject {
@@ -397,40 +448,56 @@ impl AppProject {
         ssr_transition: Vc<Box<dyn Transition>>,
         shared_transition: Vc<Box<dyn Transition>>,
     ) -> Result<Vc<TransitionOptions>> {
+        let mut named_transitions = [
+            (
+                CLIENT_TRANSITION_NAME.clone(),
+                ecmascript_client_reference_transition.to_resolved().await?,
+            ),
+            (
+                rcstr!("next-dynamic"),
+                ResolvedVc::upcast(NextDynamicTransition::new_marker().to_resolved().await?),
+            ),
+            (
+                rcstr!("next-dynamic-client"),
+                ResolvedVc::upcast(
+                    NextDynamicTransition::new_client(Vc::upcast(self.client_transition()))
+                        .to_resolved()
+                        .await?,
+                ),
+            ),
+            (rcstr!("next-ssr"), ssr_transition.to_resolved().await?),
+            (
+                rcstr!("next-shared"),
+                shared_transition.to_resolved().await?,
+            ),
+            (
+                rcstr!("next-server-utility"),
+                ResolvedVc::upcast(NextServerUtilityTransition::new().to_resolved().await?),
+            ),
+            (
+                rcstr!("next-server-component"),
+                ResolvedVc::upcast(NextServerComponentTransition::new().to_resolved().await?),
+            ),
+            (
+                rcstr!("next-app-route"),
+                self.route_transition(NextRuntime::NodeJs)
+                    .to_resolved()
+                    .await?,
+            ),
+            (
+                rcstr!("next-app-edge-route"),
+                self.route_transition(NextRuntime::Edge)
+                    .to_resolved()
+                    .await?,
+            ),
+        ]
+        .into_iter()
+        .collect();
+
+        extend_with_context_transitions(self.project(), &mut named_transitions).await?;
+
         Ok(TransitionOptions {
-            named_transitions: [
-                (
-                    CLIENT_TRANSITION_NAME.clone(),
-                    ecmascript_client_reference_transition.to_resolved().await?,
-                ),
-                (
-                    rcstr!("next-dynamic"),
-                    ResolvedVc::upcast(NextDynamicTransition::new_marker().to_resolved().await?),
-                ),
-                (
-                    rcstr!("next-dynamic-client"),
-                    ResolvedVc::upcast(
-                        NextDynamicTransition::new_client(Vc::upcast(self.client_transition()))
-                            .to_resolved()
-                            .await?,
-                    ),
-                ),
-                (rcstr!("next-ssr"), ssr_transition.to_resolved().await?),
-                (
-                    rcstr!("next-shared"),
-                    shared_transition.to_resolved().await?,
-                ),
-                (
-                    rcstr!("next-server-utility"),
-                    ResolvedVc::upcast(NextServerUtilityTransition::new().to_resolved().await?),
-                ),
-                (
-                    rcstr!("next-server-component"),
-                    ResolvedVc::upcast(NextServerComponentTransition::new().to_resolved().await?),
-                ),
-            ]
-            .into_iter()
-            .collect(),
+            named_transitions,
             transition_rules: vec![
                 // Mark as client reference (and exclude from RSC chunking) the edge from the
                 // CSS Module to the actual CSS
@@ -500,7 +567,19 @@ impl AppProject {
 
     #[turbo_tasks::function]
     pub(crate) async fn route_module_context(self: Vc<Self>) -> Result<Vc<ModuleAssetContext>> {
-        let transitions = [
+        let mut transitions = [
+            (
+                rcstr!("next-app-route"),
+                self.route_transition(NextRuntime::NodeJs)
+                    .to_resolved()
+                    .await?,
+            ),
+            (
+                rcstr!("next-app-edge-route"),
+                self.route_transition(NextRuntime::Edge)
+                    .to_resolved()
+                    .await?,
+            ),
             (
                 CLIENT_TRANSITION_NAME.clone(),
                 self.ecmascript_client_reference_transition()
@@ -535,6 +614,8 @@ impl AppProject {
         .into_iter()
         .collect();
 
+        extend_with_context_transitions(self.project(), &mut transitions).await?;
+
         Ok(ModuleAssetContext::new(
             TransitionOptions {
                 // TODO use get_rsc_transitions as well?
@@ -551,7 +632,19 @@ impl AppProject {
 
     #[turbo_tasks::function]
     async fn edge_route_module_context(self: Vc<Self>) -> Result<Vc<ModuleAssetContext>> {
-        let transitions = [
+        let mut transitions = [
+            (
+                rcstr!("next-app-route"),
+                self.route_transition(NextRuntime::NodeJs)
+                    .to_resolved()
+                    .await?,
+            ),
+            (
+                rcstr!("next-app-edge-route"),
+                self.route_transition(NextRuntime::Edge)
+                    .to_resolved()
+                    .await?,
+            ),
             (
                 CLIENT_TRANSITION_NAME.clone(),
                 self.edge_ecmascript_client_reference_transition()
@@ -585,6 +678,9 @@ impl AppProject {
         ]
         .into_iter()
         .collect();
+
+        extend_with_context_transitions(self.project(), &mut transitions).await?;
+
         Ok(ModuleAssetContext::new(
             TransitionOptions {
                 // TODO use get_rsc_transitions as well?
@@ -602,6 +698,18 @@ impl AppProject {
     #[turbo_tasks::function]
     async fn client_module_context(self: Vc<Self>) -> Result<Vc<ModuleAssetContext>> {
         let transitions = [
+            (
+                rcstr!("next-app-route"),
+                self.route_transition(NextRuntime::NodeJs)
+                    .to_resolved()
+                    .await?,
+            ),
+            (
+                rcstr!("next-app-edge-route"),
+                self.route_transition(NextRuntime::Edge)
+                    .to_resolved()
+                    .await?,
+            ),
             (
                 rcstr!("next-dynamic"),
                 ResolvedVc::upcast(NextDynamicTransition::new_marker().to_resolved().await?),
@@ -696,6 +804,18 @@ impl AppProject {
     async fn ssr_module_context(self: Vc<Self>) -> Result<Vc<ModuleAssetContext>> {
         let transitions = [
             (
+                rcstr!("next-app-route"),
+                self.route_transition(NextRuntime::NodeJs)
+                    .to_resolved()
+                    .await?,
+            ),
+            (
+                rcstr!("next-app-edge-route"),
+                self.route_transition(NextRuntime::Edge)
+                    .to_resolved()
+                    .await?,
+            ),
+            (
                 rcstr!("next-dynamic"),
                 ResolvedVc::upcast(NextDynamicTransition::new_marker().to_resolved().await?),
             ),
@@ -765,8 +885,25 @@ impl AppProject {
     }
 
     #[turbo_tasks::function]
+    fn route_transition(self: Vc<Self>, runtime: NextRuntime) -> Vc<Box<dyn Transition>> {
+        Vc::upcast(RouteTransition::new(self, runtime))
+    }
+
+    #[turbo_tasks::function]
     async fn edge_ssr_module_context(self: Vc<Self>) -> Result<Vc<ModuleAssetContext>> {
         let transitions = [
+            (
+                rcstr!("next-app-route"),
+                self.route_transition(NextRuntime::NodeJs)
+                    .to_resolved()
+                    .await?,
+            ),
+            (
+                rcstr!("next-app-edge-route"),
+                self.route_transition(NextRuntime::Edge)
+                    .to_resolved()
+                    .await?,
+            ),
             (
                 rcstr!("next-dynamic"),
                 ResolvedVc::upcast(NextDynamicTransition::new_marker().to_resolved().await?),
