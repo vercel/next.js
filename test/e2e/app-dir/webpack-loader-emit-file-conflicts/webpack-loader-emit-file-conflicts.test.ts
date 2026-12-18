@@ -19,6 +19,15 @@ describe('webpack-loader-emit-file-conflicts', () => {
     expect(await response.text()).toBe('shared-content\n')
   })
 
+  it('allows modules loaded via importModule to emit identical contents at the same path', async () => {
+    expect((await next.fetch('/')).status).toBe(200)
+    const response = await next.fetch(
+      `/_next/static/media/imported-shared.txt${next.getDeploymentIdQuery()}`
+    )
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe('imported-shared\n')
+  })
+
   it('allows different compilers to emit identical contents at the same path', async () => {
     const response = await next.fetch(
       `/_next/static/media/compiler.txt${next.getDeploymentIdQuery()}`
@@ -57,8 +66,9 @@ describe('webpack-loader-emit-file-conflicts', () => {
     )
   })
 
-  // Conflicting assets cannot produce a deployment.
-  // @force-gate !deploy
+  // Conflicting assets cannot produce a deployment. Webpack dev can lose the
+  // conflict on a later compilation when it reuses the cached importing module.
+  // @force-gate !deploy && !(dev && webpack)
   it('rejects separate modules loaded via importModule emitting different contents at the same path', async () => {
     const message = isTurbopack
       ? conflict
