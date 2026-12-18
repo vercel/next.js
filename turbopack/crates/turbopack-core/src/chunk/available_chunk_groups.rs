@@ -74,11 +74,10 @@ pub struct AvailableChunkGroupIndices(Bitset);
 impl AvailableChunkGroups {
     /// The availability of a single chunk group.
     ///
-    /// Keyed by the chunk group's identity rather than its index or [`ChunkGroupKey`]: both change
-    /// when chunk groups are renumbered (a merged key holds its parent's index). A task keyed by a
-    /// stale key would stay active and compute a membership for whatever chunk group that index
-    /// means now, which cascades through every availability chained from it. See
-    /// [`chunk_group_ident_of`] for the lookup.
+    /// Keyed by the chunk group's [`ChunkGroupId`] rather than its index: indices change when chunk
+    /// groups are renumbered. A task keyed by a stale index would stay active and compute a
+    /// membership for whatever chunk group that index means now, which cascades through every
+    /// availability chained from it. See [`ChunkGroupId::new`] for interning a key.
     #[turbo_tasks::function]
     pub fn new(module_graph: ResolvedVc<ModuleGraph>, chunk_group: ChunkGroupId) -> Vc<Self> {
         Self {
