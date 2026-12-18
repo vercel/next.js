@@ -42,7 +42,9 @@ describe('app dir - forbidden with default forbidden boundary', () => {
     await browser.elementByCss('#navigate-forbidden').click()
     await browser.waitForElementByCss('.next-error-h1')
 
-    expect(await browser.elementByCss('h1').text()).toBe('403')
+    expect(await browser.elementByCss('main[role="alert"] h1').text()).toBe(
+      '403'
+    )
     expect(await browser.elementByCss('h2').text()).toBe(
       'This page could not be accessed.'
     )

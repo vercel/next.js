@@ -7,11 +7,15 @@ function AppError() {
   return (
     <html id="__next_error__">
       <head>
+        <meta charSet="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="robots" content="noindex" />
+        <meta name="next-error" content="server-error" />
         <title>500: This page couldn&#x2019;t load</title>
         <style dangerouslySetInnerHTML={{ __html: errorThemeCss }} />
       </head>
       <body>
-        <div style={errorStyles.container}>
+        <main role="alert" style={errorStyles.container}>
           <div style={errorStyles.card}>
             <WarningIcon />
             <h1 style={errorStyles.title}>This page couldn&#x2019;t load</h1>
@@ -24,7 +28,7 @@ function AppError() {
               </button>
             </form>
           </div>
-        </div>
+        </main>
       </body>
     </html>
   )

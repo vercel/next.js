@@ -9,7 +9,8 @@ describe('app dir - not-found - default', () => {
 
   it('should has noindex in the head html', async () => {
     const $ = await next.render$('/does-not-exist')
-    expect(await $('meta[name="robots"]').attr('content')).toBe('noindex')
+    expect($('meta[name="robots"]').attr('content')).toBe('noindex')
+    expect($('main[role="alert"]').length).toBe(1)
   })
 
   if (isNextStart) {
