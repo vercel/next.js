@@ -18,6 +18,11 @@ describe('static worker kill recovery', () => {
     expect(exitCode).toBe(0)
     expect(cliOutput.split(RECOVERY_WARNING)).toHaveLength(2)
 
+    // Both generated paths were prerendered during the build.
+    const { routes } = await next.readJSON('.next/prerender-manifest.json')
+    expect(routes).toHaveProperty(['/a'])
+    expect(routes).toHaveProperty(['/b'])
+
     await next.start({ skipBuild: true })
     try {
       expect((await next.render$('/a'))('p').text()).toBe('slug: a')
@@ -29,9 +34,15 @@ describe('static worker kill recovery', () => {
 
   it('fails the build without staticGenerationAdaptive', async () => {
     await next.deleteFile('worker-killed.txt')
-    await next.patchFile('next.config.ts', 'export default {}')
+    await next.patchFile(
+      'next.config.ts',
+      'export default { experimental: { staticGenerationAdaptive: false } }'
+    )
     const { exitCode, cliOutput } = await next.build()
     expect(exitCode).not.toBe(0)
+    expect(cliOutput).toContain(
+      'Next.js static worker exited with code: null and signal: SIGKILL'
+    )
     expect(cliOutput).not.toContain(RECOVERY_WARNING)
   })
 })

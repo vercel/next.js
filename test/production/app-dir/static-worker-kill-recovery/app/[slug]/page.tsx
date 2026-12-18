@@ -10,9 +10,10 @@ function killWorkerOnce() {
     fs.writeFileSync(path.join(process.cwd(), 'worker-killed.txt'), '', {
       flag: 'wx',
     })
-  } catch {
+  } catch (err) {
     // Already killed once.
-    return
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return
+    throw err
   }
   process.kill(process.pid, 'SIGKILL')
 }
