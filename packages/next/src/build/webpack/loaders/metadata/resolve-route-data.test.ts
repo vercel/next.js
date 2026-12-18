@@ -219,6 +219,26 @@ describe('resolveRouteData', () => {
         "
       `)
     })
+    it('should preserve zero video view counts and ratings', () => {
+      const content = resolveSitemap([
+        {
+          url: 'https://example.com',
+          videos: [
+            {
+              title: 'example',
+              thumbnail_loc: 'https://example.com/image.jpg',
+              description: 'this is the description',
+              content_loc: 'https://example.com/video.mp4',
+              view_count: 0,
+              rating: 0,
+            },
+          ],
+        },
+      ])
+
+      expect(content).toContain('<video:view_count>0</video:view_count>')
+      expect(content).toContain('<video:rating>0</video:rating>')
+    })
     it('should resolve sitemap.xml with videos', () => {
       expect(
         resolveSitemap([
