@@ -1236,6 +1236,14 @@ async fn edits_during_discovery_and_compilation_retry_before_publication() -> Re
                 root.to_str().unwrap(),
             )?;
             session.go_context.go = wrapper.to_string_lossy().into_owned().into();
+            // Edits must also be noticed in files with several hard links, whose ctime also
+            // changes for metadata-only reasons after a build.
+            for (index, file) in ["internal/message/message.go", "go.mod"].iter().enumerate() {
+                std::fs::hard_link(
+                    session.project.join(file),
+                    session.temp.path().join(format!("hard-link-{index}")),
+                )?;
+            }
             let _cancel_on_drop = CancelOnDrop(session.go_context.clone());
             let session = Arc::new(session);
             let consumer = session.clone();
@@ -1699,6 +1707,9 @@ async fn embed_patterns_only_track_entries_they_can_match() -> Result<()> {
     session
         .write(&format!("{directory}/message.txt"), "message-v1")
         .await?;
+    // Like a file installed from a package manager's shared store.
+    let message = session.project.join(directory).join("message.txt");
+    std::fs::hard_link(&message, session.temp.path().join("store-message.txt"))?;
     session
         .write(&format!("{directory}/a.tmpl"), "tmpl-a")
         .await?;
@@ -1783,6 +1794,15 @@ async fn embed_patterns_only_track_entries_they_can_match() -> Result<()> {
             .run_once(async move { result.is_current().await })
     };
     assert!(is_current().await?, "an unchanged build must be current");
+    // Package managers add and remove hard links to files in a shared store. That changes only
+    // the ctime of the linked inode, not its contents.
+    let link = session.temp.path().join("message-link.txt");
+    std::fs::hard_link(&message, &link)?;
+    std::fs::remove_file(&link)?;
+    assert!(
+        is_current().await?,
+        "a metadata-only change must not look like an edit"
+    );
     // Unmatched subtrees are not compiler inputs.
     std::fs::write(
         session
@@ -1802,6 +1822,26 @@ async fn embed_patterns_only_track_entries_they_can_match() -> Result<()> {
     // The directory a wildcard element is matched against remains an input.
     std::fs::write(session.project.join(directory).join("b.tmpl"), "tmpl-b")?;
     assert!(!is_current().await?, "new wildcard matches must be noticed");
+    std::fs::remove_file(session.project.join(directory).join("b.tmpl"))?;
+    assert!(
+        is_current().await?,
+        "removing the new match restores the inputs"
+    );
+    // An edit that keeps the size and mtime is still noticed. Only ctime reveals it, which is
+    // recorded on Unix only.
+    #[cfg(unix)]
+    {
+        let modified = std::fs::metadata(&message)?.modified()?;
+        std::fs::write(&message, "message-v2")?;
+        std::fs::File::options()
+            .write(true)
+            .open(&message)?
+            .set_modified(modified)?;
+        assert!(
+            !is_current().await?,
+            "an edit that keeps the size and mtime must be noticed"
+        );
+    }
     session.stop().await;
     Ok(())
 }

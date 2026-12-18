@@ -1624,8 +1624,15 @@ impl GoBundleResult {
         self.inputs.contains_input(path)
     }
 
+    /// Whether the inputs still match this result. For a successful build, a change of only a
+    /// file's ctime is checked against its contents instead, see
+    /// `Inputs::is_current_after_build`.
     pub async fn is_current(&self) -> Result<bool> {
-        self.inputs.is_current().await
+        if matches!(self.outcome, GoBuildOutcome::Success(_)) {
+            self.inputs.is_current_after_build().await
+        } else {
+            self.inputs.is_current().await
+        }
     }
 
     /// Live publication-boundary check. Invalidate compiler observations before the caller
