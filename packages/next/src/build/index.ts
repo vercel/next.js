@@ -5272,7 +5272,7 @@ export default async function build(
         (await getAgentName()) !== null
       ) {
         console.log(
-          "Still changing code? A build is not needed to test each change: next check route <path> reports a route's errors on next dev, and interactions and console errors can be tested there too. Build once, after the last change.\n"
+          "Still changing code? A build is not needed to test each change: next check route <path> reports a route's errors on next dev, and layout, interactions and console errors are tested there too, in a browser. next start is only needed for what runs only in production, such as link prefetching. Build once, after the last change.\n"
         )
       }
 
