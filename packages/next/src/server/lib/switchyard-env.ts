@@ -7,6 +7,10 @@
 /** `1` makes `next start` run behind switchyard. */
 export const SWITCHYARD_ENV = '__NEXT_EXPERIMENTAL_SWITCHYARD'
 
+export function isSwitchyardEnabled(): boolean {
+  return process.env[SWITCHYARD_ENV] === '1'
+}
+
 /** Path to a switchyard executable; checked before the bundled one. */
 export const SWITCHYARD_BINARY_ENV = '__NEXT_EXPERIMENTAL_SWITCHYARD_BINARY'
 
