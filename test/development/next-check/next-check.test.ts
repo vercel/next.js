@@ -664,6 +664,8 @@ describe('next check', () => {
       /- \/moved {2}307 redirects to \/streaming, not checked/
     )
     expect(result.cliOutput).not.toMatch(/✓ \/moved/)
+    // A redirect is not a page to open in a browser.
+    expect(result.stdout).not.toContain('Layout and interactions')
   })
 
   it('does not report a browser check when no path answered with a page', async () => {

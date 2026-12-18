@@ -21,6 +21,22 @@ describe('config', () => {
     const configModule = await import('next/dist/server/config')
     loadConfig = configModule.default
   })
+  it('Should load the configuration again when the bundler in the environment changed', async () => {
+    const dir = join(__dirname, '_resolvedata', 'bundler-dependent')
+    const before = process.env.TURBOPACK
+    try {
+      process.env.TURBOPACK = 'auto'
+      const turbopack = await loadConfig(PHASE_DEVELOPMENT_SERVER, dir)
+      expect(turbopack.distDir).toBe('.next-turbo')
+      delete process.env.TURBOPACK
+      const webpack = await loadConfig(PHASE_DEVELOPMENT_SERVER, dir)
+      expect(webpack.distDir).toBe('.next-webpack')
+    } finally {
+      if (before === undefined) delete process.env.TURBOPACK
+      else process.env.TURBOPACK = before
+    }
+  })
+
   it('Should get the configuration', async () => {
     const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, pathToConfig)
     // TODO(as-any): pre-existing cast, not yet reviewed

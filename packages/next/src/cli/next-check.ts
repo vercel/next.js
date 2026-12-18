@@ -158,10 +158,10 @@ const BUILD_REMINDER = `While developing, stay on next dev: next check for error
  * `next check route [paths...]`: requests the given paths from the dev server,
  * loads each in a headless browser and reports what was recorded for each.
  * Uses the running dev server of the project, or starts one for the duration
- * of the check. The result ends with what was left out and what to do next:
- * the app's other routes and what a check does not cover. A clean result does
- * not mention building, so it is not read as a cue to build: the one final
- * build is asked for where no route is given and in AGENTS.md.
+ * of the check. A clean result ends with what it did not cover: the app's
+ * other routes, layout and interactions, and what only a build reports, with
+ * when that build is for (finishing up, not after each check). The agent
+ * rules say the same.
  * Requesting every route from a dev server compiles them one by one, so there
  * is no way to ask for all of them: a path is always given, and the build is
  * what covers every route.
@@ -249,6 +249,9 @@ export async function nextCheck(
   }
   process.exit(result.ok ? 0 : 1)
 }
+
+// The results whose path answered with a page: what a browser can open.
+const answeredWithPage = new WeakSet<RouteResult>()
 
 // A path as it can be pasted into a shell: `?`, `[` and `&` are quoted.
 function shellArg(value: string): string {
@@ -466,7 +469,10 @@ async function checkRoutes(
       // A redirect answers without rendering the route: say where it went
       // instead of reporting a page nobody looked at as passed.
       if (response?.location) result.redirect = response.location
-      else if (response?.document) documents.add(result)
+      else if (response?.document) {
+        documents.add(result)
+        answeredWithPage.add(result)
+      }
       // A 404 for a path no route of the app serves is a mistyped path, not a
       // page that rendered. A route that answers 404 itself is its own result.
       if (
@@ -1182,7 +1188,9 @@ async function projectConfig(projectDir: string): Promise<ProjectConfig> {
       let config = loaded
       if (inferred) {
         // The server runs without TURBOPACK set, and a config can read it:
-        // the paths come from the config as that server loads it.
+        // the paths come from the config as that server loads it. A config
+        // file that reads it while the file is evaluated, not in a config
+        // function, is evaluated once per process and keeps its first value.
         delete process.env.TURBOPACK
         config = await load().catch(() => loaded)
       }
@@ -1476,21 +1484,18 @@ function printResult(
   // Whichever browser the agent already has: a built-in one, or browser
   // automation. With a dev server that stays up, the pages are named in full,
   // so there is no port to find.
+  // Only what answered with a page: a redirect or a Route Handler is not
+  // something to look at.
+  const opened = result.routes.filter((r) => answeredWithPage.has(r))
   const pages =
     pagesAt === undefined
       ? []
-      : result.routes
-          .filter(
-            (r) =>
-              r.redirect === undefined &&
-              r.skipped === undefined &&
-              r.status !== null
-          )
-          .slice(0, PAGES_SHOWN)
-          .map((r) => pagesAt + (r.path ?? r.route))
-  left.push(
-    `Layout and interactions. Open ${pages.length > 0 ? pages.join(' ') : 'the pages'} in the browser you already have, built in or browser automation. The dev server prints the errors and warnings of the pages you open.`
-  )
+      : opened.slice(0, PAGES_SHOWN).map((r) => pagesAt + (r.path ?? r.route))
+  if (opened.length > 0) {
+    left.push(
+      `Layout and interactions. Open ${pages.length > 0 ? pages.join(' ') : 'the pages'} in the browser you already have, built in or browser automation. The dev server prints the errors and warnings of the pages you open.`
+    )
+  }
   if (result.routes.some((r) => r.validation !== undefined)) {
     left.push(
       `What a route's prefetch contains: instant() from @next/playwright. ${INSTANT_DOC}`
