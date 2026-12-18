@@ -1,7 +1,7 @@
 import { used as extendsClassDeclaration } from 'lib/extends-class-declaration.js'
 import { t as extendsClassExpression } from 'lib/extends-class-expression.js'
 import { used as alias } from 'lib/alias.js'
-import { hasModuleFactory } from '../../../../__helpers__/module-factories.js'
+import { hasModuleFactory } from '../../../__helpers__/module-factories.js'
 
 const modules = {
   'extends-class-declaration': extendsClassDeclaration,
