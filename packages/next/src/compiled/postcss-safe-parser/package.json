@@ -1,1 +1,1 @@
-{"name":"postcss-safe-parser","main":"safe-parse.js","author":"Andrey Sitnik <andrey@sitnik.ru>","license":"MIT"}
+{"name":"postcss-safe-parser","version":"6.0.0","main":"safe-parse.js","author":"Andrey Sitnik <andrey@sitnik.ru>","license":"MIT"}
