@@ -646,6 +646,44 @@ func TestApplyGoneSkipsWorkersWithoutAToken(t *testing.T) {
 	}
 }
 
+func TestADirectResponseDropsEarlyHintsAsNodeDoes(t *testing.T) {
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Link", "</a.css>; rel=preload")
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header()["Content-Type"] = nil
+		io.WriteString(w, "<html>go</html>")
+	})
+	res := fx.raw(t, "GET /api/echo HTTP/1.1")
+	if !strings.HasPrefix(res, "HTTP/1.1 200 OK\r\n") {
+		t.Fatalf("first status line isn't the final response: %q", res)
+	}
+	// Go's server would guess text/html; Node sends no Content-Type.
+	if strings.Contains(res, "Content-Type") {
+		t.Errorf("Content-Type after an early hint: %q", res)
+	}
+}
+
+func TestACompressedResponseAfterEarlyHintsKeepsItsVary(t *testing.T) {
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Link", "</a.css>; rel=preload")
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Vary", "Origin")
+		io.WriteString(w, strings.Repeat("x", 4096))
+	})
+	res := fx.raw(t, "GET /api/echo HTTP/1.1\r\nAccept-Encoding: gzip")
+	if !strings.HasPrefix(res, "HTTP/1.1 200 OK\r\n") || !strings.Contains(res, "Content-Encoding: gzip\r\n") {
+		t.Fatalf("response %q, want a gzip 200", res)
+	}
+	// Node's compression adds Vary: Accept-Encoding to a compressible
+	// response whether or not there was an early hint; the worker's own Vary
+	// stays too.
+	head, _, _ := strings.Cut(res, "\r\n\r\n")
+	if !strings.Contains(head, "Vary: Accept-Encoding\r\n") || !strings.Contains(head, "Vary: Origin") {
+		t.Errorf("headers %q, want Vary: Accept-Encoding and Origin", head)
+	}
+}
+
 func TestDirectCompressionVary(t *testing.T) {
 	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
