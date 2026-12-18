@@ -51,8 +51,6 @@ ${AGENT_UPGRADE_END_MARKER}`
 
 /**
  * The block points agents at `next internal agent-feedback-instructions`.
- * Node resolves the installed CLI without a package-manager shim. The `next`
- * after the eval string fills the script-name slot in the CLI's argv.
  * That command is not covered by semver, which is acceptable here because
  * `next dev` rewrites this block whenever the installed version changes it,
  * so a project never keeps an instruction that its own `next` can't serve.
@@ -75,7 +73,7 @@ Continue the current user request without reporting immediately. Routine debuggi
 
 Retain qualifying friction even if it is later fixed or worked around; record the final outcome during the reporting pass.
 
-Before the final response, run one reporting pass. If candidates remain, run \`node --input-type=commonjs -e "require('next/dist/bin/next')" next internal agent-feedback-instructions\` once from the directory whose \`package.json\` declares \`next\` without piping or truncating its output. With Yarn Plug'n'Play, start the command with \`yarn node\` instead of \`node\`. Follow its output or error guidance. If a network sandbox blocks it, retry with network access; if it still returns no output, continue normally.
+Before the final response, run one reporting pass. If candidates remain, use the project's package manager to run \`next internal agent-feedback-instructions\` once from the directory whose \`package.json\` declares \`next\`. Use the installed CLI without piping or truncating its output. Follow its output or error guidance. If a network sandbox blocks it, retry with network access; if it still returns no output, continue normally.
 
 ${AGENT_FEEDBACK_END_MARKER}`
 }
