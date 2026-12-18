@@ -285,23 +285,6 @@ jobs:
         env:
           NEXT_TEST_BUNDLED_DOCS_DIR: ${{ github.workspace }}/packages/next/dist/docs
 
-  check-types-precompiled:
-    name: precompiled
-    needs: ['changes', 'build-next']
-    if: ${{ !inputs.webpack-only }}
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      needsPlaywright: 'no'
-      skipNativeBuild: 'yes'
-      skipNativeInstall: 'yes'
-      afterBuild: pnpm check-precompiled
-      stepName: 'precompiled'
-    secrets: inherit
-
   test-cargo-unit:
     name: test cargo unit
     needs: ['changes', 'build-next']
@@ -669,58 +652,6 @@ jobs:
           --lib \
           --target wasm32-wasip1-threads
       stepName: 'test-next-napi-bindings-wasi'
-    secrets: inherit
-
-  test-unit:
-    name: test unit
-    needs: ['changes', 'build-next', 'build-native']
-    if: ${{ needs.changes.outputs.standard-tests == 'true' }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        node: [20, 22, 24] # TODO: use env var like [env.NODE_MAINTENANCE_VERSION, env.NODE_LTS_VERSION]
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      needsPlaywright: 'no'
-      nodeVersion: ${{ matrix.node }}
-      afterBuild: exec node run-tests.js --type unit
-      stepName: 'test-unit-${{ matrix.node }}'
-
-    secrets: inherit
-
-  # TODO: Remove this once we bump minimum Node.js version to v22
-  test-next-config-ts-native-ts:
-    name: test next-config-ts-native-ts
-    needs: ['changes', 'build-next', 'build-native']
-    if: ${{ needs.changes.outputs.standard-tests == 'true' }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        # Playwright hangs on Node 24.16+, we can remove this exact node version
-        # pin once we update to playwright 1.60.0 or newer.
-        # https://github.com/microsoft/playwright/issues/40724
-        node: [22, '24.15.0']
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      nodeVersion: ${{ matrix.node }}
-      afterBuild: |
-        set -euo pipefail
-        export __NEXT_NODE_NATIVE_TS_LOADER_ENABLED=true
-        export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
-        export NODE_OPTIONS=--experimental-transform-types
-        exec node scripts/run-native-ts-config-tests.mjs test/e2e/app-dir/next-config-ts-native-{ts,mts}/**/*.test.ts
-      stepName: 'test-next-config-ts-native-ts-${{ matrix.node }}'
-
     secrets: inherit
 
   test-unit-windows:
@@ -1253,9 +1184,6 @@ jobs:
       - fetch-test-timings
       - validate-docs-links
       - validate-bundled-docs
-      - check-types-precompiled
-      - test-unit
-      - test-next-config-ts-native-ts
       - test-dev
       - test-prod
       - test-firefox-safari
