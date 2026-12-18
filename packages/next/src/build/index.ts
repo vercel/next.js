@@ -3550,11 +3550,15 @@ export default async function build(
           mappedPages[page] &&
           mappedPages[page].startsWith('private-next-pages')
       )
-      usedStaticStatusPages.forEach((page) => {
-        if (!ssgPages.has(page) && !customAppGetInitialProps) {
-          staticPages.add(page)
+      // Compile mode leaves these pages as JavaScript. Only mark them static
+      // when prerendering can produce the HTML consumed by the adapter.
+      if (!isCompileMode) {
+        for (const page of usedStaticStatusPages) {
+          if (!ssgPages.has(page) && !customAppGetInitialProps) {
+            staticPages.add(page)
+          }
         }
-      })
+      }
 
       const hasPages500 = !appDirOnly && usedStaticStatusPages.includes('/500')
       const useDefaultStatic500 =
