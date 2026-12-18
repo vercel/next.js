@@ -458,14 +458,6 @@ impl ReferencedAsset {
 #[turbo_tasks::value(transparent)]
 pub struct EsmAssetReferences(Box<[ResolvedVc<EsmAssetReference>]>);
 
-#[turbo_tasks::value_impl]
-impl EsmAssetReferences {
-    #[turbo_tasks::function]
-    pub fn empty() -> Vc<Self> {
-        Vc::cell(Box::default())
-    }
-}
-
 #[turbo_tasks::value(shared)]
 #[derive(Hash, Debug, ValueToString)]
 #[value_to_string("import {request}")]

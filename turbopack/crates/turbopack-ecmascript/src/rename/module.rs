@@ -28,7 +28,7 @@ use crate::{
     code_gen::CodeGens,
     references::{
         async_module::{AsyncModule, OptionAsyncModule},
-        esm::{EsmExport, EsmExports, base::EsmAssetReferences},
+        esm::{EsmExport, EsmExports},
     },
     side_effect_optimization::reference::EcmascriptModulePartReference,
 };
@@ -207,7 +207,7 @@ impl EcmascriptAnalyzable for EcmascriptModuleRenameModule {
             chunking_context,
             references: self.references().to_resolved().await?,
             part_references: vec![reference],
-            esm_references: EsmAssetReferences::empty().to_resolved().await?,
+            esm_references: None,
             code_generation: CodeGens::empty().to_resolved().await?,
             async_module: ResolvedVc::cell(Some(self.async_module().to_resolved().await?)),
             // The facade module cannot generate source maps, because the inserted references

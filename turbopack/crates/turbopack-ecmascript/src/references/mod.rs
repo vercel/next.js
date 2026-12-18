@@ -198,12 +198,9 @@ impl AnalyzeEcmascriptModuleResult {
         self.esm_local_references.unwrap_or(self.esm_references)
     }
 
-    /// The ESM references that are reexported.
-    pub async fn esm_reexport_references(&self) -> Result<ResolvedVc<EsmAssetReferences>> {
-        Ok(match self.esm_reexport_references {
-            Some(references) => references,
-            None => EsmAssetReferences::empty().to_resolved().await?,
-        })
+    /// The ESM references that are reexported, or `None` when there are none.
+    pub fn esm_reexport_references(&self) -> Option<ResolvedVc<EsmAssetReferences>> {
+        self.esm_reexport_references
     }
 
     pub fn env_var_info(&self) -> Vc<EnvVarInfo> {
