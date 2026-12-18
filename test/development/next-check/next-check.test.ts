@@ -78,8 +78,8 @@ describe('next check', () => {
     expect(result.cliOutput).toContain(
       'Errors found. Fix them and run next check route / /streaming /blocking /throws /blog/[slug] /users/[id] again.'
     )
-    // The next steps follow a clean check.
-    expect(result.cliOutput).not.toContain('Next steps:')
+    // What a check leaves out follows a clean check.
+    expect(result.cliOutput).not.toContain('Not covered by this check:')
   })
 
   it('without a route, says what to pass and when a production build is useful', async () => {
@@ -121,46 +121,34 @@ describe('next check', () => {
     expect(result.cliOutput).toContain(
       'run next check route /streaming /blog/hello again after your next change'
     )
-    // The next steps are numbered, in the order to do them. A path given for a
-    // dynamic route covers its pattern, and only the first routes are named.
-    expect(result.cliOutput).toContain('Next steps:')
+    // What a clean check leaves out, as a list and not as steps. The other
+    // routes are counted, not listed: an app can have thousands.
+    expect(result.cliOutput).toContain('Not covered by this check:')
     expect(result.cliOutput).toContain(
-      '1. Check the other routes your change affects, in one command. Not checked: /, /blocking, /blocking-allowed, /client-error, /console-warning and 3 more. For example: next check route / /blocking'
+      "- Other routes: the app's 8 other routes were not checked. If your change affects any of them, check them the same way, for example next check route / /blocking"
     )
     // Whichever browser the agent has, with the pages of the dev server that
     // is still running named in full.
     expect(result.cliOutput).toContain(
-      `2. Look at layout and interactions in the browser you already have, built in or browser automation: ${next.url}/streaming ${next.url}/blog/hello.`
+      `- Layout and interactions: open the pages in the browser you already have, built in or browser automation: ${next.url}/streaming ${next.url}/blog/hello.`
     )
     expect(result.cliOutput).not.toContain('such as Playwright')
-    expect(result.cliOutput).toContain(
-      '3. To see what "use cache" caches, request a route twice on the dev server'
-    )
+    // Nothing is claimed about caching: it differs by where the app runs.
+    expect(result.cliOutput).not.toContain('use cache')
     // Playwright is named where it is needed: for `instant()`.
     expect(result.cliOutput).toContain(
-      '4. To check what a navigation shows instantly, assert it with instant() from @next/playwright on the dev server.'
+      "- What a route's prefetch contains, the content a navigation shows before the rest loads: instant() from @next/playwright. https://nextjs.org/docs/app/guides/testing/playwright"
     )
-    // The build comes last, once, and is not asked for after each check.
+    // The build is for the end, not for after each check.
     expect(result.cliOutput).toContain(
-      '5. When all your changes are done, run next build once.'
-    )
-    expect(result.cliOutput).toContain(
-      'It is not needed after each change or check.'
+      '- Type errors, and every route prerendered: next build. Run it when you are finishing up, not after each change or check.'
     )
     // agent-browser is named for the case it is for.
     expect(result.cliOutput).toContain(
-      'To find which component rendered something, or the Suspense boundaries of a page: agent-browser, if it is installed.'
+      'To find which component rendered something, or the Suspense boundaries of a page: agent-browser, if it is installed. https://nextjs.org/docs/app/guides/ai-agents/react-introspection'
     )
-    // Each step links the docs page it comes from.
-    for (const page of [
-      'guides/ai-agents',
-      'api-reference/directives/use-cache',
-      'guides/testing/playwright',
-      'api-reference/cli/next#development-or-a-production-build',
-      'guides/ai-agents/react-introspection',
-    ]) {
-      expect(result.cliOutput).toContain(`https://nextjs.org/docs/app/${page}`)
-    }
+    // Two links, where a line names an API or a tool.
+    expect(result.cliOutput.match(/https:\/\/nextjs\.org/g)).toHaveLength(2)
     expect(result.cliOutput).not.toContain('node_modules')
     // Nothing to skip: the browser was not used.
     expect(result.cliOutput).not.toContain('in a headless browser')
@@ -179,8 +167,7 @@ describe('next check', () => {
     expect(result.cliOutput).toContain(
       'Errors found. Fix them and run next check route /streaming /throws again.'
     )
-    expect(result.cliOutput).toContain('Not checked: /, /blocking,')
-    expect(result.cliOutput).not.toContain('Next steps:')
+    expect(result.cliOutput).not.toContain('Not covered by this check:')
   })
 
   it('checks the routes it is given', async () => {

@@ -139,23 +139,20 @@ const BROWSER_TIMEOUT_MS = 20_000
 // then costs the wait once per group, not once per route.
 const MAX_CONCURRENCY = 4
 
-// How many of the routes that were not checked are named.
-const NOT_CHECKED_SHOWN = 5
 // How many of the checked pages are named in full for a browser to open.
 const PAGES_SHOWN = 3
 
-// The docs page each next step comes from.
+// The docs pages a clean result links: only where a line names an API or a
+// tool that needs explaining.
 const DOCS = 'https://nextjs.org/docs/app'
-const BROWSER_DOC = `${DOCS}/guides/ai-agents`
 const REACT_DOC = `${DOCS}/guides/ai-agents/react-introspection`
 const INSTANT_DOC = `${DOCS}/guides/testing/playwright`
-const CACHE_DOC = `${DOCS}/api-reference/directives/use-cache`
 // What works in development and what needs a build.
 const BUILD_DOC = `${DOCS}/api-reference/cli/next#development-or-a-production-build`
 
 // What works on next dev and what only a build shows. The same list, with
 // the reason for each line, is in the CLI docs under next check.
-const BUILD_REMINDER = `While developing, stay on next dev: next check for errors and how a route renders, a browser for interactions and layout, a second request to see what "use cache" caches, instant() for navigations with Cache Components. Run next build once at the end, after the last change, for what only a build shows: the project-wide type check, every route prerendered, and production-only behavior such as link prefetching (next start). A build after each change or check is not needed. See ${BUILD_DOC}`
+const BUILD_REMINDER = `While developing, stay on next dev: next check for errors and how a route renders, a browser for interactions and layout, instant() for navigations with Cache Components. Run next build once at the end, after the last change, for what only a build shows: the project-wide type check, every route prerendered, and production-only behavior such as link prefetching (next start). A build after each change or check is not needed. See ${BUILD_DOC}`
 
 /**
  * `next check route [paths...]`: requests the given paths from the dev server,
@@ -1453,33 +1450,21 @@ function printResult(
       `  This is the code as it is now: run ${command} again after your next change.`
     )
   }
-  // The app's other routes: the ones a change can affect are checked next.
-  const shown = result.notChecked.slice(0, NOT_CHECKED_SHOWN)
-  const more = result.notChecked.length - shown.length
-  const others = `${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}`
-  // A pattern is not a path to request: the example names pages as they are.
-  const example = result.notChecked.filter((r) => !r.includes('[')).slice(0, 2)
-  if (!result.ok) {
-    if (result.notChecked.length > 0) {
-      console.log(
-        `\nNot checked: ${others}.` +
-          ' Check the ones your change can affect, in one command' +
-          (example.length > 0
-            ? `, such as next check route ${example.join(' ')}.`
-            : '.')
-      )
-    }
-    return
-  }
-
-  // What to do after a clean check, in the order to do it.
-  const steps: string[] = []
+  // What a clean check leaves out, and where each of those is looked at. Not
+  // steps to work through: most changes need only some of them.
+  if (!result.ok) return
+  const left: string[] = []
   if (result.notChecked.length > 0) {
-    steps.push(
-      `Check the other routes your change affects, in one command. Not checked: ${others}.` +
+    const count = result.notChecked.length
+    // A pattern is not a path to request: the example names pages as they are.
+    const example = result.notChecked
+      .filter((r) => !r.includes('['))
+      .slice(0, 2)
+    left.push(
+      `Other routes: ${count === 1 ? "the app's other route was" : `the app's ${count} other routes were`} not checked. If your change affects any of them, check them the same way` +
         (example.length > 0
-          ? ` For example: next check route ${example.join(' ')}`
-          : '')
+          ? `, for example next check route ${example.join(' ')}`
+          : '.')
     )
   }
   // Whichever browser the agent already has: a built-in one, or browser
@@ -1497,23 +1482,20 @@ function printResult(
           )
           .slice(0, PAGES_SHOWN)
           .map((r) => pagesAt + (r.path ?? r.route))
-  steps.push(
-    `Look at layout and interactions in the browser you already have, built in or browser automation${pages.length > 0 ? `: ${pages.join(' ')}` : ''}. A check reports errors, not how a page looks or behaves. The dev server prints the errors and warnings of the pages you open. ${BROWSER_DOC}`
+  left.push(
+    `Layout and interactions: open the pages in the browser you already have, built in or browser automation${pages.length > 0 ? `: ${pages.join(' ')}` : ''}. The dev server prints the errors and warnings of the pages you open.`
   )
   if (result.routes.some((r) => r.validation !== undefined)) {
-    steps.push(
-      `To see what "use cache" caches, request a route twice on the dev server: cached data is read once. ${CACHE_DOC}`
-    )
-    steps.push(
-      `To check what a navigation shows instantly, assert it with instant() from @next/playwright on the dev server. ${INSTANT_DOC}`
+    left.push(
+      `What a route's prefetch contains, the content a navigation shows before the rest loads: instant() from @next/playwright. ${INSTANT_DOC}`
     )
   }
-  steps.push(
-    `When all your changes are done, run next build once. It type-checks the project and prerenders every route, which a check does not. It is not needed after each change or check. ${BUILD_DOC}`
+  left.push(
+    'Type errors, and every route prerendered: next build. Run it when you are finishing up, not after each change or check.'
   )
-  console.log('\nNext steps:')
-  for (const [index, step] of steps.entries()) {
-    console.log(`  ${index + 1}. ${step}`)
+  console.log('\nNot covered by this check:')
+  for (const line of left) {
+    console.log(`  - ${line}`)
   }
   // Named so that an agent knows it exists and what it is for. It is not
   // installed with Next.js, and nothing here runs it.
