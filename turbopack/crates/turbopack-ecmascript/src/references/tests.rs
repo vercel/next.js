@@ -215,6 +215,11 @@ fn resolve_file_url_resolves_path_relative_urls() {
         resolve_file_url(base, "glue.cjs").as_deref(),
         Some("/ROOT/pkg/node/glue.cjs")
     );
+    // The directory of the module, e.g. to `path.join()` it.
+    assert_eq!(
+        resolve_file_url(base, ".").as_deref(),
+        Some("/ROOT/pkg/node/")
+    );
     assert_eq!(
         resolve_file_url(base, "./a%20b.cjs").as_deref(),
         Some("/ROOT/pkg/node/a b.cjs")

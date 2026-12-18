@@ -9,7 +9,9 @@ const require = createRequire(import.meta.url)
 const glue = require(
   fileURLToPath(new URL('./wasm/my_wasm.cjs', import.meta.url))
 )
-const other = require(path.join(import.meta.dirname, 'wasm', 'other.cjs'))
+// `import.meta.dirname` requires Node.js 20.11.
+const dirname = fileURLToPath(new URL('.', import.meta.url))
+const other = require(path.join(dirname, 'wasm', 'other.cjs'))
 
 export const sum = glue.add(1, 2)
 export const wasmByteLength = glue.wasmByteLength
