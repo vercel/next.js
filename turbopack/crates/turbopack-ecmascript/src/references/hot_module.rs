@@ -158,7 +158,12 @@ impl ModuleHotReferenceCodeGen {
                 let Some(esm_ref) = esm_ref else {
                     return Ok(None);
                 };
-                let referenced_asset = esm_ref.get_referenced_asset().await?;
+                let export_usage = esm_ref.await?.binding_usage().export;
+                let referenced_asset = esm_ref
+                    .get_referenced_asset()
+                    .await?
+                    .resolve_split_for_export_usage(chunking_context, &export_usage)
+                    .await?;
                 match &referenced_asset {
                     ReferencedAsset::Some(asset) => {
                         let ident = referenced_asset

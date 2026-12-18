@@ -7,7 +7,7 @@ use swc_core::ecma::{
 };
 use turbo_rcstr::RcStr;
 use turbo_tasks::{FxIndexMap, NonLocalValue, ResolvedVc, Vc};
-use turbopack_core::chunk::ChunkingContext;
+use turbopack_core::{chunk::ChunkingContext, reference::ModuleReference};
 
 use crate::{
     ScopeHoistingContext,
@@ -140,7 +140,12 @@ impl EsmBindings {
             {
                 continue;
             }
-            let imported_module = reference.get_referenced_asset().await?;
+            let export_usage = reference.await?.binding_usage().export;
+            let imported_module = reference
+                .get_referenced_asset()
+                .await?
+                .resolve_split_for_export_usage(chunking_context, &export_usage)
+                .await?;
 
             let mut exports_cache: FxHashMap<Option<RcStr>, _> = FxHashMap::default();
             #[derive(Clone)]

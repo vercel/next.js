@@ -269,31 +269,35 @@ impl ReferencedAsset {
         }
     }
 
+    /// Redirects a reference to a split module according to the reference's [`ExportUsage`].
+    ///
+    /// Both import codegen (`EsmAssetReference::code_generation`) and binding/export consumers
+    /// (`EsmBindings`, `EsmExports`, scope-hoisting re-export hops) must resolve split targets
+    /// using the reference's own `ExportUsage` rather than the accessed export name so that
+    /// `export *` / namespace references (`ExportUsage::All` / `Passthrough`) and their consumers
+    /// agree on the `EcmascriptModuleSplitAllFacade` target.
+    pub(crate) async fn resolve_split_for_export_usage(
+        self,
+        chunking_context: Vc<Box<dyn ChunkingContext>>,
+        export_usage: &ExportUsage,
+    ) -> Result<Self> {
+        let lookup = match export_usage {
+            ExportUsage::Named(name) => SplitTargetLookup::Named(name.as_str()),
+            ExportUsage::Evaluation => SplitTargetLookup::Evaluation,
+            ExportUsage::All
+            | ExportUsage::PartialNamespaceObject(_)
+            | ExportUsage::Passthrough { .. } => SplitTargetLookup::All,
+        };
+        self.resolve_split(chunking_context, lookup).await
+    }
+
     pub async fn get_ident(
         &self,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
         export: Option<RcStr>,
         scope_hoisting_context: ScopeHoistingContext<'_>,
     ) -> Result<Option<ReferencedAssetIdent>> {
-        self.get_ident_inner(
-            chunking_context,
-            export,
-            scope_hoisting_context,
-            None,
-            false,
-        )
-        .await
-    }
-
-    /// Same as [`Self::get_ident`], when the caller has already applied [`Self::resolve_split`]
-    /// to `self` (avoiding a duplicate `split_redirects` lookup on the already-redirected part).
-    pub(crate) async fn get_ident_resolved(
-        &self,
-        chunking_context: Vc<Box<dyn ChunkingContext>>,
-        export: Option<RcStr>,
-        scope_hoisting_context: ScopeHoistingContext<'_>,
-    ) -> Result<Option<ReferencedAssetIdent>> {
-        self.get_ident_inner(chunking_context, export, scope_hoisting_context, None, true)
+        self.get_ident_inner(chunking_context, export, scope_hoisting_context, None)
             .await
     }
 
@@ -303,31 +307,8 @@ impl ReferencedAsset {
         export: Option<RcStr>,
         scope_hoisting_context: ScopeHoistingContext<'_>,
         initial: Option<&ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>>,
-        already_split_resolved: bool,
     ) -> Result<Option<ReferencedAssetIdent>> {
-        let redirected = if !already_split_resolved
-            && let ReferencedAsset::Some(asset) = self
-            && let Some(redirects) = *chunking_context.split_redirects().await?
-        {
-            let lookup = match export.as_deref() {
-                Some(name) => SplitTargetLookup::Named(name),
-                None => SplitTargetLookup::All,
-            };
-            match resolve_split_target(redirects, ResolvedVc::upcast(*asset), lookup).await? {
-                SplitModuleTarget::Unchanged => None,
-                SplitModuleTarget::Part(part) => {
-                    let placeable =
-                        ResolvedVc::try_sidecast::<Box<dyn EcmascriptChunkPlaceable>>(part)
-                            .context("split part must implement EcmascriptChunkPlaceable")?;
-                    Some(ReferencedAsset::Some(placeable))
-                }
-                SplitModuleTarget::Empty => Some(ReferencedAsset::None),
-            }
-        } else {
-            None
-        };
-        let resolved = redirected.as_ref().unwrap_or(self);
-        Ok(match resolved {
+        Ok(match self {
             ReferencedAsset::Some(asset) => {
                 if let Some(ctxt) = scope_hoisting_context.get_module_syntax_context(*asset)
                     && let Some(export) = &export
@@ -354,8 +335,12 @@ impl ReferencedAsset {
                                 None
                             };
 
+                            let export_usage =
+                                esm_ref.into_trait_ref().await?.binding_usage().export;
                             let referenced_asset =
                                 ReferencedAsset::from_resolve_result(esm_ref.resolve_reference())
+                                    .await?
+                                    .resolve_split_for_export_usage(chunking_context, &export_usage)
                                     .await?;
 
                             if let Some(&initial) = initial
@@ -382,7 +367,6 @@ impl ReferencedAsset {
                                     imported,
                                     scope_hoisting_context,
                                     Some(asset),
-                                    false,
                                 ))
                                 .await?
                                 {
@@ -950,17 +934,10 @@ impl EsmAssetReference {
         {
             let import_externals = this.import_externals;
             let export_usage = this.binding_usage().export;
-            let lookup = match &export_usage {
-                ExportUsage::Named(name) => SplitTargetLookup::Named(name.as_str()),
-                ExportUsage::Evaluation => SplitTargetLookup::Evaluation,
-                ExportUsage::All
-                | ExportUsage::PartialNamespaceObject(_)
-                | ExportUsage::Passthrough { .. } => SplitTargetLookup::All,
-            };
             let referenced_asset = self
                 .get_referenced_asset()
                 .await?
-                .resolve_split(chunking_context, lookup)
+                .resolve_split_for_export_usage(chunking_context, &export_usage)
                 .await?;
 
             match &referenced_asset {
@@ -1010,7 +987,7 @@ impl EsmAssetReference {
                     } else {
                         'import: {
                             let ident = referenced_asset
-                                .get_ident_resolved(
+                                .get_ident(
                                     chunking_context,
                                     this.export_name
                                         .as_ref()

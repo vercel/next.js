@@ -1049,7 +1049,7 @@ pub(crate) async fn generate_cross_part_bindings(
 
     for (provider, internal_export_name, local_id, is_live) in cross_part_bindings {
         let Some(ident) = ReferencedAsset::Some(*provider)
-            .get_ident_resolved(
+            .get_ident(
                 chunking_context,
                 Some(internal_export_name.clone()),
                 scope_hoisting_context,

@@ -640,12 +640,15 @@ async fn compact_reference_target(
     chunking_context: Vc<Box<dyn ChunkingContext>>,
     scope_hoisting_context: ScopeHoistingContext<'_>,
 ) -> Result<Option<(NamespaceKey, ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>)>> {
-    let export_name = match reference.into_trait_ref().await?.binding_usage().export {
-        ExportUsage::Named(name) => Some(name),
+    let export_usage = reference.into_trait_ref().await?.binding_usage().export;
+    let export_name = match &export_usage {
+        ExportUsage::Named(name) => Some(name.clone()),
         _ => None,
     };
-    let referenced_asset =
-        ReferencedAsset::from_resolve_result(reference.resolve_reference()).await?;
+    let referenced_asset = ReferencedAsset::from_resolve_result(reference.resolve_reference())
+        .await?
+        .resolve_split_for_export_usage(chunking_context, &export_usage)
+        .await?;
     let Some(ReferencedAssetIdent::Module {
         ctxt,
         import_source:
@@ -796,8 +799,11 @@ async fn build_compact_reexports(
             None => None,
         };
 
-        let referenced_asset =
-            ReferencedAsset::from_resolve_result(esm_ref.resolve_reference()).await?;
+        let export_usage = esm_ref.into_trait_ref().await?.binding_usage().export;
+        let referenced_asset = ReferencedAsset::from_resolve_result(esm_ref.resolve_reference())
+            .await?
+            .resolve_split_for_export_usage(chunking_context, &export_usage)
+            .await?;
         let Some(ReferencedAssetIdent::Module {
             ctxt,
             export: Some(imported_key),
@@ -1304,8 +1310,12 @@ impl EsmExports {
                     }
                 }
                 EsmExport::ImportedBinding(esm_ref, name, mutable) => {
+                    let export_usage = esm_ref.into_trait_ref().await?.binding_usage().export;
                     let referenced_asset =
-                        ReferencedAsset::from_resolve_result(esm_ref.resolve_reference()).await?;
+                        ReferencedAsset::from_resolve_result(esm_ref.resolve_reference())
+                            .await?
+                            .resolve_split_for_export_usage(chunking_context, &export_usage)
+                            .await?;
                     referenced_asset
                         .get_ident(chunking_context, Some(name.clone()), scope_hoisting_context)
                         .await?
@@ -1371,8 +1381,12 @@ impl EsmExports {
                         }).unwrap_or(ExportBinding::None)
                 }
                 EsmExport::ImportedNamespace(esm_ref) => {
+                    let export_usage = esm_ref.into_trait_ref().await?.binding_usage().export;
                     let referenced_asset =
-                        ReferencedAsset::from_resolve_result(esm_ref.resolve_reference()).await?;
+                        ReferencedAsset::from_resolve_result(esm_ref.resolve_reference())
+                            .await?
+                            .resolve_split_for_export_usage(chunking_context, &export_usage)
+                            .await?;
                     referenced_asset
                         .get_ident(chunking_context, None, scope_hoisting_context)
                         .await?

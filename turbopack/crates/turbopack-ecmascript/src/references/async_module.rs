@@ -121,6 +121,14 @@ impl AsyncModule {
                 let Some(referenced_asset) = get_inherit_async_referenced_asset(*r).await? else {
                     return Ok(None);
                 };
+                let referenced_asset = if matches!(referenced_asset, ReferencedAsset::Some(_)) {
+                    let export_usage = r.into_trait_ref().await?.binding_usage().export;
+                    referenced_asset
+                        .resolve_split_for_export_usage(chunking_context, &export_usage)
+                        .await?
+                } else {
+                    referenced_asset
+                };
                 Ok(match &referenced_asset {
                     ReferencedAsset::External(_, ExternalType::EcmaScriptModule) => {
                         if self.import_externals {

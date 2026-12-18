@@ -181,24 +181,9 @@ impl EcmascriptModulePartReference {
         {
             return Ok(CodeGeneration::empty());
         }
-        let lookup = match &this.export_usage {
-            ExportUsage::Named(export) => {
-                turbopack_core::module_graph::binding_usage_info::SplitTargetLookup::Named(
-                    export.as_str(),
-                )
-            }
-            ExportUsage::Evaluation => {
-                turbopack_core::module_graph::binding_usage_info::SplitTargetLookup::Evaluation
-            }
-            ExportUsage::All
-            | ExportUsage::PartialNamespaceObject(_)
-            | ExportUsage::Passthrough { .. } => {
-                turbopack_core::module_graph::binding_usage_info::SplitTargetLookup::All
-            }
-        };
         let referenced_asset = ReferencedAsset::from_resolve_result(self.resolve_reference())
             .await?
-            .resolve_split(chunking_context, lookup)
+            .resolve_split_for_export_usage(chunking_context, &this.export_usage)
             .await?;
 
         if matches!(referenced_asset, ReferencedAsset::None) {
@@ -230,7 +215,7 @@ impl EcmascriptModulePartReference {
             // hoisting group (unless it's a namespace import)
         } else {
             let ident = referenced_asset
-                .get_ident_resolved(
+                .get_ident(
                     chunking_context,
                     match export_usage {
                         ExportUsage::Named(export) => Some(export.clone()),
