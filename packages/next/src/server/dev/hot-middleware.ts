@@ -258,6 +258,7 @@ export class WebpackHotMiddleware {
         requestInsights: isRequestInsightsEnabled()
           ? getRequestInsightsWindowSnapshot()
           : undefined,
+        requestInsightsResync: isRequestInsightsEnabled() ? true : undefined,
       })
     }
   }
