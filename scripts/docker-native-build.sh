@@ -135,10 +135,23 @@ echo "RUSTFLAGS: $RUSTFLAGS"
 echo "RUSTC_WRAPPER: ${RUSTC_WRAPPER:-<unset>}"
 echo "-------------------------"
 
+# The napi output file for this target. native/ can also hold other targets'
+# .node files (the local wrapper keeps them), so only touch this one.
+case "$TARGET" in
+  x86_64-unknown-linux-gnu) NODE_FILE=native/next-swc.linux-x64-gnu.node ;;
+  aarch64-unknown-linux-gnu) NODE_FILE=native/next-swc.linux-arm64-gnu.node ;;
+  x86_64-unknown-linux-musl) NODE_FILE=native/next-swc.linux-x64-musl.node ;;
+  aarch64-unknown-linux-musl) NODE_FILE=native/next-swc.linux-arm64-musl.node ;;
+esac
+
 rustup target add "$TARGET"
 cd packages/next-swc
 npm run "$BUILD_TASK" -- --target "$TARGET"
-llvm-strip -x native/next-swc.*.node
+if [ ! -f "$NODE_FILE" ]; then
+  echo "Expected build output not found: packages/next-swc/$NODE_FILE"
+  exit 1
+fi
+llvm-strip -x "$NODE_FILE"
 
 # Show sccache stats if available
 if command -v sccache &>/dev/null; then
@@ -148,16 +161,21 @@ fi
 
 # Post-build verification
 echo "--- Dynamic libraries ---"
-readelf -d native/next-swc.*.node | grep NEEDED
+readelf -d "$NODE_FILE" | grep NEEDED
 
 case "$ABI" in
   gnu)
     echo "--- GLIBC symbols by version ---"
-    objdump -T native/next-swc.*.node \
+    objdump -T "$NODE_FILE" \
       | grep 'GLIBC_' \
       | sed 's/.*\(GLIBC_[^ ]*\) \+/\1 /' \
       | sort -t. -k2,2n -k3,3n \
       | awk '{vers[$1] = vers[$1] ? vers[$1] ", " $2 : $2} END {for (v in vers) print v ": " vers[v]}' \
       | sort -t. -k2,2n -k3,3n
+
+    # Fail if the addon needs a newer glibc than we support. The limit lives in
+    # scripts/check-native-glibc.sh (MAX_GLIBC_VERSION).
+    echo "--- GLIBC version check ---"
+    bash ../../scripts/check-native-glibc.sh "$NODE_FILE"
     ;;
 esac
