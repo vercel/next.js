@@ -1,3 +1,4 @@
+import { getValidatedDevRequestId } from '../../lib/dev-request-id'
 /**
  * Global error state for Next.js instance-level errors that are not associated
  * with a specific browser session or route. This state is exposed through the MCP server's `get_errors`
@@ -77,7 +78,10 @@ export function recordServerRuntimeError(
     timestamp: Date.now(),
     route,
     formattedStack,
-    requestId,
+    // The ID comes from a request header. Only the form the dev client sends
+    // is kept, so that no other text from a request is stored here and
+    // returned to whoever reads the errors.
+    requestId: getValidatedDevRequestId(requestId),
   })
 }
 
