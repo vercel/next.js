@@ -17,6 +17,7 @@ use crate::{
     chunk::{EcmascriptChunkPlaceable, EcmascriptExports},
     references::{
         amd::AmdDefineWithDependenciesCodeGen,
+        chunk::TurbopackChunksAssetReferenceCodeGen,
         cjs::{
             CjsExportsDropCodeGen, CjsRequireAssetReferenceCodeGen,
             CjsRequireResolveAssetReferenceCodeGen,
@@ -206,6 +207,7 @@ pub enum CodeGen {
     ServiceWorkerAssetReferenceCodeGen(ServiceWorkerAssetReferenceCodeGen),
     ModuleHotReferenceCodeGen(Box<ModuleHotReferenceCodeGen>),
     WorkerGlobalsReplacementCodeGen(WorkerGlobalsReplacementCodeGen),
+    TurbopackChunksAssetReferenceCodeGen(TurbopackChunksAssetReferenceCodeGen),
 }
 
 impl CodeGen {
@@ -245,6 +247,7 @@ impl CodeGen {
                 v.code_generation(trie, ctx, scope_hoisting_context).await
             }
             Self::WorkerGlobalsReplacementCodeGen(v) => v.code_generation(trie, ctx).await,
+            Self::TurbopackChunksAssetReferenceCodeGen(v) => v.code_generation(trie, ctx).await,
         }
     }
 }
