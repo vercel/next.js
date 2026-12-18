@@ -100,7 +100,7 @@ type RouteResult = {
    * Absent when the dev server could not classify the render.
    */
   rendering?: RouteRendering
-  /** With `--browser`: what the page warned about in the browser console. */
+  /** From the browser pass: what the page warned about in the console. */
   warnings?: string[]
 }
 
