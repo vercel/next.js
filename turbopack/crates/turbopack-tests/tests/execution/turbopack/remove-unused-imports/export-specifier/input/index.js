@@ -2,7 +2,7 @@ import { used as exportFunction } from 'lib/export-function.js'
 import { used as exportList } from 'lib/export-list.js'
 import { t as exportListAliased } from 'lib/export-list-aliased.js'
 import { reexported } from 'lib/reexport-used.js'
-import { hasModuleFactory } from '../../../../__helpers__/module-factories.js'
+import { hasModuleFactory } from '../../../__helpers__/module-factories.js'
 
 function isBundled(name) {
   return hasModuleFactory(`node_modules/lib/${name}-dep.js`)
