@@ -1076,9 +1076,13 @@ impl AppProject {
                     (ModuleGraph::from_graphs(graphs, None), None)
                 };
 
+                let base_resolved = base.connect().to_resolved().await?;
+                let full_resolved = full.connect().to_resolved().await?;
                 Ok(BaseAndFullModuleGraph {
-                    base: base.connect().to_resolved().await?,
-                    full: full.connect().to_resolved().await?,
+                    base: base_resolved,
+                    additional_entries_base: base_resolved,
+                    full: full_resolved,
+                    unsplit_full: full_resolved,
                     binding_usage_info,
                 }
                 .cell())
@@ -3592,14 +3596,17 @@ impl AppEndpoint {
             }
         }
 
-        let actions = ServerActionsGraphs::new(*module_graphs.base, per_page_module_graph)
-            .get_server_actions_for_endpoint(
-                *rsc_entry,
-                match runtime {
-                    NextRuntime::Edge => Vc::upcast(this.app_project.edge_rsc_module_context()),
-                    NextRuntime::NodeJs => Vc::upcast(this.app_project.rsc_module_context()),
-                },
-            );
+        let actions = ServerActionsGraphs::new(
+            *module_graphs.additional_entries_base,
+            per_page_module_graph,
+        )
+        .get_server_actions_for_endpoint(
+            *rsc_entry,
+            match runtime {
+                NextRuntime::Edge => Vc::upcast(this.app_project.edge_rsc_module_context()),
+                NextRuntime::NodeJs => Vc::upcast(this.app_project.rsc_module_context()),
+            },
+        );
 
         let server_action_manifest = create_server_actions_manifest(
             actions,
@@ -3612,6 +3619,7 @@ impl AppEndpoint {
                 NextRuntime::NodeJs => Vc::upcast(this.app_project.rsc_module_context()),
             },
             *module_graphs.full,
+            *module_graphs.unsplit_full,
             project.runtime_chunking_context(process_client_assets, runtime),
         )
         .await?;
@@ -4298,7 +4306,7 @@ impl AppEndpoint {
         // imported by actions) must be traced as well.
         let mut entry_modules = vec![rsc_entry];
         entry_modules.extend(
-            self.additional_entries(*module_graphs.base)
+            self.additional_entries(*module_graphs.additional_entries_base)
                 .await?
                 .all_modules(),
         );

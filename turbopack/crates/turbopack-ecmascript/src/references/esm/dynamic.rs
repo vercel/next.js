@@ -153,8 +153,8 @@ impl IntoCodeGenReference for EsmAsyncAssetReference {
 
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub struct EsmAsyncAssetReferenceCodeGen {
-    path: AstPathId,
-    reference: ResolvedVc<EsmAsyncAssetReference>,
+    pub(crate) path: AstPathId,
+    pub(crate) reference: ResolvedVc<EsmAsyncAssetReference>,
 }
 
 impl EsmAsyncAssetReferenceCodeGen {

@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::Result;
 use rustc_hash::FxHashSet;
 use swc_core::{
     common::source_map::SmallPos,
@@ -17,7 +17,6 @@ use crate::{
     EcmascriptModuleAsset, EcmascriptParsable, ModuleTypeResult, SpecifiedModuleType,
     analyzer::imports::{ImportAnnotations, ImportedSymbol},
     chunk::EcmascriptExports,
-    module_fragments::{part_of_module, split_module},
     parse::ParseResult,
     references::{
         TURBOPACK_HELPER_WTF8,
@@ -38,21 +37,14 @@ pub struct EcmascriptExportsAnalysis {
 #[turbo_tasks::function]
 pub async fn compute_ecmascript_module_exports(
     module: ResolvedVc<EcmascriptModuleAsset>,
-    part: Option<ModulePart>,
+    _part: Option<ModulePart>,
 ) -> Result<Vc<EcmascriptExportsAnalysis>> {
     let raw_module = module.await?;
     let source = raw_module.source;
     let options = raw_module.options.await?;
     let import_externals = options.import_externals;
 
-    let parsed = if let Some(part) = part {
-        let split_data = split_module(*module);
-        part_of_module(split_data, part)
-    } else {
-        module.failsafe_parse()
-    };
-
-    let parsed = parsed.await?;
+    let parsed = module.failsafe_parse().await?;
     let ParseResult::Ok {
         program,
         eval_context,
@@ -116,25 +108,7 @@ pub async fn compute_ecmascript_module_exports(
                             Some(ModulePart::evaluation())
                         }
                         ImportedSymbol::Symbol(name) => Some(ModulePart::export((&**name).into())),
-                        ImportedSymbol::PartEvaluation(part_id)
-                        | ImportedSymbol::Part(part_id)
-                        | ImportedSymbol::PartBinding(part_id, _) => {
-                            if !options.module_fragments_enabled {
-                                bail!(
-                                    "Internal imports only exist in reexports only mode when \
-                                     importing {:?} from {}",
-                                    r.imported_symbol,
-                                    r.module_path.to_string_lossy()
-                                );
-                            }
-                            if matches!(&r.imported_symbol, ImportedSymbol::PartEvaluation(_)) {
-                                should_add_evaluation = true;
-                            }
-                            Some(ModulePart::internal(*part_id))
-                        }
-                        ImportedSymbol::Exports | ImportedSymbol::ExportsBinding(_) => {
-                            options.module_fragments_enabled.then(ModulePart::exports)
-                        }
+                        ImportedSymbol::Exports => None,
                     },
                     import_usage: eval_context
                         .imports
@@ -143,14 +117,7 @@ pub async fn compute_ecmascript_module_exports(
                         .cloned()
                         .unwrap_or_default(),
                     import_externals,
-                    module_fragments_enabled: options.module_fragments_enabled,
                     export_usage_passthrough: namespace_reexports.contains(&i).then_some(false),
-                    evaluation_only: matches!(r.imported_symbol, ImportedSymbol::PartEvaluation(_)),
-                    internal_binding: match &r.imported_symbol {
-                        ImportedSymbol::PartBinding(_, name)
-                        | ImportedSymbol::ExportsBinding(name) => Some(name.as_str().into()),
-                        _ => None,
-                    },
                     resolve_override,
                 },
             )

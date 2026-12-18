@@ -24,7 +24,7 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq, Hash, ValueDebugFormat, NonLocalValue, Encode, Decode)]
 pub struct ConstantValueCodeGen {
     value: CompileTimeDefineValue,
-    path: AstPathId,
+    pub(crate) path: AstPathId,
 }
 
 impl ConstantValueCodeGen {

@@ -100,7 +100,12 @@ use turbopack_core::{
     emitted_output::source_output_assets,
     ident::AssetIdent,
     module::{Module, ModuleSideEffects},
-    module_graph::ModuleGraph,
+    module_graph::{
+        ModuleGraph,
+        split_modules::{
+            OptionDeclarationGraph, SplitModuleParts, SplitPartitionSpec, SplittableModule,
+        },
+    },
     output::OutputAssetsWithReferenced,
     reference::ModuleReferences,
     reference_type::InnerAssets,
@@ -693,6 +698,7 @@ impl EcmascriptAnalyzable for EcmascriptModuleAsset {
             // Derived from this module's own `ImportMap` during code generation.
             export_registration_mode: None,
             async_module_info,
+            split_part: None,
         }
         .cell())
     }
@@ -960,6 +966,28 @@ impl ChunkableModule for EcmascriptModuleAsset {
 }
 
 #[turbo_tasks::value_impl]
+impl SplittableModule for EcmascriptModuleAsset {
+    #[turbo_tasks::function]
+    fn declaration_graph(self: ResolvedVc<Self>) -> Vc<OptionDeclarationGraph> {
+        crate::module_fragments::compute_ecmascript_declaration_graph(*self, false)
+    }
+
+    #[turbo_tasks::function]
+    fn split_module(
+        self: ResolvedVc<Self>,
+        partitions: Vec<SplitPartitionSpec>,
+        create_all_facade: bool,
+    ) -> Vc<SplitModuleParts> {
+        crate::module_fragments::materialize_ecmascript_split_parts(
+            *self,
+            false,
+            partitions,
+            create_all_facade,
+        )
+    }
+}
+
+#[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for EcmascriptModuleAsset {
     #[turbo_tasks::function]
     async fn get_exports(self: Vc<Self>) -> Result<Vc<EcmascriptExports>> {
@@ -1088,6 +1116,9 @@ pub struct EcmascriptModuleContentOptions {
     /// there is no `ImportMap` to classify them from.
     export_registration_mode: Option<ExportRegistrationMode>,
     async_module_info: Option<ResolvedVc<AsyncModuleInfo>>,
+    /// Set by [`crate::module_fragments::EcmascriptModuleSplitPart`] so code generation reuses
+    /// the original module's parsed AST and analysis without re-parsing or re-analyzing.
+    split_part: Option<ResolvedVc<crate::module_fragments::EcmascriptModuleSplitPart>>,
 }
 
 /// Generate the code of a processed virtual module under the identity of the module in the
@@ -1125,7 +1156,12 @@ impl EcmascriptModuleContentOptions {
         &self,
         scope_hoisting_context: ScopeHoistingContext<'_>,
         eval_context: &EvalContext,
-    ) -> Result<(Vec<CodeGeneration>, ReadRef<CodeGens>)> {
+        split_ctx: Option<&crate::module_fragments::part::PreparedSplitPart>,
+    ) -> Result<(
+        Vec<CodeGeneration>,
+        ReadRef<CodeGens>,
+        FxHashMap<Id, crate::module_fragments::part::CrossPartReplacement>,
+    )> {
         // Don't read `parsed` here again, it will cause a recomputation as `process_parse_result`
         // has consumed the cell already.
         let EcmascriptModuleContentOptions {
@@ -1155,6 +1191,7 @@ impl EcmascriptModuleContentOptions {
                             **chunking_context,
                             scope_hoisting_context,
                             eval_context,
+                            split_ctx.map(|s| &s.extra_exports_ids),
                             *module,
                             export_registration_mode
                                 .unwrap_or_else(|| eval_context.imports.export_registration_mode()),
@@ -1197,6 +1234,20 @@ impl EcmascriptModuleContentOptions {
                 .try_join()
                 .await?;
 
+            let (cross_part_code_gen, cross_part_replacements) = if let Some(split) = split_ctx
+                && !split.cross_part_bindings.is_empty()
+            {
+                let (cg, reps) = crate::module_fragments::part::generate_cross_part_bindings(
+                    &split.cross_part_bindings,
+                    **chunking_context,
+                    scope_hoisting_context,
+                )
+                .await?;
+                (Some(cg), reps)
+            } else {
+                (None, FxHashMap::default())
+            };
+
             let esm_code_gens = esm_references_ref
                 .iter()
                 .map(|r| {
@@ -1210,17 +1261,43 @@ impl EcmascriptModuleContentOptions {
                 .await?;
 
             let code_generation = code_generation.await?;
+            let ast_paths = &code_generation.ast_paths;
             let code_gens = code_generation
                 .code_gens
                 .iter()
-                .map(|c| {
+                .map(async |c| {
+                    if let Some(split) = split_ctx {
+                        if let code_gen::CodeGen::EsmBindings(bindings) = c {
+                            return bindings
+                                .code_generation_filtered(
+                                    ast_paths,
+                                    **chunking_context,
+                                    scope_hoisting_context,
+                                    Some(&split.allowed_esm_references),
+                                    Some(&split.kept_body_indices),
+                                    Some(&split.kept_var_decls),
+                                )
+                                .await;
+                        }
+                        if let Some(path) = c.ast_path()
+                            && !crate::module_fragments::declaration_graph::is_ast_path_kept(
+                                ast_paths,
+                                path,
+                                &split.kept_body_indices,
+                                &split.kept_var_decls,
+                            )
+                        {
+                            return Ok(CodeGeneration::empty());
+                        }
+                    }
                     c.code_generation(
-                        &code_generation.ast_paths,
+                        ast_paths,
                         **chunking_context,
                         scope_hoisting_context,
                         *module,
                         *exports,
                     )
+                    .await
                 })
                 .try_join()
                 .await?;
@@ -1228,11 +1305,13 @@ impl EcmascriptModuleContentOptions {
             anyhow::Ok((
                 part_code_gens
                     .into_iter()
+                    .chain(cross_part_code_gen)
                     .chain(esm_code_gens)
                     .chain(additional_code_gens.into_iter().flatten())
                     .chain(code_gens)
                     .collect(),
                 code_generation,
+                cross_part_replacements,
             ))
         }
         .instrument(tracing::info_span!("precompute code generation"))
@@ -2003,75 +2082,104 @@ async fn process_parse_result(
     options: Option<&EcmascriptModuleContentOptions>,
     scope_hoisting_options: Option<ScopeHoistingOptions<'_>>,
 ) -> Result<CodeGenResult> {
+    let split_part_ref = match options.and_then(|o| o.split_part) {
+        Some(sp) => Some(sp.await?),
+        None => None,
+    };
+
     with_consumed_parse_result(
         parsed,
-        async |mut program, source_map, globals, eval_context, comments| -> Result<CodeGenResult> {
+        split_part_ref.as_deref(),
+        async |mut program,
+               source_map,
+               globals,
+               eval_context,
+               comments,
+               split_ctx|
+               -> Result<CodeGenResult> {
             let top_level_mark = eval_context.top_level_mark;
             let is_esm = eval_context.is_esm(specified_module_type);
             let strict = eval_context.imports.strict;
 
-            let (mut code_gens, ast_paths, retain_syntax_context, prepend_ident_comment) =
-                if let Some(scope_hoisting_options) = scope_hoisting_options {
-                    let is_import_mark = GLOBALS.set(globals, || Mark::new());
+            let (
+                mut code_gens,
+                ast_paths,
+                cross_part_replacements,
+                retain_syntax_context,
+                prepend_ident_comment,
+            ) = if let Some(scope_hoisting_options) = scope_hoisting_options {
+                let is_import_mark = GLOBALS.set(globals, || Mark::new());
 
-                    let module_syntax_contexts_cache = FxDashMap::default();
-                    let ctx = ScopeHoistingContext::Some {
-                        module: scope_hoisting_options.module,
-                        modules: scope_hoisting_options.modules,
-                        module_syntax_contexts_cache: &module_syntax_contexts_cache,
-                        is_import_mark,
-                        globals,
-                    };
-                    let (code_gens, ast_paths) =
-                        options.unwrap().merged_code_gens(ctx, eval_context).await?;
-
-                    let export_contexts = &eval_context.imports.exports_ids;
-                    let preserved_exports =
-                        match &*scope_hoisting_options.module.get_exports().await? {
-                            EcmascriptExports::EsmExports(exports) => exports
-                                .await?
-                                .exports
-                                .iter()
-                                .filter(|(_, e)| matches!(e, export::EsmExport::LocalBinding(_)))
-                                .map(|(name, e)| {
-                                    if let Some(((sym, ctxt), _)) = export_contexts.get(name) {
-                                        Ok((sym.clone(), *ctxt))
-                                    } else {
-                                        bail!("Couldn't find export {} for binding {:?}", name, e);
-                                    }
-                                })
-                                .collect::<Result<FxHashSet<_>>>()?,
-                            _ => Default::default(),
-                        };
-
-                    let prepend_ident_comment = if emit_options.merged_module_comments {
-                        Some(Comment {
-                            kind: CommentKind::Line,
-                            span: DUMMY_SP,
-                            text: (&*turbofmt!(" MERGED MODULE: {}", ident).await?).into(),
-                        })
-                    } else {
-                        None
-                    };
-
-                    (
-                        code_gens,
-                        Some(ast_paths),
-                        Some((
-                            is_import_mark,
-                            module_syntax_contexts_cache,
-                            preserved_exports,
-                        )),
-                        prepend_ident_comment,
-                    )
-                } else if let Some(options) = options {
-                    let (code_gens, ast_paths) = options
-                        .merged_code_gens(ScopeHoistingContext::None, eval_context)
-                        .await?;
-                    (code_gens, Some(ast_paths), None, None)
-                } else {
-                    (vec![], None, None, None)
+                let module_syntax_contexts_cache = FxDashMap::default();
+                let ctx = ScopeHoistingContext::Some {
+                    module: scope_hoisting_options.module,
+                    modules: scope_hoisting_options.modules,
+                    module_syntax_contexts_cache: &module_syntax_contexts_cache,
+                    is_import_mark,
+                    globals,
                 };
+                let (code_gens, ast_paths, cross_part_replacements) = options
+                    .unwrap()
+                    .merged_code_gens(ctx, eval_context, split_ctx.as_ref())
+                    .await?;
+
+                let export_contexts = &eval_context.imports.exports_ids;
+                let extra_export_contexts = split_ctx.as_ref().map(|s| &s.extra_exports_ids);
+                let preserved_exports = match &*scope_hoisting_options.module.get_exports().await? {
+                    EcmascriptExports::EsmExports(exports) => exports
+                        .await?
+                        .exports
+                        .iter()
+                        .filter(|(_, e)| matches!(e, export::EsmExport::LocalBinding(_)))
+                        .map(|(name, e)| {
+                            if let Some(((sym, ctxt), _)) = export_contexts
+                                .get(name)
+                                .or_else(|| extra_export_contexts.and_then(|m| m.get(name)))
+                            {
+                                Ok((sym.clone(), *ctxt))
+                            } else {
+                                bail!("Couldn't find export {} for binding {:?}", name, e);
+                            }
+                        })
+                        .collect::<Result<FxHashSet<_>>>()?,
+                    _ => Default::default(),
+                };
+
+                let prepend_ident_comment = if emit_options.merged_module_comments {
+                    Some(Comment {
+                        kind: CommentKind::Line,
+                        span: DUMMY_SP,
+                        text: (&*turbofmt!(" MERGED MODULE: {}", ident).await?).into(),
+                    })
+                } else {
+                    None
+                };
+
+                (
+                    code_gens,
+                    Some(ast_paths),
+                    cross_part_replacements,
+                    Some((
+                        is_import_mark,
+                        module_syntax_contexts_cache,
+                        preserved_exports,
+                    )),
+                    prepend_ident_comment,
+                )
+            } else if let Some(options) = options {
+                let (code_gens, ast_paths, cross_part_replacements) = options
+                    .merged_code_gens(ScopeHoistingContext::None, eval_context, split_ctx.as_ref())
+                    .await?;
+                (
+                    code_gens,
+                    Some(ast_paths),
+                    cross_part_replacements,
+                    None,
+                    None,
+                )
+            } else {
+                (vec![], None, FxHashMap::default(), None, None)
+            };
 
             let extra_comments = MutableComments::new();
 
@@ -2081,6 +2189,13 @@ async fn process_parse_result(
                 ast_paths.as_deref().map(|p| &p.ast_paths),
                 &mut code_gens,
             );
+
+            if split_ctx.is_some() {
+                crate::module_fragments::part::finalize_split_part_program(
+                    &mut program,
+                    &cross_part_replacements,
+                );
+            }
 
             // The visitors in `code_gens` may still hold clones of these comments; `take_all`
             // moves the comments out instead of copying them.
@@ -2200,8 +2315,13 @@ async fn process_parse_result(
                         .transpose()?,
                 ),
                 indent: emit_options.indent,
-                scope_hoisting_syntax_contexts: retain_syntax_context
-                    .map(|(_, ctxts, _)| (ctxts, eval_context.take_exports_ids())),
+                scope_hoisting_syntax_contexts: retain_syntax_context.map(|(_, ctxts, _)| {
+                    let mut exports_ids = eval_context.take_exports_ids();
+                    if let Some(split) = split_ctx {
+                        exports_ids.extend(split.extra_exports_ids);
+                    }
+                    (ctxts, exports_ids)
+                }),
             })
         },
         async |parse_result| -> Result<CodeGenResult> {
@@ -2320,12 +2440,14 @@ impl Deref for ParsedEvalContext<'_> {
 /// Try to avoid cloning the AST and Globals by unwrapping the ReadRef (and cloning otherwise).
 async fn with_consumed_parse_result<T>(
     parsed: Option<ResolvedVc<ParseResult>>,
+    split_part: Option<&crate::module_fragments::EcmascriptModuleSplitPart>,
     success: impl AsyncFnOnce(
         Program,
         &Arc<SourceMap>,
         &Arc<Globals>,
         &mut ParsedEvalContext<'_>,
         Arc<ImmutableComments>,
+        Option<crate::module_fragments::part::PreparedSplitPart>,
     ) -> Result<T>,
     error: impl AsyncFnOnce(&ParseResult) -> Result<T>,
 ) -> Result<T> {
@@ -2343,9 +2465,44 @@ async fn with_consumed_parse_result<T>(
             &Default::default(),
             &mut ParsedEvalContext::Owned(&mut eval_context),
             Arc::new(Default::default()),
+            None,
         )
         .await;
     };
+
+    // Split parts share the original module's `ParseResult` cell: read without consuming it and
+    // clone only the statements belonging to this partition.
+    if let Some(split_part) = split_part {
+        let parsed = parsed.await?;
+        return match &*parsed {
+            ParseResult::Ok {
+                program,
+                source_map,
+                globals,
+                eval_context,
+                comments,
+                ..
+            } => {
+                let mut prepared =
+                    crate::module_fragments::part::prepare_split_part_program(split_part, program)?;
+                let sparse_program = std::mem::replace(
+                    &mut prepared.program,
+                    Program::Module(swc_core::ecma::ast::Module::dummy()),
+                );
+                let mut shared_eval = ParsedEvalContext::Shared(eval_context);
+                success(
+                    sparse_program,
+                    source_map,
+                    globals,
+                    &mut shared_eval,
+                    comments.clone(),
+                    Some(prepared),
+                )
+                .await
+            }
+            _ => error(&parsed).await,
+        };
+    }
 
     let parsed = parsed.final_read_hint().await?;
     match &*parsed {
@@ -2389,7 +2546,15 @@ async fn with_consumed_parse_result<T>(
                 _ => unreachable!(),
             };
 
-            success(program, source_map, globals, &mut eval_context, comments).await
+            success(
+                program,
+                source_map,
+                globals,
+                &mut eval_context,
+                comments,
+                None,
+            )
+            .await
         }
         _ => error(&parsed).await,
     }

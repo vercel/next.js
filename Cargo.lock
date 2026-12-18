@@ -10218,6 +10218,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "tempfile",
  "testing",
  "tokio",
  "tracing-subscriber",

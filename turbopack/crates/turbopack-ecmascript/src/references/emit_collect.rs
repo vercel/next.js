@@ -240,8 +240,8 @@ impl IntoCodeGenReference for CollectReference {
 
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub struct CollectReferenceCodeGen {
-    reference: ResolvedVc<CollectReference>,
-    path: AstPathId,
+    pub(crate) reference: ResolvedVc<CollectReference>,
+    pub(crate) path: AstPathId,
 }
 
 impl CollectReferenceCodeGen {

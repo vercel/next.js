@@ -130,8 +130,8 @@ impl IntoCodeGenReference for UrlAssetReference {
 
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub struct UrlAssetReferenceCodeGen {
-    reference: ResolvedVc<UrlAssetReference>,
-    path: AstPathId,
+    pub(crate) reference: ResolvedVc<UrlAssetReference>,
+    pub(crate) path: AstPathId,
 }
 
 impl UrlAssetReferenceCodeGen {

@@ -217,10 +217,6 @@ async fn apply_module_type(
 
                 let canonicalization = if is_standalone_entry {
                     EcmascriptModuleCanonicalization::None
-                } else if module_fragments_enabled {
-                    EcmascriptModuleCanonicalization::ModuleFragments(
-                        part.cloned().unwrap_or_else(ModulePart::facade),
-                    )
                 } else if follow_reexports {
                     EcmascriptModuleCanonicalization::FollowReexports(part.cloned())
                 } else {

@@ -8,7 +8,12 @@ use turbopack_core::{
     },
     ident::AssetIdent,
     module::{Module, ModuleSideEffects},
-    module_graph::ModuleGraph,
+    module_graph::{
+        ModuleGraph,
+        split_modules::{
+            OptionDeclarationGraph, SplitModuleParts, SplitPartitionSpec, SplittableModule,
+        },
+    },
     output::OutputAssetsWithReferenced,
     reference::ModuleReferences,
     resolve::ModulePart,
@@ -149,6 +154,7 @@ impl EcmascriptAnalyzable for EcmascriptModuleLocalsModule {
             exports,
             export_registration_mode: None,
             async_module_info,
+            split_part: None,
         }
         .cell())
     }
@@ -253,5 +259,27 @@ impl MergeableModule for EcmascriptModuleLocalsModule {
         Ok(Vc::upcast(
             *MergedEcmascriptModule::new(modules, entry_points, self.module.await?.options).await?,
         ))
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl SplittableModule for EcmascriptModuleLocalsModule {
+    #[turbo_tasks::function]
+    fn declaration_graph(&self) -> Vc<OptionDeclarationGraph> {
+        crate::module_fragments::compute_ecmascript_declaration_graph(*self.module, true)
+    }
+
+    #[turbo_tasks::function]
+    fn split_module(
+        &self,
+        partitions: Vec<SplitPartitionSpec>,
+        create_all_facade: bool,
+    ) -> Vc<SplitModuleParts> {
+        crate::module_fragments::materialize_ecmascript_split_parts(
+            *self.module,
+            true,
+            partitions,
+            create_all_facade,
+        )
     }
 }

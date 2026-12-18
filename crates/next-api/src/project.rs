@@ -97,6 +97,7 @@ use turbopack_core::{
             BindingUsageInfo, OptionBindingUsageInfo, compute_binding_usage_info,
         },
         chunk_group_info::{ChunkGroupEntry, EntryHeuristics},
+        split_modules::split_module_graph_layers,
         style_groups::StyleGroupsConfig,
     },
     output::{
@@ -3334,20 +3335,28 @@ async fn whole_app_module_graph_operation(
     let span_clone = span.clone();
     let result = async move {
         let next_mode = project.next_mode();
+        let is_development = next_mode.await?.is_development();
         let turbopack_remove_unused_imports = *project
             .next_config()
             .turbopack_remove_unused_imports(next_mode)
             .await?;
+        let turbopack_module_fragments = *project
+            .next_config()
+            .module_fragments_enabled_for_user_code(is_development)
+            .await?
+            || *project
+                .next_config()
+                .module_fragments_enabled_for_foreign_code(is_development)
+                .await?;
         let graph_options = project.module_graph_options().await?;
         let base_single_module_graph = SingleModuleGraph::new_with_entries(
             project.get_all_entries().to_resolved().await?,
             graph_options,
         );
-        let base_visited_modules = VisitedModules::from_graph(base_single_module_graph);
 
         let base = ModuleGraph::from_graphs(vec![base_single_module_graph], None);
 
-        let base = if turbopack_remove_unused_imports {
+        let additional_entries_base = if turbopack_remove_unused_imports {
             // TODO suboptimal that we do compute_binding_usage_info twice (once for the base
             // graph and later for the full graph)
             let binding_usage_info = compute_binding_usage_info(
@@ -3359,8 +3368,10 @@ async fn whole_app_module_graph_operation(
             base
         };
 
+        let base_visited_modules = VisitedModules::from_graph(base_single_module_graph);
+
         let additional_entries = project
-            .get_all_additional_entries(base.connect())
+            .get_all_additional_entries(additional_entries_base.connect())
             .to_resolved()
             .await?;
 
@@ -3401,24 +3412,37 @@ async fn whole_app_module_graph_operation(
 
         let graphs = vec![base_single_module_graph, additional_module_graph];
 
-        let (full, binding_usage_info) = if turbopack_remove_unused_imports {
+        let (base, full, unsplit_full, binding_usage_info) = if turbopack_remove_unused_imports {
             let full_with_unused_references = ModuleGraph::from_graphs(graphs.clone(), None);
             let binding_usage_info = compute_binding_usage_info(
                 full_with_unused_references,
                 /* remove_unused_imports */ true,
                 /* drop_unused_module_data */ true,
             );
-            (
-                ModuleGraph::from_graphs(graphs, Some(binding_usage_info)),
-                Some(binding_usage_info),
-            )
+            let unsplit_full = ModuleGraph::from_graphs(graphs.clone(), Some(binding_usage_info));
+            if turbopack_module_fragments {
+                let (split_layers, split_full, split_bu) =
+                    split_module_graph_layers(graphs, unsplit_full, binding_usage_info);
+                let split_base = ModuleGraph::from_graphs(vec![split_layers[0]], Some(split_bu));
+                (split_base, split_full, unsplit_full, Some(split_bu))
+            } else {
+                (
+                    additional_entries_base,
+                    unsplit_full,
+                    unsplit_full,
+                    Some(binding_usage_info),
+                )
+            }
         } else {
-            (ModuleGraph::from_graphs(graphs, None), None)
+            let unsplit_full = ModuleGraph::from_graphs(graphs, None);
+            (additional_entries_base, unsplit_full, unsplit_full, None)
         };
 
         Ok(BaseAndFullModuleGraph {
             base: base.connect().to_resolved().await?,
+            additional_entries_base: additional_entries_base.connect().to_resolved().await?,
             full: full.connect().to_resolved().await?,
+            unsplit_full: unsplit_full.connect().to_resolved().await?,
             binding_usage_info,
         }
         .cell())
@@ -3436,10 +3460,19 @@ async fn whole_app_module_graph_operation(
 
 #[turbo_tasks::value(shared)]
 pub struct BaseAndFullModuleGraph {
-    /// The base module graph generated from the entry points.
+    /// The base module graph generated from the entry points (layer 0 of `full`, after module
+    /// splitting if enabled, so `ClientReferencesGraphs` / `NextDynamicGraphs` agree with `full`).
     pub base: ResolvedVc<ModuleGraph>,
-    /// `full_with_unused_references` but with unused references removed.
+    /// The pre-split base module graph used to derive `additional_entries` (server action
+    /// loaders), ensuring `ServerActionsGraphs` and `trace_endpoint` match the exact `actions.mjs`
+    /// entries in `full`'s additional layer. Equal to `base` when module splitting is disabled.
+    pub additional_entries_base: ResolvedVc<ModuleGraph>,
+    /// `full_with_unused_references` but with unused references removed (and post-split if
+    /// module splitting is enabled).
     pub full: ResolvedVc<ModuleGraph>,
+    /// The pre-split full module graph used for route-independent durable `'use cache'` subtree
+    /// hashing. Equal to `full` when module splitting is disabled.
+    pub unsplit_full: ResolvedVc<ModuleGraph>,
     /// Information about binding usage in the module graph.
     pub binding_usage_info: Option<OperationVc<BindingUsageInfo>>,
 }

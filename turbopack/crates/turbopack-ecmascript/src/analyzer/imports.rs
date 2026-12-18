@@ -38,7 +38,6 @@ use crate::{
         is_unresolved, is_unresolved_id,
     },
     magic_identifier::{MAGIC_IDENTIFIER_DEFAULT_EXPORT, MAGIC_IDENTIFIER_DEFAULT_EXPORT_ATOM},
-    module_fragments::{PartId, find_turbopack_part_id_in_asserts},
     references::{
         cross_module_constants::is_import_name_eligible_for_exports,
         esm::{EsmAssetReference, EsmExport, Liveness, export::LocalBinding},
@@ -394,13 +393,9 @@ impl ProgramDeclUsage {
 #[derive(Debug)]
 pub enum Export {
     /// A local binding that is exported (export { a } or export const a = 1)
-    ///
-    /// Fields: (local_name, is_fake_esm)
-    LocalBinding(RcStr, bool),
+    LocalBinding(RcStr),
     /// An imported binding that is exported (export { a as b } from "...")
-    ///
-    /// Fields: (module_reference, name, is_fake_esm)
-    ImportedBinding(usize, RcStr, bool),
+    ImportedBinding(usize, RcStr),
     /// An imported namespace that is exported (export * from "...")
     ImportedNamespace(usize),
     /// An error occurred while resolving the export
@@ -496,7 +491,7 @@ pub(crate) struct ImportMap {
     has_exports: bool,
 
     /// True if the module is an ESM module due to top-level await.
-    has_top_level_await: bool,
+    pub(crate) has_top_level_await: bool,
 
     /// True if the module has "use strict"
     pub(crate) strict: bool,
@@ -625,10 +620,6 @@ pub(crate) enum ImportedSymbol {
     ModuleEvaluation,
     Symbol(Atom),
     Exports,
-    ExportsBinding(Atom),
-    Part(u32),
-    PartBinding(u32, Atom),
-    PartEvaluation(u32),
 }
 
 /// Which spelling a module's export registration can use, decided during analysis so that the
@@ -845,7 +836,7 @@ impl ImportMap {
                 .iter()
                 .map(|(name, value)| {
                     let value = match value {
-                        Export::LocalBinding(local, is_fake_esm) => {
+                        Export::LocalBinding(local) => {
                             let id = self
                                 .exports_ids
                                 .get(name)
@@ -854,15 +845,10 @@ impl ImportMap {
                                     format!("Exported binding {name} not found in exports_ids")
                                 })?
                                 .0;
-                            let liveness = if *is_fake_esm {
-                                // it is likely that these are not always actually mutable.
-                                Liveness::Mutable
-                            } else {
-                                eval_context.imports.get_export_ident_liveness(
-                                    id.clone(),
-                                    eval_context.unresolved_mark,
-                                )
-                            };
+                            let liveness = eval_context.imports.get_export_ident_liveness(
+                                id.clone(),
+                                eval_context.unresolved_mark,
+                            );
                             EsmExport::LocalBinding(LocalBinding {
                                 name: local.clone(),
                                 maybe_uses_this: eval_context
@@ -871,13 +857,11 @@ impl ImportMap {
                                 liveness,
                             })
                         }
-                        Export::ImportedBinding(i, name, is_fake_esm) => {
-                            EsmExport::ImportedBinding(
-                                ResolvedVc::upcast(import_references[*i]),
-                                name.clone(),
-                                *is_fake_esm,
-                            )
-                        }
+                        Export::ImportedBinding(i, name) => EsmExport::ImportedBinding(
+                            ResolvedVc::upcast(import_references[*i]),
+                            name.clone(),
+                            false,
+                        ),
                         Export::ImportedNamespace(i) => {
                             EsmExport::ImportedNamespace(ResolvedVc::upcast(import_references[*i]))
                         }
@@ -961,35 +945,18 @@ impl ImportMap {
                         }
                         analyzer.data.has_imports = true;
                         let annotations = ImportAnnotations::parse(import.with.as_deref());
-                        let internal_symbol = parse_with(import.with.as_deref());
-                        if internal_symbol.is_none() {
-                            analyzer.ensure_reference(
-                                import.span,
-                                import.src.value.clone(),
-                                ImportedSymbol::ModuleEvaluation,
-                                annotations.clone(),
-                            );
-                        }
+                        analyzer.ensure_reference(
+                            import.span,
+                            import.src.value.clone(),
+                            ImportedSymbol::ModuleEvaluation,
+                            annotations.clone(),
+                        );
 
                         for s in &import.specifiers {
                             if s.is_type_only() {
                                 continue;
                             }
-                            let mut symbol = internal_symbol
-                                .clone()
-                                .unwrap_or_else(|| get_import_symbol_from_import(s));
-                            if let ImportedSymbol::Part(index) = symbol
-                                && let ImportedSymbol::Symbol(name) =
-                                    get_import_symbol_from_import(s)
-                            {
-                                symbol = ImportedSymbol::PartBinding(index, name);
-                            }
-                            if let ImportedSymbol::Exports = symbol
-                                && let ImportedSymbol::Symbol(name) =
-                                    get_import_symbol_from_import(s)
-                            {
-                                symbol = ImportedSymbol::ExportsBinding(name);
-                            }
+                            let symbol = get_import_symbol_from_import(s);
                             let i = analyzer.ensure_reference(
                                 import.span,
                                 import.src.value.clone(),
@@ -1015,16 +982,6 @@ impl ImportMap {
                             };
                             analyzer.data.imports.insert(local, (i, orig_sym));
                         }
-                        if import.specifiers.is_empty()
-                            && let Some(internal_symbol) = internal_symbol
-                        {
-                            analyzer.ensure_reference(
-                                import.span,
-                                import.src.value.clone(),
-                                internal_symbol,
-                                annotations,
-                            );
-                        }
                     }
                     // We need to call ensure_reference in this loop to ensure that the reference
                     // order of all hoisted imports (be it import or reexport) is correct.
@@ -1046,15 +1003,12 @@ impl ImportMap {
                         }
                         if let Some(ref src) = export.src {
                             let annotations = ImportAnnotations::parse(export.with.as_deref());
-                            let internal_symbol = parse_with(export.with.as_deref());
-                            if internal_symbol.is_none() || export.specifiers.is_empty() {
-                                analyzer.ensure_reference(
-                                    export.span,
-                                    src.value.clone(),
-                                    ImportedSymbol::ModuleEvaluation,
-                                    annotations.clone(),
-                                );
-                            }
+                            analyzer.ensure_reference(
+                                export.span,
+                                src.value.clone(),
+                                ImportedSymbol::ModuleEvaluation,
+                                annotations.clone(),
+                            );
                         }
                     }
                     _ => (),
@@ -1110,12 +1064,28 @@ mod analyzer_state {
             name: &Ident,
             visitor: impl FnOnce(&mut Self) -> T,
         ) -> T {
-            let is_top_level_fn = self.state.cur_top_level_decl_name.is_none();
-            if is_top_level_fn {
+            let is_top_level = !self.state.is_in_fn && self.state.cur_top_level_decl_name.is_none();
+            if is_top_level {
                 self.state.cur_top_level_decl_name = Some(name.to_id());
             }
             let result = visitor(self);
-            if is_top_level_fn {
+            if is_top_level {
+                self.state.cur_top_level_decl_name = None;
+            }
+            result
+        }
+
+        pub(super) fn enter_top_level_decl_id<T>(
+            &mut self,
+            id: Id,
+            visitor: impl FnOnce(&mut Self) -> T,
+        ) -> T {
+            let is_top_level = !self.state.is_in_fn && self.state.cur_top_level_decl_name.is_none();
+            if is_top_level {
+                self.state.cur_top_level_decl_name = Some(id);
+            }
+            let result = visitor(self);
+            if is_top_level {
                 self.state.cur_top_level_decl_name = None;
             }
             result
@@ -1425,11 +1395,10 @@ impl Visit for Analyzer<'_> {
 
         let annotations = ImportAnnotations::parse(export.with.as_deref());
 
-        let symbol = parse_with(export.with.as_deref());
         let i = self.ensure_reference(
             export.span,
             export.src.value.clone(),
-            symbol.unwrap_or(ImportedSymbol::Exports),
+            ImportedSymbol::Exports,
             annotations,
         );
         self.data.reexport_namespaces.push(i);
@@ -1446,22 +1415,9 @@ impl Visit for Analyzer<'_> {
 
         if let Some(ref src) = export.src {
             let annotations = ImportAnnotations::parse(export.with.as_deref());
-            let internal_symbol = parse_with(export.with.as_deref());
 
             for spec in export.specifiers.iter() {
-                let mut symbol = internal_symbol
-                    .clone()
-                    .unwrap_or_else(|| get_import_symbol_from_export(spec));
-                if let ImportedSymbol::Part(index) = symbol
-                    && let ImportedSymbol::Symbol(name) = get_import_symbol_from_export(spec)
-                {
-                    symbol = ImportedSymbol::PartBinding(index, name);
-                }
-                if let ImportedSymbol::Exports = symbol
-                    && let ImportedSymbol::Symbol(name) = get_import_symbol_from_export(spec)
-                {
-                    symbol = ImportedSymbol::ExportsBinding(name);
-                }
+                let symbol = get_import_symbol_from_export(spec);
 
                 let i = self.ensure_reference(
                     export.span,
@@ -1480,10 +1436,9 @@ impl Visit for Analyzer<'_> {
                     }
                     ExportSpecifier::Default(d) => {
                         let name = RcStr::from(d.exported.sym.as_str());
-                        self.data.exports.insert(
-                            name.clone(),
-                            Export::ImportedBinding(i, rcstr!("default"), false),
-                        );
+                        self.data
+                            .exports
+                            .insert(name.clone(), Export::ImportedBinding(i, rcstr!("default")));
                         name
                     }
                     ExportSpecifier::Named(n) => {
@@ -1491,7 +1446,7 @@ impl Visit for Analyzer<'_> {
                             RcStr::from(n.exported.as_ref().unwrap_or(&n.orig).atom().as_str());
                         self.data.exports.insert(
                             name.clone(),
-                            Export::ImportedBinding(i, RcStr::from(n.orig.atom().as_str()), false),
+                            Export::ImportedBinding(i, RcStr::from(n.orig.atom().as_str())),
                         );
                         name
                     }
@@ -1527,12 +1482,6 @@ impl Visit for Analyzer<'_> {
                             continue;
                         }
 
-                        // We create mutable exports for fake ESMs generated by module splitting
-                        let is_fake_esm = export
-                            .with
-                            .as_deref()
-                            .map(find_turbopack_part_id_in_asserts)
-                            .is_some();
                         let export = {
                             let imported_binding = if let ModuleExportName::Ident(ident) = orig {
                                 self.data.get_binding(&ident.to_id())
@@ -1543,16 +1492,12 @@ impl Visit for Analyzer<'_> {
                                 // This is a export of an imported binding. Rewrite to a true
                                 // reexport.
                                 if let Some(export) = export {
-                                    Export::ImportedBinding(
-                                        index,
-                                        RcStr::from(export.as_str()),
-                                        is_fake_esm,
-                                    )
+                                    Export::ImportedBinding(index, RcStr::from(export.as_str()))
                                 } else {
                                     Export::ImportedNamespace(index)
                                 }
                             } else {
-                                Export::LocalBinding(RcStr::from(orig.atom().as_str()), is_fake_esm)
+                                Export::LocalBinding(RcStr::from(orig.atom().as_str()))
                             }
                         };
                         self.data.exports.insert(
@@ -1573,7 +1518,7 @@ impl Visit for Analyzer<'_> {
                 let name = RcStr::from(n.ident.sym.as_str());
                 self.data
                     .exports
-                    .insert(name.clone(), Export::LocalBinding(name.clone(), false));
+                    .insert(name.clone(), Export::LocalBinding(name.clone()));
                 self.data
                     .exports_ids
                     .insert(name.clone(), (n.ident.to_id(), n.ident.span));
@@ -1585,7 +1530,7 @@ impl Visit for Analyzer<'_> {
                 let name = RcStr::from(n.ident.sym.as_str());
                 self.data
                     .exports
-                    .insert(name.clone(), Export::LocalBinding(name.clone(), false));
+                    .insert(name.clone(), Export::LocalBinding(name.clone()));
                 self.data
                     .exports_ids
                     .insert(name.clone(), (n.ident.to_id(), n.ident.span));
@@ -1599,7 +1544,7 @@ impl Visit for Analyzer<'_> {
                     let name = RcStr::from(id.0.as_str());
                     self.data
                         .exports
-                        .insert(name.clone(), Export::LocalBinding(name.clone(), false));
+                        .insert(name.clone(), Export::LocalBinding(name.clone()));
                     self.data
                         .exports_ids
                         .insert(name.clone(), (id.clone(), n.span));
@@ -1647,7 +1592,7 @@ impl Visit for Analyzer<'_> {
         self.register_assignment_scope(id.clone());
         self.data.exports.insert(
             rcstr!("default"),
-            Export::LocalBinding(RcStr::from(id.0.as_str()), false),
+            Export::LocalBinding(RcStr::from(id.0.as_str())),
         );
         self.data
             .exports_ids
@@ -1659,9 +1604,24 @@ impl Visit for Analyzer<'_> {
         // passes the namespace, so the answer cannot matter.
         if let DefaultDecl::Fn(f) = &n.decl {
             let unresolved_mark = self.unresolved_mark;
-            self.merge_this_usage(id, || function_this_usage(&f.function, unresolved_mark));
+            self.merge_this_usage(id.clone(), || {
+                function_this_usage(&f.function, unresolved_mark)
+            });
         }
-        n.visit_children_with(self);
+        let is_pure = match &n.decl {
+            DefaultDecl::Fn(_) => true,
+            DefaultDecl::Class(c) => {
+                crate::module_fragments::declaration_graph::is_pure_class_decl(&c.class)
+            }
+            DefaultDecl::TsInterfaceDecl(_) => false,
+        };
+        if is_pure {
+            self.enter_top_level_decl_id(id, |this| {
+                n.visit_children_with(this);
+            });
+        } else {
+            n.visit_children_with(self);
+        }
     }
 
     fn visit_export_default_expr(&mut self, n: &ExportDefaultExpr) {
@@ -1674,7 +1634,7 @@ impl Visit for Analyzer<'_> {
 
         self.data.exports.insert(
             rcstr!("default"),
-            Export::LocalBinding(MAGIC_IDENTIFIER_DEFAULT_EXPORT.clone(), false),
+            Export::LocalBinding(MAGIC_IDENTIFIER_DEFAULT_EXPORT.clone()),
         );
         self.data.exports_ids.insert(
             rcstr!("default"),
@@ -1946,6 +1906,19 @@ impl Visit for Analyzer<'_> {
         });
     }
 
+    fn visit_class_decl(&mut self, node: &ClassDecl) {
+        if !self.state.is_in_fn()
+            && self.state.cur_top_level_decl_name().is_none()
+            && crate::module_fragments::declaration_graph::is_pure_class_decl(&node.class)
+        {
+            self.enter_top_level_decl(&node.ident, |this| {
+                node.visit_children_with(this);
+            });
+        } else {
+            node.visit_children_with(self);
+        }
+    }
+
     fn visit_decl(&mut self, node: &Decl) {
         match node {
             Decl::Class(c) => {
@@ -1985,7 +1958,18 @@ impl Visit for Analyzer<'_> {
                 }
             }
         }
-        node.visit_children_with(self);
+        if !self.state.is_in_fn()
+            && self.state.cur_top_level_decl_name().is_none()
+            && let Pat::Ident(ident) = &node.name
+            && let Some(init) = &node.init
+            && crate::module_fragments::declaration_graph::is_pure_decl_init_for_usage(init)
+        {
+            self.enter_top_level_decl(&ident.id, |this| {
+                node.visit_children_with(this);
+            });
+        } else {
+            node.visit_children_with(self);
+        }
     }
 
     fn visit_for_in_stmt(&mut self, node: &ForInStmt) {
@@ -2138,16 +2122,6 @@ fn parse_export_names(val: &str) -> SmallVec<[RcStr; 1]> {
     }
 
     SmallVec::new()
-}
-
-fn parse_with(with: Option<&ObjectLit>) -> Option<ImportedSymbol> {
-    find_turbopack_part_id_in_asserts(with?).map(|v| match v {
-        PartId::Internal(index, true) => ImportedSymbol::PartEvaluation(index),
-        PartId::Internal(index, false) => ImportedSymbol::Part(index),
-        PartId::ModuleEvaluation => ImportedSymbol::ModuleEvaluation,
-        PartId::Export(e) => ImportedSymbol::Symbol(e.as_str().into()),
-        PartId::Exports => ImportedSymbol::Exports,
-    })
 }
 
 fn get_import_symbol_from_import(specifier: &ImportSpecifier) -> ImportedSymbol {
@@ -2364,8 +2338,8 @@ mod tests {
         let map = map_with(
             1,
             vec![
-                ("local", Export::LocalBinding("local".into(), false)),
-                ("a", Export::ImportedBinding(0, "a".into(), false)),
+                ("local", Export::LocalBinding("local".into())),
+                ("a", Export::ImportedBinding(0, "a".into())),
             ],
             &[],
         );
@@ -2381,8 +2355,8 @@ mod tests {
         let map = map_with(
             2,
             vec![
-                ("a", Export::ImportedBinding(0, "a".into(), false)),
-                ("b", Export::ImportedBinding(1, "b".into(), false)),
+                ("a", Export::ImportedBinding(0, "a".into())),
+                ("b", Export::ImportedBinding(1, "b".into())),
             ],
             &[],
         );
@@ -2399,8 +2373,8 @@ mod tests {
         let map = map_with(
             3,
             vec![
-                ("a", Export::ImportedBinding(1, "a".into(), false)),
-                ("b", Export::ImportedBinding(2, "b".into(), false)),
+                ("a", Export::ImportedBinding(1, "a".into())),
+                ("b", Export::ImportedBinding(2, "b".into())),
             ],
             &[],
         );
@@ -2418,8 +2392,8 @@ mod tests {
         let map = map_with(
             3,
             vec![
-                ("a", Export::ImportedBinding(0, "a".into(), false)),
-                ("c", Export::ImportedBinding(2, "c".into(), false)),
+                ("a", Export::ImportedBinding(0, "a".into())),
+                ("c", Export::ImportedBinding(2, "c".into())),
             ],
             &[],
         );
@@ -2434,11 +2408,7 @@ mod tests {
         // `export { a } from './a'; import './effect'` -- the side-effect-only import carries a
         // reference but no imported symbol, so it is not a re-export source and must not be hoisted
         // away.
-        let mut map = map_with(
-            1,
-            vec![("a", Export::ImportedBinding(0, "a".into(), false))],
-            &[],
-        );
+        let mut map = map_with(1, vec![("a", Export::ImportedBinding(0, "a".into()))], &[]);
         map.ensure_reference(
             ImportMapReference {
                 module_path: "./effect".into(),
@@ -2534,9 +2504,9 @@ mod tests {
             );
         }
         map.exports
-            .insert("a".into(), Export::ImportedBinding(2, "a".into(), false));
+            .insert("a".into(), Export::ImportedBinding(2, "a".into()));
         map.exports
-            .insert("b".into(), Export::ImportedBinding(3, "b".into(), false));
+            .insert("b".into(), Export::ImportedBinding(3, "b".into()));
 
         assert_eq!(
             map.export_registration_mode(),

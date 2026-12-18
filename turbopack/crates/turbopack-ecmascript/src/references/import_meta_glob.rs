@@ -936,7 +936,6 @@ pub async fn import_meta_glob_reference(
     options: ImportMetaGlobOptions,
     issue_source: IssueSource,
     import_externals: bool,
-    module_fragments_enabled: bool,
 ) -> Result<EsmAssetReference> {
     let key = options.key();
     let ImportMetaGlobOptions {
@@ -977,10 +976,7 @@ pub async fn import_meta_glob_reference(
             export_name: Some(ModulePart::export(rcstr!("default"))),
             import_usage: ImportUsage::TopLevel,
             import_externals,
-            module_fragments_enabled,
             export_usage_passthrough: None,
-            evaluation_only: false,
-            internal_binding: None,
             resolve_override: Some(synthetic_module),
         },
     )

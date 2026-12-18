@@ -233,6 +233,7 @@ impl IntoCodeGenReference for ServiceWorkerAssetReference {
         (
             ResolvedVc::upcast(reference),
             CodeGen::ServiceWorkerAssetReferenceCodeGen(ServiceWorkerAssetReferenceCodeGen {
+                reference,
                 scope,
                 path,
             }),
@@ -242,8 +243,9 @@ impl IntoCodeGenReference for ServiceWorkerAssetReference {
 
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub struct ServiceWorkerAssetReferenceCodeGen {
+    pub(crate) reference: ResolvedVc<ServiceWorkerAssetReference>,
     scope: RcStr,
-    path: AstPathId,
+    pub(crate) path: AstPathId,
 }
 
 impl ServiceWorkerAssetReferenceCodeGen {

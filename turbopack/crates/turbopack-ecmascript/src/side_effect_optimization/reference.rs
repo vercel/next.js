@@ -152,6 +152,10 @@ impl ModuleReference for EcmascriptModulePartReference {
             required: false,
         }
     }
+
+    fn supports_split_module_redirect(&self) -> bool {
+        true
+    }
 }
 
 impl EcmascriptModulePartReference {
@@ -177,8 +181,14 @@ impl EcmascriptModulePartReference {
         {
             return Ok(CodeGeneration::empty());
         }
-        let referenced_asset = ReferencedAsset::from_resolve_result(self.resolve_reference());
-        let referenced_asset = referenced_asset.await?;
+        let referenced_asset = ReferencedAsset::from_resolve_result(self.resolve_reference())
+            .await?
+            .resolve_split_for_export_usage(chunking_context, &this.export_usage)
+            .await?;
+
+        if matches!(referenced_asset, ReferencedAsset::None) {
+            return Ok(CodeGeneration::empty());
+        }
 
         let ReferencedAsset::Some(module) = referenced_asset else {
             bail!("part module reference should have an module reference");

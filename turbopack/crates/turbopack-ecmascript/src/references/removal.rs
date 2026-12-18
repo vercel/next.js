@@ -40,6 +40,14 @@ pub struct RemovalCodeGen {
     range: AstPathRange,
 }
 
+impl RemovalCodeGen {
+    pub(crate) fn ast_path(&self) -> AstPathId {
+        match self.range {
+            AstPathRange::Exact(p) | AstPathRange::StartAfter(p) => p,
+        }
+    }
+}
+
 struct UnreachableModifier {
     comment_replacement: Atom,
     comments: MutableComments,

@@ -8,6 +8,7 @@ use swc_core::ecma::{
 pub struct TurbopackDirectives {
     pub no_side_effects: bool,
     pub constants_module: bool,
+    pub no_split: bool,
 }
 
 pub fn parse_module_turbopack_directives(program: &Program) -> TurbopackDirectives {
@@ -41,6 +42,7 @@ pub fn parse_module_turbopack_directives(program: &Program) -> TurbopackDirectiv
                 // Keep for backwards compatibility
                 "use turbopack no side effects" => result.no_side_effects = true,
                 "use turbopack: constants" => result.constants_module = true,
+                "use turbopack: no split" => result.no_split = true,
                 v if v.starts_with("use turbopack ") => {
                     // TODO error for unknown directive
                 }

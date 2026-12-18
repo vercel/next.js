@@ -14,7 +14,7 @@ use crate::{
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Debug, Hash, Encode, Decode)]
 pub struct IdentReplacement {
     value: RcStr,
-    path: AstPathId,
+    pub(crate) path: AstPathId,
 }
 
 impl IdentReplacement {

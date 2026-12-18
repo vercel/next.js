@@ -49,6 +49,7 @@ use turbopack_core::{
         GraphEntries, ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
         binding_usage_info::{BindingUsageInfo, compute_binding_usage_info},
         chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
+        split_modules::split_module_graph,
     },
     output::{OutputAsset, OutputAssets},
     reference_type::{EntryReferenceSubType, InnerAssets, ReferenceType},
@@ -743,11 +744,13 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
     )
     .source_map_source_type(turbopack_core::chunk::SourceMapSourceType::RelativeUri)
     .module_merging(options.scope_hoisting)
-    .export_usage(if options.remove_unused_exports {
-        Some(binding_usage.unwrap().connect().to_resolved().await?)
-    } else {
-        None
-    });
+    .export_usage(
+        if options.remove_unused_exports || options.module_fragments_enabled {
+            Some(binding_usage.unwrap().connect().to_resolved().await?)
+        } else {
+            None
+        },
+    );
 
     // Production builds assign numeric module ids; the default ident-based ids are strings.
     // Exercising both matters for code that keys off the module cache, since `ModuleId` is
@@ -835,9 +838,10 @@ fn test_module_graph(
         graph_entries,
         ModuleGraphOptions {
             include_binding_usage: true,
-            // `compute_side_effect_free_module_info` (run below via `compute_binding_usage_info`
-            // when removing unused imports) reads `side_effects` from the graph node.
-            include_side_effects: options.remove_unused_imports,
+            // `compute_side_effect_free_module_info` (run via `compute_binding_usage_info` when
+            // removing unused imports, and unconditionally by `split_module_graph`) reads
+            // `side_effects` from the graph node.
+            include_side_effects: options.remove_unused_imports || options.module_fragments_enabled,
             // Module merging (driven by `scope_hoisting` in the chunking context) reads
             // `is_mergeable` from the graph node and bails if absent.
             include_mergeable: options.scope_hoisting,
@@ -849,7 +853,10 @@ fn test_module_graph(
     );
     let mut module_graph = ModuleGraph::from_graphs(vec![single_graph], None);
 
-    let binding_usage = if options.remove_unused_imports || options.remove_unused_exports {
+    let mut binding_usage = if options.remove_unused_imports
+        || options.remove_unused_exports
+        || options.module_fragments_enabled
+    {
         Some(compute_binding_usage_info(
             module_graph,
             options.remove_unused_imports,
@@ -862,6 +869,13 @@ fn test_module_graph(
         && let Some(binding_usage) = binding_usage
     {
         module_graph = ModuleGraph::from_graphs(vec![single_graph], Some(binding_usage));
+    }
+    if options.module_fragments_enabled
+        && let Some(bu) = binding_usage
+    {
+        let (split_graph, split_bu) = split_module_graph(vec![single_graph], module_graph, bu);
+        module_graph = split_graph;
+        binding_usage = Some(split_bu);
     }
     (module_graph.connect(), binding_usage)
 }
@@ -951,7 +965,9 @@ async fn emit_browser_page_operation(
     )
     .module_merging(options.scope_hoisting)
     .export_usage(match binding_usage {
-        Some(binding_usage) if options.remove_unused_exports => {
+        Some(binding_usage)
+            if options.remove_unused_exports || options.module_fragments_enabled =>
+        {
             Some(binding_usage.connect().to_resolved().await?)
         }
         _ => None,

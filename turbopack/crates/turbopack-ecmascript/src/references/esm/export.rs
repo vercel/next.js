@@ -24,11 +24,11 @@ use turbopack_core::{
     module::{Module, ModuleSideEffects},
     module_graph::binding_usage_info::ModuleExportUsageInfo,
     reference::ModuleReference,
-    resolve::ModulePart,
+    resolve::ExportUsage,
 };
 
 use crate::{
-    EcmascriptModuleAsset, ScopeHoistingContext,
+    ScopeHoistingContext,
     analyzer::{
         graph::EvalContext,
         imports::{Export, ExportRegistrationMode},
@@ -36,7 +36,6 @@ use crate::{
     chunk::{EcmascriptChunkPlaceable, EcmascriptExports},
     code_gen::{CodeGeneration, CodeGenerationHoistedStmt},
     magic_identifier::MAGIC_IDENTIFIER_DEFAULT_EXPORT_ATOM,
-    module_fragments::part::module::EcmascriptModulePartAsset,
     references::esm::{
         base::{EsmAssetReference, ImportSource, ReferencedAsset, ReferencedAssetIdent},
         mangle::mangled_export_names,
@@ -322,26 +321,6 @@ async fn find_export_from_reexports(
     module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
     export_name: RcStr,
 ) -> Result<Vc<FindExportFromReexportsResult>> {
-    // TODO why do we need a special case for this?
-    if let Some(module) = ResolvedVc::try_downcast_type::<EcmascriptModulePartAsset>(module)
-        && matches!(module.await?.part, ModulePart::Exports)
-    {
-        let module_part = EcmascriptModulePartAsset::select_part(
-            *module.await?.full_module,
-            ModulePart::export(export_name.clone()),
-        );
-
-        // If we apply this logic to EcmascriptModuleAsset, we will resolve everything in the
-        // target module.
-        if (ResolvedVc::try_downcast_type::<EcmascriptModuleAsset>(
-            module_part.to_resolved().await?,
-        ))
-        .is_none()
-        {
-            return Ok(find_export_from_reexports(module_part, export_name));
-        }
-    }
-
     let all_export_names = get_all_export_names(*module).await?;
     Ok(
         if let Some(esm_export) = all_export_names.esm_exports.get(&export_name) {
@@ -661,8 +640,15 @@ async fn compact_reference_target(
     chunking_context: Vc<Box<dyn ChunkingContext>>,
     scope_hoisting_context: ScopeHoistingContext<'_>,
 ) -> Result<Option<(NamespaceKey, ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>)>> {
-    let referenced_asset =
-        ReferencedAsset::from_resolve_result(reference.resolve_reference()).await?;
+    let export_usage = reference.into_trait_ref().await?.binding_usage().export;
+    let export_name = match &export_usage {
+        ExportUsage::Named(name) => Some(name.clone()),
+        _ => None,
+    };
+    let referenced_asset = ReferencedAsset::from_resolve_result(reference.resolve_reference())
+        .await?
+        .resolve_split_for_export_usage(chunking_context, &export_usage)
+        .await?;
     let Some(ReferencedAssetIdent::Module {
         ctxt,
         import_source:
@@ -672,7 +658,7 @@ async fn compact_reference_target(
             },
         ..
     }) = referenced_asset
-        .get_ident(chunking_context, None, scope_hoisting_context)
+        .get_ident(chunking_context, export_name, scope_hoisting_context)
         .await?
     else {
         return Ok(None);
@@ -808,13 +794,16 @@ async fn build_compact_reexports(
         // An ordinary module gets source order from its analysis-time import map. A synthetic
         // facade has no import map, so its explicit reference list supplies the same ordering.
         let idx = match eval_context.imports.exports.get(exported) {
-            Some(Export::ImportedBinding(idx, _, _)) => Some(*idx),
+            Some(Export::ImportedBinding(idx, _)) => Some(*idx),
             Some(_) => return Ok(None),
             None => None,
         };
 
-        let referenced_asset =
-            ReferencedAsset::from_resolve_result(esm_ref.resolve_reference()).await?;
+        let export_usage = esm_ref.into_trait_ref().await?.binding_usage().export;
+        let referenced_asset = ReferencedAsset::from_resolve_result(esm_ref.resolve_reference())
+            .await?
+            .resolve_split_for_export_usage(chunking_context, &export_usage)
+            .await?;
         let Some(ReferencedAssetIdent::Module {
             ctxt,
             export: Some(imported_key),
@@ -1126,6 +1115,9 @@ impl EsmExports {
         chunking_context: Vc<Box<dyn ChunkingContext>>,
         scope_hoisting_context: ScopeHoistingContext<'_>,
         eval_context: &EvalContext,
+        extra_exports_ids: Option<
+            &rustc_hash::FxHashMap<RcStr, (swc_core::ecma::ast::Id, swc_core::common::Span)>,
+        >,
         module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
         export_registration_mode: ExportRegistrationMode,
         synthetic_references: Option<SyntheticReexportReferences<'_>>,
@@ -1276,6 +1268,7 @@ impl EsmExports {
                         .imports
                         .exports_ids
                         .get(exported)
+                        .or_else(|| extra_exports_ids.and_then(|m| m.get(exported)))
                         .map(|(id, _)| id)
                     {
                         Some((local.clone(), *ctxt))
@@ -1317,8 +1310,12 @@ impl EsmExports {
                     }
                 }
                 EsmExport::ImportedBinding(esm_ref, name, mutable) => {
+                    let export_usage = esm_ref.into_trait_ref().await?.binding_usage().export;
                     let referenced_asset =
-                        ReferencedAsset::from_resolve_result(esm_ref.resolve_reference()).await?;
+                        ReferencedAsset::from_resolve_result(esm_ref.resolve_reference())
+                            .await?
+                            .resolve_split_for_export_usage(chunking_context, &export_usage)
+                            .await?;
                     referenced_asset
                         .get_ident(chunking_context, Some(name.clone()), scope_hoisting_context)
                         .await?
@@ -1384,8 +1381,12 @@ impl EsmExports {
                         }).unwrap_or(ExportBinding::None)
                 }
                 EsmExport::ImportedNamespace(esm_ref) => {
+                    let export_usage = esm_ref.into_trait_ref().await?.binding_usage().export;
                     let referenced_asset =
-                        ReferencedAsset::from_resolve_result(esm_ref.resolve_reference()).await?;
+                        ReferencedAsset::from_resolve_result(esm_ref.resolve_reference())
+                            .await?
+                            .resolve_split_for_export_usage(chunking_context, &export_usage)
+                            .await?;
                     referenced_asset
                         .get_ident(chunking_context, None, scope_hoisting_context)
                         .await?

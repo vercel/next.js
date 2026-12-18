@@ -19,8 +19,11 @@ use crate::{
     json::RcJsonRawValue,
     module::Module,
     module_graph::{
-        ModuleGraph, binding_usage_info::ModuleExportUsage, chunk_group_info::ChunkGroupKey,
-        module_batches::BatchingConfig, style_groups::StyleGroupsAlgorithm,
+        ModuleGraph,
+        binding_usage_info::{ModuleExportUsage, OptionSplitModuleRedirects},
+        chunk_group_info::ChunkGroupKey,
+        module_batches::BatchingConfig,
+        style_groups::StyleGroupsAlgorithm,
     },
     output::{
         ExpandOutputAssetsInput, OutputAsset, OutputAssets, OutputAssetsReferences,
@@ -662,6 +665,11 @@ pub trait ChunkingContext {
         self: Vc<Self>,
         module: Vc<Box<dyn Module>>,
     ) -> Result<Vc<ModuleExportUsage>>;
+
+    #[turbo_tasks::function]
+    fn split_redirects(self: Vc<Self>) -> Vc<OptionSplitModuleRedirects> {
+        Vc::cell(None)
+    }
 
     #[turbo_tasks::function]
     async fn unused_references(self: Vc<Self>) -> Result<Vc<UnusedReferences>>;

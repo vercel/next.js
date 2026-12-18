@@ -1,13 +1,13 @@
 use anyhow::Result;
 use bincode::{Decode, Encode};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use swc_core::ecma::{
     ast::{Expr, KeyValueProp, Prop, PropName, SimpleAssignTarget},
     visit::{AstParentKind, fields::PropField},
 };
 use turbo_rcstr::RcStr;
 use turbo_tasks::{FxIndexMap, NonLocalValue, ResolvedVc, Vc};
-use turbopack_core::chunk::ChunkingContext;
+use turbopack_core::{chunk::ChunkingContext, reference::ModuleReference};
 
 use crate::{
     ScopeHoistingContext,
@@ -88,24 +88,64 @@ impl EsmBindingsBuilder {
 }
 
 impl EsmBindings {
+    pub(crate) fn iter_reference_paths(
+        &self,
+    ) -> impl Iterator<Item = (ResolvedVc<EsmAssetReference>, AstPathId)> + '_ {
+        self.bindings.iter().flat_map(|(reference, bindings)| {
+            bindings
+                .iter()
+                .map(move |binding| (*reference, binding.ast_path))
+        })
+    }
+
     pub async fn code_generation(
         &self,
         trie: &AstPathTrie,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
         scope_hoisting_context: ScopeHoistingContext<'_>,
     ) -> Result<CodeGeneration> {
+        self.code_generation_filtered(
+            trie,
+            chunking_context,
+            scope_hoisting_context,
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn code_generation_filtered(
+        &self,
+        trie: &AstPathTrie,
+        chunking_context: Vc<Box<dyn ChunkingContext>>,
+        scope_hoisting_context: ScopeHoistingContext<'_>,
+        allowed_references: Option<&FxHashSet<ResolvedVc<EsmAssetReference>>>,
+        kept_body_indices: Option<&FxHashSet<u32>>,
+        kept_var_decls: Option<&FxHashMap<u32, FxHashSet<u32>>>,
+    ) -> Result<CodeGeneration> {
         let mut visitors = vec![];
 
         let unused_references = chunking_context.unused_references();
 
         for (reference, bindings) in &self.bindings {
+            if let Some(allowed) = allowed_references
+                && !allowed.contains(reference)
+            {
+                continue;
+            }
             if unused_references
                 .contains_key(&ResolvedVc::upcast(*reference))
                 .await?
             {
                 continue;
             }
-            let imported_module = reference.get_referenced_asset().await?;
+            let export_usage = reference.await?.binding_usage().export;
+            let imported_module = reference
+                .get_referenced_asset()
+                .await?
+                .resolve_split_for_export_usage(chunking_context, &export_usage)
+                .await?;
 
             let mut exports_cache: FxHashMap<Option<RcStr>, _> = FxHashMap::default();
             #[derive(Clone)]
@@ -120,6 +160,14 @@ impl EsmBindings {
                 let EsmBinding {
                     export, ast_path, ..
                 } = binding;
+                if let Some(kept) = kept_body_indices
+                    && let Some(kept_decls) = kept_var_decls
+                    && !crate::module_fragments::declaration_graph::is_ast_path_kept(
+                        trie, *ast_path, kept, kept_decls,
+                    )
+                {
+                    continue;
+                }
                 let imported_ident = match &imported_module {
                     ReferencedAsset::None => ImportedIdent::None,
                     ReferencedAsset::Empty => {

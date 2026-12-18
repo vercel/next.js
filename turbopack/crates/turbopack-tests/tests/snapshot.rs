@@ -51,6 +51,7 @@ use turbopack_core::{
         GraphEntries, ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
         binding_usage_info::compute_binding_usage_info,
         chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
+        split_modules::split_module_graph,
     },
     output::{OutputAsset, OutputAssets, OutputAssetsReference, OutputAssetsWithReferenced},
     reference_type::{EntryReferenceSubType, ReferenceType, ReferenceTypeCondition},
@@ -552,9 +553,10 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
         .resolved_cell(),
         ModuleGraphOptions {
             include_binding_usage: true,
-            // `compute_side_effect_free_module_info` (run below via `compute_binding_usage_info`
-            // when removing unused imports) reads `side_effects` from the graph node.
-            include_side_effects: options.remove_unused_imports,
+            // `compute_side_effect_free_module_info` (run via `compute_binding_usage_info` when
+            // removing unused imports, and unconditionally by `split_module_graph`) reads
+            // `side_effects` from the graph node.
+            include_side_effects: options.remove_unused_imports || options.module_fragments_enabled,
             // Module merging (driven by `scope_hoisting` in the chunking context below) reads
             // `is_mergeable` from the graph node and bails if absent.
             include_mergeable: options.scope_hoisting,
@@ -563,7 +565,10 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
     );
     let mut module_graph = ModuleGraph::from_graphs(vec![single_graph], None);
 
-    let binding_usage = if options.remove_unused_imports || options.remove_unused_exports {
+    let mut binding_usage = if options.remove_unused_imports
+        || options.remove_unused_exports
+        || options.module_fragments_enabled
+    {
         Some(compute_binding_usage_info(
             module_graph,
             options.remove_unused_imports,
@@ -573,9 +578,16 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
         None
     };
     if options.remove_unused_imports
-        && let Some(binding_usage) = binding_usage
+        && let Some(bu) = binding_usage
     {
-        module_graph = ModuleGraph::from_graphs(vec![single_graph], Some(binding_usage));
+        module_graph = ModuleGraph::from_graphs(vec![single_graph], Some(bu));
+    }
+    if options.module_fragments_enabled
+        && let Some(bu) = binding_usage
+    {
+        let (split_graph, split_bu) = split_module_graph(vec![single_graph], module_graph, bu);
+        module_graph = split_graph;
+        binding_usage = Some(split_bu);
     }
     let module_graph = module_graph.connect();
 
@@ -601,11 +613,13 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
             )
             .module_merging(options.scope_hoisting)
             .shared_runtime(options.shared_runtime)
-            .export_usage(if options.remove_unused_exports {
-                Some(binding_usage.unwrap().connect().to_resolved().await?)
-            } else {
-                None
-            })
+            .export_usage(
+                if options.remove_unused_exports || options.module_fragments_enabled {
+                    Some(binding_usage.unwrap().connect().to_resolved().await?)
+                } else {
+                    None
+                },
+            )
             .debug_ids(options.enable_debug_ids)
             .source_map_source_type(options.source_map_source_type)
             .chunk_loading_global(options.chunk_loading_global.into())
@@ -653,11 +667,13 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
                 options.runtime_type,
             )
             .module_merging(options.scope_hoisting)
-            .export_usage(if options.remove_unused_exports {
-                Some(binding_usage.unwrap().connect().to_resolved().await?)
-            } else {
-                None
-            })
+            .export_usage(
+                if options.remove_unused_exports || options.module_fragments_enabled {
+                    Some(binding_usage.unwrap().connect().to_resolved().await?)
+                } else {
+                    None
+                },
+            )
             .debug_ids(options.enable_debug_ids)
             .source_map_source_type(options.source_map_source_type)
             .emit_options(options.minify_mode.emit_options());

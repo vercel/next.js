@@ -45,6 +45,14 @@ pub trait ModuleReference: ValueToString {
     fn source(&self) -> Option<IssueSource> {
         None
     }
+
+    /// Whether code generation for this reference redirects imports through
+    /// [`ChunkingContext::split_redirects`](crate::chunk::ChunkingContext::split_redirects).
+    /// Modules with incoming edges from references returning `false` are kept intact by module
+    /// splitting.
+    fn supports_split_module_redirect(&self) -> bool {
+        false
+    }
 }
 
 /// A [`ModuleReference`] created by tracing a dynamic filesystem access (e.g.

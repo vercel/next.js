@@ -209,6 +209,68 @@ pub enum CodeGen {
 }
 
 impl CodeGen {
+    /// Invoke `f` for every `(ModuleReference, AstPathId)` owned by this codegen so module
+    /// splitting can attribute references to the declaration unit containing `path`.
+    pub(crate) fn for_each_reference_and_ast_path(
+        &self,
+        mut f: impl FnMut(ResolvedVc<Box<dyn ModuleReference>>, AstPathId),
+    ) {
+        match self {
+            Self::CollectReferenceCodeGen(v) => f(ResolvedVc::upcast(v.reference), v.path),
+            Self::CjsRequireAssetReferenceCodeGen(v) => f(ResolvedVc::upcast(v.reference), v.path),
+            Self::CjsRequireResolveAssetReferenceCodeGen(v) => {
+                f(ResolvedVc::upcast(v.reference), v.path)
+            }
+            Self::EsmAsyncAssetReferenceCodeGen(v) => f(ResolvedVc::upcast(v.reference), v.path),
+            Self::EsmModuleIdAssetReferenceCodeGen(v) => f(ResolvedVc::upcast(v.reference), v.path),
+            Self::RequireContextAssetReferenceCodeGen(v) => {
+                f(ResolvedVc::upcast(v.reference), v.path)
+            }
+            Self::UrlAssetReferenceCodeGen(v) => f(ResolvedVc::upcast(v.reference), v.path),
+            Self::WorkerAssetReferenceCodeGen(v) => {
+                f(ResolvedVc::upcast(v.reference), v.path);
+                if let Some(helper) = v.helper_reference {
+                    f(helper, v.path);
+                }
+            }
+            Self::ServiceWorkerAssetReferenceCodeGen(v) => {
+                f(ResolvedVc::upcast(v.reference), v.path)
+            }
+            _ => {}
+        }
+    }
+
+    /// Returns the AST location targeted by this codegen, if it is localized to a single AST node.
+    pub(crate) fn ast_path(&self) -> Option<AstPathId> {
+        match self {
+            Self::AmdDefineWithDependenciesCodeGen(v) => Some(v.path),
+            Self::CollectReferenceCodeGen(v) => Some(v.path),
+            Self::ConstantConditionCodeGen(v) => Some(v.path),
+            Self::ConstantValueCodeGen(v) => Some(v.path),
+            Self::DynamicExpression(v) => Some(v.path),
+            Self::EsmModuleItem(v) => Some(v.path),
+            Self::ExportsInfoRef(v) => Some(v.ast_path),
+            Self::IdentReplacement(v) => Some(v.path),
+            Self::ImportMetaRef(v) => Some(v.ast_path),
+            Self::MemberReplacement(v) => Some(v.path),
+            Self::RemovalCodeGen(v) => Some(v.ast_path()),
+            Self::CjsRequireAssetReferenceCodeGen(v) => Some(v.path),
+            Self::CjsRequireResolveAssetReferenceCodeGen(v) => Some(v.path),
+            Self::EsmAsyncAssetReferenceCodeGen(v) => Some(v.path),
+            Self::EsmModuleIdAssetReferenceCodeGen(v) => Some(v.path),
+            Self::RequireContextAssetReferenceCodeGen(v) => Some(v.path),
+            Self::UrlAssetReferenceCodeGen(v) => Some(v.path),
+            Self::WorkerAssetReferenceCodeGen(v) => Some(v.path),
+            Self::ServiceWorkerAssetReferenceCodeGen(v) => Some(v.path),
+            Self::WorkerGlobalsReplacementCodeGen(v) => Some(v.ast_path()),
+            Self::EsmBindings(_)
+            | Self::ExportsInfoBinding(_)
+            | Self::CjsExportsDropCodeGen(_)
+            | Self::ImportMetaBinding(_)
+            | Self::ModuleHotReferenceCodeGen(_) => None,
+        }
+    }
+
     pub async fn code_generation(
         &self,
         trie: &AstPathTrie,

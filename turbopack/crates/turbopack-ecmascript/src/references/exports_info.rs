@@ -125,7 +125,7 @@ impl From<ExportsInfoBinding> for CodeGen {
 /// refer to the same mutable object.
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub struct ExportsInfoRef {
-    ast_path: AstPathId,
+    pub(crate) ast_path: AstPathId,
 }
 
 impl ExportsInfoRef {

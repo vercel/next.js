@@ -60,6 +60,7 @@ pub mod merged_modules;
 pub mod module_batch;
 pub(crate) mod module_batches;
 mod side_effect_module_info;
+pub mod split_modules;
 pub mod style_groups;
 pub mod style_groups_graph;
 pub mod style_groups_loose;

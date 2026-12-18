@@ -118,7 +118,6 @@ use crate::{
     chunk::CjsStaticExports,
     code_gen::{CodeGen, CodeGens, IntoCodeGenReference},
     errors,
-    module_fragments::{part_of_module, split_module},
     parse::ParseResult,
     references::{
         amd::{
@@ -653,7 +652,6 @@ struct AnalysisState<'a> {
     // There can be many references to __webpack_exports_info__, but only the first should hoist
     // the object allocation.
     first_webpack_exports_info: bool,
-    module_fragments_enabled: bool,
     cjs_tree_shaking: bool,
     cross_module_constants: bool,
     lazy_compilation: bool,
@@ -767,13 +765,7 @@ async fn analyze_ecmascript_module_internal(
         | EcmascriptModuleAssetType::EcmascriptExtensionless => false,
     };
 
-    // Split out our module part if we have one.
-    let parsed = if let Some(part) = &part {
-        let split_data = split_module(*module);
-        part_of_module(split_data, part.clone())
-    } else {
-        module.failsafe_parse()
-    };
+    let parsed = module.failsafe_parse();
 
     let ModuleTypeResult {
         module_type: specified_type,
@@ -1010,7 +1002,6 @@ async fn analyze_ecmascript_module_internal(
             constants_cache: Default::default(),
             first_import_meta: true,
             first_webpack_exports_info: true,
-            module_fragments_enabled: options.module_fragments_enabled,
             cjs_tree_shaking: options.cjs_tree_shaking,
             cross_module_constants: options.cross_module_constants,
             lazy_compilation: options.lazy_compilation,
@@ -1586,8 +1577,7 @@ async fn analyze_ecmascript_module_internal(
                             if matches!(
                                 original_reference.export_name,
                                 None | Some(ModulePart::Exports)
-                            ) && !original_reference.has_internal_binding()
-                                && !eval_context.imports.should_import_all(esm_reference_index)
+                            ) && !eval_context.imports.should_import_all(esm_reference_index)
                                 && let Some(export) = export
                             {
                                 // Rewrite `import * as ns from 'foo'; foo.bar()` to behave like
@@ -1719,11 +1709,7 @@ async fn analyze_ecmascript_module_internal(
     collector.emit(false).await?;
 
     let code_generation = analysis.finalize_code_gens().await?;
-    Ok(analysis.build(
-        import_references,
-        options.follow_reexports && !options.module_fragments_enabled,
-        code_generation,
-    ))
+    Ok(analysis.build(import_references, options.follow_reexports, code_generation))
 }
 
 #[turbo_tasks::function]
@@ -2605,18 +2591,22 @@ where
                         };
                         // Include the createWorker runtime code in the caller's graph; codegen
                         // passes its exported function to the late worker loader.
-                        if !tracing_only {
-                            add_create_worker_reference(
-                                analysis,
-                                origin,
-                                if is_shared {
-                                    WorkerType::SharedWebWorker
-                                } else {
-                                    WorkerType::WebWorker
-                                },
+                        let helper_reference = if !tracing_only {
+                            Some(
+                                add_create_worker_reference(
+                                    analysis,
+                                    origin,
+                                    if is_shared {
+                                        WorkerType::SharedWebWorker
+                                    } else {
+                                        WorkerType::WebWorker
+                                    },
+                                )
+                                .await?,
                             )
-                            .await?;
-                        }
+                        } else {
+                            None
+                        };
                         analysis.add_reference_code_gen(
                             WorkerAssetReference::new_web_worker(
                                 origin,
@@ -2625,7 +2615,8 @@ where
                                 error_mode,
                                 tracing_only,
                                 is_shared,
-                            ),
+                            )
+                            .with_helper_reference(helper_reference),
                             analysis.intern_path(ast_path),
                             link_context,
                         );
@@ -2732,10 +2723,18 @@ where
                     };
                     // Include the createWorker runtime code in the caller's graph; codegen
                     // passes its exported function to the late worker loader.
-                    if !tracing_only {
-                        add_create_worker_reference(analysis, origin, WorkerType::NodeWorkerThread)
-                            .await?;
-                    }
+                    let helper_reference = if !tracing_only {
+                        Some(
+                            add_create_worker_reference(
+                                analysis,
+                                origin,
+                                WorkerType::NodeWorkerThread,
+                            )
+                            .await?,
+                        )
+                    } else {
+                        None
+                    };
                     analysis.add_reference_code_gen(
                         WorkerAssetReference::new_node_worker_thread(
                             origin,
@@ -2746,7 +2745,8 @@ where
                             get_issue_source(),
                             error_mode,
                             tracing_only,
-                        ),
+                        )
+                        .with_helper_reference(helper_reference),
                         analysis.intern_path(ast_path),
                         link_context,
                     );
@@ -3005,7 +3005,6 @@ where
                         options,
                         issue_source(source, span),
                         state.import_externals,
-                        state.module_fragments_enabled,
                     )
                     .await?
                     .resolved_cell())
@@ -4415,10 +4414,7 @@ async fn handle_free_var_reference(
                             // level function could set ImportUsage properly here
                             import_usage: ImportUsage::TopLevel,
                             import_externals: state.import_externals,
-                            module_fragments_enabled: state.module_fragments_enabled,
                             export_usage_passthrough: None,
-                            evaluation_only: false,
-                            internal_binding: None,
                             resolve_override: None,
                         },
                     )
@@ -4512,9 +4508,9 @@ async fn add_create_worker_reference(
     analysis: &mut AnalyzeEcmascriptModuleResultBuilder,
     origin: ResolvedVc<Box<dyn ResolveOrigin>>,
     worker_type: WorkerType,
-) -> Result<()> {
+) -> Result<ResolvedVc<Box<dyn ModuleReference>>> {
     let asset_context = origin.into_trait_ref().await?.asset_context();
-    analysis.add_reference(
+    let reference = ResolvedVc::upcast(
         SingleChunkableModuleReference::new(
             create_worker_module(*asset_context, worker_type),
             rcstr!("createWorker"),
@@ -4523,7 +4519,8 @@ async fn add_create_worker_reference(
         .to_resolved()
         .await?,
     );
-    Ok(())
+    analysis.add_reference(reference);
+    Ok(reference)
 }
 
 async fn analyze_amd_define(

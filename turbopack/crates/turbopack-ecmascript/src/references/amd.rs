@@ -107,7 +107,7 @@ pub enum AmdDefineFactoryType {
 pub struct AmdDefineWithDependenciesCodeGen {
     dependencies_requests: Vec<AmdDefineDependencyElement>,
     origin: ResolvedVc<Box<dyn ResolveOrigin>>,
-    path: AstPathId,
+    pub(crate) path: AstPathId,
     factory_type: AmdDefineFactoryType,
     issue_source: IssueSource,
     error_mode: ResolveErrorMode,

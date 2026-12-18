@@ -68,8 +68,8 @@ impl IntoCodeGenReference for EsmModuleIdAssetReference {
 
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub struct EsmModuleIdAssetReferenceCodeGen {
-    path: AstPathId,
-    reference: ResolvedVc<EsmModuleIdAssetReference>,
+    pub(crate) path: AstPathId,
+    pub(crate) reference: ResolvedVc<EsmModuleIdAssetReference>,
 }
 
 impl EsmModuleIdAssetReferenceCodeGen {
