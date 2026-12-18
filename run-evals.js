@@ -618,7 +618,7 @@ function main() {
   if (needsLocalNext) {
     if (!fs.existsSync(path.join(ROOT, 'packages/next/dist'))) {
       console.error(
-        'packages/next/dist not found. Run `pnpm --filter=next build` first.'
+        'packages/next/dist not found. Run `pnpm build --filter=next` first.'
       )
       process.exit(1)
     }

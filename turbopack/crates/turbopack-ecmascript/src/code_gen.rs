@@ -178,19 +178,21 @@ impl_modify!(visit_mut_program, Program);
 
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub enum CodeGen {
-    // AMD occurs very rarely and makes the enum much bigger
+    // Variants larger than 24 bytes are boxed so they don't inflate every `CodeGen`. Each of
+    // them is rare (AMD, `module.hot`, CJS `exports` dropping, `import.meta` bindings,
+    // compile-time constants), while modules carry many small removals and module items.
     AmdDefineWithDependenciesCodeGen(Box<AmdDefineWithDependenciesCodeGen>),
     CollectReferenceCodeGen(CollectReferenceCodeGen),
     ConstantConditionCodeGen(ConstantConditionCodeGen),
-    ConstantValueCodeGen(ConstantValueCodeGen),
+    ConstantValueCodeGen(Box<ConstantValueCodeGen>),
     DynamicExpression(DynamicExpression),
     EsmBindings(EsmBindings),
     EsmModuleItem(EsmModuleItem),
     ExportsInfoBinding(ExportsInfoBinding),
     ExportsInfoRef(ExportsInfoRef),
-    CjsExportsDropCodeGen(CjsExportsDropCodeGen),
+    CjsExportsDropCodeGen(Box<CjsExportsDropCodeGen>),
     IdentReplacement(IdentReplacement),
-    ImportMetaBinding(ImportMetaBinding),
+    ImportMetaBinding(Box<ImportMetaBinding>),
     ImportMetaRef(ImportMetaRef),
     MemberReplacement(MemberReplacement),
     RemovalCodeGen(RemovalCodeGen),
@@ -202,7 +204,7 @@ pub enum CodeGen {
     UrlAssetReferenceCodeGen(UrlAssetReferenceCodeGen),
     WorkerAssetReferenceCodeGen(WorkerAssetReferenceCodeGen),
     ServiceWorkerAssetReferenceCodeGen(ServiceWorkerAssetReferenceCodeGen),
-    ModuleHotReferenceCodeGen(ModuleHotReferenceCodeGen),
+    ModuleHotReferenceCodeGen(Box<ModuleHotReferenceCodeGen>),
     WorkerGlobalsReplacementCodeGen(WorkerGlobalsReplacementCodeGen),
 }
 
@@ -253,7 +255,7 @@ impl CodeGen {
 /// rather than being cloned into each one.
 #[turbo_tasks::value(shared)]
 pub struct CodeGens {
-    pub code_gens: Vec<CodeGen>,
+    pub code_gens: Box<[CodeGen]>,
     pub ast_paths: AstPathTrie,
 }
 
@@ -262,7 +264,7 @@ impl CodeGens {
     #[turbo_tasks::function]
     pub fn empty() -> Vc<Self> {
         CodeGens {
-            code_gens: Vec::new(),
+            code_gens: Box::default(),
             ast_paths: AstPathTrie::default(),
         }
         .cell()
@@ -340,4 +342,17 @@ macro_rules! create_visitor {
             )
         }
     }};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CodeGen;
+
+    // The size depends on pointer width, so only check it where it was measured.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn code_gen_stays_small() {
+        // Modules hold many `CodeGen`s, so keep large variants boxed.
+        assert!(size_of::<CodeGen>() <= 32, "{}", size_of::<CodeGen>());
+    }
 }

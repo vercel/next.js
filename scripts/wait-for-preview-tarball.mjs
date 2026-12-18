@@ -56,6 +56,7 @@ export function createPreviewBuildsReadTokenGetter() {
     return async () => null
   }
 
+  /** @type {string | null} */
   let cachedToken = null
   let cachedTokenExpiresAt = 0
 

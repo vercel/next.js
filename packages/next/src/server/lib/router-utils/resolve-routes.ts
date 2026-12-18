@@ -980,11 +980,11 @@ export function getResolveRoutes(
             // an explicit locale instead.
             localePathWasInferred = Boolean(
               localePathWasInferred &&
-                route.destination.startsWith(
-                  `${config.basePath || ''}/:nextInternalLocale`
-                ) &&
-                rewriteParams.nextInternalLocale ===
-                  curLocaleResult.detectedLocale
+              route.destination.startsWith(
+                `${config.basePath || ''}/:nextInternalLocale`
+              ) &&
+              rewriteParams.nextInternalLocale ===
+                curLocaleResult.detectedLocale
             )
           }
           didRewrite = true

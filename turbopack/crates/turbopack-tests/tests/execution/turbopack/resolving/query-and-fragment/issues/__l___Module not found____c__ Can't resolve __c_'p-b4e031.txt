@@ -1,0 +1,20 @@
+error - [resolve] /turbopack/crates/turbopack-tests/tests/execution/turbopack/resolving/query-and-fragment/input/index.js:23:16  Module not found: Can't resolve 'pkg-exports/sub'
+  
+      19 |   expect(require('pkg-exports/queried?q=1#h')).toBe('exported')
+      20 |   expect(require('pkg-exports/fragmented#h')).toBe('fragmented')
+      21 |   expect(require('pkg-exports/both?q=1#h')).toBe('exported')
+      22 | 
+         +                v----------------------------v
+      23 +   expect(() => require('pkg-exports/sub?q=1')).toThrow()
+         +                ^----------------------------^
+      24 |   expect(() => require('pkg-exports/blocked#h')).toThrow()
+      25 | })
+      26 | 
+  
+  
+  
+  | It was not possible to find the requested file.
+  | Parsed request as written in source code: module 'pkg-exports' with subpath '/sub'
+  | Path where resolving has started: [project]/turbopack/crates/turbopack-tests/tests/execution/turbopack/resolving/query-and-fragment/input/index.js
+  | Type of request: commonjs request
+  |

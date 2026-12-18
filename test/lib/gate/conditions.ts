@@ -26,7 +26,7 @@
  * (set by the `--experimental` shard in `scripts/run-jest.sh`) is only applied
  * when the fixture has not set `cacheComponents` itself, and resolution implies
  * flags a fixture never mentions — `cacheComponents: true` alone turns on
- * `experimental.ppr` and `experimental.cachedNavigations`.
+ * `experimental.ppr`.
  *
  * ## Adding a condition
  *
@@ -225,10 +225,6 @@ export const conditions: Record<string, Condition> = {
     'partial prerendering is enabled (implied by `cacheComponents`)',
     (config) => config.experimental?.ppr
   ),
-  cachedNavigations: lazyCondition(
-    'client navigations are cached (implied by `cacheComponents`)',
-    (config) => config.experimental?.cachedNavigations
-  ),
   optimisticRouting: lazyCondition(
     'optimistic routing is enabled',
     (config) => config.experimental?.optimisticRouting
@@ -265,6 +261,13 @@ export const conditions: Record<string, Condition> = {
   trailingSlash: lazyCondition(
     'URLs are normalized to a trailing slash',
     (config) => config.trailingSlash
+  ),
+  turbopackWorkerThreads: lazyCondition(
+    'Turbopack runs webpack loaders in worker threads; false when the ' +
+      'fixture uses child processes, e.g. when `auto` falls back on an ' +
+      'affected Node.js version',
+    (config) =>
+      config.experimental?.turbopackPluginRuntimeStrategy === 'workerThreads'
   ),
 }
 

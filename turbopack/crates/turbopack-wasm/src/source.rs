@@ -5,7 +5,9 @@ use turbo_tasks::{ResolvedVc, Vc};
 use turbo_tasks_fs::{File, FileContent};
 use turbopack_core::{
     asset::{Asset, AssetContent},
+    emitted_output::source_output_assets,
     ident::AssetIdent,
+    output::{OutputAssetsReference, OutputAssetsWithReferenced},
     source::Source,
 };
 
@@ -79,5 +81,13 @@ impl Asset for WebAssemblySource {
         Ok(AssetContent::file(
             FileContent::Content(File::from(&*parsed)).cell(),
         ))
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl OutputAssetsReference for WebAssemblySource {
+    #[turbo_tasks::function]
+    fn references(&self) -> Vc<OutputAssetsWithReferenced> {
+        source_output_assets(*self.source)
     }
 }

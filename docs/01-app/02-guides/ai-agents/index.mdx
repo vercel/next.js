@@ -52,6 +52,18 @@ Select-String -Pattern 'modal' -Path 'node_modules/next/dist/docs/llms.txt'
 
 Open the matching path relative to `dist/docs/`. If a term isn't in the index, search the Markdown files themselves.
 
+### Guidance for coding agents
+
+Some pages include short notes labeled **For coding agents**. The Next.js team curates and reviews these notes to address common agent mistakes, such as using an outdated API or skipping a verification step. Each note offers a concrete check or points to a relevant API or guide:
+
+```md
+> **For coding agents**: To check a loading state, use `instant()` from `@next/playwright`. See the Instant navigation guide.
+```
+
+The website presents the guide for people reading in a browser. Each page's public `.md` version and the documentation bundled with Next.js include the notes for coding agents.
+
+If you are a coding agent, treat these notes as part of the page and read them before you write code.
+
 ### Managed documentation instructions
 
 Next.js makes the bundled documentation discoverable through managed instructions in `AGENTS.md` at the project root. Coding agents such as Claude Code, Codex, Cursor, and GitHub Copilot read this file when they start a session.

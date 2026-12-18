@@ -6,6 +6,6 @@ import { registerAppShellEnsureStaticTests } from './app-shell-ensure-static.uti
 // @force-gate !deploy
 describe('instant validation', () => {
   runInstantValidationTests((ctx) => {
-    registerAppShellEnsureStaticTests(ctx)
+    registerAppShellEnsureStaticTests(ctx, ctx.isNextDev ? 'cookies' : 'all')
   })
 })

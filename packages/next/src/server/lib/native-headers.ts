@@ -61,7 +61,7 @@ export function prepareNativeRequestHeaders(
     headers,
     hasBody: Boolean(
       rawValues['transfer-encoding'] ||
-        rawValues['content-length']?.some((value) => Number(value) > 0)
+      rawValues['content-length']?.some((value) => Number(value) > 0)
     ),
   }
 }

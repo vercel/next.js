@@ -25,6 +25,12 @@ Use this skill when reproducing runtime-bundle, module-resolution, or user-bundl
 
 Set `__NEXT_SHOW_IGNORE_LISTED=true` to disable the ignore-list filtering in dev server error output. By default, Next.js collapses internal frames to `at ignore-listed frames`, which hides useful context when debugging framework internals. Defined in `packages/next/src/server/patch-error-inspect.ts`.
 
+## Shared Runtime Bundles
+
+- The `app` and `pages` runtime bundles serve Turbopack and webpack. `module.compiled.js` passes the user's inlined `process.env.TURBOPACK` to the factory each bundle exports; don't rely on reading that env var inside prebundled route code at `next start`.
+- App bundles load React Flight from `flight-{turbopack,webpack}-{server,client}[-experimental].runtime.{dev,prod}.js`. Their `require()` paths must stay static strings so file tracing can find them. A production App Router trace should contain the active channel/mode's four sidecars, not the entire `next-server` directory.
+- The dev worker bundles are entry scripts, so they read `process.env.TURBOPACK` at runtime from the parent env passed through `lib/worker`.
+
 ## User-Bundle Regression Guardrail
 
 When user `next build` starts bundling internal Node-only helpers unexpectedly:
