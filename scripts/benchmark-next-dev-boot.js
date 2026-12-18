@@ -35,7 +35,7 @@ const bundlerFlag = useWebpack ? '--webpack' : '--turbopack'
 
 const nextDir = path.join(__dirname, '..', 'packages', 'next')
 const nextBin = path.join(nextDir, 'dist/bin/next')
-const cliSource = path.join(nextDir, 'src/cli/next-dev.ts')
+const cliSource = path.join(nextDir, 'src/cli/next-dev.mts')
 
 console.log('\x1b[34m=== Next.js Dev Server Boot Benchmark ===\x1b[0m')
 console.log(`Iterations: ${iterations}`)
@@ -183,12 +183,12 @@ function setBundled(useBundled) {
   const bundledPath = `require.resolve(
     '../compiled/dev-server/start-server'
   )`
-  const unbundledPath = `require.resolve('../server/lib/start-server')`
+  const unbundledPath = `require.resolve('../server/lib/start-server.mjs')`
 
   let newContent
   if (useBundled) {
     newContent = content.replace(
-      /const startServerPath = require\.resolve\(['"]\.\.\/server\/lib\/start-server['"]\)/,
+      /const startServerPath = require\.resolve\(['"]\.\.\/server\/lib\/start-server\.mjs['"]\)/,
       `const startServerPath = ${bundledPath}`
     )
   } else {

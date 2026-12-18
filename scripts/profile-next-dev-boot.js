@@ -206,7 +206,7 @@ async function runProfile() {
           )
           console.log('')
           console.log(
-            'To profile the child process, modify next-dev.ts to add profiling flags.'
+            'To profile the child process, modify next-dev.mts to add profiling flags.'
           )
           console.log(
             'Or use: node --cpu-prof --cpu-prof-dir=./profiles ./dist/bin/next dev'

@@ -124,7 +124,7 @@ describe('next/swc', () => {
     it('__NEXT_REQUIRED_NODE_VERSION_RANGE is replaced', async () => {
       const pkgDir = path.dirname(require.resolve('next/package.json'))
       const nextEntryContent = await fsp.readFile(
-        path.join(pkgDir, 'dist/bin/next'),
+        path.join(pkgDir, 'dist/bin/next.mjs'),
         'utf8'
       )
       expect(nextEntryContent).not.toContain(

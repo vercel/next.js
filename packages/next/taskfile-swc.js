@@ -14,7 +14,12 @@ module.exports = function (task) {
     function* (
       file,
       serverOrClient,
-      { stripExtension, interopClientDefaultExport = false, esm = false } = {}
+      {
+        stripExtension,
+        interopClientDefaultExport = false,
+        esm: esmTree = false,
+        esmOnly = false,
+      } = {}
     ) {
       // Don't compile .d.ts
       if (
@@ -25,6 +30,9 @@ module.exports = function (task) {
       )
         return
 
+      // Native ESM and bundle-only entries don't need a second copy under
+      // dist/esm. Keep the source map relative to the actual output directory.
+      const esm = esmTree || esmOnly || file.base.endsWith('.mts')
       const isClient = serverOrClient === 'client'
       /** @type {import('@swc/core').Options} */
       const swcClientOptions = {
@@ -118,7 +126,7 @@ module.exports = function (task) {
         // the dist file path
         path.join(
           __dirname,
-          esm ? 'dist/esm' : 'dist',
+          esmTree ? 'dist/esm' : 'dist',
           filePath.replace(/^src[/\\]/, '')
         )
       )
@@ -136,13 +144,13 @@ module.exports = function (task) {
       const output = yield transform(source, options)
       const ext = path.extname(file.base)
 
-      // Replace `.ts|.tsx` with `.js` in files with an extension
       if (ext) {
         const extRegex = new RegExp(ext.replace('.', '\\.') + '$', 'i')
-        // Remove the extension if stripExtension is enabled or replace it with `.js`
+        // Only the bin launcher is extensionless. Node needs .mjs to
+        // recognize its implementation as ESM without a package-wide type.
         file.base = file.base.replace(
           extRegex,
-          stripExtension ? '' : `.${ext === '.mts' ? 'm' : ''}js`
+          ext === '.mts' ? '.mjs' : stripExtension ? '' : '.js'
         )
       }
 
