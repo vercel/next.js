@@ -26,6 +26,7 @@ use turbopack_dev_server::{
     html::{DevHtmlAsset, DevHtmlEntry},
     source::{ContentSource, asset_graph::AssetGraphContentSource},
 };
+use turbopack_ecmascript::chunk::EcmascriptChunkType;
 use turbopack_ecmascript_runtime::RuntimeType;
 use turbopack_node::execution_context::ExecutionContext;
 
@@ -35,6 +36,7 @@ use crate::{
         get_client_resolve_options_context,
     },
     embed_js::embed_file_path,
+    util::dev_ecmascript_chunking_config,
 };
 
 #[turbo_tasks::function]
@@ -59,6 +61,10 @@ pub async fn get_client_chunking_context(
         .source_map_source_type(SourceMapSourceType::AbsoluteFileUri)
         .dynamic_chunk_content_loading(true)
         .nested_async_availability(true)
+        .chunking_config(
+            Vc::<EcmascriptChunkType>::default().to_resolved().await?,
+            dev_ecmascript_chunking_config(),
+        )
         .build(),
     ))
 }

@@ -39,6 +39,7 @@ use turbopack_dev_server::{
         static_assets::StaticAssetsContentSource,
     },
 };
+use turbopack_ecmascript::chunk::EcmascriptChunkType;
 use turbopack_ecmascript_runtime::RuntimeType;
 use turbopack_env::dotenv::load_env;
 use turbopack_node::{NodePoolOptions, child_process_backend, execution_context::ExecutionContext};
@@ -52,8 +53,8 @@ use crate::{
     contexts::NodeEnv,
     go::is_go_entry,
     util::{
-        EntryRequest, NormalizedDirs, normalize_dirs, normalize_entries, output_fs, project_fs,
-        register_shutdown,
+        EntryRequest, NormalizedDirs, dev_ecmascript_chunking_config, normalize_dirs,
+        normalize_entries, output_fs, project_fs, register_shutdown,
     },
 };
 
@@ -302,6 +303,10 @@ async fn source(
     // Shared by every build-time JS evaluation, each with its own module graph but all emitting
     // the same runtime chunk.
     .shared_runtime_chunk(true)
+    .chunking_config(
+        Vc::<EcmascriptChunkType>::default().to_resolved().await?,
+        dev_ecmascript_chunking_config(),
+    )
     .build();
 
     // Keep one process per pool, so that the next change doesn't have to wait for one to boot.

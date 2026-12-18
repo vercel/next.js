@@ -60,8 +60,8 @@ use crate::{
     contexts::{NodeEnv, get_client_asset_context, get_client_compile_time_info},
     go::{GoBuild, is_go_entry},
     util::{
-        EntryRequest, NormalizedDirs, normalize_dirs, normalize_entries, output_fs, project_fs,
-        register_shutdown,
+        EntryRequest, NormalizedDirs, dev_ecmascript_chunking_config, normalize_dirs,
+        normalize_entries, output_fs, project_fs, register_shutdown,
     },
 };
 
@@ -353,6 +353,10 @@ async fn build_assets(
             // Shared by every build-time JS evaluation, each with its own module graph but all
             // emitting the same runtime chunk.
             .shared_runtime_chunk(true)
+            .chunking_config(
+                Vc::<EcmascriptChunkType>::default().to_resolved().await?,
+                dev_ecmascript_chunking_config(),
+            )
             .build(),
         ),
         load_env(root_path.clone()),

@@ -49,7 +49,8 @@ use crate::{
         transforms::get_next_client_transforms_rules,
     },
     next_config::{
-        CLIENT_CHUNKING_CONFIG_OPTION_NAMES, NextConfig, warn_on_adjusted_chunking_config,
+        CLIENT_CHUNKING_CONFIG_OPTION_NAMES, NextConfig, dev_ecmascript_chunking_config,
+        warn_on_adjusted_chunking_config,
     },
     next_import_map::{
         get_next_client_fallback_import_map, get_next_client_import_map,
@@ -646,7 +647,11 @@ pub async fn get_client_chunking_context(
             .source_map_source_type(SourceMapSourceType::AbsoluteFileUri)
             .dynamic_chunk_content_loading(true)
             // A manifest chunk keeps a lazily compiled import's URL stable across activation.
-            .manifest_chunks(*lazy_dynamic_imports.await?);
+            .manifest_chunks(*lazy_dynamic_imports.await?)
+            .chunking_config(
+                Vc::<EcmascriptChunkType>::default().to_resolved().await?,
+                dev_ecmascript_chunking_config(),
+            );
     } else {
         // The sizes are of chunk items minified one by one before chunking, which are a few times
         // smaller than their unminified code: about 40% of what the defaults were tuned for.
