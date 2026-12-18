@@ -8,7 +8,14 @@ describe('next check with the Pages Router', () => {
           trailingSlash: true,
           i18n: { locales: ['en', 'fr'], defaultLocale: 'en' },
           async rewrites() {
-            return [{ source: '/alias/:id', destination: '/item/:id' }]
+            return [
+              { source: '/alias/:id', destination: '/item/:id' },
+              {
+                source: '/preview/:id',
+                destination: '/item/:id',
+                has: [{ type: 'header', key: 'x-preview', value: 'yes' }],
+              },
+            ]
           },
         }
       `,
@@ -96,6 +103,38 @@ describe('next check with the Pages Router', () => {
     expect(JSON.parse(result.stdout).routes).toMatchObject([
       { route: '/alias/gone', status: 404, errors: [] },
     ])
+  })
+
+  it('does not take a rewrite whose condition a check does not meet', async () => {
+    const result = await next.runCommand([
+      'check',
+      'route',
+      '/preview/gone',
+      '--no-browser',
+      '--json',
+    ])
+
+    expect(JSON.parse(result.stdout).routes[0].errors).toMatchObject([
+      { message: 'The app has no page at this path.' },
+    ])
+  })
+
+  it('takes a path with a locale as a path of its route', async () => {
+    const result = await next.runCommand([
+      'check',
+      'route',
+      '/fr/item/gone',
+      '/fr/item/1',
+      '--no-browser',
+      '--json',
+    ])
+
+    const json = JSON.parse(result.stdout)
+    expect(json.routes).toMatchObject([
+      { route: '/fr/item/gone', status: 404, errors: [] },
+      { route: '/fr/item/1', status: 200, errors: [] },
+    ])
+    expect(json.notChecked).not.toContain('/item/[id]')
   })
 
   it('keeps the fragment of a path that redirects to its final slash', async () => {
