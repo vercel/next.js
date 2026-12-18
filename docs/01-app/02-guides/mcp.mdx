@@ -69,7 +69,7 @@ While the MCP endpoint is enabled (the default), the development server writes b
 
 The file uses the JSON Lines format: each line is a JSON object with these fields:
 
-- **`timestamp`**: When the entry was logged, as an ISO 8601 timestamp in UTC.
+- **`timestamp`** records the estimated time of the log entry in ISO 8601 UTC. It combines the server's startup time with elapsed time from a monotonic clock. It does not reflect later system clock adjustments and can lag after resume on systems where the monotonic clock pauses during suspend.
 - **`source`**: Either `"Server"` or `"Browser"`.
 - **`level`**: The log level, for example `"LOG"`, `"WARN"`, or `"ERROR"`.
 - **`message`**: The logged message.

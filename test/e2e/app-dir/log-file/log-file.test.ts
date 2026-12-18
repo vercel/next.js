@@ -73,14 +73,12 @@ describe('log-file', () => {
           }
         })
         .map((line) => {
-          // Normalize timestamps in JSON to consistent format
-          try {
-            const log = JSON.parse(line)
-            log.timestamp = 'xxxx-xx-xxTxx:xx:xx.xxxZ'
-            return JSON.stringify(log)
-          } catch {
-            return line
-          }
+          const log = JSON.parse(line)
+          expect(log.timestamp).toMatch(
+            /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+          )
+          log.timestamp = 'xxxx-xx-xxTxx:xx:xx.xxxZ'
+          return JSON.stringify(log)
         })
         .join('\n')
     )
