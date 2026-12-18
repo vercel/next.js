@@ -88,7 +88,7 @@
       "tags": ["ci", "ci:cpus:4"]
     },
     "//#validate-review-owners": {
-      "inputs": ["review/**", "scripts/review-context.mjs"],
+      "cache": false,
       "tags": ["ci", "ci:cpus:4"]
     },
     "//#check-browser-variant-aliases": {
