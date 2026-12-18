@@ -321,12 +321,20 @@ pub(crate) struct ProgramDeclUsage {
     pub(crate) named_reexports: FxHashMap<usize, AutoSet<RcStr>>,
     // export name -> top level decl
     pub(crate) exports: FxHashMap<RcStr, Id>,
+    // whether the module contains a direct `eval(...)`
+    pub(crate) has_direct_eval: bool,
 }
 impl ProgramDeclUsage {
     fn compute_import_usage(&self) -> FxHashMap<usize, ImportUsage> {
         let mut import_usage =
             FxHashMap::with_capacity_and_hasher(self.import_usages.len(), Default::default());
         for (reference, usage) in &self.import_usages {
+            // A direct `eval` can read any import binding by name, without the read appearing in
+            // the source. It can also call any function, so it doesn't matter where it is.
+            if self.has_direct_eval {
+                import_usage.insert(*reference, ImportUsage::TopLevel);
+                continue;
+            }
             // TODO make this more efficient, i.e. cache the result?
             if let DeclUsage::Bindings(ids) = usage {
                 // compute transitive closure of `ids` over `top_level_mappings`
@@ -1952,6 +1960,16 @@ impl Visit for Analyzer<'_> {
             {
                 self.data.attributes.insert(callee_span.lo, attributes);
             }
+        }
+
+        // A direct eval (`eval(…)` or `(eval)(…)` calling the global `eval`). `(0, eval)(…)` is an
+        // indirect eval, which runs in the global scope.
+        if let Callee::Expr(callee) = &n.callee
+            && let Expr::Ident(ident) = callee.unwrap_parens()
+            && ident.sym == atom!("eval")
+            && is_unresolved(ident, self.unresolved_mark)
+        {
+            self.program_decl_usage.has_direct_eval = true;
         }
 
         n.visit_children_with(self);
