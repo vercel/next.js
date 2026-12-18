@@ -209,12 +209,10 @@ async function resolveMetadataItemsImpl(
     }
   }
 
-  // Track optional catch-all params with no value (see comment in
+  // Track optional catch-all params (see comment in
   // create-component-tree.tsx for full explanation).
   const optionalCatchAllParamName: string | null =
-    segmentParam?.paramType === 'optional-catchall' &&
-    (interpolatedParams[segmentParam.paramName] === null ||
-      interpolatedParams[segmentParam.paramName] === undefined)
+    segmentParam?.paramType === 'optional-catchall'
       ? segmentParam.paramName
       : parentOptionalCatchAllParamName
 
@@ -315,12 +313,10 @@ async function resolveViewportItemsImpl(
     }
   }
 
-  // Track optional catch-all params with no value (see comment in
+  // Track optional catch-all params (see comment in
   // create-component-tree.tsx for full explanation).
   const optionalCatchAllParamName: string | null =
-    segmentParam?.paramType === 'optional-catchall' &&
-    (interpolatedParams[segmentParam.paramName] === null ||
-      interpolatedParams[segmentParam.paramName] === undefined)
+    segmentParam?.paramType === 'optional-catchall'
       ? segmentParam.paramName
       : parentOptionalCatchAllParamName
 

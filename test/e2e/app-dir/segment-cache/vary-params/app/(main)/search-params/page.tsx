@@ -6,8 +6,10 @@ import { LinkAccordion } from '../../../components/link-accordion'
  * This tests that when a page accesses searchParams, separate cache entries
  * are created for each unique search param value.
  *
- * Two sub-routes:
+ * Three sub-routes:
  * - /search-params/target-page?foo=X - Page accesses searchParams, NO cache reuse
+ * - /search-params/has-own-target?foo=X - Page checks searchParams with
+ *   Object.hasOwn(), NO cache reuse
  * - /search-params/static-target?foo=X - Page does NOT access searchParams, cache reuse
  *
  * Manual testing:
@@ -45,6 +47,20 @@ export default function SearchParamsIndexPage() {
         <li>
           <LinkAccordion href="/search-params/target-page?foo=3" prefetch>
             Target with foo=3
+          </LinkAccordion>
+        </li>
+      </ul>
+
+      <h2>Has Own Target (checks searchParams with Object.hasOwn)</h2>
+      <ul>
+        <li>
+          <LinkAccordion href="/search-params/has-own-target" prefetch>
+            Has own target with no search params
+          </LinkAccordion>
+        </li>
+        <li>
+          <LinkAccordion href="/search-params/has-own-target?foo=1" prefetch>
+            Has own target with foo=1
           </LinkAccordion>
         </li>
       </ul>
