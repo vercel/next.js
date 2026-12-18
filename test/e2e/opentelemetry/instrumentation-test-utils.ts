@@ -95,7 +95,11 @@ export function setupOpenTelemetry({
       testSetup.next.env.TEST_CLIENT_COMPONENT_GATE_PORT = String(port)
     })
     afterAll(async () => {
-      if (gateServer.listening) await once(gateServer.close(), 'close')
+      if (!gateServer.listening) return
+      // HTTP Server.close() returns undefined on Node 20.9.
+      await new Promise<void>((resolve, reject) =>
+        gateServer.close((err) => (err ? reject(err) : resolve()))
+      )
     })
   }
 
