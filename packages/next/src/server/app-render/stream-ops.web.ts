@@ -82,7 +82,9 @@ export type FlightClientModules = Parameters<FlightRenderToReadableStream>[1]
  */
 export type FlightRenderOptions = NonNullable<
   Parameters<FlightRenderToReadableStream>[2]
->
+> & {
+  tee?: import('react-server-dom-webpack/client').FlightTee
+}
 
 export type FizzStreamResult = {
   stream: AnyStream
@@ -259,7 +261,12 @@ export function renderToWebFlightStream(
   clientModules: FlightClientModules,
   opts: FlightRenderOptions
 ): AnyStream {
-  return ComponentMod.renderToReadableStream(payload, clientModules, opts)
+  const { tee: _tee, ...renderOptions } = opts ?? {}
+  return ComponentMod.renderToReadableStream(
+    payload,
+    clientModules,
+    renderOptions
+  )
 }
 
 export async function streamToString(stream: AnyStream): Promise<string> {
