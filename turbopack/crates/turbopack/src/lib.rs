@@ -67,7 +67,7 @@ use turbopack_resolve::{
     typescript::type_resolve,
 };
 use turbopack_static::{css::StaticUrlCssModule, ecma::StaticUrlJsModule};
-use turbopack_wasm::{module_asset::WebAssemblyModuleAsset, source::WebAssemblySource};
+use turbopack_wasm::{module_asset::wasm_loader, source::WebAssemblySourceType};
 
 use crate::{
     evaluate_context::{config_tracing_module_context, node_evaluate_asset_context},
@@ -288,14 +288,15 @@ async fn apply_module_type(
                 .to_resolved()
                 .await?,
         ),
-        ModuleType::WebAssembly { source_ty } => ResolvedVc::upcast(
-            WebAssemblyModuleAsset::new(
-                WebAssemblySource::new(*source, *source_ty),
-                Vc::upcast(module_asset_context),
+        ModuleType::WebAssembly { source_ty } => {
+            return apply_webassembly_module_type(
+                source,
+                *source_ty,
+                module_asset_context,
+                reference_type,
             )
-            .to_resolved()
-            .await?,
-        ),
+            .await;
+        }
         ModuleType::Custom(custom) => {
             custom
                 .create_module(*source, module_asset_context, reference_type)
@@ -313,6 +314,33 @@ async fn apply_module_type(
     }
 
     Ok(ProcessResult::Module(module).cell())
+}
+
+/// The module for a WebAssembly source is its generated ES loader module, see [`wasm_loader`].
+async fn apply_webassembly_module_type(
+    source: ResolvedVc<Box<dyn Source>>,
+    source_ty: WebAssemblySourceType,
+    module_asset_context: Vc<ModuleAssetContext>,
+    reference_type: ReferenceType,
+) -> Result<Vc<ProcessResult>> {
+    let loader = wasm_loader(*source, source_ty, Vc::upcast(module_asset_context)).await?;
+    // The loader keeps the path of the WebAssembly file, so the module rules would make it a
+    // WebAssembly module again. Apply the ES module type for its directory instead.
+    let esm_module_type = ModuleOptions::new(
+        loader.source.ident().await?.path.parent(),
+        module_asset_context.module_options_context(),
+        module_asset_context.resolve_options_context(),
+    )
+    .await?
+    .esm_module_type;
+    Box::pin(apply_module_type(
+        loader.source,
+        module_asset_context,
+        *esm_module_type,
+        reference_type,
+        Some(loader.inner_assets),
+    ))
+    .await
 }
 
 #[turbo_tasks::value]
