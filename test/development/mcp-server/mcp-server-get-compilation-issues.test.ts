@@ -1,6 +1,5 @@
 import path from 'path'
 import { nextTestSetup } from 'e2e-utils'
-import { getMcpAuthHeaders } from './test-utils'
 
 // get_compilation_issues is a Turbopack-only feature (requires NAPI project handle)
 ;(process.env.IS_TURBOPACK_TEST ? describe : describe.skip)(
@@ -16,7 +15,6 @@ import { getMcpAuthHeaders } from './test-utils'
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json, text/event-stream',
-          ...(await getMcpAuthHeaders(next)),
         },
         body: JSON.stringify({
           jsonrpc: '2.0',

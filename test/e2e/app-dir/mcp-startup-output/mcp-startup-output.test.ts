@@ -1,8 +1,56 @@
 import type { ChildProcess } from 'node:child_process'
+import http from 'node:http'
+import os from 'node:os'
 import { join } from 'node:path'
 import { nextTestSetup } from 'e2e-utils'
 import { fetchViaHTTP, findPort, killApp, retry } from 'next-test-utils'
 import stripAnsi from 'strip-ansi'
+
+function getNonLoopbackIPv4(): string | undefined {
+  for (const entries of Object.values(os.networkInterfaces())) {
+    for (const entry of entries ?? []) {
+      if (entry.family === 'IPv4' && !entry.internal) {
+        return entry.address
+      }
+    }
+  }
+  return undefined
+}
+
+function postMcp(
+  connectHost: string,
+  port: number,
+  hostHeader: string
+): Promise<number> {
+  const payload = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 'loopback-check',
+    method: 'tools/list',
+    params: {},
+  })
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: connectHost,
+        port,
+        path: '/_next/mcp',
+        method: 'POST',
+        headers: {
+          Host: hostHeader,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'Content-Length': Buffer.byteLength(payload),
+        },
+      },
+      (res) => {
+        res.resume()
+        res.on('end', () => resolve(res.statusCode ?? 0))
+      }
+    )
+    req.on('error', reject)
+    req.end(payload)
+  })
+}
 
 // These tests start a local CLI subprocess and capture its stdout.
 // @force-gate !deploy
@@ -49,7 +97,7 @@ describe('MCP startup output', () => {
   // @force-gate dev
   describe('next dev', () => {
     it.each(['http', 'https'])(
-      'prints the MCP endpoint and session bearer token at the Local %s URL',
+      'prints the MCP endpoint at the Local %s URL',
       async (protocol) => {
         const port = await findPort()
         const args = ['dev', next.testDir, '--port', String(port)]
@@ -65,63 +113,13 @@ describe('MCP startup output', () => {
         }
 
         await captureStartup(args, async (stdout) => {
-          let mcpUrl: string | undefined
-          let token: string | undefined
           await retry(() => {
             const output = stdout()
             const local = output.match(/^- Local:\s*(\S+)$/m)?.[1]
-            mcpUrl = output.match(/^- MCP:\s*(\S+)$/m)?.[1]
-            token = output.match(
-              /Connect with header:\s*Authorization:\s*Bearer\s+(\S+)$/m
-            )?.[1]
+            const mcp = output.match(/^- MCP:\s*(\S+)$/m)?.[1]
             expect(local).toBe(`${protocol}://localhost:${port}`)
-            expect(mcpUrl).toBe(`${local}/_next/mcp`)
-            expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/)
-            expect(output).toContain(
-              '(valid for this dev session only; rotates on restart)'
-            )
+            expect(mcp).toBe(`${local}/_next/mcp`)
           })
-
-          if (protocol === 'http') {
-            const body = JSON.stringify({
-              jsonrpc: '2.0',
-              id: 'auth-check',
-              method: 'tools/list',
-              params: {},
-            })
-            const baseHeaders = {
-              'Content-Type': 'application/json',
-              Accept: 'application/json, text/event-stream',
-            }
-
-            const unauth = await fetch(mcpUrl!, {
-              method: 'POST',
-              headers: baseHeaders,
-              body,
-            })
-            expect(unauth.status).toBe(401)
-            expect(unauth.headers.get('www-authenticate')).toContain('Bearer')
-
-            const wrongToken = await fetch(mcpUrl!, {
-              method: 'POST',
-              headers: {
-                ...baseHeaders,
-                Authorization: 'Bearer invalid-token',
-              },
-              body,
-            })
-            expect(wrongToken.status).toBe(401)
-
-            const authed = await fetch(mcpUrl!, {
-              method: 'POST',
-              headers: {
-                ...baseHeaders,
-                Authorization: `Bearer ${token}`,
-              },
-              body,
-            })
-            expect(authed.status).toBe(200)
-          }
         })
       }
     )
@@ -137,7 +135,34 @@ describe('MCP startup output', () => {
             async () => waitForPage(port)
           )
           expect(output).not.toMatch(/^- MCP:/m)
-          expect(output).not.toContain('Authorization: Bearer')
+        }
+      )
+    })
+
+    it('rejects non-loopback peers and non-loopback Host headers on /_next/mcp', async () => {
+      const port = await findPort()
+      await captureStartup(
+        ['dev', next.testDir, '--hostname', '0.0.0.0', '--port', String(port)],
+        async (stdout) => {
+          await retry(() => {
+            expect(stdout()).toMatch(/^- MCP:\s*\S+$/m)
+          })
+
+          // Loopback peer with loopback Host succeeds
+          expect(await postMcp('127.0.0.1', port, `127.0.0.1:${port}`)).toBe(
+            200
+          )
+
+          // Loopback peer with DNS-rebound Host header is rejected
+          expect(await postMcp('127.0.0.1', port, `evil.example:${port}`)).toBe(
+            403
+          )
+
+          // Non-loopback peer is rejected even when spoofing Host: localhost
+          const lanIp = getNonLoopbackIPv4()
+          if (lanIp) {
+            expect(await postMcp(lanIp, port, `localhost:${port}`)).toBe(403)
+          }
         }
       )
     })
@@ -152,6 +177,5 @@ describe('MCP startup output', () => {
       async () => waitForPage(port)
     )
     expect(output).not.toMatch(/^- MCP:/m)
-    expect(output).not.toContain('Authorization: Bearer')
   })
 })

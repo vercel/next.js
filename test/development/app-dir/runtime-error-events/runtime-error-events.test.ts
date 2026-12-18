@@ -1,6 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
-import stripAnsi from 'strip-ansi'
 import { observe, waitForError } from './runtime-error-events.util'
 
 describe('runtime-error-events', () => {
@@ -266,18 +265,11 @@ describe('runtime-error-events disabled by default', () => {
       })
 
       await retry(async () => {
-        const token = [
-          ...stripAnsi(next.cliOutput).matchAll(
-            /Authorization:\s*Bearer\s+(\S+)/g
-          ),
-        ].at(-1)?.[1]
-        expect(token).toBeTruthy()
         const response = await fetch(`${next.url}/_next/mcp`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Accept: 'application/json, text/event-stream',
-            Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({
             jsonrpc: '2.0',

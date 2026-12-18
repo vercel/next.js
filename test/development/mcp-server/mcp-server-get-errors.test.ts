@@ -5,18 +5,13 @@ import stripAnsi from 'strip-ansi'
 import { chromium, firefox, webkit } from 'playwright'
 import type { Browser } from 'playwright'
 import WebSocket from 'ws'
-import { getMcpAuthHeaders } from './test-utils'
 
-async function callGetErrorsAt(
-  next: { url: string; cliOutput: string },
-  id: string
-) {
-  const response = await fetch(`${next.url}/_next/mcp`, {
+async function callGetErrorsAt(url: string, id: string) {
+  const response = await fetch(`${url}/_next/mcp`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
-      ...(await getMcpAuthHeaders(next)),
     },
     body: JSON.stringify({
       jsonrpc: '2.0',
@@ -47,7 +42,7 @@ describe('mcp-server get_errors tool without a browser session', () => {
   })
 
   async function getErrors(id: string) {
-    return JSON.parse(await callGetErrorsAt(next, id))
+    return JSON.parse(await callGetErrorsAt(next.url, id))
   }
 
   it('should report browserConnected: false and no errors for a clean app', async () => {
@@ -467,7 +462,7 @@ describe('mcp-server get_errors tool', () => {
   })
 
   function callGetErrors(id: string) {
-    return callGetErrorsAt(next, id)
+    return callGetErrorsAt(next.url, id)
   }
 
   it('reports config errors before a browser connects and clears them after a fix', async () => {
@@ -764,7 +759,7 @@ describe('mcp-server get_errors tool with Cache Components', () => {
   })
 
   async function getErrors(id: string) {
-    return JSON.parse(await callGetErrorsAt(next, id))
+    return JSON.parse(await callGetErrorsAt(next.url, id))
   }
 
   it('should return dev validation errors with their route, without a browser', async () => {

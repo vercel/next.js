@@ -2,19 +2,25 @@ import type { IncomingMessage, ServerResponse } from 'http'
 import { EventEmitter } from 'events'
 import type { NextConfigComplete } from '../config-shared'
 import {
-  generateMcpAuthToken,
   getMcpMiddleware,
-  isValidMcpAuthHeader,
+  isLoopbackAddress,
+  isLoopbackHostHeader,
 } from './get-mcp-middleware'
 
 function createMockRequest(
   url: string,
-  headers: Record<string, string | string[] | undefined> = {}
+  options: {
+    remoteAddress?: string
+    host?: string
+  } = {}
 ): IncomingMessage {
   const req = new EventEmitter() as IncomingMessage
   req.url = url
   req.method = 'POST'
-  req.headers = headers
+  req.headers = options.host !== undefined ? { host: options.host } : {}
+  Object.defineProperty(req, 'socket', {
+    value: { remoteAddress: options.remoteAddress },
+  })
   return req
 }
 
@@ -47,86 +53,102 @@ function createMockResponse() {
   return res
 }
 
-describe('MCP dev server bearer auth', () => {
-  it('generates distinct random URL-safe bearer tokens', () => {
-    const tokenA = generateMcpAuthToken()
-    const tokenB = generateMcpAuthToken()
+function createMiddleware() {
+  return getMcpMiddleware({
+    projectPath: '/tmp/project',
+    distDir: '/tmp/project/.next',
+    nextConfig: {} as NextConfigComplete,
+    pagesDir: undefined,
+    appDir: undefined,
+    sendHmrMessage: jest.fn(),
+    getActiveConnectionCount: () => 0,
+    getCompilationErrors: async () => [],
+    getDevServerUrl: () => 'http://localhost:3000',
+  })
+}
 
-    expect(tokenA).toMatch(/^[A-Za-z0-9_-]{43}$/)
-    expect(tokenB).toMatch(/^[A-Za-z0-9_-]{43}$/)
-    expect(tokenA).not.toBe(tokenB)
+describe('MCP dev server loopback restriction', () => {
+  it('recognizes loopback peer addresses and rejects network peers', () => {
+    expect(isLoopbackAddress('127.0.0.1')).toBe(true)
+    expect(isLoopbackAddress('127.0.0.2')).toBe(true)
+    expect(isLoopbackAddress('::1')).toBe(true)
+    expect(isLoopbackAddress('0:0:0:0:0:0:0:1')).toBe(true)
+    expect(isLoopbackAddress('::ffff:127.0.0.1')).toBe(true)
+    expect(isLoopbackAddress('::FFFF:127.0.0.1')).toBe(true)
+
+    expect(isLoopbackAddress(undefined)).toBe(false)
+    expect(isLoopbackAddress('')).toBe(false)
+    expect(isLoopbackAddress('0.0.0.0')).toBe(false)
+    expect(isLoopbackAddress('::')).toBe(false)
+    expect(isLoopbackAddress('192.168.1.10')).toBe(false)
+    expect(isLoopbackAddress('169.254.0.2')).toBe(false)
+    expect(isLoopbackAddress('::ffff:192.168.1.10')).toBe(false)
+    expect(isLoopbackAddress('fe80::1')).toBe(false)
   })
 
-  it('validates Authorization: Bearer headers strictly', () => {
-    const token = generateMcpAuthToken()
+  it('recognizes loopback Host headers and rejects non-loopback or malformed hosts', () => {
+    expect(isLoopbackHostHeader('localhost')).toBe(true)
+    expect(isLoopbackHostHeader('localhost:3000')).toBe(true)
+    expect(isLoopbackHostHeader('app.localhost:3000')).toBe(true)
+    expect(isLoopbackHostHeader('127.0.0.1:3000')).toBe(true)
+    expect(isLoopbackHostHeader('[::1]:3000')).toBe(true)
 
-    expect(isValidMcpAuthHeader(`Bearer ${token}`, token)).toBe(true)
-    expect(isValidMcpAuthHeader(`bearer ${token}`, token)).toBe(true)
-    expect(isValidMcpAuthHeader(undefined, token)).toBe(false)
-    expect(isValidMcpAuthHeader('', token)).toBe(false)
-    expect(isValidMcpAuthHeader(token, token)).toBe(false)
-    expect(isValidMcpAuthHeader(`Basic ${token}`, token)).toBe(false)
-    expect(isValidMcpAuthHeader(`Bearer ${token} extra`, token)).toBe(false)
-    expect(isValidMcpAuthHeader(`Bearer ${token.slice(0, -1)}`, token)).toBe(
-      false
-    )
-    expect(isValidMcpAuthHeader([`Bearer ${token}`], token)).toBe(false)
+    expect(isLoopbackHostHeader(undefined)).toBe(false)
+    expect(isLoopbackHostHeader('')).toBe(false)
+    expect(isLoopbackHostHeader('evil.example:3000')).toBe(false)
+    expect(isLoopbackHostHeader('localhost.evil.example:3000')).toBe(false)
+    expect(isLoopbackHostHeader('192.168.1.10:3000')).toBe(false)
+    expect(isLoopbackHostHeader('localhost@evil.example:3000')).toBe(false)
+    expect(isLoopbackHostHeader('localhost:3000/foo')).toBe(false)
   })
 
-  it('passes through non-MCP paths without checking auth', async () => {
-    const middleware = getMcpMiddleware({
-      projectPath: '/tmp/project',
-      distDir: '/tmp/project/.next',
-      nextConfig: {} as NextConfigComplete,
-      pagesDir: undefined,
-      appDir: undefined,
-      sendHmrMessage: jest.fn(),
-      getActiveConnectionCount: () => 0,
-      getCompilationErrors: async () => [],
-      getDevServerUrl: () => 'http://localhost:3000',
-      authToken: generateMcpAuthToken(),
-    })
-
+  it('passes through non-MCP paths from non-loopback peers', async () => {
+    const middleware = createMiddleware()
     const next = jest.fn()
     const res = createMockResponse()
-    await middleware(createMockRequest('/api/hello'), res, next)
+
+    await middleware(
+      createMockRequest('/api/hello', {
+        remoteAddress: '192.168.1.10',
+        host: '192.168.1.5:3000',
+      }),
+      res,
+      next
+    )
 
     expect(next).toHaveBeenCalledTimes(1)
     expect(res.headersSent).toBe(false)
   })
 
   it.each([
-    ['missing header', {}],
-    ['wrong token', { authorization: 'Bearer wrong-token' }],
-    ['wrong scheme', { authorization: 'Basic abc123' }],
-  ])('rejects /_next/mcp requests with %s (401)', async (_label, headers) => {
-    const middleware = getMcpMiddleware({
-      projectPath: '/tmp/project',
-      distDir: '/tmp/project/.next',
-      nextConfig: {} as NextConfigComplete,
-      pagesDir: undefined,
-      appDir: undefined,
-      sendHmrMessage: jest.fn(),
-      getActiveConnectionCount: () => 0,
-      getCompilationErrors: async () => [],
-      getDevServerUrl: () => 'http://localhost:3000',
-      authToken: generateMcpAuthToken(),
-    })
-
+    [
+      'non-loopback peer with spoofed localhost Host',
+      { remoteAddress: '192.168.1.10', host: 'localhost:3000' },
+    ],
+    [
+      'IPv4-mapped non-loopback peer with spoofed localhost Host',
+      { remoteAddress: '::ffff:192.168.1.10', host: 'localhost:3000' },
+    ],
+    [
+      'loopback peer with DNS-rebound Host header',
+      { remoteAddress: '127.0.0.1', host: 'evil.example:3000' },
+    ],
+    ['loopback peer with missing Host header', { remoteAddress: '127.0.0.1' }],
+    ['missing remoteAddress', { host: 'localhost:3000' }],
+  ])('rejects /_next/mcp requests for %s (403)', async (_label, reqOptions) => {
+    const middleware = createMiddleware()
     const next = jest.fn()
     const res = createMockResponse()
-    await middleware(createMockRequest('/_next/mcp', headers), res, next)
+
+    await middleware(createMockRequest('/_next/mcp', reqOptions), res, next)
 
     expect(next).not.toHaveBeenCalled()
-    expect(res.statusCode).toBe(401)
-    expect(res._headers.get('www-authenticate')).toBe(
-      'Bearer realm="Next.js Dev MCP"'
-    )
+    expect(res.statusCode).toBe(403)
     expect(JSON.parse(res._body())).toMatchObject({
       jsonrpc: '2.0',
       error: {
         code: -32000,
-        message: expect.stringContaining('Authorization: Bearer'),
+        message: expect.stringContaining('loopback'),
       },
       id: null,
     })

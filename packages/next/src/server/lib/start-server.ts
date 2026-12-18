@@ -708,14 +708,6 @@ export async function startServer(
         if (isDev) {
           if (initResult.mcpServer) {
             Log.bootstrap(`- MCP:           ${appUrl}/_next/mcp`)
-            if (initResult.mcpAuthToken) {
-              Log.bootstrap(
-                `                 Connect with header: Authorization: Bearer ${initResult.mcpAuthToken}`
-              )
-              Log.bootstrap(
-                `                 (valid for this dev session only; rotates on restart)`
-              )
-            }
           }
 
           logExperimentalInfo({

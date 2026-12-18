@@ -2,7 +2,6 @@ import { FileRef, nextTestSetup } from 'e2e-utils'
 import path from 'path'
 import fs from 'fs/promises'
 import { getDistDir } from 'next-test-utils'
-import { getMcpAuthHeaders } from './test-utils'
 
 describe('mcp-server get_server_action_by_id tool', () => {
   const { next } = nextTestSetup({
@@ -35,7 +34,6 @@ describe('mcp-server get_server_action_by_id tool', () => {
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
-        ...(await getMcpAuthHeaders(next)),
       },
       body: JSON.stringify({
         jsonrpc: '2.0',
@@ -81,7 +79,6 @@ describe('mcp-server get_server_action_by_id tool', () => {
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
-        ...(await getMcpAuthHeaders(next)),
       },
       body: JSON.stringify({
         jsonrpc: '2.0',
@@ -147,7 +144,6 @@ describe('mcp-server get_server_action_by_id tool', () => {
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
-        ...(await getMcpAuthHeaders(next)),
       },
       body: JSON.stringify({
         jsonrpc: '2.0',

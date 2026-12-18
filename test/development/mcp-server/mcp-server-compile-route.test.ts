@@ -1,18 +1,16 @@
 import path from 'path'
 import { nextTestSetup } from 'e2e-utils'
-import { getMcpAuthHeaders } from './test-utils'
 
 async function callMcpTool(
-  next: { url: string; cliOutput: string },
+  url: string,
   toolName: string,
   args: Record<string, unknown> = {}
 ): Promise<unknown> {
-  const response = await fetch(`${next.url}/_next/mcp`, {
+  const response = await fetch(`${url}/_next/mcp`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
-      ...(await getMcpAuthHeaders(next)),
     },
     body: JSON.stringify({
       jsonrpc: '2.0',
@@ -38,14 +36,14 @@ async function callMcpTool(
 
     describe('routeSpecifier input', () => {
       it('should compile a valid app router root route', async () => {
-        const result = await callMcpTool(next, 'compile_route', {
+        const result = await callMcpTool(next.url, 'compile_route', {
           routeSpecifier: '/',
         })
         expect(result).toMatchObject({ routeSpecifier: '/', issues: [] })
       })
 
       it('should compile a valid dynamic app router route', async () => {
-        const result = await callMcpTool(next, 'compile_route', {
+        const result = await callMcpTool(next.url, 'compile_route', {
           routeSpecifier: '/blog/[slug]',
         })
         expect(result).toMatchObject({
@@ -55,14 +53,14 @@ async function callMcpTool(
       })
 
       it('should compile a valid pages router route', async () => {
-        const result = await callMcpTool(next, 'compile_route', {
+        const result = await callMcpTool(next.url, 'compile_route', {
           routeSpecifier: '/about',
         })
         expect(result).toMatchObject({ routeSpecifier: '/about', issues: [] })
       })
 
       it('should compile a valid app router API route', async () => {
-        const result = await callMcpTool(next, 'compile_route', {
+        const result = await callMcpTool(next.url, 'compile_route', {
           routeSpecifier: '/api/users/[id]',
         })
         expect(result).toMatchObject({
@@ -72,7 +70,7 @@ async function callMcpTool(
       })
 
       it('should compile a valid pages router API route', async () => {
-        const result = await callMcpTool(next, 'compile_route', {
+        const result = await callMcpTool(next.url, 'compile_route', {
           routeSpecifier: '/api/legacy',
         })
         expect(result).toMatchObject({
@@ -82,7 +80,7 @@ async function callMcpTool(
       })
 
       it('should return notFound for a non-existent specifier', async () => {
-        const result = (await callMcpTool(next, 'compile_route', {
+        const result = (await callMcpTool(next.url, 'compile_route', {
           routeSpecifier: '/does-not-exist',
           // TODO(as-any): pre-existing cast, not yet reviewed
           // eslint-disable-next-line @next/internal/no-as-any
@@ -96,14 +94,14 @@ async function callMcpTool(
 
     describe('path input', () => {
       it('should resolve a static app route path', async () => {
-        const result = await callMcpTool(next, 'compile_route', {
+        const result = await callMcpTool(next.url, 'compile_route', {
           path: '/',
         })
         expect(result).toMatchObject({ routeSpecifier: '/', issues: [] })
       })
 
       it('should resolve a dynamic app route path', async () => {
-        const result = await callMcpTool(next, 'compile_route', {
+        const result = await callMcpTool(next.url, 'compile_route', {
           path: '/blog/hello-world',
         })
         expect(result).toMatchObject({
@@ -113,7 +111,7 @@ async function callMcpTool(
       })
 
       it('should resolve a catchall app route path', async () => {
-        const result = await callMcpTool(next, 'compile_route', {
+        const result = await callMcpTool(next.url, 'compile_route', {
           path: '/docs/a/b/c',
         })
         expect(result).toMatchObject({
@@ -123,7 +121,7 @@ async function callMcpTool(
       })
 
       it('should strip query string before matching', async () => {
-        const result = await callMcpTool(next, 'compile_route', {
+        const result = await callMcpTool(next.url, 'compile_route', {
           path: '/products/42?ref=x',
         })
         expect(result).toMatchObject({
@@ -133,7 +131,7 @@ async function callMcpTool(
       })
 
       it('should resolve a pages router dynamic path', async () => {
-        const result = await callMcpTool(next, 'compile_route', {
+        const result = await callMcpTool(next.url, 'compile_route', {
           path: '/posts/7',
         })
         expect(result).toMatchObject({
@@ -143,7 +141,7 @@ async function callMcpTool(
       })
 
       it('should resolve an app router API path', async () => {
-        const result = await callMcpTool(next, 'compile_route', {
+        const result = await callMcpTool(next.url, 'compile_route', {
           path: '/api/users/42',
         })
         expect(result).toMatchObject({
@@ -153,21 +151,21 @@ async function callMcpTool(
       })
 
       it('should resolve a static pages router path', async () => {
-        const result = await callMcpTool(next, 'compile_route', {
+        const result = await callMcpTool(next.url, 'compile_route', {
           path: '/about',
         })
         expect(result).toMatchObject({ routeSpecifier: '/about', issues: [] })
       })
 
       it('should strip a trailing slash before matching', async () => {
-        const result = await callMcpTool(next, 'compile_route', {
+        const result = await callMcpTool(next.url, 'compile_route', {
           path: '/about/',
         })
         expect(result).toMatchObject({ routeSpecifier: '/about', issues: [] })
       })
 
       it('should return notFound when no route matches', async () => {
-        const result = (await callMcpTool(next, 'compile_route', {
+        const result = (await callMcpTool(next.url, 'compile_route', {
           path: '/nope/x',
           // TODO(as-any): pre-existing cast, not yet reviewed
           // eslint-disable-next-line @next/internal/no-as-any
@@ -178,7 +176,7 @@ async function callMcpTool(
 
     describe('input validation', () => {
       it('should error when both routeSpecifier and path are provided', async () => {
-        const result = (await callMcpTool(next, 'compile_route', {
+        const result = (await callMcpTool(next.url, 'compile_route', {
           routeSpecifier: '/',
           path: '/',
           // TODO(as-any): pre-existing cast, not yet reviewed
@@ -192,7 +190,7 @@ async function callMcpTool(
       it('should error when neither routeSpecifier nor path is provided', async () => {
         // TODO(as-any): pre-existing cast, not yet reviewed
         // eslint-disable-next-line @next/internal/no-as-any
-        const result = (await callMcpTool(next, 'compile_route', {})) as any
+        const result = (await callMcpTool(next.url, 'compile_route', {})) as any
         expect(result).toMatchObject({
           error: expect.stringContaining('exactly one'),
         })
@@ -212,7 +210,7 @@ async function callMcpTool(
     })
 
     it('should return compilation issues inline in the response', async () => {
-      const result = (await callMcpTool(next, 'compile_route', {
+      const result = (await callMcpTool(next.url, 'compile_route', {
         routeSpecifier: '/missing-module',
       })) as {
         routeSpecifier: string

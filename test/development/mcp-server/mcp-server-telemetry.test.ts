@@ -1,7 +1,6 @@
 import { FileRef, nextTestSetup } from 'e2e-utils'
 import { findAllTelemetryEvents } from 'next-test-utils'
 import path from 'path'
-import { getMcpAuthHeaders } from './test-utils'
 
 describe('mcp-server telemetry tracking', () => {
   const { next } = nextTestSetup({
@@ -22,7 +21,6 @@ describe('mcp-server telemetry tracking', () => {
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
-        ...(await getMcpAuthHeaders(next)),
       },
       body: JSON.stringify({
         jsonrpc: '2.0',

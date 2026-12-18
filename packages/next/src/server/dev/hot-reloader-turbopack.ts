@@ -1651,7 +1651,7 @@ export async function createHotReloaderTurbopack(
       },
     }),
     getAttachNodejsDebuggerMiddleware(),
-    ...(nextConfig.mcpServer && opts.mcpAuthToken
+    ...(nextConfig.mcpServer
       ? [
           getMcpMiddleware({
             projectPath,
@@ -1659,7 +1659,6 @@ export async function createHotReloaderTurbopack(
             nextConfig,
             pagesDir: opts.pagesDir,
             appDir: opts.appDir,
-            authToken: opts.mcpAuthToken,
             sendHmrMessage: (message) => hotReloader.send(message),
             getActiveConnectionCount: () =>
               clientsWithoutHtmlRequestId.size + clientsByHtmlRequestId.size,
