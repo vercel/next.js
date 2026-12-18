@@ -972,46 +972,6 @@ jobs:
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
     secrets: inherit
 
-  test-firefox-safari:
-    name: test firefox and safari
-    needs: ['optimize-ci', 'changes', 'build-native', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      browser: 'firefox webkit'
-      afterBuild: |
-        # these all run without concurrency because they're heavier
-        export TEST_CONCURRENCY=1
-        export IS_TURBOPACK_TEST=1
-        TURBOPACK_BUILD=1 NEXT_TEST_MODE=start BROWSER_NAME=firefox node run-tests.js \
-          test/production/pages-dir/production/test/index.test.ts \
-          test/production/pages-dir/production/test/navigation.test.ts \
-          test/production/chunk-load-failure/chunk-load-failure.test.ts
-
-        TURBOPACK_DEV=1 NEXT_TEST_MODE=dev BROWSER_NAME=firefox node run-tests.js \
-          test/e2e/app-dir/scss/hmr-module/hmr-module.test.ts \
-          test/e2e/app-dir/bfcache-regression/bfcache-regression.test.ts
-
-        TURBOPACK_DEV=1 NEXT_TEST_MODE=dev BROWSER_NAME=safari node run-tests.js \
-          test/e2e/app-dir/scss/hmr-module/hmr-module.test.ts \
-          test/e2e/app-dir/bfcache-regression/bfcache-regression.test.ts
-
-        TURBOPACK_BUILD=1 NEXT_TEST_MODE=start BROWSER_NAME=safari node run-tests.js \
-          test/production/pages-dir/production/test/index.test.ts \
-          test/production/pages-dir/production/test/navigation.test.ts \
-          test/production/chunk-load-failure/chunk-load-failure.test.ts \
-          test/e2e/basepath/basepath.test.ts \
-          test/e2e/basepath/error-pages.test.ts
-
-        TURBOPACK_BUILD=1 NEXT_TEST_MODE=start BROWSER_NAME=safari DEVICE_NAME='iPhone XR' exec node run-tests.js \
-          test/production/prerender-prefetch/index.test.ts
-      stepName: 'test-firefox-safari'
-    secrets: inherit
-
   test-cache-components-dev:
     name: test cache components dev
     needs:
@@ -1092,82 +1052,6 @@ jobs:
       goBuildCacheTestMode: start
     secrets: inherit
 
-  # Reruns the routing gate, Switchyard's behavior suite and the route.go
-  # suites with `next start` behind the experimental Switchyard. They must
-  # pass the same as they do without it (packages/next/src/server/switchyard).
-  # Runs on every canary push, and on pull requests that change Switchyard's
-  # files (the `switchyard` group in scripts/run-for-change.mjs).
-  test-switchyard-prod:
-    name: test switchyard prod
-    needs: ['optimize-ci', 'changes', 'build-native', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.switchyard == 'true' }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        exclude:
-          # Only the first shard has a webpack test.
-          - group: ${{ inputs.webpack-only && '2/2' }}
-        group: [1/2, 2/2]
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      needsGo: 'yes'
-      afterBuild: |
-        # These tests run against a source build, not the published npm packages.
-        go build -C packages/next/src/server/switchyard -trimpath -o "$RUNNER_TEMP/switchyard" .
-        export __NEXT_EXPERIMENTAL_SWITCHYARD_BINARY="$RUNNER_TEMP/switchyard"
-        export __NEXT_EXPERIMENTAL_SWITCHYARD=1
-
-        if [ "${{ matrix.group }}" = "1/2" ] && [ "${{ needs.changes.outputs.webpack }}" = "true" ]; then
-          # The passed-test cache keys by mode and file, not bundler. A webpack
-          # pass must not skip the same standalone test under Turbopack below.
-          NEXT_TEST_MODE=start IS_WEBPACK_TEST=1 NEXT_TEST_SKIP_RESULT_CACHE=1 \
-            node run-tests.js \
-              test/production/app-dir/switchyard/switchyard-standalone.test.ts
-        fi
-        if [ "${{ inputs.webpack-only }}" = "true" ]; then
-          exit 0
-        fi
-
-        # Run Switchyard's own unit tests (request targets and headers byte for
-        # byte, timeouts, shutdown) once before the routing tests.
-        if [ "${{ matrix.group }}" = "1/2" ]; then
-          go -C packages/next/src/server/switchyard test ./...
-        fi
-
-        node scripts/test-routing.mjs --mode=start -g ${{ matrix.group }}
-
-        if [ "${{ matrix.group }}" = "1/2" ]; then
-          NEXT_TEST_MODE=start IS_TURBOPACK_TEST=1 TURBOPACK_BUILD=1 \
-            node run-tests.js \
-              test/production/app-dir/switchyard/switchyard.test.ts \
-              test/production/app-dir/switchyard/switchyard-process.test.ts \
-              test/production/app-dir/switchyard/switchyard-standalone.test.ts
-        else
-          # route.go requests Switchyard sends to Go workers directly, and the
-          # route.go suite, whose proxy.ts and rewrites keep it on Node.
-          NEXT_TEST_MODE=start IS_TURBOPACK_TEST=1 TURBOPACK_BUILD=1 \
-            node run-tests.js \
-              test/production/app-dir/switchyard-go/switchyard-go.test.ts \
-              test/production/app-dir/switchyard-go/switchyard-go-direct.test.ts \
-              test/e2e/app-dir/native-route-go/native-route-go-adapter.test.ts \
-              test/e2e/app-dir/native-route-go/native-route-go-adapter-standalone.test.ts \
-              test/e2e/app-dir/native-route-go/native-route-go-adapter-validation.test.ts \
-              test/e2e/app-dir/native-route-go/native-route-go-adapter-validation-dynamic-segments.test.ts \
-              test/e2e/app-dir/native-route-go/native-route-go-adapter-validation-percent-decoding.test.ts \
-              test/e2e/app-dir/native-route-go/native-route-go-adapter-validation-utf8.test.ts \
-              test/e2e/app-dir/native-route-go/native-route-go-compiler-build.test.ts \
-              test/e2e/app-dir/native-route-go/native-route-go-diagnostics.test.ts \
-              test/e2e/app-dir/native-route-go/native-route-go-lifecycle.test.ts \
-              test/e2e/app-dir/native-route-go/native-route-go.test.ts \
-              test/e2e/app-dir/native-route-go/native-route-go-base-path.test.ts
-        fi
-      stepName: 'test-switchyard-prod-${{ matrix.group }}'
-    secrets: inherit
-
   # We block merging unless this job passes. This is enforced by a "require
   # status checks to pass" rule on the canary branch.
   # <https://github.com/vercel/next.js/settings/rules/15507172>
@@ -1186,7 +1070,6 @@ jobs:
       - validate-bundled-docs
       - test-dev
       - test-prod
-      - test-firefox-safari
       - test-cache-components-dev
       - test-cache-components-prod
       - test-cargo-unit

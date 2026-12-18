@@ -2,12 +2,13 @@
 set -euo pipefail
 
 if [ $# -lt 2 ]; then
-  echo "Usage: $0 <unit|next-config-ts-native-ts> <node-version>" >&2
+  echo "Usage: $0 <unit|next-config-ts-native-ts|firefox-safari|switchyard-prod> <node-version> [args...]" >&2
   exit 1
 fi
 
 SUITE="$1"
 NODE_VER="$2"
+shift 2
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
@@ -65,6 +66,17 @@ case "$SUITE" in
     export NODE_OPTIONS=--experimental-transform-types
     exec bash scripts/vercel-ci/run-playwright.sh "$NODE_VER" bash -euo pipefail -c \
       'shopt -s globstar nullglob && exec node scripts/run-native-ts-config-tests.mjs test/e2e/app-dir/next-config-ts-native-{ts,mts}/**/*.test.ts'
+    ;;
+  firefox-safari)
+    exec bash scripts/vercel-ci/run-playwright.sh "$NODE_VER" bash scripts/vercel-ci/run-firefox-safari.sh
+    ;;
+  switchyard-prod)
+    if [ $# -lt 1 ]; then
+      echo "Usage: $0 switchyard-prod <node-version> <1/2|2/2>" >&2
+      exit 1
+    fi
+    export VERCEL_CI_NEED_GO=1
+    exec bash scripts/vercel-ci/run-playwright.sh "$NODE_VER" bash scripts/vercel-ci/run-switchyard-prod.sh "$1"
     ;;
   *)
     echo "Unknown Vercel CI suite: $SUITE" >&2
