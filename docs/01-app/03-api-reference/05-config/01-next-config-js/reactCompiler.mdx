@@ -95,6 +95,8 @@ export default function Page() {
 }
 ```
 
+In this mode, components and hooks without the directive are not compiled. Objects, arrays, and functions created while they render are new on every render, so they still change the identity of effect dependencies and of props passed to children. Keep `useMemo` and `useCallback` in those components. A compiled component does not stabilize the props it receives from an uncompiled parent. See [`compilationMode`](https://react.dev/reference/react-compiler/compilationMode) in the React docs.
+
 > **Note:** You can also use the `"use no memo"` directive from React for the opposite effect, to opt-out a component or hook.
 
 ## Existing memoization guarantees
