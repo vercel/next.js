@@ -114,6 +114,15 @@ async function fetchServerAction(
   nextUrl: ReadonlyReducerState['nextUrl'],
   action: ServerActionAction
 ): Promise<FetchServerActionResult> {
+  return fetchServerActionWithRetry(state, nextUrl, action, false)
+}
+
+async function fetchServerActionWithRetry(
+  state: ReadonlyReducerState,
+  nextUrl: ReadonlyReducerState['nextUrl'],
+  action: ServerActionAction,
+  hasRetriedWhileOnline: boolean
+): Promise<FetchServerActionResult> {
   const { actionId, actionArgs } = action
   const temporaryReferences = createTemporaryReferenceSet()
   const info = extractInfoFromServerReferenceId(actionId)
@@ -169,10 +178,16 @@ async function fetchServerAction(
         // means the request never reached the server — there are no
         // side effects to duplicate.
         const offline = getOffline()
-        if (offline !== null) {
-          await waitForConnection(offline)
+        const wasConfirmedOffline =
+          offline !== null ? await waitForConnection(offline) : false
+        if (wasConfirmedOffline || !hasRetriedWhileOnline) {
+          return fetchServerActionWithRetry(
+            state,
+            nextUrl,
+            action,
+            !wasConfirmedOffline
+          )
         }
-        return fetchServerAction(state, nextUrl, action)
       }
     }
     throw err
