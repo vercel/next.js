@@ -25,9 +25,17 @@ describe('mcpServer config option', () => {
   })
 
   it('can be disabled with the top-level option', async () => {
-    const config = await load('top-level', { mcpServer: false })
-    expect(config.mcpServer).toBe(false)
-    expect(config.experimental.mcpServer).toBe(false)
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      __NEXT_EXPERIMENTAL_MCP_SERVER: 'true',
+    })
+    try {
+      const config = await load('top-level', { mcpServer: false })
+      expect(config.mcpServer).toBe(false)
+      expect(config.experimental.mcpServer).toBe(false)
+    } finally {
+      env.restore()
+    }
   })
 
   it('still accepts experimental.mcpServer', async () => {
@@ -37,4 +45,16 @@ describe('mcpServer config option', () => {
     expect(config.mcpServer).toBe(false)
     expect(config.experimental.mcpServer).toBe(false)
   })
+
+  it.each([true, false])(
+    'uses the top-level option when both are set (mcpServer: %s)',
+    async (enabled) => {
+      const config = await load(`both-${enabled}`, {
+        mcpServer: enabled,
+        experimental: { mcpServer: !enabled },
+      })
+      expect(config.mcpServer).toBe(enabled)
+      expect(config.experimental.mcpServer).toBe(enabled)
+    }
+  )
 })

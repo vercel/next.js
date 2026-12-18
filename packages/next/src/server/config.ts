@@ -429,6 +429,17 @@ function assignDefaultsAndValidate(
     delete (userConfig as any).exportTrailingSlash
   }
 
+  const topLevelMcpServer = userConfig.mcpServer
+  warnOptionHasBeenMovedOutOfExperimental(
+    userConfig,
+    'mcpServer',
+    'mcpServer',
+    configFileName,
+    silent,
+    configLog.warn
+  )
+  userConfig.mcpServer = topLevelMcpServer ?? userConfig.mcpServer
+
   // Normalization below writes into nested objects such as `images`. Merge from
   // a copy so those writes never reach the shared module-level defaults.
   const defaults = cloneObject(defaultConfig)
@@ -1159,14 +1170,6 @@ function assignDefaultsAndValidate(
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
-    'mcpServer',
-    'mcpServer',
-    configFileName,
-    silent,
-    configLog.warn
-  )
-  warnOptionHasBeenMovedOutOfExperimental(
-    result,
     'cacheLife',
     'cacheLife',
     configFileName,
@@ -1850,10 +1853,6 @@ function assignDefaultsAndValidate(
   if (!result.htmlLimitedBots) {
     // @ts-expect-error: override the htmlLimitedBots with default string, type covert: RegExp -> string
     result.htmlLimitedBots = HTML_LIMITED_BOT_UA_RE_STRING
-  }
-
-  if (process.env.__NEXT_EXPERIMENTAL_MCP_SERVER === 'true') {
-    result.mcpServer = true
   }
 
   // Kept for backwards compatibility: the flag was previously read from

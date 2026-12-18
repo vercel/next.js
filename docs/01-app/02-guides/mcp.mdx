@@ -172,6 +172,27 @@ Agents that connect through `next-devtools-mcp` use the same setup across Next.j
 
 The endpoint is enabled by default. To disable it, set `mcpServer` to `false` in `next.config`.
 
+```ts filename="next.config.ts" switcher
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  mcpServer: false,
+}
+
+export default nextConfig
+```
+
+```js filename="next.config.js" switcher
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  mcpServer: false,
+}
+
+module.exports = nextConfig
+```
+
+If your config uses `experimental.mcpServer`, move it to the top level. When both settings are present, `mcpServer` takes precedence.
+
 ## Troubleshooting
 
 ### MCP server not connecting
