@@ -444,7 +444,7 @@ export async function createHotReloaderTurbopack(
 
   // Initialize log monitor for file logging
   // Enable logging by default in development mode
-  const mcpServerEnabled = !!nextConfig.experimental.mcpServer
+  const mcpServerEnabled = !!nextConfig.mcpServer
   const fileLogger = getFileLogger()
   fileLogger.initialize(distDir, mcpServerEnabled)
 
@@ -1651,7 +1651,7 @@ export async function createHotReloaderTurbopack(
       },
     }),
     getAttachNodejsDebuggerMiddleware(),
-    ...(nextConfig.experimental.mcpServer
+    ...(nextConfig.mcpServer
       ? [
           getMcpMiddleware({
             projectPath,

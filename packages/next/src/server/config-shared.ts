@@ -1770,6 +1770,7 @@ export interface ExperimentalConfig {
    * code intelligence and project context to AI assistants.
    *
    * @default true
+   * @deprecated use top-level `mcpServer` instead
    */
   mcpServer?: boolean
 
@@ -2335,6 +2336,15 @@ export interface NextConfig {
   cacheComponents?: boolean
 
   /**
+   * Enable the Model Context Protocol (MCP) server for AI-assisted development.
+   * When enabled, Next.js will expose an MCP server at `/_next/mcp` that provides
+   * code intelligence and project context to AI assistants.
+   *
+   * @default true
+   */
+  mcpServer?: boolean
+
+  /**
    * Opts the whole app into Partial Prefetching: `<Link prefetch={true}>`
    * prefetches only the static parts of a route, never its dynamic data.
    * When `true`, the default segment-level `prefetch` becomes
@@ -2507,6 +2517,7 @@ export const defaultConfig = Object.freeze({
   allowedDevOrigins: undefined,
   enablePrerenderSourceMaps: true,
   cacheComponents: false,
+  mcpServer: true,
   cacheLife: {
     default: {
       stale: undefined, // defaults to staleTimes.static
@@ -2655,7 +2666,6 @@ export const defaultConfig = Object.freeze({
     disableResumeDataCacheCompression: false,
     proxyClientMaxBodySize: 10_485_760, // 10MB
     hideLogsAfterAbort: false,
-    mcpServer: true,
     exposeRuntimeErrorsToHMR: false,
     turbopackLazyDynamicImports: true,
     turbopackLazyDynamicImportsSSR: true,

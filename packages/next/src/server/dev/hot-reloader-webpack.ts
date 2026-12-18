@@ -347,7 +347,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
 
     // Initialize log monitor for file logging
     // Enable logging by default in development mode
-    const mcpServerEnabled = !!config.experimental.mcpServer
+    const mcpServerEnabled = !!config.mcpServer
     const fileLogger = getFileLogger()
     fileLogger.initialize(this.distDir, mcpServerEnabled)
 
@@ -1768,7 +1768,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
         },
       }),
       getAttachNodejsDebuggerMiddleware(),
-      ...(this.config.experimental.mcpServer
+      ...(this.config.mcpServer
         ? [
             getMcpMiddleware({
               projectPath: this.dir,
