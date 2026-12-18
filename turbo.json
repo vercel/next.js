@@ -35,6 +35,24 @@
         "@next/mcp#type-inputs",
         "@next/third-parties#type-inputs"
       ]
+    },
+    "//#format-check": {
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#lint-oxlint": {
+      "passThroughEnv": ["NODE_OPTIONS"],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#lint-mdx": {
+      "inputs": ["**/*.mdx", "eslint.config.mjs", ".oxlintrc.jsonc"],
+      "passThroughEnv": ["NODE_OPTIONS"],
+      "tags": ["ci", "ci:cpus:8"]
+    },
+    "//#lint-language": {
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#lint-ast-grep": {
+      "tags": ["ci", "ci:cpus:4"]
     }
   },
   "ui": "tui"
