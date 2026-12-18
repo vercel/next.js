@@ -221,38 +221,66 @@ describeTurbopack('turbopack module federation between Next.js apps', () => {
     })
   })
 
-  it('does not deadlock when a remote reenters its own init scope', async () => {
-    const browser = await next.browser('/')
-    await retry(async () => {
-      expect(await browser.elementByCss('#remote-message').text()).toBe(
-        'hello from Next.js'
-      )
-    }, 15_000)
-    await browser.eval(`(() => {
-      const container = globalThis.nextRemote;
-      const instance = globalThis.__FEDERATION__.__INSTANCES__.find((item) => item.name === 'nextRemote');
-      const scope = Object.create(null);
-      const initScope = [];
-      const original = instance.initializeSharing;
-      instance.initializeSharing = function (name, options) {
-        instance.initializeSharing = original;
-        return [
-          ...original.call(this, name, options),
-          container.init(scope, initScope, { shareScopeKeys: 'cyclic' })
-        ];
-      };
-      globalThis.__cyclicInitStatus = 'pending';
-      container.init(scope, initScope, { shareScopeKeys: 'cyclic' }).then(
-        () => { globalThis.__cyclicInitStatus = 'resolved'; },
-        (error) => { globalThis.__cyclicInitStatus = error.message; }
-      );
-    })()`)
-    await retry(async () => {
-      expect(await browser.eval(`globalThis.__cyclicInitStatus`)).toBe(
-        'resolved'
-      )
-    }, 5_000)
-  })
+  it.each(['explicit', 'omitted'])(
+    'does not wait on its own cyclic initialization with an %s init scope',
+    async (tokenMode) => {
+      const browser = await next.browser('/')
+      await retry(async () => {
+        expect(await browser.elementByCss('#remote-message').text()).toBe(
+          'hello from Next.js'
+        )
+      }, 15_000)
+      await browser.eval(`(() => {
+        const container = globalThis.nextRemote;
+        const instance = globalThis.__FEDERATION__.__INSTANCES__.find((item) => item.name === 'nextRemote');
+        const scope = Object.create(null);
+        const initOptions = { shareScopeKeys: 'cyclic' };
+        const suppliedToken = ${tokenMode === 'explicit' ? '[]' : 'undefined'};
+        const state = globalThis.__cyclicInitState = {
+          reentry: 'pending', outer: 'pending', waiter: 'pending', preservedToken: false
+        };
+        const gate = new Promise((resolve) => { globalThis.__releaseCyclicInit = resolve; });
+        const original = instance.initializeSharing;
+        function observe(key, promise) {
+          return Promise.resolve(promise).then(
+            () => { state[key] = 'resolved'; },
+            (error) => { state[key] = String(error); throw error; }
+          );
+        }
+        instance.initializeSharing = function (name, options) {
+          instance.initializeSharing = original;
+          state.preservedToken = !!options.initScope && (!suppliedToken || options.initScope === suppliedToken);
+          return [
+            ...original.call(this, name, options),
+            observe('reentry', container.init(scope, options.initScope, initOptions)),
+            gate
+          ];
+        };
+        void observe('outer', container.init(scope, suppliedToken, initOptions)).catch(() => {});
+        void observe('waiter', container.init(scope, undefined, initOptions)).catch(() => {});
+      })()`)
+      try {
+        await retry(async () => {
+          expect(await browser.eval('globalThis.__cyclicInitState')).toEqual({
+            reentry: 'resolved',
+            outer: 'pending',
+            waiter: 'pending',
+            preservedToken: true,
+          })
+        }, 10_000)
+      } finally {
+        await browser.eval('globalThis.__releaseCyclicInit()')
+      }
+      await retry(async () => {
+        expect(await browser.eval('globalThis.__cyclicInitState')).toEqual({
+          reentry: 'resolved',
+          outer: 'resolved',
+          waiter: 'resolved',
+          preservedToken: true,
+        })
+      }, 10_000)
+    }
+  )
 
   it('exposes the module to a webpack host', async () => {
     const browser = await next.browser('/', { baseUrl: webpackHostOrigin })
