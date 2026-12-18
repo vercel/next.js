@@ -74,8 +74,10 @@ function instantiateModule(
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 function registerChunk(registration: ChunkRegistration | RuntimeParams) {
-  // An inlined entry-only registration is a bare params object (no source chunk).
-  if (!Array.isArray(registration)) {
+  // A bare params tuple (no source chunk), pushed by a host to bootstrap a
+  // chunk group. Its first element is the chunk list, while a registration
+  // starts with the chunk path or script.
+  if (isRuntimeParams(registration)) {
     return BACKEND.registerChunk(undefined, registration)
   }
   const chunk = getChunkFromRegistration(registration[0]) as
@@ -85,7 +87,9 @@ function registerChunk(registration: ChunkRegistration | RuntimeParams) {
     markChunkComponentsAvailable(chunk)
   }
   let runtimeParams: RuntimeParams | undefined
-  // When bootstrapping we are passed a single runtimeParams object so we can distinguish purely based on length
+  // An evaluate chunk passes a single runtimeParams tuple, compressed module
+  // factories always span more entries, so we can distinguish purely based on
+  // length.
   if (registration.length === 2) {
     runtimeParams = registration[1] as RuntimeParams
   } else {

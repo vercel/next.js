@@ -34,7 +34,7 @@ Promise.resolve().then(()=>__turbopack_context__.i("[project]/turbopack/crates/t
 });
 })]);(globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push([
     "output/0rv8_turbopack-tests_tests_snapshot_basic_single-chunk-entry_input_1tu4ag-mxroes._.js",
-    {"otherChunks":[],"runtimeModuleIds":["[project]/turbopack/crates/turbopack-tests/tests/snapshot/basic/single-chunk-entry/input/index.js [test] (ecmascript)"]}
+    [[],["[project]/turbopack/crates/turbopack-tests/tests/snapshot/basic/single-chunk-entry/input/index.js [test] (ecmascript)"]]
 ]);
 // Dummy runtime
 

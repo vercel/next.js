@@ -14,7 +14,8 @@ import type { NextFontManifest } from '../build/webpack/plugins/next-font-manife
 
 import {
   getPageFiles,
-  getTurbopackChunkGroupBootstrap,
+  getTurbopackBootstrapData,
+  TURBOPACK_BOOTSTRAP_ATTRIBUTE,
 } from '../server/get-page-files'
 import type { BuildManifest } from '../server/get-page-files'
 import { htmlEscapeJsonString } from '../shared/lib/htmlescape'
@@ -131,35 +132,6 @@ function getDynamicChunks(
   })
 }
 
-// Builds one inline <script> seeding the runtime queue with the shared (`/_app`) and
-// current route's bootstrap params, before the shared runtime chunk drains it.
-function getInlineBootstrapScript(context: HtmlProps, props: OriginProps) {
-  const { buildManifest, __NEXT_DATA__, crossOrigin } = context
-  // Only Turbopack production builds populate these; nothing to inline otherwise.
-  if (
-    !buildManifest.pagesChunkGroupBootstrapParams ||
-    !buildManifest.chunkLoadingGlobal
-  ) {
-    return null
-  }
-  const bootstrap = getTurbopackChunkGroupBootstrap(
-    buildManifest.pagesChunkGroupBootstrapParams,
-    buildManifest.chunkLoadingGlobal,
-    ['/_app', __NEXT_DATA__.page]
-  )
-  if (!bootstrap) return null
-
-  const html = htmlEscapeJsonString(bootstrap)
-  return (
-    <script
-      key="turbopack-bootstrap"
-      nonce={props.nonce}
-      crossOrigin={props.crossOrigin || crossOrigin}
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
-  )
-}
-
 function getScripts(
   context: HtmlProps,
   props: OriginProps,
@@ -173,6 +145,7 @@ function getScripts(
     mutableAssetQueryString,
     disableOptimizedLoading,
     crossOrigin,
+    __NEXT_DATA__,
   } = context
 
   const normalScripts = files.allFiles.filter((file) => file.endsWith('.js'))
@@ -180,12 +153,29 @@ function getScripts(
     file.endsWith('.js')
   )
 
-  const scripts = [...normalScripts, ...lowPriorityScripts].map((file) => {
+  // The Turbopack shared runtime reads the chunk-group bootstrap of `/_app` and
+  // the current page from an attribute on its own `<script>`. Turbopack emits
+  // the runtime chunk as the last file of each entry chunk group, so it's the
+  // last `/_app` file. Only Turbopack production builds have bootstrap params.
+  const turbopackBootstrapData = getTurbopackBootstrapData(buildManifest, [
+    '/_app',
+    __NEXT_DATA__.page,
+  ])
+  const turbopackRuntimeFile =
+    turbopackBootstrapData !== undefined
+      ? files.sharedFiles[files.sharedFiles.length - 1]
+      : undefined
+
+  return [...normalScripts, ...lowPriorityScripts].map((file) => {
     // static/immutable/chunks/51e975e7b637a580.js should use the immutable id, while
     // static/Yj152X97rfGgF7NPcJEZs/_ssgManifest.js should use the deployment id
     const query = file.startsWith('static/immutable/chunks')
       ? assetQueryString
       : mutableAssetQueryString
+    const bootstrapProps =
+      file === turbopackRuntimeFile
+        ? { [TURBOPACK_BOOTSTRAP_ATTRIBUTE]: turbopackBootstrapData }
+        : undefined
     return (
       <script
         key={file}
@@ -194,13 +184,10 @@ function getScripts(
         async={!isDevelopment && disableOptimizedLoading}
         defer={!disableOptimizedLoading}
         crossOrigin={props.crossOrigin || crossOrigin}
+        {...bootstrapProps}
       />
     )
   })
-
-  // Emit the bootstrap before the chunk <script>s so the queue exists first.
-  const bootstrapScript = getInlineBootstrapScript(context, props)
-  return bootstrapScript ? [bootstrapScript, ...scripts] : scripts
 }
 
 function getPreNextWorkerScripts(context: HtmlProps, props: OriginProps) {
