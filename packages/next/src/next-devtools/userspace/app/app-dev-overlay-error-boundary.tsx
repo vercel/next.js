@@ -3,7 +3,7 @@ import { dispatcher } from 'next/dist/compiled/next-devtools'
 import { RuntimeErrorHandler } from '../../../client/dev/runtime-error-handler'
 import { ErrorBoundary } from '../../../client/components/error-boundary'
 import DefaultGlobalError from '../../../client/components/builtin/global-error'
-import type { GlobalErrorState } from '../../../client/components/app-router-instance'
+import type { GlobalErrorData } from '../../../client/components/app-router-instance'
 import { SEGMENT_EXPLORER_SIMULATED_ERROR_MESSAGE } from './segment-explorer-node'
 import {
   AppRouterContext,
@@ -13,7 +13,7 @@ import isError from '../../../lib/is-error'
 
 type AppDevOverlayErrorBoundaryProps = {
   children: React.ReactNode
-  globalError: GlobalErrorState
+  globalError: GlobalErrorData
 }
 
 type AppDevOverlayErrorBoundaryState = {
@@ -21,12 +21,12 @@ type AppDevOverlayErrorBoundaryState = {
 }
 
 function ErroredHtml({
-  globalError: [GlobalError, globalErrorStyles],
+  globalError: { c: GlobalError, s: globalErrorStyles },
   thrownValue,
   reset,
   retry,
 }: {
-  globalError: GlobalErrorState
+  globalError: GlobalErrorData
   thrownValue: unknown
   reset: () => void
   retry: () => void

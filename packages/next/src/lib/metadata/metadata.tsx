@@ -13,6 +13,7 @@ import { isHTTPAccessFallbackError } from '../../client/components/http-access-f
 import type { MetadataContext } from './types/resolvers'
 import { createServerSearchParamsForMetadata } from '../../server/request/search-params'
 import { createServerPathnameForMetadata } from '../../server/request/pathname'
+import { waitForRootFlushed } from '../../server/app-render/wait-for-root-flushed'
 
 import {
   MetadataBoundary,
@@ -51,6 +52,9 @@ export function createMetadataComponents({
   Metadata: React.ComponentType
   MetadataOutlet: React.ComponentType<{ tree: LoaderTree }>
 } {
+  // NOTE: the components can run userspace code, so they should all block
+  // until the root is finished to avoid aborting the root due to sync IO
+
   const searchParams = createServerSearchParamsForMetadata(parsedQuery)
   const pathnameForMetadata = createServerPathnameForMetadata(pathname)
 
@@ -76,7 +80,8 @@ export function createMetadataComponents({
   }
   Viewport.displayName = 'Next.Viewport'
 
-  function ViewportWrapper() {
+  async function ViewportWrapper() {
+    await waitForRootFlushed()
     return (
       <ViewportBoundary>
         <Viewport />
@@ -120,7 +125,8 @@ export function createMetadataComponents({
       : getSelectedMetadata().then(() => null)
   }
 
-  function MetadataWrapper() {
+  async function MetadataWrapper() {
+    await waitForRootFlushed()
     // Keep the same component structure in streaming and blocking renders.
     // The blocker only holds the shell open when metadata must not stream.
     // React requires top-level suspenseful metadata to be nested under a host
@@ -139,7 +145,8 @@ export function createMetadataComponents({
     )
   }
 
-  function MetadataOutlet() {
+  async function MetadataOutlet() {
+    await waitForRootFlushed()
     const pendingOutlet = Promise.all([
       getResolvedMetadata(
         tree,

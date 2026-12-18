@@ -432,6 +432,12 @@ export type PrefetchHints = {
 
 export type ActionResult = Promise<any>
 
+/**
+ * NOTE: This structure should be decodable by the client immediately,
+ * Without being blocked by something like a client reference.
+ * The object should be able to be rendered before any userspace code ran,
+ * so that it can't be aborted by Sync IO.
+ */
 export type InitialRSCPayload = {
   /** buildId, can be empty if the x-nextjs-build-id header is set */
   b?: string
@@ -445,8 +451,14 @@ export type InitialRSCPayload = {
   t: FullTransportData
   /** missingSlots */
   m: Set<string> | undefined
-  /** GlobalError */
-  G: [React.ComponentType<any>, React.ReactNode | undefined]
+  /**
+   * `GlobalError` — a client reference to the global-error component, plus its styles.
+   * wrapped in a promise so that resolving the client reference doesn't block decoding the root.
+   */
+  G: Promise<{
+    c: React.ComponentType<any>
+    s: React.ReactNode | undefined
+  }>
   /** supportsPerSegmentPrefetching */
   S: boolean
   /**
@@ -626,6 +638,11 @@ type NavigationFlightResponseBase = {
  * so they're required here — used at the sites that produce these responses
  * (app-render) and the decode sites that only ever receive them, so a
  * malformed response fails the type rather than being masked by a fallback.
+ *
+ * NOTE: This structure should be decodable by the client immediately,
+ * Without being blocked by something like a client reference.
+ * The object should be able to be rendered before any userspace code ran,
+ * so that it can't be aborted by Sync IO.
  */
 export type DynamicNavigationFlightResponse = NavigationFlightResponseBase & {
   /**
@@ -648,6 +665,11 @@ export type DynamicNavigationFlightResponse = NavigationFlightResponseBase & {
  * entry), or `i` (the client reads the Vary header instead). Structurally
  * the shared base — the alias marks the response kind at the sites that
  * produce and decode it.
+ *
+ * NOTE: This structure should be decodable by the client immediately,
+ * Without being blocked by something like a client reference.
+ * The object should be able to be rendered before any userspace code ran,
+ * so that it can't be aborted by Sync IO.
  */
 export type PrefetchFlightResponse = NavigationFlightResponseBase
 

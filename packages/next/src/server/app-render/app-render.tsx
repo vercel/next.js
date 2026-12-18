@@ -1073,15 +1073,15 @@ async function generateStagedDynamicFlightRenderResultNode(
 
   const runRenderTasks =
     immediateTracker === null
-      ? runInSequentialTasks<Readable>
+      ? runInSequentialTasks<Promise<Readable>>
       : (runWithNativeImmediateTracking.bind(
           null,
           immediateTracker,
-          runInSequentialTasks<Readable>
-        ) as typeof runInSequentialTasks<Readable>)
+          runInSequentialTasks<Promise<Readable>>
+        ) as typeof runInSequentialTasks<Promise<Readable>>)
   const flightStream = await runRenderTasks(
-    () => {
-      stageController.advanceStage(RenderStage.ShellStatic)
+    async () => {
+      stageController.advanceStage(RenderStage.PayloadRoot)
 
       const sourceStream = workUnitAsyncStorage.run(
         requestStore,
@@ -1096,12 +1096,29 @@ async function generateStagedDynamicFlightRenderResultNode(
       const dynamicStream = replayable.createReplayStream()
       const shellStream = replayable.createReplayStream()
 
-      void countShellBytes(shellStream, stageController).then(
-        (shellByteLength) => stageByteLengthsDeferred.resolve([shellByteLength])
+      const { shellByteLength, rootReady } = trackStreamingRenderStageLengths(
+        shellStream,
+        stageController
       )
+
+      void shellByteLength.then(
+        (shellByteLengthValue) =>
+          stageByteLengthsDeferred.resolve([shellByteLengthValue]),
+        console.error
+      )
+
+      try {
+        await rootReady
+      } catch (err) {
+        dynamicStream.destroy()
+        replayable.dispose()
+        sourceStream.destroy()
+        throw err
+      }
 
       return dynamicStream
     },
+    () => stageController.advanceStage(RenderStage.ShellStatic),
     // Fold `PrefetchStatic_prefetchApi` into `PrefetchStatic` - no discrimination needed here
     () => stageController.advanceStage(RenderStage.PrefetchStatic),
     () => stageController.advanceStage(RenderStage.NavigationStatic),
@@ -1223,7 +1240,7 @@ async function stagedRenderWithoutCachesInDevNode(
 
   return await runInSequentialTasks(
     () => {
-      stageController.advanceStage(RenderStage.ShellStatic)
+      stageController.advanceStage(RenderStage.PayloadRoot)
 
       return workUnitAsyncStorage.run(
         requestStore,
@@ -1237,6 +1254,7 @@ async function stagedRenderWithoutCachesInDevNode(
         }
       )
     },
+    () => stageController.advanceStage(RenderStage.ShellStatic),
     () => stageController.advanceStage(RenderStage.PrefetchStatic_prefetchApi),
     () => stageController.advanceStage(RenderStage.PrefetchStatic),
     () => stageController.advanceStage(RenderStage.NavigationStatic),
@@ -1247,6 +1265,7 @@ async function stagedRenderWithoutCachesInDevNode(
 function getEnvironmentNameForStageWithoutCaches(stage: RenderStage) {
   switch (stage) {
     case RenderStage.Before:
+    case RenderStage.PayloadRoot:
     case RenderStage.ShellStatic:
     case RenderStage.PrefetchStatic_prefetchApi:
     case RenderStage.PrefetchStatic:
@@ -1339,9 +1358,14 @@ async function generateDynamicFlightRenderResultWithStagesInDev(
         route: workStore.route,
       })
     } else if (shouldValidate) {
-      // If this payload will be used for validation, it needs to contain the
-      // canonical URL. Without it we'd get an error.
+      // Validation renders the navigation payload as an initial payload, so it
+      // needs the canonical URL and global error data.
       payload.c = prepareInitialCanonicalUrl(url)
+      const { GlobalError, styles } = await getGlobalErrorStyles(
+        loaderTree,
+        ctx
+      )
+      payload.G = Promise.resolve({ c: GlobalError, s: styles })
     }
 
     return payload
@@ -1896,7 +1920,7 @@ async function finalRuntimeServerPrerender(
 
   await runInSequentialTasks(
     async () => {
-      stageController.advanceStage(RenderStage.ShellStatic)
+      stageController.advanceStage(RenderStage.PayloadRoot)
 
       let stream = workUnitAsyncStorage.run(
         finalServerPrerenderStore,
@@ -1919,6 +1943,10 @@ async function finalRuntimeServerPrerender(
         collectChunk,
         streamState
       )
+    },
+    () => {
+      if (checkUnexpectedAbort()) return
+      stageController.advanceStage(RenderStage.ShellStatic)
     },
     () => {
       if (checkUnexpectedAbort()) return
@@ -2005,6 +2033,8 @@ async function finalRuntimeServerPrerender(
       )
     }
   )
+
+  assertPayloadRootEmitted(stageByteLengths[RenderStage.PayloadRoot])
 
   const result = {
     prelude: new ReactServerPrerenderResult(
@@ -2179,7 +2209,7 @@ async function getRSCPayload(
       },
     },
     m: missingSlots,
-    G: [GlobalError, globalErrorStyles],
+    G: Promise.resolve({ c: GlobalError, s: globalErrorStyles }),
     // Tells the client whether this route supports per-segment prefetching.
     // With Cache Components, all routes support it. Without it, only fully
     // static pages do, because their per-segment prefetch responses are
@@ -2331,7 +2361,7 @@ async function getErrorRSCPayload(
         v: getMetadataVaryParamsAccumulator(),
       },
     },
-    G: [GlobalError, globalErrorStyles],
+    G: Promise.resolve({ c: GlobalError, s: globalErrorStyles }),
     // Tells the client whether this route supports per-segment prefetching.
     // With Cache Components, all routes support it. Without it, only fully
     // static pages do, because their per-segment prefetch responses are
@@ -2398,7 +2428,10 @@ function App<T>({
     >
       <ImageConfigContext.Provider value={images ?? imageConfigDefault}>
         <ServerInsertedHTMLProvider>
-          <AppRouter actionQueue={actionQueue} globalErrorState={response.G} />
+          <AppRouter
+            actionQueue={actionQueue}
+            globalErrorPromise={response.G}
+          />
         </ServerInsertedHTMLProvider>
       </ImageConfigContext.Provider>
     </HeadManagerContext.Provider>
@@ -2452,7 +2485,7 @@ function ErrorApp<T>({
   return (
     <ImageConfigContext.Provider value={images ?? imageConfigDefault}>
       <ServerInsertedHTMLProvider>
-        <AppRouter actionQueue={actionQueue} globalErrorState={response.G} />
+        <AppRouter actionQueue={actionQueue} globalErrorPromise={response.G} />
       </ServerInsertedHTMLProvider>
     </ImageConfigContext.Provider>
   )
@@ -3537,6 +3570,7 @@ type RSCPayloadDevProperties = {
 
 type RSCInitialPayloadPartialDev = {
   c?: InitialRSCPayload['c']
+  G?: InitialRSCPayload['G']
 }
 
 async function renderToStream(
@@ -3984,17 +4018,17 @@ async function renderToStream(
 
         const runRenderTasks =
           immediateTracker === null
-            ? runInSequentialTasks<Readable>
+            ? runInSequentialTasks<Promise<Readable>>
             : (runWithNativeImmediateTracking.bind(
                 null,
                 immediateTracker,
-                runInSequentialTasks<Readable>
-              ) as typeof runInSequentialTasks<Readable>)
+                runInSequentialTasks<Promise<Readable>>
+              ) as typeof runInSequentialTasks<Promise<Readable>>)
         const flightStream = await runRenderTasks(
-          () => {
-            stageController.advanceStage(RenderStage.ShellStatic)
+          async () => {
+            stageController.advanceStage(RenderStage.PayloadRoot)
 
-            const stream = workUnitAsyncStorage.run(
+            const sourceStream = workUnitAsyncStorage.run(
               requestStore,
               renderToNodeFlightStream,
               ctx.componentMod,
@@ -4006,17 +4040,31 @@ async function renderToStream(
               }
             ) as Readable
 
-            const replayable = new ReplayableNodeStream(stream)
+            const replayable = new ReplayableNodeStream(sourceStream)
             const dynamicStream = replayable.createReplayStream()
             const shellStream = replayable.createReplayStream()
 
-            void countShellBytes(shellStream, stageController).then(
-              (shellByteLength) =>
-                stageByteLengthsDeferred.resolve([shellByteLength])
+            const { shellByteLength, rootReady } =
+              trackStreamingRenderStageLengths(shellStream, stageController)
+
+            void shellByteLength.then(
+              (shellByteLengthValue) =>
+                stageByteLengthsDeferred.resolve([shellByteLengthValue]),
+              console.error
             )
+
+            try {
+              await rootReady
+            } catch (err) {
+              dynamicStream.destroy()
+              replayable.dispose()
+              sourceStream.destroy()
+              throw err
+            }
 
             return dynamicStream
           },
+          () => stageController.advanceStage(RenderStage.ShellStatic),
           // Fold `PrefetchStatic_prefetchApi` into `PrefetchStatic` - no discrimination needed here
           () => stageController.advanceStage(RenderStage.PrefetchStatic),
           () => stageController.advanceStage(RenderStage.NavigationStatic),
@@ -5622,6 +5670,7 @@ function setUpStagedDevRender(
 function getEnvironmentNameForStage(stage: RenderStage) {
   switch (stage) {
     case RenderStage.Before:
+    case RenderStage.PayloadRoot:
     case RenderStage.ShellStatic:
     case RenderStage.PrefetchStatic_prefetchApi:
     case RenderStage.PrefetchStatic:
@@ -5861,7 +5910,7 @@ async function streamStagedRenderInDev({
 
   const stagesAdvanced = runInSequentialTasks(
     () => {
-      stageController.advanceStage(RenderStage.ShellStatic)
+      stageController.advanceStage(RenderStage.PayloadRoot)
       startTime = performance.now() + performance.timeOrigin
 
       const replayable = new ReplayableNodeStream(
@@ -5893,6 +5942,7 @@ async function streamStagedRenderInDev({
         ),
       })
     },
+    () => stageController.advanceStage(RenderStage.ShellStatic),
     () => checkReveal(RenderStage.ShellStatic),
 
     () => checkCacheMissAndAdvance(RenderStage.PrefetchStatic_prefetchApi),
@@ -6032,7 +6082,7 @@ async function renderWithWarmCachesForValidationInDev(
   let startTime = -Infinity
   const accumulatedChunks = await runInSequentialTasks(
     () => {
-      stageController.advanceStage(RenderStage.ShellStatic)
+      stageController.advanceStage(RenderStage.PayloadRoot)
       startTime = performance.now() + performance.timeOrigin
 
       const sourceStream = workUnitAsyncStorage.run(
@@ -6057,6 +6107,7 @@ async function renderWithWarmCachesForValidationInDev(
         validationAbortSignal
       )
     },
+    () => stageController.advanceStage(RenderStage.ShellStatic),
     () => stageController.advanceStage(RenderStage.PrefetchStatic_prefetchApi),
     () => stageController.advanceStage(RenderStage.PrefetchStatic),
     () => stageController.advanceStage(RenderStage.NavigationStatic),
@@ -6164,7 +6215,7 @@ async function prerenderWithWarmCachesForStaticValidationInDev(
 
   await runInSequentialTasks(
     async () => {
-      stageController.advanceStage(RenderStage.ShellStatic)
+      stageController.advanceStage(RenderStage.PayloadRoot)
       startTime = performance.now() + performance.timeOrigin
 
       const sourceStream = workUnitAsyncStorage.run(
@@ -6192,6 +6243,7 @@ async function prerenderWithWarmCachesForStaticValidationInDev(
         collectChunk
       )
     },
+    () => stageController.advanceStage(RenderStage.ShellStatic),
     () => stageController.advanceStage(RenderStage.PrefetchStatic_prefetchApi),
     () => stageController.advanceStage(RenderStage.PrefetchStatic),
     () => stageController.advanceStage(RenderStage.NavigationStatic),
@@ -6203,6 +6255,10 @@ async function prerenderWithWarmCachesForStaticValidationInDev(
     () => {
       abortInRenderContext(requestStore, finalReactController)
     }
+  )
+
+  assertPayloadRootEmitted(
+    getTotalByteLength(collectedChunksByStage[RenderStage.PayloadRoot])
   )
 
   const syncInterruptReason = stageController.getSyncInterruptReason()
@@ -6421,6 +6477,14 @@ function getTotalByteLength(chunks: Array<Uint8Array>): number {
   return byteLength
 }
 
+function assertPayloadRootEmitted(byteLength: number): void {
+  if (byteLength === 0) {
+    throw new InvariantError(
+      'No data was emitted during the PayloadRoot render stage.'
+    )
+  }
+}
+
 async function accumulateStreamChunks(
   stream: AnyStream,
   stageController: StagedRenderingController,
@@ -6428,6 +6492,9 @@ async function accumulateStreamChunks(
 ): Promise<AccumulatedStreamChunks> {
   const accumulator = createStageChunksAccumulator()
   await accumulateStreamChunksInto(accumulator, stream, stageController, signal)
+  assertPayloadRootEmitted(
+    getTotalByteLength(accumulator[RenderStage.PayloadRoot])
+  )
   return accumulator
 }
 
@@ -6520,24 +6587,61 @@ function collectStageChunk(
   }
 }
 
-async function countShellBytes(
+function trackStreamingRenderStageLengths(
   stream: Readable,
   stageController: StagedRenderingController
-): Promise<number> {
+) {
+  // TODO: this feels kinda ugly, it dedupes the code i guess but isn't a very nice abstraction
+  // feels like we should move the lengths out and then we can just waitForStage to check the root, or something
   const byteLengths = createStageByteLengths()
+
+  const rootReady = createPromiseWithResolvers<void>()
+  onStageEnd(stageController, RenderStage.PayloadRoot, () => {
+    try {
+      assertPayloadRootEmitted(byteLengths[RenderStage.PayloadRoot])
+      rootReady.resolve()
+    } catch (err) {
+      rootReady.reject(err)
+    }
+  })
+
+  const shellByteLength = createPromiseWithResolvers<number>()
 
   // Abort the signal whenever we advance to the stage after the shell.
   const abortController = new AbortController()
-  const endStage = getNextStage(RenderStage.ShellStatic)
-  stageController.onStage(endStage, abortController.abort.bind(abortController))
+  onStageEnd(stageController, RenderStage.ShellStatic, () => {
+    abortController.abort()
+    shellByteLength.resolve(byteLengths[RenderStage.ShellStatic])
+  })
 
-  await countStageBytesUntilAbortNode(
-    byteLengths,
+  void iterateStreamChunksUntilAbortNode(
     stream,
-    stageController,
-    abortController.signal
-  )
-  return byteLengths[RenderStage.ShellStatic]
+    abortController.signal,
+    (chunk) => {
+      const { currentStage } = stageController
+      increaseChunkByteLengths(
+        byteLengths,
+        currentStage,
+        typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.byteLength
+      )
+    }
+  ).catch((err) => {
+    rootReady.reject(err)
+    shellByteLength.reject(err)
+  })
+
+  return {
+    rootReady: rootReady.promise,
+    shellByteLength: shellByteLength.promise,
+  }
+}
+
+function onStageEnd(
+  stageController: StagedRenderingController,
+  stage: Exclude<AdvanceableRenderStage, RenderStage.Dynamic>,
+  callback: () => void
+) {
+  stageController.onStage(getNextStage(stage), callback)
 }
 
 type StageByteLengths = Record<AdvanceableRenderStage, number>
@@ -6548,38 +6652,6 @@ function createStageByteLengths(): StageByteLengths {
     result[stage] = 0
   }
   return result as StageByteLengths
-}
-
-async function countStageBytesUntilAbortNode(
-  byteLengths: StageByteLengths,
-  stream: Readable,
-  stageController: StagedRenderingController,
-  abortSignal: AbortSignal
-): Promise<void> {
-  let cancelled = false
-  abortSignal.addEventListener(
-    'abort',
-    () => {
-      cancelled = true
-      stream.destroy()
-    },
-    { once: true }
-  )
-
-  try {
-    for await (const value of stream) {
-      if (cancelled) break
-      increaseChunkByteLengths(
-        byteLengths,
-        stageController.currentStage,
-        typeof value === 'string' ? Buffer.byteLength(value) : value.byteLength
-      )
-    }
-  } catch (err) {
-    if (!cancelled) {
-      throw err
-    }
-  }
 }
 
 function increaseChunkByteLengths(
@@ -6599,6 +6671,33 @@ function increaseChunkByteLengths(
       break
     }
     byteLengths[stage] += length
+  }
+}
+
+async function iterateStreamChunksUntilAbortNode(
+  stream: Readable,
+  abortSignal: AbortSignal,
+  onChunk: (chunk: string | Buffer) => void
+): Promise<void> {
+  let cancelled = false
+  abortSignal.addEventListener(
+    'abort',
+    () => {
+      cancelled = true
+      stream.destroy()
+    },
+    { once: true }
+  )
+
+  try {
+    for await (const value of stream) {
+      if (cancelled) break
+      onChunk(value)
+    }
+  } catch (err) {
+    if (!cancelled) {
+      throw err
+    }
   }
 }
 
@@ -8379,7 +8478,7 @@ async function renderWithRestartOnCacheMissInValidation(
       accumulatedChunksPromise: Promise<AccumulatedStreamChunks>
     }>,
     () => {
-      initialStageController.advanceStage(RenderStage.ShellStatic)
+      initialStageController.advanceStage(RenderStage.PayloadRoot)
       startTime = performance.now() + performance.timeOrigin
 
       const stream = workUnitAsyncStorage.run(
@@ -8413,6 +8512,7 @@ async function renderWithRestartOnCacheMissInValidation(
       accumulatedChunksPromise.catch(() => {})
       return { accumulatedChunksPromise }
     },
+    () => advanceStageIfNoCacheMiss(RenderStage.ShellStatic),
     () => advanceStageIfNoCacheMiss(RenderStage.PrefetchStatic_prefetchApi),
     () => advanceStageIfNoCacheMiss(RenderStage.PrefetchStatic),
     () => advanceStageIfNoCacheMiss(RenderStage.NavigationStatic),
@@ -8481,7 +8581,7 @@ async function renderWithRestartOnCacheMissInValidation(
 
   const finalResult = await runInSequentialTasks(
     () => {
-      finalStageController.advanceStage(RenderStage.ShellStatic)
+      finalStageController.advanceStage(RenderStage.PayloadRoot)
       startTime = performance.now() + performance.timeOrigin
 
       const stream = workUnitAsyncStorage.run(
@@ -8517,6 +8617,7 @@ async function renderWithRestartOnCacheMissInValidation(
         accumulatedChunksPromise,
       }
     },
+    () => finalStageController.advanceStage(RenderStage.ShellStatic),
     () =>
       finalStageController.advanceStage(RenderStage.PrefetchStatic_prefetchApi),
     () => finalStageController.advanceStage(RenderStage.PrefetchStatic),
@@ -9894,7 +9995,7 @@ async function prerenderToStream(
             )
           }
 
-          finalStageController.advanceStage(RenderStage.ShellStatic)
+          finalStageController.advanceStage(RenderStage.PayloadRoot)
 
           let stream = workUnitAsyncStorage.run(
             finalServerPrerenderStore,
@@ -9930,6 +10031,10 @@ async function prerenderToStream(
             streamState,
             collectedChunks.allChunks !== null
           )
+        },
+        () => {
+          if (checkUnexpectedAbort()) return
+          finalStageController.advanceStage(RenderStage.ShellStatic)
         },
         () => {
           if (checkUnexpectedAbort()) return
@@ -10000,6 +10105,10 @@ async function prerenderToStream(
             finalServerReactController.abort.bind(finalServerReactController)
           )
         }
+      )
+
+      assertPayloadRootEmitted(
+        getTotalByteLength(collectedChunksByStage[RenderStage.PayloadRoot])
       )
 
       // If a sync IO error occurred, there's no point continuing.

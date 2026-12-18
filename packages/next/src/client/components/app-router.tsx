@@ -1,5 +1,6 @@
 import type { RouteTree } from './segment-cache/cache'
 import React, {
+  use,
   useEffect,
   useMemo,
   useInsertionEffect,
@@ -39,7 +40,7 @@ import { useNavFailureHandler } from './nav-failure-handler'
 import {
   publicAppRouterInstance,
   type AppRouterActionQueue,
-  type GlobalErrorState,
+  type GlobalErrorData,
 } from './app-router-instance'
 import { restore, traverse } from './navigator'
 import { getRedirectTypeFromError, getURLFromRedirectError } from './redirect'
@@ -207,15 +208,16 @@ function Head({
  */
 function Router({
   actionQueue,
-  globalError,
+  globalErrorPromise,
   webSocket,
   staticIndicatorState,
 }: {
   actionQueue: AppRouterActionQueue
-  globalError: GlobalErrorState
+  globalErrorPromise: Promise<GlobalErrorData>
   webSocket: WebSocket | undefined
   staticIndicatorState: StaticIndicatorState | undefined
 }) {
+  const globalError = use(globalErrorPromise)
   const state = useActionQueue(actionQueue)
   const { canonicalUrl } = state
   // Add memoized pathname/query for useSearchParams and usePathname.
@@ -544,8 +546,8 @@ function Router({
   } else {
     content = (
       <RootErrorBoundary
-        errorComponent={globalError[0]}
-        errorStyles={globalError[1]}
+        errorComponent={globalError.c}
+        errorStyles={globalError.s}
       >
         {content}
       </RootErrorBoundary>
@@ -592,12 +594,12 @@ function Router({
 
 export default function AppRouter({
   actionQueue,
-  globalErrorState,
+  globalErrorPromise,
   webSocket,
   staticIndicatorState,
 }: {
   actionQueue: AppRouterActionQueue
-  globalErrorState: GlobalErrorState
+  globalErrorPromise: Promise<GlobalErrorData>
   webSocket?: WebSocket
   staticIndicatorState?: StaticIndicatorState
 }) {
@@ -606,7 +608,7 @@ export default function AppRouter({
   const router = (
     <Router
       actionQueue={actionQueue}
-      globalError={globalErrorState}
+      globalErrorPromise={globalErrorPromise}
       webSocket={webSocket}
       staticIndicatorState={staticIndicatorState}
     />
