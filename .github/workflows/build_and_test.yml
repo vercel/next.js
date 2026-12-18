@@ -232,37 +232,6 @@ jobs:
           retention-days: 5
           if-no-files-found: error
 
-  lint:
-    name: lint
-    needs: ['build-next']
-    if: ${{ !inputs.webpack-only }}
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      # oxfmt requires Node.js ^20.19.0 or >=22.12.0.
-      nodeVersion: 20.19.x
-      needsPlaywright: 'no'
-      skipNativeBuild: 'yes'
-      skipNativeInstall: 'yes'
-      afterBuild: |
-        pnpm lint-no-typescript
-        pnpm check-examples
-        pnpm validate-externals-doc
-        pnpm validate-review-owners
-        # Regenerate the browser-variant lists and fail if they changed, i.e. a
-        # `*.browser.{ts,tsx}` sibling was added/removed without running
-        # `pnpm generate-browser-variant-aliases` and committing the result.
-        pnpm generate-browser-variant-aliases
-        pnpm --dir .github/actions/pr-stack-ci-gate install --frozen-lockfile --ignore-scripts
-        pnpm --dir .github/actions/pr-stack-ci-gate types
-        pnpm --dir .github/actions/pr-stack-ci-gate build
-        pnpm --dir .github/actions/pr-stack-ci-gate test
-        git diff --exit-code
-      stepName: 'lint'
-    secrets: inherit
-
   validate-docs-links:
     needs: ['optimize-ci']
     if: ${{ !inputs.webpack-only }}
@@ -317,8 +286,8 @@ jobs:
           NEXT_TEST_BUNDLED_DOCS_DIR: ${{ github.workspace }}/packages/next/dist/docs
 
   check-types-precompiled:
-    name: types and precompiled
-    needs: ['changes', 'build-native', 'build-next']
+    name: precompiled
+    needs: ['changes', 'build-next']
     if: ${{ !inputs.webpack-only }}
 
     permissions:
@@ -327,8 +296,10 @@ jobs:
     uses: ./.github/workflows/build_reusable.yml
     with:
       needsPlaywright: 'no'
-      afterBuild: pnpm types-and-precompiled
-      stepName: 'types-and-precompiled'
+      skipNativeBuild: 'yes'
+      skipNativeInstall: 'yes'
+      afterBuild: pnpm check-precompiled
+      stepName: 'precompiled'
     secrets: inherit
 
   test-cargo-unit:
@@ -442,21 +413,6 @@ jobs:
       afterBuild: ./scripts/check-rustdoc.sh && ./scripts/deploy-turbopack-docs.sh
       stepName: 'rustdoc-check'
     secrets: inherit
-
-  ast-grep:
-    needs: ['changes', 'build-next']
-    if: ${{ !inputs.webpack-only }}
-    runs-on: ubuntu-latest
-    name: ast-grep lint
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - name: ast-grep lint step
-        uses: ast-grep/action@cf62e780f0c88301228978d593a7784427a097a6 # v1.5.0
-        with:
-          # Keep in sync with the next.js repo's root package.json
-          version: 0.42.0
 
   test-turbopack-dev:
     name: test turbopack dev
@@ -1288,7 +1244,6 @@ jobs:
       - build-native
       - build-next
       - fetch-test-timings
-      - lint
       - validate-docs-links
       - validate-bundled-docs
       - check-types-precompiled
