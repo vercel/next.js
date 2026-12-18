@@ -34,6 +34,7 @@ import type {
 } from '../cli/next-analyze.js'
 import type { NextBuildOptions } from '../cli/next-build.js'
 import type { NextTypegenOptions } from '../cli/next-typegen.js'
+import type { NextCheckOptions } from '../cli/next-check.js'
 import type { NextPostBuildOptions } from '../cli/next-post-build.js'
 import { ensureProfilesDir } from '../lib/profiles-dir'
 import type {
@@ -94,6 +95,8 @@ class NextRootCommand extends Command {
       const commandName = event.name()
       const defaultEnv =
         commandName === 'dev' ||
+        // It reads the development config and checks a dev server.
+        commandName === 'check' ||
         (commandName === 'internal' &&
           actionCommand.name() === 'browser-warnings')
           ? 'development'
@@ -662,6 +665,94 @@ program
     )
   )
   .usage('[directory] [options]')
+
+// `next check <what>`: what is checked is a subcommand, so that another can
+// be added beside `route` without changing it.
+const check = program
+  .command('check')
+  .description(
+    'Checks the application on the dev server: `next check route <paths...>` reports the errors of the paths given.'
+  )
+  .argument('[args...]')
+  .action((args: string[]) => {
+    if (args.length > 0) {
+      console.error(
+        `next check ${args[0]} is not a command. To check paths, run next check route ${args.some((arg) => arg.startsWith('/')) ? args.join(' ') : '/dashboard'}`
+      )
+      // 2 is a mistake in the command, 1 is errors found in the application.
+      process.exit(2)
+    }
+    check.help()
+  })
+  // `next check /dashboard --no-browser`: the option is the subcommand's, so
+  // let it through to the hint above instead of failing on it first.
+  .allowUnknownOption()
+  .exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : 2))
+  .usage('route [paths...] [options]')
+
+const checkOptions = (command: Command) =>
+  command
+    .option('--url <url>', 'Override automatic dev server discovery.')
+    .option('--json', 'Output the result as JSON.')
+    .option(
+      '--no-browser',
+      'Skips loading each route in a headless browser, which reports hydration errors, client errors and console warnings. Faster, and enough when only the server errors and validation are needed again.'
+    )
+
+checkOptions(
+  check
+    .command('route')
+    .description(
+      'Requests the given paths from the dev server and a headless browser, and reports the errors of each.'
+    )
+    .argument(
+      '[paths...]',
+      'Paths to check, as a visitor opens them, such as /dashboard or "/search?q=shoes". A route pattern such as /blog/[slug] is checked with the first path of its generateStaticParams.'
+    )
+)
+  .action((args: string[], options: NextCheckOptions) => {
+    // `next check route /a /b ./app-dir`: an argument that is not a path of
+    // the app is the directory of the application. An absolute directory
+    // starts with a slash too: it is the one that holds a project. Not the one
+    // the command runs in, though: from `/app`, `/app` names the route.
+    const holdsCwd = (dir: string) =>
+      !path.relative(dir, process.cwd()).startsWith('..')
+    // A relative argument has to hold a project too: `app/dashboard` is the
+    // source of a route, not an application to check.
+    const directory = args.find(
+      (arg) =>
+        existsSync(path.join(arg, 'package.json')) &&
+        (!arg.startsWith('/') || !holdsCwd(arg))
+    )
+    const routes = args.filter(
+      (arg) => arg !== directory && arg.startsWith('/')
+    )
+    // Anything else was meant as a path or is a typo: say so instead of
+    // leaving it out of the check.
+    const unknown = args.filter(
+      (arg) => arg !== directory && !arg.startsWith('/')
+    )
+    if (unknown.length > 0) {
+      console.error(
+        `${unknown.join(', ')} ${unknown.length > 1 ? 'are not paths' : 'is not a path'} or the directory of the application. A path starts with a slash: next check route /${unknown[0].replace(/^\.?\/*/, '')}`
+      )
+      process.exit(2)
+    }
+    return import('../cli/next-check.js').then((mod) =>
+      mod.nextCheck(options, routes, directory)
+    )
+  })
+  .usage('[paths...] [directory] [options]')
+  .addHelpText(
+    'after',
+    `
+Examples:
+  next check route /dashboard
+  next check route /dashboard "/search?q=shoes" --no-browser
+  next check route "/blog/[slug]" --json`
+  )
+  // An unknown option is a mistake in the command too.
+  .exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : 2))
 
 const nextVersion = process.env.__NEXT_VERSION || 'unknown'
 program

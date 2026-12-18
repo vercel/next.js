@@ -1148,7 +1148,8 @@ export function onDemandEntryHandler({
             handleErrorStateResponse(
               parsedData.requestId,
               parsedData.errorState,
-              parsedData.url
+              parsedData.url,
+              parsedData.loaded
             )
           } else if (
             parsedData.event ===

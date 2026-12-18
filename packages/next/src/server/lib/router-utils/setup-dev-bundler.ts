@@ -1699,9 +1699,12 @@ async function startWatcher(
       // Expose server errors to the MCP `get_errors` tool, so they are
       // available even when no browser is connected. Compilation errors are
       // reported separately as build errors.
+      const store = workAsyncStorage.getStore()
       recordServerRuntimeError(
         err,
-        route ?? workAsyncStorage.getStore()?.route ?? null
+        route ?? store?.route ?? null,
+        null,
+        store?.requestId
       )
     }
     if (err instanceof ModuleBuildError) {

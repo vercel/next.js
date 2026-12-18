@@ -15,6 +15,11 @@ export const AGENT_FEEDBACK_START_MARKER =
   '<!-- BEGIN:nextjs-agent-feedback -->'
 export const AGENT_FEEDBACK_END_MARKER = '<!-- END:nextjs-agent-feedback -->'
 
+export const AGENT_VERIFICATION_START_MARKER =
+  '<!-- BEGIN:nextjs-agent-verification -->'
+export const AGENT_VERIFICATION_END_MARKER =
+  '<!-- END:nextjs-agent-verification -->'
+
 export const AGENT_UPGRADE_START_MARKER = '<!-- BEGIN:nextjs-agent-upgrade -->'
 export const AGENT_UPGRADE_END_MARKER = '<!-- END:nextjs-agent-upgrade -->'
 
@@ -36,6 +41,18 @@ This version has breaking changes — APIs, conventions, and file structure may 
 \`next dev\` restores this block if you remove it. Commit it with your changes to keep the working tree clean.
 
 ${AGENT_RULES_END_MARKER}`
+}
+
+// Opt-in with `experimental.agentVerification`, and its own block so that
+// turning it off removes only this.
+function buildAgentVerificationBlock(): string {
+  return `${AGENT_VERIFICATION_START_MARKER}
+
+## Verify changes on the dev server
+
+To verify a change, run \`next check route\` with the paths it affects, such as \`next check route /dashboard /settings\`. It checks them on the dev server, so run \`next build\` once before you finish, not after each change.
+
+${AGENT_VERIFICATION_END_MARKER}`
 }
 
 // Keep upgrade delegation separate so disabling reminders removes only this block.
@@ -139,6 +156,20 @@ export function hasCurrentAgentFeedback(dir: string): boolean {
   return installed !== null && normalizeEol(installed, '\n') === block
 }
 
+export function hasCurrentAgentVerification(dir: string): boolean {
+  const content = tryReadFile(path.join(dir, 'AGENTS.md'))
+  if (!content) return false
+  const installed = extractManagedBlock(
+    content,
+    AGENT_VERIFICATION_START_MARKER,
+    AGENT_VERIFICATION_END_MARKER
+  )
+  return (
+    installed !== null &&
+    normalizeEol(installed, '\n') === buildAgentVerificationBlock()
+  )
+}
+
 export function hasCurrentAgentUpgrade(dir: string): boolean {
   const content = tryReadFile(path.join(dir, 'AGENTS.md'))
   if (!content) {
@@ -194,6 +225,45 @@ export function writeAgentFeedbackFiles(projectDir: string): AgentFilesResult {
 
   fs.writeFileSync(agentsMdPath, block + '\n', 'utf-8')
   return { agentsMd: 'created' }
+}
+
+/**
+ * Write the opt-in block that tells an agent to verify with `next check`.
+ */
+export function writeAgentVerificationFiles(
+  projectDir: string
+): AgentFilesResult {
+  const agentsMdPath = path.join(projectDir, 'AGENTS.md')
+  const block = buildAgentVerificationBlock()
+
+  if (fs.existsSync(agentsMdPath)) {
+    return {
+      agentsMd: upsertManagedFile(
+        agentsMdPath,
+        block,
+        AGENT_VERIFICATION_START_MARKER,
+        AGENT_VERIFICATION_END_MARKER
+      ),
+    }
+  }
+
+  fs.writeFileSync(agentsMdPath, block + '\n', 'utf-8')
+  return { agentsMd: 'created' }
+}
+
+/**
+ * Remove only the verification block when the option is off.
+ */
+export function removeAgentVerificationFiles(
+  projectDir: string
+): AgentFilesResult {
+  return {
+    agentsMd: removeManagedBlockFromFile(
+      path.join(projectDir, 'AGENTS.md'),
+      AGENT_VERIFICATION_START_MARKER,
+      AGENT_VERIFICATION_END_MARKER
+    ),
+  }
 }
 
 /**

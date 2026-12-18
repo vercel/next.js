@@ -104,6 +104,12 @@ You don't have to migrate every route at once. `instant = false` lets you get th
 
 ## Following validation
 
+<AgentsOnly>
+
+> **For coding agents**: After changing a route, run [`next check`](/docs/app/api-reference/cli/next#next-check-options) with its path. It reports the same validation as the dev overlay and how the route rendered (static, partial prerender or dynamic), one route at a time, without a production build.
+
+</AgentsOnly>
+
 Cache Components validates your routes in development and surfaces errors and insights in the dev overlay. Some look like this, naming the affected component and pointing at a fix:
 
 <FixCardGrid>
@@ -132,7 +138,7 @@ Cache Components validates your routes in development and surfaces errors and in
 
 Each card is clickable and opens a page with patterns, code samples, and trade-offs. Work through the insights and errors until they're gone. For the full validation workflow, the DevTools, and CI testing, see the [instant navigation guide](/docs/app/guides/instant-navigation).
 
-Insights don't show up in the HTTP response. An offending route still returns `200` with rendered HTML in dev. The insight only appears in the dev overlay, the dev-server log, or the [MCP `get_errors` tool](/docs/app/guides/mcp). To see them, read the overlay (or query the MCP).
+Insights don't show up in the HTTP response. An offending route still returns `200` with rendered HTML in dev. The insight appears in the dev overlay, the dev-server log, [`next check`](/docs/app/api-reference/cli/next#next-check-options) and the [MCP `get_errors` tool](/docs/app/guides/mcp). To see them, read the overlay, or run `next check` with the route's path.
 
 ## `dynamic = "force-dynamic"`
 

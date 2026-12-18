@@ -38,6 +38,7 @@ import {
   logStartInfo,
   syncAgentUpgradeForDev,
   syncAgentFeedbackForDev,
+  syncAgentVerificationForDev,
   syncAgentRulesForDev,
 } from './app-info-log'
 import type { AgentFilesResult } from './generate-agent-files'
@@ -733,6 +734,17 @@ export async function startServer(
               `Generated upgrade instructions in ${files}. Set \`experimental.agentUpgrade: false\` in next.config to disable.`,
             (files) =>
               `Removed upgrade instructions from ${files} because \`experimental.agentUpgrade\` is disabled.`
+          )
+
+          logAgentFileSync(
+            await syncAgentVerificationForDev(
+              dir,
+              initResult.agentVerification === true
+            ),
+            (files) =>
+              `Generated verification instructions in ${files}. Set \`experimental.agentVerification: false\` in next.config to disable.`,
+            (files) =>
+              `Removed verification instructions from ${files} because \`experimental.agentVerification\` is disabled.`
           )
 
           const agentFeedbackConfigured = initResult.agentFeedback === true

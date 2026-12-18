@@ -7,7 +7,11 @@ import {
   AGENT_RULES_START_MARKER,
   AGENT_UPGRADE_START_MARKER,
   AGENT_UPGRADE_END_MARKER,
+  AGENT_VERIFICATION_START_MARKER,
   hasCurrentAgentUpgrade,
+  hasCurrentAgentVerification,
+  removeAgentVerificationFiles,
+  writeAgentVerificationFiles,
   removeAgentUpgradeFiles,
   writeAgentUpgradeFiles,
   removeAgentFeedbackFiles,
@@ -205,5 +209,42 @@ describe('independent upgrade instructions', () => {
     expect(fs.readFileSync(filePath, 'utf-8')).toBe(
       '# Team rules\r\n\r\n# More\r\n'
     )
+  })
+})
+
+// The verification block is opt-in and must come and go without touching the rest.
+describe('opt-in verification instructions', () => {
+  let dir: string
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-verification-files-'))
+  })
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('is not part of the agent rules block', () => {
+    writeAgentFiles(dir)
+    const content = fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf-8')
+    expect(content).not.toContain('next check')
+    expect(hasCurrentAgentVerification(dir)).toBe(false)
+  })
+
+  it('adds its own block and removes only that block', () => {
+    const filePath = path.join(dir, 'AGENTS.md')
+    fs.writeFileSync(filePath, '# Team rules\n')
+    writeAgentFiles(dir)
+    const baseline = fs.readFileSync(filePath, 'utf-8')
+
+    expect(writeAgentVerificationFiles(dir).agentsMd).toBe('updated')
+    const content = fs.readFileSync(filePath, 'utf-8')
+    expect(content).toContain(AGENT_VERIFICATION_START_MARKER)
+    expect(content).toContain('run `next check route` with the paths')
+    expect(hasCurrentAgentVerification(dir)).toBe(true)
+    expect(writeAgentVerificationFiles(dir).agentsMd).toBe('unchanged')
+
+    expect(removeAgentVerificationFiles(dir).agentsMd).toBe('removed')
+    expect(fs.readFileSync(filePath, 'utf-8')).toBe(baseline)
   })
 })

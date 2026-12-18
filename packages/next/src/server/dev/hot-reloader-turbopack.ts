@@ -2079,6 +2079,7 @@ export async function createHotReloaderTurbopack(
             case 'browser-logs': {
               await receiveBrowserLogsTurbopack({
                 entries: parsedData.entries,
+                checkId: parsedData.checkId,
                 router: parsedData.router,
                 sourceType: parsedData.sourceType,
                 project,
@@ -2106,7 +2107,8 @@ export async function createHotReloaderTurbopack(
               handleErrorStateResponse(
                 parsedData.requestId,
                 parsedData.errorState,
-                parsedData.url
+                parsedData.url,
+                parsedData.loaded
               )
               break
             }

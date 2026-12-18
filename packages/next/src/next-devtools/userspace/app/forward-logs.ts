@@ -11,6 +11,10 @@ import {
 } from '../../shared/forward-logs-shared'
 import { preLogSerializationClone, logStringify } from './forward-logs-utils'
 import { getOwnerStack } from './errors/stitched-error'
+// Read once, when the page opens: a client navigation or a hash change must
+// not take the page's later logs out of its check. Only the opaque id is
+// forwarded, never arbitrary fragments.
+import { checkId } from '../../../client/dev/hot-reloader/check-marker'
 
 const isTerminalLoggingEnabled = getIsTerminalLoggingEnabled()
 const shouldForwardLogs =
@@ -74,6 +78,7 @@ const flushBufferedEntries = (socket: WebSocket) => {
 
   const payload = JSON.stringify({
     event: 'browser-logs',
+    checkId,
     entries: serializeEntries(logQueue.entries),
     router: logQueue.router,
     // needed for source mapping, we just assign the sourceType from the last error for the whole batch

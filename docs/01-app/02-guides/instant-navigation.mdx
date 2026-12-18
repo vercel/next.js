@@ -104,6 +104,12 @@ With Partial Prefetching enabled, `prefetch={true}` also opts the link into [per
 
 ### Validate instant navigation
 
+<AgentsOnly>
+
+> **For coding agents**: To validate a route from the terminal, run [`next check`](/docs/app/api-reference/cli/next#next-check-options) with its path, such as `next check route /dashboard`. It reports the validation result for that route together with its other errors.
+
+</AgentsOnly>
+
 By **default** (`validationLevel: 'warning'`), Cache Components apps validate every Page and Default segment in development. Validation surfaces what would keep navigations into a segment from being instant — which navigations would block, where a `<Suspense>` boundary is missing, and which data is reaching the user uncached.
 
 To opt out of automatic validation and only validate segments that explicitly export `instant`, set [`validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'`:
