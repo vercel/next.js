@@ -76,10 +76,10 @@ describe('next check', () => {
     )
     expect(result.cliOutput).toMatch(/- \/users\/\[id\] {2}skipped/)
     expect(result.cliOutput).toContain(
-      'Errors found. Fix them and run next check route / /streaming /blocking /throws /blog/[slug] /users/[id] again.'
+      "Errors found. Fix them and run next check route / /streaming /blocking /throws '/blog/[slug]' '/users/[id]' --no-browser again."
     )
     // What a check leaves out follows a clean check.
-    expect(result.cliOutput).not.toContain('Not covered by this check:')
+    expect(result.cliOutput).not.toContain('Not covered:')
   })
 
   it('without a route, says what to pass and when a production build is useful', async () => {
@@ -110,46 +110,44 @@ describe('next check', () => {
     expect(result.code).toBe(0)
     // The result names what rendered and what was looked at, not "no errors".
     expect(result.cliOutput).toContain(
-      '/streaming, /blog/hello rendered without errors or warnings.'
+      'Checked: server errors, Cache Components validation.'
+    )
+    // The command to run again keeps its options.
+    expect(result.cliOutput).toContain(
+      'Run next check route /streaming /blog/hello --no-browser again after your next change.'
+    )
+    // What a clean check leaves out, once, as a list and not as steps. The
+    // other routes are counted, not listed: an app can have thousands.
+    expect(result.cliOutput).toContain('Not covered:')
+    expect(result.cliOutput).toContain(
+      '- Hydration and client errors: --no-browser.'
     )
     expect(result.cliOutput).toContain(
-      'Checked for: server errors, Cache Components validation.'
-    )
-    expect(result.cliOutput).toContain(
-      'Not checked for: hydration and client errors (--no-browser), layout, interactions.'
-    )
-    expect(result.cliOutput).toContain(
-      'run next check route /streaming /blog/hello again after your next change'
-    )
-    // What a clean check leaves out, as a list and not as steps. The other
-    // routes are counted, not listed: an app can have thousands.
-    expect(result.cliOutput).toContain('Not covered by this check:')
-    expect(result.cliOutput).toContain(
-      "- Other routes: the app's 8 other routes were not checked. If your change affects any of them, check them the same way, for example next check route / /blocking"
+      '- 8 other routes. Check any your change affects, for example next check route / /blocking'
     )
     // Whichever browser the agent has, with the pages of the dev server that
     // is still running named in full.
     expect(result.cliOutput).toContain(
-      `- Layout and interactions: open the pages in the browser you already have, built in or browser automation: ${next.url}/streaming ${next.url}/blog/hello.`
+      `- Layout and interactions. Open ${next.url}/streaming ${next.url}/blog/hello in the browser you already have, built in or browser automation.`
     )
     expect(result.cliOutput).not.toContain('such as Playwright')
     // Nothing is claimed about caching: it differs by where the app runs.
     expect(result.cliOutput).not.toContain('use cache')
     // Playwright is named where it is needed: for `instant()`.
     expect(result.cliOutput).toContain(
-      "- What a route's prefetch contains, the content a navigation shows before the rest loads: instant() from @next/playwright. https://nextjs.org/docs/app/guides/testing/playwright"
+      "- What a route's prefetch contains: instant() from @next/playwright. https://nextjs.org/docs/app/guides/testing/playwright"
     )
-    // The build is for the end, not for after each check.
+    // What only a build reports, without asking for one: when to build is in
+    // the agent rules.
     expect(result.cliOutput).toContain(
-      '- Type errors, and every route prerendered: next build. Run it when you are finishing up, not after each change or check.'
+      '- Type errors and the prerendering of every route: a production build.'
     )
     // agent-browser is named for the case it is for.
     expect(result.cliOutput).toContain(
-      'To find which component rendered something, or the Suspense boundaries of a page: agent-browser, if it is installed. https://nextjs.org/docs/app/guides/ai-agents/react-introspection'
+      'For React components and Suspense boundaries: agent-browser, if it is installed. https://nextjs.org/docs/app/guides/ai-agents/react-introspection'
     )
     // Links only where a line names an API or a tool.
     expect(result.cliOutput).not.toContain('directives/use-cache')
-    expect(result.cliOutput).not.toContain('guides/ai-agents.')
     expect(result.cliOutput).not.toContain('node_modules')
     // Nothing to skip: the browser was not used.
     expect(result.cliOutput).not.toContain('in a headless browser')
@@ -166,9 +164,9 @@ describe('next check', () => {
 
     expect(result.code).toBe(1)
     expect(result.cliOutput).toContain(
-      'Errors found. Fix them and run next check route /streaming /throws again.'
+      'Errors found. Fix them and run next check route /streaming /throws --no-browser again.'
     )
-    expect(result.cliOutput).not.toContain('Not covered by this check:')
+    expect(result.cliOutput).not.toContain('Not covered:')
   })
 
   it('checks the routes it is given', async () => {
@@ -667,6 +665,29 @@ describe('next check', () => {
       /- \/moved {2}307 redirects to \/streaming, not checked/
     )
     expect(result.cliOutput).not.toMatch(/✓ \/moved/)
+  })
+
+  it('does not report a browser check when no path answered with a page', async () => {
+    const result = await next.runCommand(['check', 'route', '/moved', '--json'])
+
+    expect(result.code).toBe(0)
+    const json = JSON.parse(result.stdout)
+    expect(json.browser).toBe('no page')
+    expect(json.browserMs).toBeUndefined()
+  })
+
+  it('prints a command to run again that a shell takes as it is', async () => {
+    const result = await next.runCommand([
+      'check',
+      'route',
+      '/streaming?tab=a&b=c',
+      '--no-browser',
+    ])
+
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toContain(
+      "Run next check route '/streaming?tab=a&b=c' --no-browser again after your next change."
+    )
   })
 
   it('says how each page rendered, as the route table of next build would', async () => {

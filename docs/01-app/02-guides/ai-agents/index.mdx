@@ -180,7 +180,7 @@ First, `next dev` forwards browser console errors and warnings to the terminal (
 
 The **framework's view** comes from the [Next.js MCP server](/docs/app/guides/mcp) at `/_next/mcp`, which exposes the running dev server's routes, server logs, and compilation issues. Its `get_compilation_issues` and `compile_route` tools report whether the code compiles straight from the dev server, so an agent doesn't have to run a full `next build` to find out.
 
-### Browser inspection with agent-browser
+### Browser inspection
 
 Open a route on your development server in a browser to check layout and reproduce interactions. An agent that has a browser of its own, built in or through browser automation, can use that one: whichever browser loads the page, `next dev` forwards the errors and warnings it reports to the terminal.
 

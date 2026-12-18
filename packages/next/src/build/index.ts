@@ -5268,10 +5268,11 @@ export default async function build(
       // build per edit. Said here because this is where that loop passes.
       if (
         config.experimental.agentVerification === true &&
+        !ciEnvironment.isCI &&
         (await getAgentName()) !== null
       ) {
         console.log(
-          'Still changing code? A build is not needed to test each change: next check route <path> reports a route\'s errors on next dev, and interactions, console errors and "use cache" can be tested there too. Build once, after the last change.\n'
+          "Still changing code? A build is not needed to test each change: next check route <path> reports a route's errors on next dev, and interactions and console errors can be tested there too. Build once, after the last change.\n"
         )
       }
 

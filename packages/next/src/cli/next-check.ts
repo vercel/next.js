@@ -115,7 +115,7 @@ export type CheckResult = {
    * `not found`: no browser to load the pages in. `failed`: the browser that
    * was found did not start, which `browserError` explains.
    */
-  browser: 'checked' | 'skipped' | 'not found' | 'failed'
+  browser: 'checked' | 'skipped' | 'not found' | 'failed' | 'no page'
   browserError?: string
   /**
    * How many errors and warnings the browser pass returned, when it ran.
@@ -237,9 +237,10 @@ export async function nextCheck(
       result,
       [
         'next check route',
-        routes.join(' '),
-        directory,
-        options.url && `--url ${options.url}`,
+        ...routes.map(shellArg),
+        directory && shellArg(directory),
+        options.url && `--url ${shellArg(options.url)}`,
+        options.browser === false && '--no-browser',
       ]
         .filter(Boolean)
         .join(' '),
@@ -247,6 +248,13 @@ export async function nextCheck(
     )
   }
   process.exit(result.ok ? 0 : 1)
+}
+
+// A path as it can be pasted into a shell: `?`, `[` and `&` are quoted.
+function shellArg(value: string): string {
+  return /^[\w/.:=@%+,-]+$/.test(value)
+    ? value
+    : `'${value.replace(/'/g, "'\\''")}'`
 }
 
 // Keep compilation and browser memory bounded however many paths are given.
@@ -733,13 +741,18 @@ async function checkRoutes(
         ? 'skipped'
         : browserState.error !== undefined
           ? 'failed'
-          : browser
-            ? 'checked'
-            : 'not found',
+          : !browser
+            ? 'not found'
+            : // Every path redirected or answered with something that is
+              // not a page: the browser had nothing to load.
+              pages.length === 0
+              ? 'no page'
+              : 'checked',
     ...(browserState.error !== undefined && {
       browserError: browserState.error,
     }),
     ...(browser &&
+      pages.length > 0 &&
       browserState.error === undefined && { browserFindings, browserMs }),
   }
 }
@@ -1153,22 +1166,32 @@ async function projectConfig(projectDir: string): Promise<ProjectConfig> {
         }
       }
     )
-    .then(async ({ loaded, webpack }) => ({
-      lockfile: path.join(projectDir, loaded.distDir, 'lock'),
-      basePath: loaded.basePath ?? '',
+    .then(async ({ loaded, webpack }) => {
       // A `webpack` hook with no Turbopack config is a project that runs
       // `next dev --webpack`: Turbopack does not start on it.
-      webpack:
-        webpack ||
+      const inferred =
+        !webpack &&
         // Only when the bundler was not chosen: `TURBOPACK=1` with a webpack
         // hook runs Turbopack, as it does for `next dev`.
-        (process.env.TURBOPACK === 'auto' &&
-          typeof loaded.webpack === 'function' &&
-          // Every loaded config is given `turbopack.root`: that one is not
-          // the project's own Turbopack config.
-          Object.keys(loaded.turbopack ?? {}).every((key) => key === 'root') &&
-          !(await hasOwnTurbopackConfig(projectDir))),
-    }))
+        process.env.TURBOPACK === 'auto' &&
+        typeof loaded.webpack === 'function' &&
+        // Every loaded config is given `turbopack.root`: that one is not
+        // the project's own Turbopack config.
+        Object.keys(loaded.turbopack ?? {}).every((key) => key === 'root') &&
+        !(await hasOwnTurbopackConfig(projectDir))
+      let config = loaded
+      if (inferred) {
+        // The server runs without TURBOPACK set, and a config can read it:
+        // the paths come from the config as that server loads it.
+        delete process.env.TURBOPACK
+        config = await load().catch(() => loaded)
+      }
+      return {
+        lockfile: path.join(projectDir, config.distDir, 'lock'),
+        basePath: config.basePath ?? '',
+        webpack: webpack || inferred,
+      }
+    })
 }
 
 /**
@@ -1259,9 +1282,7 @@ function startDevServer(projectDir: string, webpack: boolean): ChildProcess {
         ...process.env,
         NEXT_PRIVATE_CHECK_SERVER: '1',
         // Avoid passing the implicit Turbopack default alongside --webpack.
-        ...(webpack && process.env.TURBOPACK === 'auto'
-          ? { TURBOPACK: undefined }
-          : undefined),
+        ...(webpack ? { TURBOPACK: undefined } : undefined),
       },
     }
   )
@@ -1409,51 +1430,36 @@ function printResult(
         `The browser did not start (${result.browserError}): hydration and client errors were not checked. Install Chrome or set CHROME_PATH.`
       )
     }
+  }
+  if (!result.ok) return
+
+  // Say what was looked at: "no errors" alone reads as the whole app being
+  // fine. Then what was not, once, with where each of those is looked at.
+  // Not steps to work through: most changes need only some of them.
+  const checked = ['server errors']
+  if (result.routes.some((r) => r.validation !== undefined))
+    checked.push('Cache Components validation')
+  const left: string[] = []
+  if (result.browser === 'checked') {
+    checked.push(
+      `hydration and client errors in a headless browser (${Math.max(1, Math.round((result.browserMs ?? 0) / 1000))} s, --no-browser skips it)`
+    )
   } else {
-    // Say what rendered and what was looked at: "no errors" alone reads as
-    // the whole app being fine.
-    const rendered = result.routes.filter(
-      (r) => r.redirect === undefined && r.skipped === undefined
-    )
-    const clean = rendered.every((r) => !r.warnings?.length)
-      ? 'without errors or warnings'
-      : 'without errors'
-    console.log(
-      green(
-        rendered.length === 0
-          ? '\nNo errors found.'
-          : rendered.length <= 3
-            ? `\n${rendered.map(label).join(', ')} rendered ${clean}.`
-            : `\n${rendered.length} routes rendered ${clean}.`
-      )
-    )
-    const checked = ['server errors']
-    if (result.routes.some((r) => r.validation !== undefined))
-      checked.push('Cache Components validation')
-    const notChecked = ['layout', 'interactions']
-    if (result.browser === 'checked') {
-      checked.push(
-        `hydration and client errors in a headless browser (${Math.max(1, Math.round((result.browserMs ?? 0) / 1000))} s, --no-browser skips it)`
-      )
-    } else {
-      notChecked.unshift(
+    left.push(
+      `Hydration and client errors: ${
         result.browser === 'skipped'
-          ? 'hydration and client errors (--no-browser)'
-          : result.browser === 'failed'
-            ? `hydration and client errors (the browser did not start: ${result.browserError}. Install Chrome or set CHROME_PATH)`
-            : 'hydration and client errors (no browser found: install Chrome or set CHROME_PATH)'
-      )
-    }
-    console.log(`  Checked for: ${checked.join(', ')}.`)
-    console.log(`  Not checked for: ${notChecked.join(', ')}.`)
-    console.log(
-      `  This is the code as it is now: run ${command} again after your next change.`
+          ? '--no-browser'
+          : result.browser === 'no page'
+            ? 'no path answered with a page to load'
+            : result.browser === 'failed'
+              ? `the browser did not start (${result.browserError}). Install Chrome or set CHROME_PATH`
+              : 'no browser found. Install Chrome or set CHROME_PATH'
+      }.`
     )
   }
-  // What a clean check leaves out, and where each of those is looked at. Not
-  // steps to work through: most changes need only some of them.
-  if (!result.ok) return
-  const left: string[] = []
+  console.log(`\nChecked: ${checked.join(', ')}.`)
+  console.log(`Run ${command} again after your next change.`)
+
   if (result.notChecked.length > 0) {
     const count = result.notChecked.length
     // A pattern is not a path to request: the example names pages as they are.
@@ -1461,9 +1467,9 @@ function printResult(
       .filter((r) => !r.includes('['))
       .slice(0, 2)
     left.push(
-      `Other routes: ${count === 1 ? "the app's other route was" : `the app's ${count} other routes were`} not checked. If your change affects any of them, check them the same way` +
+      `${count} other ${count === 1 ? 'route' : 'routes'}. Check any your change affects` +
         (example.length > 0
-          ? `, for example next check route ${example.join(' ')}`
+          ? `, for example next check route ${example.map(shellArg).join(' ')}`
           : '.')
     )
   }
@@ -1483,23 +1489,25 @@ function printResult(
           .slice(0, PAGES_SHOWN)
           .map((r) => pagesAt + (r.path ?? r.route))
   left.push(
-    `Layout and interactions: open the pages in the browser you already have, built in or browser automation${pages.length > 0 ? `: ${pages.join(' ')}` : ''}. The dev server prints the errors and warnings of the pages you open.`
+    `Layout and interactions. Open ${pages.length > 0 ? pages.join(' ') : 'the pages'} in the browser you already have, built in or browser automation. The dev server prints the errors and warnings of the pages you open.`
   )
   if (result.routes.some((r) => r.validation !== undefined)) {
     left.push(
-      `What a route's prefetch contains, the content a navigation shows before the rest loads: instant() from @next/playwright. ${INSTANT_DOC}`
+      `What a route's prefetch contains: instant() from @next/playwright. ${INSTANT_DOC}`
     )
   }
+  // What a build reports and a check does not. When to build is in the agent
+  // rules: said here after every clean check, it reads as a cue to build.
   left.push(
-    'Type errors, and every route prerendered: next build. Run it when you are finishing up, not after each change or check.'
+    'Type errors and the prerendering of every route: a production build.'
   )
-  console.log('\nNot covered by this check:')
+  console.log('\nNot covered:')
   for (const item of left) {
     console.log(`  - ${item}`)
   }
   // Named so that an agent knows it exists and what it is for. It is not
   // installed with Next.js, and nothing here runs it.
   console.log(
-    `  To find which component rendered something, or the Suspense boundaries of a page: agent-browser, if it is installed. ${REACT_DOC}`
+    `For React components and Suspense boundaries: agent-browser, if it is installed. ${REACT_DOC}`
   )
 }
