@@ -10,28 +10,31 @@ export function filterRequestInsightsHmrMessage(
 ): HmrMessageSentToBrowser | null {
   if (allowed) return message
 
-  switch (message.type) {
-    case HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_UPDATE:
-    case HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_WINDOW_UPDATE:
-    case HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_SNAPSHOT:
-      return null
-    case HMR_MESSAGE_SENT_TO_BROWSER.SYNC: {
-      if (
-        message.requestInsights === undefined &&
-        message.requestInsightsResync === undefined
-      ) {
-        return message
-      }
-      const {
-        requestInsights: _requestInsights,
-        requestInsightsResync: _requestInsightsResync,
-        ...sync
-      } = message
-      return sync
-    }
-    default:
-      return message
+  const { type } = message
+  if (
+    type === HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_UPDATE ||
+    type === HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_WINDOW_UPDATE ||
+    type === HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_SNAPSHOT
+  ) {
+    return null
   }
+
+  if (type === HMR_MESSAGE_SENT_TO_BROWSER.SYNC) {
+    if (
+      message.requestInsights === undefined &&
+      message.requestInsightsResync === undefined
+    ) {
+      return message
+    }
+    const {
+      requestInsights: _requestInsights,
+      requestInsightsResync: _requestInsightsResync,
+      ...sync
+    } = message
+    return sync
+  }
+
+  return message
 }
 
 export function createRequestInsightsResyncHandler(
