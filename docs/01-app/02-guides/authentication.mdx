@@ -1038,32 +1038,20 @@ import { NextRequest, NextResponse } from 'next/server'
 import { decrypt } from '@/app/lib/session'
 import { cookies } from 'next/headers'
 
-// 1. Specify protected and public routes
+// 1. Specify protected routes
 const protectedRoutes = ['/dashboard']
-const publicRoutes = ['/login', '/signup', '/']
 
 export default async function proxy(req: NextRequest) {
-  // 2. Check if the current route is protected or public
-  const path = req.nextUrl.pathname
-  const isProtectedRoute = protectedRoutes.includes(path)
-  const isPublicRoute = publicRoutes.includes(path)
+  // 2. Check if the current route is protected
+  const isProtectedRoute = protectedRoutes.includes(req.nextUrl.pathname)
 
-  // 3. Decrypt the session from the cookie
+  // 3. Read and verify the session cookie
   const cookie = (await cookies()).get('session')?.value
   const session = await decrypt(cookie)
 
-  // 4. Redirect to /login if the user is not authenticated
+  // 4. Redirect requests to protected routes without a valid session cookie
   if (isProtectedRoute && !session?.userId) {
     return NextResponse.redirect(new URL('/login', req.nextUrl))
-  }
-
-  // 5. Redirect to /dashboard if the user is authenticated
-  if (
-    isPublicRoute &&
-    session?.userId &&
-    !req.nextUrl.pathname.startsWith('/dashboard')
-  ) {
-    return NextResponse.redirect(new URL('/dashboard', req.nextUrl))
   }
 
   return NextResponse.next()
@@ -1080,32 +1068,20 @@ import { NextResponse } from 'next/server'
 import { decrypt } from '@/app/lib/session'
 import { cookies } from 'next/headers'
 
-// 1. Specify protected and public routes
+// 1. Specify protected routes
 const protectedRoutes = ['/dashboard']
-const publicRoutes = ['/login', '/signup', '/']
 
 export default async function proxy(req) {
-  // 2. Check if the current route is protected or public
-  const path = req.nextUrl.pathname
-  const isProtectedRoute = protectedRoutes.includes(path)
-  const isPublicRoute = publicRoutes.includes(path)
+  // 2. Check if the current route is protected
+  const isProtectedRoute = protectedRoutes.includes(req.nextUrl.pathname)
 
-  // 3. Decrypt the session from the cookie
+  // 3. Read and verify the session cookie
   const cookie = (await cookies()).get('session')?.value
   const session = await decrypt(cookie)
 
-  // 5. Redirect to /login if the user is not authenticated
+  // 4. Redirect requests to protected routes without a valid session cookie
   if (isProtectedRoute && !session?.userId) {
     return NextResponse.redirect(new URL('/login', req.nextUrl))
-  }
-
-  // 6. Redirect to /dashboard if the user is authenticated
-  if (
-    isPublicRoute &&
-    session?.userId &&
-    !req.nextUrl.pathname.startsWith('/dashboard')
-  ) {
-    return NextResponse.redirect(new URL('/dashboard', req.nextUrl))
   }
 
   return NextResponse.next()
@@ -1116,6 +1092,10 @@ export const config = {
   matcher: ['/((?!api|_next/static|_next/image|.*\\.png$).*)'],
 }
 ```
+
+For database sessions, don't redirect users away from `/login` based on the cookie alone. A cookie can remain valid after the database session is revoked. If the [Data Access Layer (DAL)](#creating-a-data-access-layer-dal) sends the user to `/login` and Proxy sends them back to `/dashboard`, the browser loops between the two routes. If you want to redirect signed-in users away from `/login`, check the database session through your DAL on the login page. Redirect only if the session is active; otherwise, render the login form.
+
+When reviewing auth redirects, diagram the request flow yourself or ask your coding agent to trace it. Follow each redirect as a new request and note what Proxy and the DAL see. Check three cases: no session cookie, an active database session, and a revoked database session with a still-valid cookie. The first and third cases should reach `/login`; the second should reach `/dashboard`.
 
 While Proxy can be useful for initial checks, it should not be your only line of defense in protecting your data. The majority of security checks should be performed as close as possible to your data source, see [Data Access Layer](#creating-a-data-access-layer-dal) for more information.
 
