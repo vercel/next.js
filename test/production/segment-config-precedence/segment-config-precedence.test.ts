@@ -31,7 +31,6 @@ describe('segment-config-precedence', () => {
               'intercept',
               'slot-edge-runtime',
               'entry-config',
-              'sibling-fetch-cache',
             ].map((route) => `!app/${route}/**`),
           ].join(','),
         ]
@@ -445,43 +444,48 @@ describe('segment-config-precedence', () => {
     expect(middleware.functions['/_not-found/page']).toBeUndefined()
   })
 
-  for (const config of ['dynamic', 'dynamic-layout', 'revalidate']) {
-    it(`resolves unequal sibling rendering config: ${config}`, async () => {
-      const route = `/sibling-${config}`
-      const $ = await next.render$(route)
-      expect($('#children').text()).toBe('children')
-      expect($('#slot').text()).toBe('slot')
-
-      if (config === 'dynamic' || config === 'dynamic-layout') {
-        const second = await next.render$(route)
-        expect($('#render').text()).not.toBe('')
-        expect(second('#render').text()).not.toBe($('#render').text())
-        const prerender = await next.readJSON('.next/prerender-manifest.json')
-        expect(prerender.routes[route]).toBeUndefined()
-      } else if (config === 'revalidate') {
-        const prerender = await next.readJSON('.next/prerender-manifest.json')
-        expect(prerender.routes[route].initialRevalidateSeconds).toBe(60)
-      }
-    })
-  }
-
-  // Webpack builds this fixture without checking for unequal sibling fetchCache
-  // values, so we can assert that both slots render. Turbopack rejects the
-  // config when merging parallel routes; the validation suite checks that error.
-  // @force-gate !turbopack
-  it('resolves unequal sibling rendering config: fetch-cache', async () => {
-    const $ = await next.render$('/sibling-fetch-cache')
+  it('accepts matching dynamic values across parallel branches', async () => {
+    const route = '/sibling-dynamic'
+    const $ = await next.render$(route)
     expect($('#children').text()).toBe('children')
     expect($('#slot').text()).toBe('slot')
+    const second = await next.render$(route)
+    expect($('#render').text()).not.toBe('')
+    expect(second('#render').text()).not.toBe($('#render').text())
+    const prerender = await next.readJSON('.next/prerender-manifest.json')
+    expect(prerender.routes[route]).toBeUndefined()
   })
 
-  it('renders generated params and rejects ungenerated ones with unequal sibling dynamicParams', async () => {
+  it('compares dynamic and fetchCache after applying inheritance within each branch', async () => {
+    const route = '/branch-config-inheritance'
+    const $ = await next.render$(route)
+    expect($('#children').text()).toBe('children')
+    expect($('#slot').text()).toBe('slot')
+    const prerender = await next.readJSON('.next/prerender-manifest.json')
+    expect(prerender.routes[route]).toBeDefined()
+  })
+
+  it('uses the shortest revalidate across parallel branches', async () => {
+    const route = '/sibling-revalidate'
+    const $ = await next.render$(route)
+    expect($('#children').text()).toBe('children')
+    expect($('#slot').text()).toBe('slot')
+    const prerender = await next.readJSON('.next/prerender-manifest.json')
+    expect(prerender.routes[route].initialRevalidateSeconds).toBe(60)
+  })
+
+  it('keeps explicit dynamicParams false when a parallel branch omits it', async () => {
     const $ = await next.render$('/sibling-dynamic-params/known')
     expect($('#children').text()).toBe('known')
     expect($('#slot').text()).toBe('slot')
     expect((await next.fetch('/sibling-dynamic-params/unknown')).status).toBe(
       404
     )
+  })
+
+  it('allows another route to use dynamicParams true', async () => {
+    const $ = await next.render$('/open-dynamic-params/unknown')
+    expect($('#open').text()).toBe('unknown')
   })
 
   // TODO: Fix Turbopack matching an explicit @children page alongside an ordinary page.
