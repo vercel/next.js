@@ -2612,16 +2612,12 @@ impl NextConfig {
     // (`turbopackRemoveUnusedImports`), so it is disabled in `next dev`.
     #[turbo_tasks::function]
     pub fn module_fragments_enabled_for_foreign_code(&self, is_development: bool) -> Vc<bool> {
-        Vc::cell(
-            !is_development && matches!(self.experimental.turbopack_module_fragments, Some(true)),
-        )
+        Vc::cell(!is_development && self.experimental.turbopack_module_fragments.unwrap_or(true))
     }
 
     #[turbo_tasks::function]
     pub fn module_fragments_enabled_for_user_code(&self, is_development: bool) -> Vc<bool> {
-        Vc::cell(
-            !is_development && matches!(self.experimental.turbopack_module_fragments, Some(true)),
-        )
+        Vc::cell(!is_development && self.experimental.turbopack_module_fragments.unwrap_or(true))
     }
 
     #[turbo_tasks::function]
