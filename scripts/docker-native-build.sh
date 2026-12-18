@@ -34,7 +34,9 @@ BUILD_TASK="${BUILD_TASK:-build-native-release}"
 # --sysroot into the correct library search paths.
 #
 # cargo-rustflags merges these with .cargo/config.toml (cfg(true) base flags,
-# musl crt-static, etc.) so we don't duplicate them here.
+# musl crt-static, etc.) so we don't duplicate them here. --icf=all is also set
+# for GNU targets in .cargo/config.toml; it stays here so musl targets get it
+# too (lld accepts the repeated flag).
 CROSS_FLAGS="-Clinker=clang -Clinker-flavor=gnu-lld-cc -Clink-arg=-Wl,--icf=all"
 HOST_ARCH=$(uname -m)
 
@@ -138,7 +140,9 @@ echo "-------------------------"
 rustup target add "$TARGET"
 cd packages/next-swc
 npm run "$BUILD_TASK" -- --target "$TARGET"
-llvm-strip -x native/next-swc.*.node
+# --strip-all removes the static symbol table. After -x it only held the
+# exported (dynamic) symbols, which stay in .dynsym, plus undefined imports.
+llvm-strip --strip-all native/next-swc.*.node
 
 # Show sccache stats if available
 if command -v sccache &>/dev/null; then
