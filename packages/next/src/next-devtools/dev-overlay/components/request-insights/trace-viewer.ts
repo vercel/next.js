@@ -1,5 +1,6 @@
 import {
   REACT_INCOMPLETE_SPAN_TYPE,
+  type ReactTimingWarning,
   type RequestInsight,
   type RequestInsightFetch,
   type RequestInsightSpan,
@@ -45,14 +46,30 @@ export type ReactTimingGroup = {
   awaits: TraceItem[]
 }
 
-export function getReactTimingGroups(items: TraceItem[]): ReactTimingGroup[] {
+export function getReactTimingGroups(
+  items: TraceItem[],
+  warning?: ReactTimingWarning
+): ReactTimingGroup[] {
   const groups = new Map<string, ReactTimingGroup>()
-  const incomplete: TraceItem[] = []
+  const incomplete: Array<{
+    id: string
+    startTime: number
+    renderId?: string
+    incompleteReason?: string
+  }> = []
   for (const item of items) {
     if (!item.reactTiming) continue
-    const { renderId, environment, kind } = item.reactTiming
+    const { renderId, environment, kind, incompleteReason } = item.reactTiming
     if (kind === 'incomplete') {
-      incomplete.push(item)
+      // Older HMR snapshots/frames still represent the warning as a span.
+      if (!warning || warning.renderId !== renderId) {
+        incomplete.push({
+          id: item.id,
+          startTime: item.startTime,
+          renderId,
+          incompleteReason,
+        })
+      }
       continue
     }
     // Older session records have no render ID. Keep those intervals separate
@@ -83,8 +100,15 @@ export function getReactTimingGroups(items: TraceItem[]): ReactTimingGroup[] {
     if (kind === 'component') group.components.push(interval)
     else group.awaits.push(interval)
   }
-  for (const item of incomplete) {
-    const { renderId, incompleteReason } = item.reactTiming!
+  if (warning) {
+    incomplete.push({
+      id: warning.spanId,
+      startTime: warning.startTime,
+      renderId: warning.renderId,
+      incompleteReason: warning.reason,
+    })
+  }
+  for (const { id, startTime, renderId, incompleteReason } of incomplete) {
     let found = false
     for (const group of groups.values()) {
       if (renderId !== undefined && group.renderId === renderId) {
@@ -93,12 +117,12 @@ export function getReactTimingGroups(items: TraceItem[]): ReactTimingGroup[] {
       }
     }
     if (!found) {
-      groups.set(item.id, {
-        id: item.id,
+      groups.set(id, {
+        id,
         renderId,
         incompleteReason,
         environment: '',
-        range: { startTime: item.startTime, durationMs: 0 },
+        range: { startTime, durationMs: 0 },
         components: [],
         awaits: [],
       })
