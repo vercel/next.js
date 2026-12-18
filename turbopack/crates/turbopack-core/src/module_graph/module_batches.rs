@@ -564,7 +564,7 @@ pub async fn compute_module_batches(
                                         merge_tag: Some(merge_tag),
                                         ..
                                     } if is_isolated_merged_chunk_group_with_tag(
-                                        &chunk_group_key,
+                                        chunk_group_key,
                                         merge_tag,
                                     )
                                 )
