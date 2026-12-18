@@ -1159,6 +1159,14 @@ function assignDefaultsAndValidate(
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
+    'mcpServer',
+    'mcpServer',
+    configFileName,
+    silent,
+    configLog.warn
+  )
+  warnOptionHasBeenMovedOutOfExperimental(
+    result,
     'cacheLife',
     'cacheLife',
     configFileName,
@@ -1844,12 +1852,13 @@ function assignDefaultsAndValidate(
     result.htmlLimitedBots = HTML_LIMITED_BOT_UA_RE_STRING
   }
 
-  if (
-    typeof result.experimental.mcpServer === 'undefined' &&
-    process.env.__NEXT_EXPERIMENTAL_MCP_SERVER === 'true'
-  ) {
-    result.experimental.mcpServer = true
+  if (process.env.__NEXT_EXPERIMENTAL_MCP_SERVER === 'true') {
+    result.mcpServer = true
   }
+
+  // Kept for backwards compatibility: the flag was previously read from
+  // `experimental.mcpServer`.
+  result.experimental.mcpServer = result.mcpServer
 
   if (result.cacheComponents) {
     // TODO: Kept for backwards compatibility with legacy builders.

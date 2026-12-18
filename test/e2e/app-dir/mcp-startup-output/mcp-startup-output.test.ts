@@ -79,7 +79,7 @@ describe('MCP startup output', () => {
     it('does not print the endpoint when MCP is disabled', async () => {
       await next.patchFile(
         'next.config.ts',
-        'export default { experimental: { mcpServer: false } }',
+        'export default { mcpServer: false }',
         async () => {
           const port = await findPort()
           const output = await captureStartup(
