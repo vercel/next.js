@@ -50,6 +50,7 @@ import {
   initializeTraceState,
 } from '../../trace'
 import { isIPv6 } from './is-ipv6'
+import { isLoopbackHostname } from './is-loopback'
 import { AsyncCallbackSet } from './async-callback-set'
 import type { NextServer } from '../next'
 import { durationToString } from '../../build/duration-to-string'
@@ -706,7 +707,7 @@ export async function startServer(
 
         // Log config-dependent startup information.
         if (isDev) {
-          if (initResult.mcpServer) {
+          if (initResult.mcpServer && isLoopbackHostname(formattedHostname)) {
             Log.bootstrap(`- MCP:           ${appUrl}/_next/mcp`)
           }
 

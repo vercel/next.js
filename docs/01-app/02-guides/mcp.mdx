@@ -80,6 +80,8 @@ The file uses the JSON Lines format: each line is a JSON object with these field
 
 ## Development workflow
 
+The built-in MCP endpoint accepts connections over loopback. An agent on the same machine can connect at `localhost` without an MCP credential. For a remote development machine, use an authenticated SSH port forward and configure the agent to connect to its local forwarded port. Keep `/_next/mcp` out of public reverse proxies that forward to the dev server over loopback.
+
 1. Start your Next.js development server:
 
 ```bash package="pnpm"

@@ -7,6 +7,16 @@ import { parseBody } from '../api-utils/node/parse-body'
 import { parsePath } from '../../shared/lib/router/utils/parse-path'
 import { removeTrailingSlash } from '../../shared/lib/router/utils/remove-trailing-slash'
 import { StreamableHTTPServerTransport } from 'next/dist/compiled/@modelcontextprotocol/sdk/server/streamableHttp'
+import { isLoopbackAddress, isLoopbackHostname } from '../lib/is-loopback'
+
+function hasLoopbackHost(host: string | undefined): boolean {
+  if (!host || /[\s/\\?#@]/.test(host)) return false
+  try {
+    return isLoopbackHostname(new URL(`http://${host}`).hostname)
+  } catch {
+    return false
+  }
+}
 
 export function getMcpMiddleware(options: McpServerOptions) {
   return async function (
@@ -18,6 +28,18 @@ export function getMcpMiddleware(options: McpServerOptions) {
     if (removeTrailingSlash(pathname) !== '/_next/mcp') {
       return next()
     }
+
+    // The socket identifies the peer. The Host check also protects local
+    // browser requests against DNS rebinding.
+    if (
+      !isLoopbackAddress(req.socket.remoteAddress) ||
+      !hasLoopbackHost(req.headers.host)
+    ) {
+      res.statusCode = 403
+      res.end('The Next.js MCP endpoint only accepts loopback connections.')
+      return
+    }
+
     const mcpServer = getOrCreateMcpServer(options)
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
