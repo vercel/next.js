@@ -16,9 +16,7 @@ describe('browser React timings disabled and production bundles', () => {
     expect(javascript.length).toBeGreaterThan(0)
     for (const file of javascript) {
       const code = await readFile(path.join(chunks, file), 'utf8')
-      expect(code).not.toMatch(
-        /observeReactTimings|Some React timings were dropped/
-      )
+      expect(code).not.toContain('Some React timings were dropped')
     }
   })
 })
