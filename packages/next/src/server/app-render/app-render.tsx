@@ -2960,6 +2960,9 @@ async function renderAppPage(
     } else {
       // The indicator remains pending until the output has finished rendering.
       setDevIsrStatus(url.pathname, undefined)
+      // So does the rendering `get_route_info` reports: what an earlier
+      // request recorded says nothing about this one.
+      forgetRouteRendering(url.pathname)
     }
   }
 
@@ -3158,6 +3161,9 @@ async function renderAppPage(
               url.pathname,
               !requestStore.usedDynamic && !workStore.forceDynamic
             )
+            // An error document is not a render of the page: the page has
+            // no rendering to report until it renders again.
+            if (res.statusCode >= 500) forgetRouteRendering(url.pathname)
           },
         })
       )

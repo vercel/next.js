@@ -7,7 +7,10 @@ describe('agent build reminder without experimental.agentVerification', () => {
   })
 
   it('says nothing to an agent that runs the build', async () => {
-    const { cliOutput } = await next.build({ env: { AI_AGENT: 'test' } })
+    // Not CI, where the line is never printed: only the option decides.
+    const { cliOutput } = await next.build({
+      env: { AI_AGENT: 'test', CI: '', GITHUB_ACTIONS: '' },
+    })
     expect(cliOutput).not.toContain('A build is not needed to test each change')
   })
 })

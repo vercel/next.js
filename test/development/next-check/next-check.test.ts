@@ -684,6 +684,20 @@ describe('next check', () => {
     ])
   })
 
+  it('opens a page without a fragment when none was given', async () => {
+    const result = await next.runCommand([
+      'check',
+      'route',
+      '/console-warning?hash',
+      '--json',
+    ])
+
+    // The check's own marker is not something the page reads.
+    expect(JSON.parse(result.stdout).routes[0].warnings).toEqual([
+      'Opened with ',
+    ])
+  })
+
   it('prints a command to run again that a shell takes as it is', async () => {
     const result = await next.runCommand([
       'check',
