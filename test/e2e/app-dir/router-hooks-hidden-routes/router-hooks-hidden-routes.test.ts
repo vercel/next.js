@@ -32,6 +32,10 @@ type ProbeState = {
 // the navigation state of the hidden route instead (`params` equal to
 // `segmentParams`, `pathname` and search params equal to the URL the route was
 // last shown at), and hidden trees should not re-render.
+//
+// Hidden routes (`<Activity mode="hidden">`) are only kept with Cache
+// Components.
+// @force-gate cacheComponents
 describe('router-hooks-hidden-routes', () => {
   const { next } = nextTestSetup({
     files: __dirname,
@@ -427,9 +431,8 @@ describe('router-hooks-hidden-routes', () => {
       awayMarkers: [],
     },
   ])('navigating to $away, which hides $hides', ({ away, awayMarkers }) => {
-    it.each(boundaries)(
-      'resets the $action boundary',
-      async ({ action, fallback }) => {
+    for (const { action, fallback } of boundaries) {
+      it(`resets the ${action} boundary`, async () => {
         const browser = await next.browser('/acme/a')
         await waitForIdle(browser)
         expect(await readBoundaryMarkers(browser)).toEqual(throwers('a'))
@@ -452,17 +455,16 @@ describe('router-hooks-hidden-routes', () => {
           expect(new URL(await browser.url()).pathname).toBe('/acme/a')
           expect(await readBoundaryMarkers(browser)).toEqual(throwers('a'))
         })
-      }
-    )
+      })
+    }
 
     // Hidden routes render at the lowest priority, after the navigation that
     // hides them commits. When navigating back before that render, the
     // boundaries never see the pathname of the `away` route, so they don't
     // reset.
     // TODO: the boundaries should reset here too.
-    it.each(boundaries)(
-      'keeps the $action boundary fallback when navigating back right away',
-      async ({ action, fallback }) => {
+    for (const { action, fallback } of boundaries) {
+      it(`keeps the ${action} boundary fallback when navigating back right away`, async () => {
         const browser = await next.browser('/acme/a')
         await waitForIdle(browser)
         expect(await readBoundaryMarkers(browser)).toEqual(throwers('a'))
@@ -517,7 +519,7 @@ describe('router-hooks-hidden-routes', () => {
         await waitForIdle(browser)
         // TODO: should be `throwers('a')`.
         expect(await readBoundaryMarkers(browser)).toEqual(fallback)
-      }
-    )
+      })
+    }
   })
 })
