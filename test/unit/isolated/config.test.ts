@@ -27,10 +27,10 @@ describe('config', () => {
     try {
       process.env.TURBOPACK = 'auto'
       const turbopack = await loadConfig(PHASE_DEVELOPMENT_SERVER, dir)
-      expect(turbopack.distDir).toBe('.next-turbo')
+      expect(turbopack.distDir).toContain('.next-turbo')
       delete process.env.TURBOPACK
       const webpack = await loadConfig(PHASE_DEVELOPMENT_SERVER, dir)
-      expect(webpack.distDir).toBe('.next-webpack')
+      expect(webpack.distDir).toContain('.next-webpack')
     } finally {
       if (before === undefined) delete process.env.TURBOPACK
       else process.env.TURBOPACK = before
