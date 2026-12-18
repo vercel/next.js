@@ -197,3 +197,55 @@ fn root_relative_path_recognizes_paths_in_root_form() {
     assert_eq!(root_relative_path("./a"), None);
     assert_eq!(root_relative_path("/a/ROOT"), None);
 }
+
+#[test]
+fn resolve_file_url_resolves_path_relative_urls() {
+    use crate::references::resolve_file_url;
+
+    let base = "/ROOT/pkg/node/index.js";
+    assert_eq!(
+        resolve_file_url(base, "./glue.cjs").as_deref(),
+        Some("/ROOT/pkg/node/glue.cjs")
+    );
+    assert_eq!(
+        resolve_file_url(base, "../wasm/my_wasm.js").as_deref(),
+        Some("/ROOT/pkg/wasm/my_wasm.js")
+    );
+    assert_eq!(
+        resolve_file_url(base, "glue.cjs").as_deref(),
+        Some("/ROOT/pkg/node/glue.cjs")
+    );
+    assert_eq!(
+        resolve_file_url(base, "./a%20b.cjs").as_deref(),
+        Some("/ROOT/pkg/node/a b.cjs")
+    );
+    // `%` in the module path is not an escape sequence.
+    assert_eq!(
+        resolve_file_url("/ROOT/a%41/index.js", "./glue.cjs").as_deref(),
+        Some("/ROOT/a%41/glue.cjs")
+    );
+
+    for url in [
+        // Absolute, scheme-relative and root-relative URLs don't depend on the module.
+        "file:///ROOT/pkg/glue.cjs",
+        "data:text/javascript,0",
+        "//host/glue.cjs",
+        "/ROOT/pkg/glue.cjs",
+        "\\ROOT\\pkg\\glue.cjs",
+        " /ROOT/pkg/glue.cjs",
+        "\t/ROOT/pkg/glue.cjs",
+        // Not a plain file path.
+        "./glue.cjs?query",
+        "./glue.cjs#hash",
+        "./a%2fb.cjs",
+        "./a%5Cb.cjs",
+        "./a%00.cjs",
+        // Would be parsed as a query or fragment of the request.
+        "./a%3Fb.cjs",
+        "./a%23b.cjs",
+        // Leaves the root.
+        "../../../outside.cjs",
+    ] {
+        assert_eq!(resolve_file_url(base, url), None, "{url}");
+    }
+}

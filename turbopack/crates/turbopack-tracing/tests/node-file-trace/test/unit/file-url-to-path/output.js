@@ -1,0 +1,17 @@
+;[
+  'test/unit/file-url-to-path/default-dep.cjs',
+  'test/unit/file-url-to-path/default.cjs',
+  'test/unit/file-url-to-path/encoded name.cjs',
+  'test/unit/file-url-to-path/encoded-dep.cjs',
+  'test/unit/file-url-to-path/input.mjs',
+  'test/unit/file-url-to-path/named-dep.cjs',
+  'test/unit/file-url-to-path/named.cjs',
+  'test/unit/file-url-to-path/namespace-dep.cjs',
+  'test/unit/file-url-to-path/namespace.cjs',
+  'test/unit/file-url-to-path/percent%41/inner-dep.cjs',
+  'test/unit/file-url-to-path/percent%41/inner.cjs',
+  'test/unit/file-url-to-path/percent%41/inner.mjs',
+  'test/unit/file-url-to-path/query.cjs',
+  'test/unit/file-url-to-path/required-dep.cjs',
+  'test/unit/file-url-to-path/required.cjs',
+]
