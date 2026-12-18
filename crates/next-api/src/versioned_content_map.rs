@@ -1,6 +1,6 @@
 use anyhow::Result;
 use bincode::{Decode, Encode};
-use next_core::emit_assets;
+use next_core::{check_duplicates, emit_assets};
 use rustc_hash::{FxHashMap, FxHashSet};
 use turbo_frozenmap::FrozenSet;
 use turbo_rcstr::RcStr;
@@ -11,6 +11,7 @@ use turbo_tasks::{
 use turbo_tasks_fs::{FileContent, FileSystemPath};
 use turbopack_core::{
     asset::{Asset, AssetContent},
+    emitted_output::EmittedOutputAsset,
     output::{ExpandedOutputAssets, OptionOutputAsset, OutputAsset},
     source_map::{GenerateSourceMap, SourceMapType},
     version::OptionVersionedContent,
@@ -32,16 +33,24 @@ unsafe impl OperationValue for MapEntry {}
 #[turbo_tasks::value(transparent, operation)]
 struct OptionMapEntry(Option<MapEntry>);
 
-#[derive(Clone, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue)]
-pub struct PathToOutputOperation(
+#[derive(Clone, Default, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue)]
+pub struct PathToOutputOperation {
+    /// Virtual asset path -> operations that produce an asset at that path.
+    ///
     /// We need to use an operation for outputs as it's stored for later usage and we want to
     /// reconnect this operation when it's received from the map again.
     ///
     /// It may not be 100% correct for the key (`FileSystemPath`) to contain a `ResolvedVc` here,
     /// but it's impractical to make it an `OperationVc`/`OperationValue`, and it's unlikely to
     /// change/break?
-    FxHashMap<FileSystemPath, ExpandedOutputAssetsOperationSet>,
-);
+    by_path: FxHashMap<FileSystemPath, ExpandedOutputAssetsOperationSet>,
+    /// Physical output paths produced by at least one `EmittedOutputAsset`, mapped to the
+    /// operations that emit them. Used to check cross-endpoint conflicts against both other
+    /// emitted files and ordinary assets, across virtual node/client paths that rebase to the
+    /// same physical output path.
+    emitted_by_physical_path:
+        FxHashMap<FileSystemPath, FxHashSet<OperationVc<ExpandedOutputAssets>>>,
+}
 
 /// The operations that produce the assets at one path.
 #[derive(Clone, Default, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue)]
@@ -89,7 +98,7 @@ impl VersionedContentMap {
     // should be a singleton for each project.
     pub fn new() -> ResolvedVc<Self> {
         VersionedContentMap {
-            map_path_to_op: State::new(PathToOutputOperation(FxHashMap::default())),
+            map_path_to_op: State::new(PathToOutputOperation::default()),
             map_op_to_compute_entry: State::new(FxHashMap::default()),
         }
         .resolved_cell()
@@ -122,7 +131,7 @@ impl VersionedContentMap {
         // `State::get` returns a lock guard, which can't be held across the
         // awaits below, so snapshot the keys and release it.
         let paths: Vec<FileSystemPath> = {
-            let map = &this.map_path_to_op.get().0;
+            let map = &this.map_path_to_op.get().by_path;
             map.keys().cloned().collect()
         };
 
@@ -219,19 +228,47 @@ impl VersionedContentMap {
             // Any error should result in an empty list, which removes all assets from the map
             .ok();
 
+        // Emitted files can share a physical output path across endpoints (including with ordinary
+        // assets or across node/client virtual paths that rebase to the same output file).
+        let mut shared_emitted_files = Vec::new();
         self.map_path_to_op.update_conditionally(|map| {
             let mut changed = false;
 
             let tt = turbo_tasks();
 
             // get current map's keys, subtract keys that don't exist in operation
-            let mut stale_assets = map.0.keys().cloned().collect::<FxHashSet<_>>();
+            let mut stale_assets = map.by_path.keys().cloned().collect::<FxHashSet<_>>();
+            let mut current_emitted_phys = FxHashSet::default();
+            let mut candidate_assets = Vec::new();
 
-            for (k, _) in entries.iter().flatten() {
-                let set = &mut map.0.entry(k.clone()).or_default().0;
+            for (k, asset) in entries.iter().flatten() {
+                let set = &mut map.by_path.entry(k.clone()).or_default().0;
                 let inserted = !set.contains(&assets_operation);
                 if inserted {
                     set.insert(GcRoot::pin(tt.clone(), assets_operation));
+                }
+                let is_emitted =
+                    ResolvedVc::try_downcast_type::<EmittedOutputAsset>(*asset).is_some();
+                if (is_emitted || !map.emitted_by_physical_path.is_empty())
+                    && let Some(phys) = physical_output_path(
+                        k,
+                        &node_root,
+                        &client_relative_path,
+                        &client_output_path,
+                    )
+                {
+                    if is_emitted {
+                        let inserted_emitted = map
+                            .emitted_by_physical_path
+                            .entry(phys.clone())
+                            .or_default()
+                            .insert(assets_operation);
+                        changed = changed || inserted_emitted;
+                        current_emitted_phys.insert(phys.clone());
+                    }
+                    if is_emitted || map.emitted_by_physical_path.contains_key(&phys) {
+                        candidate_assets.push((phys, k.clone(), *asset));
+                    }
                 }
                 stale_assets.remove(k);
                 changed = changed || inserted;
@@ -240,7 +277,7 @@ impl VersionedContentMap {
             // Make more efficient with reverse map. Removing the entry drops its pin.
             for k in &stale_assets {
                 let removed = map
-                    .0
+                    .by_path
                     .get_mut(k)
                     // guaranteed
                     .unwrap()
@@ -248,21 +285,113 @@ impl VersionedContentMap {
                     .swap_remove(&assets_operation);
                 changed = changed || removed
             }
+
+            if !map.emitted_by_physical_path.is_empty() {
+                map.emitted_by_physical_path.retain(|phys, ops| {
+                    if !current_emitted_phys.contains(phys) && ops.remove(&assets_operation) {
+                        changed = true;
+                    }
+                    !ops.is_empty()
+                });
+            }
+
+            let mut checked_phys = FxHashSet::default();
+            for (phys, virtual_path, asset) in candidate_assets {
+                if !map.emitted_by_physical_path.contains_key(&phys)
+                    || !checked_phys.insert(phys.clone())
+                {
+                    continue;
+                }
+                let client_path = client_output_path
+                    .get_path_to(&phys)
+                    .and_then(|rel| client_relative_path.join(rel).ok());
+                let mut peers = Vec::new();
+                for candidate_path in
+                    std::iter::once(&phys).chain(client_path.as_ref().filter(|p| *p != &phys))
+                {
+                    if let Some(ops) = map.by_path.get(candidate_path) {
+                        for pin in &ops.0 {
+                            peers.push((**pin, candidate_path.clone()));
+                        }
+                    }
+                }
+                if peers.iter().any(|(op, _)| *op != assets_operation) {
+                    // When this is the sole emitted-file producer for `phys`, ordinary assets
+                    // registered earlier were not checked against each other on arrival, so
+                    // compare against every peer rather than stopping at the first earlier one.
+                    let check_all = map
+                        .emitted_by_physical_path
+                        .get(&phys)
+                        .is_some_and(|ops| ops.len() == 1 && ops.contains(&assets_operation));
+                    shared_emitted_files.push((phys, virtual_path, asset, peers, check_all));
+                }
+            }
+
             changed
         });
 
         // Make sure all written client assets are up-to-date
         emit_assets(
             assets_operation.connect(),
-            node_root,
+            node_root.clone(),
             client_relative_path,
             client_output_path,
         )
         .as_side_effect()
         .await?;
+        // Dev emits endpoints separately; also compare shared emitted files across endpoints
+        // using keyed lookups so unrelated asset changes in other endpoints don't invalidate this.
+        // Each endpoint compares against the first earlier live endpoint (or, if none earlier is
+        // live, against all later endpoints). Falling through stale earlier entries handles the
+        // race where a former representative drops a path in `get_entries` before its own
+        // `compute_entry` removes it from `map_path_to_op`, while keeping steady-state work O(N).
+        for (phys, self_path, asset, peers, check_all) in shared_emitted_files {
+            let pos = peers
+                .iter()
+                .position(|(op, p)| *op == assets_operation && p == &self_path)
+                .unwrap_or(peers.len());
+            let mut assets = vec![asset];
+            let mut found_earlier_representative = false;
+            for (op, peer_path) in &peers[..pos] {
+                if *op == assets_operation {
+                    continue;
+                }
+                if let Ok(Some(other)) = get_entries(*op)
+                    .read_strongly_consistent()
+                    .get(peer_path)
+                    .await
+                {
+                    if *other != asset {
+                        assets.push(*other);
+                    }
+                    if !check_all {
+                        found_earlier_representative = true;
+                        break;
+                    }
+                }
+            }
+            if check_all || !found_earlier_representative {
+                for (op, peer_path) in peers.get(pos + 1..).unwrap_or_default() {
+                    if *op == assets_operation {
+                        continue;
+                    }
+                    if let Ok(Some(other)) = get_entries(*op)
+                        .read_strongly_consistent()
+                        .get(peer_path)
+                        .await
+                        && *other != asset
+                    {
+                        assets.push(*other);
+                    }
+                }
+            }
+            if assets.len() > 1 {
+                check_duplicates(&phys, &assets, &node_root).await?;
+            }
+        }
         let map_entry = Vc::cell(Some(MapEntry {
             assets_operation,
-            path_to_asset: entries.iter().flatten().cloned().collect(),
+            path_to_asset: entries.as_deref().cloned().unwrap_or_default(),
         }));
         Ok(map_entry)
     }
@@ -317,7 +446,7 @@ impl VersionedContentMap {
     #[turbo_tasks::function(session_dependent)]
     pub async fn keys_in_path(&self, root: FileSystemPath) -> Result<Vc<Vec<RcStr>>> {
         let keys = {
-            let map = &self.map_path_to_op.get().0;
+            let map = &self.map_path_to_op.get().by_path;
             map.keys().cloned().collect::<Vec<_>>()
         };
         let keys = keys
@@ -330,7 +459,7 @@ impl VersionedContentMap {
     #[turbo_tasks::function(session_dependent)]
     fn raw_get(&self, path: FileSystemPath) -> Vc<OptionMapEntry> {
         let assets = {
-            let map = &self.map_path_to_op.get().0;
+            let map = &self.map_path_to_op.get().by_path;
             map.get(&path).and_then(|m| m.0.first().map(|pin| **pin))
         };
         let Some(assets) = assets else {
@@ -350,22 +479,39 @@ impl VersionedContentMap {
     }
 }
 
-type GetEntriesResultT = Vec<(FileSystemPath, ResolvedVc<Box<dyn OutputAsset>>)>;
+/// Maps a virtual asset path to the physical output path written by `emit_assets`.
+fn physical_output_path(
+    path: &FileSystemPath,
+    node_root: &FileSystemPath,
+    client_relative_path: &FileSystemPath,
+    client_output_path: &FileSystemPath,
+) -> Option<FileSystemPath> {
+    if path.is_inside_ref(node_root) {
+        Some(path.clone())
+    } else if path.is_inside_ref(client_relative_path)
+        && let Some(relative) = client_relative_path.get_path_to(path)
+    {
+        client_output_path.join(relative).ok()
+    } else {
+        None
+    }
+}
 
-#[turbo_tasks::value(transparent)]
-struct GetEntriesResult(GetEntriesResultT);
+#[turbo_tasks::value(transparent, cell = "keyed")]
+struct GetEntriesResult(FxHashMap<FileSystemPath, ResolvedVc<Box<dyn OutputAsset>>>);
 
 #[turbo_tasks::function(operation, root)]
 async fn get_entries(assets: OperationVc<ExpandedOutputAssets>) -> Result<Vc<GetEntriesResult>> {
     let assets_ref = assets.connect().await?;
-    let entries = assets_ref
+    let mut entries = FxHashMap::with_capacity_and_hasher(assets_ref.len(), Default::default());
+    for (path, asset) in assets_ref
         .iter()
-        .map(async |&asset| {
-            let path = asset.path().owned().await?;
-            Ok((path, asset))
-        })
+        .map(async |&asset| Ok((asset.path().owned().await?, asset)))
         .try_join()
-        .await?;
+        .await?
+    {
+        entries.entry(path).or_insert(asset);
+    }
     Ok(Vc::cell(entries))
 }
 
