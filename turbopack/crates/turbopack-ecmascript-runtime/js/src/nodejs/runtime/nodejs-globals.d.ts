@@ -9,10 +9,6 @@ declare global {
   var __turbopack_module_factories__: ModuleFactories
   var __turbopack_module_cache__: Record<ModuleId, any>
   var __turbopack_runtime_modules__: Set<ModuleId>
-  var TURBOPACK_INSTANTIATE_RUNTIME_MODULE: (
-    chunkPath: ChunkPath,
-    id: ModuleId
-  ) => ModuleWithDirection
   /**
    * Shared registry of per-runtime server HMR handler entries, keyed by the
    * runtime file's __filename. Map.set() naturally replaces stale entries when

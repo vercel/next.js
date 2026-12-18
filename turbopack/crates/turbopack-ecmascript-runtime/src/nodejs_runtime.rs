@@ -2,7 +2,6 @@ use anyhow::Result;
 use turbo_rcstr::rcstr;
 use turbo_tasks::{ResolvedVc, Vc};
 use turbopack_core::{
-    chunk::ChunkGroupType,
     code_builder::{Code, CodeBuilder},
     context::AssetContext,
     source_map::SourceMapGenerationOptions,
@@ -17,7 +16,6 @@ pub async fn get_nodejs_runtime_code(
     source_map_generation_options: SourceMapGenerationOptions,
     runtime_type: RuntimeType,
     include_async_module_runtime: bool,
-    ty: ChunkGroupType,
 ) -> Result<Vc<Code>> {
     let asset_context = *asset_context;
 
@@ -32,10 +30,6 @@ pub async fn get_nodejs_runtime_code(
         embed_static_code(asset_context, rcstr!("nodejs/runtime/runtime-base.ts"));
 
     let mut code = CodeBuilder::new(false, source_map_generation_options);
-    if ty == ChunkGroupType::Evaluated {
-        code += "{\n";
-    }
-
     code.push_code(&*shared_runtime_utils_code.await?)?;
     if include_async_module_runtime {
         code.push_code(
@@ -51,16 +45,6 @@ pub async fn get_nodejs_runtime_code(
             code.push_code(
                 &*embed_static_code(asset_context, rcstr!("nodejs/runtime/build-base.ts")).await?,
             )?;
-            code.push_code(
-                &*embed_static_code(
-                    asset_context,
-                    match ty {
-                        ChunkGroupType::Evaluated => rcstr!("nodejs/runtime/build-evaluated.ts"),
-                        ChunkGroupType::Entry => rcstr!("nodejs/runtime/build-entry.ts"),
-                    },
-                )
-                .await?,
-            )?;
         }
         RuntimeType::Development => {
             // Include shared HMR runtime (includes instantiateModuleShared, etc.)
@@ -71,17 +55,6 @@ pub async fn get_nodejs_runtime_code(
             // Include Node.js-specific dev runtime
             code.push_code(
                 &*embed_static_code(asset_context, rcstr!("nodejs/runtime/dev-base.ts")).await?,
-            )?;
-
-            code.push_code(
-                &*embed_static_code(
-                    asset_context,
-                    match ty {
-                        ChunkGroupType::Evaluated => rcstr!("nodejs/runtime/dev-evaluated.ts"),
-                        ChunkGroupType::Entry => rcstr!("nodejs/runtime/dev-entry.ts"),
-                    },
-                )
-                .await?,
             )?;
 
             // Include Node.js HMR client (standalone, doesn't use shared ESM client)
@@ -98,10 +71,6 @@ pub async fn get_nodejs_runtime_code(
         RuntimeType::Dummy => {
             panic!("Dummy runtime is not supported in Node.js runtime")
         }
-    }
-
-    if ty == ChunkGroupType::Evaluated {
-        code += "\n}\n";
     }
 
     Ok(Code::cell(code.build()))

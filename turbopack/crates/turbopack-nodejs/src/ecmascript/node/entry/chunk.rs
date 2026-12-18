@@ -6,7 +6,7 @@ use turbo_tasks::{ResolvedVc, ValueToString, Vc, turbobail};
 use turbo_tasks_fs::{File, FileContent, FileSystemPath};
 use turbopack_core::{
     asset::{Asset, AssetContent},
-    chunk::{ChunkGroupType, ChunkingContext, EvaluatableAssets, ModuleChunkItemIdExt},
+    chunk::{ChunkingContext, EvaluatableAssets, ModuleChunkItemIdExt},
     code_builder::{Code, CodeBuilder},
     module_graph::ModuleGraph,
     output::{
@@ -164,7 +164,6 @@ impl EcmascriptBuildNodeEntryChunk {
         Ok(EcmascriptBuildNodeRuntimeChunk::new(
             *self.chunking_context,
             include_async_module_runtime,
-            ChunkGroupType::Entry,
         ))
     }
 

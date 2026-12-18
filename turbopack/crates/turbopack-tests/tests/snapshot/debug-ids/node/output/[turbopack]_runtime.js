@@ -1650,8 +1650,8 @@ function interceptDevModuleExecution(_module) {
     // There are no react refresh hooks server side so this is a no-op
     return undefined;
 }
-function createDevModuleContext(module, exports, _intercepted) {
-    return new Context(module, exports);
+function createDevModuleContext(module1, exports, _intercepted) {
+    return new Context(module1, exports);
 }
 /**
  * Instantiates a runtime module in development mode.
@@ -1671,16 +1671,15 @@ function getOrInstantiateRuntimeModule(chunkPath, moduleId) {
 function getOrInstantiateModuleFromParent(id, sourceModule) {
     // Track parent-child relationship, even when the cached module errored
     trackModuleImport(sourceModule, id, moduleCache.get(id));
-    const module = getCachedModule(moduleCache, id);
-    if (module) {
-        return module;
+    const module1 = getCachedModule(moduleCache, id);
+    if (module1) {
+        return module1;
     }
     const newModule = instantiateModule(id, SourceType.Parent, sourceModule.id);
     // Track again after instantiation to ensure the relationship is recorded
     trackModuleImport(sourceModule, id, newModule);
     return newModule;
 }
-/// <reference path="./dev-base.ts" />
 module.exports = (sourcePath)=>({
         m: (id)=>getOrInstantiateRuntimeModule(sourcePath, id),
         c: (chunkData)=>loadRuntimeChunk(sourcePath, chunkData)

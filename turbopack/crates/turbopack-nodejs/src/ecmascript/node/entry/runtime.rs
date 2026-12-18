@@ -7,7 +7,7 @@ use turbo_tasks::{ResolvedVc, ValueToString, Vc, turbobail};
 use turbo_tasks_fs::{File, FileContent, FileSystem, FileSystemPath};
 use turbopack_core::{
     asset::{Asset, AssetContent},
-    chunk::{ChunkGroupType, ChunkingContext},
+    chunk::ChunkingContext,
     code_builder::{Code, CodeBuilder},
     ident::AssetIdent,
     output::{OutputAsset, OutputAssetsReference, OutputAssetsWithReferenced},
@@ -25,7 +25,6 @@ use crate::NodeJsChunkingContext;
 pub struct EcmascriptBuildNodeRuntimeChunk {
     chunking_context: ResolvedVc<NodeJsChunkingContext>,
     include_async_module_runtime: bool,
-    ty: ChunkGroupType,
 }
 
 #[turbo_tasks::value_impl]
@@ -35,12 +34,10 @@ impl EcmascriptBuildNodeRuntimeChunk {
     pub fn new(
         chunking_context: ResolvedVc<NodeJsChunkingContext>,
         include_async_module_runtime: bool,
-        ty: ChunkGroupType,
     ) -> Vc<Self> {
         EcmascriptBuildNodeRuntimeChunk {
             chunking_context,
             include_async_module_runtime,
-            ty,
         }
         .cell()
     }
@@ -117,7 +114,6 @@ impl EcmascriptBuildNodeRuntimeChunk {
                     source_map_generation_options,
                     RuntimeType::Development,
                     this.include_async_module_runtime,
-                    this.ty,
                 );
                 code.push_code(&*runtime_code.await?)?;
             }
@@ -127,7 +123,6 @@ impl EcmascriptBuildNodeRuntimeChunk {
                     source_map_generation_options,
                     RuntimeType::Production,
                     this.include_async_module_runtime,
-                    this.ty,
                 );
                 code.push_code(&*runtime_code.await?)?;
             }
@@ -142,18 +137,12 @@ impl EcmascriptBuildNodeRuntimeChunk {
     }
 
     #[turbo_tasks::function]
-    async fn ident_for_path(&self) -> Result<Vc<AssetIdent>> {
+    async fn ident_for_path(self: Vc<Self>) -> Result<Vc<AssetIdent>> {
         Ok(AssetIdent::from_path(
             turbopack_ecmascript_runtime::embed_fs()
                 .root()
                 .await?
-                .join(&format!(
-                    "runtime{}.js",
-                    match self.ty {
-                        ChunkGroupType::Entry => "",
-                        ChunkGroupType::Evaluated => "-evaluated",
-                    }
-                ))?,
+                .join("runtime.js")?,
         )
         .into_vc())
     }

@@ -10,8 +10,6 @@
     "runtime/nodejs-globals.d.ts",
     "runtime/runtime-base.ts",
     "runtime/dev-base.ts",
-    "runtime/dev-entry.ts",
-    "runtime/dev-evaluated.ts",
     "dev/*.ts"
   ]
 }
