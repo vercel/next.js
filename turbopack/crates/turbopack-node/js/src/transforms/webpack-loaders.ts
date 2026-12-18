@@ -320,10 +320,7 @@ const transform = (
             // For debugging purpose, if someone find context is not full compatible to
             // webpack they can guess this comes from turbopack
             __reserved: 'TurbopackContext',
-            userRequest: contextify(
-              contextDir,
-              resource + query.replace(/\0(.)/gs, '$1')
-            ),
+            userRequest: resource + query.replace(/\0(.)/gs, '$1'),
           },
           currentTraceSpan: new DummySpan(),
           rootContext: contextDir,
