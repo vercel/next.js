@@ -3,12 +3,11 @@ use std::fmt::Debug;
 use anyhow::Result;
 use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
-use turbo_bitset::Bitset;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{ReadRef, ResolvedVc, TryJoinIterExt, Vc};
 
 use crate::{
-    chunk::ChunkableModule, module::Module, module_graph::chunk_group_info::ChunkGroupIdSet,
+    chunk::ChunkableModule, module::Module, module_graph::chunk_group_info::ChunkGroupSetId,
 };
 
 #[turbo_tasks::task_input]
@@ -90,33 +89,24 @@ impl Debug for IdentStrings {
 #[turbo_tasks::value]
 pub struct ModuleBatch {
     pub modules: Box<[ResolvedVc<Box<dyn ChunkableModule>>]>,
-    /// The chunk groups of the batch, as indices of the current `ChunkGroupInfo`.
-    pub chunk_groups: Option<Bitset>,
-    /// The identity of `chunk_groups`, which the batch is keyed by. Kept so a batch can be
-    /// recreated with modified modules but the same chunk groups.
-    pub chunk_group_ids: Option<ChunkGroupIdSet>,
+    /// The chunk groups of the batch. An interned set rather than an index bitset: indices shift
+    /// whenever a chunk group is added earlier in the order, which would give every batch (and
+    /// everything chunked from it) a new task identity.
+    pub chunk_groups: Option<ChunkGroupSetId>,
 }
 
 #[turbo_tasks::value_impl]
 impl ModuleBatch {
-    /// Keyed by chunk group identity rather than an index [`Bitset`]: indices shift whenever a
-    /// chunk group is added earlier in the order, which would give every batch (and everything
-    /// chunked from it) a new task identity. The indices are resolved here instead.
     #[turbo_tasks::function]
-    pub async fn new(
+    pub fn new(
         modules: Box<[ResolvedVc<Box<dyn ChunkableModule>>]>,
-        chunk_group_ids: Option<ChunkGroupIdSet>,
-    ) -> Result<Vc<Self>> {
-        let chunk_groups = match &chunk_group_ids {
-            Some(ident) => Some(ident.to_bitset().await?),
-            None => None,
-        };
-        Ok(Self {
+        chunk_groups: Option<ChunkGroupSetId>,
+    ) -> Vc<Self> {
+        Self {
             modules,
             chunk_groups,
-            chunk_group_ids,
         }
-        .cell())
+        .cell()
     }
 
     #[turbo_tasks::function]
@@ -134,33 +124,26 @@ impl ModuleBatch {
 #[turbo_tasks::value]
 pub struct ModuleBatchGroup {
     pub items: Vec<ModuleOrBatch>,
-    /// The chunk groups of the group, as indices of the current `ChunkGroupInfo`.
-    pub chunk_groups: Bitset,
-    /// The identity of `chunk_groups`, which the group is keyed by. See [`ModuleBatch::new`].
-    pub chunk_group_ids: ChunkGroupIdSet,
+    /// The chunk groups of the group. See [`ModuleBatch::chunk_groups`].
+    pub chunk_groups: ChunkGroupSetId,
 }
 
 #[turbo_tasks::value_impl]
 impl ModuleBatchGroup {
-    /// Keyed by chunk group identity, see [`ModuleBatch::new`].
     #[turbo_tasks::function]
-    pub async fn new(
-        items: Vec<ModuleOrBatch>,
-        chunk_group_ids: ChunkGroupIdSet,
-    ) -> Result<Vc<Self>> {
-        Ok(Self {
+    pub fn new(items: Vec<ModuleOrBatch>, chunk_groups: ChunkGroupSetId) -> Vc<Self> {
+        Self {
             items,
-            chunk_groups: chunk_group_ids.to_bitset().await?,
-            chunk_group_ids,
+            chunk_groups,
         }
-        .cell())
+        .cell()
     }
 }
 
 #[turbo_tasks::value]
 pub struct ChunkableModuleBatchGroup {
     pub items: Vec<ChunkableModuleOrBatch>,
-    pub chunk_groups: Bitset,
+    pub chunk_groups: ChunkGroupSetId,
 }
 
 #[turbo_tasks::value_impl]
@@ -181,7 +164,7 @@ impl ChunkableModuleBatchGroup {
             .collect();
         Ok(Self {
             items,
-            chunk_groups: batch_group.chunk_groups.clone(),
+            chunk_groups: batch_group.chunk_groups,
         }
         .cell())
     }
