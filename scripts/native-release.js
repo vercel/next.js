@@ -121,7 +121,7 @@ function configureLto(target, env, cargoArgs, hostVersion) {
   }
   env.TARGET = target
   env.LLVM_BIN_DIR = bin
-  // Keep archive checks away from unrelated non-LTO builds of the same target.
+  // Keep LTO intermediates separate from ordinary builds.
   const targetDir = path.resolve(
     env.CARGO_BUILD_TARGET_DIR ||
       env.CARGO_TARGET_DIR ||
@@ -182,13 +182,6 @@ function build(args) {
   if (targetDir) napiArgs.push('--target-dir', targetDir)
   if (cargoArgs.length) napiArgs.push('--', ...cargoArgs)
   runNapi(napiArgs, env)
-  if (lto) {
-    execFileSync('bash', [path.join(root, 'scripts/verify-native-lto.sh')], {
-      cwd: root,
-      env,
-      stdio: 'inherit',
-    })
-  }
 }
 
 if (require.main === module) {

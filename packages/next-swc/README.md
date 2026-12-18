@@ -50,7 +50,7 @@ scripts/install-native-llvm.sh "$LLVM_ROOT"
 LLVM_BIN_DIR="$LLVM_ROOT/bin" pnpm --filter @next/swc run build-native-release --target aarch64-apple-darwin
 ```
 
-The release task selects the checked-in Cargo overlay, configures the pinned C compiler, verifies native bitcode and writes the addon to `packages/next-swc/native/`. Its default Cargo output directory, `target/native-lto`, keeps LTO intermediates separate from ordinary builds. Apple Silicon defaults to the macOS 11.0 deployment target. The Linux Docker script supplies the platform-specific linker settings and strips the output. The task enables cross-language ThinLTO only for Linux GNU x86_64/arm64 and macOS arm64; plain `cargo build --release`, other targets and `--quick` Docker builds do not select the overlay.
+The release task selects the checked-in Cargo overlay, configures the pinned C compiler and writes the addon to `packages/next-swc/native/`. Its default Cargo output directory, `target/native-lto`, keeps LTO intermediates separate from ordinary builds. Apple Silicon defaults to the macOS 11.0 deployment target. The Linux Docker script supplies the platform-specific linker settings and strips the output. The task enables cross-language ThinLTO only for Linux GNU x86_64/arm64 and macOS arm64; plain `cargo build --release`, other targets and `--quick` Docker builds do not select the overlay.
 
 ### napi bindings feature matrix
 
