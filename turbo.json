@@ -45,7 +45,6 @@
     },
     "//#types:test-lib": {
       "dependsOn": ["next#build:code"],
-      "inputs": ["test/lib/**", "tsconfig.json", "packages/next/types/**"],
       "tags": ["ci", "ci:cpus:8"]
     },
     "//#check-compiler-fixtures": {
