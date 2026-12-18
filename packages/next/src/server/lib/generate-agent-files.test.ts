@@ -7,6 +7,7 @@ import {
   AGENT_RULES_START_MARKER,
   AGENT_UPGRADE_START_MARKER,
   AGENT_UPGRADE_END_MARKER,
+  hasCurrentAgentFeedback,
   hasCurrentAgentUpgrade,
   removeAgentUpgradeFiles,
   writeAgentUpgradeFiles,
@@ -139,6 +140,24 @@ describe('agent feedback block wording', () => {
 
   afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('updates existing feedback instructions with the pnpm command', () => {
+    const filePath = path.join(dir, 'AGENTS.md')
+    fs.writeFileSync(
+      filePath,
+      `# Team rules\n\n${AGENT_FEEDBACK_START_MARKER}\nRun \`npx --no-install next internal agent-feedback-instructions\`.\n${AGENT_FEEDBACK_END_MARKER}\n`
+    )
+
+    expect(hasCurrentAgentFeedback(dir)).toBe(false)
+    expect(writeAgentFeedbackFiles(dir).agentsMd).toBe('updated')
+
+    const content = fs.readFileSync(filePath, 'utf-8')
+    expect(content).toMatch(/^# Team rules\n\n/)
+    expect(content).toContain(
+      'use `pnpm exec next internal agent-feedback-instructions` in pnpm projects or `npx --no-install next internal agent-feedback-instructions` elsewhere.'
+    )
+    expect(hasCurrentAgentFeedback(dir)).toBe(true)
   })
 
   it('does not tell agents to ignore unverified changes', () => {
