@@ -855,7 +855,9 @@ async function checkInBrowser(
     const id = randomBytes(4).toString('hex')
     const marker = '#next-check-' + id
     const url = new URL(pathname, devServerUrl)
-    url.hash = marker
+    // A fragment that was asked for follows the marker, and the page restores
+    // it as it opens: a page can choose its first state from the fragment.
+    url.hash = url.hash.length > 1 ? `${marker}~${url.hash.slice(1)}` : marker
     return {
       id,
       marker,
@@ -1157,49 +1159,80 @@ async function projectConfig(projectDir: string): Promise<ProjectConfig> {
   // Sets the bundler the way `next dev` does, so that options only
   // Turbopack supports are accepted.
   parseBundlerArgs({})
-  return load()
-    .then(
-      (loaded) => ({ loaded, webpack: false }),
-      async (error) => {
-        // Turbopack was only the default: a config with an option only
-        // webpack supports is loaded the way `next dev --webpack` does.
-        if (process.env.TURBOPACK !== 'auto') throw error
-        delete process.env.TURBOPACK
-        try {
-          return { loaded: await load(), webpack: true }
-        } catch {
-          throw error
-        }
-      }
-    )
-    .then(async ({ loaded, webpack }) => {
-      // A `webpack` hook with no Turbopack config is a project that runs
-      // `next dev --webpack`: Turbopack does not start on it.
-      const inferred =
-        !webpack &&
-        // Only when the bundler was not chosen: `TURBOPACK=1` with a webpack
-        // hook runs Turbopack, as it does for `next dev`.
-        process.env.TURBOPACK === 'auto' &&
-        typeof loaded.webpack === 'function' &&
-        // Every loaded config is given `turbopack.root`: that one is not
-        // the project's own Turbopack config.
-        Object.keys(loaded.turbopack ?? {}).every((key) => key === 'root') &&
-        !(await hasOwnTurbopackConfig(projectDir))
-      let config = loaded
-      if (inferred) {
-        // The server runs without TURBOPACK set, and a config can read it:
-        // the paths come from the config as that server loads it. A config
-        // file that reads it while the file is evaluated, not in a config
-        // function, is evaluated once per process and keeps its first value.
-        delete process.env.TURBOPACK
-        config = await load().catch(() => loaded)
-      }
-      return {
-        lockfile: path.join(projectDir, config.distDir, 'lock'),
-        basePath: config.basePath ?? '',
-        webpack: webpack || inferred,
+  const chosen = process.env.TURBOPACK !== 'auto'
+  let loaded: Awaited<ReturnType<typeof load>>
+  let webpack = false
+  try {
+    loaded = await load()
+  } catch (error) {
+    // Turbopack was only the default: a config with an option only webpack
+    // supports is loaded the way `next dev --webpack` does.
+    if (chosen) throw error
+    delete process.env.TURBOPACK
+    try {
+      loaded = await load()
+      webpack = true
+    } catch {
+      throw error
+    }
+  }
+  // A `webpack` hook with no Turbopack config is a project that runs
+  // `next dev --webpack`: Turbopack does not start on it.
+  webpack ||=
+    // Only when the bundler was not chosen: `TURBOPACK=1` with a webpack
+    // hook runs Turbopack, as it does for `next dev`.
+    !chosen &&
+    typeof loaded.webpack === 'function' &&
+    // Every loaded config is given `turbopack.root`: that one is not
+    // the project's own Turbopack config.
+    Object.keys(loaded.turbopack ?? {}).every((key) => key === 'root') &&
+    !(await hasOwnTurbopackConfig(projectDir))
+  let paths = { distDir: loaded.distDir, basePath: loaded.basePath ?? '' }
+  if (webpack && !chosen) {
+    // The server runs without TURBOPACK set, and a config can read it. This
+    // process has evaluated the config file with it set and would get the
+    // same module again, so the paths are read in a process of their own.
+    delete process.env.TURBOPACK
+    paths = (await pathsInNewProcess(projectDir)) ?? paths
+  }
+  return {
+    lockfile: path.join(projectDir, paths.distDir, 'lock'),
+    basePath: paths.basePath,
+    webpack,
+  }
+}
+
+const PATHS_PREFIX = '__next_check_paths__'
+
+/**
+ * The `distDir` and `basePath` of the project's config as a new process
+ * with this process's environment loads it.
+ */
+function pathsInNewProcess(
+  projectDir: string
+): Promise<{ distDir: string; basePath: string } | undefined> {
+  const script =
+    `require(${JSON.stringify(require.resolve('../server/config'))}).default(` +
+    `${JSON.stringify(PHASE_DEVELOPMENT_SERVER)}, ${JSON.stringify(projectDir)}, { silent: true })` +
+    `.then((c) => console.log(${JSON.stringify(PATHS_PREFIX)} + JSON.stringify({ distDir: c.distDir, basePath: c.basePath || '' })), () => process.exit(1))`
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['-e', script], {
+      cwd: projectDir,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    let out = ''
+    child.stdout.on('data', (chunk) => (out += chunk))
+    child.on('error', () => resolve(undefined))
+    child.on('close', () => {
+      // The config file can print lines of its own.
+      const line = out.split('\n').find((l) => l.startsWith(PATHS_PREFIX))
+      try {
+        resolve(line ? JSON.parse(line.slice(PATHS_PREFIX.length)) : undefined)
+      } catch {
+        resolve(undefined)
       }
     })
+  })
 }
 
 /**

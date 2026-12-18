@@ -11,6 +11,10 @@ import {
 } from '../../shared/forward-logs-shared'
 import { preLogSerializationClone, logStringify } from './forward-logs-utils'
 import { getOwnerStack } from './errors/stitched-error'
+// Read once, when the page opens: a client navigation or a hash change must
+// not take the page's later logs out of its check. Only the opaque id is
+// forwarded, never arbitrary fragments.
+import { checkId } from '../../../client/dev/hot-reloader/check-marker'
 
 const isTerminalLoggingEnabled = getIsTerminalLoggingEnabled()
 const shouldForwardLogs =
@@ -66,14 +70,6 @@ const serializeEntries = (entries: Array<ClientLogEntry>) =>
       }
     }
   })
-
-// Read once, when the page opens: a client navigation or a hash change must
-// not take the page's later logs out of its check. Only the opaque marker is
-// forwarded, never arbitrary fragments.
-const checkId =
-  typeof window === 'undefined'
-    ? undefined
-    : /^#next-check-([0-9a-f]{8})$/.exec(window.location.hash)?.[1]
 
 const flushBufferedEntries = (socket: WebSocket) => {
   if (logQueue.entries.length === 0) {

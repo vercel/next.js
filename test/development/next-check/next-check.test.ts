@@ -677,6 +677,19 @@ describe('next check', () => {
     expect(json.browserMs).toBeUndefined()
   })
 
+  it('opens a page with the fragment it was given', async () => {
+    const result = await next.runCommand([
+      'check',
+      'route',
+      '/console-warning?hash#reviews',
+      '--json',
+    ])
+
+    expect(JSON.parse(result.stdout).routes[0].warnings).toEqual([
+      'Opened with #reviews',
+    ])
+  })
+
   it('prints a command to run again that a shell takes as it is', async () => {
     const result = await next.runCommand([
       'check',

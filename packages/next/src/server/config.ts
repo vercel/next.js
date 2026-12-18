@@ -2106,10 +2106,6 @@ function getCacheKey(
     reactProductionProfiling: Boolean(reactProductionProfiling),
     debugPrerender: Boolean(debugPrerender),
     skipBundlerValidation: Boolean(skipBundlerValidation),
-    // A config can read which bundler was chosen, and `next check` loads the
-    // config again after choosing webpack for a project that only has a
-    // `webpack` hook.
-    turbopack: process.env.TURBOPACK ?? null,
     pid: pid || 0,
   })
 
