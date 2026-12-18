@@ -116,7 +116,7 @@ impl EcmascriptModuleFacadeModule {
             }
         }
 
-        Ok((part_references, result.esm_reexport_references))
+        Ok((part_references, result.esm_reexport_references().await?))
     }
 }
 

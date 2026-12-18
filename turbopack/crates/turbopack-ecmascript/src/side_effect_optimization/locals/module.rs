@@ -140,7 +140,7 @@ impl EcmascriptAnalyzable for EcmascriptModuleLocalsModule {
             specified_module_type: module_type_result.module_type,
             chunking_context,
             references: analyze.local_references().to_resolved().await?,
-            esm_references: analyze_result.esm_local_references,
+            esm_references: analyze_result.esm_local_references(),
             part_references: vec![],
             code_generation: analyze_result.code_generation,
             async_module: analyze_result.async_module,
