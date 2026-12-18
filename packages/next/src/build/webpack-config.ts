@@ -610,8 +610,21 @@ export default async function getBaseWebpackConfig(
     esm: false,
   })
 
+  const internalDefaultLoader = useSWCLoader ? swcDefaultLoader : babelLoader!
+
+  // `defaultLoaders.babel` is handed to custom webpack rules (e.g. `@next/mdx`),
+  // which match files outside of the layer-aware rules below. Let the SWC pass
+  // take the bundle layer from the module itself, so an app router page compiled
+  // by such a rule is validated as a Server Component on the server layer
+  // rather than as a client entry.
   const defaultLoaders = {
-    babel: useSWCLoader ? swcDefaultLoader : babelLoader!,
+    babel: useSWCLoader
+      ? getSwcLoader({
+          serverComponents: true,
+          esm: false,
+          inferBundleLayer: true,
+        })
+      : babelLoader!,
   }
 
   const appServerLayerLoaders = hasAppDir
@@ -1793,7 +1806,7 @@ export default async function getBaseWebpackConfig(
               ...codeCondition,
               use: [
                 ...reactRefreshLoaders,
-                defaultLoaders.babel,
+                internalDefaultLoader,
                 reactCompilerLoader,
               ].filter(Boolean),
             },

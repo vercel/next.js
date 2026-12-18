@@ -58,6 +58,15 @@ for (const type of ['with-mdx-rs', 'without-mdx-rs']) {
         expect($('h2').text()).toBe('This is a client component')
       })
 
+      it('should apply metadata exported from an mdx page', async () => {
+        const $ = await next.render$('/metadata')
+        expect($('title').text()).toBe('MDX Metadata Title')
+        expect($('meta[name="description"]').attr('content')).toBe(
+          'MDX metadata description'
+        )
+        expect($('h1').text()).toBe('Metadata Page')
+      })
+
       it('should work with next/image', async () => {
         const $ = await next.render$('/image')
         expect($('img').attr('src')).toBe(
