@@ -856,6 +856,7 @@ export async function isPageStatic({
   deploymentId,
   clientAssetToken,
   sriEnabled,
+  dynamicRouteHandler,
   isNativeRoute = false,
 }: {
   dir: string
@@ -886,6 +887,7 @@ export async function isPageStatic({
   deploymentId: string
   clientAssetToken: string
   sriEnabled: boolean
+  dynamicRouteHandler?: import('./analysis/get-page-static-info').AppPageStaticInfo['dynamicRouteHandler']
   isNativeRoute?: boolean
 }): Promise<PageIsStaticResult> {
   // Skip page data collection for synthetic _global-error routes
@@ -925,7 +927,9 @@ export async function isPageStatic({
         httpAgentOptions,
       })
 
-      if (isNativeRoute) {
+      // Known dynamic handlers would only export revalidate: 0. Defer their
+      // initialization (including errors) until runtime, preserving defaults.
+      if (isNativeRoute || dynamicRouteHandler) {
         return {
           isStatic: false,
           isRoutePPREnabled: false,
@@ -934,7 +938,10 @@ export async function isPageStatic({
           paramMatching: undefined,
           prerenderFallbackMode: undefined,
           rootParamKeys: undefined,
-          appConfig: { dynamic: 'force-dynamic', revalidate: 0 },
+          appConfig:
+            isNativeRoute || dynamicRouteHandler === 'force-dynamic'
+              ? { dynamic: 'force-dynamic', revalidate: 0 }
+              : { revalidate: 0 },
         }
       }
       let componentsResult: LoadComponentsReturnType
