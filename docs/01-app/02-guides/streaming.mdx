@@ -761,7 +761,7 @@ Gzip and Brotli compression can buffer chunks internally before flushing, as the
 
 ### Clients
 
-On initial page load, [Safari/WebKit](https://bugs.webkit.org/show_bug.cgi?id=252413) can delay painting a streamed page until it has enough visible content, such as text. A layout with a skeleton and a short loading label may not appear until the slow content arrives, and a larger response alone may not help. Adding visible text to the layout or loading UI lets it paint earlier, but text only counts if its font has already loaded. With a web font, such as one from `next/font`, that text may not count on a first visit, so set the loading text in a system font.
+On initial page load, [Safari/WebKit](https://bugs.webkit.org/show_bug.cgi?id=252413) can delay painting a streamed page until it has enough visible content, such as text. A layout with a skeleton and a short loading label may not appear until the slow content arrives, and a larger response alone may not help. Adding visible text to the layout or loading UI lets it paint earlier, but text added while its web font is still loading, such as one from `next/font`, may not count on a first visit. Setting the loading text in a system font, or adding a fixed-size inline SVG icon to the loading UI, avoids this.
 
 Command-line tools like `curl` also buffer by default. The `-N` flag disables output buffering, but `curl` still relies on newline characters to flush lines to the terminal. A stream that sends chunks without newlines may appear to stall even with `-N`.
 
