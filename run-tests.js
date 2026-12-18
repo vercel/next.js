@@ -1169,6 +1169,23 @@ async function main() {
       const curGroupIdx = groupPos - 1
       tests = groups[curGroupIdx]
 
+      // The native Go suites are adjacent in discovery order. Starting a
+      // whole shard's worth of Go compilers together can exhaust the test
+      // budget even with a warm build cache. Space them out after sharding,
+      // without changing group membership or an explicit Storm schedule.
+      if (process.env.IS_TURBOPACK_TEST && !argv.timingsData) {
+        const nativeGo =
+          /^test\/e2e\/app-dir\/native-(go-|route-go\/|proxy-go\/)/
+        const goTests = tests.filter((test) => nativeGo.test(test.file))
+        if (goTests.length > 1) {
+          const stride = tests.length / goTests.length
+          tests = tests.filter((test) => !nativeGo.test(test.file))
+          goTests.forEach((test, i) => {
+            tests.splice(Math.floor(i * stride), 0, test)
+          })
+        }
+      }
+
       console.log(
         'Current group previous accumulated times:',
         Math.round(groupTimes[curGroupIdx]) + 's'

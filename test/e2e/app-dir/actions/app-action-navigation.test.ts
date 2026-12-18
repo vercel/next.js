@@ -1,6 +1,7 @@
 import { registerAppActionNavigationRedirects } from '../app-action-navigation-redirects.util'
 import { setupAppActionTest } from '../app-action-test-setup'
 import { retry, waitFor } from 'next-test-utils'
+import type { Route } from 'playwright'
 
 // increment to trigger deploy tests: v1
 describe('app-dir action handling', () => {
@@ -87,35 +88,40 @@ describe('app-dir action handling', () => {
   })
 
   it('should not block navigation events while a server action is in flight', async () => {
-    let browser = await next.browser('/client')
+    for (const [from, to, destination] of [
+      ['client', 'server', '#name'],
+      ['server', 'client', '#redirect-pages'],
+    ]) {
+      // Hold just the action response. The link may already be prefetched,
+      // or it may need a real request to compile the destination in dev.
+      let holdAction: (route: Route) => void
+      const pendingAction = new Promise<Route>((resolve) => {
+        holdAction = resolve
+      })
+      const browser = await next.browser(`/${from}`, {
+        async beforePageLoad(page) {
+          await page.route(`${next.url}/${from}`, (route) => {
+            if (route.request().method() === 'POST') {
+              holdAction(route)
+            } else {
+              return route.continue()
+            }
+          })
+        },
+      })
 
-    await browser.elementByCss('#slow-inc').click()
-
-    // navigate to server
-    await browser.elementByCss('#navigate-server').click()
-    // intentionally bailing after 2s so we don't retry to the point where the async function resolves
-    await retry(
-      async () => {
-        expect(await browser.url()).toEqual(`${next.url}/server`)
-      },
-      2000,
-      1000
-    )
-
-    browser = await next.browser('/server')
-
-    await browser.elementByCss('#slow-inc').click()
-
-    // navigate to client
-    await browser.elementByCss('#navigate-client').click()
-    // intentionally bailing after 2s so we don't retry to the point where the async function resolves
-    await retry(
-      async () => {
-        expect(await browser.url()).toEqual(`${next.url}/client`)
-      },
-      2000,
-      1000
-    )
+      await browser.elementById('dec').click()
+      const action = await pendingAction
+      const response = await action.fetch({ maxRedirects: 0 })
+      try {
+        expect(response.status()).toBe(200)
+        await browser.elementById(`navigate-${to}`).click()
+        await browser.waitForElementByCss(destination)
+        expect(await browser.url()).toEqual(`${next.url}/${to}`)
+      } finally {
+        await action.fulfill({ response })
+      }
+    }
   })
 
   it('should not block router.back() while a server action is in flight', async () => {

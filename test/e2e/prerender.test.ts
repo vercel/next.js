@@ -37,6 +37,10 @@ describe('Prerender', () => {
     dependencies: {
       firebase: '7.14.5',
     },
+    env: {
+      // Slow prerenders expand the preview from three paths to seven.
+      __NEXT_PRIVATE_DETERMINISTIC_BUILD_OUTPUT: '1',
+    },
     nextConfig: {
       async rewrites() {
         return [

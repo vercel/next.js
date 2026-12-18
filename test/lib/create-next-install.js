@@ -203,7 +203,10 @@ async function copyStarter(starterDir, installDir) {
       // without writing through the hard links we just created.
       const metadata = ['-type', 'f', '!', '-path', './.pnpm/*/*']
       const shims = ['-name', '.bin', '-prune']
-      const mutable = ['(', ...shims, '-o', ...metadata, ')']
+      // Turbopack checks ctime on Go inputs during compilation. Even a
+      // read-only SDK changes ctime when another fixture links or unlinks it.
+      const goSdk = ['-path', './.pnpm/*/node_modules/next/go', '-prune']
+      const mutable = ['(', ...shims, '-o', ...goSdk, '-o', ...metadata, ')']
       const copy = ['cp', '-a', '--remove-destination', '--parents', '-t', dest]
       await execa('find', ['.', ...mutable, '-exec', ...copy, '{}', '+'], {
         cwd: source,

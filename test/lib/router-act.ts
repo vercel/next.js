@@ -527,8 +527,8 @@ export function createRouterAct(
         ResponseKind | undefined
       >()
 
+      let lastWaitedAt = -1
       while (batch.pendingRequests.size > 0) {
-        const previousMatches = actualResponses.length
         const pending = batch.pendingRequests
         batch.pendingRequests = new Set()
         for (const item of pending) {
@@ -832,18 +832,20 @@ ${fulfilled.body}
 
         await waitForPendingRequestChecks()
 
-        // A matched shell can schedule its prefetch after the idle callback.
-        // Give each newly matched part of an expected sequence the same
-        // chance to trigger a request as the initial action. On timeout,
-        // preserve the missing-response diagnostic below.
+        // The route tree can unblock the first expected response, just as a
+        // matched shell can unblock a later prefetch. Neither follow-up is
+        // guaranteed to arrive before the idle callback. Wait at most once
+        // per outstanding expectation so unrelated requests can't keep this
+        // scope alive. Preserve the missing-response diagnostic on timeout.
         if (
           !didHardNavigate &&
           remaining.size === 0 &&
           batch.pendingRequests.size === 0 &&
           expectedResponses !== null &&
-          actualResponses.length > previousMatches &&
+          actualResponses.length > lastWaitedAt &&
           actualResponses.length < expectedResponses.length
         ) {
+          lastWaitedAt = actualResponses.length
           await waitForRouterRequest()
         }
       }

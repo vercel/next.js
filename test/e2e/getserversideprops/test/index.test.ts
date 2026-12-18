@@ -16,6 +16,7 @@ import {
   waitForRedbox,
 } from 'next-test-utils'
 import { join } from 'path'
+import type { Page } from 'playwright'
 
 const appDir = join(__dirname, '../app')
 
@@ -694,29 +695,49 @@ const runTests = (
   })
 
   it('should dedupe server data requests', async () => {
-    const browser = await next.browser('/')
-    await waitFor(2000)
+    let page!: Page
+    const browser = await next.browser('/', {
+      beforePageLoad(p) {
+        page = p
+      },
+    })
 
-    // Keep clicking on the link
-    await browser.elementByCss('#slow').click()
-    await browser.elementByCss('#slow').click()
-    await browser.elementByCss('#slow').click()
-    await browser.elementByCss('#slow').click()
+    // Keep the first data request in flight until all four clicks have run.
+    // Otherwise the navigation can unmount the link between clicks.
+    const slowData = '**/_next/data/**/slow.json*'
+    let release!: () => void
+    const clicksDone = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let requests = 0
+    await page.route(slowData, async (route) => {
+      requests++
+      await clicksDone
+      await route.continue()
+    })
 
-    await check(() => getBrowserBodyText(browser), /a slow page/)
+    try {
+      await Promise.all([
+        page.waitForRequest(slowData),
+        browser.elementByCss('#slow').click(),
+      ])
+      await browser.elementByCss('#slow').click()
+      await browser.elementByCss('#slow').click()
+      await browser.elementByCss('#slow').click()
+    } finally {
+      release()
+    }
 
-    // Requests should be deduped
-    const hitCount = await browser.elementByCss('#hit').text()
-    expect(hitCount).toBe('hit: 1')
+    expect(await browser.waitForElementByCss('#hit').text()).toBe('hit: 1')
+    expect(await getBrowserBodyText(browser)).toContain('a slow page')
+    expect(requests).toBe(1)
 
     // Should send request again
     await browser.elementByCss('#home').click()
-    await browser.waitForElementByCss('#slow')
-    await browser.elementByCss('#slow').click()
-    await check(() => getBrowserBodyText(browser), /a slow page/)
-
-    const newHitCount = await browser.elementByCss('#hit').text()
-    expect(newHitCount).toBe('hit: 2')
+    await browser.waitForElementByCss('#slow').click()
+    expect(await browser.waitForElementByCss('#hit').text()).toBe('hit: 2')
+    expect(await getBrowserBodyText(browser)).toContain('a slow page')
+    expect(requests).toBe(2)
   })
 
   if (isDev) {

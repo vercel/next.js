@@ -22,9 +22,11 @@ const { openPage } = setupInstantNavigationTesting()
         const response = await page.reload()
         expect(response?.status()).toBe(200)
 
+        // Normal streaming can still show loading.tsx at the load event. Without
+        // Cache Components the content must resolve inside the instant scope.
+        await dynamicContent.waitFor({ state: 'visible' })
         const loadingShell = page.locator('[data-testid="loading-shell"]')
         expect(await loadingShell.count()).toBe(0)
-        await dynamicContent.waitFor({ state: 'visible' })
       })
     })
   }

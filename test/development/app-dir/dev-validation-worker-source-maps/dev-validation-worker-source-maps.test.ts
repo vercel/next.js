@@ -1,6 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
 import {
-  extractValidationOutput,
   getDevCliValidationOutput,
   normalizeValidationUrl,
   parseValidationMessages,
@@ -14,11 +13,11 @@ import { getRedboxSource, retry } from 'next-test-utils'
 // edit, so that the validation that reported it has already started.
 async function getLatestDevCliValidationOutput(
   url: string,
-  getOutput: () => string
+  getOutput: () => { output: string; stderr: string }
 ): Promise<string> {
   const targetUrl = normalizeValidationUrl(url)
   return retry(async () => {
-    const output = getOutput()
+    const { output, stderr } = getOutput()
     const events = parseValidationMessages(output).filter(
       (event) => normalizeValidationUrl(event.url) === targetUrl
     )
@@ -34,16 +33,14 @@ async function getLatestDevCliValidationOutput(
     ) {
       throw new Error(`The latest validation of '${targetUrl}' has not ended`)
     }
-    return (
-      extractValidationOutput(output, {
-        isMinified: false,
-        requestId: start.requestId,
-      })
-        // Strip `GET <url> 200 ...` log lines, as `getDevCliValidationOutput` does.
-        .split('\n')
-        .filter((line) => !line.startsWith(`GET ${targetUrl}`))
-        .join('\n')
-    )
+
+    // The validation markers go to stdout, but the worker writes the error to
+    // stderr. It can arrive after validation_end in the combined CLI output.
+    const errorStart = stderr.lastIndexOf(`Error: Route "${targetUrl}":`)
+    if (errorStart === -1) {
+      throw new Error(`No validation error logged for '${targetUrl}'`)
+    }
+    return stderr.slice(errorStart).trim()
   })
 }
 
@@ -67,6 +64,19 @@ describe('dev-validation-worker-source-maps', () => {
     files: __dirname,
     env: { NEXT_TEST_LOG_VALIDATION: '1' },
   })
+
+  let stderr = ''
+  const onStderr = (message: string) => {
+    stderr += message
+  }
+  beforeAll(() => next.on('stderr', onStderr))
+  afterAll(() => next.off('stderr', onStderr))
+
+  function captureValidationOutput() {
+    const getOutput = next.getCliOutputFromHere()
+    const errorIndex = stderr.length
+    return () => ({ output: getOutput(), stderr: stderr.slice(errorIndex) })
+  }
 
   it('symbolicates a cookie read in a statically imported module', async () => {
     const browser = await next.browser('/static')
@@ -108,7 +118,7 @@ describe('dev-validation-worker-source-maps', () => {
     // That first load is validated as well, and passes. Wait for it to finish
     // and mark the output, so what is read below is what the edit produced.
     await getDevCliValidationOutput(await browser.url(), () => next.cliOutput)
-    const outputIndex = next.cliOutput.length
+    const getFirstEditOutput = captureValidationOutput()
 
     await next.patchFile('app/updated/page.tsx', (content) =>
       content.replace('// await new Promise', 'await new Promise')
@@ -130,7 +140,7 @@ describe('dev-validation-worker-source-maps', () => {
 
     const output = await getLatestDevCliValidationOutput(
       await browser.url(),
-      () => next.cliOutput.slice(outputIndex)
+      getFirstEditOutput
     )
 
     expect(output).toMatchInlineSnapshot(`
@@ -160,7 +170,7 @@ describe('dev-validation-worker-source-maps', () => {
     // The redbox from the first edit is still open while the update lands, so
     // wait for it to show the new frame before snapshotting it. A snapshot
     // inside `retry()` would record each stale attempt as a failed snapshot.
-    const secondEditIndex = next.cliOutput.length
+    const getSecondEditOutput = captureValidationOutput()
 
     await next.patchFile('app/updated/page.tsx', (content) =>
       content.replace(
@@ -190,8 +200,9 @@ describe('dev-validation-worker-source-maps', () => {
     `)
 
     expect(
-      await getLatestDevCliValidationOutput(await browser.url(), () =>
-        next.cliOutput.slice(secondEditIndex)
+      await getLatestDevCliValidationOutput(
+        await browser.url(),
+        getSecondEditOutput
       )
     ).toMatchInlineSnapshot(`
      "Error: Route "/updated": Next.js encountered uncached data during prerendering.
@@ -219,7 +230,7 @@ describe('dev-validation-worker-source-maps', () => {
     const browser = await next.browser('/shared')
 
     await getDevCliValidationOutput(await browser.url(), () => next.cliOutput)
-    const outputIndex = next.cliOutput.length
+    const getEditOutput = captureValidationOutput()
 
     // The update lands in a module the page imports rather than in the page
     // itself, so the reported frames span both: the access in the imported
@@ -246,9 +257,7 @@ describe('dev-validation-worker-source-maps', () => {
     `)
 
     expect(
-      await getLatestDevCliValidationOutput(await browser.url(), () =>
-        next.cliOutput.slice(outputIndex)
-      )
+      await getLatestDevCliValidationOutput(await browser.url(), getEditOutput)
     ).toMatchInlineSnapshot(`
      "Error: Route "/shared": Next.js encountered uncached data during prerendering.
 
