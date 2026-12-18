@@ -389,6 +389,137 @@ impl ProgramDeclUsage {
     }
 }
 
+/// Whether evaluating `expr` can't call any function, including the functions created by `expr`
+/// itself. That excludes calls, but also e.g. property reads (getters) and operators that convert
+/// a value to a primitive (`valueOf`, `toString`).
+///
+/// This decides whether a top level declaration (`const x = <expr>`) gets its own scope in
+/// [ProgramDeclUsage]: references inside the functions of an inert expression are attributed to
+/// the declaration, because those functions can only run after the declared binding is read.
+/// Function bodies aren't evaluated with the expression, so they can contain anything.
+fn is_inert_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Lit(_) | Expr::Ident(_) | Expr::This(_) | Expr::Arrow(_) | Expr::Fn(_) => true,
+        Expr::Paren(ParenExpr { expr, .. }) => is_inert_expr(expr),
+        Expr::Tpl(Tpl { exprs, .. }) => exprs.is_empty(),
+        Expr::Array(ArrayLit { elems, .. }) => elems
+            .iter()
+            .flatten()
+            .all(|elem| elem.spread.is_none() && is_inert_expr(&elem.expr)),
+        Expr::Object(ObjectLit { props, .. }) => props.iter().all(|prop| match prop {
+            PropOrSpread::Spread(_) => false,
+            PropOrSpread::Prop(prop) => match &**prop {
+                Prop::Shorthand(_) => true,
+                Prop::KeyValue(KeyValueProp { key, value }) => {
+                    is_inert_prop_name(key) && is_inert_expr(value)
+                }
+                Prop::Getter(GetterProp { key, .. })
+                | Prop::Setter(SetterProp { key, .. })
+                | Prop::Method(MethodProp { key, .. }) => is_inert_prop_name(key),
+                Prop::Assign(_) => false,
+            },
+        }),
+        Expr::Class(ClassExpr { class, .. }) => is_inert_class(class),
+        Expr::Unary(UnaryExpr {
+            op: UnaryOp::Bang | UnaryOp::TypeOf | UnaryOp::Void,
+            arg,
+            ..
+        }) => is_inert_expr(arg),
+        Expr::Seq(SeqExpr { exprs, .. }) => exprs.iter().all(|expr| is_inert_expr(expr)),
+        Expr::Cond(CondExpr {
+            test, cons, alt, ..
+        }) => is_inert_expr(test) && is_inert_expr(cons) && is_inert_expr(alt),
+        Expr::Bin(BinExpr {
+            op: BinaryOp::LogicalAnd | BinaryOp::LogicalOr | BinaryOp::NullishCoalescing,
+            left,
+            right,
+            ..
+        }) => is_inert_expr(left) && is_inert_expr(right),
+        _ => false,
+    }
+}
+
+/// Whether evaluating a property key can't call any function. A computed key is converted to a
+/// property key (`toString`), so only literals are allowed.
+fn is_inert_prop_name(key: &PropName) -> bool {
+    match key {
+        PropName::Ident(_) | PropName::Str(_) | PropName::Num(_) | PropName::BigInt(_) => true,
+        PropName::Computed(ComputedPropName { expr, .. }) => matches!(&**expr, Expr::Lit(_)),
+    }
+}
+
+/// Whether defining `class` can't call any function, see [is_inert_expr]. Defining a class
+/// evaluates its superclass, decorators, computed keys and static members. Methods, the
+/// constructor and instance fields only run when they are called or the class is instantiated.
+fn is_inert_class(class: &Class) -> bool {
+    fn is_inert_value(is_static: bool, value: &Option<Box<Expr>>) -> bool {
+        !is_static || value.as_deref().is_none_or(is_inert_expr)
+    }
+    fn has_param_decorators<'a>(mut params: impl Iterator<Item = &'a [Decorator]>) -> bool {
+        params.any(|decorators| !decorators.is_empty())
+    }
+
+    class.decorators.is_empty()
+        // Extending a class reads its `prototype`. Only allow a plain binding, a member
+        // expression could call a getter.
+        && class
+            .super_class
+            .as_deref()
+            .is_none_or(|super_class| matches!(unparen(super_class), Expr::Ident(_)))
+        && class.body.iter().all(|member| match member {
+            ClassMember::Constructor(Constructor { key, params, .. }) => {
+                is_inert_prop_name(key)
+                    && !has_param_decorators(params.iter().map(|param| match param {
+                        ParamOrTsParamProp::Param(param) => &param.decorators[..],
+                        ParamOrTsParamProp::TsParamProp(param) => &param.decorators[..],
+                    }))
+            }
+            ClassMember::Method(ClassMethod { key, function, .. }) => {
+                is_inert_prop_name(key)
+                    && function.decorators.is_empty()
+                    && !has_param_decorators(
+                        function.params.iter().map(|param| &param.decorators[..]),
+                    )
+            }
+            ClassMember::PrivateMethod(PrivateMethod { function, .. }) => {
+                function.decorators.is_empty()
+                    && !has_param_decorators(
+                        function.params.iter().map(|param| &param.decorators[..]),
+                    )
+            }
+            ClassMember::ClassProp(ClassProp {
+                key,
+                value,
+                is_static,
+                decorators,
+                ..
+            }) => decorators.is_empty() && is_inert_prop_name(key) && is_inert_value(*is_static, value),
+            ClassMember::PrivateProp(PrivateProp {
+                value,
+                is_static,
+                decorators,
+                ..
+            }) => decorators.is_empty() && is_inert_value(*is_static, value),
+            ClassMember::AutoAccessor(AutoAccessor {
+                key,
+                value,
+                is_static,
+                decorators,
+                ..
+            }) => {
+                decorators.is_empty()
+                    && match key {
+                        Key::Private(_) => true,
+                        Key::Public(key) => is_inert_prop_name(key),
+                    }
+                    && is_inert_value(*is_static, value)
+            }
+            // A static block is evaluated with the class.
+            ClassMember::StaticBlock(StaticBlock { body, .. }) => body.stmts.is_empty(),
+            ClassMember::TsIndexSignature(_) | ClassMember::Empty(_) => true,
+        })
+}
+
 /// A version of [crate::references::esm::export::EsmExport] with usize instead of the module
 /// reference Vc, and missing the liveness fields.
 #[derive(Debug)]
@@ -1081,7 +1212,7 @@ impl ImportMap {
 }
 
 mod analyzer_state {
-    use swc_core::ecma::ast::{Id, Ident};
+    use swc_core::ecma::ast::Id;
 
     use super::Analyzer;
 
@@ -1101,18 +1232,24 @@ mod analyzer_state {
         pub(super) fn is_in_fn(&self) -> bool {
             self.is_in_fn
         }
+
+        /// Returns whether the current context is code that runs while the module is evaluated,
+        /// outside of any top level declaration.
+        pub(super) fn is_module_eval(&self) -> bool {
+            !self.is_in_fn && self.cur_top_level_decl_name.is_none()
+        }
     }
 
     impl Analyzer<'_> {
         /// Runs `visitor` with the current top level declaration identifier
         pub(super) fn enter_top_level_decl<T>(
             &mut self,
-            name: &Ident,
+            name: Id,
             visitor: impl FnOnce(&mut Self) -> T,
         ) -> T {
             let is_top_level_fn = self.state.cur_top_level_decl_name.is_none();
             if is_top_level_fn {
-                self.state.cur_top_level_decl_name = Some(name.to_id());
+                self.state.cur_top_level_decl_name = Some(name);
             }
             let result = visitor(self);
             if is_top_level_fn {
@@ -1659,9 +1796,20 @@ impl Visit for Analyzer<'_> {
         // passes the namespace, so the answer cannot matter.
         if let DefaultDecl::Fn(f) = &n.decl {
             let unresolved_mark = self.unresolved_mark;
-            self.merge_this_usage(id, || function_this_usage(&f.function, unresolved_mark));
+            self.merge_this_usage(id.clone(), || {
+                function_this_usage(&f.function, unresolved_mark)
+            });
         }
-        n.visit_children_with(self);
+        let is_decl = match &n.decl {
+            DefaultDecl::Fn(_) => true,
+            DefaultDecl::Class(c) => is_inert_class(&c.class),
+            DefaultDecl::TsInterfaceDecl(_) => false,
+        };
+        if is_decl && self.state.is_module_eval() {
+            self.enter_top_level_decl(id, |this| n.visit_children_with(this));
+        } else {
+            n.visit_children_with(self);
+        }
     }
 
     fn visit_export_default_expr(&mut self, n: &ExportDefaultExpr) {
@@ -1688,10 +1836,20 @@ impl Visit for Analyzer<'_> {
             ),
         );
 
+        self.program_decl_usage
+            .exports
+            .insert(rcstr!("default"), default_id.clone());
+
         self.register_assignment_scope(default_id.clone());
         let unresolved_mark = self.unresolved_mark;
-        self.merge_this_usage(default_id, || value_this_usage(&n.expr, unresolved_mark));
-        n.visit_children_with(self);
+        self.merge_this_usage(default_id.clone(), || {
+            value_this_usage(&n.expr, unresolved_mark)
+        });
+        if self.state.is_module_eval() && is_inert_expr(&n.expr) {
+            self.enter_top_level_decl(default_id, |this| n.visit_children_with(this));
+        } else {
+            n.visit_children_with(self);
+        }
     }
 
     fn visit_export_named_specifier(&mut self, n: &ExportNamedSpecifier) {
@@ -1906,6 +2064,12 @@ impl Visit for Analyzer<'_> {
 
     fn visit_ident(&mut self, node: &Ident) {
         let id = node.to_id();
+        // A reference inside a function of a top level declaration is only evaluated when that
+        // function is called, which requires reading the declared binding. Any other reference is
+        // evaluated with the module. See `is_inert_expr` for why the functions of a declaration
+        // can't be called while the declaration is evaluated.
+        let top_level = self.state.cur_top_level_decl_name().as_ref();
+        let deferred_top_level = top_level.filter(|_| self.state.is_in_fn());
         if let Some((esm_reference_index, _)) = self.data.get_binding(&id) {
             // An import binding
             let usage = self
@@ -1913,7 +2077,7 @@ impl Visit for Analyzer<'_> {
                 .import_usages
                 .entry(esm_reference_index)
                 .or_default();
-            if let Some(top_level) = self.state.cur_top_level_decl_name() {
+            if let Some(top_level) = deferred_top_level {
                 usage.add_usage(top_level);
             } else {
                 usage.make_side_effects();
@@ -1921,14 +2085,14 @@ impl Visit for Analyzer<'_> {
         } else {
             // A regular variable
             if !is_unresolved(node, self.unresolved_mark) {
-                if let Some(top_level) = self.state.cur_top_level_decl_name() {
-                    if &id != top_level {
-                        self.program_decl_usage
-                            .decl_usages
-                            .entry(id)
-                            .or_default()
-                            .add_usage(top_level);
-                    }
+                if top_level == Some(&id) {
+                    // The declaration itself
+                } else if let Some(top_level) = deferred_top_level {
+                    self.program_decl_usage
+                        .decl_usages
+                        .entry(id)
+                        .or_default()
+                        .add_usage(top_level);
                 } else {
                     self.program_decl_usage
                         .decl_usages
@@ -1952,9 +2116,67 @@ impl Visit for Analyzer<'_> {
         self.merge_this_usage(node.ident.to_id(), || {
             function_this_usage(&node.function, unresolved_mark)
         });
-        self.enter_top_level_decl(&node.ident, |this| {
+        self.enter_top_level_decl(node.ident.to_id(), |this| {
             node.visit_children_with(this);
         });
+    }
+
+    fn visit_class_decl(&mut self, node: &ClassDecl) {
+        if self.state.is_module_eval() && is_inert_class(&node.class) {
+            self.enter_top_level_decl(node.ident.to_id(), |this| {
+                node.visit_children_with(this);
+            });
+        } else {
+            node.visit_children_with(self);
+        }
+    }
+
+    fn visit_var_decl(&mut self, node: &VarDecl) {
+        // `using` declarations aren't handled here: disposing them calls a method of the value
+        // when the module finishes evaluating.
+        for decl in &node.decls {
+            if self.state.is_module_eval()
+                && let Pat::Ident(binding) = &decl.name
+                && let Some(init) = &decl.init
+                && is_inert_expr(init)
+            {
+                self.enter_top_level_decl(binding.to_id(), |this| decl.visit_with(this));
+            } else {
+                decl.visit_with(self);
+            }
+        }
+    }
+
+    fn visit_class_prop(&mut self, node: &ClassProp) {
+        if node.is_static {
+            node.visit_children_with(self);
+        } else {
+            node.key.visit_with(self);
+            node.decorators.visit_with(self);
+            // Instance fields are initialized when the class is instantiated, like the
+            // constructor.
+            self.enter_fn(|this| node.value.visit_with(this));
+        }
+    }
+
+    fn visit_private_prop(&mut self, node: &PrivateProp) {
+        if node.is_static {
+            node.visit_children_with(self);
+        } else {
+            node.key.visit_with(self);
+            node.decorators.visit_with(self);
+            self.enter_fn(|this| node.value.visit_with(this));
+        }
+    }
+
+    fn visit_auto_accessor(&mut self, node: &AutoAccessor) {
+        if node.is_static {
+            node.visit_children_with(self);
+        } else {
+            node.key.visit_with(self);
+            node.decorators.visit_with(self);
+            self.enter_fn(|this| node.value.visit_with(this));
+        }
     }
 
     fn visit_decl(&mut self, node: &Decl) {

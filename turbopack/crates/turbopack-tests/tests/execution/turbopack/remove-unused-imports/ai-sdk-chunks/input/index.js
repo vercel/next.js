@@ -1,5 +1,5 @@
 import { isToolUIPart } from 'ai'
-import { hasModuleFactory } from '../../../../__helpers__/module-factories.js'
+import { hasModuleFactory } from '../../../__helpers__/module-factories.js'
 
 // Reproduces the client bundle of an app that only imports `isToolUIPart` from `ai`. The fixture
 // mirrors the shape of the published package (rolldown chunks, class expressions, aliased export

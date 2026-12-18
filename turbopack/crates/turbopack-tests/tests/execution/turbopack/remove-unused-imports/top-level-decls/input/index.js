@@ -8,7 +8,7 @@ import { t as classExpression } from 'lib/class-expression.js'
 import { used as defaultFunction } from 'lib/default-function.js'
 import { used as defaultClass } from 'lib/default-class.js'
 import { used as defaultObject } from 'lib/default-object.js'
-import { hasModuleFactory } from '../../../../__helpers__/module-factories.js'
+import { hasModuleFactory } from '../../../__helpers__/module-factories.js'
 
 const modules = {
   'arrow-function': arrowFunction,
