@@ -315,6 +315,7 @@ import type { Params } from '../request/params'
 import { ImageConfigContext } from '../../shared/lib/image-config-context.shared-runtime'
 import { imageConfigDefault } from '../../shared/lib/image-config'
 import {
+  createStageByteLengthsIterable,
   getNextStage,
   isAdvanceableRenderStage,
   RENDER_STAGE_ADVANCE_ORDER,
@@ -748,7 +749,9 @@ async function generateDynamicRSCPayload(
   }
 
   if (options?.stageByteLengthsPromise !== undefined) {
-    baseResponse.a = options.stageByteLengthsPromise
+    baseResponse.a = createStageByteLengthsIterable(
+      options.stageByteLengthsPromise
+    )
   }
 
   if (options?.runtimePrefetchStream !== undefined) {
@@ -2187,7 +2190,9 @@ async function getRSCPayload(
     S: ctx.renderCapabilities.supportsPerSegmentPrefetching,
     r: getRootParamsVaryParamsAccumulator() ?? undefined,
     s: staleTimeIterable,
-    a: stageByteLengthsPromise,
+    a: stageByteLengthsPromise
+      ? createStageByteLengthsIterable(stageByteLengthsPromise)
+      : undefined,
     p: runtimePrefetchStream,
     // Include the per-page dynamic stale time from unstable_dynamicStaleTime, but
     // only for dynamic renders. The client treats its presence as
