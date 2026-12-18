@@ -40,7 +40,7 @@ import {
 } from '../telemetry/events/agent-upgrade'
 import { Telemetry } from '../telemetry/storage'
 import loadConfig from '../server/config'
-import { normalizeConfig } from '../server/config-shared'
+import { normalizeConfig, type NextConfig } from '../server/config-shared'
 import { PHASE_PRODUCTION_BUILD } from '../shared/lib/constants'
 
 type NextUpgradeOptions = {
@@ -186,7 +186,7 @@ export async function spawnNextUpgrade(
     // Match dev/build's telemetry storage, including custom output directories in CI.
     // Retain config errors until after recording the invocation so failed runs still count.
     let distDir = '.next'
-    let configuredPolicy: unknown = null
+    let productionConfig: NextConfig | undefined
     let configError: unknown = null
     let fromVersion: string | null = null
     let packageManager: PackageManager | null = null
@@ -198,9 +198,8 @@ export async function spawnNextUpgrade(
       // Scheduled runs never load the app config, which can run app code. The
       // workflow passes the policy and the telemetry opt-out instead.
       if (scheduledHandoff === undefined) {
-        const config = await loadAgentUpgradeConfig(baseDir)
-        distDir = config.distDir || '.next'
-        configuredPolicy = config.experimental?.agentUpgrade
+        productionConfig = await loadAgentUpgradeConfig(baseDir)
+        distDir = productionConfig?.distDir || '.next'
       }
 
       // Capture the app and runtime before delegation or an agent changes dependencies.
@@ -407,6 +406,7 @@ export async function spawnNextUpgrade(
         )
       }
 
+      const configuredPolicy = productionConfig?.experimental?.agentUpgrade
       const upgradeType =
         typeof options.agent === 'string'
           ? options.agent
@@ -441,9 +441,11 @@ export async function spawnNextUpgrade(
       const { prepareUpgrade } =
         require('../lib/upgrade/prepare-upgrade') as typeof import('../lib/upgrade/prepare-upgrade')
       const assessmentSpinner = createSpinner('Preparing upgrade')
-      const result = await prepareUpgrade(baseDir, upgradeType).finally(() =>
-        assessmentSpinner?.stop()
-      )
+      const result = await prepareUpgrade(
+        baseDir,
+        upgradeType,
+        productionConfig
+      ).finally(() => assessmentSpinner?.stop())
 
       // The pinned CLI bundles guides only up to its own major version.
       const pinnedMajor = major(process.env.__NEXT_VERSION ?? '0.0.0')
@@ -532,14 +534,11 @@ export async function spawnNextUpgrade(
         : needsVersionUpdate
           ? 'same-major'
           : 'future-defaults'
-      const guideDirectory = 'upgrade'
-      const sharedGuidePath = join(runDirectory, guideDirectory, 'shared.md')
-      const guidePath = join(runDirectory, guideDirectory, `${guideName}.md`)
-      const futureGuidePath = join(
-        runDirectory,
-        guideDirectory,
-        'future-defaults.md'
-      )
+      const guideDirectory = join(runDirectory, 'upgrade')
+      const sharedGuidePath = join(guideDirectory, 'shared.md')
+      const guidePath = join(guideDirectory, `${guideName}.md`)
+      const futureGuidePath = join(guideDirectory, 'future-defaults.md')
+      const pagesGuidePath = join(guideDirectory, 'pages-router.md')
       // Bundled pages link to each other by relative path. Keep their tree
       // together even if the agent replaces node_modules during the upgrade.
       let copiedDocs = false
@@ -556,9 +555,37 @@ export async function spawnNextUpgrade(
       const guidesSpinner = createSpinner('Preparing upgrade')
 
       try {
-        await mkdir(dirname(guidePath), { recursive: true })
+        await mkdir(guideDirectory, { recursive: true })
         await cp(join(bundledGuides, 'shared.md'), sharedGuidePath)
         await cp(join(bundledGuides, `${guideName}.md`), guidePath)
+
+        if (result.pagesRouter) {
+          const progress = Object.fromEntries(
+            result.pagesRouter.pages.map(({ route }) => [
+              route,
+              { outcome: 'pending', evidence: '' },
+            ])
+          )
+          await writeFile(
+            join(guideDirectory, 'progress.json'),
+            JSON.stringify(progress, null, 2)
+          )
+          await cp(join(bundledGuides, 'pages-router.md'), pagesGuidePath)
+          await cp(
+            join(bundledGuides, 'check-pages-router.js'),
+            join(guideDirectory, 'check-pages-router.cjs')
+          )
+          await writeFile(
+            join(guideDirectory, 'routes.json'),
+            JSON.stringify(result.pagesRouter, null, 2)
+          )
+          await prepareBundledDoc(
+            'docs/app/guides/migrating/app-router-migration.md'
+          )
+          await prepareBundledDoc(
+            'docs/app/guides/migrating-to-cache-components.md'
+          )
+        }
 
         if (crossesMajor) {
           await prepareBundledDoc('docs/app/guides/upgrading/codemods.md')
@@ -669,6 +696,9 @@ export async function spawnNextUpgrade(
           : upgradeType === 'latest'
             ? `a newer ${releaseKind} Next.js release is available`
             : `the Future policy applies the latest ${releaseKind} release${preparedFutureDefaults.length > 0 ? ' and adopts its Future Defaults' : ''}`
+      const pagesPrompt = result.pagesRouter
+        ? `Before running the Cache Components skill, follow ${JSON.stringify(pagesGuidePath)} to migrate Pages Router UI to the App Router with Cache Components (${result.pagesRouter.pages.length} route candidates). Unless the user already requested migration, confirm scope before moving routes. Use routes.json, progress.json and check-pages-router.cjs beside the guide. Do not report success for partial or unverified work.\n`
+        : ''
       const futureDefaultsList = preparedFutureDefaults
         .map(
           (futureDefault) =>
@@ -677,7 +707,7 @@ export async function spawnNextUpgrade(
         .join('\n')
       const futureDefaultsPrompt =
         upgradeType === 'experimental-future'
-          ? `${needsVersionUpdate ? `After completing and verifying the version update, read and follow ${JSON.stringify(futureGuidePath)}.\n` : ''}${futureDefaultsList ? `Adopt these Future Defaults in order:\n${futureDefaultsList}\nComplete each adoption. Temporary opt-outs and TODO markers are intermediate work only; do not stop until they are removed and the adoption is fully verified.` : 'No Future Defaults are pending adoption.'}`
+          ? `${needsVersionUpdate ? `After completing and verifying the version update, read and follow ${JSON.stringify(futureGuidePath)}.\n` : ''}${futureDefaultsList ? `Adopt these Future Defaults in order:\n${pagesPrompt}${futureDefaultsList}\nComplete each adoption. Temporary opt-outs and TODO markers are intermediate work only; do not stop until they are removed and the adoption is fully verified.` : 'No Future Defaults are pending adoption.'}`
           : ''
 
       // Pass resolved inputs directly; the agent owns repairs and verification.

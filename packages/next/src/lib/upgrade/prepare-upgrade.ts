@@ -3,12 +3,12 @@ import { createRequire } from 'module'
 import { join } from 'path'
 import { resetEnv } from '@next/env'
 import semver from 'next/dist/compiled/semver'
-import loadConfig from '../../server/config'
-import { PHASE_INFO } from '../../shared/lib/constants'
+import type { NextConfig } from '../../server/config-shared'
 import {
   getPendingFutureDefaults,
   type FutureDefaultEntry,
 } from './future-defaults'
+import { inventoryPagesRouter, type PagesRouterInventory } from './pages-router'
 
 type UpgradePreparation =
   | { status: 'unaffected' | 'blocked' | 'unknown'; reason: string }
@@ -18,11 +18,13 @@ type UpgradePreparation =
       targetVersion: string
       references: string[]
       futureDefaults: FutureDefaultEntry[]
+      pagesRouter?: PagesRouterInventory
     }
 
 export async function prepareUpgrade(
   directory: string,
-  targetRequest: string = 'security'
+  targetRequest: string = 'security',
+  config: NextConfig = {}
 ): Promise<UpgradePreparation> {
   if (
     targetRequest !== 'security' &&
@@ -44,14 +46,27 @@ export async function prepareUpgrade(
     return upgrade
   }
 
-  const config = await loadConfig(PHASE_INFO, directory, {
-    silent: true,
-  }).finally(resetEnv)
+  // Reuse the CLI's normalized production config. A second load in a
+  // different phase can see a different route tree or deployment mode.
+  resetEnv()
+  const pagesRouter = await inventoryPagesRouter(directory, config)
   const pendingFutureDefaults = getPendingFutureDefaults(
     directory,
-    config,
-    upgrade.targetVersion
+    { cacheComponents: config.cacheComponents === true },
+    upgrade.targetVersion,
+    !!pagesRouter
   )
+  if (
+    pagesRouter &&
+    pendingFutureDefaults.length &&
+    config.output === 'export'
+  ) {
+    return {
+      status: 'blocked',
+      reason:
+        'Cache Components requires a server. Keep output: export and use --agent=latest for a version-only upgrade, or select a server build before migrating.',
+    }
+  }
 
   if (
     upgrade.targetVersion === installedVersion &&
@@ -63,7 +78,11 @@ export async function prepareUpgrade(
     }
   }
 
-  return { ...upgrade, futureDefaults: pendingFutureDefaults }
+  return {
+    ...upgrade,
+    futureDefaults: pendingFutureDefaults,
+    ...(pagesRouter && pendingFutureDefaults.length ? { pagesRouter } : {}),
+  }
 }
 
 // Resolve from the app for both preparation and reporting; the CLI can run a different version.
