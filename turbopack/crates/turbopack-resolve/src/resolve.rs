@@ -82,6 +82,8 @@ async fn base_resolve_options(
         .collect();
         if opt.browser {
             conditions.insert(rcstr!("browser"), ConditionValue::Set);
+            // Some packages use "webpack" to share an entry between import and require.
+            conditions.insert(rcstr!("webpack"), ConditionValue::Set);
         }
         if opt.module {
             conditions.insert(rcstr!("module"), ConditionValue::Set);
