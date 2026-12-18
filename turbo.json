@@ -116,7 +116,9 @@
       "dependsOn": [
         "^build",
         "next#build",
+        "@next/codemod#build",
         "@next/mcp#build",
+        "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native"
       ],
@@ -126,7 +128,9 @@
       "dependsOn": [
         "^build",
         "next#build",
+        "@next/codemod#build",
         "@next/mcp#build",
+        "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native"
       ],
@@ -136,7 +140,9 @@
       "dependsOn": [
         "^build",
         "next#build",
+        "@next/codemod#build",
         "@next/mcp#build",
+        "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native"
       ],
@@ -160,7 +166,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:16"]
     }
   },
   "ui": "tui"

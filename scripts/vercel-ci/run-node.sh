@@ -29,6 +29,7 @@ ENV_ARGS=(
   --env BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA
   --env RUST_BACKTRACE
   --env NODE_OPTIONS
+  --env GITHUB_STEP_SUMMARY
   --env __NEXT_NODE_NATIVE_TS_LOADER_ENABLED
   --env __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES
 )
@@ -43,11 +44,24 @@ exec "$DOCKER_BIN" "${DOCKER_SUBCMD[@]}" \
     git config --global --add safe.directory "$PWD"
     git config --global user.name "vercel-ci-bot"
     git config --global user.email "infra+ci@vercel.com"
+    touch "${GITHUB_STEP_SUMMARY:-/tmp/github-step-summary.md}"
 
     # Match CI corepack + pnpm version (0.34.7 supports Node 20 and pnpm 11+).
     npm install -g corepack@0.34.7 >/dev/null 2>&1
     corepack enable
     corepack prepare --activate yarn@1.22.19 >/dev/null 2>&1 || true
+
+    # test/unit/native-proxy-go/url-parity.test.ts compiles a small Go harness.
+    if ! command -v go >/dev/null 2>&1; then
+      ARCH="$(uname -m)"
+      case "$ARCH" in
+        x86_64) GO_ARCH=amd64 ;;
+        aarch64|arm64) GO_ARCH=arm64 ;;
+        *) echo "Unsupported arch: $ARCH" >&2; exit 1 ;;
+      esac
+      curl -fsSL "https://go.dev/dl/go1.24.4.linux-${GO_ARCH}.tar.gz" | tar -xz -C /usr/local
+      export PATH="/usr/local/go/bin:$PATH"
+    fi
 
     exec "$@"
   ' -- "$@"
