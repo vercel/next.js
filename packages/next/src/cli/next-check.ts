@@ -502,10 +502,10 @@ async function checkRoutes(
         // route's own answer. The App Router records the route it rendered,
         // which is looked at afterwards; the Pages Router records none.
         !app.rewrites.some((rewrite) => {
-          const to = rewrittenTo(rewrite, pathnameOf(pathname))
+          const sentTo = rewrittenTo(rewrite, pathnameOf(pathname))
           return (
-            to !== undefined &&
-            pagesRoutes.has(routeServing(to, allRoutes) ?? '')
+            sentTo !== undefined &&
+            pagesRoutes.has(routeServing(sentTo, allRoutes) ?? '')
           )
         })
       ) {

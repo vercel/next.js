@@ -3163,7 +3163,9 @@ async function renderAppPage(
             )
             // An error document is not a render of the page: the page has
             // no rendering to report until it renders again.
-            if (res.statusCode >= 500) forgetRouteRendering(url.pathname)
+            if ((res.statusCode ?? 200) >= 500) {
+              forgetRouteRendering(url.pathname)
+            }
           },
         })
       )
