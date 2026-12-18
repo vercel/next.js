@@ -1167,7 +1167,8 @@ async function main() {
       )
 
       const curGroupIdx = groupPos - 1
-      tests = groups[curGroupIdx]
+      // Filtering can leave the assignment loop above with no tests to group.
+      tests = groups[curGroupIdx] ?? []
 
       // The native Go suites are adjacent in discovery order. Starting a
       // whole shard's worth of Go compilers together can exhaust the test
@@ -1188,7 +1189,7 @@ async function main() {
 
       console.log(
         'Current group previous accumulated times:',
-        Math.round(groupTimes[curGroupIdx]) + 's'
+        Math.round(groupTimes[curGroupIdx] ?? 0) + 's'
       )
     } else {
       if (options.requireTimings) {
@@ -1213,10 +1214,6 @@ async function main() {
         )
       }
     }
-  }
-
-  if (!tests) {
-    tests = []
   }
 
   if (tests.length === 0) {
