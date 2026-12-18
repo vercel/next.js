@@ -34,49 +34,56 @@ fn virtual_module_name(kind: &str, remote: &str, exposed: &str) -> String {
 async fn module_federation_remote_init_source(
     project_path: FileSystemPath,
     remote: &ModuleFederationRemote,
+    remote_index: usize,
+    candidate_prefix: &str,
 ) -> Result<ResolvedVc<Box<dyn Source>>> {
     let candidates = remote
         .external
         .iter()
-        .map(|external| (&*external.global, &*external.url))
+        .enumerate()
+        .map(|(index, external)| {
+            let name = if index == 0 {
+                remote.request.to_string()
+            } else {
+                format!("{candidate_prefix}{remote_index}_{index}")
+            };
+            (name, &*external.global, &*external.url)
+        })
         .collect::<Vec<_>>();
     let code = format!(
         r#"
 const candidates = {candidates};
-const remoteName = {remote_name};
 const shareScope = {share_scope};
 
-async function getInstance() {{
+async function getRuntime() {{
   if (typeof window === 'undefined' && typeof importScripts === 'undefined') {{
-    throw new Error(`External script loading is only supported in browser client code: ${{candidates[0]?.[1]}}`);
+    throw new Error(`External script loading is only supported in browser client code: ${{candidates[0]?.[2]}}`);
   }}
-  return (await import({runtime_request})).instance;
+  return import({runtime_request});
 }}
 
 export async function initializeAll() {{
-  const instance = await getInstance();
+  const {{ instance }} = await getRuntime();
   await Promise.all(instance.initializeSharing(shareScope));
   return {{ containers: [], failures: [] }};
 }}
 
 export async function get(request, fullRequest) {{
-  let instance;
+  let runtime;
   try {{
-    instance = await getInstance();
+    runtime = await getRuntime();
   }} catch (error) {{
     throw new Error(`Failed to load federated module ${{fullRequest}}: ${{error?.message || error}}`);
   }}
   const failures = [];
-  const id = `${{remoteName}}${{request === '.' ? '' : '/' + request.replace(/^\.\//, '')}}`;
+  const expose = request === '.' ? '' : '/' + request.replace(/^\.\//, '');
+  const earlierGlobals = new Set();
   for (let index = 0; index < candidates.length; index++) {{
-    const [entryGlobalName, entry] = candidates[index];
-    if (index) {{
-      instance.registerRemotes([{{name: remoteName, entry, entryGlobalName, type: 'var', shareScope}}], {{force: true}});
-    }}
+    const [name, entryGlobalName, entry] = candidates[index];
+    const sharesEarlierGlobal = earlierGlobals.has(entryGlobalName);
+    earlierGlobals.add(entryGlobalName);
     try {{
-      const namespace = await instance.loadRemote(id);
-      if (namespace == null) throw new Error(`Remote ${{remoteName}} returned no module for ${{request}}`);
-      return () => namespace;
+      return await runtime.getScriptFactory(name, entry, entryGlobalName, shareScope, index !== 0, sharesEarlierGlobal, name + expose);
     }} catch (error) {{
       failures.push(error);
     }}
@@ -88,7 +95,6 @@ export async function get(request, fullRequest) {{
 }}
 "#,
         candidates = StringifyJs(&candidates),
-        remote_name = StringifyJs(&remote.request),
         share_scope = StringifyJs(&remote.share_scope),
         runtime_request = StringifyJs(FEDERATION_RUNTIME_REQUEST),
     );
@@ -130,11 +136,24 @@ pub async fn apply_module_federation_import_map(
         ImportMapping::Direct(ResolveResult::source(runtime_source).resolved_cell())
             .resolved_cell(),
     );
+    let mut candidate_prefix = "__turbopack_remote_".to_string();
+    while config
+        .remotes
+        .iter()
+        .any(|remote| remote.request.starts_with(&candidate_prefix))
+    {
+        candidate_prefix.push('_');
+    }
     for (index, remote) in config.remotes.iter().enumerate() {
         let init_request: RcStr =
             format!("__turbopack_module_federation_remote_init__/{index}").into();
-        let init_source =
-            module_federation_remote_init_source(project_path.clone(), remote).await?;
+        let init_source = module_federation_remote_init_source(
+            project_path.clone(),
+            remote,
+            index,
+            &candidate_prefix,
+        )
+        .await?;
         import_map.insert_exact_alias(
             init_request.clone(),
             ImportMapping::Direct(ResolveResult::source(init_source).resolved_cell())
@@ -192,7 +211,7 @@ impl ImportMappingReplacement for ModuleFederationRemoteReplacer {
             r#"
 const {{ get }} = await import({init_request});
 const factory = await get({exposed_request_json}, {full_request});
-const federatedModule = factory();
+const federatedModule = await factory();
 __turbopack_export_namespace__(federatedModule);
 "#,
             init_request = StringifyJs(&this.init_request),

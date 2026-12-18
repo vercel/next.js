@@ -96,6 +96,13 @@ pub(crate) async fn module_federation_runtime_source(
         r#"
 import {{ init }} from {runtime_request};
 {plugin_imports}{eager_imports}
+const recoveredLoads = new WeakSet();
+const generatedScriptPlugin = {{
+  name: 'turbopack-generated-script',
+  afterLoadRemote({{ options, recovered }}) {{
+    if (recovered && options?.loadFactory === false) recoveredLoads.add(options);
+  }}
+}};
 const workerPlugin = {{
   name: 'turbopack-worker-entry',
   async loadEntry({{ remoteInfo }}) {{
@@ -109,8 +116,40 @@ export const instance = init({{
   remotes: [{remotes}],
   shared: {{{shared}}},
   shareStrategy: {share_strategy},
-  plugins: [workerPlugin, {plugins}]
+  plugins: [workerPlugin, generatedScriptPlugin, {plugins}]
 }});
+
+// Only generated script imports use this path. The SDK may return either a factory or a
+// recovered module value (which could itself be callable). The SDK returns the original
+// options to afterLoadRemote, so concurrent requests do not share recovery state.
+const scriptEntries = new Map();
+export async function getScriptFactory(name, entry, entryGlobalName, shareScope, register, sharesEarlierGlobal, request) {{
+  const url = new URL(entry, globalThis.location?.href).href;
+  const ownsGlobal = () => Object.prototype.hasOwnProperty.call(globalThis, entryGlobalName);
+  const currentContainer = ownsGlobal() ? globalThis[entryGlobalName] : undefined;
+  let state = scriptEntries.get(entryGlobalName);
+  if (state && !state.pending && state.container !== currentContainer) state = undefined;
+  if ((state && state.url !== url) || (!state && currentContainer && sharesEarlierGlobal)) {{
+    throw new Error(`Cannot load fallback ${{url}}: container global ${{entryGlobalName}} is already active for a different entry; use a distinct global name`);
+  }}
+  if (!state) {{
+    state = {{ url, pending: 0, container: currentContainer }};
+    scriptEntries.set(entryGlobalName, state);
+  }}
+  state.pending++;
+  const options = {{ loadFactory: false }};
+  try {{
+    if (register) instance.registerRemotes([{{name, entry, entryGlobalName, type: 'var', shareScope}}]);
+    const loaded = await instance.loadRemote(request, options);
+    if (loaded == null) throw new Error(`Remote ${{name}} returned no module for ${{request}}`);
+    if (recoveredLoads.has(options)) return () => loaded;
+    if (typeof loaded !== 'function') throw new Error(`Remote ${{name}} returned no factory for ${{request}}`);
+    return loaded;
+  }} finally {{
+    state.container = ownsGlobal() ? globalThis[entryGlobalName] : undefined;
+    if (--state.pending === 0 && !state.container) scriptEntries.delete(entryGlobalName);
+  }}
+}}
 "#,
         runtime_request = StringifyJs(&runtime_request),
         plugin_imports = plugin_imports,

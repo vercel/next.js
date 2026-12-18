@@ -214,6 +214,10 @@ module.exports = {
 
 The webpack `library` and `runtime` plugin options are not supported. Turbopack emits a global container and initializes the enhanced runtime. You can configure `runtimePlugins` as an ordered array of project-relative paths or installed package specifiers, or `[specifier, JSON-serializable options]` tuples. The runtime loads the default export of each module and calls it with the provided options in the browser. Use `implementation` to resolve a compatible runtime-tools implementation from your project instead of the default runtime package; it must provide the `./runtime` and `./webpack-bundler-runtime` entrypoints.
 
+Generated imports of script remotes try the configured candidates in order until a factory or a plugin recovery result is available. A factory execution error is reported to the importer, not retried on another remote. Use different container globals for entries that may both load: a fallback with the same global can be used after an entry failed to install a container, but it cannot replace an active container from a different entry.
+
+For these generated imports, the runtime's `onLoad` hook receives `exposeModuleFactory` rather than `exposeModule`. The selected factory is run after the runtime's load call, so a factory execution error does not invoke `errorLoadRemote`. Runtime recovery values are still used as the imported module. Direct SDK calls use the SDK's usual defaults.
+
 For example, a runtime plugin can observe requests and use the upstream loaded-first strategy:
 
 ```js filename="next.config.js"

@@ -1,3 +1,11 @@
+const remoteOrigin = process.env.MF_REMOTE_ORIGIN
+const factoryPrimary = `factoryPrimary@${remoteOrigin}/factory-primary/remoteEntry.js`
+const factoryFallback = `factoryFallback@${remoteOrigin}/factory-fallback/remoteEntry.js`
+const factorySameGlobal = `factoryPrimary@${remoteOrigin}/factory-same-global/remoteEntry.js`
+function factories(external) {
+  return { external, shareScope: 'factories' }
+}
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   turbopack: {
@@ -28,6 +36,18 @@ const nextConfig = {
             external: `catalog@${process.env.MF_REMOTE_ORIGIN}/browser/remoteEntry.js`,
             shareScope: 'preloaded',
           },
+          factoryCatalog: factories([factoryPrimary, factoryFallback]),
+          sameGlobalAvailable: factories([
+            `factoryFallback@${remoteOrigin}/missing-factory/remoteEntry.js`,
+            factoryFallback,
+          ]),
+          sameGlobalGuarded: factories([factoryPrimary, factorySameGlobal]),
+          sameGlobalContinues: factories([
+            factoryPrimary,
+            factorySameGlobal,
+            factoryFallback,
+          ]),
+          __turbopack_remote_4_1: factories(factoryPrimary),
           missingCatalog: {
             external: `missingCatalog@${process.env.MF_REMOTE_ORIGIN}/no-container.js`,
             shareScope: 'preloaded-missing',

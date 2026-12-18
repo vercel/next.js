@@ -12,7 +12,8 @@ async function buildRemote(
   context: string,
   outputPath: string,
   remoteOrigin: string,
-  worker = false
+  worker = false,
+  factory?: { path: string; global: string; exposes: Record<string, string> }
 ) {
   await new Promise<void>((resolve, reject) => {
     webpack(
@@ -23,43 +24,47 @@ async function buildRemote(
         entry: {},
         output: {
           path: outputPath,
-          publicPath: `${remoteOrigin}/${worker ? 'worker' : 'browser'}/`,
-          uniqueName: worker ? 'webpack-worker-catalog' : 'webpack-catalog',
+          publicPath: `${remoteOrigin}/${factory?.path ?? (worker ? 'worker' : 'browser')}/`,
+          uniqueName:
+            factory?.path ??
+            (worker ? 'webpack-worker-catalog' : 'webpack-catalog'),
           chunkLoading: worker ? 'import-scripts' : 'jsonp',
           globalObject: 'globalThis',
         },
         plugins: [
           new webpack.container.ModuleFederationPlugin({
-            name: worker ? 'workerCatalog' : 'catalog',
+            name: factory?.global ?? (worker ? 'workerCatalog' : 'catalog'),
             filename: 'remoteEntry.js',
-            exposes: {
+            exposes: factory?.exposes ?? {
               './component': './component.js',
               './message': './message.js',
               './alias-message': './alias-message.js',
               './standalone-message': './standalone-message.js',
             },
-            shared: {
-              'alias-share': {
-                import: false,
-                strictVersion: true,
-                requiredVersion: '^2.0.0',
-              },
-              ...(worker
-                ? {}
-                : {
-                    react: { singleton: true, requiredVersion: false },
-                    'shared-value': {
-                      import: false,
-                      singleton: true,
-                      strictVersion: true,
-                      requiredVersion: '^1.0.0',
-                    },
-                    'remote-shared': {
-                      singleton: true,
-                      version: '2.1.0',
-                    },
-                  }),
-            },
+            shared: factory
+              ? {}
+              : {
+                  'alias-share': {
+                    import: false,
+                    strictVersion: true,
+                    requiredVersion: '^2.0.0',
+                  },
+                  ...(worker
+                    ? {}
+                    : {
+                        react: { singleton: true, requiredVersion: false },
+                        'shared-value': {
+                          import: false,
+                          singleton: true,
+                          strictVersion: true,
+                          requiredVersion: '^1.0.0',
+                        },
+                        'remote-shared': {
+                          singleton: true,
+                          version: '2.1.0',
+                        },
+                      }),
+                },
           }),
         ],
       },
@@ -108,6 +113,41 @@ describe('turbopack module federation with a webpack remote', () => {
       remoteOrigin,
       true
     )
+    const fallbackExposes = {
+      './message': './factory-fallback.js',
+      './reject': './factory-fallback.js',
+      './fallback-only': './factory-fallback.js',
+    }
+    for (const factory of [
+      {
+        path: 'factory-primary',
+        global: 'factoryPrimary',
+        exposes: {
+          './message': './factory-error.js',
+          './reject': './factory-reject.js',
+          './async': './factory-async-message.js',
+          './primary-only': './standalone-message.js',
+        },
+      },
+      {
+        path: 'factory-fallback',
+        global: 'factoryFallback',
+        exposes: fallbackExposes,
+      },
+      {
+        path: 'factory-same-global',
+        global: 'factoryPrimary',
+        exposes: fallbackExposes,
+      },
+    ] satisfies Array<NonNullable<Parameters<typeof buildRemote>[4]>>) {
+      await buildRemote(
+        remoteContext,
+        join(remoteOutput, factory.path),
+        remoteOrigin,
+        false,
+        factory
+      )
+    }
     await copyFile(
       join(next.testDir, 'public/no-container.js'),
       join(remoteOutput, 'no-container.js')
@@ -140,6 +180,75 @@ describe('turbopack module federation with a webpack remote', () => {
         server.closeAllConnections()
       })
     }
+  })
+
+  async function factoryScenario(name: string) {
+    const browser = await next.browser(`/factories#${name}`)
+    await browser.waitForElementByCss('#factory-result[data-settled="true"]')
+    const text = await browser.elementByCss('#factory-result').text()
+    return { browser, result: JSON.parse(text) }
+  }
+
+  it('runs and awaits the selected factory without falling back after an execution error', async () => {
+    const { browser, result } = await factoryScenario('execution')
+    expect(result).toEqual({
+      sync: 'synchronous webpack factory failure',
+      async: 'asynchronous webpack factory failure',
+      message: 'awaited webpack factory',
+      fallbackCalls: 0,
+    })
+    expect(await browser.eval('globalThis.__factoryLookups')).toEqual([
+      'factoryCatalog/message',
+      'factoryCatalog/reject',
+      'factoryCatalog/async',
+    ])
+    expect(
+      await browser.eval(
+        `performance.getEntriesByType('resource').some(({name}) => new URL(name).pathname === '/factory-fallback/remoteEntry.js')`
+      )
+    ).toBe(false)
+  })
+
+  it('keeps the primary registration after an exposure uses a fallback', async () => {
+    const { result } = await factoryScenario('ordering')
+    expect(result).toEqual({
+      fallback: 'webpack factory fallback',
+      primary: 'hello from the script fallback',
+      collision: 'hello from the script fallback',
+    })
+  })
+
+  it('only uses a same-global fallback when no conflicting container is installed', async () => {
+    const { browser, result } = await factoryScenario('same-global')
+    expect(result).toEqual({
+      available: 'webpack factory fallback',
+      guard: expect.stringContaining(
+        'container global factoryPrimary is already active'
+      ),
+      continues: 'webpack factory fallback',
+    })
+    expect(
+      await browser.eval(
+        `performance.getEntriesByType('resource').map(({name}) => new URL(name).pathname).filter((path) => ['/missing-factory/remoteEntry.js', '/factory-same-global/remoteEntry.js'].includes(path))`
+      )
+    ).toEqual(['/missing-factory/remoteEntry.js'])
+  })
+
+  it('uses the factory hook only for generated imports and preserves recovered exports', async () => {
+    const { browser, result } = await factoryScenario('recovery')
+    expect(result).toEqual({
+      object: 'recovered object',
+      callable: 'recovered callable',
+      ordinary: 'hello from the script fallback',
+      direct: 'hello from the script fallback',
+      empty: expect.stringContaining(
+        'Failed to load federated module factoryCatalog/recovered-empty'
+      ),
+    })
+    expect(await browser.eval('globalThis.__factoryPayloads')).toEqual([
+      { id: 'factoryCatalog/primary-only', module: false, factory: true },
+      { id: 'factoryCatalog/primary-only', module: true, factory: false },
+    ])
   })
 
   it('loads a module exposed by webpack', async () => {
