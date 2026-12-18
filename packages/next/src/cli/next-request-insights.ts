@@ -120,10 +120,10 @@ async function loadSnapshot(
   options: DevServerOptions,
   directory: string | undefined
 ): Promise<RequestInsightsSnapshot> {
-  const devServerUrl = options.url
+  const url = options.url
     ? parseDevServerUrl(options.url)
-    : await discoverDevServerUrl(directory)
-  const endpoint = new URL(REQUEST_INSIGHTS_DEV_ENDPOINT, devServerUrl)
+    : await discoverDevServer(directory)
+  const endpoint = new URL(REQUEST_INSIGHTS_DEV_ENDPOINT, url)
 
   const response = await fetch(endpoint).catch((error) =>
     printAndExit(
@@ -320,16 +320,19 @@ function findRequest(
   return { requestId, ...findRequestInsight(requests, requestId) }
 }
 
-async function discoverDevServerUrl(directory?: string): Promise<URL> {
+async function discoverDevServer(directory?: string) {
   const projectDir = getProjectDir(directory)
   // This command doesn't know which bundler the dev server uses.
-  const { distDir } = await loadDistDirForDevServer(projectDir)
-  const lockfilePath = path.join(projectDir, distDir, 'lock')
+  const { distDir: configDistDir } = await loadDistDirForDevServer(projectDir)
+  const distDir = path.join(projectDir, configDistDir)
+  const lockfilePath = path.join(distDir, 'lock')
   const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS
 
   while (Date.now() < deadline) {
-    const serverUrl = readDevServerUrl(lockfilePath)
-    if (serverUrl) return serverUrl
+    const server = readLiveDevServerInfo(lockfilePath)
+    if (server) {
+      return parseDevServerUrl(server.appUrl)
+    }
 
     await new Promise((resolve) =>
       setTimeout(resolve, DEV_SERVER_DISCOVERY_RETRY_MS)
@@ -341,7 +344,7 @@ async function discoverDevServerUrl(directory?: string): Promise<URL> {
   )
 }
 
-function readDevServerUrl(lockfilePath: string): URL | undefined {
+function readLiveDevServerInfo(lockfilePath: string) {
   const lockfileContent = readLockfileContent(lockfilePath)
   const serverInfo = lockfileContent
     ? parseDevServerInfo(lockfileContent)
@@ -350,7 +353,7 @@ function readDevServerUrl(lockfilePath: string): URL | undefined {
   return serverInfo &&
     typeof serverInfo.appUrl === 'string' &&
     isProcessAlive(serverInfo.pid)
-    ? parseDevServerUrl(serverInfo.appUrl)
+    ? serverInfo
     : undefined
 }
 

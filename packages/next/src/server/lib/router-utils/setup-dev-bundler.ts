@@ -28,6 +28,7 @@ import {
   EVENT_BUILD_FEATURE_USAGE,
   eventCliSession,
 } from '../../../telemetry/events'
+import { eventRequestInsightsUsed } from '../../../telemetry/events/request-insights'
 import { getSortedRoutes } from '../../../shared/lib/router/utils'
 import { sortByPageExts } from '../../../build/sort-by-page-exts'
 import { getConventionFileBaseName } from '../../../build/get-convention-file-base-name'
@@ -1797,7 +1798,12 @@ export async function setupDevBundler(opts: SetupOpts) {
     },
   ])
 
-  return result
+  return {
+    ...result,
+    recordRequestInsightsUsage() {
+      opts.telemetry.record(eventRequestInsightsUsed())
+    },
+  }
 }
 
 export type DevBundler = Awaited<ReturnType<typeof setupDevBundler>>

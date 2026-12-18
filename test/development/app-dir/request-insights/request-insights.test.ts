@@ -1,7 +1,9 @@
-import { nextTestSetup } from 'e2e-utils'
+import { FileRef, nextTestSetup } from 'e2e-utils'
 import { createServer } from 'http'
 import type { AddressInfo } from 'net'
+import { join } from 'path'
 import {
+  findAllTelemetryEvents,
   retry,
   toggleDevToolsIndicatorPopover,
   waitForNoRedbox,
@@ -183,7 +185,7 @@ describe('request insights', () => {
       '--json',
     ])
     expect(json.code).toBe(0)
-    expect(JSON.parse(json.cliOutput)).toHaveProperty('requests')
+    expect(JSON.parse(json.stdout)).toHaveProperty('requests')
   })
 
   it('keeps outer server and app render spans on the same request', async () => {
@@ -2195,5 +2197,101 @@ describe('request insights', () => {
     expect(result.stderr).toContain(
       'expected requests and fetches to be arrays'
     )
+  })
+})
+
+describe('request insights telemetry', () => {
+  const { next } = nextTestSetup({
+    files: { web: new FileRef(__dirname) },
+    startArgs: ['web'],
+    skipStart: true,
+    env: {
+      // Test the fixture's saved preferences, not the runner's opt-out.
+      CI: '1',
+      NEXT_TELEMETRY_DISABLED: '',
+      NEXT_TELEMETRY_DEBUG: '1',
+    },
+  })
+
+  afterEach(() => next.stop())
+
+  async function list(args: string[], cwd?: string) {
+    const result = await next.runCommand(
+      ['experimental-request-insights', 'list', '--json', ...args],
+      { cwd, env: { NEXT_TELEMETRY_SKILL: 'next-performance' } }
+    )
+    expect(result.code).toBe(0)
+    const { requests } = JSON.parse(result.stdout) as {
+      requests: Pick<RequestInsight, 'kind' | 'requestId'>[]
+    }
+    expect(requests).toBeInstanceOf(Array)
+    return {
+      requests,
+      events: findAllTelemetryEvents(
+        result.cliOutput,
+        'NEXT_REQUEST_INSIGHTS_USED'
+      ),
+    }
+  }
+
+  it('returns list and get JSON without recording CLI usage', async () => {
+    await next.start()
+    await next.render('/')
+    const { requests, events } = await list(['web'])
+    expect(events).toEqual([])
+    const requestId = requests.find(
+      (request) => request.kind === 'request'
+    )?.requestId
+    if (!requestId) throw new Error('Expected a retained request in list JSON')
+
+    const get = await next.runCommand(
+      ['experimental-request-insights', 'get', requestId, '--json'],
+      { cwd: join(next.testDir, 'web') }
+    )
+    expect(get.code).toBe(0)
+    expect(JSON.parse(get.stdout).request.requestId).toBe(requestId)
+    expect(
+      findAllTelemetryEvents(get.cliOutput, 'NEXT_REQUEST_INSIGHTS_USED')
+    ).toEqual([])
+  })
+
+  it('does not record CLI usage after opting out in the dev server launch directory', async () => {
+    await next.start()
+    const projectDir = join(next.testDir, 'web')
+    // Wait for diagnostics to work before changing preferences so the server
+    // has already published its discovery lockfile.
+    await list([], projectDir)
+    try {
+      const disable = await next.runCommand(['telemetry', 'disable'])
+      expect(disable.code).toBe(0)
+      expect(await next.readJSON('cache/config.json')).toMatchObject({
+        telemetry: { enabled: false },
+      })
+      const { events } = await list([], projectDir)
+      expect(events).toEqual([])
+    } finally {
+      await next.deleteFile('cache/config.json')
+    }
+  })
+
+  it('returns diagnostics without recording usage for an explicit server URL', async () => {
+    await next.start()
+    expect((await list(['--url', next.url])).events).toEqual([])
+  })
+
+  it('records opening Request Insights in DevTools', async () => {
+    await next.start({
+      env: { NEXT_TELEMETRY_SKILL: 'next-performance' },
+    })
+
+    const browser = await next.browser('/')
+    await toggleDevToolsIndicatorPopover(browser)
+    await browser.elementByCss('[data-request-insights]').click()
+
+    await retry(async () => {
+      expect(
+        findAllTelemetryEvents(next.cliOutput, 'NEXT_REQUEST_INSIGHTS_USED')
+      ).toContainEqual({ source: 'web-ui' })
+    })
   })
 })
