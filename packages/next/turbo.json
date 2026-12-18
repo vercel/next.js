@@ -60,7 +60,7 @@
       "outputs": []
     },
     "typescript": {
-      "dependsOn": ["^build"],
+      "dependsOn": ["build:code", "^build"],
       "tags": ["ci", "ci:cpus:16"]
     }
   }

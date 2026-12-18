@@ -33,8 +33,10 @@
     "//#typescript": {
       "dependsOn": [
         "next#build:code",
+        "@next/eslint-plugin-next#build",
         "@next/mcp#build",
         "@next/third-parties#build",
+        "eslint-config-next#build",
         "next#type-inputs",
         "@next/mcp#type-inputs",
         "@next/third-parties#type-inputs"
@@ -99,7 +101,13 @@
       "tags": ["ci", "ci:cpus:4"]
     },
     "//#check-pr-stack-ci-gate": {
-      "inputs": [".github/actions/pr-stack-ci-gate/**"],
+      "inputs": [
+        ".github/actions/pr-stack-ci-gate/**",
+        ".github/workflows/build_and_test.yml",
+        ".github/workflows/pr_stack_optimizer.yml",
+        "package.json",
+        "turbo.json"
+      ],
       "tags": ["ci", "ci:cpus:4"]
     }
   },
