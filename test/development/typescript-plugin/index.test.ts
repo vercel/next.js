@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import ts from 'typescript'
 import type { PluginLanguageService, QuickInfoTestAdapter } from './test-utils'
-import { getQuickInfoTestAdapter } from './test-utils'
+import { getQuickInfoTestAdapter, NEXT_TS_ERRORS } from './test-utils'
 
 const nativeDocumentation = 'Native quick info documentation.'
 const quickInfoFile = join(__dirname, 'app/quick-info/page.tsx')
@@ -58,6 +58,33 @@ describe('typescript-plugin', () => {
     expect(capturedLogs).toContain(
       '[next] Initialized Next.js TypeScript plugin'
     )
+  })
+
+  it.each([
+    ['route handler', 'app/api/route.ts'],
+    ['page', 'app/revalidate/page.tsx'],
+    ['layout', 'app/revalidate/layout.tsx'],
+  ])('rejects invalid revalidate exports in %s files', (_, file) => {
+    const diagnostics = languageService
+      .getSemanticDiagnostics(join(__dirname, file))
+      .map(({ code, messageText }) => ({ code, messageText }))
+
+    expect(diagnostics).toEqual([
+      {
+        code: NEXT_TS_ERRORS.INVALID_OPTION_VALUE,
+        messageText:
+          '""asdf"" is not a valid value for the "revalidate" option.',
+      },
+    ])
+  })
+
+  it('accepts valid route handler config and HTTP method variable exports', () => {
+    const file = join(__dirname, 'app/api/valid/route.ts')
+    const diagnostics = languageService
+      .getSemanticDiagnostics(file)
+      .map(({ code, messageText }) => ({ code, messageText }))
+
+    expect(diagnostics).toEqual([])
   })
 
   it('forwards all quick info arguments and preserves native fields for valid config values', () => {

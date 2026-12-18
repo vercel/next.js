@@ -20,7 +20,7 @@ export function init(opts: {
   ts = opts.ts
   info = opts.info
   appDirRegExp = new RegExp(
-    '^' + (projectDir + '(/src)?/app').replace(/[\\/]/g, '[\\/]')
+    '^' + (projectDir + '(/src)?/app').replace(/[\\/]/g, '[\\\\/]')
   )
 
   log('Initialized Next.js TypeScript plugin: ' + projectDir)
@@ -105,6 +105,12 @@ export const isAppEntryFile = (filePath: string) => {
   return (
     appDirRegExp.test(filePath) &&
     /^(page|layout)\.(mjs|js|jsx|ts|tsx)$/.test(path.basename(filePath))
+  )
+}
+export const isRouteHandlerFile = (filePath: string) => {
+  return (
+    appDirRegExp.test(filePath) &&
+    /^route\.(mjs|js|jsx|ts|tsx)$/.test(path.basename(filePath))
   )
 }
 export const isPageFile = (filePath: string) => {
