@@ -12,6 +12,7 @@ import { used as callback } from 'lib/callback.js'
 import { used as staticBlockCallback } from 'lib/static-block-callback.js'
 import { used as getter } from 'lib/getter.js'
 import { used as coercion } from 'lib/coercion.js'
+import { used as coercionOperator } from 'lib/coercion-operator.js'
 import { used as calledAtTopLevel } from 'lib/called-at-top-level.js'
 import { hasModuleFactory } from '../../../__helpers__/module-factories.js'
 
@@ -34,6 +35,7 @@ const modules = {
   'static-block-callback': staticBlockCallback,
   getter,
   coercion,
+  'coercion-operator': coercionOperator,
   // A function declared with `const`, called by another top level statement.
   'called-at-top-level': calledAtTopLevel,
 }

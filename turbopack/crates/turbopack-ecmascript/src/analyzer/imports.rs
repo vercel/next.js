@@ -390,70 +390,88 @@ impl ProgramDeclUsage {
 }
 
 /// Whether evaluating `expr` can't call any function, including the functions created by `expr`
-/// itself. That excludes calls, but also e.g. property reads (getters) and operators that convert
-/// a value to a primitive (`valueOf`, `toString`).
+/// itself. That excludes calls, but also implicit calls: getters (property reads), iterators
+/// (spreads) and conversions to a primitive (`valueOf`, `toString`, `Symbol.toPrimitive`).
+///
+/// This is stricter than the module side effect analysis ([crate::analyzer::side_effects]), which
+/// treats property reads, all operators and `/*#__PURE__*/` calls as side effect free. Any call
+/// can run code that reads an import, and reading a removed import throws.
 ///
 /// This decides whether a top level declaration (`const x = <expr>`) gets its own scope in
-/// [ProgramDeclUsage]: references inside the functions of an inert expression are attributed to
+/// [ProgramDeclUsage]: references inside the functions of a call-free expression are attributed to
 /// the declaration, because those functions can only run after the declared binding is read.
 /// Function bodies aren't evaluated with the expression, so they can contain anything.
-fn is_inert_expr(expr: &Expr) -> bool {
+fn is_call_free_expr(expr: &Expr) -> bool {
     match expr {
         Expr::Lit(_) | Expr::Ident(_) | Expr::This(_) | Expr::Arrow(_) | Expr::Fn(_) => true,
-        Expr::Paren(ParenExpr { expr, .. }) => is_inert_expr(expr),
+        Expr::Paren(ParenExpr { expr, .. }) => is_call_free_expr(expr),
+        // Substitutions are converted to strings, which can call `toString`. (A tagged template
+        // is an `Expr::TaggedTpl`, a call.)
         Expr::Tpl(Tpl { exprs, .. }) => exprs.is_empty(),
+        // A spread element calls the value's iterator.
         Expr::Array(ArrayLit { elems, .. }) => elems
             .iter()
             .flatten()
-            .all(|elem| elem.spread.is_none() && is_inert_expr(&elem.expr)),
+            .all(|elem| elem.spread.is_none() && is_call_free_expr(&elem.expr)),
         Expr::Object(ObjectLit { props, .. }) => props.iter().all(|prop| match prop {
+            // A spread reads every property of the value, which calls its getters.
             PropOrSpread::Spread(_) => false,
             PropOrSpread::Prop(prop) => match &**prop {
                 Prop::Shorthand(_) => true,
                 Prop::KeyValue(KeyValueProp { key, value }) => {
-                    is_inert_prop_name(key) && is_inert_expr(value)
+                    is_call_free_prop_name(key) && is_call_free_expr(value)
                 }
                 Prop::Getter(GetterProp { key, .. })
                 | Prop::Setter(SetterProp { key, .. })
-                | Prop::Method(MethodProp { key, .. }) => is_inert_prop_name(key),
+                | Prop::Method(MethodProp { key, .. }) => is_call_free_prop_name(key),
+                // `{ a = 1 }` is only valid as a destructuring pattern, never in an expression.
                 Prop::Assign(_) => false,
             },
         }),
-        Expr::Class(ClassExpr { class, .. }) => is_inert_class(class),
+        Expr::Class(ClassExpr { class, .. }) => is_call_free_class(class),
         Expr::Unary(UnaryExpr {
             op: UnaryOp::Bang | UnaryOp::TypeOf | UnaryOp::Void,
             arg,
             ..
-        }) => is_inert_expr(arg),
-        Expr::Seq(SeqExpr { exprs, .. }) => exprs.iter().all(|expr| is_inert_expr(expr)),
+        }) => is_call_free_expr(arg),
+        Expr::Seq(SeqExpr { exprs, .. }) => exprs.iter().all(|expr| is_call_free_expr(expr)),
         Expr::Cond(CondExpr {
             test, cons, alt, ..
-        }) => is_inert_expr(test) && is_inert_expr(cons) && is_inert_expr(alt),
+        }) => is_call_free_expr(test) && is_call_free_expr(cons) && is_call_free_expr(alt),
+        // These operators don't convert their operands. Arithmetic, comparison and loose equality
+        // convert objects to primitives (`valueOf`, `toString`, `Symbol.toPrimitive`), `instanceof`
+        // calls `Symbol.hasInstance`, and `in` can call a proxy trap.
         Expr::Bin(BinExpr {
-            op: BinaryOp::LogicalAnd | BinaryOp::LogicalOr | BinaryOp::NullishCoalescing,
+            op:
+                BinaryOp::LogicalAnd
+                | BinaryOp::LogicalOr
+                | BinaryOp::NullishCoalescing
+                | BinaryOp::EqEqEq
+                | BinaryOp::NotEqEq,
             left,
             right,
             ..
-        }) => is_inert_expr(left) && is_inert_expr(right),
+        }) => is_call_free_expr(left) && is_call_free_expr(right),
         _ => false,
     }
 }
 
 /// Whether evaluating a property key can't call any function. A computed key is converted to a
-/// property key (`toString`), so only literals are allowed.
-fn is_inert_prop_name(key: &PropName) -> bool {
+/// property key, which calls `toString` (or `Symbol.toPrimitive`) if the value is an object. A
+/// call-free expression like an identifier can still be an object, so only literals are allowed.
+fn is_call_free_prop_name(key: &PropName) -> bool {
     match key {
         PropName::Ident(_) | PropName::Str(_) | PropName::Num(_) | PropName::BigInt(_) => true,
         PropName::Computed(ComputedPropName { expr, .. }) => matches!(&**expr, Expr::Lit(_)),
     }
 }
 
-/// Whether defining `class` can't call any function, see [is_inert_expr]. Defining a class
+/// Whether defining `class` can't call any function, see [is_call_free_expr]. Defining a class
 /// evaluates its superclass, decorators, computed keys and static members. Methods, the
 /// constructor and instance fields only run when they are called or the class is instantiated.
-fn is_inert_class(class: &Class) -> bool {
-    fn is_inert_value(is_static: bool, value: &Option<Box<Expr>>) -> bool {
-        !is_static || value.as_deref().is_none_or(is_inert_expr)
+fn is_call_free_class(class: &Class) -> bool {
+    fn is_call_free_value(is_static: bool, value: &Option<Box<Expr>>) -> bool {
+        !is_static || value.as_deref().is_none_or(is_call_free_expr)
     }
     fn has_param_decorators<'a>(mut params: impl Iterator<Item = &'a [Decorator]>) -> bool {
         params.any(|decorators| !decorators.is_empty())
@@ -468,14 +486,14 @@ fn is_inert_class(class: &Class) -> bool {
             .is_none_or(|super_class| matches!(unparen(super_class), Expr::Ident(_)))
         && class.body.iter().all(|member| match member {
             ClassMember::Constructor(Constructor { key, params, .. }) => {
-                is_inert_prop_name(key)
+                is_call_free_prop_name(key)
                     && !has_param_decorators(params.iter().map(|param| match param {
                         ParamOrTsParamProp::Param(param) => &param.decorators[..],
                         ParamOrTsParamProp::TsParamProp(param) => &param.decorators[..],
                     }))
             }
             ClassMember::Method(ClassMethod { key, function, .. }) => {
-                is_inert_prop_name(key)
+                is_call_free_prop_name(key)
                     && function.decorators.is_empty()
                     && !has_param_decorators(
                         function.params.iter().map(|param| &param.decorators[..]),
@@ -493,13 +511,13 @@ fn is_inert_class(class: &Class) -> bool {
                 is_static,
                 decorators,
                 ..
-            }) => decorators.is_empty() && is_inert_prop_name(key) && is_inert_value(*is_static, value),
+            }) => decorators.is_empty() && is_call_free_prop_name(key) && is_call_free_value(*is_static, value),
             ClassMember::PrivateProp(PrivateProp {
                 value,
                 is_static,
                 decorators,
                 ..
-            }) => decorators.is_empty() && is_inert_value(*is_static, value),
+            }) => decorators.is_empty() && is_call_free_value(*is_static, value),
             ClassMember::AutoAccessor(AutoAccessor {
                 key,
                 value,
@@ -510,9 +528,9 @@ fn is_inert_class(class: &Class) -> bool {
                 decorators.is_empty()
                     && match key {
                         Key::Private(_) => true,
-                        Key::Public(key) => is_inert_prop_name(key),
+                        Key::Public(key) => is_call_free_prop_name(key),
                     }
-                    && is_inert_value(*is_static, value)
+                    && is_call_free_value(*is_static, value)
             }
             // A static block is evaluated with the class.
             ClassMember::StaticBlock(StaticBlock { body, .. }) => body.stmts.is_empty(),
@@ -1802,7 +1820,7 @@ impl Visit for Analyzer<'_> {
         }
         let is_decl = match &n.decl {
             DefaultDecl::Fn(_) => true,
-            DefaultDecl::Class(c) => is_inert_class(&c.class),
+            DefaultDecl::Class(c) => is_call_free_class(&c.class),
             DefaultDecl::TsInterfaceDecl(_) => false,
         };
         if is_decl && self.state.is_module_eval() {
@@ -1845,7 +1863,7 @@ impl Visit for Analyzer<'_> {
         self.merge_this_usage(default_id.clone(), || {
             value_this_usage(&n.expr, unresolved_mark)
         });
-        if self.state.is_module_eval() && is_inert_expr(&n.expr) {
+        if self.state.is_module_eval() && is_call_free_expr(&n.expr) {
             self.enter_top_level_decl(default_id, |this| n.visit_children_with(this));
         } else {
             n.visit_children_with(self);
@@ -2066,7 +2084,7 @@ impl Visit for Analyzer<'_> {
         let id = node.to_id();
         // A reference inside a function of a top level declaration is only evaluated when that
         // function is called, which requires reading the declared binding. Any other reference is
-        // evaluated with the module. See `is_inert_expr` for why the functions of a declaration
+        // evaluated with the module. See `is_call_free_expr` for why the functions of a declaration
         // can't be called while the declaration is evaluated.
         let top_level = self.state.cur_top_level_decl_name().as_ref();
         let deferred_top_level = top_level.filter(|_| self.state.is_in_fn());
@@ -2122,7 +2140,7 @@ impl Visit for Analyzer<'_> {
     }
 
     fn visit_class_decl(&mut self, node: &ClassDecl) {
-        if self.state.is_module_eval() && is_inert_class(&node.class) {
+        if self.state.is_module_eval() && is_call_free_class(&node.class) {
             self.enter_top_level_decl(node.ident.to_id(), |this| {
                 node.visit_children_with(this);
             });
@@ -2138,7 +2156,7 @@ impl Visit for Analyzer<'_> {
             if self.state.is_module_eval()
                 && let Pat::Ident(binding) = &decl.name
                 && let Some(init) = &decl.init
-                && is_inert_expr(init)
+                && is_call_free_expr(init)
             {
                 self.enter_top_level_decl(binding.to_id(), |this| decl.visit_with(this));
             } else {
