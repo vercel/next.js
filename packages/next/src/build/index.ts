@@ -5292,6 +5292,8 @@ export default async function build(
       await nextBuildSpan.traceChild('print-tree-view').traceAsyncFn(() =>
         printTreeView(pageKeys, pageInfos, {
           pagesDir,
+          mappedAppPages,
+          debugOutput,
           useStaticPages404,
           pageExtensions: config.pageExtensions,
           buildManifest,

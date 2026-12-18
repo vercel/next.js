@@ -15,7 +15,6 @@ describe('production - app dir - build output', () => {
   it('should only log app routes', async () => {
     expect(output).toContain('Route (app)')
     expect(output).not.toContain('Route (pages)')
-    expect(output).not.toContain('/favicon.ico')
   })
 
   it('should always log version first then the rest jobs', async () => {
@@ -39,6 +38,29 @@ describe('production - app dir - build output', () => {
 
     const $ = await next.render$('/uncaught-error')
     expect($('#sentinel').text()).toEqual('at buildtime')
+  })
+
+  it('should list static app icon files only with --debug', async () => {
+    await next.stop()
+    const { exitCode, cliOutput } = await next.build({ args: ['--debug'] })
+    expect(exitCode).toBe(0)
+    const debugOutput = stripAnsi(cliOutput)
+
+    for (const iconRow of [
+      /^[┌├└] \S \/favicon\.ico(?:\s|$)/m,
+      /^[┌├└] \S \/icon\.png(?:\s|$)/m,
+      /^[┌├└] \S \/apple-icon\.png(?:\s|$)/m,
+      /^[┌├└] \S \/brand\/icon1-\w+\.png(?:\s|$)/m,
+    ]) {
+      expect(output).not.toMatch(iconRow)
+      expect(debugOutput).toMatch(iconRow)
+    }
+
+    for (const table of [output, debugOutput]) {
+      expect(table).toMatch(/^[┌├└] \S \/generated\/icon(?:\s|$)/m)
+      expect(table).toMatch(/^[┌├└] \S \/custom\/icon\.png(?:\s|$)/m)
+      expect(table).not.toContain('/_global-error')
+    }
   })
 
   it('should fail the build if you use a dynamic API outside of a render context - cookies', async () => {
