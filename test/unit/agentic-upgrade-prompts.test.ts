@@ -1756,7 +1756,11 @@ describe('agentic upgrade prompts', () => {
       null
     )
 
-    expect(prepareUpgrade).toHaveBeenCalledWith('/workspace/app', 'security')
+    expect(prepareUpgrade).toHaveBeenCalledWith(
+      '/workspace/app',
+      'security',
+      expect.any(Object)
+    )
     const [guidePath, guide] = jest.mocked(writeFile).mock.calls[0]
     expect(String(guidePath).replace(/\\+/g, '/')).toBe(
       '/tmp/next-upgrade-test/upgrade/different-major.md'
@@ -1832,7 +1836,11 @@ describe('agentic upgrade prompts', () => {
       '/workspace/app',
       { rawConfig: true }
     )
-    expect(prepareUpgrade).toHaveBeenCalledWith('/workspace/app', 'security')
+    expect(prepareUpgrade).toHaveBeenCalledWith(
+      '/workspace/app',
+      'security',
+      expect.any(Object)
+    )
   })
 
   it.each(['security', 'latest', 'experimental-future'] as const)(
@@ -1852,7 +1860,9 @@ describe('agentic upgrade prompts', () => {
         null
       )
 
-      expect(prepareUpgrade).toHaveBeenCalledWith('/workspace/app', policy)
+      expect(prepareUpgrade).toHaveBeenCalledWith('/workspace/app', policy, {
+        experimental: { agentUpgrade: policy },
+      })
       expect(Log.bootstrap).toHaveBeenCalledWith(
         expect.stringContaining(
           `Set \`experimental.agentUpgrade\` to "${policy}"`
@@ -1881,7 +1891,11 @@ describe('agentic upgrade prompts', () => {
     )
 
     expect(loadConfig).toHaveBeenCalledTimes(1)
-    expect(prepareUpgrade).toHaveBeenCalledWith('/workspace/app', 'latest')
+    expect(prepareUpgrade).toHaveBeenCalledWith(
+      '/workspace/app',
+      'latest',
+      expect.any(Object)
+    )
     expect(readFile).toHaveBeenCalledTimes(0)
     expect(writeFile).toHaveBeenCalledTimes(0)
     expect(
@@ -2026,7 +2040,11 @@ describe('agentic upgrade prompts', () => {
         null
       )
 
-      expect(prepareUpgrade).toHaveBeenCalledWith('/workspace/app', policy)
+      expect(prepareUpgrade).toHaveBeenCalledWith(
+        '/workspace/app',
+        policy,
+        expect.any(Object)
+      )
       const prompt = normalizedBootstrapCalls().flat().join('\n')
       expect(prompt).toContain(
         'from Next.js 17.2.0-canary.4 to 17.2.0-canary.9'
@@ -2065,6 +2083,72 @@ describe('agentic upgrade prompts', () => {
     expect(prompt).toContain('from Next.js 17.2.0-rc.1 to 17.2.0')
     expect(prompt).toContain('newer stable Next.js release')
     expect(prompt).toContain('https://registry.npmjs.org/next/latest')
+  })
+
+  it('hands off a portable Pages migration before Cache Components, even at the target version', async () => {
+    const pagesRouter = {
+      pages: [{ route: '/recital', file: 'pages/recital.tsx' }],
+      appPages: [],
+      appHandlers: [],
+      api: [],
+      special: [],
+      cacheComponents: false,
+      distDir: '.next',
+      i18n: null,
+    }
+    jest.mocked(prepareUpgrade).mockResolvedValue({
+      status: 'ready',
+      installedVersion: '16.5.0',
+      targetVersion: '16.5.0',
+      references: [],
+      pagesRouter,
+      futureDefaults: [
+        {
+          name: 'Cache Components',
+          availableSince: '16.3.0',
+          isAdopted: () => false,
+          isApplicable: () => true,
+          adoptionDoc: [
+            'docs/app/guides/migrating-to-cache-components.md',
+            'skills/next-cache-components-adoption/SKILL.md',
+          ],
+          optimizationDoc: ['skills/next-cache-components-optimizer/SKILL.md'],
+        },
+      ],
+    })
+    // A failed remote skill download must not remove the local workflow.
+    crossSpawn.mockImplementation(() => {
+      throw new Error('offline')
+    })
+    await spawnNextUpgrade(
+      '/workspace/app',
+      { revision: 'latest', verbose: false, agent: 'experimental-future' },
+      null
+    )
+    expectBundledDocsSnapshot()
+    expect(normalizedCopiedSources()).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('/lib/upgrade/pages-router.md'),
+        expect.stringContaining('/lib/upgrade/check-pages-router.js'),
+      ])
+    )
+    const files = Object.fromEntries(
+      normalizedFileWriteCalls().map(([file, data]) => [
+        String(file),
+        String(data),
+      ])
+    )
+    expect(
+      JSON.parse(files['/tmp/next-upgrade-test/upgrade/routes.json'])
+    ).toEqual(pagesRouter)
+    expect(
+      JSON.parse(files['/tmp/next-upgrade-test/upgrade/progress.json'])
+    ).toEqual({ '/recital': { outcome: 'pending', evidence: '' } })
+    const prompt = normalizedBootstrapCalls().flat().join(' ')
+    expect(prompt).toMatch(
+      /pages-router\.md[\s\S]*check-pages-router\.cjs[\s\S]*migrating-to-cache-components\.md/
+    )
+    expect(prompt).not.toContain('/recital')
   })
 
   it('adds the Future Defaults guide after a same-major update', async () => {

@@ -7,10 +7,13 @@ export type UpgradeDocument = `docs/${string}.md` | `skills/${string}/SKILL.md`
 type FutureDefault = {
   name: string
   availableSince: string
-  isAdopted(config: Pick<NextConfigComplete, 'cacheComponents'>): boolean
+  isAdopted(
+    config: Pick<NextConfigComplete, 'cacheComponents'>,
+    migratePages: boolean
+  ): boolean
   adoptionDoc: readonly UpgradeDocument[]
   optimizationDoc: readonly UpgradeDocument[]
-  isApplicable(directory: string): boolean
+  isApplicable(directory: string, migratePages: boolean): boolean
 }
 
 export const futureDefaults = [
@@ -19,14 +22,16 @@ export const futureDefaults = [
   {
     name: 'Cache Components',
     availableSince: '16.3.0',
-    isAdopted: (config) => config.cacheComponents === true,
+    // An enabled flag says nothing about the remaining Pages Router UI.
+    isAdopted: (config, migratePages) =>
+      config.cacheComponents === true && !migratePages,
     adoptionDoc: [
       'docs/app/guides/migrating-to-cache-components.md',
       'skills/next-cache-components-adoption/SKILL.md',
     ],
     optimizationDoc: ['skills/next-cache-components-optimizer/SKILL.md'],
-    // TODO: Support Pages -> App migration before offering adoption to Pages-only apps.
-    isApplicable: (directory) => findDir(directory, 'app') !== null,
+    isApplicable: (directory, migratePages) =>
+      migratePages || findDir(directory, 'app') !== null,
   },
 ] as const satisfies readonly FutureDefault[]
 
@@ -35,7 +40,8 @@ export type FutureDefaultEntry = (typeof futureDefaults)[number]
 export function getPendingFutureDefaults(
   directory: string,
   config: Pick<NextConfigComplete, 'cacheComponents'>,
-  version: string
+  version: string,
+  migratePages = false
 ) {
   if (
     !semver.valid(version) ||
@@ -46,7 +52,7 @@ export function getPendingFutureDefaults(
   return futureDefaults.filter(
     (entry) =>
       semver.gte(version, entry.availableSince) &&
-      !entry.isAdopted(config) &&
-      entry.isApplicable(directory)
+      !entry.isAdopted(config, migratePages) &&
+      entry.isApplicable(directory, migratePages)
   )
 }
