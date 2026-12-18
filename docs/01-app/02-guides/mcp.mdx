@@ -65,20 +65,18 @@ With the compilation tools, agents can check whether code compiles from the runn
 
 ### Development log file
 
-While the MCP endpoint is enabled (the default), the development server writes browser console logs and server output to a log file. By default, the file is `.next/dev/logs/next-development.log`. No file is written when `experimental.mcpServer` is set to `false`.
+While the MCP endpoint is enabled (the default), the development server writes browser console logs and server output to `.next/dev/logs/next-development.log`. No file is written when `experimental.mcpServer` is set to `false`.
 
 The file uses the JSON Lines format: each line is a JSON object with these fields:
 
-- **`timestamp`**: Time elapsed since the development server process started, formatted as `HH:MM:SS.mmm`.
+- **`timestamp`**: When the entry was logged, as an ISO 8601 timestamp in UTC.
 - **`source`**: Either `"Server"` or `"Browser"`.
 - **`level`**: The log level, for example `"LOG"`, `"WARN"`, or `"ERROR"`.
 - **`message`**: The logged message.
 
 ```txt filename=".next/dev/logs/next-development.log"
-{"timestamp":"00:00:07.628","source":"Browser","level":"WARN","message":"Missing prop: title"}
+{"timestamp":"2026-12-18T14:06:35.822Z","source":"Browser","level":"WARN","message":"Missing prop: title"}
 ```
-
-> **Good to know**: `timestamp` is not a wall-clock time. It has no date or time zone, and the hours value keeps counting past `24`. In the example above, `00:00:07.628` means the entry was logged about 7.6 seconds after the server process started. Use it to order entries and measure the time between them; on its own, it can't tell you the date or time an entry was logged.
 
 ## Development workflow
 
