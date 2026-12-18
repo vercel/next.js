@@ -26,6 +26,7 @@ import { defaultConfig } from '../server/config-shared'
 import { interopDefault } from '../lib/interop-default'
 import type { FormattedErrorsOutput } from '../server/mcp/tools/utils/format-errors'
 import { parseBundlerArgs } from '../lib/bundler'
+import { getSortedRoutes } from '../shared/lib/router/utils/sorted-routes'
 import { printAndExit } from '../server/lib/utils'
 import { bold, green, red, yellow } from '../lib/picocolors'
 
@@ -715,11 +716,12 @@ async function checkRoutes(
   const buildErrors = (errors.buildErrors ?? []).map((e) => e.message)
   const configErrors = errors.configErrors ?? []
   // A path given for a dynamic route covers the route's pattern.
+  const covered = new Set(
+    routes.map((asked) => routeServing(pathnameOf(asked), appRoutes))
+  )
   const notChecked = appRoutes.filter(
     (route) =>
-      !routes.some(
-        (asked) => pathnameOf(asked) === route || matchesPattern(route, asked)
-      ) &&
+      !covered.has(route) &&
       // A path that a rewrite or the proxy sent to this route checked it.
       !results.some((r) => r.servedBy === route)
   )
@@ -767,6 +769,27 @@ async function checkRoutes(
 /** `/dashboard/?tab=1` and `/dashboard` are the same page. */
 const pathnameOf = (asked: string) =>
   asked.split(/[?#]/)[0].replace(/(?<=.)\/$/, '')
+
+/** Dynamic routes in the order the router tries them. */
+function byPrecedence(routes: string[]): string[] {
+  try {
+    return getSortedRoutes(routes)
+  } catch {
+    // Routes that conflict are an error of the app, reported elsewhere.
+    return routes
+  }
+}
+
+/**
+ * The route of the app that serves a path: the route itself, or the first
+ * dynamic route that matches it in the order the router tries them.
+ */
+function routeServing(pathname: string, appRoutes: string[]) {
+  if (appRoutes.includes(pathname)) return pathname
+  return byPrecedence(appRoutes.filter((route) => route.includes('['))).find(
+    (route) => matchesPattern(route, pathname)
+  )
+}
 
 function matchesPattern(pattern: string, pathname: string): boolean {
   if (!pattern.includes('[')) return false
@@ -1074,17 +1097,17 @@ function readStaticPaths(file: string, routes: string[]): Map<string, string> {
       dynamicRoutes: Record<string, { routeRegex: string }>
     } = JSON.parse(readFileSync(file, 'utf8'))
     const paths = Object.keys(manifest.routes).filter((p) => !p.includes('['))
-    const specific = Object.entries(manifest.dynamicRoutes)
-      .filter(([route]) => !route.includes('[...'))
-      .map(([, entry]) => new RegExp(entry.routeRegex))
+    // A path is a sample of the route that serves it: of two routes that
+    // match, such as `/[...slug]` and `/docs/[...path]`, the one the router
+    // picks.
+    const matchers = byPrecedence(Object.keys(manifest.dynamicRoutes)).map(
+      (route) =>
+        [route, new RegExp(manifest.dynamicRoutes[route].routeRegex)] as const
+    )
     for (const route of routes) {
-      const entry = manifest.dynamicRoutes[route]
-      if (!entry) continue
-      const matcher = new RegExp(entry.routeRegex)
+      if (!manifest.dynamicRoutes[route]) continue
       const pathname = paths.find(
-        (p) =>
-          matcher.test(p) &&
-          (!route.includes('[...') || !specific.some((re) => re.test(p)))
+        (p) => matchers.find(([, matcher]) => matcher.test(p))?.[0] === route
       )
       if (pathname) found.set(route, pathname)
     }
@@ -1203,6 +1226,9 @@ async function projectConfig(projectDir: string): Promise<ProjectConfig> {
 }
 
 const PATHS_PREFIX = '__next_check_paths__'
+// Loading a config takes well under a second. Past this, the paths of the
+// config this process loaded are used.
+const PATHS_TIMEOUT_MS = 10_000
 
 /**
  * The `distDir` and `basePath` of the project's config as a new process
@@ -1211,19 +1237,24 @@ const PATHS_PREFIX = '__next_check_paths__'
 function pathsInNewProcess(
   projectDir: string
 ): Promise<{ distDir: string; basePath: string } | undefined> {
+  // A config can leave a timer or a watcher running: the helper exits once
+  // its line is written, and is not waited for longer than the timeout.
   const script =
     `require(${JSON.stringify(require.resolve('../server/config'))}).default(` +
     `${JSON.stringify(PHASE_DEVELOPMENT_SERVER)}, ${JSON.stringify(projectDir)}, { silent: true })` +
-    `.then((c) => console.log(${JSON.stringify(PATHS_PREFIX)} + JSON.stringify({ distDir: c.distDir, basePath: c.basePath || '' })), () => process.exit(1))`
+    `.then((c) => process.stdout.write(${JSON.stringify(PATHS_PREFIX)} + JSON.stringify({ distDir: c.distDir, basePath: c.basePath || '' }) + '\\n', () => process.exit(0)), () => process.exit(1))`
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ['-e', script], {
       cwd: projectDir,
       stdio: ['ignore', 'pipe', 'ignore'],
     })
     let out = ''
-    child.stdout.on('data', (chunk) => (out += chunk))
-    child.on('error', () => resolve(undefined))
-    child.on('close', () => {
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      child.kill()
       // The config file can print lines of its own.
       const line = out.split('\n').find((l) => l.startsWith(PATHS_PREFIX))
       try {
@@ -1231,7 +1262,21 @@ function pathsInNewProcess(
       } catch {
         resolve(undefined)
       }
+    }
+    const timer = setTimeout(finish, PATHS_TIMEOUT_MS)
+    child.stdout.on('data', (chunk) => {
+      out += chunk
+      // The line is complete: nothing more is needed from the helper.
+      if (
+        out
+          .split('\n')
+          .slice(0, -1)
+          .some((l) => l.startsWith(PATHS_PREFIX))
+      )
+        finish()
     })
+    child.on('error', finish)
+    child.on('close', finish)
   })
 }
 
@@ -1534,9 +1579,8 @@ function printResult(
       `What a route's prefetch contains: instant() from @next/playwright. ${INSTANT_DOC}`
     )
   }
-  // Nothing about building: measured, a clean result that names the build
-  // is followed by more builds between edits, even when it says to wait.
-  // When to build is in the agent rules and in the no-path message.
+  // Nothing about building, so that a clean result is not read as a cue to
+  // build. When to build is in the agent rules and in the no-path message.
   console.log('\nNot covered:')
   for (const item of left) {
     console.log(`  - ${item}`)
