@@ -71,7 +71,7 @@ use turbopack_core::{
     module_graph::{
         GraphEntries, ModuleGraph, SingleModuleGraph, VisitedModules,
         binding_usage_info::compute_binding_usage_info,
-        chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
+        chunk_group_info::{ChunkGroupEntry, ChunkGroupId, ChunkGroupKey, EntryHeuristics},
     },
     output::{OutputAsset, OutputAssets, OutputAssetsWithReferenced},
     reference::all_assets_from_entries,
@@ -3655,13 +3655,14 @@ impl AppEndpoint {
             // That shared group is available as well.
             if let Some(&page) = client_references.await?.server_component_entries.last() {
                 let page_group = ChunkGroupKey::Shared(ResolvedVc::upcast(page));
+                let page_group_id = ChunkGroupId::new(page_group.clone()).await?;
                 let page_is_shared_group = module_graphs
                     .full
                     .chunk_group_info()
                     .get_chunk_groups_for_module(Vc::upcast(*page))
                     .await?
                     .iter()
-                    .any(|group| group.kind.key().as_ref() == Some(&page_group));
+                    .any(|group| group.id == page_group_id);
                 if page_is_shared_group {
                     rsc_entry_availability_info = rsc_entry_availability_info
                         .with_chunk_group(module_graphs.full, page_group)
@@ -4162,22 +4163,22 @@ impl AppEndpoint {
                     let derived_group = if !has_server_utils {
                         None
                     } else {
-                        let entry_index = chunk_group_info
-                            .get_index_of(entry_chunk_group.clone())
-                            .await?;
+                        let entry_id = ChunkGroupId::new(entry_chunk_group.clone()).await?;
                         let merged = chunk_group_info
                             .get_shared_merged_chunk_group(
-                                entry_index,
+                                entry_id,
                                 NEXT_SERVER_UTILITY_MERGE_TAG.clone(),
                             )
                             .await?;
-                        merged.as_ref().and_then(|group| group.kind.key())
+                        match &*merged {
+                            Some(group) => Some(ChunkGroupKey::clone(&*group.id.key().await?)),
+                            None => bail!(
+                                "could not find a graph-derived shared merged group for the \
+                                 server utilities of {}",
+                                entry_id.debug_str().await?
+                            ),
+                        }
                     };
-
-                    ensure!(
-                        !has_server_utils || derived_group.is_some(),
-                        "could not find a graph-derived shared merged group for server utilities"
-                    );
 
                     let mut combined_chunk_group = ChunkGroupResult::empty_resolved();
                     if let Some(group) = derived_group {
