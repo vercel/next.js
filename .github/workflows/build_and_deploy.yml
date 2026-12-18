@@ -36,7 +36,7 @@ env:
   # Without this environment variable, rust-lld will fail because some dependencies defaults to newer version of macOS by default.
   #
   # See https://doc.rust-lang.org/rustc/platform-support/apple-darwin.html#os-version for more details
-  MACOSX_DEPLOYMENT_TARGET: 11.0
+  MACOSX_DEPLOYMENT_TARGET: '11.0'
   # Run GitHub Actions JS with Node.js 24 to avoid deprecation warnings
   # (needed until actions/checkout, actions/setup-node, etc. all default to node24)
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -489,7 +489,15 @@ jobs:
           # matches our deployment target, not the SDK version used to build it.
           if [[ "$NATIVE_LTO" == 'true' ]]; then
             MIN_OS=$(otool -l packages/next-swc/native/next-swc.*.node | awk '$1 == "minos" { print $2; exit }')
-            if [[ "${MIN_OS}" != "${MACOSX_DEPLOYMENT_TARGET}" ]]; then
+            # The environment and otool can spell the same version as 11 or 11.0.
+            normalize_macos_version() {
+              local version="$1"
+              while [[ "$version" == *.0 ]]; do
+                version="${version%.0}"
+              done
+              printf '%s' "$version"
+            }
+            if [[ -z "$MIN_OS" || "$(normalize_macos_version "$MIN_OS")" != "$(normalize_macos_version "$MACOSX_DEPLOYMENT_TARGET")" ]]; then
               echo "Expected macOS ${MACOSX_DEPLOYMENT_TARGET}, found ${MIN_OS:-unknown}" >&2
               exit 1
             fi
