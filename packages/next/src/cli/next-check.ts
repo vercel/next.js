@@ -151,10 +151,6 @@ const INSTANT_DOC = `${DOCS}/guides/testing/playwright`
 // What works in development and what needs a build.
 const BUILD_DOC = `${DOCS}/api-reference/cli/next#development-or-a-production-build`
 
-// What works on next dev and what only a build shows. The same list, with
-// the reason for each line, is in the CLI docs under next check.
-const BUILD_REMINDER = `While developing, stay on next dev: next check for errors and how a route renders, a browser for interactions and layout, instant() for navigations with Cache Components. Run next build once at the end, after the last change, for what only a build shows: the project-wide type check, every route prerendered, and production-only behavior such as link prefetching (next start). A build after each change or check is not needed. See ${BUILD_DOC}`
-
 /**
  * `next check route [paths...]`: requests the given paths from the dev server,
  * loads each in a headless browser and reports what was recorded for each.
@@ -162,7 +158,7 @@ const BUILD_REMINDER = `While developing, stay on next dev: next check for error
  * of the check. A clean result ends with what it did not cover: the app's
  * other routes, and layout and interactions, which are tested on the dev
  * server. It does not mention building, so it is not read as a cue to build:
- * the one final build is asked for where no route is given and in AGENTS.md.
+ * the one final build is asked for in AGENTS.md.
  * Requesting every route from a dev server compiles them one by one, so there
  * is no way to ask for all of them: a path is always given, and the build is
  * what covers every route.
@@ -174,7 +170,7 @@ export async function nextCheck(
 ): Promise<void> {
   if (routes.length === 0) {
     return printAndExit(
-      `Pass the routes your change can affect, in one command, such as next check route /dashboard /settings. ${BUILD_REMINDER}`,
+      `Pass the paths your change affects, such as next check route /dashboard /settings. What a check covers and what needs a production build: ${BUILD_DOC}`,
       // 2 is a mistake in the command, 1 is errors found in the application.
       2
     )
@@ -1580,7 +1576,7 @@ function printResult(
     )
   }
   // Nothing about building, so that a clean result is not read as a cue to
-  // build. When to build is in the agent rules and in the no-path message.
+  // build. When to build is in the agent rules.
   console.log('\nNot covered:')
   for (const item of left) {
     console.log(`  - ${item}`)

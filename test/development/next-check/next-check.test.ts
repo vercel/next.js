@@ -82,19 +82,14 @@ describe('next check', () => {
     expect(result.cliOutput).not.toContain('Not covered:')
   })
 
-  it('without a route, says what to pass and when a production build is useful', async () => {
+  it('without a route, says what to pass in one line', async () => {
     const result = await next.runCommand(['check', 'route'])
 
     expect(result.code).toBe(2)
+    // One sentence and the docs page with what works in development and what
+    // needs a build.
     expect(result.cliOutput).toContain(
-      'Pass the routes your change can affect, in one command'
-    )
-    expect(result.cliOutput).toContain(
-      'Run next build once at the end, after the last change'
-    )
-    // The docs page with what works in development and what needs a build.
-    expect(result.cliOutput).toContain(
-      'See https://nextjs.org/docs/app/api-reference/cli/next#development-or-a-production-build'
+      'Pass the paths your change affects, such as next check route /dashboard /settings. What a check covers and what needs a production build: https://nextjs.org/docs/app/api-reference/cli/next#development-or-a-production-build'
     )
   })
 
@@ -138,7 +133,7 @@ describe('next check', () => {
       "- What a route's prefetch contains: instant() from @next/playwright. https://nextjs.org/docs/app/guides/testing/playwright"
     )
     // A clean result is not a cue to build: when to build is in the agent
-    // rules and in the message printed when no path is given.
+    // rules.
     expect(result.stdout).not.toContain('next build')
     // agent-browser is named for the case it is for.
     expect(result.cliOutput).toContain(
