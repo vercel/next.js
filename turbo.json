@@ -108,6 +108,59 @@
         "turbo.json"
       ],
       "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#check-precompiled": {
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-unit:node20": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/mcp#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-unit:node22": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/mcp#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-unit:node24": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/mcp#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+    },
+    "//#ci:test-next-config-ts-native-ts:node22": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/mcp#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-next-config-ts-native-ts:node24": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/mcp#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     }
   },
   "ui": "tui"

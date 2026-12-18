@@ -107,7 +107,12 @@
     "with-rspack": "cross-env NEXT_RSPACK=1 NEXT_TEST_USE_RSPACK=1",
     "with-turbo": "cross-env IS_TURBOPACK_TEST=1",
     "with-webpack": "cross-env IS_WEBPACK_TEST=1",
-    "with-experimental": "cross-env __NEXT_CACHE_COMPONENTS=true"
+    "with-experimental": "cross-env __NEXT_CACHE_COMPONENTS=true",
+    "ci:test-unit:node20": "bash scripts/vercel-ci/run-test.sh unit 20",
+    "ci:test-unit:node22": "bash scripts/vercel-ci/run-test.sh unit 22",
+    "ci:test-unit:node24": "bash scripts/vercel-ci/run-test.sh unit 24",
+    "ci:test-next-config-ts-native-ts:node22": "bash scripts/vercel-ci/run-test.sh next-config-ts-native-ts 22",
+    "ci:test-next-config-ts-native-ts:node24": "bash scripts/vercel-ci/run-test.sh next-config-ts-native-ts 24"
   },
   "peerDependencies": {
     "@next/mcp": "workspace:*",
