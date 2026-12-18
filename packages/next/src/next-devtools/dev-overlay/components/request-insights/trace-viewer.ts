@@ -3,7 +3,6 @@ import type {
   RequestInsightFetch,
   RequestInsightSpan,
 } from '../../../shared/request-insights'
-import type { StackFrame } from '../../../shared/stack-frame'
 import { getFetchUrlPresentation } from './fetch-label'
 
 export type TraceItem = {
@@ -17,8 +16,6 @@ export type TraceItem = {
     incompleteReason?: string
     renderId?: string
     environment: string
-    source?: StackFrame
-    componentPath?: string
   }
   category: RequestInsightSpan['category']
   label: string
@@ -294,12 +291,7 @@ function getSpanTraceItem(
   index: number
 ): UnnestedTraceItem {
   const type = span.attributes?.['next.span_type']
-  const owner = span.attributes?.['next.rsc.owner']
-  const label =
-    getSpanLabel(span) +
-    (type === REACT_AWAIT_SPAN_TYPE && typeof owner === 'string' && owner
-      ? ` · ${owner}`
-      : '')
+  const label = getSpanLabel(span)
   let reactTiming: string | undefined
   let reactTimingKind: NonNullable<TraceItem['reactTiming']>['kind'] | undefined
   if (type === REACT_COMPONENT_SPAN_TYPE) {
@@ -314,41 +306,13 @@ function getSpanTraceItem(
   }
   const environment = span.attributes?.['next.rsc.environment']
   const renderId = span.attributes?.['next.rsc.render_id']
-  const componentPath = span.attributes?.['next.rsc.component_path']
   const outcome = span.attributes?.['next.rsc.outcome']
   const incompleteReason = span.attributes?.['next.rsc.incomplete_reason']
-  const file = span.attributes?.['next.rsc.source.file']
-  const line1 = span.attributes?.['next.rsc.source.line']
-  const column1 = span.attributes?.['next.rsc.source.column']
-  const methodName = span.attributes?.['next.rsc.source.name']
-  let source: StackFrame | undefined
-  if (
-    typeof file === 'string' &&
-    file.length > 0 &&
-    file.length <= 2048 &&
-    typeof line1 === 'number' &&
-    Number.isSafeInteger(line1) &&
-    line1 > 0 &&
-    typeof column1 === 'number' &&
-    Number.isSafeInteger(column1) &&
-    column1 > 0
-  ) {
-    source = {
-      file,
-      line1,
-      column1,
-      methodName: typeof methodName === 'string' ? methodName : '',
-      arguments: [],
-    }
-  }
 
   let reactTimingDetails: TraceItem['reactTiming']
   let fullLabel: string | undefined
   if (reactTiming && reactTimingKind) {
     reactTimingDetails = {
-      source,
-      componentPath:
-        typeof componentPath === 'string' ? componentPath : undefined,
       kind: reactTimingKind,
       incompleteReason:
         typeof incompleteReason === 'string' ? incompleteReason : undefined,
