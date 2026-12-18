@@ -2,7 +2,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use bincode::{Decode, Encode};
 pub use next_custom_transforms::transforms::workflows::{
-    WorkflowModuleManifest, parse_workflow_manifest,
+    WorkflowModuleManifest, may_contain_workflow_syntax, parse_workflow_manifest,
 };
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, Vc};
@@ -11,10 +11,11 @@ use turbopack::module_options::{EcmascriptOptionsContext, ModuleOptionsContext};
 use turbopack_browser::{BrowserChunkingContext, CurrentChunkMethod};
 use turbopack_core::{
     asset::AssetContent,
-    chunk::{AssetSuffix, ChunkingContext},
+    chunk::{AssetSuffix, ChunkingContext, UnusedReferences, chunk_id_strategy::ModuleIdStrategy},
     compile_time_info::CompileTimeInfo,
     environment::{EdgeWorkerEnvironment, Environment, ExecutionEnvironment, NodeJsVersion},
     issue::{Issue, IssueSeverity, IssueStage, StyledString},
+    module_graph::binding_usage_info::BindingUsageInfo,
     reference_type::ReferenceType,
     resolve::{
         ResolveResult, ResolveResultOption,
@@ -469,10 +470,14 @@ pub struct WorkflowVmChunkingContextOptions {
     pub output_root_to_root_path: RcStr,
     pub environment: Vc<Environment>,
     pub minify: Vc<bool>,
-    pub emitted_source_map_type: Vc<OptionSourceMapType>,
+    pub eapi/or_source_map_type: Vc<OptionSourceMapType>,
     pub source_map_generation_options: Vc<SourceMapGenerationOptions>,
     pub no_mangling: Vc<bool>,
     pub hash_salt: ResolvedVc<RcStr>,
+    pub module_merging: bool,
+    pub module_id_strategy: Option<ResolvedVc<ModuleIdStrategy>>,
+    pub export_usage: Option<ResolvedVc<BindingUsageInfo>>,
+    pub unused_references: Option<ResolvedVc<UnusedReferences>>,
 }
 
 #[turbo_tasks::function]
@@ -485,16 +490,20 @@ pub async fn get_workflow_vm_chunking_context(
         output_root_to_root_path,
         environment,
         minify,
-        emitted_source_map_type,
+        eapi/or_source_map_type,
         source_map_generation_options,
         no_mangling,
         hash_salt,
+        module_merging,
+        module_id_strategy,
+        export_usage,
+        unused_references,
     } = options;
 
     // Always use `RuntimeType::Production` so the workflow VM bundle has no HMR client
     // machinery and evaluates synchronously as a single self-contained script inside
     // Node `vm.runInContext` / QuickJS.
-    let builder = BrowserChunkingContext::builder(
+    let mut builder = BrowserChunkingContext::builder(
         root_path,
         output_root.clone(),
         output_root_to_root_path,
@@ -507,11 +516,20 @@ pub async fn get_workflow_vm_chunking_context(
     .current_chunk_method(CurrentChunkMethod::StringLiteral)
     .asset_suffix(AssetSuffix::None.resolved_cell())
     .emit_options(minify_emit_options(minify, no_mangling, false).await?)
-    .emitted_source_map_type(*emitted_source_map_type.await?)
+    .emit/or_source_map_type(*emit/or_source_map_type.await?)
     .source_map_generation_options(*source_map_generation_options.await?)
     .hash_salt(hash_salt)
-    .single_chunk()
-    .await?;
+    .module_merging(module_merging)
+    .export_usage(export_usage);
+
+    if let Some(module_id_strategy) = module_id_strategy {
+        builder = builder.module_id_strategy(module_id_strategy);
+    }
+    if let Some(unused_references) = unused_references {
+        builder = builder.unused_references(unused_references);
+    }
+
+    let builder = builder.single_chunk().await?;
 
     Ok(Vc::upcast(builder.build()))
 }

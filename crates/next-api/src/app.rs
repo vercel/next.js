@@ -111,10 +111,10 @@ use crate::{
     service_worker::service_worker_output_assets,
     sri_manifest::get_sri_manifest_asset,
     workflows::{
-        build_workflow_bundle, create_workflow_flow_route_source,
+        build_workflow_vm_bundle, create_workflow_flow_route_source,
         create_workflow_vm_bundle_asset, create_workflow_webhook_route_source,
-        create_workflows_manifest_asset, workflow_flow_app_page, workflow_flow_pathname,
-        workflow_webhook_app_page, workflow_webhook_pathname,
+        create_workflows_manifest_asset, discover_workflows, workflow_flow_app_page,
+        workflow_flow_pathname, workflow_webhook_app_page, workflow_webhook_pathname,
     },
 };
 
@@ -3273,8 +3273,13 @@ impl AppEndpoint {
     ) -> Result<Vc<AppEntry>> {
         let project = self.app_project.project();
         let route_module_context = self.app_project.route_module_context();
-        let bundle = build_workflow_bundle(project, route_module_context, base_graph);
-        let source = create_workflow_flow_route_source(project, bundle);
+        let discovery = discover_workflows(project, route_module_context, base_graph);
+        let vm_bundle = if project.next_mode().await?.is_production() {
+            Some(build_workflow_vm_bundle(project, discovery))
+        } else {
+            None
+        };
+        let source = create_workflow_flow_route_source(project, discovery, vm_bundle);
         Ok(get_app_route_entry(
             route_module_context,
             self.app_project.edge_route_module_context(),
@@ -4037,14 +4042,15 @@ impl AppEndpoint {
                 let workflow_vm_asset = if matches!(this.ty, AppEndpointType::WorkflowFlow) {
                     let route_module_context = this.app_project.route_module_context();
                     let base_graph = project.workflow_discovery_base_graph();
-                    let bundle = build_workflow_bundle(project, route_module_context, base_graph);
+                    let discovery = discover_workflows(project, route_module_context, base_graph);
+                    let vm_bundle = build_workflow_vm_bundle(project, discovery);
                     let workflows_manifest =
-                        create_workflows_manifest_asset(node_root.clone(), bundle)
+                        create_workflows_manifest_asset(node_root.clone(), discovery)
                             .to_resolved()
                             .await?;
                     server_assets.insert(ResolvedVc::upcast(workflows_manifest));
                     let vm_bundle_asset =
-                        create_workflow_vm_bundle_asset(node_root.clone(), bundle)
+                        create_workflow_vm_bundle_asset(node_root.clone(), vm_bundle)
                             .to_resolved()
                             .await?;
                     server_assets.insert(ResolvedVc::upcast(vm_bundle_asset));

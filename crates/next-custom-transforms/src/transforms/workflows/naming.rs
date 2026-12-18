@@ -1,5 +1,15 @@
 use std::fmt::Display;
 
+/// Sanitize a string for use as part of a JavaScript identifier.
+pub fn sanitize_ident_part(name: &str) -> String {
+    name.chars()
+        .map(|ch| match ch {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '$' => ch,
+            _ => '_',
+        })
+        .collect()
+}
+
 /// Format a name using a module specifier and identifier.
 ///
 /// The module_path should be either:

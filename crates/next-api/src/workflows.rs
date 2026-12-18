@@ -7,15 +7,17 @@ use next_core::{
     next_app::{AppPage, PageSegment, PageType},
     next_workflows::{
         NodeJsModuleInWorkflowIssue, WORKFLOW_USER_BUILTIN_PREFIX, WorkflowModuleManifest,
-        parse_workflow_manifest,
+        may_contain_workflow_syntax, parse_workflow_manifest,
     },
 };
 use rustc_hash::FxHashSet;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{FxIndexMap, NonLocalValue, ResolvedVc, TryJoinIterExt, Vc};
 use turbo_tasks_env::ProcessEnv;
-use turbo_tasks_fs::{File, FileContent, FileSystemPath, rope::RopeBuilder};
-use turbopack::ModuleAssetContext;
+use turbo_tasks_fs::{
+    DirectoryContent, DirectoryEntry, File, FileContent, FileSystemPath, rope::RopeBuilder,
+};
+use turbopack::{ModuleAssetContext, global_module_ids::get_global_module_id_strategy};
 use turbopack_core::{
     asset::{Asset, AssetContent},
     chunk::{ChunkingContext, EntryChunkGroupResult, availability_info::AvailabilityInfo},
@@ -26,7 +28,7 @@ use turbopack_core::{
     module::Module,
     module_graph::{
         GraphEntries, ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
-        binding_usage_info::compute_binding_usage_info,
+        binding_usage_info::{BindingUsageInfo, compute_binding_usage_info},
         chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
     },
     output::OutputAssets,
@@ -90,6 +92,213 @@ pub fn workflow_webhook_pathname(route_prefix: &str) -> RcStr {
     }
 }
 
+const DEV_VM_BUNDLE_REL_PATH: &str = "server/chunks/workflow-vm.js";
+
+// -----------------------------------------------------------------------------
+// Fast Dev Project Source Scanner (avoids SWC-parsing all routes/pages in dev)
+// -----------------------------------------------------------------------------
+
+fn is_ignored_scan_dir(name: &str) -> bool {
+    matches!(
+        name,
+        "node_modules"
+            | ".next"
+            | ".git"
+            | ".vercel"
+            | ".turbo"
+            | ".swc"
+            | "public"
+            | "dist"
+            | "build"
+            | "out"
+            | "coverage"
+            | "__tests__"
+    )
+}
+
+fn is_workflow_scannable_file(name: &str) -> bool {
+    if name.starts_with("next.config.")
+        || name.ends_with(".d.ts")
+        || name.ends_with(".d.mts")
+        || name.ends_with(".d.cts")
+        || name.contains(".test.")
+        || name.contains(".spec.")
+    {
+        return false;
+    }
+    name.ends_with(".ts")
+        || name.ends_with(".tsx")
+        || name.ends_with(".js")
+        || name.ends_with(".jsx")
+        || name.ends_with(".mjs")
+        || name.ends_with(".cjs")
+        || name.ends_with(".mts")
+        || name.ends_with(".cts")
+}
+
+/// Returns true if a module specifier could refer to a third-party `node_modules` package that
+/// might define workflows/steps/serde classes (ignoring relative paths, Next/React/Workflow core
+/// packages, Node/Bun built-ins, and common tsconfig alias prefixes).
+fn is_potential_external_workflow_package(spec: &str) -> bool {
+    if spec.is_empty()
+        || spec.starts_with('.')
+        || spec.starts_with('/')
+        || spec.starts_with("@/")
+        || spec.starts_with("~/")
+        || spec.starts_with('#')
+        || spec.starts_with("node:")
+        || spec.starts_with("bun:")
+        || spec == "bun"
+    {
+        return false;
+    }
+    let is_known_non_user_pkg = |prefix: &str| {
+        spec == prefix
+            || spec
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    !(is_known_non_user_pkg("next")
+        || is_known_non_user_pkg("react")
+        || is_known_non_user_pkg("react-dom")
+        || is_known_non_user_pkg("workflow")
+        || is_known_non_user_pkg("@workflow/core")
+        || is_known_non_user_pkg("@workflow/serde")
+        || is_known_non_user_pkg("server-only")
+        || is_known_non_user_pkg("client-only"))
+}
+
+fn source_has_external_package_import(source: &str) -> bool {
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        // Fast check for ESM `import ... from 'pkg'`, `export ... from 'pkg'`, side-effect
+        // `import 'pkg'`, or CJS `require('pkg')`.
+        if !(trimmed.starts_with("import")
+            || trimmed.starts_with("export")
+            || trimmed.contains("require("))
+        {
+            continue;
+        }
+        for needle in ["from '", "from \"", "import '", "import \"", "require('", "require(\""] {
+            if let Some(pos) = trimmed.find(needle) {
+                let quote = needle.as_bytes()[needle.len() - 1] as char;
+                let rest = &trimmed[pos + needle.len()..];
+                if let Some(end) = rest.find(quote)
+                    && is_potential_external_workflow_package(&rest[..end])
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[turbo_tasks::function]
+async fn file_has_workflow_syntax(path: FileSystemPath) -> Result<Vc<bool>> {
+    let FileContent::Content(file) = &*path.read().await? else {
+        return Ok(Vc::cell(false));
+    };
+    let Ok(text) = file.content().to_str() else {
+        return Ok(Vc::cell(false));
+    };
+    Ok(Vc::cell(may_contain_workflow_syntax(&text)))
+}
+
+#[turbo_tasks::function]
+async fn route_needs_dev_discovery_seed(path: FileSystemPath) -> Result<Vc<bool>> {
+    let FileContent::Content(file) = &*path.read().await? else {
+        return Ok(Vc::cell(false));
+    };
+    let Ok(text) = file.content().to_str() else {
+        return Ok(Vc::cell(false));
+    };
+    Ok(Vc::cell(
+        may_contain_workflow_syntax(&text) || source_has_external_package_import(&text),
+    ))
+}
+
+#[turbo_tasks::value(transparent)]
+struct ScannedFilePaths(Vec<FileSystemPath>);
+
+#[turbo_tasks::function]
+async fn scan_dir_workflow_files(dir: FileSystemPath) -> Result<Vc<ScannedFilePaths>> {
+    let DirectoryContent::Entries(entries) = &*dir.read_dir().await? else {
+        return Ok(Vc::cell(Vec::new()));
+    };
+
+    let mut subdirs = Vec::new();
+    let mut candidate_files = Vec::new();
+    for (name, entry) in entries {
+        match entry {
+            DirectoryEntry::Directory(sub_path) if !is_ignored_scan_dir(name.as_str()) => {
+                subdirs.push(sub_path.clone());
+            }
+            DirectoryEntry::File(file_path) if is_workflow_scannable_file(name.as_str()) => {
+                candidate_files.push(file_path.clone());
+            }
+            _ => {}
+        }
+    }
+
+    let (subdir_results, file_flags) = tokio::try_join!(
+        subdirs
+            .into_iter()
+            .map(scan_dir_workflow_files)
+            .try_join(),
+        candidate_files
+            .iter()
+            .cloned()
+            .map(file_has_workflow_syntax)
+            .try_join(),
+    )?;
+
+    let mut out = Vec::new();
+    for (path, matches) in candidate_files.into_iter().zip(file_flags) {
+        if *matches {
+            out.push(path);
+        }
+    }
+    for sub in subdir_results {
+        out.extend(sub.iter().cloned());
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(Vc::cell(out))
+}
+
+/// Fast dev-only seed discovery: scans user JS/TS files via `turbo_tasks_fs` for workflow syntax
+/// (`"use workflow"`, `"use step"`, `@workflow/serde`) and only includes route/page entrypoints
+/// that import third-party `node_modules` packages, avoiding SWC-parsing all routes/pages/React
+/// on cold dev startup.
+pub(crate) async fn scan_dev_workflow_seed_files(
+    project_path: FileSystemPath,
+    route_candidate_paths: Vec<FileSystemPath>,
+) -> Result<Vec<FileSystemPath>> {
+    let (scanned_user_files, route_flags) = tokio::try_join!(
+        async { scan_dir_workflow_files(project_path).await },
+        route_candidate_paths
+            .iter()
+            .cloned()
+            .map(route_needs_dev_discovery_seed)
+            .try_join(),
+    )?;
+
+    let mut seeds: FxHashSet<FileSystemPath> = scanned_user_files.iter().cloned().collect();
+    for (path, needs_seed) in route_candidate_paths.into_iter().zip(route_flags) {
+        if *needs_seed {
+            seeds.insert(path);
+        }
+    }
+
+    let mut sorted: Vec<FileSystemPath> = seeds.into_iter().collect();
+    sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(sorted)
+}
+
+// -----------------------------------------------------------------------------
+// Manifest Inspection
+// -----------------------------------------------------------------------------
+
 #[derive(Clone, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
 struct ParsedWorkflowModule {
     path: FileSystemPath,
@@ -103,7 +312,7 @@ struct ParsedWorkflowModule {
 struct OptionParsedWorkflowModule(Option<ParsedWorkflowModule>);
 
 /// Inspects a single transformed module's cached AST for the `/**__internal_workflows{...}*/`
-/// metadata emitted by the native Rust workflow transform.
+/// metadata emit/or by the native Rust workflow transform.
 #[turbo_tasks::function]
 async fn parse_module_workflow_manifest(
     module: ResolvedVc<Box<dyn Module>>,
@@ -183,14 +392,34 @@ async fn collect_manifests_from_graph(
         .collect())
 }
 
+// -----------------------------------------------------------------------------
+// Discovery & Workflow VM Graph / Bundle Tasks
+// -----------------------------------------------------------------------------
+
+/// Stable output of Step/Workflow discovery. Because it does NOT contain the compiled VM code,
+/// body-only edits to `"use workflow"` or `"use step"` functions hit `turbo-tasks` early cutoff
+/// and never invalidate `flow/route.mjs` or `workflows-manifest.json`.
 #[turbo_tasks::value]
 #[derive(Debug, Clone)]
-pub struct WorkflowBundleResult {
+pub struct WorkflowDiscoveryResult {
+    pub workflow_files: Vec<FileSystemPath>,
     pub step_files: Vec<FileSystemPath>,
     pub serde_files: Vec<FileSystemPath>,
     pub manifest_json: RcStr,
+}
+
+#[turbo_tasks::value]
+#[derive(Debug, Clone)]
+pub struct WorkflowVmBundleResult {
     pub vm_code: RcStr,
     pub vm_bundle_rel_path: RcStr,
+}
+
+#[turbo_tasks::value]
+struct WorkflowVmGraphResult {
+    entry_module: ResolvedVc<Box<dyn Module>>,
+    vm_graph: ResolvedVc<ModuleGraph>,
+    binding_usage: Option<ResolvedVc<BindingUsageInfo>>,
 }
 
 async fn resolve_optional_module(
@@ -210,44 +439,75 @@ async fn resolve_optional_module(
     result.first_module().await
 }
 
+/// Memoized Workflow VM module graph builder shared between `discover_workflows` (fixpoint)
+/// and `build_workflow_vm_bundle` (chunk emission) so the converged VM graph is only built once.
+#[turbo_tasks::function]
 async fn build_vm_entry_and_graph(
-    project_path: &FileSystemPath,
-    vm_asset_context: Vc<Box<dyn AssetContext>>,
-    init_module: ResolvedVc<Box<dyn Module>>,
-    vm_paths: &[FileSystemPath],
+    project_path: FileSystemPath,
+    vm_asset_context: ResolvedVc<Box<dyn AssetContext>>,
+    vm_paths: Vec<FileSystemPath>,
     is_production: bool,
-) -> Result<(ResolvedVc<Box<dyn Module>>, Vc<ModuleGraph>)> {
+) -> Result<Vc<WorkflowVmGraphResult>> {
+    // Virtual init module imported FIRST so `globalThis.__private_workflows` exists before any
+    // workflow module evaluates its top-level `globalThis.__private_workflows.set(...)` call.
+    let init_path = project_path.join(".next-internal/workflow/vm-init.mjs")?;
+    let init_source = VirtualSource::new_with_ident(
+        AssetIdent::from_path(init_path)
+            .with_modifier(rcstr!("workflow vm init"))
+            .into_vc(),
+        AssetContent::file(
+            FileContent::Content(File::from("globalThis.__private_workflows = new Map();\n"))
+                .cell(),
+        ),
+    );
+    let init_module = vm_asset_context
+        .process(Vc::upcast(init_source), ReferenceType::Undefined)
+        .module()
+        .to_resolved()
+        .await?;
+
     let mut import_map: FxIndexMap<RcStr, ResolvedVc<Box<dyn Module>>> = FxIndexMap::default();
     import_map.insert(rcstr!("WF_INIT"), init_module);
 
-    let vm_modules: Vec<ResolvedVc<Box<dyn Module>>> = vm_paths
+    let vm_modules: Vec<(bool, ResolvedVc<Box<dyn Module>>)> = vm_paths
         .iter()
         .map(|path| {
+            let is_nm = path.path.starts_with("node_modules/")
+                || path.path.contains("/node_modules/");
             let path = path.clone();
             async move {
-                vm_asset_context
+                let module = vm_asset_context
                     .process(Vc::upcast(FileSource::new(path)), ReferenceType::Undefined)
                     .module()
                     .to_resolved()
-                    .await
+                    .await?;
+                Ok((is_nm, module))
             }
         })
         .try_join()
         .await?;
 
     let mut entry_code = RopeBuilder::from("import \"WF_INIT\";\n");
-    let mut namespaces: Vec<String> = Vec::with_capacity(vm_modules.len());
+    let mut nm_namespaces: Vec<String> = Vec::new();
 
-    for (idx, module) in vm_modules.into_iter().enumerate() {
+    for (idx, (is_nm, module)) in vm_modules.into_iter().enumerate() {
         let key: RcStr = format!("WF_MOD_{idx}").into();
-        let ns = format!("__wf_{idx}");
         import_map.insert(key.clone(), module);
-        writeln!(entry_code, "import * as {ns} from \"{key}\";")?;
-        namespaces.push(ns);
+        if is_nm {
+            // Keep namespace reference for `node_modules` modules so `"sideEffects": false`
+            // cannot drop a third-party `@workflow/serde` class or workflow registration.
+            let ns = format!("__wf_{idx}");
+            writeln!(entry_code, "import * as {ns} from \"{key}\";")?;
+            nm_namespaces.push(ns);
+        } else {
+            // Side-effect import preserves top-level workflow/class registrations while letting
+            // Turbopack's binding-usage tree-shaker strip unused helper exports from user files.
+            writeln!(entry_code, "import \"{key}\";")?;
+        }
     }
 
-    if !namespaces.is_empty() {
-        writeln!(entry_code, "void [{}];", namespaces.join(", "))?;
+    if !nm_namespaces.is_empty() {
+        writeln!(entry_code, "void [{}];", nm_namespaces.join(", "))?;
     }
 
     let entry_path = project_path.join(".next-internal/workflow/vm-entry.mjs")?;
@@ -272,25 +532,55 @@ async fn build_vm_entry_and_graph(
             heuristics: EntryHeuristics::default(),
         },
         ModuleGraphOptions {
-            include_ident_strings: false,
+            include_ident_strings: is_production,
             include_side_effects: is_production,
-            include_mergeable: false,
+            include_mergeable: is_production,
             include_traced: false,
-            include_binding_usage: false,
+            include_binding_usage: is_production,
             force_activated: false,
         },
     );
-    let vm_graph = ModuleGraph::from_graphs(vec![single_graph], None).connect();
-    Ok((entry_module, vm_graph))
+
+    if is_production {
+        let base_vm_graph = ModuleGraph::from_graphs(vec![single_graph], None);
+        let binding_usage_op = compute_binding_usage_info(
+            base_vm_graph,
+            /* remove_unused_imports */ true,
+            /* drop_unused_module_data */ false,
+        );
+        let pruned_vm_graph = ModuleGraph::from_graphs(vec![single_graph], Some(binding_usage_op))
+            .connect()
+            .to_resolved()
+            .await?;
+        let binding_usage = binding_usage_op.connect().to_resolved().await?;
+        Ok(WorkflowVmGraphResult {
+            entry_module,
+            vm_graph: pruned_vm_graph,
+            binding_usage: Some(binding_usage),
+        }
+        .cell())
+    } else {
+        let vm_graph = ModuleGraph::from_graphs(vec![single_graph], None)
+            .connect()
+            .to_resolved()
+            .await?;
+        Ok(WorkflowVmGraphResult {
+            entry_module,
+            vm_graph,
+            binding_usage: None,
+        }
+        .cell())
+    }
 }
 
 async fn emit_surviving_user_builtin_issues(
     entry_module: ResolvedVc<Box<dyn Module>>,
-    vm_graph: Vc<ModuleGraph>,
+    vm_graph: ResolvedVc<ModuleGraph>,
+    already_pruned: bool,
     project_path: &FileSystemPath,
 ) -> Result<()> {
     // Fast path: check whether ANY user-builtin stub exists in `vm_graph` before paying
-    // for binding-usage tree-shaking analysis.
+    // for binding-usage tree-shaking analysis (in dev where `already_pruned == false`).
     let mut has_user_builtins = false;
     for layer in vm_graph.iter_graphs().await?.iter() {
         let layer = layer.connect();
@@ -314,32 +604,35 @@ async fn emit_surviving_user_builtin_issues(
         return Ok(());
     }
 
-    // Re-check reachability with binding-usage tree-shaking enabled so a shared user module
-    // whose unused sibling export imports a Node.js built-in does not trigger a false positive.
-    let usage_single_graph = SingleModuleGraph::new_with_entry(
-        ChunkGroupEntry::Entry {
-            modules: vec![entry_module],
-            heuristics: EntryHeuristics::default(),
-        },
-        ModuleGraphOptions {
-            include_ident_strings: false,
-            include_side_effects: true,
-            include_mergeable: false,
-            include_traced: false,
-            include_binding_usage: true,
-            force_activated: false,
-        },
-    );
-    let base_usage_graph = ModuleGraph::from_graphs(vec![usage_single_graph], None);
-    let binding_usage = compute_binding_usage_info(
-        base_usage_graph,
-        /* remove_unused_imports */ true,
-        /* drop_unused_module_data */ false,
-    );
-    let pruned_graph =
-        ModuleGraph::from_graphs(vec![usage_single_graph], Some(binding_usage)).connect();
-    let pruned_ref = pruned_graph.await?;
+    let pruned_graph = if already_pruned {
+        *vm_graph
+    } else {
+        // Dev mode built `vm_graph` without binding-usage for speed; re-check with tree-shaking
+        // only when a user-builtin stub is actually present.
+        let usage_single_graph = SingleModuleGraph::new_with_entry(
+            ChunkGroupEntry::Entry {
+                modules: vec![entry_module],
+                heuristics: EntryHeuristics::default(),
+            },
+            ModuleGraphOptions {
+                include_ident_strings: false,
+                include_side_effects: true,
+                include_mergeable: false,
+                include_traced: false,
+                include_binding_usage: true,
+                force_activated: false,
+            },
+        );
+        let base_usage_graph = ModuleGraph::from_graphs(vec![usage_single_graph], None);
+        let binding_usage = compute_binding_usage_info(
+            base_usage_graph,
+            /* remove_unused_imports */ true,
+            /* drop_unused_module_data */ false,
+        );
+        ModuleGraph::from_graphs(vec![usage_single_graph], Some(binding_usage)).connect()
+    };
 
+    let pruned_ref = pruned_graph.await?;
     let mut surviving_modules = Vec::new();
     pruned_ref.traverse_edges_dfs(
         std::iter::once(entry_module),
@@ -353,7 +646,7 @@ async fn emit_surviving_user_builtin_issues(
         /* include_unused_references */ false,
     )?;
 
-    let mut emitted: FxHashSet<(String, String)> = FxHashSet::default();
+    let mut emit/or: FxHashSet<(String, String)> = FxHashSet::default();
     let root = project_path.root().owned().await?;
 
     for module in surviving_modules {
@@ -385,7 +678,7 @@ async fn emit_surviving_user_builtin_issues(
         ) else {
             continue;
         };
-        if emitted.insert((importer.to_string(), specifier.to_string())) {
+        if emit/or.insert((importer.to_string(), specifier.to_string())) {
             let importer_path = root.join(importer).unwrap_or_else(|_| project_path.clone());
             NodeJsModuleInWorkflowIssue {
                 file_path: importer_path,
@@ -399,21 +692,17 @@ async fn emit_surviving_user_builtin_issues(
 }
 
 /// Discovers all workflow, step, and custom serialization modules across the application using
-/// Turbopack's native `ModuleGraph` fixpoint, then emits the single-chunk Workflow VM bundle
-/// directly from the converged VM graph (avoiding any duplicate VM graph build).
+/// Turbopack's native `ModuleGraph` fixpoint.
 #[turbo_tasks::function]
-pub async fn build_workflow_bundle(
+pub async fn discover_workflows(
     project: ResolvedVc<Project>,
     route_module_context: ResolvedVc<ModuleAssetContext>,
     base_graph: Vc<ModuleGraph>,
-) -> Result<Vc<WorkflowBundleResult>> {
+) -> Result<Vc<WorkflowDiscoveryResult>> {
     let project_path = project.project_path().owned().await?;
-    let node_root = project.node_root().owned().await?;
-    let vm_asset_context = project.workflow_vm_asset_context();
-    let vm_chunking_context = project.workflow_vm_chunking_context();
+    let vm_asset_context = project.workflow_vm_asset_context().to_resolved().await?;
     let route_asset_context: Vc<Box<dyn AssetContext>> = Vc::upcast(*route_module_context);
     let is_production = project.next_mode().await?.is_production();
-    let should_trace = *project.should_trace().await?;
 
     let discovery_graph_options = ModuleGraphOptions {
         include_ident_strings: false,
@@ -503,29 +792,10 @@ pub async fn build_workflow_bundle(
         )?;
     }
 
-    // Virtual init module imported FIRST so `globalThis.__private_workflows` exists before any
-    // workflow module evaluates its top-level `globalThis.__private_workflows.set(...)` call.
-    let init_path = project_path.join(".next-internal/workflow/vm-init.mjs")?;
-    let init_source = VirtualSource::new_with_ident(
-        AssetIdent::from_path(init_path)
-            .with_modifier(rcstr!("workflow vm init"))
-            .into_vc(),
-        AssetContent::file(
-            FileContent::Content(File::from("globalThis.__private_workflows = new Map();\n"))
-                .cell(),
-        ),
-    );
-    let init_module = vm_asset_context
-        .process(Vc::upcast(init_source), ReferenceType::Undefined)
-        .module()
-        .to_resolved()
-        .await?;
-
     // 2. Fixpoint across Workflow VM mode and Step mode (typically converges in 1–2 hops).
-    //    We retain the latest `(vm_entry_module, vm_graph)` built for `workflow_files ∪ serde_files`
-    //    so that once the fixpoint stabilizes, we chunk that exact graph without rebuilding it!
+    //    `build_vm_entry_and_graph` is memoized by `turbo-tasks`, so `build_workflow_vm_bundle`
+    //    reuses the final converged VM graph with zero duplicate graph work.
     let mut last_vm_paths: Vec<FileSystemPath> = Vec::new();
-    let mut final_vm = None;
 
     let mut scanned_step: FxHashSet<FileSystemPath> = FxHashSet::default();
     scanned_step.extend(step_files.iter().cloned());
@@ -543,16 +813,15 @@ pub async fn build_workflow_bundle(
         current_vm_paths.sort_by(|a, b| a.path.cmp(&b.path));
 
         if !current_vm_paths.is_empty() && current_vm_paths != last_vm_paths {
-            let (entry_module, vm_graph) = build_vm_entry_and_graph(
-                &project_path,
-                vm_asset_context,
-                init_module,
-                &current_vm_paths,
+            let vm_result = build_vm_entry_and_graph(
+                project_path.clone(),
+                *vm_asset_context,
+                current_vm_paths.clone(),
                 is_production,
             )
             .await?;
             if record(
-                collect_manifests_from_graph(vm_graph).await?,
+                collect_manifests_from_graph(*vm_result.vm_graph).await?,
                 &mut workflow_files,
                 &mut step_files,
                 &mut serde_files,
@@ -561,7 +830,6 @@ pub async fn build_workflow_bundle(
                 any_progress = true;
             }
             last_vm_paths = current_vm_paths;
-            final_vm = Some((entry_module, vm_graph));
         }
 
         // 2b. Scan newly discovered step & serde files in Step mode.
@@ -598,10 +866,7 @@ pub async fn build_workflow_bundle(
                         heuristics: EntryHeuristics::default(),
                     }])
                     .resolved_cell(),
-                    ModuleGraphOptions {
-                        include_traced: should_trace && is_production,
-                        ..discovery_graph_options
-                    },
+                    discovery_graph_options,
                 )],
                 None,
             )
@@ -631,17 +896,96 @@ pub async fn build_workflow_bundle(
         .emit();
     }
 
-    // 3. Emit the single-chunk Workflow VM bundle directly from the converged `final_vm` graph.
-    let vm_code: RcStr = if let Some((entry_module, vm_graph)) = final_vm {
+    let mut workflow_files_sorted: Vec<FileSystemPath> = workflow_files.into_iter().collect();
+    workflow_files_sorted.sort_by(|a, b| a.path.cmp(&b.path));
+
+    let mut step_files_sorted: Vec<FileSystemPath> = step_files.into_iter().collect();
+    step_files_sorted.sort_by(|a, b| a.path.cmp(&b.path));
+
+    let mut serde_files_sorted: Vec<FileSystemPath> = serde_files.into_iter().collect();
+    serde_files_sorted.sort_by(|a, b| a.path.cmp(&b.path));
+
+    let manifest_json: RcStr = serde_json::to_string_pretty(&merged_manifest)?.into();
+
+    Ok(WorkflowDiscoveryResult {
+        workflow_files: workflow_files_sorted,
+        step_files: step_files_sorted,
+        serde_files: serde_files_sorted,
+        manifest_json,
+    }
+    .cell())
+}
+
+/// Emits the single-chunk Workflow VM bundle from the discovered workflow & serde files.
+///
+/// Reuses the memoized `build_vm_entry_and_graph` task from `discover_workflows`.
+/// - Production: minified, mangled, scope-hoisted (`module_merging`), tree-shaken (`export_usage`),
+///   compact deterministic module IDs, content-hashed filename `server/chunks/workflow-vm-<hash>.js`.
+/// - Development: unminified, shallow inline source map (no `sourcesContent`), stable filename
+///   `server/chunks/workflow-vm.js` so `flow/route.mjs` never invalidates on workflow edits.
+#[turbo_tasks::function]
+pub async fn build_workflow_vm_bundle(
+    project: ResolvedVc<Project>,
+    discovery: Vc<WorkflowDiscoveryResult>,
+) -> Result<Vc<WorkflowVmBundleResult>> {
+    let project_path = project.project_path().owned().await?;
+    let node_root = project.node_root().owned().await?;
+    let vm_asset_context = project.workflow_vm_asset_context().to_resolved().await?;
+    let is_production = project.next_mode().await?.is_production();
+
+    let discovery = discovery.await?;
+    let mut vm_paths: Vec<FileSystemPath> = discovery
+        .workflow_files
+        .iter()
+        .chain(discovery.serde_files.iter())
+        .cloned()
+        .collect::<FxHashSet<_>>()
+        .into_iter()
+        .collect();
+    vm_paths.sort_by(|a, b| a.path.cmp(&b.path));
+
+    let vm_code: RcStr = if !vm_paths.is_empty() {
+        let vm_result = build_vm_entry_and_graph(
+            project_path.clone(),
+            *vm_asset_context,
+            vm_paths,
+            is_production,
+        )
+        .await?;
+
+        let entry_module = vm_result.entry_module;
+        let vm_graph = vm_result.vm_graph;
+        let binding_usage = vm_result.binding_usage;
+
         // Report build errors only for user-code Node.js/Bun built-in imports that survived
         // dead-code elimination & binding-usage tree-shaking in the final VM graph.
-        emit_surviving_user_builtin_issues(entry_module, vm_graph, &project_path).await?;
+        emit_surviving_user_builtin_issues(
+            entry_module,
+            vm_graph,
+            /* already_pruned */ is_production,
+            &project_path,
+        )
+        .await?;
+
+        let (module_id_strategy, unused_references) = if is_production {
+            let ids = get_global_module_id_strategy(*vm_graph);
+            let unused = binding_usage.map(|usage| usage.unused_references());
+            (Some(ids), unused)
+        } else {
+            (None, None)
+        };
+
+        let vm_chunking_context = project.workflow_vm_chunking_context(
+            module_id_strategy,
+            binding_usage.map(|b| *b),
+            unused_references,
+        );
 
         let EntryChunkGroupResult { asset, .. } = *vm_chunking_context
             .entry_chunk_group(
                 node_root.join("workflow-vm-bundle.js")?,
                 ChunkGroupKey::Entry(vec![entry_module]),
-                vm_graph,
+                *vm_graph,
                 OutputAssets::empty(),
                 OutputAssets::empty(),
                 AvailabilityInfo::root(),
@@ -656,13 +1000,14 @@ pub async fn build_workflow_bundle(
             .to_str()
             .context("Workflow VM bundle output must be valid UTF-8")?;
 
-        // In development mode, append an inline source map so stack traces thrown inside
-        // `vm.runInContext()` map back to the original TypeScript/JavaScript source lines.
+        // In development mode, append a lightweight shallow inline source map (without
+        // `sourcesContent` or `node_modules` input-map decoding) so stack traces inside
+        // `vm.runInContext()` map back to original TS/JS lines with minimal HMR overhead.
         if !is_production
             && let Some(generate_sm) =
                 ResolvedVc::try_sidecast::<Box<dyn GenerateSourceMap>>(asset)
             && let FileContent::Content(sm_file) = &*generate_sm
-                .generate_source_map(SourceMapType::Full)
+                .generate_source_map(SourceMapType::Shallow)
                 .await?
         {
             let sm_bytes = sm_file.content().to_bytes();
@@ -682,20 +1027,14 @@ pub async fn build_workflow_bundle(
         rcstr!("globalThis.__private_workflows = new Map();\n")
     };
 
-    let mut step_files_sorted: Vec<FileSystemPath> = step_files.into_iter().collect();
-    step_files_sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    let vm_bundle_rel_path: RcStr = if is_production {
+        let vm_hash = turbo_tasks_hash::hash_xxh3_hash64(vm_code.as_bytes());
+        format!("server/chunks/workflow-vm-{vm_hash:016x}.js").into()
+    } else {
+        rcstr!(DEV_VM_BUNDLE_REL_PATH)
+    };
 
-    let mut serde_files_sorted: Vec<FileSystemPath> = serde_files.into_iter().collect();
-    serde_files_sorted.sort_by(|a, b| a.path.cmp(&b.path));
-
-    let manifest_json: RcStr = serde_json::to_string_pretty(&merged_manifest)?.into();
-    let vm_hash = turbo_tasks_hash::hash_xxh3_hash64(vm_code.as_bytes());
-    let vm_bundle_rel_path: RcStr = format!("server/chunks/workflow-vm-{vm_hash:016x}.js").into();
-
-    Ok(WorkflowBundleResult {
-        step_files: step_files_sorted,
-        serde_files: serde_files_sorted,
-        manifest_json,
+    Ok(WorkflowVmBundleResult {
         vm_code,
         vm_bundle_rel_path,
     }
@@ -703,10 +1042,15 @@ pub async fn build_workflow_bundle(
 }
 
 /// Generates the virtual App Route handler source for `<prefix>/.well-known/workflow/v1/flow`.
+///
+/// In development (`vm_bundle == None`), this source has NO dependency on `vm_code`: it reads
+/// `server/chunks/workflow-vm.js` via `statSync(..., { bigint: true })` so editing a workflow or
+/// step body never invalidates, re-parses, or re-chunks `flow/route.mjs`.
 #[turbo_tasks::function]
 pub async fn create_workflow_flow_route_source(
     project: ResolvedVc<Project>,
-    bundle: Vc<WorkflowBundleResult>,
+    discovery: Vc<WorkflowDiscoveryResult>,
+    vm_bundle: Option<ResolvedVc<WorkflowVmBundleResult>>,
 ) -> Result<Vc<Box<dyn Source>>> {
     let project_path = project.project_path().owned().await?;
     let next_config = project.next_config();
@@ -719,19 +1063,27 @@ pub async fn create_workflow_flow_route_source(
         .owned()
         .await?;
 
-    let bundle = bundle.await?;
+    let discovery = discovery.await?;
 
     let route_dir = project_path.join(".next-internal/workflow/flow")?;
     let route_path = route_dir.join("route.mjs")?;
 
     let mut code = String::new();
-    code.push_str("import { readFileSync } from 'node:fs';\n");
+    if vm_bundle.is_some() {
+        code.push_str("import { readFileSync } from 'node:fs';\n");
+    } else {
+        code.push_str("import { readFileSync, statSync } from 'node:fs';\n");
+    }
     code.push_str("import { resolve } from 'node:path';\n");
     code.push_str("import 'workflow/internal/builtins';\n");
 
     let mut seen: FxHashSet<FileSystemPath> = FxHashSet::default();
     let mut namespaces: Vec<String> = Vec::new();
-    for path in bundle.step_files.iter().chain(bundle.serde_files.iter()) {
+    for path in discovery
+        .step_files
+        .iter()
+        .chain(discovery.serde_files.iter())
+    {
         if !seen.insert(path.clone()) {
             continue;
         }
@@ -762,10 +1114,6 @@ pub async fn create_workflow_flow_route_source(
     if !namespaces.is_empty() {
         code.push_str(&format!("void [{}];\n", namespaces.join(", ")));
     }
-    code.push_str(&format!(
-        "const workflowCode = readFileSync(/* turbopackIgnore: true */ resolve(__turbopack_runtime_root__, {}), 'utf8');\n",
-        serde_json::to_string(bundle.vm_bundle_rel_path.as_str())?
-    ));
 
     let mut opt_fields = Vec::new();
     if let Some(ns) = queue_namespace.as_deref()
@@ -780,9 +1128,34 @@ pub async fn create_workflow_flow_route_source(
     opt_fields.push("routeModuleBodyStartedAt: workflowRouteModuleBodyStartedAt".to_string());
     let options_str = format!("{{ {} }}", opt_fields.join(", "));
 
-    code.push_str(&format!(
-        "export const POST = workflowEntrypoint(workflowCode, {options_str});\n"
-    ));
+    if let Some(vm_bundle) = vm_bundle {
+        let vm_bundle = vm_bundle.await?;
+        code.push_str(&format!(
+            "const workflowCode = readFileSync(/* turbopackIgnore: true */ resolve(__turbopack_runtime_root__, {}), 'utf8');\n",
+            serde_json::to_string(vm_bundle.vm_bundle_rel_path.as_str())?
+        ));
+        code.push_str(&format!(
+            "export const POST = workflowEntrypoint(workflowCode, {options_str});\n"
+        ));
+    } else {
+        code.push_str(&format!(
+            "const __wf_vm_path = /* turbopackIgnore: true */ resolve(__turbopack_runtime_root__, {});\n",
+            serde_json::to_string(DEV_VM_BUNDLE_REL_PATH)?
+        ));
+        code.push_str("let __wf_cached_key = '';\n");
+        code.push_str("let __wf_cached_handler = null;\n");
+        code.push_str(&format!(
+            "export function POST(request) {{\n\
+             \x20\x20const st = statSync(__wf_vm_path, {{ bigint: true }});\n\
+             \x20\x20const key = `${{st.mtimeNs}}:${{st.size}}`;\n\
+             \x20\x20if (!__wf_cached_handler || key !== __wf_cached_key) {{\n\
+             \x20\x20\x20\x20__wf_cached_key = key;\n\
+             \x20\x20\x20\x20__wf_cached_handler = workflowEntrypoint(readFileSync(__wf_vm_path, 'utf8'), {options_str});\n\
+             \x20\x20}}\n\
+             \x20\x20return __wf_cached_handler(request);\n\
+             }}\n"
+        ));
+    }
     code.push_str("export const GET = POST;\n");
     code.push_str("export const HEAD = POST;\n");
     code.push_str("export const OPTIONS = POST;\n");
@@ -846,18 +1219,18 @@ export const OPTIONS = handler;
     Ok(Vc::upcast(source))
 }
 
-/// Emits `.next/server/chunks/workflow-vm-<hash>.js` as a first-class Turbopack output asset
-/// read from disk by the virtual flow route via `__turbopack_runtime_root__`.
+/// Emits `.next/server/chunks/workflow-vm-<hash>.js` (prod) or `.next/dev/server/chunks/workflow-vm.js`
+/// (dev) as a first-class Turbopack output asset read from disk by the virtual flow route.
 #[turbo_tasks::function]
 pub async fn create_workflow_vm_bundle_asset(
     node_root: FileSystemPath,
-    bundle: Vc<WorkflowBundleResult>,
+    vm_bundle: Vc<WorkflowVmBundleResult>,
 ) -> Result<Vc<VirtualOutputAsset>> {
-    let bundle = bundle.await?;
-    let asset_path = node_root.join(&bundle.vm_bundle_rel_path)?;
+    let vm_bundle = vm_bundle.await?;
+    let asset_path = node_root.join(&vm_bundle.vm_bundle_rel_path)?;
     Ok(VirtualOutputAsset::new(
         asset_path,
-        AssetContent::file(FileContent::Content(File::from(bundle.vm_code.clone())).cell()),
+        AssetContent::file(FileContent::Content(File::from(vm_bundle.vm_code.clone())).cell()),
     ))
 }
 
@@ -865,13 +1238,15 @@ pub async fn create_workflow_vm_bundle_asset(
 #[turbo_tasks::function]
 pub async fn create_workflows_manifest_asset(
     node_root: FileSystemPath,
-    bundle: Vc<WorkflowBundleResult>,
+    discovery: Vc<WorkflowDiscoveryResult>,
 ) -> Result<Vc<VirtualOutputAsset>> {
-    let bundle = bundle.await?;
+    let discovery = discovery.await?;
     let manifest_path = node_root.join("diagnostics/workflows-manifest.json")?;
     Ok(VirtualOutputAsset::new(
         manifest_path,
-        AssetContent::file(FileContent::Content(File::from(bundle.manifest_json.clone())).cell()),
+        AssetContent::file(
+            FileContent::Content(File::from(discovery.manifest_json.clone())).cell(),
+        ),
     ))
 }
 
@@ -905,6 +1280,6 @@ impl turbopack_core::issue::Issue for WorkflowFixpointIncompleteIssue {
     }
 
     fn stage(&self) -> turbopack_core::issue::IssueStage {
-        turbopack_core::issue::IssueStage::ProcessModule
+        turbopack_core::issue::IssueStage::Analysis
     }
 }

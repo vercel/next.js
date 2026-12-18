@@ -2135,8 +2135,14 @@ impl Project {
             }
         }
 
-        let mut sorted_paths: Vec<FileSystemPath> = source_paths.into_iter().collect();
-        sorted_paths.sort_by(|a, b| a.path.cmp(&b.path));
+        let mut route_candidates: Vec<FileSystemPath> = source_paths.into_iter().collect();
+        route_candidates.sort_by(|a, b| a.path.cmp(&b.path));
+
+        let sorted_paths = crate::workflows::scan_dev_workflow_seed_files(
+            self.project_path().owned().await?,
+            route_candidates,
+        )
+        .await?;
 
         let modules: Vec<ResolvedVc<Box<dyn Module>>> = sorted_paths
             .into_iter()
@@ -2176,6 +2182,22 @@ impl Project {
     }
 
     #[turbo_tasks::function]
+    pub(super) async fn workflow_vm_source_map_generation_options(
+        self: Vc<Self>,
+    ) -> Result<Vc<SourceMapGenerationOptions>> {
+        if self.next_mode().await?.is_production() {
+            Ok(SourceMapGenerationOptions::NONE.cell())
+        } else {
+            Ok(SourceMapGenerationOptions {
+                full: false,
+                shallow: true,
+                shallow_sources_content: false,
+            }
+            .cell())
+        }
+    }
+
+    #[turbo_tasks::function]
     pub(super) async fn workflow_vm_compile_time_info(
         self: Vc<Self>,
     ) -> Result<Vc<CompileTimeInfo>> {
@@ -2199,7 +2221,7 @@ impl Project {
                 self.next_mode(),
                 self.next_config(),
                 compile_time_info.environment(),
-                self.server_source_map_generation_options(),
+                self.workflow_vm_source_map_generation_options(),
             ),
             get_workflow_vm_resolve_options_context(
                 self.project_path().owned().await?,
@@ -2212,18 +2234,30 @@ impl Project {
     #[turbo_tasks::function]
     pub(super) async fn workflow_vm_chunking_context(
         self: Vc<Self>,
+        module_id_strategy: Option<ResolvedVc<ModuleIdStrategy>>,
+        export_usage: Option<ResolvedVc<BindingUsageInfo>>,
+        unused_references: Option<ResolvedVc<UnusedReferences>>,
     ) -> Result<Vc<Box<dyn ChunkingContext>>> {
+        let is_production = self.next_mode().await?.is_production();
         Ok(get_workflow_vm_chunking_context(
             WorkflowVmChunkingContextOptions {
                 root_path: self.project_root_path().owned().await?,
                 output_root: self.node_root().owned().await?,
                 output_root_to_root_path: self.node_root_to_root_path().owned().await?,
                 environment: self.workflow_vm_compile_time_info().environment(),
-                minify: Vc::cell(false),
+                minify: Vc::cell(is_production),
                 emitted_source_map_type: Vc::cell(None),
-                source_map_generation_options: self.server_source_map_generation_options(),
-                no_mangling: Vc::cell(true),
+                source_map_generation_options: self.workflow_vm_source_map_generation_options(),
+                no_mangling: if is_production {
+                    self.no_mangling()
+                } else {
+                    Vc::cell(true)
+                },
                 hash_salt: self.next_config().output_hash_salt().to_resolved().await?,
+                module_merging: is_production,
+                module_id_strategy,
+                export_usage,
+                unused_references,
             },
         ))
     }
