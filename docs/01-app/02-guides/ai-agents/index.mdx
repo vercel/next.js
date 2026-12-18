@@ -182,7 +182,9 @@ The **framework's view** comes from the [Next.js MCP server](/docs/app/guides/mc
 
 ### Browser inspection with agent-browser
 
-Open a route on your development server in a browser to check layout and reproduce interactions. [`agent-browser`](https://agent-browser.dev/) exposes the DOM, console, network, and Web Vitals as structured text. For a narrow viewport, you can run `agent-browser set viewport 390 844`.
+Open a route on your development server in a browser to check layout and reproduce interactions. An agent that has a browser of its own, built in or through browser automation, can use that one: whichever browser loads the page, `next dev` forwards the errors and warnings it reports to the terminal.
+
+[`agent-browser`](https://agent-browser.dev/) is an option when there is none. It exposes the DOM, console, network, and Web Vitals as structured text. For a narrow viewport, you can run `agent-browser set viewport 390 844`.
 
 Use [React introspection](/docs/app/guides/ai-agents/react-introspection) to inspect the component tree, list Suspense boundaries, or see which components rendered after an interaction.
 

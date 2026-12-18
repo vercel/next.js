@@ -143,6 +143,8 @@ const NOT_CHECKED_SHOWN = 8
 
 // The docs that ship with the installed version, which an agent can read
 // offline. Each next step names the page it comes from.
+// How many of the checked pages are named in full for a browser to open.
+const PAGES_SHOWN = 3
 const DOCS = 'node_modules/next/dist/docs/app'
 const BROWSER_DOC = `${DOCS}/guides/ai-agents/index.md`
 const REACT_DOC = `${DOCS}/guides/ai-agents/react-introspection.md`
@@ -201,6 +203,9 @@ export async function nextCheck(
   if (child) process.once('exit', stop)
   let chromium: ReturnType<typeof launchBrowser> | undefined
   let result: CheckResult
+  // Where the app's pages are, when the dev server was already running: it
+  // is still there after the check, for a browser to open them in.
+  let pagesAt: string | undefined
   try {
     const ready = existing
       ? { url: existing, state: 'running' as const }
@@ -211,6 +216,9 @@ export async function nextCheck(
     // still waits for the server's own findings.
     if (executable) chromium = launchBrowser(executable)
     const server = await ready
+    if (existing) {
+      pagesAt = new URL(config.basePath, server.url).href.replace(/\/$/, '')
+    }
     result = await checkRoutes(
       server.url,
       routes,
@@ -237,7 +245,8 @@ export async function nextCheck(
         options.url && `--url ${options.url}`,
       ]
         .filter(Boolean)
-        .join(' ')
+        .join(' '),
+      pagesAt
     )
   }
   process.exit(result.ok ? 0 : 1)
@@ -1345,7 +1354,12 @@ function errorText(error: CheckError): string {
   return `${message}\n${error.stack.trimEnd()}`
 }
 
-function printResult(result: CheckResult, command: string) {
+function printResult(
+  result: CheckResult,
+  command: string,
+  /** The origin and base path of a dev server that keeps running. */
+  pagesAt?: string
+) {
   const line = (mark: string, text: string) => console.log(`${mark} ${text}`)
   console.log(bold('\nnext check'))
   for (const r of result.routes) {
@@ -1456,13 +1470,28 @@ function printResult(result: CheckResult, command: string) {
   }
   if (!result.ok) return
   console.log('\nNext:')
+  // Whichever browser the agent already has: a built-in one, or browser
+  // automation. With a dev server that stays up, the pages are named in full,
+  // so there is no port to find.
+  const pages =
+    pagesAt === undefined
+      ? []
+      : result.routes
+          .filter(
+            (r) =>
+              r.redirect === undefined &&
+              r.skipped === undefined &&
+              r.status !== null
+          )
+          .slice(0, PAGES_SHOWN)
+          .map((r) => pagesAt + (r.path ?? r.route))
   console.log(
-    `  Interactions, layout and focus: a check only reports errors, it does not show how a page looks or behaves. Test that on next dev, not on next start, in a browser you drive, such as Playwright. See ${BROWSER_DOC}`
+    `  Interactions, layout and focus: a check only reports errors, it does not show how a page looks or behaves. Open the pages your change affects on next dev, not on next start, in the browser you already have, a built-in one or browser automation${pages.length > 0 ? `: ${pages.join(' ')}` : ''}. Errors and warnings from a page opened there are printed by the dev server too. See ${BROWSER_DOC}`
   )
   // Named so that an agent knows it exists and what it is for. It is not
   // installed with Next.js, and nothing here runs it.
   console.log(
-    `  Finding the component behind what you see: when a page shows the wrong thing and the DOM does not say which component rendered it, agent-browser, if it is installed, lists the page's React component tree and Suspense boundaries. See ${REACT_DOC}`
+    `  React introspection: to find which component rendered something, or to list the Suspense boundaries of a page, use agent-browser if it is installed. See ${REACT_DOC}`
   )
   if (result.routes.some((r) => r.validation !== undefined)) {
     console.log(

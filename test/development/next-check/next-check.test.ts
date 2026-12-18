@@ -127,10 +127,15 @@ describe('next check', () => {
         ' Check the ones your change can affect, in one command, such as next check route / /blocking.'
     )
     expect(result.cliOutput).toContain('Next:')
-    expect(result.cliOutput).toContain('Interactions, layout and focus:')
-    // agent-browser is named for the case it is for, not for every check.
+    // Whichever browser the agent has, with the pages of the dev server that
+    // is still running named in full.
     expect(result.cliOutput).toContain(
-      "agent-browser, if it is installed, lists the page's React component tree"
+      `in the browser you already have, a built-in one or browser automation: ${next.url}/streaming ${next.url}/blog/hello.`
+    )
+    expect(result.cliOutput).not.toContain('such as Playwright')
+    // agent-browser is named for the case it is for.
+    expect(result.cliOutput).toContain(
+      'React introspection: to find which component rendered something, or to list the Suspense boundaries of a page, use agent-browser if it is installed.'
     )
     expect(result.cliOutput).toContain(
       'assert it on next dev with instant() from @next/playwright'
