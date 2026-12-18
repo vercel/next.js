@@ -1707,7 +1707,18 @@ impl Visit for Analyzer<'_> {
         self.program_decl_usage
             .exports
             .insert(exported, local.to_id());
-        n.visit_children_with(self);
+
+        // Exporting a local binding doesn't evaluate it, so don't visit it: `visit_ident` would
+        // record a top-level use, which keeps every import the binding uses even when the export
+        // is unused. The export is tracked through `program_decl_usage.exports` instead.
+        //
+        // An exported imported binding is still recorded as a top-level use of the import. Such an
+        // export becomes a reexport through the import's reference, and removing that reference
+        // based on the export usage breaks modules split by the side effect optimization (e.g. the
+        // `basic/async-chunk` and `wasm/simple` execution tests).
+        if self.data.get_binding(&local.to_id()).is_some() {
+            local.visit_with(self);
+        }
     }
 
     fn visit_export_default_specifier(&mut self, n: &ExportDefaultSpecifier) {
