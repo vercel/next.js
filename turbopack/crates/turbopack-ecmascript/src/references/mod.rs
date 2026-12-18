@@ -112,7 +112,7 @@ use crate::{
         linker::link,
         parse_require_context,
         top_level_await::has_top_level_await,
-        well_known::{replace_well_known, replace_well_known_global},
+        well_known::{WellKnownEnvironment, replace_well_known, replace_well_known_global},
     },
     ast_path_trie::{AstPathId, AstPathTrieBuilder},
     chunk::CjsStaticExports,
@@ -633,6 +633,7 @@ struct AnalysisState<'a> {
     compile_time_info: ResolvedVc<CompileTimeInfo>,
     free_var_references_members: ResolvedVc<FreeVarReferencesMembers>,
     compile_time_info_ref: ReadRef<CompileTimeInfo>,
+    well_known_environment: ReadRef<WellKnownEnvironment>,
     arena: &'a ThreadLocal<Bump>,
     var_graph: VarGraph<'a>,
     /// Whether to allow tracing to reference files from the project root. This is used to prevent
@@ -691,22 +692,7 @@ impl<'a> AnalysisState<'a> {
             &self.var_graph,
             value,
             &|value| early_value_visitor(self.arena, value),
-            &|value| {
-                value_visitor(
-                    self.arena,
-                    *self.origin,
-                    &self.origin_path,
-                    value,
-                    *self.compile_time_info,
-                    &self.compile_time_info_ref,
-                    &self.var_graph,
-                    attributes,
-                    self.allow_project_root_tracing,
-                    &self.constants_cache,
-                    self.import_references,
-                    self.cross_module_constants,
-                )
-            },
+            &|value| value_visitor(self, attributes, value),
             &self.fun_args_values,
             &self.var_cache,
         )
@@ -1015,6 +1001,7 @@ async fn analyze_ecmascript_module_internal(
                 .members()
                 .to_resolved()
                 .await?,
+            well_known_environment: WellKnownEnvironment::read(*compile_time_info).await?,
             compile_time_info_ref,
             var_graph,
             allow_project_root_tracing: !source.ident().await?.path.is_in_node_modules(),
@@ -4773,60 +4760,30 @@ async fn early_value_visitor<'a>(
 }
 
 async fn value_visitor<'a>(
-    arena: &'a ThreadLocal<Bump>,
-    origin: Vc<Box<dyn ResolveOrigin>>,
-    origin_path: &FileSystemPath,
-    v: JsValue<'a>,
-    compile_time_info: Vc<CompileTimeInfo>,
-    compile_time_info_ref: &CompileTimeInfo,
-    var_graph: &VarGraph<'a>,
+    state: &AnalysisState<'a>,
     attributes: &ImportAttributes,
-    allow_project_root_tracing: bool,
-    constants_cache: &Mutex<FxHashMap<ModuleValue, Option<JsValue<'a>>>>,
-    import_references: &[ResolvedVc<EsmAssetReference>],
-    cross_module_constants: bool,
+    v: JsValue<'a>,
 ) -> Result<(JsValue<'a>, Modified)> {
-    let (mut v, modified) = value_visitor_inner(
-        arena,
-        origin,
-        origin_path,
-        v,
-        compile_time_info,
-        compile_time_info_ref,
-        var_graph,
-        attributes,
-        allow_project_root_tracing,
-        constants_cache,
-        import_references,
-        cross_module_constants,
-    )
-    .await?;
-    v.normalize_shallow(arena.get_or_default());
+    let (mut v, modified) = value_visitor_inner(state, attributes, v).await?;
+    v.normalize_shallow(state.arena.get_or_default());
     Ok((v, modified))
 }
 
 async fn value_visitor_inner<'a>(
-    arena: &'a ThreadLocal<Bump>,
-    origin: Vc<Box<dyn ResolveOrigin>>,
-    origin_path: &FileSystemPath,
-    mut v: JsValue<'a>,
-    compile_time_info: Vc<CompileTimeInfo>,
-    compile_time_info_ref: &CompileTimeInfo,
-    var_graph: &VarGraph<'a>,
+    state: &AnalysisState<'a>,
     attributes: &ImportAttributes,
-    allow_project_root_tracing: bool,
-    constants_cache: &Mutex<FxHashMap<ModuleValue, Option<JsValue<'a>>>>,
-    import_references: &[ResolvedVc<EsmAssetReference>],
-    cross_module_constants: bool,
+    mut v: JsValue<'a>,
 ) -> Result<(JsValue<'a>, Modified)> {
+    let arena = state.arena;
     if let JsValue::In(_, left, right) = &v
         && let Some(left) = left.as_str()
-        && let right_name = right.get_definable_name(Some(var_graph))
+        && let right_name = right.get_definable_name(Some(&state.var_graph))
         && right_name.len() == 1
         && let Some((mut right_name, false)) = right_name.into_iter().next().unwrap()
     {
         right_name.0.push(DefinableNameSegmentRef::Name(left));
-        if compile_time_info_ref
+        if state
+            .compile_time_info_ref
             .defines
             .contains_key(&right_name)
             .await?
@@ -4835,8 +4792,8 @@ async fn value_visitor_inner<'a>(
         }
     }
 
-    if let [Some((name, false))] = &*v.get_definable_name(Some(var_graph))
-        && let Some(value) = compile_time_info_ref.defines.get(name).await?
+    if let [Some((name, false))] = &*v.get_definable_name(Some(&state.var_graph))
+        && let Some(value) = state.compile_time_info_ref.defines.get(name).await?
     {
         return Ok((
             JsValue::from_compile_time_define_value_in(arena.get_or_default(), &value)?,
@@ -4856,7 +4813,7 @@ async fn value_visitor_inner<'a>(
             ) =>
         {
             let (_, args) = call.into_parts();
-            require_resolve_visitor(arena, origin, args).await?
+            require_resolve_visitor(arena, *state.origin, args).await?
         }
         JsValue::Call(_, ref call)
             if matches!(
@@ -4875,7 +4832,7 @@ async fn value_visitor_inner<'a>(
             ) =>
         {
             let (_, args) = call.into_parts();
-            require_context_visitor(arena, origin, origin_path, args).await?
+            require_context_visitor(arena, *state.origin, &state.origin_path, args).await?
         }
         JsValue::Call(_, ref call)
             if matches!(
@@ -4956,8 +4913,8 @@ async fn value_visitor_inner<'a>(
             }
         }
         JsValue::FreeVar(ref kind) => match &**kind {
-            "__dirname" => as_abs_path(origin_path.parent()).into(),
-            "__filename" => as_abs_path(origin_path.clone()).into(),
+            "__dirname" => as_abs_path(state.origin_path.parent()).into(),
+            "__filename" => as_abs_path(state.origin_path.clone()).into(),
 
             "require" => JsValue::unknown_if(
                 ignore,
@@ -4983,11 +4940,11 @@ async fn value_visitor_inner<'a>(
         },
 
         JsValue::Module(ref mv) => {
-            if *compile_time_info.environment().node_externals().await?
+            if state.well_known_environment.node_externals
                 && let Some(external) = module_value_to_well_known_object(mv)
             {
                 external
-            } else if cross_module_constants
+            } else if state.cross_module_constants
                 && (mv
                     .annotations
                     .as_ref()
@@ -4996,7 +4953,7 @@ async fn value_visitor_inner<'a>(
                 && let cache = {
                     // Without this inline block, constants_cache.lock() is held across the await
                     // point below.
-                    let constants_cache = constants_cache.lock();
+                    let constants_cache = state.constants_cache.lock();
                     constants_cache
                         .get(mv)
                         .as_ref()
@@ -5008,11 +4965,11 @@ async fn value_visitor_inner<'a>(
                     let module = module_value_to_constants_module(
                         arena,
                         mv,
-                        compile_time_info,
-                        import_references,
+                        *state.compile_time_info,
+                        state.import_references,
                     )
                     .await?;
-                    constants_cache.lock().insert(
+                    state.constants_cache.lock().insert(
                         mv.clone(),
                         module.as_ref().map(|v| v.clone_in(arena.get_or_default())),
                     );
@@ -5030,8 +4987,12 @@ async fn value_visitor_inner<'a>(
             rcstr!("cross function analyzing is not yet supported"),
         ),
         _ => {
-            let (mut v, mut modified) =
-                replace_well_known(arena, v, compile_time_info, allow_project_root_tracing).await?;
+            let (mut v, mut modified) = replace_well_known(
+                arena,
+                v,
+                &state.well_known_environment,
+                state.allow_project_root_tracing,
+            )?;
             if replace_builtin(arena.get_or_default(), &mut v).is_modified() {
                 modified = Modified::Yes;
             }
