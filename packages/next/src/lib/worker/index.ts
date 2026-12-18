@@ -64,6 +64,9 @@ export interface WorkerKillRecovery {
   budget: WorkerKillBudget
 }
 
+/** The `Worker`s sharing each kill budget, until they shut down. */
+const workersByBudget = new WeakMap<WorkerKillBudget, Set<Worker>>()
+
 export interface WorkerOptions {
   /**
    * Human-readable name for this worker, used in error messages.
@@ -236,11 +239,14 @@ function buildWorkerEnv(options: BuildWorkerEnvOptions): {
     forkOptions,
   } = options
 
+  const inherited: Record<string, string | undefined> = { ...process.env }
+  // Only a pool that asks for it opts its workers into the OOM killer bias
+  // (see `oom-score.ts`); never inherit it from the parent's environment.
+  // Deleted rather than set to undefined: worker threads would turn that into
+  // the string 'undefined'.
+  delete inherited[WORKER_OOM_SCORE_ADJ_ENV]
   const env: Record<string, string | undefined> = {
-    ...process.env,
-    // Only a pool that asks for it opts its workers into the OOM killer bias
-    // (see `oom-score.ts`); never inherit it from the parent's environment.
-    [WORKER_OOM_SCORE_ADJ_ENV]: undefined,
+    ...inherited,
     ...(forkOptions?.env || {}),
     IS_NEXT_WORKER: 'true',
   }
@@ -394,6 +400,14 @@ export class Worker {
     this._onActivity = onActivity
     this._onActivityAbort = onActivityAbort
     this._killRecovery = workerKillRecovery
+    if (workerKillRecovery) {
+      let workers = workersByBudget.get(workerKillRecovery.budget)
+      if (!workers) {
+        workers = new Set()
+        workersByBudget.set(workerKillRecovery.budget, workers)
+      }
+      workers.add(this)
+    }
 
     const {
       env: workerEnv,
@@ -565,7 +579,13 @@ export class Worker {
     if (!killRecovery) return undefined
     if (killRecovery.budget.remaining <= 0) {
       killRecovery.budget.exhausted = true
-      this._pool?.rejectQueued(new WorkerExitError(kill.code, kill.signal))
+      // Stop the queued work of every `Worker` sharing this budget, not only
+      // this one's: work queued in another pool would otherwise still start
+      // once that pool has a free worker.
+      const error = new WorkerExitError(kill.code, kill.signal)
+      for (const worker of workersByBudget.get(killRecovery.budget) ?? [this]) {
+        worker._pool?.rejectQueued(error)
+      }
       return undefined
     }
     killRecovery.budget.remaining--
@@ -636,6 +656,7 @@ export class Worker {
     }
     this._pool = undefined
     this._removeExitHandler()
+    this._leaveKillBudget()
     const forwarders = this._outputForwarders
     this._outputForwarders = []
     const result = await pool.shutdown()
@@ -659,5 +680,13 @@ export class Worker {
       this._pool = undefined
     }
     this._removeExitHandler()
+    this._leaveKillBudget()
+  }
+
+  /** Stop sharing the kill budget once this `Worker` has shut down. */
+  private _leaveKillBudget(): void {
+    if (this._killRecovery) {
+      workersByBudget.get(this._killRecovery.budget)?.delete(this)
+    }
   }
 }

@@ -56,7 +56,7 @@ describe('getStaticWorkerMemoryOptions', () => {
       recover,
       budget,
     })
-    expect(env).toEqual({ __NEXT_WORKER_OOM_SCORE_ADJ: '1000' })
+    expect(env).toEqual({ __NEXT_WORKER_OOM_SCORE_ADJ: '1' })
     expect(workerKillRecovery?.recover).toBe(recover)
     expect(workerKillRecovery?.budget).toBe(budget)
     for (const method of [

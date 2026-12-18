@@ -63,7 +63,7 @@ export function getStaticWorkerMemoryOptions({
     return { env: {}, workerKillRecovery: undefined }
   }
   return {
-    env: { [WORKER_OOM_SCORE_ADJ_ENV]: '1000' },
+    env: { [WORKER_OOM_SCORE_ADJ_ENV]: '1' },
     workerKillRecovery: {
       isRecoverable: (method) => REPLAYABLE_METHODS.has(method),
       recover,

@@ -543,21 +543,21 @@ describe('lib/worker env configuration', () => {
   })
 
   it('passes the OOM killer opt-in only when the pool asks for it', () => {
-    process.env.__NEXT_WORKER_OOM_SCORE_ADJ = '1000'
+    process.env.__NEXT_WORKER_OOM_SCORE_ADJ = '1'
     const { Worker } = require('./worker') as typeof import('./worker')
 
     new Worker(__filename, noopOptions).shutdownNow()
-    expect(
-      latestPoolOptions?.forkOptions?.env?.__NEXT_WORKER_OOM_SCORE_ADJ
-    ).toBeUndefined()
+    expect(latestPoolOptions?.forkOptions?.env).not.toHaveProperty(
+      '__NEXT_WORKER_OOM_SCORE_ADJ'
+    )
 
     new Worker(__filename, {
       ...noopOptions,
-      forkOptions: { env: { __NEXT_WORKER_OOM_SCORE_ADJ: '1000' } },
+      forkOptions: { env: { __NEXT_WORKER_OOM_SCORE_ADJ: '1' } },
     }).shutdownNow()
     expect(
       latestPoolOptions?.forkOptions?.env?.__NEXT_WORKER_OOM_SCORE_ADJ
-    ).toBe('1000')
+    ).toBe('1')
   })
 
   it('sets IS_NEXT_WORKER in worker env', () => {
@@ -1250,7 +1250,13 @@ describe('lib/worker recovery from killed workers', () => {
     }
 
     const first = createSharedWorker()
+    const firstPool = latestPoolInstance!
     const second = createSharedWorker()
+    const secondPool = latestPoolInstance!
+    // A third worker that shut down no longer shares the budget.
+    createSharedWorker().shutdownNow()
+    const shutDownPool = latestPoolInstance!
+    latestPoolInstance = secondPool
     await expect(first.compute()).resolves.toBe('ok')
     await expect(second.compute()).resolves.toBe('ok')
     expect(budget.remaining).toBe(0)
@@ -1262,8 +1268,11 @@ describe('lib/worker recovery from killed workers', () => {
     expect(onRecover.mock.calls).toEqual([[['compute']], [['compute']]])
     await expect(second.recoverFromWorkerKill()).resolves.toBe(false)
 
-    // Out of recoveries: queued calls fail, and new ones aren't started.
-    expect(latestPoolInstance!.rejectedQueues).toHaveLength(1)
+    // Out of recoveries: queued calls fail in every pool sharing the budget,
+    // not only the one whose worker was killed, and new ones aren't started.
+    expect(secondPool.rejectedQueues).toHaveLength(1)
+    expect(firstPool.rejectedQueues).toHaveLength(1)
+    expect(shutDownPool.rejectedQueues).toHaveLength(0)
     let dispatched = false
     latestPoolInstance!.dispatch = () => {
       dispatched = true
