@@ -666,6 +666,11 @@ jobs:
         shell: bash -le {0}
         timeout-minutes: ${{ inputs.timeout_minutes }}
 
+      # retry_test.yml can read step names and conclusions, not step outputs.
+      - name: Annotate webpack test failure
+        if: ${{ failure() && steps.after-build.outputs.webpack_failed == 'true' }}
+        run: echo '::error::Webpack tests failed. See the job summary for details.'
+
       # Save the passed-tests file so the next attempt (if any) can skip
       # them. `always()` makes this run on success, failure, or cancellation.
       # run-tests.js emits the `passed_tests_file` step output when it creates
