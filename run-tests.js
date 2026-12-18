@@ -1806,6 +1806,11 @@ ${ENDGROUP}`)
     }
   }
 
+  // Windows and Switchyard run both bundlers in one job. Only the failing
+  // invocation knows whether the canary alert should name webpack.
+  if (hadFailures && process.env.IS_WEBPACK_TEST && process.env.GITHUB_OUTPUT) {
+    core.setOutput('webpack_failed', true)
+  }
   return hadFailures
 }
 
