@@ -280,6 +280,8 @@ export default class FileSystemCache implements CacheHandler {
                   tags,
                   fetchIdx,
                   fetchUrl,
+                  // The value is unchanged, so it keeps its original stamp.
+                  startedAt: data.lastModified,
                 })
               }
             }
@@ -626,8 +628,12 @@ export default class FileSystemCache implements CacheHandler {
 
     // areTagsExpired compares with the monotonic clock, so the entry is stamped
     // with it in memory and on disk. Without a stored stamp, a read from disk
-    // would fall back to the file's mtime, which is wall-clock time.
-    const lastModified = Math.floor(performance.timeOrigin + performance.now())
+    // would fall back to the file's mtime, which is wall-clock time. The stamp
+    // is when the value started being produced, so a tag revalidated while it
+    // was still being produced also expires it.
+    const lastModified = Math.floor(
+      ctx.startedAt ?? performance.timeOrigin + performance.now()
+    )
 
     FileSystemCache.memoryCache?.set(key, {
       value: data,
