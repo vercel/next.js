@@ -211,9 +211,8 @@ export interface RenderOptsPartial {
   renderResumeDataCache?: RenderResumeDataCache
 
   /**
-   * When true, the page will be rendered using the static rendering to detect
-   * any dynamic API's that would have stopped the page from being fully
-   * statically generated.
+   * Collect and print dynamic API stacks when debugging the static shell in
+   * development.
    */
   isDebugDynamicAccesses?: boolean
 
