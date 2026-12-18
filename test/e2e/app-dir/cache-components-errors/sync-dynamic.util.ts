@@ -115,7 +115,7 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
                  - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
                Learn more: https://nextjs.org/docs/messages/blocking-prerender-random
-                   at a (app/sync-random-with-fallback/page.tsx:37:23)
+                   at RandomReadingComponent (app/sync-random-with-fallback/page.tsx:37:23)
                  35 |     use(new Promise((r) => process.nextTick(r)))
                  36 |   }
                > 37 |   const random = Math.random()
@@ -261,7 +261,7 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
                  - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
                Learn more: https://nextjs.org/docs/messages/blocking-prerender-random
-                   at a (app/sync-random-without-fallback/page.tsx:32:15)
+                   at RandomReadingComponent (app/sync-random-without-fallback/page.tsx:32:15)
                  30 |
                  31 | function getRandomNumber() {
                > 32 |   return Math.random()
@@ -517,7 +517,7 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
               expect(output).toMatchInlineSnapshot(`
                  "Error occurred prerendering page "/sync-cookies". Read more: https://nextjs.org/docs/messages/prerender-error
                  TypeError: <module-function>().get is not a function
-                     at a (app/sync-cookies/page.tsx:18:36)
+                     at CookiesReadingComponent (app/sync-cookies/page.tsx:18:36)
                    16 | async function CookiesReadingComponent() {
                    17 |   // Cast to any as we removed UnsafeUnwrapped types, but still need to test with the sync access
                  > 18 |   const token = (cookies() as any).get('token')
@@ -837,7 +837,7 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
               expect(output).toMatchInlineSnapshot(`
                  "Error occurred prerendering page "/sync-headers". Read more: https://nextjs.org/docs/messages/prerender-error
                  TypeError: <module-function>().get is not a function
-                     at a (app/sync-headers/page.tsx:18:40)
+                     at HeadersReadingComponent (app/sync-headers/page.tsx:18:40)
                    16 | async function HeadersReadingComponent() {
                    17 |   // Cast to any as we removed UnsafeUnwrapped types, but still need to test with the sync access
                  > 18 |   const userAgent = (headers() as any).get('user-agent')

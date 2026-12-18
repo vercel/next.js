@@ -81,7 +81,7 @@ export function registerUseCacheTests(
               expect(output).toMatchInlineSnapshot(`
                  "Error: Route "/use-cache-cookies": \`cookies()\` can't be read inside \`"use cache"\`. Read it outside the cached function and pass what you need as an argument.
                  Learn more: https://nextjs.org/docs/messages/next-request-in-use-cache
-                     at a (app/use-cache-cookies/page.tsx:22:18)
+                     at CookiesReadingComponent (app/use-cache-cookies/page.tsx:22:18)
                    20 |   // in userland.
                    21 |   try {
                  > 22 |     await cookies()
@@ -215,7 +215,7 @@ export function registerUseCacheTests(
               expect(output).toMatchInlineSnapshot(`
                  "Error: Route "/use-cache-draft-mode": \`draftMode().enable()\` can't be called inside \`"use cache"\`. Draft mode can be read inside a cached function, but enabling or disabling it must happen outside.
                  Learn more: https://nextjs.org/docs/messages/next-request-in-use-cache
-                     at a (app/use-cache-draft-mode/page.tsx:20:26)
+                     at DraftModeEnablingComponent (app/use-cache-draft-mode/page.tsx:20:26)
                    18 |   // here to ensure that this error is shown even when it's caught in userland.
                    19 |   try {
                  > 20 |     ;(await draftMode()).enable()
@@ -306,7 +306,7 @@ export function registerUseCacheTests(
               expect(output).toMatchInlineSnapshot(`
                  "Error: Route "/use-cache-headers": \`headers()\` can't be read inside \`"use cache"\`. Read it outside the cached function and pass what you need as an argument.
                  Learn more: https://nextjs.org/docs/messages/next-request-in-use-cache
-                     at a (app/use-cache-headers/page.tsx:21:18)
+                     at HeadersReadingComponent (app/use-cache-headers/page.tsx:21:18)
                    19 |   // to ensure that this error is shown even when it's caught in userland.
                    20 |   try {
                  > 21 |     await headers()
@@ -417,7 +417,7 @@ export function registerUseCacheTests(
               expect(output).toMatchInlineSnapshot(`
                  "Error: Route "/use-cache-connection": \`connection()\` can't be called inside \`"use cache"\` because cached functions may run during prerendering, without an incoming request. Call it outside the cached function.
                  Learn more: https://nextjs.org/docs/messages/next-request-in-use-cache
-                     at a (app/use-cache-connection/page.tsx:21:21)
+                     at ConnectionCallingComponent (app/use-cache-connection/page.tsx:21:21)
                    19 |   // here to ensure that this error is shown even when it's caught in userland.
                    20 |   try {
                  > 21 |     await connection()
@@ -799,7 +799,7 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
                      23 |   return ( {
                      [cause]: Nested dynamic "use cache": This "use cache" has a dynamic cache life that was propagated to its parent.
                          at <unknown> (app/use-cache-low-expire/nested/page.tsx:3:1)
-                         at a (app/use-cache-low-expire/nested/page.tsx:3:16)
+                         at outerCache (app/use-cache-low-expire/nested/page.tsx:3:16)
                        1 | import { cacheLife } from 'next/cache'
                        2 |
                      > 3 | async function innerCache() {
@@ -1196,7 +1196,7 @@ Learn more: https://nextjs.org/docs/messages/blocking-prerender-dynamic`
                      23 |   return ( {
                      [cause]: Nested dynamic "use cache": This "use cache" has a dynamic cache life that was propagated to its parent.
                          at <unknown> (app/use-cache-revalidate-0/nested/page.tsx:3:1)
-                         at a (app/use-cache-revalidate-0/nested/page.tsx:3:16)
+                         at outerCache (app/use-cache-revalidate-0/nested/page.tsx:3:16)
                        1 | import { cacheLife } from 'next/cache'
                        2 |
                      > 3 | async function innerCache() {

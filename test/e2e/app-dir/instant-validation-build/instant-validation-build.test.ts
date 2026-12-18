@@ -66,7 +66,7 @@ runInstantValidationBuildTests(({ prerender }) => {
            at body (<anonymous>)
            at html (<anonymous>) {
          [cause]: Error: Kaboom
-             at a (app/(default)/server-errors/page-throws/page.tsx:22:9)
+             at Throws (app/(default)/server-errors/page-throws/page.tsx:22:9)
            20 | async function Throws(): Promise<never> {
            21 |   await cookies()
          > 22 |   throw new Error('Kaboom')
@@ -97,7 +97,7 @@ runInstantValidationBuildTests(({ prerender }) => {
            at body (<anonymous>)
            at html (<anonymous>) {
          [cause]: Error: Kaboom
-             at b (app/(default)/server-errors/page-throws-with-suspense/page.tsx:22:9)
+             at Throws (app/(default)/server-errors/page-throws-with-suspense/page.tsx:22:9)
            20 | async function Throws(): Promise<never> {
            21 |   await cookies()
          > 22 |   throw new Error('Kaboom')
@@ -208,7 +208,7 @@ runInstantValidationBuildTests(({ prerender }) => {
        "Error: Route "/headers/invalid-undeclared-header-get" accessed header "undeclaredheader" which is not defined in the \`unstable_samples\` of \`instant\`. Add it to the sample's \`headers\` array, or \`["undeclaredheader", null]\` if it should be absent.
            at <unknown> (app/(default)/headers/invalid-undeclared-header-get/page.tsx:28:24)
            at a.s.d (ensure-error.ts:11:5)
-           at a (app/(default)/headers/invalid-undeclared-header-get/page.tsx:27:15)
+           at TestHeaders (app/(default)/headers/invalid-undeclared-header-get/page.tsx:27:15)
          26 |   const headersStore = await headers()
          27 |   ensureThrows(
        > 28 |     () => headersStore.get('undeclaredHeader'),
@@ -237,7 +237,7 @@ runInstantValidationBuildTests(({ prerender }) => {
        "Error: Route "/headers/invalid-undeclared-header-get-caught" accessed header "undeclaredheader" which is not defined in the \`unstable_samples\` of \`instant\`. Add it to the sample's \`headers\` array, or \`["undeclaredheader", null]\` if it should be absent.
            at <unknown> (app/(default)/headers/invalid-undeclared-header-get-caught/page.tsx:31:25)
            at a.s.d (ensure-error.ts:11:5)
-           at a (app/(default)/headers/invalid-undeclared-header-get-caught/page.tsx:30:17)
+           at TestHeaders (app/(default)/headers/invalid-undeclared-header-get-caught/page.tsx:30:17)
          29 |   try {
          30 |     ensureThrows(
        > 31 |       () => headerStore.get('undeclaredHeader'),
@@ -265,7 +265,7 @@ runInstantValidationBuildTests(({ prerender }) => {
        "Error: Route "/headers/invalid-undeclared-header-has" accessed header "undeclaredheader" which is not defined in the \`unstable_samples\` of \`instant\`. Add it to the sample's \`headers\` array, or \`["undeclaredheader", null]\` if it should be absent.
            at <unknown> (app/(default)/headers/invalid-undeclared-header-has/page.tsx:28:23)
            at a.s.d (ensure-error.ts:11:5)
-           at a (app/(default)/headers/invalid-undeclared-header-has/page.tsx:27:15)
+           at TestHeaders (app/(default)/headers/invalid-undeclared-header-has/page.tsx:27:15)
          26 |   const headerStore = await headers()
          27 |   ensureThrows(
        > 28 |     () => headerStore.has('undeclaredHeader'),
