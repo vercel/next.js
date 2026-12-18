@@ -200,6 +200,7 @@ export async function initialize(opts: {
         bundler: DevBundler
         service: DevBundlerService
         config: NextConfigComplete
+        mcpAuthToken?: string
       }
     | undefined = undefined
 
@@ -326,6 +327,12 @@ export async function initialize(opts: {
         cliServerFastRefresh ?? configServerFastRefresh ?? true
     }
 
+    const { generateMcpAuthToken } =
+      require('../mcp/get-mcp-middleware') as typeof import('../mcp/get-mcp-middleware')
+    const mcpAuthToken = developmentConfig.mcpServer
+      ? generateMcpAuthToken()
+      : undefined
+
     let developmentBundler = await setupDevBundlerSpan.traceAsyncFn(() =>
       setupDevBundler({
         // Passed here but the initialization of this object happens below, doing the initialization before the setupDev call breaks.
@@ -344,6 +351,7 @@ export async function initialize(opts: {
         resetFetch,
         serverFastRefresh: effectiveServerFastRefresh,
         hasVulnerabilityInsight,
+        mcpAuthToken,
       })
     )
 
@@ -361,6 +369,7 @@ export async function initialize(opts: {
       bundler: developmentBundler,
       service: devBundlerService,
       config: developmentConfig,
+      mcpAuthToken,
     }
   }
   const devMemoryThresholdRestart =
@@ -1230,7 +1239,8 @@ export async function initialize(opts: {
     experimentalFeatures,
     cacheComponents: config.cacheComponents,
     partialPrefetching: config.partialPrefetching,
-    mcpServer: development?.config.experimental.mcpServer,
+    mcpServer: development?.config.mcpServer,
+    mcpAuthToken: development?.mcpAuthToken,
     agentRules: config.agentRules,
     agentFeedback: config.experimental.agentFeedback,
     agentUpgrade: development

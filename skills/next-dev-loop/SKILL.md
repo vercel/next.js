@@ -90,8 +90,11 @@ Once per session, confirm both views are live.
    keep it headed for the rest of the loop.
 
 2. Probe `/_next/mcp` (`tools/list`) — confirm it's reachable and
-   lists `get_compilation_issues`. First read the port off the
-   `next dev` banner; if it isn't 3000, set
+   lists `get_compilation_issues`. Read the MCP URL and
+   `Authorization: Bearer <token>` header off the `next dev` startup
+   banner (the token is valid only for that dev session and rotates on
+   restart) and include that header on every `/_next/mcp` request. If
+   the port isn't 3000, set
    `NEXT_MCP_URL=http://localhost:<port>/_next/mcp` before probing:
    - Unreachable → either `next dev` isn't running, or Next.js is
      below 16.3. Check `package.json` to disambiguate, then refuse.

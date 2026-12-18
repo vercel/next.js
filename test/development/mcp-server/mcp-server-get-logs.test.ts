@@ -1,6 +1,7 @@
 import path from 'path'
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
+import { getMcpAuthHeaders } from './test-utils'
 
 describe('get-logs MCP tool', () => {
   const { next } = nextTestSetup({
@@ -13,6 +14,7 @@ describe('get-logs MCP tool', () => {
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
+        ...(await getMcpAuthHeaders(next)),
       },
       body: JSON.stringify({
         jsonrpc: '2.0',

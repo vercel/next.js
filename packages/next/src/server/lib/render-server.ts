@@ -26,6 +26,8 @@ export type ServerInitResult = {
   partialPrefetching?: boolean
   // Whether to advertise the development server's MCP endpoint
   mcpServer?: boolean
+  // Ephemeral per-session bearer token required for /_next/mcp requests
+  mcpAuthToken?: string
   // Whether AGENTS.md auto-generation is enabled (default true)
   agentRules?: boolean
   // Whether managed agent-feedback instructions are enabled (default false)

@@ -153,6 +153,7 @@ export type SetupOpts = {
   resetFetch: () => void
   serverFastRefresh?: boolean
   hasVulnerabilityInsight: Promise<boolean>
+  mcpAuthToken?: string
 }
 
 export interface DevRoutesManifest {
@@ -342,6 +343,7 @@ async function startWatcher(
           onDevServerCleanup: opts.onDevServerCleanup,
           hasVulnerabilityInsight: opts.hasVulnerabilityInsight,
           hasInstrumentationInject,
+          mcpAuthToken: opts.mcpAuthToken,
         })
       })()
 

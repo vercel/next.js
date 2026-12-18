@@ -272,6 +272,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
   private cacheStatusesByRequestId = new Map<string, ServerCacheStatus>()
   private hasVulnerabilityInsight: Promise<boolean>
   private hasInstrumentationInject: boolean
+  private mcpAuthToken?: string
 
   public serverStats: webpack.Stats | null
   public edgeServerStats: webpack.Stats | null
@@ -298,6 +299,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
       onDevServerCleanup,
       hasVulnerabilityInsight,
       hasInstrumentationInject,
+      mcpAuthToken,
     }: {
       config: NextConfigComplete
       isSrcDir: boolean
@@ -314,6 +316,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
       onDevServerCleanup: ((listener: () => Promise<void>) => void) | undefined
       hasVulnerabilityInsight: Promise<boolean>
       hasInstrumentationInject: boolean
+      mcpAuthToken?: string
     }
   ) {
     this.hasAppRouterEntrypoints = false
@@ -334,6 +337,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
     this.resetFetch = resetFetch
     this.hasVulnerabilityInsight = hasVulnerabilityInsight
     this.hasInstrumentationInject = hasInstrumentationInject
+    this.mcpAuthToken = mcpAuthToken
 
     this.config = config
     this.previewProps = previewProps
@@ -347,7 +351,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
 
     // Initialize log monitor for file logging
     // Enable logging by default in development mode
-    const mcpServerEnabled = !!config.experimental.mcpServer
+    const mcpServerEnabled = !!config.mcpServer
     const fileLogger = getFileLogger()
     fileLogger.initialize(this.distDir, mcpServerEnabled)
 
@@ -1768,7 +1772,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
         },
       }),
       getAttachNodejsDebuggerMiddleware(),
-      ...(this.config.experimental.mcpServer
+      ...(this.config.mcpServer && this.mcpAuthToken
         ? [
             getMcpMiddleware({
               projectPath: this.dir,
@@ -1776,6 +1780,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
               nextConfig: this.config,
               pagesDir: this.pagesDir,
               appDir: this.appDir,
+              authToken: this.mcpAuthToken,
               sendHmrMessage: (message) => this.send(message),
               getActiveConnectionCount: () =>
                 this.webpackHotMiddleware?.getClientCount() ?? 0,

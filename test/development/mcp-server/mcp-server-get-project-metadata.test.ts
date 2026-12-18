@@ -1,5 +1,6 @@
 import { FileRef, nextTestSetup } from 'e2e-utils'
 import path from 'path'
+import { getMcpAuthHeaders } from './test-utils'
 
 describe('mcp-server get_project_metadata tool', () => {
   const { next } = nextTestSetup({
@@ -14,6 +15,7 @@ describe('mcp-server get_project_metadata tool', () => {
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
+        ...(await getMcpAuthHeaders(next)),
       },
       body: JSON.stringify({
         jsonrpc: '2.0',

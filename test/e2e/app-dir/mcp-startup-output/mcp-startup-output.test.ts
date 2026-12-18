@@ -49,7 +49,7 @@ describe('MCP startup output', () => {
   // @force-gate dev
   describe('next dev', () => {
     it.each(['http', 'https'])(
-      'prints the MCP endpoint at the Local %s URL',
+      'prints the MCP endpoint and session bearer token at the Local %s URL',
       async (protocol) => {
         const port = await findPort()
         const args = ['dev', next.testDir, '--port', String(port)]
@@ -65,13 +65,63 @@ describe('MCP startup output', () => {
         }
 
         await captureStartup(args, async (stdout) => {
+          let mcpUrl: string | undefined
+          let token: string | undefined
           await retry(() => {
             const output = stdout()
             const local = output.match(/^- Local:\s*(\S+)$/m)?.[1]
-            const mcp = output.match(/^- MCP:\s*(\S+)$/m)?.[1]
+            mcpUrl = output.match(/^- MCP:\s*(\S+)$/m)?.[1]
+            token = output.match(
+              /Connect with header:\s*Authorization:\s*Bearer\s+(\S+)$/m
+            )?.[1]
             expect(local).toBe(`${protocol}://localhost:${port}`)
-            expect(mcp).toBe(`${local}/_next/mcp`)
+            expect(mcpUrl).toBe(`${local}/_next/mcp`)
+            expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/)
+            expect(output).toContain(
+              '(valid for this dev session only; rotates on restart)'
+            )
           })
+
+          if (protocol === 'http') {
+            const body = JSON.stringify({
+              jsonrpc: '2.0',
+              id: 'auth-check',
+              method: 'tools/list',
+              params: {},
+            })
+            const baseHeaders = {
+              'Content-Type': 'application/json',
+              Accept: 'application/json, text/event-stream',
+            }
+
+            const unauth = await fetch(mcpUrl!, {
+              method: 'POST',
+              headers: baseHeaders,
+              body,
+            })
+            expect(unauth.status).toBe(401)
+            expect(unauth.headers.get('www-authenticate')).toContain('Bearer')
+
+            const wrongToken = await fetch(mcpUrl!, {
+              method: 'POST',
+              headers: {
+                ...baseHeaders,
+                Authorization: 'Bearer invalid-token',
+              },
+              body,
+            })
+            expect(wrongToken.status).toBe(401)
+
+            const authed = await fetch(mcpUrl!, {
+              method: 'POST',
+              headers: {
+                ...baseHeaders,
+                Authorization: `Bearer ${token}`,
+              },
+              body,
+            })
+            expect(authed.status).toBe(200)
+          }
         })
       }
     )
@@ -79,7 +129,7 @@ describe('MCP startup output', () => {
     it('does not print the endpoint when MCP is disabled', async () => {
       await next.patchFile(
         'next.config.ts',
-        'export default { experimental: { mcpServer: false } }',
+        'export default { mcpServer: false }',
         async () => {
           const port = await findPort()
           const output = await captureStartup(
@@ -87,6 +137,7 @@ describe('MCP startup output', () => {
             async () => waitForPage(port)
           )
           expect(output).not.toMatch(/^- MCP:/m)
+          expect(output).not.toContain('Authorization: Bearer')
         }
       )
     })
@@ -101,5 +152,6 @@ describe('MCP startup output', () => {
       async () => waitForPage(port)
     )
     expect(output).not.toMatch(/^- MCP:/m)
+    expect(output).not.toContain('Authorization: Bearer')
   })
 })

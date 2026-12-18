@@ -1,15 +1,19 @@
 import { FileRef, nextTestSetup } from 'e2e-utils'
 import path from 'path'
 import { retry } from 'next-test-utils'
-import { launchStandaloneSession } from './test-utils'
+import { getMcpAuthHeaders, launchStandaloneSession } from './test-utils'
 
 describe('mcp-server get_page_metadata tool', () => {
-  async function callGetPageMetadata(url: string, id: string) {
-    const response = await fetch(`${url}/_next/mcp`, {
+  async function callGetPageMetadata(
+    next: { url: string; cliOutput: string },
+    id: string
+  ) {
+    const response = await fetch(`${next.url}/_next/mcp`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
+        ...(await getMcpAuthHeaders(next)),
       },
       body: JSON.stringify({
         jsonrpc: '2.0',
@@ -34,7 +38,7 @@ describe('mcp-server get_page_metadata tool', () => {
 
     it('should return metadata for basic page', async () => {
       await next.browser('/')
-      const metadataText = await callGetPageMetadata(next.url, 'test-basic')
+      const metadataText = await callGetPageMetadata(next, 'test-basic')
       const metadata = JSON.parse(metadataText)
 
       expect(metadata.sessions).toHaveLength(1)
@@ -70,7 +74,7 @@ describe('mcp-server get_page_metadata tool', () => {
       let metadata: any = null
       await retry(async () => {
         const sessionId = 'test-parallel-' + Date.now()
-        const metadataText = await callGetPageMetadata(next.url, sessionId)
+        const metadataText = await callGetPageMetadata(next, sessionId)
         metadata = JSON.parse(metadataText)
         expect(metadata.sessions).toHaveLength(1)
         // Ensure we have the parallel route files
@@ -111,7 +115,7 @@ describe('mcp-server get_page_metadata tool', () => {
         let metadata: any = null
         await retry(async () => {
           const sessionId = 'test-multi-' + Date.now()
-          const metadataText = await callGetPageMetadata(next.url, sessionId)
+          const metadataText = await callGetPageMetadata(next, sessionId)
           metadata = JSON.parse(metadataText)
           expect(metadata.sessions.length).toBeGreaterThanOrEqual(2)
           // Ensure both our sessions are present
@@ -169,7 +173,7 @@ describe('mcp-server get_page_metadata tool', () => {
         let metadata: any = null
         await retry(async () => {
           const sessionId = 'test-same-url-' + Date.now()
-          const metadataText = await callGetPageMetadata(next.url, sessionId)
+          const metadataText = await callGetPageMetadata(next, sessionId)
           metadata = JSON.parse(metadataText)
           const rootSessions = metadata.sessions.filter(
             (s: any) => s.url === '/'
@@ -201,7 +205,7 @@ describe('mcp-server get_page_metadata tool', () => {
       let metadata: any = null
       await retry(async () => {
         const sessionId = 'test-pages-' + Date.now()
-        const metadataText = await callGetPageMetadata(next.url, sessionId)
+        const metadataText = await callGetPageMetadata(next, sessionId)
         metadata = JSON.parse(metadataText)
         expect(metadata.sessions).toHaveLength(1)
       })
@@ -219,7 +223,7 @@ describe('mcp-server get_page_metadata tool', () => {
       let metadata: any = null
       await retry(async () => {
         const sessionId = 'test-pages-about-' + Date.now()
-        const metadataText = await callGetPageMetadata(next.url, sessionId)
+        const metadataText = await callGetPageMetadata(next, sessionId)
         metadata = JSON.parse(metadataText)
         expect(metadata.sessions).toHaveLength(1)
       })
