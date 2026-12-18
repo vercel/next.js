@@ -342,34 +342,55 @@ impl EcmascriptChunkPlaceable for EcmascriptCssModule {
             .await?
             .export_usage
             .await?;
-        // The exports are registered in the order `get_exports` declares them, `default` last.
-        let mut code = format!("{TURBOPACK_ESM}([\n");
+        let default = rcstr!("default");
+        let default_used = export_usage.is_export_used(&default);
+
+        // The class strings as JS expressions, for the used named exports and (when it is used)
+        // the default object, in `classes` order. A class that is in both would otherwise be
+        // emitted twice, so its string is hoisted into a variable that both refer to.
+        let mut code = String::new();
+        let mut hoisted = 0;
+        let mut named_exports = Vec::new();
+        let mut default_values = Vec::new();
         for (export_name, class_names) in &classes.0 {
-            let export_name = RcStr::from(export_name.as_str());
-            if !is_named_export(&export_name) || !export_usage.is_export_used(&export_name) {
+            let named_export = RcStr::from(export_name.as_str());
+            let named_used =
+                is_named_export(&named_export) && export_usage.is_export_used(&named_export);
+            if !named_used && !default_used {
                 continue;
             }
-            let key = generated_export_key(module, chunking_context, &export_name).await?;
-            writeln!(
-                code,
-                "  {}, 0, {},",
-                StringifyJs(&key),
-                StringifyJs(&class_names.join(" "))
-            )?;
+            let mut value = StringifyJs(&class_names.join(" ")).to_string();
+            if named_used && default_used {
+                let variable = format!("c{hoisted}");
+                code += if hoisted == 0 { "var " } else { ",\n  " };
+                write!(code, "{variable} = {value}")?;
+                hoisted += 1;
+                value = variable;
+            }
+            if named_used {
+                let key = generated_export_key(module, chunking_context, &named_export).await?;
+                named_exports.push((key, value.clone()));
+            }
+            if default_used {
+                default_values.push((export_name, value));
+            }
         }
-        let default = rcstr!("default");
-        if export_usage.is_export_used(&default) {
+        if hoisted > 0 {
+            code += ";\n";
+        }
+
+        // The exports are registered in the order `get_exports` declares them, `default` last.
+        writeln!(code, "{TURBOPACK_ESM}([")?;
+        for (key, value) in &named_exports {
+            writeln!(code, "  {}, 0, {value},", StringifyJs(key))?;
+        }
+        if default_used {
             let key = generated_export_key(module, chunking_context, &default).await?;
             writeln!(code, "  {}, 0, {{", StringifyJs(&key))?;
-            for (export_name, class_names) in &classes.0 {
+            for (export_name, value) in &default_values {
                 // Computed keys, because a plain `__proto__` key is a prototype setter, which
                 // would drop a `.__proto__` class.
-                writeln!(
-                    code,
-                    "    [{}]: {},",
-                    StringifyJs(export_name),
-                    StringifyJs(&class_names.join(" "))
-                )?;
+                writeln!(code, "    [{}]: {value},", StringifyJs(export_name))?;
             }
             code += "  },\n";
         }

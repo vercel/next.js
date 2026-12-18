@@ -68,6 +68,13 @@ it('only emits used exports, under mangled keys', () => {
   }
 })
 
+it('emits each class string once when both named exports and the default are used', () => {
+  const code = moduleCode('namespace.module.css')
+  for (const value of [styles.base, styles.composed, styles['foo-bar']]) {
+    expect(code.split(JSON.stringify(value)).length - 1).toBe(1)
+  }
+})
+
 it('keeps the CSS rules of classes whose exports are unused', () => {
   const css = readCssChunks(import.meta.url).join('\n')
   expect(css).toMatch(/\.\w+_unusedClassName \{/)
