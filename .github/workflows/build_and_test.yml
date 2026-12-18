@@ -1152,6 +1152,8 @@ jobs:
           --type production
       testTimingsArtifact: 'test-timings'
       stepName: 'test-cache-components-prod-${{ matrix.group }}'
+      # This matrix builds the same native Go fixtures as Turbopack production.
+      goBuildCacheTestMode: start
     secrets: inherit
 
   # Reruns the routing gate, Switchyard's behavior suite and the route.go
