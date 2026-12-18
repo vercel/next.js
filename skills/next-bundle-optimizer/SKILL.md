@@ -95,7 +95,7 @@ If no relevant tests exist, create and run focused smoke tests. Test production 
 
 ## 6. Report and stop
 
-Audit reports candidates; fix reports accepted edits and any reverted or unverified attempts. Include snapshot names, scoped attribution/deltas, exact source/importer, behavior-check results and blockers. For a graph cut, include its route/render conditions, roots/target and unknowns. Distinguish source facts, build evidence, heuristics and separately observed runtime facts. In reports and user-facing summaries, refer to `render_dependent` group modules and outputs as **synchronously reachable route code** instead of "render-dependent", while still noting that build-time reachability does not prove every branch loads on initial render.
+Audit reports candidates; fix reports accepted edits and any reverted or unverified attempts. Include snapshot names, scoped attribution/deltas, exact source/importer, behavior-check results and blockers. For a graph cut, include its route/render conditions, roots/target and unknowns. Report `render_dependent` groups as **synchronously reachable route code**. Distinguish source facts, build evidence, heuristics and separately observed runtime facts.
 
 Add a **Possible server-only leaks** section with five labeled lines per heuristic finding: **Module**, **Routes**, **Chain**, **Heuristics** (including ownership evidence) and **Compressed bytes**. Explain missing values on their lines. Keep unresolved boundary concerns separate from accepted size edits, including those in the same file. State when no leaks were found.
 
