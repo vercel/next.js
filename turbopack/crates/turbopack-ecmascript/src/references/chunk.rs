@@ -12,38 +12,54 @@ use turbo_tasks::{
 };
 use turbopack_core::{
     chunk::{
-        AsyncModuleInfo, ChunkData, ChunkGroupType, ChunkableModule, ChunkingContext,
-        ChunkingContextExt, ChunkingType, ChunksData, availability_info::AvailabilityInfo,
+        AsyncModuleInfo, ChunkGroupType, ChunkableModule, ChunkingContext, ChunkingContextExt,
+        ChunkingType, availability_info::AvailabilityInfo,
     },
     context::AssetContext,
     ident::AssetIdent,
     issue::IssueSource,
     module::{Module, ModuleSideEffects},
     module_graph::{ModuleGraph, chunk_group_info::ChunkGroupKey},
-    output::{OutputAssets, OutputAssetsWithReferenced},
+    output::{OutputAsset, OutputAssets, OutputAssetsWithReferenced},
     reference::{ModuleReference, ModuleReferences},
     reference_type::EcmaScriptModulesReferenceSubType,
     resolve::{
-        ModuleResolveResult, ResolveErrorMode,
+        ModuleResolveResult, ModuleResolveResultItem, ResolveErrorMode,
         origin::{ResolveOrigin, ResolveOriginExt},
         parse::Request,
+        pattern::Pattern,
     },
 };
 use turbopack_resolve::ecmascript::esm_resolve;
 
 use crate::{
-    analyzer::imports::ImportAnnotations,
+    analyzer::{JsValue, imports::ImportAnnotations},
     ast_path_trie::{AstPathId, AstPathTrie, AstPathTrieBuilder},
     chunk::{
-        EcmascriptChunkData, EcmascriptChunkItemContent, EcmascriptChunkItemOptions,
-        EcmascriptChunkPlaceable, EcmascriptExports, ecmascript_chunk_item,
+        EcmascriptChunkItemContent, EcmascriptChunkItemOptions, EcmascriptChunkPlaceable,
+        EcmascriptExports, ecmascript_chunk_item,
     },
     code_gen::{CodeGen, CodeGeneration, IntoCodeGenReference},
     create_visitor,
     references::pattern_mapping::{PatternMapping, ResolveType},
     runtime_functions::{TURBOPACK_EXPORT_VALUE, TURBOPACK_RUNTIME_ROOT},
-    utils::StringifyJs,
+    utils::{StringifyJs, js_value_to_pattern},
 };
+
+pub(super) fn request_pattern(value: &JsValue<'_>) -> Pattern {
+    // The analyzer retains ternaries when it cannot determine the condition. Resolve
+    // both branches; the original condition is evaluated once by the generated code.
+    if let JsValue::Tenary(_, _, consequent, alternate) = value {
+        let mut pattern = Pattern::Alternatives(vec![
+            request_pattern(consequent),
+            request_pattern(alternate),
+        ]);
+        pattern.normalize();
+        pattern
+    } else {
+        js_value_to_pattern(value)
+    }
+}
 
 #[turbo_tasks::value]
 #[derive(Hash, Debug, ValueToString)]
@@ -97,21 +113,38 @@ impl ModuleReference for TurbopackChunksAssetReference {
         .await?
         .await?;
 
-        let module = result
-            .first_module()
-            .await?
-            .context("__turbopack_chunks__ did not resolve to a module")?;
-        let module = ResolvedVc::try_downcast::<Box<dyn ChunkableModule>>(module)
-            .context("__turbopack_chunks__ requires a chunkable module")?;
+        let asset_context = *self.origin.into_trait_ref().await?.asset_context();
+        // Keep the original request keys and duplicate indices for pattern codegen. An
+        // unresolved request stays unresolved so the usual optional-request behavior applies.
+        let primary = result
+            .primary
+            .iter()
+            .map(async |(key, item)| {
+                let item = match item {
+                    ModuleResolveResultItem::Module(module) => {
+                        let module = ResolvedVc::try_downcast::<Box<dyn ChunkableModule>>(*module)
+                            .context("__turbopack_chunks__ requires a chunkable module")?;
+                        ModuleResolveResultItem::Module(ResolvedVc::upcast(
+                            ChunkModule::new(*module, asset_context)
+                                .to_resolved()
+                                .await?,
+                        ))
+                    }
+                    ModuleResolveResultItem::Duplicate(_)
+                    | ModuleResolveResultItem::Error(_)
+                    | ModuleResolveResultItem::Unknown { .. } => item.clone(),
+                    _ => anyhow::bail!("__turbopack_chunks__ did not resolve to a module"),
+                };
+                Ok((key.clone(), item))
+            })
+            .try_join()
+            .await?;
 
-        Ok(*ModuleResolveResult::module(ResolvedVc::upcast(
-            ChunkModule::new(
-                *module,
-                *self.origin.into_trait_ref().await?.asset_context(),
-            )
-            .to_resolved()
-            .await?,
-        )))
+        Ok(ModuleResolveResult {
+            primary: primary.into_boxed_slice(),
+            affecting_sources: result.affecting_sources.clone(),
+        }
+        .cell())
     }
 
     fn chunking_type(&self) -> Option<ChunkingType> {
@@ -243,21 +276,6 @@ impl ChunkModule {
             AvailabilityInfo::root(),
         ))
     }
-
-    #[turbo_tasks::function]
-    async fn chunks_data(
-        self: Vc<Self>,
-        chunking_context: Vc<Box<dyn ChunkingContext>>,
-        module_graph: Vc<ModuleGraph>,
-    ) -> Result<Vc<ChunksData>> {
-        Ok(ChunkData::from_assets(
-            chunking_context.output_root().owned().await?,
-            *self
-                .chunk_group(chunking_context, module_graph)
-                .await?
-                .assets,
-        ))
-    }
 }
 
 #[turbo_tasks::value_impl]
@@ -349,18 +367,22 @@ impl EcmascriptChunkPlaceable for ChunkModule {
             .cell());
         }
 
-        let chunks_data = self.chunks_data(chunking_context, module_graph).await?;
-        let chunks_data = chunks_data.iter().try_join().await?;
-        let chunks_data: Vec<_> = chunks_data
+        // Consumers evaluate the emitted files in order, so use just the paths, not the
+        // runtime's chunk metadata (which can include component module IDs and paths).
+        let output_root = chunking_context.output_root().await?;
+        let chunks = self.chunk_group(chunking_context, module_graph).await?;
+        let assets = chunks.assets.await?;
+        let paths = assets.iter().map(|asset| asset.path()).try_join().await?;
+        let paths: Vec<_> = paths
             .iter()
-            .map(|chunk_data| EcmascriptChunkData::new(chunk_data))
+            .filter_map(|path| output_root.get_path_to(path))
             .collect();
 
         let code = formatdoc! {
             r#"
                 {TURBOPACK_EXPORT_VALUE}({chunks}.map(c => {TURBOPACK_RUNTIME_ROOT} +"/" + c));
             "#,
-            chunks = StringifyJs(&chunks_data),
+            chunks = StringifyJs(&paths),
         };
 
         Ok(EcmascriptChunkItemContent {

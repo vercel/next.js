@@ -4122,7 +4122,7 @@ where
         WellKnownFunctionKind::TurbopackChunks => {
             let args = linked_args().await?;
             if args.len() == 1 || args.len() == 2 {
-                let pat = js_value_to_pattern(&args[0]);
+                let pat = chunk::request_pattern(&args[0]);
                 let options = args.get(1);
                 let import_annotations = options
                     .and_then(|options| {

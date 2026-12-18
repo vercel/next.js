@@ -405,7 +405,27 @@ impl NodeJsChunkingContext {
         .hash_salt(self.hash_salt)
         .module_merging(self.enable_module_merging)
         .worker_forwarded_globals(self.worker_forwarded_globals.clone())
+        .asset_base_path(self.asset_prefix.clone())
+        .asset_content_hashing(self.asset_content_hashing)
         .dynamic_chunk_content_loading(false);
+
+        // An evaluated group has its own runtime, but static assets still use the
+        // parent context's output locations and public URLs.
+        for (tag, path) in &self.asset_root_paths {
+            builder = builder.asset_root_path_override(tag.clone(), path.clone());
+        }
+        for (tag, path) in &self.client_roots {
+            builder = builder.client_roots_override(tag.clone(), path.clone());
+        }
+        for (tag, prefix) in &self.asset_prefixes {
+            builder = builder.asset_base_path_override(tag.clone(), prefix.clone());
+        }
+        for (tag, behavior) in &self.url_behaviors {
+            builder = builder.url_behavior_override(tag.clone(), behavior.clone());
+        }
+        if let Some(behavior) = &self.default_url_behavior {
+            builder = builder.default_url_behavior(behavior.clone());
+        }
 
         if let Some(source_map_generation_options) = self.source_map_generation_options {
             builder = builder.source_map_generation_options(source_map_generation_options);
