@@ -556,12 +556,19 @@ impl StaticSortedFile {
                     "{filename} changed size while being opened ({file_len} -> {} bytes)",
                     mmap.len()
                 );
+                #[cfg(unix)]
+                static RANDOM_ADVICE_ENABLED: std::sync::LazyLock<bool> =
+                    std::sync::LazyLock::new(|| {
+                        std::env::var_os("TURBO_PERSISTENCE_SST_MMAP_RANDOM")
+                            .is_none_or(|value| value != "0")
+                    });
+
                 // Lookups touch only a few blocks of most SSTs, so `Random` stops the kernel from
                 // reading around every fault. In exchange, `get_raw_block_slice` asks for a
                 // multi-page block with `WillNeed` before its first full read. Those hints need the
                 // page size; without it, keep the default advice so read-around still prefetches.
                 #[cfg(unix)]
-                if page_size().is_some() {
+                if *RANDOM_ADVICE_ENABLED && page_size().is_some() {
                     mmap.advise(memmap2::Advice::Random)?;
                 }
                 advise_mmap_for_persistence(&mmap)?;
