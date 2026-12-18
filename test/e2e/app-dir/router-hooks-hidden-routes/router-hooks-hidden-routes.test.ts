@@ -396,6 +396,21 @@ describe('router-hooks-hidden-routes', () => {
     return actions.map((action) => `thrower:${project}:${action}`).sort()
   }
 
+  // The markers shown after triggering each boundary on project page `a`.
+  const boundaries = [
+    { action: 'error', fallback: ['boundary:error'] },
+    { action: 'not-found', fallback: ['boundary:not-found'] },
+    {
+      action: 'catch-error',
+      // `catchError()` only replaces its own children.
+      fallback: [
+        'boundary:catch-error',
+        'thrower:a:error',
+        'thrower:a:not-found',
+      ],
+    },
+  ]
+
   // `error.js`, `not-found.js` and `catchError()` boundaries reset when the
   // pathname changes. A hidden route sees the active route's pathname, so its
   // boundaries reset while it is hidden, and the route is shown without its
@@ -412,41 +427,97 @@ describe('router-hooks-hidden-routes', () => {
       awayMarkers: [],
     },
   ])('navigating to $away, which hides $hides', ({ away, awayMarkers }) => {
-    it.each([
-      { action: 'error', fallback: ['boundary:error'] },
-      { action: 'not-found', fallback: ['boundary:not-found'] },
-      {
-        action: 'catch-error',
-        // `catchError()` only replaces its own children.
-        fallback: [
-          'boundary:catch-error',
-          'thrower:a:error',
-          'thrower:a:not-found',
-        ],
-      },
-    ])('resets the $action boundary', async ({ action, fallback }) => {
-      const browser = await next.browser('/acme/a')
-      await waitForIdle(browser)
-      expect(await readBoundaryMarkers(browser)).toEqual(throwers('a'))
-
-      await browser.elementByCss(`[data-thrower="a:${action}"]`).click()
-      await retry(async () => {
-        expect(await readBoundaryMarkers(browser)).toEqual(fallback)
-      })
-
-      await browser.elementByCss(`a[href="${away}"]`).click()
-      await retry(async () => {
-        expect(new URL(await browser.url()).pathname).toBe(away)
-        expect(await readBoundaryMarkers(browser)).toEqual(awayMarkers)
-      })
-      // Let the hidden route render with the pathname of the active route.
-      await waitForIdle(browser)
-
-      await browser.elementByCss('a[href="/acme/a"]').click()
-      await retry(async () => {
-        expect(new URL(await browser.url()).pathname).toBe('/acme/a')
+    it.each(boundaries)(
+      'resets the $action boundary',
+      async ({ action, fallback }) => {
+        const browser = await next.browser('/acme/a')
+        await waitForIdle(browser)
         expect(await readBoundaryMarkers(browser)).toEqual(throwers('a'))
-      })
-    })
+
+        await browser.elementByCss(`[data-thrower="a:${action}"]`).click()
+        await retry(async () => {
+          expect(await readBoundaryMarkers(browser)).toEqual(fallback)
+        })
+
+        await browser.elementByCss(`a[href="${away}"]`).click()
+        await retry(async () => {
+          expect(new URL(await browser.url()).pathname).toBe(away)
+          expect(await readBoundaryMarkers(browser)).toEqual(awayMarkers)
+        })
+        // Let the hidden route render with the pathname of the active route.
+        await waitForIdle(browser)
+
+        await browser.elementByCss('a[href="/acme/a"]').click()
+        await retry(async () => {
+          expect(new URL(await browser.url()).pathname).toBe('/acme/a')
+          expect(await readBoundaryMarkers(browser)).toEqual(throwers('a'))
+        })
+      }
+    )
+
+    // Hidden routes render at the lowest priority, after the navigation that
+    // hides them commits. When navigating back before that render, the
+    // boundaries never see the pathname of the `away` route, so they don't
+    // reset.
+    // TODO: the boundaries should reset here too.
+    it.each(boundaries)(
+      'keeps the $action boundary fallback when navigating back right away',
+      async ({ action, fallback }) => {
+        const browser = await next.browser('/acme/a')
+        await waitForIdle(browser)
+        expect(await readBoundaryMarkers(browser)).toEqual(throwers('a'))
+
+        await browser.elementByCss(`[data-thrower="a:${action}"]`).click()
+        await retry(async () => {
+          expect(await readBoundaryMarkers(browser)).toEqual(fallback)
+        })
+
+        // Click the link back from a mutation observer, which runs right
+        // after the commit that shows the `away` route, before React gets to
+        // render the hidden route.
+        const shown: string[] = await browser.eval(
+          (away: string) =>
+            new Promise<string[]>((resolve) => {
+              const observer = new MutationObserver(() => {
+                if (location.pathname !== away) {
+                  return
+                }
+                observer.disconnect()
+                // The visible markers, to check that `away` was shown.
+                const markers = Array.from(
+                  document.querySelectorAll<HTMLElement>(
+                    '[data-thrower],[data-boundary]'
+                  )
+                )
+                  .filter((el) => el.checkVisibility())
+                  .map((el) =>
+                    el.dataset.thrower !== undefined
+                      ? `thrower:${el.dataset.thrower}`
+                      : `boundary:${el.dataset.boundary}`
+                  )
+                document
+                  .querySelector<HTMLElement>('a[href="/acme/a"]')!
+                  .click()
+                resolve(markers.sort())
+              })
+              observer.observe(document.body, {
+                subtree: true,
+                childList: true,
+                attributes: true,
+              })
+              document.querySelector<HTMLElement>(`a[href="${away}"]`)!.click()
+            }),
+          away
+        )
+        expect(shown).toEqual(awayMarkers)
+
+        await retry(async () => {
+          expect(new URL(await browser.url()).pathname).toBe('/acme/a')
+        })
+        await waitForIdle(browser)
+        // TODO: should be `throwers('a')`.
+        expect(await readBoundaryMarkers(browser)).toEqual(fallback)
+      }
+    )
   })
 })
