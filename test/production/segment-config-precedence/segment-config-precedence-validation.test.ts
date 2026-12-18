@@ -1,6 +1,8 @@
 import { FileRef, nextTestSetup } from 'e2e-utils'
 
 describe('segment-config validation', () => {
+  // Turbopack rejects unequal sibling fetchCache values when merging parallel
+  // route configs at build time. Webpack builds this fixture without that check.
   // @force-gate turbopack
   describe('sibling fetchCache validation', () => {
     const { next } = nextTestSetup({

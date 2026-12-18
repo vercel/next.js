@@ -465,7 +465,9 @@ describe('segment-config-precedence', () => {
     })
   }
 
-  // Turbopack rejects unequal fetchCache values across parallel branches.
+  // Webpack builds this fixture without checking for unequal sibling fetchCache
+  // values, so we can assert that both slots render. Turbopack rejects the
+  // config when merging parallel routes; the validation suite checks that error.
   // @force-gate !turbopack
   it('resolves unequal sibling rendering config: fetch-cache', async () => {
     const $ = await next.render$('/sibling-fetch-cache')
