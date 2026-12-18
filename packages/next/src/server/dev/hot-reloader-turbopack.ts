@@ -1,5 +1,5 @@
 import { trace } from '../../trace'
-import { startCompilePathSpan } from './compile-trace'
+import { startCompilePathSpan, type CompileOutcome } from './compile-trace'
 import { beginDevActivity } from '../lib/trace/dev-activity'
 import { normalizeSpanStoreAttributes } from '../lib/trace/span-attributes'
 import type { Socket } from 'net'
@@ -557,11 +557,14 @@ export async function createHotReloaderTurbopack(
     require('../lib/install-code-frame') as typeof import('../lib/install-code-frame')
   installCodeFrameSupport()
 
-  let finishCompileSpan: (() => void) | undefined
-  function stopCompileSpan() {
+  let finishCompileSpan: ReturnType<typeof startCompilePathSpan> | undefined
+  let batchFailed = false
+  function stopCompileSpan(outcome: CompileOutcome) {
     const finish = finishCompileSpan
     finishCompileSpan = undefined
-    finish?.()
+    const finalOutcome = batchFailed ? 'error' : outcome
+    batchFailed = false
+    finish?.(finalOutcome)
   }
 
   const building = new Set<object>()
@@ -569,7 +572,7 @@ export async function createHotReloaderTurbopack(
   opts.onDevServerCleanup?.(async () => {
     isShuttingDown = true
     building.clear()
-    stopCompileSpan()
+    stopCompileSpan('interrupted')
     setBundlerFindSourceMapImplementation(() => undefined)
     setBundlerFindSourceMapURLImplementation(() => null)
     if (process.env.__NEXT_DEV_WAIT_FOR_TURBOPACK_SHUTDOWN === '1') {
@@ -929,8 +932,9 @@ export async function createHotReloaderTurbopack(
     return function finishBuilding(succeeded) {
       if (!building.delete(build)) return
       if (succeeded) readyIds.add(id)
+      else batchFailed = true
       if (building.size === 0) {
-        stopCompileSpan()
+        stopCompileSpan('ok')
         hmrEventHappened = false
         consoleStore.setState(
           {
