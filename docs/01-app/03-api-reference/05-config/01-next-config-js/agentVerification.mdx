@@ -43,7 +43,7 @@ When `experimental.agentVerification` is enabled, `next dev` creates or updates 
 
 ## Verify changes on the dev server
 
-To verify a change, run `next check route` with the paths it affects, such as `next check route /dashboard /settings`. It checks them on the dev server, so run `next build` once before you finish, not after each change, and `next start` only for production-only behavior.
+To verify a change, run `next check route` with the paths it affects, such as `next check route /dashboard /settings`. It checks them on the dev server, so run `next build` once before you finish, not after each change.
 
 <!-- END:nextjs-agent-verification -->
 ```
@@ -52,4 +52,4 @@ Next.js updates only the content between the markers and preserves the rest of t
 
 ## Build reminder
 
-When the option is enabled and a coding agent runs `next build`, the build ends with one line saying that a build is not needed to test each change, what is tested on `next dev`, and that `next start` is only needed for what runs only in production. The line is not printed for a person or in CI.
+When the option is enabled and a coding agent runs `next build`, the build ends with one line saying that a build is not needed to test each change and naming `next check`. The line is not printed for a person or in CI.

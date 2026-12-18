@@ -50,7 +50,7 @@ function buildAgentVerificationBlock(): string {
 
 ## Verify changes on the dev server
 
-To verify a change, run \`next check route\` with the paths it affects, such as \`next check route /dashboard /settings\`. It checks them on the dev server, so run \`next build\` once before you finish, not after each change, and \`next start\` only for production-only behavior.
+To verify a change, run \`next check route\` with the paths it affects, such as \`next check route /dashboard /settings\`. It checks them on the dev server, so run \`next build\` once before you finish, not after each change.
 
 ${AGENT_VERIFICATION_END_MARKER}`
 }
