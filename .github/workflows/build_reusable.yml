@@ -118,6 +118,10 @@ on:
         required: false
         type: string
         default: 'yes'
+      limitGoBuildParallelism:
+        description: 'Limit per-build Go parallelism when running multiple Turbopack fixtures at once.'
+        type: boolean
+        default: false
       goBuildCacheTestMode:
         description: >
           Restore or warm the Go build cache for this test mode (dev or start).
@@ -646,6 +650,17 @@ jobs:
         with:
           mode: ${{ inputs.goBuildCacheTestMode }}
           group: ${{ inputs.goBuildCacheTestGroup }}
+
+      # Spacing native tests within a shard doesn't prevent overlapping builds,
+      # especially when flake detection runs three copies of one fixture.
+      - name: Limit Go build parallelism for concurrent tests
+        if: ${{ inputs.limitGoBuildParallelism && runner.os == 'Linux' }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${TURBOPACK_GO:-}" ]] && (( $(nproc) > 4 )); then
+            install -m 755 .github/scripts/go-for-tests.sh "$RUNNER_TEMP/go-for-tests"
+            echo "TURBOPACK_GO=$RUNNER_TEMP/go-for-tests" >> "$GITHUB_ENV"
+          fi
 
       - run: ${{ inputs.afterBuild }}
         id: after-build
