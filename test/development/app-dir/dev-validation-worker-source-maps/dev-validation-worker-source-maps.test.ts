@@ -13,12 +13,12 @@ import { getRedboxSource, retry } from 'next-test-utils'
 // edit, so that the validation that reported it has already started.
 async function getLatestDevCliValidationOutput(
   url: string,
-  getOutput: () => { output: string; stderr: string }
+  getOutput: () => { stdout: string; stderr: string }
 ): Promise<string> {
   const targetUrl = normalizeValidationUrl(url)
   return retry(async () => {
-    const { output, stderr } = getOutput()
-    const events = parseValidationMessages(output).filter(
+    const { stdout, stderr } = getOutput()
+    const events = parseValidationMessages(stdout).filter(
       (event) => normalizeValidationUrl(event.url) === targetUrl
     )
     const start = events.findLast((event) => event.type === 'validation_start')
@@ -34,13 +34,22 @@ async function getLatestDevCliValidationOutput(
       throw new Error(`The latest validation of '${targetUrl}' has not ended`)
     }
 
-    // The validation markers go to stdout, but the worker writes the error to
-    // stderr. It can arrive after validation_end in the combined CLI output.
-    const errorStart = stderr.lastIndexOf(`Error: Route "${targetUrl}":`)
-    if (errorStart === -1) {
+    // Pick the latest error before checking for a complete frame. Otherwise a
+    // partial write could fall back to a previous validation of the same URL.
+    const error = stderr
+      .split(/^(?=(?:Error|Warning): )/m)
+      .findLast((entry) => entry.startsWith(`Error: Route "${targetUrl}":`))
+    if (!error) {
       throw new Error(`No validation error logged for '${targetUrl}'`)
     }
-    return stderr.slice(errorStart).trim()
+
+    // Both edited modules have three lines of context below the caret. Wait
+    // for the last newline and leave any subsequent stderr out of the snapshot.
+    const frameEnd = /^ +\| +\^\r?\n(?: +\d+ \|.*\r?\n){3}/m.exec(error)
+    if (!frameEnd) {
+      throw new Error(`Incomplete validation frame for '${targetUrl}'`)
+    }
+    return error.slice(0, frameEnd.index + frameEnd[0].length).trimEnd()
   })
 }
 
@@ -65,17 +74,24 @@ describe('dev-validation-worker-source-maps', () => {
     env: { NEXT_TEST_LOG_VALIDATION: '1' },
   })
 
-  let stderr = ''
-  const onStderr = (message: string) => {
-    stderr += message
+  // Keep the streams separate: stderr can arrive after validation_end or
+  // between two chunks of a validation marker on stdout.
+  const logs = { stdout: '', stderr: '' }
+  for (const stream of ['stdout', 'stderr'] as const) {
+    const onData = (message: string) => {
+      logs[stream] += message
+    }
+    beforeAll(() => next.on(stream, onData))
+    afterAll(() => next.off(stream, onData))
   }
-  beforeAll(() => next.on('stderr', onStderr))
-  afterAll(() => next.off('stderr', onStderr))
 
   function captureValidationOutput() {
-    const getOutput = next.getCliOutputFromHere()
-    const errorIndex = stderr.length
-    return () => ({ output: getOutput(), stderr: stderr.slice(errorIndex) })
+    const stdoutStart = logs.stdout.length
+    const stderrStart = logs.stderr.length
+    return () => ({
+      stdout: logs.stdout.slice(stdoutStart),
+      stderr: logs.stderr.slice(stderrStart),
+    })
   }
 
   it('symbolicates a cookie read in a statically imported module', async () => {

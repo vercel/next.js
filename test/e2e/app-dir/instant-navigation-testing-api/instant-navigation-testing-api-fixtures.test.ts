@@ -21,12 +21,14 @@ const { openPage } = setupInstantNavigationTesting()
       await instant(page, async () => {
         const response = await page.reload()
         expect(response?.status()).toBe(200)
+        const cookie = await response?.request().headerValue('cookie')
+        expect(cookie?.includes('next-instant-navigation-testing=')).toBe(true)
 
-        // Normal streaming can still show loading.tsx at the load event. Without
-        // Cache Components the content must resolve inside the instant scope.
+        // Normal streaming can also show loading.tsx at the load event. Only a
+        // locked reload bootstraps hydration from the static shell.
+        const isInstant = await page.evaluate(() => !!self.__next_instant_test)
+        expect(isInstant).toBe(false)
         await dynamicContent.waitFor({ state: 'visible' })
-        const loadingShell = page.locator('[data-testid="loading-shell"]')
-        expect(await loadingShell.count()).toBe(0)
       })
     })
   }

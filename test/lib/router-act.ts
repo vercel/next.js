@@ -528,6 +528,7 @@ export function createRouterAct(
       >()
 
       let lastWaitedAt = -1
+      let releasedPrerequisite = false
       while (batch.pendingRequests.size > 0) {
         const pending = batch.pendingRequests
         batch.pendingRequests = new Set()
@@ -538,8 +539,14 @@ export function createRouterAct(
           let shouldBlock = false
           const fulfilled = await item.result
           if (item.didProcess) {
-            // This response was already processed by an inner `act` call.
+            // Releasing a response blocked by an inner act can start queued work.
+            releasedPrerequisite = true
           } else {
+            // A route tree or static segment can unblock another prefetch,
+            // as can a shell excluded from matching.
+            if (item.kind === 'static' || item.isAppShell) {
+              releasedPrerequisite = true
+            }
             item.didProcess = true
             if (!item.isAppShell && expectedResponses === null) {
               error.message = `
@@ -832,16 +839,15 @@ ${fulfilled.body}
 
         await waitForPendingRequestChecks()
 
-        // The route tree can unblock the first expected response, just as a
-        // matched shell can unblock a later prefetch. Neither follow-up is
-        // guaranteed to arrive before the idle callback. Wait at most once
-        // per outstanding expectation so unrelated requests can't keep this
-        // scope alive. Preserve the missing-response diagnostic on timeout.
+        // Don't spend a watchdog interval on an ordinary mismatch. Before the
+        // first match, only wait if we released a prerequisite. Wait at most
+        // once per match count, even if more unrelated requests arrive.
         if (
           !didHardNavigate &&
           remaining.size === 0 &&
           batch.pendingRequests.size === 0 &&
           expectedResponses !== null &&
+          (releasedPrerequisite || actualResponses.length > 0) &&
           actualResponses.length > lastWaitedAt &&
           actualResponses.length < expectedResponses.length
         ) {

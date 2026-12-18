@@ -1089,6 +1089,10 @@ async function main() {
     })
 
   let defaultTiming = 1
+  /** @param {TestFile} test */
+  const getSeconds = (test) =>
+    resolveTiming(testTimings, timingsVariant, test.file)?.seconds
+
   if (typeof argv.timingsData === 'string') {
     // An explicit flat `{ [file]: seconds }` map (e.g. from Storm's
     // `--timings-file`). It describes the current run, so it becomes this
@@ -1103,9 +1107,6 @@ async function main() {
         ),
       },
     })
-    /** @param {TestFile} test */
-    const getSeconds = (test) =>
-      resolveTiming(testTimings, timingsVariant, test.file)?.seconds
     const knownTimings = tests
       .map(getSeconds)
       .filter((time) => time !== undefined && time > 0)
@@ -1170,20 +1171,33 @@ async function main() {
       // Filtering can leave the assignment loop above with no tests to group.
       tests = groups[curGroupIdx] ?? []
 
-      // The native Go suites are adjacent in discovery order. Starting a
-      // whole shard's worth of Go compilers together can exhaust the test
-      // budget even with a warm build cache. Space them out after sharding,
-      // without changing group membership or an explicit Storm schedule.
+      // Space out competing Go builds within a shard, keeping explicit Storm
+      // schedules intact. Like the Go cache warm-up, identify fixtures by a
+      // go.mod next to the test rather than by their directory names.
       if (process.env.IS_TURBOPACK_TEST && !argv.timingsData) {
-        const nativeGo =
-          /^test\/e2e\/app-dir\/native-(go-|route-go\/|proxy-go\/)/
-        const goTests = tests.filter((test) => nativeGo.test(test.file))
+        const goTests = []
+        const otherTests = []
+        for (const test of tests) {
+          const dir = path.dirname(path.resolve(__dirname, test.file))
+          if (fs.existsSync(path.join(dir, 'go.mod'))) {
+            goTests.push(test)
+          } else {
+            otherTests.push(test)
+          }
+        }
         if (goTests.length > 1) {
+          // Fill the earliest slots with the longest builds. Keep discovery
+          // order for ties and leave the order of unrelated suites alone.
+          goTests.sort(
+            (a, b) =>
+              (getSeconds(b) ?? defaultTiming) -
+              (getSeconds(a) ?? defaultTiming)
+          )
           const stride = tests.length / goTests.length
-          tests = tests.filter((test) => !nativeGo.test(test.file))
           goTests.forEach((test, i) => {
-            tests.splice(Math.floor(i * stride), 0, test)
+            otherTests.splice(Math.floor(i * stride), 0, test)
           })
+          tests = otherTests
         }
       }
 
