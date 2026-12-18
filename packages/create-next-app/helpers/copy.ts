@@ -11,11 +11,12 @@ interface CopyOption {
 
 const identity = (x: string) => x
 
+/** Copies the files matching `src` to `dest` and returns their new paths. */
 export const copy = async (
   src: string | string[],
   dest: string,
   { cwd, rename = identity, parents = true }: CopyOption = {}
-) => {
+): Promise<string[]> => {
   const source = typeof src === 'string' ? [src] : src
 
   if (source.length === 0 || !dest) {
@@ -44,7 +45,8 @@ export const copy = async (
       // Ensure the destination directory exists
       await mkdir(dirname(to), { recursive: true })
 
-      return copyFile(from, to)
+      await copyFile(from, to)
+      return to
     })
   )
 }
