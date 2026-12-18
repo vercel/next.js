@@ -22,6 +22,13 @@ describe('next check without Cache Components', () => {
           return <p>dynamic</p>
         }
       `,
+      'app/sometimes-throws/page.tsx': `
+        export default async function Page({ searchParams }) {
+          const { fail } = await searchParams
+          if (fail) throw new Error('This page failed')
+          return <p>fine</p>
+        }
+      `,
       'app/search/page.tsx': `
         export default async function Page({ searchParams }) {
           const { q } = await searchParams
@@ -123,6 +130,27 @@ describe('next check without Cache Components', () => {
     )
     expect(result.cliOutput).toMatch(/✓ \/blog\/hello {2}200 {2}ƒ Dynamic/)
     expect(result.cliOutput).toMatch(/✓ \/product\/1 {2}200 {2}○ Static/)
+  })
+
+  it('does not keep the rendering of a page that now fails', async () => {
+    const before = await next.runCommand([
+      'check',
+      'route',
+      '/sometimes-throws',
+      '--no-browser',
+      '--json',
+    ])
+    expect(JSON.parse(before.stdout).routes[0].rendering).toBe('dynamic')
+
+    const after = await next.runCommand([
+      'check',
+      'route',
+      '/sometimes-throws?fail=1',
+      '--no-browser',
+      '--json',
+    ])
+    expect(JSON.parse(after.stdout).routes[0]).toMatchObject({ status: 500 })
+    expect(JSON.parse(after.stdout).routes[0].rendering).toBeUndefined()
   })
 
   it('does not call a rewritten path absent when the route it renders answers 404', async () => {

@@ -29,6 +29,8 @@ import { parseBundlerArgs } from '../lib/bundler'
 import { getSortedRoutes } from '../shared/lib/router/utils/sorted-routes'
 import { compile } from 'next/dist/compiled/path-to-regexp'
 import { getPathMatch } from '../shared/lib/router/utils/path-match'
+import { matchHas } from '../shared/lib/router/utils/prepare-destination'
+import type { RouteHas } from '../lib/load-custom-routes'
 import { printAndExit } from '../server/lib/utils'
 import { bold, green, red, yellow } from '../lib/picocolors'
 
@@ -134,6 +136,9 @@ export type CheckResult = {
 
 const DEV_SERVER_START_TIMEOUT_MS = 60_000
 const ROUTE_TIMEOUT_MS = 60_000
+// A dev server that has stopped answering must not hold the check, or the
+// server and browser it started, open.
+const TOOL_TIMEOUT_MS = 30_000
 // Nine seconds at most, read often: the wait ends on a signal, not on a fixed time.
 const SETTLE_INTERVAL_MS = 250
 const SETTLE_READS = 36
@@ -300,6 +305,8 @@ async function checkRoutes(
   // A single path can start compiling before get_routes finishes scanning
   // the project. Multiple paths need that list up front for safe batching.
   const routeList = listRoutes(devServerUrl)
+  // A Pages Router path can start with a locale, and a route's name has none.
+  const unlocalized = (pathname: string) => withoutLocale(pathname, app.i18n)
   // The root of an app with a `basePath` is the base path itself: with a
   // final slash it redirects there, and would never be the page.
   const withBasePath = (pathname: string) =>
@@ -495,14 +502,18 @@ async function checkRoutes(
         response.document &&
         !allRoutes.some(
           (appRoute) =>
-            appRoute === pathnameOf(pathname) ||
-            matchesPattern(appRoute, pathname)
+            appRoute === pathnameOf(unlocalized(pathname)) ||
+            matchesPattern(appRoute, unlocalized(pathname))
         ) &&
         // A rewrite sent this path to a Pages Router route: the 404 is that
         // route's own answer. The App Router records the route it rendered,
         // which is looked at afterwards; the Pages Router records none.
         !app.rewrites.some((rewrite) => {
-          const sentTo = rewrittenTo(rewrite, pathnameOf(pathname))
+          const sentTo = rewrittenTo(
+            rewrite,
+            unlocalized(pathname),
+            devServerUrl.host
+          )
           return (
             sentTo !== undefined &&
             pagesRoutes.has(routeServing(sentTo, allRoutes) ?? '')
@@ -743,7 +754,7 @@ async function checkRoutes(
   const covered = new Set(
     routes
       .filter((_, index) => results[index]?.skipped === undefined)
-      .map((asked) => routeServing(pathnameOf(asked), appRoutes))
+      .map((asked) => routeServing(pathnameOf(unlocalized(asked)), appRoutes))
   )
   const notChecked = appRoutes.filter(
     (route) =>
@@ -797,22 +808,54 @@ const pathnameOf = (asked: string) =>
   asked.split(/[?#]/)[0].replace(/(?<=.)\/$/, '')
 
 /**
- * The path a rewrite sends a path to, when its `source` matches and it stays
- * in the app. Its `has` and `missing` are not looked at.
+ * The path a rewrite sends a path to, when its `source` matches, its `has`
+ * and `missing` hold for the request a check makes, and it stays in the app.
  */
 function rewrittenTo(
   rewrite: AppConfig['rewrites'][number],
-  pathname: string
+  /** The path as it was asked for, with its query. */
+  asked: string,
+  host: string
 ): string | undefined {
   try {
-    const params = getPathMatch(rewrite.source)(pathname)
+    const params = getPathMatch(rewrite.source)(pathnameOf(asked))
     if (params === false || !rewrite.destination.startsWith('/')) {
       return undefined
+    }
+    if (rewrite.has || rewrite.missing) {
+      // A check sends no cookies and no headers of the app's own.
+      const query = Object.fromEntries(
+        new URL(asked, 'http://n').searchParams.entries()
+      )
+      if (
+        matchHas({ headers: { host } }, query, rewrite.has, rewrite.missing) ===
+        false
+      ) {
+        return undefined
+      }
     }
     return compile(pathnameOf(rewrite.destination), { validate: false })(params)
   } catch {
     return undefined
   }
+}
+
+/** The locale a Pages Router path starts with, when it starts with one. */
+function localeOf(pathname: string, i18n: AppConfig['i18n']) {
+  return i18n?.locales.find(
+    (l) =>
+      pathname === `/${l}` ||
+      pathname.startsWith(`/${l}/`) ||
+      pathname.startsWith(`/${l}?`)
+  )
+}
+
+/** A path as its route knows it: a route's pattern has no locale. */
+function withoutLocale(pathname: string, i18n: AppConfig['i18n']): string {
+  const locale = localeOf(pathname, i18n)
+  if (locale === undefined) return pathname
+  const rest = pathname.slice(locale.length + 1)
+  return rest.startsWith('/') ? rest : `/${rest}`
 }
 
 /** Dynamic routes in the order the router tries them. */
@@ -1155,12 +1198,8 @@ function readStaticPaths(
     )
     // The Pages Router writes a generated path with its locale first, the
     // default locale included, and a route's pattern has none.
-    const locale = (p: string) =>
-      i18n?.locales.find((l) => p === `/${l}` || p.startsWith(`/${l}/`))
-    const unlocalized = (p: string) => {
-      const l = locale(p)
-      return l === undefined ? p : p.slice(l.length + 1) || '/'
-    }
+    const locale = (p: string) => localeOf(p, i18n)
+    const unlocalized = (p: string) => withoutLocale(p, i18n)
     for (const route of routes) {
       if (!manifest.dynamicRoutes[route]) continue
       const pathname = paths.find(
@@ -1216,17 +1255,27 @@ async function callTool<T>(
       method: 'tools/call',
       params: { name, arguments: args },
     }),
+    signal: AbortSignal.timeout(TOOL_TIMEOUT_MS),
   }).catch((error) =>
     printAndExit(
-      `Could not reach the dev server at ${devServerUrl.origin}: ${error.message}` +
-        // Node does not trust the self-signed certificate of
-        // `next dev --experimental-https`.
-        (devServerUrl.protocol === 'https:'
-          ? '\nThe dev server uses HTTPS, and next check cannot verify a self-signed certificate. Run next dev without --experimental-https for the check.'
-          : '')
+      error?.name === 'TimeoutError'
+        ? `The dev server at ${devServerUrl.origin} did not answer ${name} within ${TOOL_TIMEOUT_MS / 1000} s.`
+        : `Could not reach the dev server at ${devServerUrl.origin}: ${error.message}` +
+            // Node does not trust the self-signed certificate of
+            // `next dev --experimental-https`.
+            (devServerUrl.protocol === 'https:'
+              ? '\nThe dev server uses HTTPS, and next check cannot verify a self-signed certificate. Run next dev without --experimental-https for the check.'
+              : '')
     )
   )
-  const text = await response.text()
+  // The deadline covers the body too: a response can start and never end.
+  const text = await response
+    .text()
+    .catch(() =>
+      printAndExit(
+        `The dev server at ${devServerUrl.origin} did not finish answering ${name} within ${TOOL_TIMEOUT_MS / 1000} s.`
+      )
+    )
   const data = text.match(/data: ({.*})/s)?.[1] ?? text
   try {
     const result = JSON.parse(JSON.parse(data).result.content[0].text)
@@ -1256,7 +1305,12 @@ type AppConfig = {
   /** Pages Router locales: generated paths carry one as their first segment. */
   i18n?: { locales: readonly string[]; defaultLocale: string }
   /** The app's rewrites: a path one sends to a route is a path of the app. */
-  rewrites: { source: string; destination: string }[]
+  rewrites: {
+    source: string
+    destination: string
+    has?: RouteHas[]
+    missing?: RouteHas[]
+  }[]
 }
 async function projectConfig(projectDir: string): Promise<ProjectConfig> {
   const load = () =>
@@ -1311,7 +1365,12 @@ async function projectConfig(projectDir: string): Promise<ProjectConfig> {
             ...(configured?.afterFiles ?? []),
             ...(configured?.fallback ?? []),
           ]
-    ).map(({ source, destination }) => ({ source, destination }))
+    ).map(({ source, destination, has, missing }) => ({
+      source,
+      destination,
+      has,
+      missing,
+    }))
   } catch {
     // A rewrites function that throws is the dev server's to report.
   }

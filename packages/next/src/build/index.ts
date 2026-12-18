@@ -5310,7 +5310,7 @@ export default async function build(
         (await getAgentName()) !== null
       ) {
         console.log(
-          'Still changing code? A build is not needed to test each change: next check route <path> checks a route on next dev. Build once, after the last change.\n'
+          'Still changing code? A build is not needed to test each change: next check route <path> checks a route on next dev, and interaction tests give the same result there. Build once, after the last change.\n'
         )
       }
 
