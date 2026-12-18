@@ -1,5 +1,6 @@
 import { Suspense } from 'react'
 import { connection } from 'next/server'
+import { RevalidateTitle } from '../revalidate-title'
 
 // STATIC metadata, but a dynamic body. The head is complete at prefetch time,
 // but the page segment is still fetched dynamically on navigation.
@@ -17,6 +18,7 @@ export default function StaticMetaPage() {
     <main>
       <Suspense fallback={<p id="static-meta-fallback">loading…</p>}>
         <DynamicContent />
+        <RevalidateTitle path="/static-meta" />
       </Suspense>
     </main>
   )
