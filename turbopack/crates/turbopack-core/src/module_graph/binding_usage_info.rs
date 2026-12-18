@@ -164,7 +164,9 @@ pub async fn resolve_split_target(
             Some(&part) => SplitModuleTarget::Part(part),
             // Original module was replaced by its split parts; any export absent from
             // `export_parts` is unused or statically missing and cannot reference the removed
-            // original module.
+            // original module. Statically missing exports already report an issue during
+            // reference resolution (e.g. `InvalidExport` in
+            // `EsmAssetReference::resolve_reference`).
             None => SplitModuleTarget::Empty,
         },
         SplitTargetLookup::Evaluation => match redirect.init_part {

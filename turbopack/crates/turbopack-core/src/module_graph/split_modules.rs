@@ -39,11 +39,6 @@ static PRINT_SPLIT_STATS: LazyLock<bool> = LazyLock::new(|| {
     std::env::var_os("TURBOPACK_PRINT_SPLIT_STATS").is_some_and(|v| v == "1" || v == "true")
 });
 
-#[inline]
-fn bitset_is_empty(b: &Bitset) -> bool {
-    b.count_ones() == 0
-}
-
 /// Which declarations of a splittable module use a given outgoing [`ModuleReference`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash, NonLocalValue, Encode, Decode)]
 pub enum ImportDeclUsers {
@@ -780,7 +775,7 @@ async fn compute_split_module_graph(
                         } else {
                             node_groups[*parent].clone()
                         };
-                        if bitset_is_empty(&edge_bs) {
+                        if edge_bs.is_zero() {
                             continue;
                         }
                         total_demand |= &edge_bs;
@@ -802,11 +797,11 @@ async fn compute_split_module_graph(
                     // Only proceed if live exports (or evaluation vs exports) actually have >= 2
                     // distinct non-empty chunk-group bitsets!
                     let has_distinct_demands = {
-                        let has_all = !bitset_is_empty(&all_demand);
+                        let has_all = !all_demand.is_zero();
                         let mut first: Option<Bitset> = has_all.then(|| all_demand.clone());
                         let mut distinct = false;
                         for bs in export_demand.values() {
-                            if bitset_is_empty(bs) {
+                            if bs.is_zero() {
                                 continue;
                             }
                             let eff = if has_all {
@@ -826,7 +821,7 @@ async fn compute_split_module_graph(
                             }
                         }
                         if !distinct
-                            && !bitset_is_empty(&eval_demand)
+                            && !eval_demand.is_zero()
                             && let Some(f) = &first
                             && f != &total_demand
                         {
@@ -835,7 +830,7 @@ async fn compute_split_module_graph(
                         distinct
                     };
 
-                    if has_distinct_demands && !bitset_is_empty(&total_demand) {
+                    if has_distinct_demands && !total_demand.is_zero() {
                         wave_candidates.push(WaveCandidate {
                             u,
                             module,
@@ -1107,7 +1102,7 @@ async fn try_partition_and_split(
     let mut queue: Vec<usize> = Vec::new();
 
     for (name, demand) in export_demand {
-        if bitset_is_empty(demand) {
+        if demand.is_zero() {
             continue;
         }
         let d = export_to_decl[name] as usize;
@@ -1126,7 +1121,7 @@ async fn try_partition_and_split(
         }
     }
 
-    let needs_all_facade = !bitset_is_empty(all_demand);
+    let needs_all_facade = !all_demand.is_zero();
     if needs_all_facade {
         for &d in export_to_decl.values() {
             let d = d as usize;
@@ -1204,7 +1199,7 @@ async fn try_partition_and_split(
 
     for (d, roots) in decl_roots.iter().enumerate() {
         if let Some(bs) = roots
-            && !bitset_is_empty(bs)
+            && !bs.is_zero()
         {
             by_bitset
                 .entry(bs.clone())
@@ -1217,7 +1212,7 @@ async fn try_partition_and_split(
     for (name, &d) in &export_to_decl {
         if (needs_all_facade || export_demand.contains_key(*name))
             && let Some(bs) = &decl_roots[d as usize]
-            && !bitset_is_empty(bs)
+            && !bs.is_zero()
         {
             by_bitset
                 .entry(bs.clone())
@@ -1229,7 +1224,7 @@ async fn try_partition_and_split(
 
     let drops_pure_eval = !initializes
         && by_bitset.len() == 1
-        && !bitset_is_empty(eval_demand)
+        && !eval_demand.is_zero()
         && by_bitset.keys().next().is_some_and(|bs| bs != total_demand);
     if by_bitset.len() < 2 && !drops_pure_eval {
         return Ok(None);
