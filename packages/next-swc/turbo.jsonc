@@ -2,7 +2,7 @@
   "$schema": "https://turborepo.org/schema.json",
   "extends": ["//"],
   "tasks": {
-    // Fingerprint Rust and Docker build inputs into a single stamp file shared
+    // Fingerprint Rust and native build inputs into a single stamp file shared
     // by Turbo build tasks and the CI native binary cache.
     "rust-fingerprint": {
       "inputs": [
@@ -14,8 +14,12 @@
         "../../**/Cargo.toml",
         "../../Cargo.lock",
         "../../rust-toolchain.toml",
-        "$TURBO_ROOT$/scripts/native-builder.Dockerfile",
-        "$TURBO_ROOT$/scripts/docker-native-build.sh",
+        "../../scripts/configure-native-lto.sh",
+        "../../scripts/docker-native-build.sh",
+        "../../scripts/install-native-llvm.sh",
+        "../../scripts/native-builder.Dockerfile",
+        "../../scripts/verify-native-lto.sh",
+        "../../.github/workflows/build_and_deploy.yml",
       ],
       "outputs": ["../../target/.rust-fingerprint"],
       "cache": false,
