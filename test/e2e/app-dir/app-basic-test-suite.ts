@@ -1528,7 +1528,6 @@ function runTemplateTests({ next, isNextDev }: AppDirFixture) {
       'should render the template that is a server component and rerender on navigation',
       async () => {
         const browser = await next.browser('/template/servercomponent')
-        // eslint-disable-next-line jest/no-standalone-expect
         expect(await browser.elementByCss('h1').text()).toStartWith('Template')
 
         const currentTime = await browser
@@ -1538,11 +1537,9 @@ function runTemplateTests({ next, isNextDev }: AppDirFixture) {
         await browser.elementByCss('#link').click()
         await browser.waitForElementByCss('#other-page')
 
-        // eslint-disable-next-line jest/no-standalone-expect
         expect(await browser.elementByCss('h1').text()).toStartWith('Template')
 
         // template should rerender on navigation even when it's a server component
-        // eslint-disable-next-line jest/no-standalone-expect
         expect(await browser.elementByCss('#performance-now').text()).toBe(
           currentTime
         )
@@ -1550,7 +1547,6 @@ function runTemplateTests({ next, isNextDev }: AppDirFixture) {
         await browser.elementByCss('#link').click()
         await browser.waitForElementByCss('#page')
 
-        // eslint-disable-next-line jest/no-standalone-expect
         expect(await browser.elementByCss('#performance-now').text()).toBe(
           currentTime
         )

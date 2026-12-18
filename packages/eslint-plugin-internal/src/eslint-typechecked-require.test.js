@@ -1,10 +1,11 @@
 const { RuleTester } = require('eslint')
+const parser = require('@typescript-eslint/parser')
 const rule = require('./eslint-typechecked-require')
 
 // ESLint v9 flat config format
 const ruleTester = new RuleTester({
   languageOptions: {
-    parser: require('@typescript-eslint/parser'),
+    parser,
     parserOptions: {
       ecmaVersion: 2020,
       sourceType: 'module',
@@ -227,6 +228,30 @@ describe('require-cast-to-import ESLint rule', () => {
           },
         ],
         output: `const lodash = (require('underscore') as typeof import('underscore'))`,
+      },
+      {
+        // Exercise Oxlint's TSImportType shape in ESLint's RuleTester.
+        code: `require('./old') as typeof import('./new')`,
+        filename: 'test.ts',
+        languageOptions: {
+          parser: {
+            parseForESLint(code, options) {
+              const result = parser.parseForESLint(code, options)
+              const { typeAnnotation } = result.ast.body[0].expression
+              const importType = typeAnnotation.exprName
+              importType.source ??= importType.argument.literal
+              delete importType.argument
+              return result
+            },
+          },
+        },
+        errors: [
+          {
+            messageId: 'mismatchedSource',
+            data: { requireSource: './old', importSource: './new' },
+          },
+        ],
+        output: `(require('./new') as typeof import('./new'))`,
       },
       // ❌ Mismatched sources - template literal
       {

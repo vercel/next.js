@@ -1,11 +1,9 @@
 import path from 'path'
 import crypto from 'crypto'
 import fs from 'fs/promises'
-import { pathToFileURL } from 'url'
 import * as Log from '../output/log'
 import { isMiddlewareFilename } from '../utils'
 import { RenderingMode } from '../rendering-mode'
-import { interopDefault } from '../../lib/interop-default'
 import type { RouteHas } from '../../lib/load-custom-routes'
 import { recursiveReadDir } from '../../lib/recursive-readdir'
 import { isDynamicRoute } from '../../shared/lib/router/utils'
@@ -581,6 +579,13 @@ export interface NextAdapterCapabilities {
    * bypass rules.
    */
   supportsPrerenderMethodBypass?: boolean
+  /**
+   * The deployment target always serves the build in minimal mode, where the
+   * platform handles routing, caching and revalidation instead of the Next.js
+   * server. This allows Next.js to create fewer and smaller files in the build
+   * outputs.
+   */
+  minimalModeOnly?: boolean
 }
 
 export interface NextAdapter {
@@ -716,6 +721,7 @@ function getRscHeaders(
 export async function handleBuildComplete({
   dir,
   config,
+  capabilities,
   appType,
   buildId,
   configOutDir,
@@ -724,7 +730,7 @@ export async function handleBuildComplete({
   bundler,
   repoRoot,
   outputFileTracingRoot,
-  adapterPath,
+  adapter: adapterMod,
   appPageKeys,
   staticPages,
   nextVersion,
@@ -746,7 +752,7 @@ export async function handleBuildComplete({
   distDir: string
   buildId: string
   configOutDir: string
-  adapterPath: string
+  adapter: NextAdapter
   /** The repository root. The base for relative output paths. */
   repoRoot: string
   /** A normalized version of config.outputFileTracingRoot  */
@@ -758,6 +764,7 @@ export async function handleBuildComplete({
   bundler: Bundler
   staticPages: Set<string>
   config: NextConfigComplete
+  capabilities: NextAdapterCapabilities | undefined
   pageKeys: readonly string[]
   serverPropsPages: Set<string>
   requiredServerFiles: string[]
@@ -768,12 +775,7 @@ export async function handleBuildComplete({
   appPageKeys?: readonly string[] | undefined
   functionsConfigManifest: FunctionsConfigManifest
 }) {
-  const adapterMod = interopDefault(
-    await import(pathToFileURL(require.resolve(adapterPath)).href)
-  ) as NextAdapter
-
   if (typeof adapterMod.onBuildComplete === 'function') {
-    const capabilities = adapterMod.getCapabilities?.({ config })
     const htmlLimitedBotsPattern = `.*(?:${
       config.htmlLimitedBots || HTML_LIMITED_BOT_UA_RE_STRING
     }).*`
@@ -3028,10 +3030,10 @@ async function getSharedNodeAssets({
     // The require hook redirects shared-runtime imports from external packages
     // to the Pages vendored contexts. Those contexts load module.compiled, whose
     // runtime dependency is selected dynamically. Turbopack includes this via
-    // `Project::pages_traced_modules`; trace the Webpack runtime here.
-    const pagesRuntimePath = require.resolve(
-      'next/dist/compiled/next-server/pages.runtime.prod.js'
-    )
+    // `Project::pages_traced_modules`; trace the same Pages runtime here (one
+    // runtime bundle serves both bundlers).
+    const pagesRuntimePath =
+      require.resolve('next/dist/compiled/next-server/pages.runtime.prod.js')
     const pagesRuntimeTrace = await nodeFileTrace([pagesRuntimePath], {
       base: outputFileTracingRoot,
       ignore: sharedIgnoreFn,

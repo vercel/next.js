@@ -4,20 +4,25 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use bytes::Bytes;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
 use turbo_rcstr::RcStr;
-use turbo_tasks::Vc;
+use turbo_tasks::{OperationVc, Vc};
 use turbo_tasks_fs::{FileSystemPath, VirtualFileSystem};
 use turbo_tasks_testing::{Registration, register, run_once_without_cache_check};
 
 use crate::{
     AssetsForSourceMapping,
     backend::NodePoolOptions,
-    evaluate::{EvaluatePool, Operation},
+    evaluate::{
+        EvaluateArg, EvaluateContext, EvaluatePool, EvaluationInFlight, Operation, pull_operation,
+        start_evaluation,
+    },
     process_pool::{ChildProcessPool, IdleProcessQueue},
+    source_map::StructuredError,
 };
 
 static REGISTRATION: Registration = register!();
@@ -378,6 +383,167 @@ async fn test_pool_drop_during_pre_warm() {
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+    })
+    .await;
+}
+
+/// Handles the messages of an evaluation in `pool_test_worker.js`.
+#[derive(Default)]
+struct TestEvaluateContext {
+    /// `info()` fails.
+    fail_info: bool,
+    /// `request()` notifies this, and never answers.
+    hang_request: Option<Arc<Notify>>,
+}
+
+impl EvaluateContext for TestEvaluateContext {
+    type InfoMessage = serde_json::Value;
+    type RequestMessage = serde_json::Value;
+    type ResponseMessage = serde_json::Value;
+    type State = ();
+    type Output = ();
+
+    fn pool(&self) -> OperationVc<EvaluatePool> {
+        unreachable!()
+    }
+
+    fn args(&self) -> &[EvaluateArg] {
+        unreachable!()
+    }
+
+    fn cwd(&self) -> Vc<FileSystemPath> {
+        unreachable!()
+    }
+
+    async fn emit_error(&self, error: StructuredError, _pool: &EvaluatePool) -> Result<()> {
+        panic!("unexpected error from the worker: {error:?}")
+    }
+
+    async fn info(
+        &self,
+        _state: &mut (),
+        _data: Self::InfoMessage,
+        _pool: &EvaluatePool,
+    ) -> Result<()> {
+        if self.fail_info {
+            bail!("handling the info message failed");
+        }
+        Ok(())
+    }
+
+    async fn request(
+        &self,
+        _state: &mut (),
+        _data: Self::RequestMessage,
+        _pool: &EvaluatePool,
+    ) -> Result<Self::ResponseMessage> {
+        if let Some(received) = &self.hang_request {
+            received.notify_one();
+            std::future::pending::<()>().await;
+        }
+        Ok(serde_json::Value::Null)
+    }
+
+    async fn finish(&self, _state: (), _pool: &EvaluatePool) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Starts an evaluation in `pool_test_worker.js`, see its `evaluate` for the args.
+async fn start_test_evaluation(pool: &EvaluatePool, mode: &str, tag: &str) -> EvaluationInFlight {
+    let message = serde_json::json!({"type": "evaluate", "args": [mode, tag]});
+    start_evaluation(
+        pool.operation().await.unwrap(),
+        Bytes::from(serde_json::to_vec(&message).unwrap()),
+    )
+    .await
+    .unwrap()
+}
+
+/// Runs an evaluation that answers its request, and returns the PID of the process that ran it.
+async fn evaluate_request(pool: &EvaluatePool, tag: &str) -> u32 {
+    let mut evaluation = start_test_evaluation(pool, "request", tag).await;
+    let data = tokio::time::timeout(
+        Duration::from_secs(10),
+        pull_operation(
+            &mut evaluation,
+            pool,
+            &TestEvaluateContext::default(),
+            &mut (),
+        ),
+    )
+    .await
+    .expect("the evaluation should not wait behind an abandoned one")
+    .unwrap()
+    .expect("the evaluation should end");
+    let end: serde_json::Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(end["tag"], tag, "the end should belong to this evaluation");
+    end["pid"].as_u64().unwrap() as u32
+}
+
+/// An evaluation that answers its request ends normally, and its process is reused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_pool_reuses_process_after_evaluation_end() {
+    run_once_without_cache_check(&REGISTRATION, async {
+        let pool = create_test_pool(1).await.unwrap();
+        let first = evaluate_request(&pool, "first").await;
+        let second = evaluate_request(&pool, "second").await;
+        assert_eq!(first, second, "the process should be reused");
+        assert_eq!(pool.stats().bootup_count, 1);
+    })
+    .await;
+}
+
+/// When an evaluation fails while the worker waits for the reply to a request, the worker's
+/// evaluation never ends. Its process must not be reused: later evaluations would wait behind it,
+/// or receive its messages.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_pool_does_not_reuse_process_after_failed_evaluation() {
+    run_once_without_cache_check(&REGISTRATION, async {
+        let pool = create_test_pool(1).await.unwrap();
+        let mut evaluation = start_test_evaluation(&pool, "info-then-request", "failed").await;
+        let evaluate_context = TestEvaluateContext {
+            fail_info: true,
+            ..Default::default()
+        };
+        pull_operation(&mut evaluation, &pool, &evaluate_context, &mut ())
+            .await
+            .expect_err("handling the info message fails");
+        drop(evaluation);
+
+        evaluate_request(&pool, "next").await;
+        assert_eq!(pool.stats().bootup_count, 2);
+    })
+    .await;
+}
+
+/// Like `test_pool_does_not_reuse_process_after_failed_evaluation`, when the evaluation is
+/// dropped while it answers a request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_pool_does_not_reuse_process_after_dropped_evaluation() {
+    run_once_without_cache_check(&REGISTRATION, async {
+        let pool = create_test_pool(1).await.unwrap();
+        let mut evaluation = start_test_evaluation(&pool, "request", "dropped").await;
+        let request_received = Arc::new(Notify::new());
+        let evaluate_context = TestEvaluateContext {
+            hang_request: Some(Arc::clone(&request_received)),
+            ..Default::default()
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut state = ();
+            tokio::select! {
+                _ = pull_operation(&mut evaluation, &pool, &evaluate_context, &mut state) => {
+                    panic!("the request is never answered")
+                }
+                _ = request_received.notified() => {}
+            }
+        })
+        .await
+        .expect("the request should be received");
+        drop(evaluation);
+
+        evaluate_request(&pool, "next").await;
+        assert_eq!(pool.stats().bootup_count, 2);
     })
     .await;
 }

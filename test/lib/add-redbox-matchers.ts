@@ -18,7 +18,6 @@ import { NextInstance } from 'e2e-utils'
 
 declare global {
   namespace jest {
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- module augmentation needs to match generic params even if unused
     interface Matchers<R> {
       /**
        * Inline snapshot matcher for a Redbox that's popped up by default.

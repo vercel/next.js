@@ -1,6 +1,6 @@
 import type { BuildManifest } from '../../server/get-page-files'
 import type { ServerRuntime } from '../../types'
-import type { NEXT_DATA } from './utils'
+import type { DocumentInitialProps, NEXT_DATA } from './utils'
 import type { NextFontManifest } from '../../build/webpack/plugins/next-font-manifest-plugin'
 import type { DeepReadonly } from './deep-readonly'
 
@@ -44,7 +44,7 @@ export type HtmlProps = {
   }
   locale?: string
   disableOptimizedLoading?: boolean
-  styles?: React.ReactElement[] | Iterable<React.ReactNode>
+  styles?: DocumentInitialProps['styles']
   head?: Array<JSX.Element | null>
   crossOrigin?: 'anonymous' | 'use-credentials' | '' | undefined
   optimizeCss?: any

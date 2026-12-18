@@ -1,6 +1,9 @@
 import { getLayoutOrPageModule } from '../../lib/app-dir-module'
 import type { LoaderTree } from '../../lib/app-dir-module'
-import { parseLoaderTree } from '../../../shared/lib/router/utils/parse-loader-tree'
+import {
+  getChildrenParallelRoute,
+  parseLoaderTree,
+} from '../../../shared/lib/router/utils/parse-loader-tree'
 import {
   PAGE_SEGMENT_KEY,
   DEFAULT_SEGMENT_KEY,
@@ -65,8 +68,7 @@ export async function anySegmentHasPartialPrefetchingEnabled(
   }
 
   const { parallelRoutes } = parseLoaderTree(tree)
-  for (const parallelRouteKey in parallelRoutes) {
-    const parallelRoute = parallelRoutes[parallelRouteKey]
+  for (const [, parallelRoute] of parallelRoutes) {
     const hasChildPartialPrefetching =
       await anySegmentHasPartialPrefetchingEnabled(parallelRoute)
     if (hasChildPartialPrefetching) {
@@ -98,8 +100,7 @@ export async function isPageAllowedToBlock(tree: LoaderTree): Promise<boolean> {
   }
 
   const { parallelRoutes } = parseLoaderTree(tree)
-  for (const parallelRouteKey in parallelRoutes) {
-    const parallelRoute = parallelRoutes[parallelRouteKey]
+  for (const [, parallelRoute] of parallelRoutes) {
     const subtreeIsBlocking = await isPageAllowedToBlock(parallelRoute)
     if (subtreeIsBlocking) {
       return true
@@ -211,8 +212,8 @@ async function anySegmentNeedsInstantValidation(
     }
 
     const { parallelRoutes } = parseLoaderTree(tree)
-    for (const parallelRouteKey in parallelRoutes) {
-      await visit(parallelRoutes[parallelRouteKey])
+    for (const [, parallelRoute] of parallelRoutes) {
+      await visit(parallelRoute)
       if (disabled) return
     }
   }
@@ -255,13 +256,11 @@ export const resolveInstantConfigSamplesForPage = async (
   // The samples from inner segments override samples from outer segments,
   // i.e. a page overrides the samples from a layout.
   // We do not perform any merging logic.
-  const { parallelRoutes } = parseLoaderTree(tree)
-  for (const parallelRouteKey in parallelRoutes) {
-    if (parallelRouteKey !== 'children') {
-      // TODO(instant-validation-build): do something with with samples from non-children slots?
-      continue
-    }
-    const childTree = parallelRoutes[parallelRouteKey]
+  // TODO(instant-validation-build): do something with with samples from non-children slots?
+  const childTree = getChildrenParallelRoute(
+    parseLoaderTree(tree).parallelRoutes
+  )
+  if (childTree !== undefined) {
     const childSamples = await resolveInstantConfigSamplesForPage(childTree)
     if (childSamples !== null) {
       samples = childSamples

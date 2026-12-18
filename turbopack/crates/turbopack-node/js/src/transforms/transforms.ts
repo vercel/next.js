@@ -2,6 +2,7 @@
  * Shared utilities for our 2 transform implementations.
  */
 
+import path from 'path'
 import type { Channel as Ipc } from '../types'
 import { type StructuredError } from '../error'
 import { type StackFrame } from '../compiled/stacktrace-parser'
@@ -14,6 +15,10 @@ export type IpcInfoMessage =
       filePaths?: string[]
       buildFilePaths?: string[]
       buildDependencyRequests?: Array<[string, boolean]>
+      loadedBuildFilePaths?: string[]
+      buildModulePaths?: string[]
+      loaderResolutions?: Array<[string[], string, string]>
+      buildModuleRequests?: Array<[string, string, string]>
     }
   | {
       type: 'emittedError'
@@ -79,4 +84,21 @@ process.env = new Proxy(originalEnv, {
 
 export function getReadEnvVariables(): string[] {
   return Array.from(readEnvVars)
+}
+
+export function normalizeEmittedFileName(name: string): string {
+  const queryIndex = name.indexOf('?')
+  if (queryIndex !== -1) {
+    name = name.slice(0, queryIndex)
+  }
+  if (path.sep !== '/') {
+    name = name.replaceAll(path.sep, '/')
+  }
+  name = name.replace(/^\/+/, '')
+  if (name === '') {
+    return ''
+  }
+  // Keep trailing `.` / `..` segments as directory paths so `a/.` and `a/b/..`
+  // aren't normalized into a regular file name `a`.
+  return path.posix.normalize(/(?:^|\/)\.\.?$/.test(name) ? `${name}/` : name)
 }
