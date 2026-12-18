@@ -4,9 +4,8 @@
 # All toolchains (clang, lld, musl sysroots, node, rust, napi-cli,
 # cargo-rustflags) are pre-installed in the image.
 #
-# RUSTFLAGS are resolved via `cargo rustflags` which merges .cargo/config.toml
-# (mounted from the repo) with target-specific --config overrides for cross-
-# compilation paths. This avoids duplicating config.toml flags in this script.
+# Cargo merges the cross-compilation overrides below with .cargo/config.toml.
+# Only musl needs an explicit RUSTFLAGS list (see the N-API workaround below).
 #
 # Expected env vars (set by CI or docker-native-build.js):
 #   TARGET     - Rust target triple (e.g. x86_64-unknown-linux-gnu)
@@ -20,22 +19,21 @@ set -xeo pipefail
 # container's root user; mark it safe so vergen's `git rev-parse` works.
 git config --global --add safe.directory /build
 
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 BUILD_TASK="${BUILD_TASK:-build-native-release}"
 
 # Node.js (installed via nodesource) is used only as a build tool (runs
 # npm/napi-cli). The output .node shared library's linking is determined
 # by cargo's --target, not the node binary.
 
-# --- RUSTFLAGS via cargo-rustflags ---
+# --- Cargo linker settings ---
 # We use `linker=clang` + `linker-flavor=gnu-lld-cc` rather than
 # `linker=rust-lld` directly. The actual linker is rust-lld in both
 # cases, but clang acts as the driver: it handles finding crt files
 # (crti.o, crtbeginS.o), libc, and libgcc, and translates --target /
 # --sysroot into the correct library search paths.
 #
-# cargo-rustflags merges these with .cargo/config.toml (cfg(true) base flags,
-# musl crt-static, etc.) so we don't duplicate them here.
+# These are merged with .cargo/config.toml (cfg(true) base flags, musl
+# crt-static, etc.) so we don't duplicate them here.
 CROSS_FLAGS="-Clinker=clang -Clinker-flavor=gnu-lld-cc -Clink-arg=-Wl,--icf=all"
 HOST_ARCH=$(uname -m)
 
@@ -75,11 +73,26 @@ case "$TARGET" in
 esac
 
 # Build the --config argument as a TOML inline value
-CROSS_CONFIG="target.${TARGET}.rustflags=[$(echo "$CROSS_FLAGS" | sed 's/\([^ ]*\)/"\1"/g; s/ /, /g')]"
-
-# Resolve merged RUSTFLAGS (config.toml base + cross overrides)
-RUSTFLAGS=$(cargo rustflags --target "$TARGET" --config "$CROSS_CONFIG")
-export RUSTFLAGS
+CROSS_RUSTFLAGS="[$(echo "$CROSS_FLAGS" | sed 's/\([^ ]*\)/"\1"/g; s/ /, /g')]"
+CARGO_ARGS=()
+if [[ "$ABI" == musl ]]; then
+  CROSS_CONFIG="target.${TARGET}.rustflags=${CROSS_RUSTFLAGS}"
+  # N-API CLI synthesizes RUSTFLAGS on musl, which masks Cargo config flags.
+  # Pre-merge them so its -crt-static setting doesn't discard the rest.
+  RUSTFLAGS=$(cargo rustflags --target "$TARGET" --config "$CROSS_CONFIG")
+  export RUSTFLAGS
+else
+  for variable in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS; do
+    if [[ -v "$variable" ]]; then
+      echo "Unset $variable before building; it can override the Docker linker settings" >&2
+      exit 1
+    fi
+  done
+  # Cargo probes target-triple flags before loading cfg(...) flags. Keep the
+  # unstable linker flavor in a cfg table so it sees the base -Zunstable-options.
+  CROSS_CONFIG="target.'cfg(all(target_os = \"linux\", target_env = \"gnu\"))'.rustflags=${CROSS_RUSTFLAGS}"
+  CARGO_ARGS=(-- --config "$CROSS_CONFIG")
+fi
 
 # --- rust-lld symlink ---
 # rustc's gcc-ld/ dir has ld.lld but no 'ld' shim. gnu-lld-cc passes
@@ -117,8 +130,6 @@ case "$TARGET" in
 esac
 
 export LLVM_BIN_DIR="${NATIVE_LLVM_BIN:-/opt/llvm-18.1.8/bin}"
-# shellcheck source=configure-native-lto.sh
-source scripts/configure-native-lto.sh
 
 # aarch64 needs larger page size for jemalloc
 if [ "$ARCH" = "aarch64" ]; then
@@ -136,19 +147,13 @@ echo "--- Build environment ---"
 node -v
 rustc --version
 echo "Target: $TARGET"
-echo "RUSTFLAGS: $RUSTFLAGS"
-if native_lto_is_enabled; then
-  "${LLVM_BIN_DIR}/clang" --version | head -1
-fi
+echo "Cargo linker configuration: $CROSS_CONFIG"
 echo "RUSTC_WRAPPER: ${RUSTC_WRAPPER:-<unset>}"
 echo "-------------------------"
 
 rustup target add "$TARGET"
 cd packages/next-swc
-npm run "$BUILD_TASK" -- --target "$TARGET"
-if native_lto_is_enabled; then
-  ../../scripts/verify-native-lto.sh
-fi
+npm run "$BUILD_TASK" -- --target "$TARGET" "${CARGO_ARGS[@]}"
 llvm-strip -x native/next-swc.*.node
 
 # Show sccache stats if available

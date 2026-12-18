@@ -31,6 +31,27 @@ Build wasm bindings to integrate with next.js
 pnpm build-wasm
 ```
 
+### Native release builds
+
+For a Linux GNU release artifact, use the same builder image and sysroots as CI. On the corresponding host architecture, run from the repository root:
+
+```sh
+node scripts/docker-native-build.js --host-target x86_64-unknown-linux-gnu
+# Or, on arm64:
+node scripts/docker-native-build.js --host-target aarch64-unknown-linux-gnu
+```
+
+For a macOS arm64 release artifact, install the workspace dependencies and use the pinned Rust toolchain with the macOS SDK available (Xcode command-line tools). From the repository root:
+
+```sh
+pnpm install --frozen-lockfile
+LLVM_ROOT="$HOME/.cache/next-native-llvm/18.1.8"
+scripts/install-native-llvm.sh "$LLVM_ROOT"
+LLVM_BIN_DIR="$LLVM_ROOT/bin" pnpm --filter @next/swc run build-native-release --target aarch64-apple-darwin
+```
+
+The release task selects the checked-in Cargo overlay, configures the pinned C compiler, verifies native bitcode and writes the addon to `packages/next-swc/native/`. Its default Cargo output directory, `target/native-lto`, keeps LTO intermediates separate from ordinary builds. Apple Silicon defaults to the macOS 11.0 deployment target. The Linux Docker script supplies the platform-specific linker settings and strips the output. The task enables cross-language ThinLTO only for Linux GNU x86_64/arm64 and macOS arm64; plain `cargo build --release`, other targets and `--quick` Docker builds do not select the overlay.
+
 ### napi bindings feature matrix
 
 Due to platform differences napi bindings selectively enables supported features.

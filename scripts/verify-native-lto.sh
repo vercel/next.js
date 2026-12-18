@@ -16,13 +16,16 @@ fi
 
 verify_archive() {
   local label=$1
-  local package_glob=$2
+  local package=$2
   local archive_name=$3
   local allowed_native_regex=$4
   local required=$5
   local matches=()
   local found_archives
-  found_archives=$(find "${BUILD_DIR}" -path "*/${package_glob}/out/${archive_name}" -type f -print)
+  # Cargo's new build-dir layout separates the crate name from the hash.
+  found_archives=$(find "${BUILD_DIR}" -type f \( \
+    -path "*/${package}-*/out/${archive_name}" -o \
+    -path "*/${package}/*/out/${archive_name}" \) -print)
   if [[ -n "${found_archives}" ]]; then
     while IFS= read -r archive; do
       matches+=("${archive}")
@@ -69,15 +72,15 @@ verify_archive() {
   done
 }
 
-verify_archive mimalloc 'libmimalloc-sys-*' libmimalloc.a '' true
-verify_archive lz4 'lzzzz-*' liblz4.a '' true
-verify_archive zstd 'zstd-sys-*' libzstd.a '(^|-)huf_decompress_amd64\.o$' true
+# Persistence uses pure-Rust lz4_flex, so there is no native lz4 archive.
+verify_archive mimalloc mimalloc-sys libmimalloc.a '' true
+verify_archive zstd zstd-sys libzstd.a '(^|-)huf_decompress_amd64\.o$' true
 
 # ring combines Clang-built C bitcode with checked-in/generated assembly objects
 # whose names vary by architecture. Requiring at least one bitcode member still
 # catches a missing -flto=thin while allowing those architecture-specific files.
 if [[ "${TARGET}" == *-linux-gnu ]]; then
-  verify_archive ring 'ring-*' 'libring_core_*.a' '.*' true
+  verify_archive ring ring 'libring_core_*.a' '.*' true
 else
-  verify_archive ring 'ring-*' 'libring_core_*.a' '.*' false
+  verify_archive ring ring 'libring_core_*.a' '.*' false
 fi
