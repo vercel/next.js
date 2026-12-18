@@ -1,10 +1,10 @@
 import execa from 'execa'
 import { nextTestSetup, type NextInstance } from 'e2e-utils'
 import {
-  DEV_VALIDATOR,
   FIXTURE_DIR,
+  VALIDATOR,
   runTypegen,
-  waitForDevValidator,
+  waitForValidator,
 } from './stale-dev-types-test-utils'
 
 // Runs the app's own `next` install, so React resolves from the app (like
@@ -36,12 +36,22 @@ describe('stale-dev-types', () => {
     })
 
     it('should keep the dev types of the running dev server', async () => {
-      await waitForDevValidator(next, '/temp-route', 'temp-route/page')
+      await waitForValidator(next, '/temp-route', 'temp-route/page')
+      // Stands in for the mode-specific types `next dev` writes to
+      // .next/dev/types (`env.d.ts`, webpack type guards).
+      const devTypesFile = '.next/dev/types/env.d.ts'
+      await next.patchFile(devTypesFile, 'export {}\n')
+      // Stands in for a pending atomic write of the running dev server, which
+      // neither the build's clean nor the stale temp file cleanup may remove.
+      const pendingTempFile = '.next/types/.tmp/routes.d.ts.1.00000000.tmp'
+      await next.patchFile(pendingTempFile, 'export {}\n')
 
       await runCommand(next)
 
       // The running dev server owns .next/dev/types and keeps them up to date.
-      expect(await next.readFile(DEV_VALIDATOR)).toContain('temp-route/page')
+      expect(await next.hasFile(devTypesFile)).toBe(true)
+      expect(await next.hasFile(pendingTempFile)).toBe(true)
+      expect(await next.readFile(VALIDATOR)).toContain('temp-route/page')
     })
   })
 })
