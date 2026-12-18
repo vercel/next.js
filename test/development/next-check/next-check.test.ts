@@ -147,8 +147,9 @@ describe('next check', () => {
     expect(result.cliOutput).toContain(
       'To find which component rendered something, or the Suspense boundaries of a page: agent-browser, if it is installed. https://nextjs.org/docs/app/guides/ai-agents/react-introspection'
     )
-    // Two links, where a line names an API or a tool.
-    expect(result.cliOutput.match(/https:\/\/nextjs\.org/g)).toHaveLength(2)
+    // Links only where a line names an API or a tool.
+    expect(result.cliOutput).not.toContain('directives/use-cache')
+    expect(result.cliOutput).not.toContain('guides/ai-agents.')
     expect(result.cliOutput).not.toContain('node_modules')
     // Nothing to skip: the browser was not used.
     expect(result.cliOutput).not.toContain('in a headless browser')

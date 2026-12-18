@@ -1494,8 +1494,8 @@ function printResult(
     'Type errors, and every route prerendered: next build. Run it when you are finishing up, not after each change or check.'
   )
   console.log('\nNot covered by this check:')
-  for (const line of left) {
-    console.log(`  - ${line}`)
+  for (const item of left) {
+    console.log(`  - ${item}`)
   }
   // Named so that an agent knows it exists and what it is for. It is not
   // installed with Next.js, and nothing here runs it.
