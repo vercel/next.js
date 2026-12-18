@@ -66,7 +66,7 @@ bun add -D vitest @vitejs/plugin-react jsdom @testing-library/react @testing-lib
 
 Create a `vitest.config.mts|js` file in the root of your project, and add the following options:
 
-```ts filename="vitest.config.mts" switcher
+```ts filename="vitest.config.mts" switcher highlight={9}
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import tsconfigPaths from 'vite-tsconfig-paths'
@@ -75,11 +75,12 @@ export default defineConfig({
   plugins: [tsconfigPaths(), react()],
   test: {
     environment: 'jsdom',
+    setupFiles: ['./vitest.setup.ts'],
   },
 })
 ```
 
-```js filename="vitest.config.js" switcher
+```js filename="vitest.config.js" switcher highlight={8}
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 
@@ -87,9 +88,28 @@ export default defineConfig({
   plugins: [react()],
   test: {
     environment: 'jsdom',
+    setupFiles: ['./vitest.setup.js'],
   },
 })
 ```
+
+Next, create the `vitest.setup.ts|js` file referenced by `setupFiles` to unmount rendered components after each test. React Testing Library only does this automatically when Vitest's globals are enabled. Without it, components rendered in earlier tests stay in the DOM, and queries in later tests can find duplicate elements.
+
+```ts filename="vitest.setup.ts" switcher
+import { afterEach } from 'vitest'
+import { cleanup } from '@testing-library/react'
+
+afterEach(cleanup)
+```
+
+```js filename="vitest.setup.js" switcher
+import { afterEach } from 'vitest'
+import { cleanup } from '@testing-library/react'
+
+afterEach(cleanup)
+```
+
+> **Good to know**: Alternatively, you can set `globals: true` in the `test` options, which lets React Testing Library [clean up automatically](https://testing-library.com/docs/react-testing-library/setup/#auto-cleanup-in-vitest) after each test.
 
 For more information on configuring Vitest, please refer to the [Vitest Configuration](https://vitest.dev/config/#configuration) docs.
 
