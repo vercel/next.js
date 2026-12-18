@@ -65,7 +65,8 @@ describe('next check with the Pages Router', () => {
     ])
 
     expect(JSON.parse(result.stdout).routes).toMatchObject([
-      { route: '/blog/[slug]', path: '/blog/hello', status: 200 },
+      // The default locale's path has no prefix. `trailingSlash` adds the slash.
+      { route: '/blog/[slug]', path: '/blog/hello/', status: 200 },
     ])
   })
 
