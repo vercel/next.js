@@ -125,7 +125,7 @@ cacheLife({ revalidate: 900 }) // 15 minutes
 Maximum time before the server must regenerate cached content.
 
 - After this period with no traffic, the server regenerates content synchronously on the next request
-- When you set both `revalidate` and `expire`, `expire` must be longer than `revalidate`. Next.js validates this and raises an error for invalid configurations.
+- When you set both `revalidate` and `expire`, `expire` must be at least as long as `revalidate`. For example, `cacheLife({ revalidate: 600, expire: 60 })` throws because the entry expires before it can revalidate. The [Next.js ESLint plugin](/docs/app/api-reference/config/eslint#rules) warns about this when you specify both durations as numbers in an inline profile.
 - If omitted, defaults to the `default` profile's `expire` value (never expires)
 
 ```tsx

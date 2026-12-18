@@ -19,12 +19,22 @@
   "devDependencies": {
     "@types/eslint": "9.6.1",
     "@types/estree": "1.0.8",
-    "eslint": "9.37.0"
+    "eslint": "9.37.0",
+    "typescript-eslint": "8.71.0"
   },
   "scripts": {
     "dev": "pnpm build",
     "build": "swc -d dist src && pnpm types",
     "pack-for-isolated-tests": "pnpm pack --out ./packed.tgz",
     "types": "tsc --project tsconfig.json --skipLibCheck --declaration --emitDeclarationOnly --esModuleInterop --declarationDir dist"
+  },
+  "peerDependencies": {
+    "eslint": ">=9.0.0",
+    "typescript-eslint": "^8.0.0"
+  },
+  "peerDependenciesMeta": {
+    "typescript-eslint": {
+      "optional": true
+    }
   }
 }
