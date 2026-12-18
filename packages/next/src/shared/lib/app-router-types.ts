@@ -149,11 +149,39 @@ export type DynamicSegmentTuple = [
 export type Segment = string | DynamicSegmentTuple
 
 /**
+ * A single parallel route (slot) of a {@link FlightRouterState} segment: the
+ * slot key (`children` for the implicit slot, otherwise the `@slot` name
+ * without the `@`) paired with the subtree for that slot.
+ */
+export type FlightRouterStateParallelRoute = [
+  parallelRouteKey: string,
+  tree: FlightRouterState,
+]
+
+/**
+ * The parallel routes of a {@link FlightRouterState} segment.
+ *
+ * Invariants:
+ * - When a `children` slot exists, it is always at index 0. This is the only
+ *   positional contract. Code that needs the `children` slot reads it via
+ *   `getFlightRouterStateChildren`.
+ * - Each slot key appears at most once.
+ * - Named slots follow `children` in the order their producer emits them. No
+ *   code may rely on a particular order of the named slots.
+ *
+ * The server enforces these invariants when it validates the
+ * `Next-Router-State-Tree` request header (see `flightRouterStateSchema`).
+ *
+ * The array may be empty (a leaf segment) or contain only named slots.
+ */
+export type FlightRouterStateParallelRoutes = FlightRouterStateParallelRoute[]
+
+/**
  * Router state
  */
 export type FlightRouterState = [
   segment: Segment,
-  parallelRoutes: { [parallelRouterKey: string]: FlightRouterState },
+  parallelRoutes: FlightRouterStateParallelRoutes,
   refreshState?: CompressedRefreshState | null,
   /**
    * - "refetch" is used during a request to inform the server where rendering

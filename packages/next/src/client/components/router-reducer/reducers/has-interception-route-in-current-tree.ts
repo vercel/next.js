@@ -27,8 +27,8 @@ export function hasInterceptionRouteInCurrentTree([
 
   // Iterate through parallelRoutes if they exist
   if (parallelRoutes) {
-    for (const key in parallelRoutes) {
-      if (hasInterceptionRouteInCurrentTree(parallelRoutes[key])) {
+    for (const [, parallelRoute] of parallelRoutes) {
+      if (hasInterceptionRouteInCurrentTree(parallelRoute)) {
         return true
       }
     }

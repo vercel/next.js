@@ -1,4 +1,8 @@
-import type { FlightRouterState } from '../../shared/lib/app-router-types'
+import type {
+  FlightRouterState,
+  FlightRouterStateParallelRoutes,
+} from '../../shared/lib/app-router-types'
+import { addFlightRouterStateParallelRoute } from '../../shared/lib/router/utils/flight-router-state-parallel-routes'
 import type { CacheNode } from '../../shared/lib/app-router-types'
 import type { ScrollRef } from '../../shared/lib/app-router-types'
 import { PrefetchHint } from '../../shared/lib/app-router-types'
@@ -581,9 +585,7 @@ function updateRenderTreeOnNavigation(
   // of default parallel routes, we preserve the currently active segment. To
   // avoid mutating the original tree, we clone the router state children along
   // the return path.
-  let patchedRouterStateChildren: {
-    [parallelRouteKey: string]: FlightRouterState
-  } = {}
+  let patchedRouterStateChildren: FlightRouterStateParallelRoutes = []
   let taskChildren = null
 
   // Most navigations require a request to fetch additional data from the
@@ -603,9 +605,7 @@ function updateRenderTreeOnNavigation(
   // TODO: We can probably optimize the format of this data structure to only
   // include paths that are dynamic. Instead of reusing the
   // FlightRouterState type.
-  let dynamicRequestTreeChildren: {
-    [parallelRouteKey: string]: FlightRouterState
-  } = {}
+  let dynamicRequestTreeChildren: FlightRouterStateParallelRoutes = []
 
   if (newSlots !== null) {
     const oldRenderTreeSlots = oldRenderTree.slots
@@ -674,15 +674,27 @@ function updateRenderTreeOnNavigation(
       // route sent by the server. We need to clone it as we traverse back up
       // the tree.
       const taskChildRoute = taskChild.route
-      patchedRouterStateChildren[parallelRouteKey] = taskChildRoute
+      addFlightRouterStateParallelRoute(
+        patchedRouterStateChildren,
+        parallelRouteKey,
+        taskChildRoute
+      )
 
       const dynamicRequestTreeChild = taskChild.dynamicRequestTree
       if (dynamicRequestTreeChild !== null) {
         // Something in the child tree is dynamic.
         childNeedsDynamicRequest = true
-        dynamicRequestTreeChildren[parallelRouteKey] = dynamicRequestTreeChild
+        addFlightRouterStateParallelRoute(
+          dynamicRequestTreeChildren,
+          parallelRouteKey,
+          dynamicRequestTreeChild
+        )
       } else {
-        dynamicRequestTreeChildren[parallelRouteKey] = taskChildRoute
+        addFlightRouterStateParallelRoute(
+          dynamicRequestTreeChildren,
+          parallelRouteKey,
+          taskChildRoute
+        )
       }
     }
   }
@@ -806,15 +818,11 @@ function createRenderTreeOnNavigation(
 
   accumulateScrollRef(freshness, newRenderTree.data, accumulation)
 
-  let patchedRouterStateChildren: {
-    [parallelRouteKey: string]: FlightRouterState
-  } = {}
+  let patchedRouterStateChildren: FlightRouterStateParallelRoutes = []
   let taskChildren = null
 
   let childNeedsDynamicRequest = false
-  let dynamicRequestTreeChildren: {
-    [parallelRouteKey: string]: FlightRouterState
-  } = {}
+  let dynamicRequestTreeChildren: FlightRouterStateParallelRoutes = []
 
   if (newSlots !== null) {
     const newRenderTreeSlots = new Map<string, RouteTree<CacheNode>>()
@@ -837,14 +845,26 @@ function createRenderTreeOnNavigation(
       newRenderTreeSlots.set(parallelRouteKey, taskChild.node)
 
       const taskChildRoute = taskChild.route
-      patchedRouterStateChildren[parallelRouteKey] = taskChildRoute
+      addFlightRouterStateParallelRoute(
+        patchedRouterStateChildren,
+        parallelRouteKey,
+        taskChildRoute
+      )
 
       const dynamicRequestTreeChild = taskChild.dynamicRequestTree
       if (dynamicRequestTreeChild !== null) {
         childNeedsDynamicRequest = true
-        dynamicRequestTreeChildren[parallelRouteKey] = dynamicRequestTreeChild
+        addFlightRouterStateParallelRoute(
+          dynamicRequestTreeChildren,
+          parallelRouteKey,
+          dynamicRequestTreeChild
+        )
       } else {
-        dynamicRequestTreeChildren[parallelRouteKey] = taskChildRoute
+        addFlightRouterStateParallelRoute(
+          dynamicRequestTreeChildren,
+          parallelRouteKey,
+          taskChildRoute
+        )
       }
     }
   }
@@ -879,7 +899,7 @@ function createRenderTreeOnNavigation(
 // the server. Page nodes carry their rendered search in its own slot.
 function createRouterStateForSegment(
   routeTree: RouteTree<RSCSegmentData | null>,
-  children: { [parallelRouteKey: string]: FlightRouterState },
+  children: FlightRouterStateParallelRoutes,
   refreshState: RefreshState | null
 ): FlightRouterState {
   const routerState: FlightRouterState = [
@@ -902,7 +922,7 @@ function createRouterStateForSegment(
 
 function patchRouterStateWithNewChildren(
   baseRouterState: FlightRouterState,
-  newChildren: { [parallelRouteKey: string]: FlightRouterState }
+  newChildren: FlightRouterStateParallelRoutes
 ): FlightRouterState {
   const clone: FlightRouterState = [baseRouterState[0], newChildren]
   // Based on equivalent logic in apply-router-state-patch-to-tree, but should
@@ -925,7 +945,7 @@ function patchRouterStateWithNewChildren(
 
 function createDynamicRequestTree(
   newRouterState: FlightRouterState,
-  dynamicRequestTreeChildren: Record<string, FlightRouterState>,
+  dynamicRequestTreeChildren: FlightRouterStateParallelRoutes,
   needsDynamicRequest: boolean,
   childNeedsDynamicRequest: boolean,
   parentNeedsDynamicRequest: boolean

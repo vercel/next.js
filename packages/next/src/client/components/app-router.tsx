@@ -42,6 +42,7 @@ import {
   type GlobalErrorState,
 } from './app-router-instance'
 import { restore, traverse } from './navigator'
+import { normalizeAppHistoryState } from './router-reducer/normalize-app-history-state'
 import { getRedirectTypeFromError, getURLFromRedirectError } from './redirect'
 import { isRedirectError } from './redirect-error'
 import { pingVisibleLinks } from './links'
@@ -98,7 +99,10 @@ function handlePopState(state: PopStateEvent['state']): void {
     return
   }
 
-  traverse(window.location.href, state.__PRIVATE_NEXTJS_INTERNALS_TREE)
+  traverse(
+    window.location.href,
+    normalizeAppHistoryState(state.__PRIVATE_NEXTJS_INTERNALS_TREE)
+  )
 }
 
 function HistoryUpdater({
@@ -281,7 +285,9 @@ function Router({
 
       restore(
         new URL(window.location.href),
-        window.history.state.__PRIVATE_NEXTJS_INTERNALS_TREE
+        normalizeAppHistoryState(
+          window.history.state.__PRIVATE_NEXTJS_INTERNALS_TREE
+        )
       )
     }
 
@@ -365,7 +371,9 @@ function Router({
     ) => {
       const href = window.location.href
       const appHistoryState: AppHistoryState | undefined =
-        window.history.state?.__PRIVATE_NEXTJS_INTERNALS_TREE
+        normalizeAppHistoryState(
+          window.history.state?.__PRIVATE_NEXTJS_INTERNALS_TREE
+        )
 
       restore(new URL(url ?? href, href), appHistoryState)
     }

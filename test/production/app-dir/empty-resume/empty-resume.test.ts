@@ -33,7 +33,7 @@ describe('empty resume', () => {
       headers: {
         rsc: '1',
         'next-resume': '1',
-        'next-router-state-tree': JSON.stringify(['', {}, null, 'refetch']),
+        'next-router-state-tree': JSON.stringify(['', [], null, 'refetch']),
         // These headers emulate the platform routing a concrete pathname to
         // the generated dynamic route entrypoint.
         'x-matched-path': '/dynamic/[slug]',

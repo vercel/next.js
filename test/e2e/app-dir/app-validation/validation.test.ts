@@ -11,7 +11,10 @@ describe('app dir - validation', () => {
 
   it('should error when passing invalid router state tree', async () => {
     const stateTree1 = JSON.stringify(['', ''])
-    const stateTree2 = JSON.stringify(['', {}])
+    const stateTree2 = JSON.stringify(['', []])
+    // The parallel routes used to be sent as an object keyed by slot name.
+    // That form is no longer accepted.
+    const stateTree3 = JSON.stringify(['', { children: ['__PAGE__', {}] }])
 
     const headers1 = {
       rsc: '1',
@@ -52,6 +55,21 @@ describe('app dir - validation', () => {
 
     const res2 = await next.fetch(url2.toString(), { headers: headers2 })
     expect(res2.status).toBe(200)
+
+    const url3 = new URL('/', 'http://localhost')
+    const cacheBustingParam3 = await computeCacheBustingSearchParam(
+      undefined,
+      undefined,
+      stateTree3,
+      undefined
+    )
+    if (cacheBustingParam3) {
+      url3.searchParams.set('_rsc', cacheBustingParam3)
+    }
+    const res3 = await next.fetch(url3.toString(), {
+      headers: { rsc: '1', 'next-router-state-tree': stateTree3 },
+    })
+    expect(res3.status).toBe(500)
   })
 
   it('should generate distinct cache-busting params for known colliding RSC variants', async () => {
@@ -76,7 +94,8 @@ describe('app dir - validation', () => {
   })
 
   it('should accept legacy cache-busting params on plain HTTP requests', async () => {
-    const stateTree = '%5B%22%22%2C%7B%7D%5D'
+    // encodeURIComponent(JSON.stringify(['', []]))
+    const stateTree = '%5B%22%22%2C%5B%5D%5D'
     const url = new URL('/', 'http://localhost')
     const headers = {
       rsc: '1',

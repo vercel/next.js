@@ -467,7 +467,7 @@ function navigateUsingPrefetchedRouteTree(
 // this instead.
 const DynamicRequestTreeForEntireRoute: FlightRouterState = [
   '',
-  {},
+  [],
   null,
   'refetch',
 ]

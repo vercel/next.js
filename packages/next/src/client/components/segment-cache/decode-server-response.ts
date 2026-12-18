@@ -33,6 +33,7 @@ import {
   PAGE_SEGMENT_KEY,
 } from '../../../shared/lib/segment'
 import { InvariantError } from '../../../shared/lib/invariant-error'
+import { getFlightRouterStateParallelRoute } from '../../../shared/lib/router/utils/flight-router-state-parallel-routes'
 import {
   doesStaticSegmentAppearInURL,
   getCacheKeyForDynamicParam,
@@ -508,7 +509,9 @@ function decodeTransportNode(
   if (transportChildren !== undefined) {
     for (const [parallelRouteKey, childNode] of transportChildren) {
       const childBase =
-        baseChildren !== undefined ? baseChildren[parallelRouteKey] : undefined
+        baseChildren !== undefined
+          ? getFlightRouterStateParallelRoute(baseChildren, parallelRouteKey)
+          : undefined
       const childSegment = resolveTransportSegment(
         childNode.s,
         pathnameParts,
@@ -517,7 +520,10 @@ function decodeTransportNode(
 
       let childCompareBase: FlightRouterState | undefined
       if (compareBase !== undefined && !acc.treeDivergedFromBase) {
-        const childCompareCandidate = compareBase[1][parallelRouteKey]
+        const childCompareCandidate = getFlightRouterStateParallelRoute(
+          compareBase[1],
+          parallelRouteKey
+        )
         if (childCompareCandidate === undefined) {
           // A slot the base tree doesn't have. Unless the server merely
           // filled it with a default, the trees have different structures.
@@ -570,14 +576,13 @@ function decodeTransportNode(
   if (baseChildren !== undefined) {
     // Slots the response carries no information about are reused from the
     // base tree, structure-only.
-    for (const parallelRouteKey in baseChildren) {
+    for (const [parallelRouteKey, childBase] of baseChildren) {
       if (
         transportChildren !== undefined &&
         transportChildren.has(parallelRouteKey)
       ) {
         continue
       }
-      const childBase = baseChildren[parallelRouteKey]
       const childRequestKey = appendSegmentRequestKeyPart(
         requestKey,
         parallelRouteKey,
