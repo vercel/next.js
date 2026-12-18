@@ -90,6 +90,12 @@ describe('app dir - not-found - basic', () => {
       // The root not-found page renders inside the same root layout, so
       // leaving it is a client-side navigation.
       expect(await browser.eval('window.__notFoundMarker')).toBe(true)
+
+      await browser.back()
+      await retry(async () => {
+        expect(await browser.elementByCss('h1').text()).toBe('Root Not Found')
+      }, 30_000)
+      expect(await browser.eval('window.__notFoundMarker')).toBe(true)
     })
 
     it('should match dynamic route not-found boundary correctly', async () => {
