@@ -1,6 +1,6 @@
 {
   "name": "@vercel/og",
-  "version": "1.0.1",
+  "version": "1.4.0",
   "license": "MPL-2.0",
   "type": "module",
   "main": "./index.node.js",

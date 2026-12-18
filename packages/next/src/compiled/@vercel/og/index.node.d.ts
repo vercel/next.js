@@ -1,9 +1,20 @@
 import { ReactElement } from 'react';
-import { ImageResponseOptions, ImageResponseNodeOptions } from './types.js';
+import { GetRasterizer, ImageResponseOptions, ImageResponseNodeOptions } from './types.js';
+export { Rasterizer, RasterizerOptions } from './types.js';
+export { LegacyCompatibilityOptions } from "next/dist/compiled/@vercel/og/satori";
 import { Readable } from 'stream';
-import "next/dist/compiled/@vercel/og/satori";
 import 'http';
 
+/**
+ * The built-in `@resvg/resvg-wasm` rasterizer. Pass this as the `rasterizer`
+ * option to always use resvg, even when `sharp` is installed.
+ *
+ * @example
+ * ```js
+ * new ImageResponse(<div>Hello</div>, { rasterizer: getResvgRasterizer })
+ * ```
+ */
+declare const getResvgRasterizer: GetRasterizer;
 declare class ImageResponse extends Response {
     constructor(element: ReactElement, options?: ImageResponseOptions);
 }
@@ -27,4 +38,4 @@ declare class ImageResponse extends Response {
 declare function unstable_createNodejsStream(element: ReactElement, options?: Omit<ImageResponseNodeOptions, 'status' | 'statusText' | 'headers'>): Promise<Readable>;
 type NodeImageResponse = typeof ImageResponse;
 
-export { ImageResponse, ImageResponseOptions, NodeImageResponse, unstable_createNodejsStream };
+export { GetRasterizer, ImageResponse, ImageResponseOptions, NodeImageResponse, getResvgRasterizer, unstable_createNodejsStream };
