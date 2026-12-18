@@ -1,7 +1,11 @@
 import { IncomingMessage, ServerResponse } from 'node:http'
 import { Socket } from 'node:net'
-import { isLoopbackAddress } from 'next/dist/server/lib/is-loopback'
-import { getMcpMiddleware } from 'next/dist/server/mcp/get-mcp-middleware'
+import { isLoopbackAddress } from '../lib/is-loopback'
+import { getMcpMiddleware } from './get-mcp-middleware'
+
+jest.mock('./get-or-create-mcp-server', () => ({
+  getOrCreateMcpServer: jest.fn(),
+}))
 
 describe('MCP loopback access', () => {
   it.each(['127.0.0.1', '127.3.2.1', '::1', '::ffff:127.0.0.1'])(
