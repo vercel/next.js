@@ -52,8 +52,8 @@
     "webpack-sources": "^3.2.0"
   },
   "peerDependencies": {
-    "react": "0.0.0-experimental-a1612768-20261130",
-    "react-dom": "0.0.0-experimental-a1612768-20261130",
+    "react": "0.0.0-experimental-fa623797-20261215",
+    "react-dom": "0.0.0-experimental-fa623797-20261215",
     "webpack": "^5.59.0"
   }
 }
