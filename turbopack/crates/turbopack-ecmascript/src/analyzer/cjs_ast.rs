@@ -22,7 +22,7 @@ fn prop_is(prop: &MemberProp, name: &str) -> bool {
 /// shadow. Prevents `let exports = {}; exports.foo = 'a'` from being treated as
 /// a write to the global `exports`.
 pub(crate) fn is_global(identifier: &Ident, name: &str, unresolved_mark: Mark) -> bool {
-    identifier.ctxt.outer() == unresolved_mark && identifier.sym.as_ref() == name
+    identifier.sym.as_ref() == name && identifier.ctxt.outer() == unresolved_mark
 }
 
 /// `module.exports` (the real, unshadowed `module` binding).
