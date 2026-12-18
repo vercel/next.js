@@ -228,12 +228,12 @@ function getSafeKeyFromSegment({
     cleanedKey = getSafeRouteKey()
   }
 
-  const duplicateKey = cleanedKey in routeKeys
+  const duplicateKey = hasOwn(routeKeys, cleanedKey)
 
   if (keyPrefix) {
-    routeKeys[cleanedKey] = `${keyPrefix}${key}`
+    setOwn(routeKeys, cleanedKey, `${keyPrefix}${key}`)
   } else {
-    routeKeys[cleanedKey] = key
+    setOwn(routeKeys, cleanedKey, key)
   }
 
   // if the segment has an interception marker, make sure that's part of the regex pattern
@@ -263,6 +263,45 @@ function getSafeKeyFromSegment({
     optional,
     repeat,
   }
+}
+
+// Route params can be named like Object.prototype members (`[constructor]`,
+// `[toString]`), so only own properties count when looking them up.
+function hasOwn(object: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(object, key)
+}
+
+/**
+ * Sets `key` as an own property, even when it's `__proto__`, which a plain
+ * assignment would treat as the object's prototype instead.
+ */
+function setOwn(
+  object: Record<string, string>,
+  key: string,
+  value: string
+): void {
+  Object.defineProperty(object, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+}
+
+/**
+ * Returns the name the reference already uses for `key`, or records
+ * `cleanedKey` as its name.
+ */
+function getReferenceName(
+  reference: RegexReference,
+  key: string,
+  cleanedKey: string
+): string {
+  if (hasOwn(reference.names, key)) {
+    return reference.names[key]
+  }
+  setOwn(reference.names, key, cleanedKey)
+  return cleanedKey
 }
 
 function getNamedParametrizedRoute(
@@ -296,8 +335,11 @@ function getNamedParametrizedRoute(
     let keyPrefix: string | undefined
     if (interceptionMarker && paramMatches?.[2]) {
       keyPrefix = prefixRouteKeys ? NEXT_INTERCEPTION_MARKER_PREFIX : undefined
-      reference.intercepted[paramMatches[2]] = interceptionMarker
-    } else if (paramMatches?.[2] && reference.intercepted[paramMatches[2]]) {
+      setOwn(reference.intercepted, paramMatches[2], interceptionMarker)
+    } else if (
+      paramMatches?.[2] &&
+      hasOwn(reference.intercepted, paramMatches[2])
+    ) {
       keyPrefix = prefixRouteKeys ? NEXT_INTERCEPTION_MARKER_PREFIX : undefined
     } else {
       keyPrefix = prefixRouteKeys ? NEXT_QUERY_PARAM_PREFIX : undefined
@@ -316,10 +358,10 @@ function getNamedParametrizedRoute(
         })
 
       segments.push(pattern)
+      const name = getReferenceName(reference, key, cleanedKey)
       inverseParts.push(
-        `/${paramMatches[1]}:${reference.names[key] ?? cleanedKey}${repeat ? (optional ? '*' : '+') : ''}`
+        `/${paramMatches[1]}:${name}${repeat ? (optional ? '*' : '+') : ''}`
       )
-      reference.names[key] ??= cleanedKey
     } else if (paramMatches && paramMatches[2]) {
       // If there's a prefix, add it to the segments if it's enabled.
       if (includePrefix && paramMatches[1]) {
@@ -343,10 +385,8 @@ function getNamedParametrizedRoute(
       }
 
       segments.push(s)
-      inverseParts.push(
-        `/:${reference.names[key] ?? cleanedKey}${repeat ? (optional ? '*' : '+') : ''}`
-      )
-      reference.names[key] ??= cleanedKey
+      const name = getReferenceName(reference, key, cleanedKey)
+      inverseParts.push(`/:${name}${repeat ? (optional ? '*' : '+') : ''}`)
     } else {
       segments.push(`/${escapeStringRegexp(segment)}`)
       inverseParts.push(`/${segment}`)
