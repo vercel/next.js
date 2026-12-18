@@ -37,10 +37,12 @@ describe('segment-config validation', () => {
     key: string
     files: Record<string, FileRef>
     sources: string[]
+    nativeConflict?: boolean
   }> = [
     {
       route: 'sibling-dynamic-layout',
       key: 'dynamic',
+      nativeConflict: true,
       sources: ['sibling-dynamic-layout/page.jsx', '@slot/layout.jsx'],
       files: {
         'app/sibling-dynamic-layout': new FileRef(
@@ -51,6 +53,7 @@ describe('segment-config validation', () => {
     {
       route: 'parallel-dynamic-params/[id]',
       key: 'dynamicParams',
+      nativeConflict: true,
       sources: ['parallel-dynamic-params/[id]/page.jsx', '@slot/[id]/page.jsx'],
       files: {
         'app/parallel-dynamic-params': new FileRef(
@@ -76,8 +79,9 @@ describe('segment-config validation', () => {
     },
   ]
 
-  describe.each(conflicts)('$route', ({ route, key, files, sources }) => {
-    const { next } = nextTestSetup({
+  describe.each(conflicts)('$route', (conflict) => {
+    const { route, key, files, sources, nativeConflict = false } = conflict
+    const { next, isTurbopack } = nextTestSetup({
       files: {
         'app/layout.tsx': new FileRef(`${__dirname}/app/layout.tsx`),
         components: new FileRef(`${__dirname}/components`),
@@ -86,11 +90,19 @@ describe('segment-config validation', () => {
       // These legacy segment config options are not available with Cache Components.
       nextConfig: { cacheComponents: false },
       skipStart: true,
+      // Turbopack reports native conflicts as fatal build errors.
+      allowRustPanics: nativeConflict,
     })
 
     it(`rejects conflicting ${key} values`, async () => {
       const { exitCode, cliOutput } = await next.build()
       expect(exitCode).toBe(1)
+      if (isTurbopack && nativeConflict) {
+        expect(cliOutput).toContain(
+          `Sibling segment configs have conflicting values for ${key}`
+        )
+        return
+      }
       expect(cliOutput).toContain(
         `Route "/${route}" has conflicting values for \`${key}\``
       )
