@@ -1,7 +1,7 @@
 # @next/playwright
 
 > - **Status:** Experimental. This API is not yet stable.
-> - **Requires:** [Cache Components](https://nextjs.org/docs/app/api-reference/config/next-config-js/cacheComponents) to be enabled.
+> - **Requires:** [Cache Components](https://nextjs.org/docs/app/api-reference/config/next-config-js/cacheComponents) for `instant()`.
 
 Playwright helpers for testing Next.js applications.
 
@@ -121,3 +121,17 @@ document.cookie = 'next-instant-navigation-testing=; path=/; max-age=0'
 
 See the [helper implementation](https://github.com/vercel/next.js/blob/canary/packages/next-playwright/src/index.ts)
 for browser-context cookie handling and cleanup when assertions fail.
+
+## Reading layout shifts
+
+`readLayoutShifts(page)` returns the browser's buffered layout shifts for the current document. It does not require Cache Components.
+
+```ts
+import { readLayoutShifts } from '@next/playwright'
+
+const { supported, entries, maxSessionScore } = await readLayoutShifts(page)
+```
+
+`entries` describes the elements that moved. `maxSessionScore` excludes shifts following recent input. When the browser does not support layout shift entries, the result is `{ supported: false, entries: [], maxSessionScore: null }`.
+
+See [Measuring layout shifts](https://nextjs.org/docs/app/guides/testing/playwright#measuring-layout-shifts) for a complete test and [Choosing a fallback](https://nextjs.org/docs/app/guides/streaming#choosing-a-fallback) for guidance on streamed content.
