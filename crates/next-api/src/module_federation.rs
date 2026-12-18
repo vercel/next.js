@@ -106,7 +106,7 @@ impl ModuleFederationEndpoint {
         let config = this
             .project
             .next_config()
-            .turbopack_module_federation()
+            .turbopack_module_federation_for_client(true)
             .await?;
         let name = config
             .name
@@ -281,13 +281,18 @@ impl ModuleFederationEndpoint {
             }));
         }
         let project_path = this.project.project_path().owned().await?;
+        let provider_resolve_options = this
+            .app_project
+            .federation_provider_resolve_options()
+            .to_resolved()
+            .await?;
         let mut shared = Vec::new();
-        for provider in config
-            .shared
-            .iter()
-            .filter(|provider| provider.import.is_some())
-        {
-            let version = shared_provider_version(&project_path, provider).await?;
+        for provider in &config.shared {
+            let Some(version) =
+                shared_provider_version(&project_path, provider, provider_resolve_options).await?
+            else {
+                continue;
+            };
             shared.push(serde_json::json!({
                 "id": format!("{name}:{}", provider.share_key),
                 "name": provider.share_key,

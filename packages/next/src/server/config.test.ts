@@ -655,9 +655,72 @@ describe('loadConfig', () => {
       (remote) => {
         const result = parse({ remotes: { catalog: remote } })
         expect(result.success).toBe(false)
-        expect(JSON.stringify(result.error?.issues)).toContain('globalName@url')
+        const issues = JSON.stringify(result.error?.issues)
+        expect(issues).toContain('globalName@url')
+        expect(issues).not.toContain('Manifest must be')
       }
     )
+  })
+
+  describe('turbopackModuleFederation manifest remotes', () => {
+    const parse = (remotes: unknown) =>
+      configSchema.safeParse({
+        experimental: { turbopackModuleFederation: { remotes } },
+      })
+
+    it('accepts bare and object manifests alongside scripts', () => {
+      expect(
+        parse({
+          catalog: 'https://example.com/mf-manifest.json?v=1#hash',
+          cart: {
+            manifest: 'https://example.com/cart.json',
+            shareScope: 'feature',
+          },
+          legacy: { external: 'legacy@/remoteEntry.js' },
+        }).success
+      ).toBe(true)
+    })
+
+    it.each([
+      'https://example.com/remoteEntry.js',
+      'HTTPS://user:pass@example.com/mf-manifest.json',
+      'https://',
+      { manifest: 'file:///tmp/mf-manifest.json' },
+    ])('explains an invalid manifest remote: %j', (remote) => {
+      const result = parse({ catalog: remote })
+      expect(result.success).toBe(false)
+      const issues = JSON.stringify(result.error?.issues)
+      expect(issues).toContain('Manifest must be an http(s) URL')
+      if (typeof remote === 'string')
+        expect(issues).not.toContain('globalName@url')
+    })
+
+    it.each([
+      {
+        remotes: [
+          { catalog: 'https://example.com/mf.json' },
+          { catalog: { manifest: 'https://example.com/fallback.json' } },
+        ],
+      },
+      {
+        remotes: [
+          { catalog: 'https://example.com/mf.json' },
+          'catalog@/fallback.js',
+        ],
+      },
+      {
+        remotes: [
+          'catalog@/first.js',
+          { catalog: { manifest: 'https://example.com/mf.json' } },
+        ],
+      },
+    ])('rejects a repeated manifest alias: %j', ({ remotes }) => {
+      const result = parse(remotes)
+      expect(result.success).toBe(false)
+      expect(JSON.stringify(result.error?.issues)).toContain(
+        'cannot repeat a manifest alias'
+      )
+    })
   })
 
   describe('instrumentationInject', () => {

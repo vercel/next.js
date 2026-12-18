@@ -185,9 +185,15 @@ function isJSONSerializable(value: unknown, seen = new Set<object>()): boolean {
   return valid
 }
 
+const isBareFederationManifest = (value: string) => /^https?:/i.test(value)
+
 const zTurbopackModuleFederationScript = z.string().refine((external) => {
   const separator = external.indexOf('@')
-  return separator > 0 && separator < external.length - 1
+  return (
+    !isBareFederationManifest(external) &&
+    separator > 0 &&
+    separator < external.length - 1
+  )
 }, 'Module Federation script remotes must use "globalName@url"')
 
 const zTurbopackModuleFederationScriptList = z
@@ -208,11 +214,24 @@ const zTurbopackModuleFederationManifestUrl = z.string().refine((value) => {
   }
 }, 'Manifest must be an http(s) URL whose pathname ends in .json, without credentials')
 
+// Discriminate before validating so a malformed script doesn't acquire a
+// manifest diagnostic (or a URL with userinfo get parsed as a script).
+const zTurbopackModuleFederationBareRemote = z
+  .string()
+  .superRefine((value, context) => {
+    const schema = isBareFederationManifest(value)
+      ? zTurbopackModuleFederationManifestUrl
+      : zTurbopackModuleFederationScript
+    const result = schema.safeParse(value)
+    if (!result.success) {
+      for (const issue of result.error.issues) {
+        context.addIssue(issue)
+      }
+    }
+  })
+
 const zTurbopackModuleFederationRemoteConfig = z.union([
-  zTurbopackModuleFederationManifestUrl,
-  // A bare HTTP(S) URL is a manifest, not a script whose global happens to
-  // contain a URL's userinfo separator.
-  zTurbopackModuleFederationScript.refine((value) => !/^https?:/i.test(value)),
+  zTurbopackModuleFederationBareRemote,
   zTurbopackModuleFederationScriptList,
   z.strictObject({
     external: z.union([
@@ -325,7 +344,7 @@ const zTurbopackModuleFederationConfig: zod.ZodType<TurbopackModuleFederationOpt
     .superRefine((config, context) => {
       const { remotes, shareScope = 'default' } = config
       if (Array.isArray(remotes)) {
-        const scopes = new Map<string, string>()
+        const aliases = new Map<string, { scope: string; manifest: boolean }>()
         remotes.forEach((item, index) => {
           const entries =
             typeof item === 'string'
@@ -336,15 +355,25 @@ const zTurbopackModuleFederationConfig: zod.ZodType<TurbopackModuleFederationOpt
               typeof remote === 'object' && !Array.isArray(remote)
                 ? (remote.shareScope ?? shareScope)
                 : shareScope
-            const previous = scopes.get(alias)
-            if (previous !== undefined && previous !== scope) {
+            const manifest =
+              typeof remote === 'string'
+                ? isBareFederationManifest(remote)
+                : !Array.isArray(remote) && 'manifest' in remote
+            const previous = aliases.get(alias)
+            if (previous?.manifest || (previous && manifest)) {
+              context.addIssue({
+                code: 'custom',
+                path: ['remotes', index],
+                message: `Module Federation remote '${alias}' cannot repeat a manifest alias`,
+              })
+            } else if (previous && previous.scope !== scope) {
               context.addIssue({
                 code: 'custom',
                 path: ['remotes', index],
                 message: `Module Federation remote '${alias}' uses conflicting share scopes`,
               })
             } else {
-              scopes.set(alias, scope)
+              aliases.set(alias, { scope, manifest })
             }
           }
         })
