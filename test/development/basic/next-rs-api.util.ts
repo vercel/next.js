@@ -155,6 +155,8 @@ export async function createNextRsApiProject(testDir: string) {
   )
   const initializationIssues = normalizeIssues(projectResult.issues)
   if (initializationIssues.length > 0) {
+    // Stop native observation, which would otherwise outlive the failed setup.
+    await projectResult.value.shutdown()
     throw new Error(
       `Project initialization failed:\n${JSON.stringify(initializationIssues, null, 2)}`
     )

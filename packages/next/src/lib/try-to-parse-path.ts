@@ -83,3 +83,17 @@ export function tryToParsePath(
 
   return result
 }
+
+/**
+ * Returns a Proxy matcher's regular expression. Matchers from a config can
+ * still be path-to-regexp sources; a source is converted, and one that doesn't
+ * parse throws.
+ */
+export function normalizeMatcherRegexp(regexp: string): string {
+  if (regexp.startsWith('^')) return regexp
+  const parsed = tryToParsePath(regexp)
+  if (parsed.error || !parsed.regexStr) {
+    throw new Error(`Invalid source: ${regexp}`)
+  }
+  return parsed.regexStr
+}

@@ -36,7 +36,7 @@ import {
   addRouteSuffix,
   removeRouteSuffix,
 } from '../../../server/dev/turbopack-utils'
-import { tryToParsePath } from '../../../lib/try-to-parse-path'
+import { normalizeMatcherRegexp } from '../../../lib/try-to-parse-path'
 import { safePathToRegexp } from '../router/utils/route-match-utils'
 import type { Entrypoints } from '../../../build/swc/types'
 import {
@@ -830,13 +830,7 @@ export class TurbopackManifestLoader {
     // Normalize regexes as it uses path-to-regexp
     for (const key in middlewareManifest.middleware) {
       middlewareManifest.middleware[key].matchers.forEach((matcher) => {
-        if (!matcher.regexp.startsWith('^')) {
-          const parsedPage = tryToParsePath(matcher.regexp)
-          if (parsedPage.error || !parsedPage.regexStr) {
-            throw new Error(`Invalid source: ${matcher.regexp}`)
-          }
-          matcher.regexp = parsedPage.regexStr
-        }
+        matcher.regexp = normalizeMatcherRegexp(matcher.regexp)
       })
     }
 
