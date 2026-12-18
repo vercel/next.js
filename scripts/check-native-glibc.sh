@@ -11,15 +11,22 @@
 # or `GLIBC_PRIVATE`) also fail, since their glibc minimum can't be compared.
 #
 # Used by scripts/docker-native-build.sh (fresh builds, CI and local) and by
-# .github/workflows/build_and_deploy.yml (also covers native cache hits).
+# .github/workflows/build_and_deploy.yml (also covers native cache hits),
+# together with scripts/check-native-linkage.sh, which covers the unversioned
+# imports this check can't see.
 
 set -euo pipefail
 
 # The newest glibc symbol version a published Linux GNU addon may require.
-# This is the single source of truth for the limit. 2.30 is what the builds
-# need today (`gettid`). It guards against toolchain, image or sysroot changes
-# raising the requirement. The target is 2.29 once the build is lowered to it.
-MAX_GLIBC_VERSION=2.30
+# This is the single source of truth for the limit. 2.28 is the RHEL 8
+# baseline that Node.js's official Linux builds target: an addon can't be
+# useful on an older glibc than Node.js itself needs, and needing a newer one
+# breaks systems Node.js runs on. The addons are linked against a glibc 2.28
+# sysroot (scripts/glibc-sysroot/); this check catches anything that raises the
+# requirement anyway (toolchain, image, sysroot or dependency changes).
+# scripts/native-addon-glibc-runtime-test.sh reads this value and requires its
+# runtime image to have exactly this glibc version.
+MAX_GLIBC_VERSION=2.28
 
 die() {
   echo "check-native-glibc: error: $*" >&2

@@ -36,36 +36,40 @@ BUILD_TASK="${BUILD_TASK:-build-native-release}"
 # cargo-rustflags merges these with .cargo/config.toml (cfg(true) base flags,
 # musl crt-static, etc.) so we don't duplicate them here.
 CROSS_FLAGS="-Clinker=clang -Clinker-flavor=gnu-lld-cc -Clink-arg=-Wl,--icf=all"
-HOST_ARCH=$(uname -m)
 
-# Determine if we need --sysroot. Native GNU targets (host == target arch)
-# don't need it — clang finds native multiarch headers automatically.
-# Cross GNU targets and all musl targets need explicit sysroot paths.
-IS_NATIVE_GNU=0
+# --- glibc target sysroot (GNU targets) ---
+# GNU targets, native and cross alike, compile and link against a glibc 2.28
+# sysroot (AlmaLinux 8 packages, installed into the image from
+# scripts/glibc-sysroot/manifest.txt), never against the build host's /usr. So
+# the glibc the addon needs doesn't depend on the image's (newer) glibc. clang
+# takes libc, headers and the CRT objects/libgcc from there via --sysroot and
+# --gcc-toolchain.
+#
+# The sysroot's manifest hash goes into RUSTFLAGS (as a cfg) and CFLAGS (as a
+# define), so cargo's fingerprints and compiler caches never reuse objects
+# built against a different sysroot.
+#
+# The GNU targets link through scripts/glibc-sysroot/link.sh, a clang wrapper
+# that makes lld list every file it read and fails the addon link unless all C
+# runtime inputs came from the sysroot (check-native-link-inputs.sh). Its
+# output shows up as `linker stdout` warnings via -Wlinker-messages, as does
+# --trace-symbol=gettid, which logs where gettid is referenced from (std's weak
+# reference: it must stay WEAK and unversioned, see check-native-linkage.sh).
 if [ "$ABI" = "gnu" ]; then
-  case "${HOST_ARCH}-${ARCH}" in
-    x86_64-x86_64|aarch64-aarch64) IS_NATIVE_GNU=1 ;;
-  esac
+  GLIBC_SYSROOT="/opt/glibc-sysroot/${ARCH}"
+  if [ ! -f "$GLIBC_SYSROOT/lib64/libc.so.6" ] || [ ! -f /opt/glibc-sysroot/MANIFEST_SHA256 ]; then
+    echo "glibc sysroot not found at $GLIBC_SYSROOT; rebuild the next-swc-builder image"
+    exit 1
+  fi
+  GLIBC_SYSROOT_ID=$(cut -c1-16 /opt/glibc-sysroot/MANIFEST_SHA256)
+  CROSS_FLAGS="${CROSS_FLAGS/-Clinker=clang/-Clinker=$PWD/scripts/glibc-sysroot/link.sh}"
+  CROSS_FLAGS="$CROSS_FLAGS -Clink-arg=--target=${ARCH}-linux-gnu -Clink-arg=--sysroot=${GLIBC_SYSROOT} -Clink-arg=--gcc-toolchain=${GLIBC_SYSROOT}/usr"
+  CROSS_FLAGS="$CROSS_FLAGS -Clink-arg=-Wl,--trace-symbol=gettid -Wlinker-messages"
+  CROSS_FLAGS="$CROSS_FLAGS --cfg=next_glibc_sysroot_${GLIBC_SYSROOT_ID} --check-cfg=cfg(next_glibc_sysroot_${GLIBC_SYSROOT_ID})"
 fi
 
 case "$TARGET" in
-  x86_64-unknown-linux-gnu)
-    CROSS_FLAGS="$CROSS_FLAGS -Clink-arg=--target=x86_64-linux-gnu"
-    # For cross builds, DON'T pass --sysroot to the linker — lld can't
-    # resolve absolute paths inside libc.so linker scripts when --sysroot
-    # is set (it double-prepends the sysroot). Instead, pass -L to point
-    # at the cross libs directly. --sysroot is passed via CFLAGS for C
-    # compilation (build scripts like jemalloc).
-    if [ "$IS_NATIVE_GNU" = "0" ]; then
-      CROSS_FLAGS="$CROSS_FLAGS -Clink-arg=-L/usr/x86_64-linux-gnu/lib"
-    fi
-    ;;
-  aarch64-unknown-linux-gnu)
-    CROSS_FLAGS="$CROSS_FLAGS -Clink-arg=--target=aarch64-linux-gnu"
-    if [ "$IS_NATIVE_GNU" = "0" ]; then
-      CROSS_FLAGS="$CROSS_FLAGS -Clink-arg=-L/usr/aarch64-linux-gnu/lib"
-    fi
-    ;;
+  x86_64-unknown-linux-gnu | aarch64-unknown-linux-gnu) ;;
   x86_64-unknown-linux-musl)
     CROSS_FLAGS="$CROSS_FLAGS -Clink-arg=--target=x86_64-linux-musl -Clink-arg=--sysroot=/opt/x86_64-linux-musl-cross/x86_64-linux-musl -Clink-arg=--gcc-toolchain=/opt/x86_64-linux-musl-cross" ;;
   aarch64-unknown-linux-musl)
@@ -91,24 +95,16 @@ fi
 
 # --- CC/CXX for build scripts (jemalloc, ring, etc.) ---
 TARGET_US=$(echo "$TARGET" | tr '-' '_')
-unset "CC_${TARGET_US}" "CXX_${TARGET_US}" "CFLAGS_${TARGET_US}"
+unset "CC_${TARGET_US}" "CXX_${TARGET_US}" "CFLAGS_${TARGET_US}" "CXXFLAGS_${TARGET_US}"
 
 export "CC_${TARGET_US}=clang"
 export "CXX_${TARGET_US}=clang++"
 
 case "$TARGET" in
-  x86_64-unknown-linux-gnu)
-    if [ "$HOST_ARCH" = "x86_64" ]; then
-      export "CFLAGS_${TARGET_US}=--target=x86_64-linux-gnu"
-    else
-      export "CFLAGS_${TARGET_US}=--target=x86_64-linux-gnu --sysroot=/usr/x86_64-linux-gnu"
-    fi ;;
-  aarch64-unknown-linux-gnu)
-    if [ "$HOST_ARCH" = "aarch64" ]; then
-      export "CFLAGS_${TARGET_US}=--target=aarch64-linux-gnu"
-    else
-      export "CFLAGS_${TARGET_US}=--target=aarch64-linux-gnu --sysroot=/usr/aarch64-linux-gnu"
-    fi ;;
+  x86_64-unknown-linux-gnu | aarch64-unknown-linux-gnu)
+    GNU_CFLAGS="--target=${ARCH}-linux-gnu --sysroot=${GLIBC_SYSROOT} --gcc-toolchain=${GLIBC_SYSROOT}/usr -DNEXT_GLIBC_SYSROOT_ID=${GLIBC_SYSROOT_ID}"
+    export "CFLAGS_${TARGET_US}=${GNU_CFLAGS}"
+    export "CXXFLAGS_${TARGET_US}=${GNU_CFLAGS}" ;;
   x86_64-unknown-linux-musl)
     export "CFLAGS_${TARGET_US}=--target=x86_64-linux-musl --sysroot=/opt/x86_64-linux-musl-cross/x86_64-linux-musl --gcc-toolchain=/opt/x86_64-linux-musl-cross" ;;
   aarch64-unknown-linux-musl)
@@ -177,5 +173,10 @@ case "$ABI" in
     # scripts/check-native-glibc.sh (MAX_GLIBC_VERSION).
     echo "--- GLIBC version check ---"
     bash ../../scripts/check-native-glibc.sh "$NODE_FILE"
+
+    # Fail on dependencies or unversioned imports that bypass the version check.
+    # (Link inputs were already checked during the link, see link.sh.)
+    echo "--- Linkage check ---"
+    bash ../../scripts/check-native-linkage.sh "$NODE_FILE"
     ;;
 esac

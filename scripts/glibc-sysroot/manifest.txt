@@ -1,0 +1,29 @@
+# Pinned AlmaLinux 8 (RHEL 8 family, glibc 2.28) packages for the Linux GNU
+# target sysroots used to link next-swc's native addons. See
+# scripts/glibc-sysroot/install.sh and scripts/native-builder.Dockerfile.
+#
+# Why glibc 2.28: it's the RHEL 8 baseline that Node.js's official Linux
+# builds target, so the addons load wherever Node.js itself runs. The limit is
+# enforced by MAX_GLIBC_VERSION in scripts/check-native-glibc.sh.
+#
+# URLs point at vault.almalinux.org/8.9, a frozen snapshot, so the files never
+# move or get replaced. To update a package, pick the new RPM from a vault
+# snapshot's repodata (primary.xml lists each RPM's sha256), replace the line
+# and keep the glibc version at 2.28. Changing this file changes the native
+# build cache keys (see packages/next-swc/turbo.jsonc and build_and_deploy.yml).
+#
+# Format: <arch> <sha256> <url>
+
+x86_64 372270ca0753bd9cf00db5aa854b7e0a6c513edf9cb9d1bceea8cec4796e0bbe https://vault.almalinux.org/8.9/BaseOS/x86_64/os/Packages/glibc-2.28-236.el8_9.13.x86_64.rpm
+x86_64 ba78eb42c3a83dec5efb4d70e23532c526a0820ccff8dee31ee783cfcd995185 https://vault.almalinux.org/8.9/BaseOS/x86_64/os/Packages/glibc-devel-2.28-236.el8_9.13.x86_64.rpm
+x86_64 06ca75b82882634be4d21163799b31a74a63328f46e462930cbd0c5f51840680 https://vault.almalinux.org/8.9/BaseOS/x86_64/os/Packages/glibc-headers-2.28-236.el8_9.13.x86_64.rpm
+x86_64 1da03ae05118d6e42bd26efd5a0770d30362109731cbd5bdaef9e0a4f01a7659 https://vault.almalinux.org/8.9/BaseOS/x86_64/os/Packages/kernel-headers-4.18.0-513.24.1.el8_9.x86_64.rpm
+x86_64 96b966f233ac1ca338945476d66cdbebb6b0369d5202b5058e66aac7cb9ef093 https://vault.almalinux.org/8.9/BaseOS/x86_64/os/Packages/libgcc-8.5.0-20.el8.alma.x86_64.rpm
+x86_64 12867fc5b811912086947b2b2a01a7f0766acb503c5f11a3477b351d4eadb096 https://vault.almalinux.org/8.9/AppStream/x86_64/os/Packages/gcc-8.5.0-20.el8.alma.x86_64.rpm
+
+aarch64 c70b1a74854850d99e677b23c3bc97c6fa9fb309a3cb36049aff0a48ca755d5a https://vault.almalinux.org/8.9/BaseOS/aarch64/os/Packages/glibc-2.28-236.el8_9.13.aarch64.rpm
+aarch64 1e675c2a6388c9bb0ddfd63c0a9c163a204abdb8c9f60fc308231fb35efd3e54 https://vault.almalinux.org/8.9/BaseOS/aarch64/os/Packages/glibc-devel-2.28-236.el8_9.13.aarch64.rpm
+aarch64 db5b2ba4d7ff82293f27b644e1e2e470870fe6d0e3ff5019a2c01a0f10617322 https://vault.almalinux.org/8.9/BaseOS/aarch64/os/Packages/glibc-headers-2.28-236.el8_9.13.aarch64.rpm
+aarch64 28cc76582fb17f7c557aa95d4b2a364113c019ffdf2e95efb5232da8873b977c https://vault.almalinux.org/8.9/BaseOS/aarch64/os/Packages/kernel-headers-4.18.0-513.24.1.el8_9.aarch64.rpm
+aarch64 e0d5090ab8c05d8c697ac1411d3b25439da3b4ebb39075434de7c20fa97ffb1d https://vault.almalinux.org/8.9/BaseOS/aarch64/os/Packages/libgcc-8.5.0-20.el8.alma.aarch64.rpm
+aarch64 3ef36130ce5c303dc63f14fa52e5c50cf858a3fe5a517ff3950beead494f94dc https://vault.almalinux.org/8.9/AppStream/aarch64/os/Packages/gcc-8.5.0-20.el8.alma.aarch64.rpm
