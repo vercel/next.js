@@ -128,7 +128,7 @@ describe('next check', () => {
     // Whichever browser the agent has, with the pages of the dev server that
     // is still running named in full.
     expect(result.cliOutput).toContain(
-      `- Layout and interactions. Open ${next.url}/streaming ${next.url}/blog/hello in the browser you already have, built in or browser automation.`
+      `- Layout and interactions. Test them on next dev, not on next start: open ${next.url}/streaming ${next.url}/blog/hello in the browser you already have, built in or browser automation.`
     )
     expect(result.cliOutput).not.toContain('such as Playwright')
     // Nothing is claimed about caching: it differs by where the app runs.
@@ -137,10 +137,9 @@ describe('next check', () => {
     expect(result.cliOutput).toContain(
       "- What a route's prefetch contains: instant() from @next/playwright. https://nextjs.org/docs/app/guides/testing/playwright"
     )
-    // What only a build reports, and that it is for the end.
-    expect(result.cliOutput).toContain(
-      '- Type errors and the prerendering of every route: next build, when you are finishing up, not after each change or check.'
-    )
+    // A clean result is not a cue to build: when to build is in the agent
+    // rules and in the message printed when no path is given.
+    expect(result.stdout).not.toContain('next build')
     // agent-browser is named for the case it is for.
     expect(result.cliOutput).toContain(
       'For React components and Suspense boundaries: agent-browser, if it is installed. https://nextjs.org/docs/app/guides/ai-agents/react-introspection'

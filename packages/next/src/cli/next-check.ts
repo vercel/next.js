@@ -159,9 +159,9 @@ const BUILD_REMINDER = `While developing, stay on next dev: next check for error
  * loads each in a headless browser and reports what was recorded for each.
  * Uses the running dev server of the project, or starts one for the duration
  * of the check. A clean result ends with what it did not cover: the app's
- * other routes, layout and interactions, and what only a build reports, with
- * when that build is for (finishing up, not after each check). The agent
- * rules say the same.
+ * other routes, and layout and interactions, which are tested on the dev
+ * server. It does not mention building, so it is not read as a cue to build:
+ * the one final build is asked for where no route is given and in AGENTS.md.
  * Requesting every route from a dev server compiles them one by one, so there
  * is no way to ask for all of them: a path is always given, and the build is
  * what covers every route.
@@ -1526,7 +1526,7 @@ function printResult(
       : opened.slice(0, PAGES_SHOWN).map((r) => pagesAt + (r.path ?? r.route))
   if (opened.length > 0) {
     left.push(
-      `Layout and interactions. Open ${pages.length > 0 ? pages.join(' ') : 'the pages'} in the browser you already have, built in or browser automation. The dev server prints the errors and warnings of the pages you open.`
+      `Layout and interactions. Test them on next dev, not on next start: open ${pages.length > 0 ? pages.join(' ') : 'the pages'} in the browser you already have, built in or browser automation. The dev server prints the errors and warnings of the pages you open.`
     )
   }
   if (result.routes.some((r) => r.validation !== undefined)) {
@@ -1534,11 +1534,9 @@ function printResult(
       `What a route's prefetch contains: instant() from @next/playwright. ${INSTANT_DOC}`
     )
   }
-  // What a build reports and a check does not, with when to run it: named
-  // without the timing, it reads as a cue to build now.
-  left.push(
-    'Type errors and the prerendering of every route: next build, when you are finishing up, not after each change or check.'
-  )
+  // Nothing about building: measured, a clean result that names the build
+  // is followed by more builds between edits, even when it says to wait.
+  // When to build is in the agent rules and in the no-path message.
   console.log('\nNot covered:')
   for (const item of left) {
     console.log(`  - ${item}`)
