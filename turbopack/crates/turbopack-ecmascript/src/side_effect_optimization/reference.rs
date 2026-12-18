@@ -149,7 +149,19 @@ impl ModuleReference for EcmascriptModulePartReference {
                 _ => ImportUsage::TopLevel,
             },
             export: self.export_usage.clone(),
-            required: false,
+            // A synthesized structural evaluation edge (the facade -> locals edge) exists to
+            // guarantee that the module body is evaluated as part of its facade. It is not an
+            // optional side-effect-only import: the module is already in use through its facade,
+            // so pruning this edge because the module is declared side-effect-free would
+            // silently drop its top-level code (same reasoning as `evaluation_only` fragment
+            // references, see `BindingUsage::required`).
+            required: matches!(
+                (&self.mode, &self.export_usage),
+                (
+                    EcmascriptModulePartReferenceMode::Synthesize,
+                    ExportUsage::Evaluation
+                )
+            ),
         }
     }
 }
