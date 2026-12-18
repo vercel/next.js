@@ -68,15 +68,48 @@ impl WellKnownObjectKind {
     /// `global` ([`Self::NodeGlobal`]) is not optional, as it's always rewritten to the
     /// Turbopack runtime's global object.
     pub fn is_optional_global(&self) -> bool {
-        matches!(
-            self,
+        // No `_` arm: a new kind has to decide whether it is an optional global.
+        match self {
             Self::ObjectConstructor
-                | Self::GlobalThis
-                | Self::NodeProcessGlobal
-                | Self::NodeBuffer
-                | Self::Navigator
-                | Self::NavigatorServiceWorker
-        )
+            | Self::GlobalThis
+            | Self::NodeProcessGlobal
+            | Self::NodeBuffer
+            | Self::Navigator
+            | Self::NavigatorServiceWorker => true,
+            Self::ObjectPrototype
+            | Self::NodeGlobal
+            | Self::PathModule
+            | Self::PathModuleDefault
+            | Self::FsModule
+            | Self::FsModuleDefault
+            | Self::FsModulePromises
+            | Self::FsExtraModule
+            | Self::FsExtraModuleDefault
+            | Self::GracefulFsModule
+            | Self::GracefulFsModuleDefault
+            | Self::ModuleModule
+            | Self::ModuleModuleDefault
+            | Self::UrlModule
+            | Self::UrlModuleDefault
+            | Self::WorkerThreadsModule
+            | Self::WorkerThreadsModuleDefault
+            | Self::ChildProcessModule
+            | Self::ChildProcessModuleDefault
+            | Self::OsModule
+            | Self::OsModuleDefault
+            | Self::NodeProcessModule
+            | Self::NodeProcessModuleDefault
+            | Self::NodeProcessArgv
+            | Self::NodeProcessEnv
+            | Self::NodePreGyp
+            | Self::NodeExpressApp
+            | Self::NodeProtobufLoader
+            | Self::RequireCache
+            | Self::ImportMeta
+            | Self::ImportMetaEnv
+            | Self::Generator
+            | Self::ModuleHot => false,
+        }
     }
 
     pub fn as_define_name(&self) -> Option<&[&str]> {
@@ -298,14 +331,59 @@ impl WellKnownFunctionKind<'_> {
     /// browser ones (`Worker`, `SharedWorker`). See [`WellKnownObjectKind::is_optional_global`]
     /// for the global objects.
     pub fn is_optional_global(&self) -> bool {
-        matches!(
-            self,
+        // No `_` arm: a new kind has to decide whether it is an optional global.
+        match self {
             Self::ObjectAssign
-                | Self::ObjectHasOwn
-                | Self::URLConstructor
-                | Self::WorkerConstructor
-                | Self::SharedWorkerConstructor
-        )
+            | Self::ObjectHasOwn
+            | Self::URLConstructor
+            | Self::WorkerConstructor
+            | Self::SharedWorkerConstructor => true,
+            Self::ArrayFilter
+            | Self::ArrayForEach
+            | Self::ArrayMap
+            | Self::PathJoin
+            | Self::PathDirname
+            | Self::PathResolve(_)
+            | Self::Import
+            | Self::Require
+            | Self::RequireFrom(_)
+            | Self::RequireResolve
+            | Self::RequireContext
+            | Self::RequireContextRequire(_)
+            | Self::RequireContextRequireKeys(_)
+            | Self::RequireContextRequireResolve(_)
+            | Self::Define
+            | Self::FsReadMethod(_)
+            | Self::FsReadDir
+            | Self::PathToFileUrl
+            | Self::CreateRequire
+            | Self::ChildProcessSpawnMethod(_)
+            | Self::ChildProcessFork
+            | Self::OsArch
+            | Self::OsPlatform
+            | Self::OsEndianness
+            | Self::ProcessCwd
+            | Self::HasOwnProperty
+            | Self::PropertyIsEnumerable
+            | Self::ValueOf
+            | Self::FunctionCall
+            | Self::NodePreGypFind
+            | Self::NodeGypBuild
+            | Self::NodeBindings
+            | Self::NodeExpress
+            | Self::NodeExpressSet
+            | Self::NodeStrongGlobalize
+            | Self::NodeStrongGlobalizeSetRootDir
+            | Self::NodeResolveFrom
+            | Self::NodeProtobufLoad
+            | Self::NodeWorkerConstructor
+            | Self::ServiceWorkerRegister
+            | Self::ModuleHotAccept
+            | Self::ModuleHotDecline
+            | Self::ImportMetaGlob
+            | Self::TurbopackEmit
+            | Self::TurbopackCollect => false,
+        }
     }
 
     pub fn as_define_name(&self) -> Option<&[&str]> {
