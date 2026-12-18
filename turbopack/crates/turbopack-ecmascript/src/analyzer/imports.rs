@@ -400,7 +400,9 @@ impl ProgramDeclUsage {
 /// This decides whether a top level declaration (`const x = <expr>`) gets its own scope in
 /// [ProgramDeclUsage]: references inside the functions of a call-free expression are attributed to
 /// the declaration, because those functions can only run after the declared binding is read.
-/// Function bodies aren't evaluated with the expression, so they can contain anything.
+/// Function bodies aren't evaluated with the expression, so they can contain anything. Reads of
+/// other local bindings in the expression itself are attributed to the declaration too, they only
+/// copy or compare a value.
 fn is_call_free_expr(expr: &Expr) -> bool {
     match expr {
         Expr::Lit(_) | Expr::Ident(_) | Expr::This(_) | Expr::Arrow(_) | Expr::Fn(_) => true,
@@ -2105,7 +2107,12 @@ impl Visit for Analyzer<'_> {
             if !is_unresolved(node, self.unresolved_mark) {
                 if top_level == Some(&id) {
                     // The declaration itself
-                } else if let Some(top_level) = deferred_top_level {
+                } else if let Some(top_level) = top_level {
+                    // Also when the declaration reads the binding while it is evaluated
+                    // (`const alias = impl`, `class Sub extends Base {}`): such a declaration is
+                    // call-free, so the read only copies or compares the value and runs none of
+                    // its code. The binding is only used if the declaration is. Imports are
+                    // different: reading a removed import throws.
                     self.program_decl_usage
                         .decl_usages
                         .entry(id)
