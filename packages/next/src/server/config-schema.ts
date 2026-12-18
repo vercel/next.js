@@ -194,14 +194,35 @@ const zTurbopackModuleFederationScriptList = z
   .array(zTurbopackModuleFederationScript)
   .min(1)
 
+const zTurbopackModuleFederationManifestUrl = z.string().refine((value) => {
+  try {
+    const url = new URL(value)
+    return (
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      !url.username &&
+      !url.password &&
+      url.pathname.endsWith('.json')
+    )
+  } catch {
+    return false
+  }
+}, 'Manifest must be an http(s) URL whose pathname ends in .json, without credentials')
+
 const zTurbopackModuleFederationRemoteConfig = z.union([
-  zTurbopackModuleFederationScript,
+  zTurbopackModuleFederationManifestUrl,
+  // A bare HTTP(S) URL is a manifest, not a script whose global happens to
+  // contain a URL's userinfo separator.
+  zTurbopackModuleFederationScript.refine((value) => !/^https?:/i.test(value)),
   zTurbopackModuleFederationScriptList,
   z.strictObject({
     external: z.union([
       zTurbopackModuleFederationScript,
       zTurbopackModuleFederationScriptList,
     ]),
+    shareScope: z.string().optional(),
+  }),
+  z.strictObject({
+    manifest: zTurbopackModuleFederationManifestUrl,
     shareScope: z.string().optional(),
   }),
 ])

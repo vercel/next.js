@@ -54,11 +54,14 @@ async fn module_federation_remote_init_source(
     let code = format!(
         r#"
 const candidates = {candidates};
+const manifestEntry = {manifest_entry};
+const remoteName = {remote_name};
 const shareScope = {share_scope};
 
 async function getRuntime() {{
   if (typeof window === 'undefined' && typeof importScripts === 'undefined') {{
-    throw new Error(`External script loading is only supported in browser client code: ${{candidates[0]?.[2]}}`);
+    const transport = manifestEntry ? 'Manifest' : 'External script';
+    throw new Error(`${{transport}} loading is only supported in browser client code: ${{manifestEntry || candidates[0]?.[2]}}`);
   }}
   return import({runtime_request});
 }}
@@ -78,6 +81,15 @@ export async function get(request, fullRequest) {{
   }}
   const failures = [];
   const expose = request === '.' ? '' : '/' + request.replace(/^\.\//, '');
+  if (manifestEntry) {{
+    try {{
+      const namespace = await runtime.instance.loadRemote(remoteName + expose);
+      if (namespace == null) throw new Error(`Remote ${{remoteName}} returned no module for ${{request}}`);
+      return () => namespace;
+    }} catch (error) {{
+      throw new Error(`Failed to load federated module ${{fullRequest}} via manifest: ${{error?.message || error}}`);
+    }}
+  }}
   const earlierGlobals = new Set();
   for (let index = 0; index < candidates.length; index++) {{
     const [name, entryGlobalName, entry] = candidates[index];
@@ -96,6 +108,8 @@ export async function get(request, fullRequest) {{
 }}
 "#,
         candidates = StringifyJs(&candidates),
+        manifest_entry = StringifyJs(&remote.manifest),
+        remote_name = StringifyJs(&remote.request),
         share_scope = StringifyJs(&remote.share_scope),
         runtime_request = StringifyJs(FEDERATION_RUNTIME_REQUEST),
     );
@@ -242,12 +256,18 @@ impl ImportMappingReplacement for ModuleFederationRemoteReplacer {
             r#"
 const {{ get }} = await import({init_request});
 const factory = await get({exposed_request_json}, {full_request});
-const federatedModule = await factory();
+const federatedModule = {await_factory}factory();
 __turbopack_export_namespace__(federatedModule);
 "#,
             init_request = StringifyJs(&this.init_request),
             exposed_request_json = StringifyJs(&exposed_request),
             full_request = StringifyJs(&request),
+            // Manifest lookup already executes the factory through the SDK.
+            await_factory = if this.remote.manifest.is_some() {
+                ""
+            } else {
+                "await "
+            },
         );
         let virtual_name = virtual_module_name("remote", &this.remote.request, &exposed_request);
         let source = VirtualSource::new(
