@@ -2866,6 +2866,136 @@ describe('WorkerPool', () => {
 
       pool.shutdownNow()
     })
+
+    it('marks exits caused by the pool killing a hung booting worker', async () => {
+      const pool = new WorkerPool({
+        workerPath: '/fake/worker.js',
+        maxWorkers: 1,
+        timeout: 1000,
+      })
+
+      const promise = pool.dispatch('test', []).catch((err) => err)
+
+      // Every replacement hangs while booting too, until the pool gives up.
+      for (let i = 0; i < 3; i++) {
+        jest.advanceTimersByTime(1500)
+      }
+
+      const err = (await promise) as WorkerExitError
+      expect(err).toBeInstanceOf(WorkerExitError)
+      expect(err.signal).toBe('SIGKILL')
+      expect(err.killedByPool).toBe(true)
+
+      pool.shutdownNow()
+    })
+
+    it('holds back queued calls after an external kill until the caller resumes', async () => {
+      let resume: () => void = () => {}
+      const onExternalKill = jest.fn(
+        () => new Promise<void>((resolve) => (resume = resolve))
+      )
+      const pool = new WorkerPool({
+        workerPath: '/fake/worker.js',
+        maxWorkers: 2,
+        maxBootingWorkers: 2,
+        onExternalKill,
+      })
+      const calls = (proc: ReturnType<typeof latestProcess>) =>
+        proc.sent.filter((m) => m[0] === CHILD_MESSAGE_CALL)
+
+      const killedCall = pool.dispatch('a', [1]).catch((err) => err)
+      const survivingCall = pool.dispatch('a', [2])
+      const queuedCall = pool.dispatch('a', [3])
+      expect(spawnedProcesses).toHaveLength(2)
+      const [killed, survivor] = spawnedProcesses
+      replyReady(killed)
+      replyReady(survivor)
+      expect(calls(killed)).toHaveLength(1)
+      expect(calls(survivor)).toHaveLength(1)
+
+      killed.emit('exit', null, 'SIGKILL')
+      expect(onExternalKill).toHaveBeenCalledWith({
+        code: null,
+        signal: 'SIGKILL',
+        methods: ['a'],
+      })
+      const err = (await killedCall) as WorkerExitError
+      expect(err).toBeInstanceOf(WorkerExitError)
+      expect(err.killedByPool).toBe(false)
+
+      // The surviving worker frees up, but the queued call waits, and no
+      // replacement is spawned for it.
+      replyOk(survivor, calls(survivor)[0][1] as number, 'two')
+      await expect(survivingCall).resolves.toBe('two')
+      const newCall = pool.dispatch('a', [4])
+      expect(calls(survivor)).toHaveLength(1)
+      expect(spawnedProcesses).toHaveLength(2)
+
+      resume()
+      // The pool resumes from a promise callback.
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+      expect(calls(survivor)).toHaveLength(2)
+      expect(calls(survivor)[1][3]).toEqual([3])
+      expect(spawnedProcesses).toHaveLength(3)
+
+      replyOk(survivor, calls(survivor)[1][1] as number, 'three')
+      await expect(queuedCall).resolves.toBe('three')
+      pool.shutdownNow()
+      await newCall.catch(() => {})
+    })
+
+    it('rejects only queued calls with rejectQueued', async () => {
+      const pool = new WorkerPool({
+        workerPath: '/fake/worker.js',
+        maxWorkers: 1,
+      })
+      const running = pool.dispatch('a', [1])
+      const queued = pool.dispatch('a', [2]).catch((err) => err)
+      const proc = latestProcess()
+      replyReady(proc)
+
+      const error = new Error('gave up')
+      pool.rejectQueued(error)
+      await expect(queued).resolves.toBe(error)
+      const [call] = proc.sent.filter((m) => m[0] === CHILD_MESSAGE_CALL)
+      replyOk(proc, call[1] as number, 'one')
+      await expect(running).resolves.toBe('one')
+      pool.shutdownNow()
+    })
+
+    it('does not hold back calls after a timeout kill', () => {
+      const onExternalKill = jest.fn(() => new Promise<void>(() => {}))
+      const pool = new WorkerPool({
+        workerPath: '/fake/worker.js',
+        maxWorkers: 1,
+        timeout: 1000,
+        onExternalKill,
+      })
+      pool.dispatch('slow', []).catch(() => {})
+      replyReady(latestProcess())
+      jest.advanceTimersByTime(1500)
+      expect(onExternalKill).not.toHaveBeenCalled()
+      pool.shutdownNow()
+    })
+
+    it('does not mark a SIGKILL from outside the pool as killed by the pool', async () => {
+      const pool = new WorkerPool({
+        workerPath: '/fake/worker.js',
+        maxWorkers: 1,
+      })
+
+      const promise = pool.dispatch('test', []).catch((err) => err)
+      const proc = latestProcess()
+      replyReady(proc)
+      proc.emit('exit', null, 'SIGKILL')
+
+      const err = (await promise) as WorkerExitError
+      expect(err).toBeInstanceOf(WorkerExitError)
+      expect(err.signal).toBe('SIGKILL')
+      expect(err.killedByPool).toBe(false)
+
+      pool.shutdownNow()
+    })
   })
 })
 
