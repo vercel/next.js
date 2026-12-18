@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use bincode::{Decode, Encode};
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
-use turbo_rcstr::RcStr;
+use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{NonLocalValue, OperationValue};
 use turbo_tasks_fs::{FileContent, FileSystemPath};
 
@@ -640,6 +640,11 @@ async fn installed_package_path(
     }
 }
 
+pub(crate) enum RuntimeImplementation {
+    Package(RcStr),
+    Relative(FileSystemPath),
+}
+
 impl ModuleFederationConfig {
     pub fn is_enabled(&self) -> bool {
         !self.remotes.is_empty() || !self.exposes.is_empty() || !self.shared.is_empty()
@@ -663,10 +668,10 @@ impl ModuleFederationConfig {
         bail!("Module Federation requires a name or a non-empty app package.json name");
     }
 
-    pub async fn validate_runtime(&self, project_path: &FileSystemPath) -> Result<()> {
-        if !self.is_enabled() {
-            return Ok(());
-        }
+    pub(crate) async fn runtime_implementation(
+        &self,
+        project_path: &FileSystemPath,
+    ) -> Result<RuntimeImplementation> {
         self.host_name(project_path).await?;
         if let Some(implementation) = &self.implementation {
             let path = if implementation.starts_with("./") {
@@ -698,7 +703,22 @@ impl ModuleFederationConfig {
                      and ./webpack-bundler-runtime"
                 );
             }
-            return Ok(());
+            if implementation.starts_with("./") {
+                if !package
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|name| !name.trim().is_empty())
+                {
+                    bail!(
+                        "Module Federation implementation '{implementation}' must have a \
+                         non-empty package.json name to resolve its exports"
+                    );
+                }
+                return Ok(RuntimeImplementation::Relative(path));
+            }
+            return Ok(RuntimeImplementation::Package(
+                format!("{implementation}/runtime").into(),
+            ));
         }
         let missing_peer = "Module Federation requires @module-federation/runtime-tools@^2.9.0 in \
                             the project. Install it or provide an implementation override";
@@ -725,7 +745,9 @@ impl ModuleFederationConfig {
                  project. Install a compatible version or provide an implementation override"
             );
         }
-        Ok(())
+        Ok(RuntimeImplementation::Package(rcstr!(
+            "@module-federation/runtime-tools/runtime"
+        )))
     }
 
     pub fn validate(&self) -> Result<()> {

@@ -16,14 +16,9 @@ pub(crate) async fn module_federation_runtime_source(
     project_path: FileSystemPath,
     config: &ModuleFederationConfig,
     providers: &[Option<SharedProvider>],
+    runtime_request: &str,
 ) -> Result<ResolvedVc<Box<dyn Source>>> {
-    config.validate_runtime(&project_path).await?;
     let name = config.host_name(&project_path).await?;
-    let implementation = config
-        .implementation
-        .as_deref()
-        .unwrap_or("@module-federation/runtime-tools");
-    let runtime_request = format!("{implementation}/runtime");
     let mut plugins = Vec::with_capacity(config.runtime_plugins.len());
     let mut plugin_imports = String::new();
     for (index, plugin) in config.runtime_plugins.iter().enumerate() {
@@ -130,7 +125,7 @@ export async function getScriptFactory(name, entry, entryGlobalName, shareScope,
   let state = scriptEntries.get(entryGlobalName);
   if (state && !state.pending && state.container !== currentContainer) state = undefined;
   if ((state && state.url !== url) || (!state && currentContainer && sharesEarlierGlobal)) {{
-    throw new Error(`Cannot load fallback ${{url}}: container global ${{entryGlobalName}} is already active for a different entry; use a distinct global name`);
+    throw new Error(`Cannot load remote entry ${{url}}: container global ${{entryGlobalName}} is already active for a different entry; use a distinct global name`);
   }}
   if (!state) {{
     state = {{ url, pending: 0, container: currentContainer }};
@@ -151,7 +146,7 @@ export async function getScriptFactory(name, entry, entryGlobalName, shareScope,
   }}
 }}
 "#,
-        runtime_request = StringifyJs(&runtime_request),
+        runtime_request = StringifyJs(runtime_request),
         plugin_imports = plugin_imports,
         eager_imports = eager_imports,
         name = StringifyJs(&name),

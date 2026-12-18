@@ -137,3 +137,65 @@ describeMissingRuntime('enhanced federation runtime missing package', () => {
     expect(next.cliOutput).not.toContain('panicked at')
   })
 })
+
+describeOverride('relative enhanced federation runtime implementation', () => {
+  const { next, isNextDev } = nextTestSetup({
+    files: __dirname,
+    packageJson: { name: 'relative-federation-host' },
+    dependencies: {
+      '@module-federation/runtime-tools': '2.9.0',
+      // A same-name installed package must not win over the selected directory.
+      'relative-runtime': 'npm:@module-federation/runtime-tools@2.9.0',
+    },
+    skipStart: true,
+    skipDeployment: true,
+    allowRustPanics: true,
+  })
+
+  beforeAll(() => {
+    process.env.MF_RUNTIME_OVERRIDE = './relative-runtime'
+  })
+  afterAll(() => {
+    delete process.env.MF_RUNTIME_OVERRIDE
+  })
+  afterEach(async () => {
+    await next.stop()
+  })
+
+  it('resolves the browser export of the configured directory', async () => {
+    await next.start()
+    const browser = await next.browser('/')
+    await retry(async () => {
+      expect(await browser.eval('globalThis.__relativeFederationRuntime')).toBe(
+        'browser export'
+      )
+    })
+  })
+
+  it.each([
+    ['missing name', /must have a non-empty package.json name/],
+    ['unresolvable export', /could not resolve its \.\/runtime export/],
+  ])(
+    'explains a relative implementation with %s',
+    async (invalid, diagnostic) => {
+      const manifestPath = 'relative-runtime/package.json'
+      const original = await next.readFile(manifestPath)
+      const manifest = JSON.parse(original)
+      if (invalid === 'missing name') {
+        delete manifest.name
+      } else {
+        manifest.exports['./runtime'] = './not-a-runtime.js'
+      }
+      await next.patchFile(manifestPath, JSON.stringify(manifest))
+      try {
+        await next.start().catch(() => undefined)
+        if (isNextDev) await next.render('/').catch(() => undefined)
+        await retry(async () => expect(next.cliOutput).toMatch(diagnostic))
+      } finally {
+        await next.stop()
+        await next.patchFile(manifestPath, original)
+      }
+      expect(next.cliOutput).not.toContain('panicked at')
+    }
+  )
+})

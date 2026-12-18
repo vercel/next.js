@@ -1,5 +1,5 @@
-use anyhow::Result;
-use turbo_rcstr::RcStr;
+use anyhow::{Result, bail};
+use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, Vc};
 use turbo_tasks_fs::{FileContent, FileSystemPath};
 use turbo_tasks_hash::hash_xxh3_hash128;
@@ -13,6 +13,7 @@ use turbopack_core::{
         },
         parse::Request,
         pattern::Pattern,
+        resolve_package_export,
     },
     source::Source,
     virtual_source::VirtualSource,
@@ -20,7 +21,7 @@ use turbopack_core::{
 use turbopack_ecmascript::utils::StringifyJs;
 
 use crate::module_federation::{
-    config::{ModuleFederationConfig, ModuleFederationRemote},
+    config::{ModuleFederationConfig, ModuleFederationRemote, RuntimeImplementation},
     runtime::{FEDERATION_RUNTIME_REQUEST, module_federation_runtime_source},
     shared::{apply_shared_import_map, resolve_shared_provider},
 };
@@ -129,8 +130,38 @@ pub async fn apply_module_federation_import_map(
         }
         providers.push(provider);
     }
-    let runtime_source =
-        module_federation_runtime_source(project_path.clone(), config, &providers).await?;
+    let runtime_request = match config.runtime_implementation(&project_path).await? {
+        RuntimeImplementation::Package(request) => request,
+        RuntimeImplementation::Relative(package_path) => {
+            let result = resolve_package_export(
+                package_path,
+                rcstr!("./runtime"),
+                *provider_resolve_options,
+            )
+            .to_resolved()
+            .await?;
+            if result.await?.is_unresolvable() {
+                let implementation = config.implementation.as_deref().unwrap_or_default();
+                bail!(
+                    "Module Federation implementation '{implementation}' could not resolve its \
+                     ./runtime export"
+                );
+            }
+            let request = rcstr!("__turbopack_module_federation_implementation__");
+            import_map.insert_exact_alias(
+                request.clone(),
+                ImportMapping::Direct(result).resolved_cell(),
+            );
+            request
+        }
+    };
+    let runtime_source = module_federation_runtime_source(
+        project_path.clone(),
+        config,
+        &providers,
+        &runtime_request,
+    )
+    .await?;
     import_map.insert_exact_alias(
         FEDERATION_RUNTIME_REQUEST,
         ImportMapping::Direct(ResolveResult::source(runtime_source).resolved_cell())
