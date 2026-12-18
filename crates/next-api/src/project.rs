@@ -3111,7 +3111,7 @@ impl Project {
     pub async fn federation_changed(
         self: Vc<Self>,
         roots: Vc<OutputAssets>,
-    ) -> Result<Vc<Completion>> {
+    ) -> Result<Vc<FixintU64>> {
         let path = self.node_root().owned().await?;
         Ok(any_output_changed(roots, path, false))
     }
