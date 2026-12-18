@@ -73,14 +73,12 @@ describe('log-file', () => {
           }
         })
         .map((line) => {
-          // Normalize timestamps in JSON to consistent format
-          try {
-            const log = JSON.parse(line)
-            log.timestamp = 'xx:xx:xx.xxx'
-            return JSON.stringify(log)
-          } catch {
-            return line
-          }
+          const log = JSON.parse(line)
+          expect(log.timestamp).toMatch(
+            /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+          )
+          log.timestamp = 'xxxx-xx-xxTxx:xx:xx.xxxZ'
+          return JSON.stringify(log)
         })
         .join('\n')
     )
@@ -110,9 +108,9 @@ describe('log-file', () => {
         // The server logs will be replayed in the browser, but they'll not be forwarded to terminal,
         // as terminal already has them in the first place.
         expect(newLogContent).toMatchInlineSnapshot(`
-         "{"timestamp":"xx:xx:xx.xxx","source":"Server","level":"LOG","message":"RSC: This is a log message from server component"}
-         {"timestamp":"xx:xx:xx.xxx","source":"Server","level":"ERROR","message":"RSC: This is an error message from server component"}
-         {"timestamp":"xx:xx:xx.xxx","source":"Server","level":"WARN","message":"RSC: This is a warning message from server component"}"
+         "{"timestamp":"xxxx-xx-xxTxx:xx:xx.xxxZ","source":"Server","level":"LOG","message":"RSC: This is a log message from server component"}
+         {"timestamp":"xxxx-xx-xxTxx:xx:xx.xxxZ","source":"Server","level":"ERROR","message":"RSC: This is an error message from server component"}
+         {"timestamp":"xxxx-xx-xxTxx:xx:xx.xxxZ","source":"Server","level":"WARN","message":"RSC: This is a warning message from server component"}"
         `)
       })
     } else {
@@ -147,11 +145,11 @@ describe('log-file', () => {
         const newLogContent = getNewLogContent()
         // Only browser only logs are being forwarded to terminal
         expect(newLogContent).toMatchInlineSnapshot(`
-         "{"timestamp":"xx:xx:xx.xxx","source":"Browser","level":"LOG","message":"Client: Complex circular object: {\\"data\\":{\\"nested\\":{\\"items\\":[1,2,3],\\"value\\":42},\\"parent\\":\\"[Circular]\\"},\\"metadata\\":{\\"name\\":\\"safe stringify\\",\\"version\\":\\"1.0.0\\"},\\"name\\":\\"test\\"}"}
-         {"timestamp":"xx:xx:xx.xxx","source":"Browser","level":"ERROR","message":"Client: This is an error message from client component \\n    at ClientPage.useInsertionEffect (app/client/page.tsx:25:13)\\n  23 |     circularObj.data.parent = circularObj\\n  24 |     console.log('Client: Complex circular object:', circularObj)\\n> 25 |     console.error('Client: This is an error message from client component')\\n     |             ^\\n  26 |     console.warn('Client: This is a warning message from client component')\\n  27 |   }, [])\\n  28 | (app/client/page.tsx:25:13)"}
-         {"timestamp":"xx:xx:xx.xxx","source":"Server","level":"ERROR","message":"[browser] \\"Client: This is an error message from client component\\" \\"\\\\n    at ClientPage.useInsertionEffect (app/client/page.tsx:25:13)\\\\n  23 |     circularObj.data.parent = circularObj\\\\n  24 |     console.log('Client: Complex circular object:', circularObj)\\\\n> 25 |     console.error('Client: This is an error message from client component')\\\\n     |             ^\\\\n  26 |     console.warn('Client: This is a warning message from client component')\\\\n  27 |   }, [])\\\\n  28 |\\" \\"(app/client/page.tsx:25:13)\\""}
-         {"timestamp":"xx:xx:xx.xxx","source":"Browser","level":"WARN","message":"Client: This is a warning message from client component"}
-         {"timestamp":"xx:xx:xx.xxx","source":"Server","level":"WARN","message":"[browser] \\"Client: This is a warning message from client component\\" \\"(app/client/page.tsx:26:13)\\""}"
+         "{"timestamp":"xxxx-xx-xxTxx:xx:xx.xxxZ","source":"Browser","level":"LOG","message":"Client: Complex circular object: {\\"data\\":{\\"nested\\":{\\"items\\":[1,2,3],\\"value\\":42},\\"parent\\":\\"[Circular]\\"},\\"metadata\\":{\\"name\\":\\"safe stringify\\",\\"version\\":\\"1.0.0\\"},\\"name\\":\\"test\\"}"}
+         {"timestamp":"xxxx-xx-xxTxx:xx:xx.xxxZ","source":"Browser","level":"ERROR","message":"Client: This is an error message from client component \\n    at ClientPage.useInsertionEffect (app/client/page.tsx:25:13)\\n  23 |     circularObj.data.parent = circularObj\\n  24 |     console.log('Client: Complex circular object:', circularObj)\\n> 25 |     console.error('Client: This is an error message from client component')\\n     |             ^\\n  26 |     console.warn('Client: This is a warning message from client component')\\n  27 |   }, [])\\n  28 | (app/client/page.tsx:25:13)"}
+         {"timestamp":"xxxx-xx-xxTxx:xx:xx.xxxZ","source":"Server","level":"ERROR","message":"[browser] \\"Client: This is an error message from client component\\" \\"\\\\n    at ClientPage.useInsertionEffect (app/client/page.tsx:25:13)\\\\n  23 |     circularObj.data.parent = circularObj\\\\n  24 |     console.log('Client: Complex circular object:', circularObj)\\\\n> 25 |     console.error('Client: This is an error message from client component')\\\\n     |             ^\\\\n  26 |     console.warn('Client: This is a warning message from client component')\\\\n  27 |   }, [])\\\\n  28 |\\" \\"(app/client/page.tsx:25:13)\\""}
+         {"timestamp":"xxxx-xx-xxTxx:xx:xx.xxxZ","source":"Browser","level":"WARN","message":"Client: This is a warning message from client component"}
+         {"timestamp":"xxxx-xx-xxTxx:xx:xx.xxxZ","source":"Server","level":"WARN","message":"[browser] \\"Client: This is a warning message from client component\\" \\"(app/client/page.tsx:26:13)\\""}"
         `)
       })
     } else {
@@ -247,12 +245,12 @@ describe('log-file', () => {
       await retry(async () => {
         const newLogContent = getNewLogContent()
         expect(newLogContent).toMatchInlineSnapshot(`
-         "{"timestamp":"xx:xx:xx.xxx","source":"Server","level":"LOG","message":"Pages Router SSR: This is a log message from getServerSideProps"}
-         {"timestamp":"xx:xx:xx.xxx","source":"Server","level":"ERROR","message":"Pages Router SSR: This is an error message from getServerSideProps"}
-         {"timestamp":"xx:xx:xx.xxx","source":"Server","level":"WARN","message":"Pages Router SSR: This is a warning message from getServerSideProps"}
-         {"timestamp":"xx:xx:xx.xxx","source":"Server","level":"LOG","message":"Pages Router isomorphic: This is a log message from render"}
-         {"timestamp":"xx:xx:xx.xxx","source":"Server","level":"ERROR","message":"React encountered an empty buffer when writing in an environment that does not support ArrayBuffer.prototype.detached. This could be a security issue if the buffer was not actually empty. Please use a modern Edge runtime that supports ArrayBuffer.prototype.detached."}
-         {"timestamp":"xx:xx:xx.xxx","source":"Browser","level":"LOG","message":"Pages Router isomorphic: This is a log message from render"}"
+         "{"timestamp":"xxxx-xx-xxTxx:xx:xx.xxxZ","source":"Server","level":"LOG","message":"Pages Router SSR: This is a log message from getServerSideProps"}
+         {"timestamp":"xxxx-xx-xxTxx:xx:xx.xxxZ","source":"Server","level":"ERROR","message":"Pages Router SSR: This is an error message from getServerSideProps"}
+         {"timestamp":"xxxx-xx-xxTxx:xx:xx.xxxZ","source":"Server","level":"WARN","message":"Pages Router SSR: This is a warning message from getServerSideProps"}
+         {"timestamp":"xxxx-xx-xxTxx:xx:xx.xxxZ","source":"Server","level":"LOG","message":"Pages Router isomorphic: This is a log message from render"}
+         {"timestamp":"xxxx-xx-xxTxx:xx:xx.xxxZ","source":"Server","level":"ERROR","message":"React encountered an empty buffer when writing in an environment that does not support ArrayBuffer.prototype.detached. This could be a security issue if the buffer was not actually empty. Please use a modern Edge runtime that supports ArrayBuffer.prototype.detached."}
+         {"timestamp":"xxxx-xx-xxTxx:xx:xx.xxxZ","source":"Browser","level":"LOG","message":"Pages Router isomorphic: This is a log message from render"}"
         `)
       })
     } else {

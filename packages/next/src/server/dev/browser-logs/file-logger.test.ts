@@ -57,7 +57,9 @@ describe('FileLogger', () => {
     // Check format: JSON objects with timestamp, source, level, message
     const log1 = JSON.parse(lines[0])
     expect(log1).toMatchObject({
-      timestamp: expect.stringMatching(/^\d{2}:\d{2}:\d{2}\.\d{3}$/),
+      timestamp: expect.stringMatching(
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+      ),
       source: 'Browser',
       level: 'LOG',
       message: 'Test message',
@@ -65,7 +67,9 @@ describe('FileLogger', () => {
 
     const log2 = JSON.parse(lines[1])
     expect(log2).toMatchObject({
-      timestamp: expect.stringMatching(/^\d{2}:\d{2}:\d{2}\.\d{3}$/),
+      timestamp: expect.stringMatching(
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+      ),
       source: 'Server',
       level: 'ERROR',
       message: 'Server error',
