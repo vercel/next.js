@@ -837,7 +837,17 @@ impl ChunkGroup {
     }
 
     pub fn entries_count(&self) -> usize {
-        self.entries().count()
+        match &self.key {
+            ChunkGroupKey::Async(_)
+            | ChunkGroupKey::Isolated(_)
+            | ChunkGroupKey::Shared(_)
+            | ChunkGroupKey::Collected(_)
+            | ChunkGroupKey::Worker(_) => 1,
+            ChunkGroupKey::Entry(entries) | ChunkGroupKey::SharedMultiple(entries) => entries.len(),
+            ChunkGroupKey::IsolatedMerged { .. } | ChunkGroupKey::SharedMerged { .. } => {
+                self.merged_entries.len()
+            }
+        }
     }
 
     pub async fn debug_str(&self) -> Result<String> {
@@ -1522,7 +1532,9 @@ pub async fn compute_chunk_group_info(
             async_loader_relevant_chunk_groups: ResolvedVc::cell(
                 async_loader_relevant_chunk_groups,
             ),
-            chunk_group_id_to_index: ResolvedVc::cell(chunk_group_id_to_index(&chunk_group_ids)?),
+            chunk_group_id_to_index: ResolvedVc::cell(
+                chunk_group_id_to_index(&chunk_group_ids).await?,
+            ),
             chunk_group_ids_in_graph: ResolvedVc::cell(chunk_group_ids.iter().copied().collect()),
             chunk_group_ids: ResolvedVc::cell(chunk_group_ids),
             chunking_heuristics: ChunkingHeuristicsInfo {
@@ -1606,11 +1618,14 @@ async fn intern_chunk_group_keys(
 }
 
 /// Maps each of `ids` to its index. Errors when two chunk groups have the same id.
-fn chunk_group_id_to_index(ids: &[ChunkGroupId]) -> Result<FxHashMap<ChunkGroupId, u32>> {
+async fn chunk_group_id_to_index(ids: &[ChunkGroupId]) -> Result<FxHashMap<ChunkGroupId, u32>> {
     let mut map = FxHashMap::with_capacity_and_hasher(ids.len(), Default::default());
     for (index, &id) in ids.iter().enumerate() {
         if map.insert(id, index as u32).is_some() {
-            bail!("two chunk groups have the same key");
+            bail!(
+                "two chunk groups have the same key: {}",
+                id.debug_str().await?
+            );
         }
     }
     Ok(map)
