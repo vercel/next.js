@@ -340,7 +340,8 @@ async fn to_sys_path_str(path: FileSystemPath) -> Result<String> {
 /// webpack implementation, which resolves the Babel plugin from within `next`. The Babel plugin is
 /// an optional peer dependency of `next`.
 ///
-/// The returned path is relative to `project_path`. `project_path` should be the value given to
+/// The returned path is relative to `project_path`, or an absolute system path when the plugin is
+/// on a different filesystem than the project. `project_path` should be the value given to
 /// `babel-loader` using the `cwd` option.
 pub async fn resolve_babel_plugin_react_compiler(
     next_config: Vc<NextConfig>,
@@ -380,12 +381,20 @@ pub async fn resolve_babel_plugin_react_compiler(
         return Ok(None);
     };
 
-    // The relative path should only ever fail to resolve when the `fs` is different, which should
-    // only happen due to eventual consistency.
+    let babel_plugin_path = source.ident().await?.path.parent();
+
+    // Prefer a request relative to the `cwd` that we pass to `babel-loader`. The plugin is on a
+    // different filesystem when `next` is installed in pnpm's global virtual store or in a
+    // configured additional root, and there's no relative request between filesystems, so fall
+    // back to an absolute system path, which is what the webpack implementation always passes.
     Ok(Some(
-        project_path
-            .get_relative_request_to(&source.ident().await?.path.parent())
-            .context("failed to resolve relative path for react compiler plugin")?,
+        match project_path.get_relative_request_to(&babel_plugin_path) {
+            Some(relative_request) => relative_request,
+            None => to_sys_path_str(babel_plugin_path)
+                .await
+                .context("failed to resolve path for react compiler plugin")?
+                .into(),
+        },
     ))
 }
 
