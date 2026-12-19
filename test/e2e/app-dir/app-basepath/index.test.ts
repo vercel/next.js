@@ -6,7 +6,7 @@ describe('app dir - basepath', () => {
   const { next, isNextDev } = nextTestSetup({
     files: __dirname,
     dependencies: {
-      sass: 'latest',
+      sass: '^1',
     },
   })
 
