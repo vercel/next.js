@@ -15,7 +15,7 @@ describe('transpile packages', () => {
     next = await createNext({
       files: new FileRef(path.join(__dirname, './npm')),
       dependencies: {
-        sass: 'latest',
+        sass: '1.109.0',
       },
     })
   })
