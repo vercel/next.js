@@ -188,7 +188,12 @@ import {
 } from './postponed-state'
 import { isDynamicServerError } from '../../client/components/hooks-server-context'
 import type { ServerActionRequestMetadata } from '../lib/server-action-request-meta'
-import { getFlightStream } from './use-flight-response'
+import {
+  createFlightTee,
+  getFlightStream,
+  getFlightTeeResponse,
+  type FlightTee,
+} from './use-flight-response'
 import {
   StaticGenBailoutError,
   isStaticGenBailoutError,
@@ -1188,7 +1193,9 @@ async function stagedRenderWithoutCachesInDevNode(
   ctx: AppRenderContext,
   requestStore: RequestStore,
   getPayload: (requestStore: RequestStore) => Promise<RSCPayload>,
-  options: Omit<RenderToReadableStreamServerOptions, 'environmentName'>
+  options: Omit<RenderToReadableStreamServerOptions, 'environmentName'> & {
+    tee?: FlightTee
+  }
 ) {
   // We're rendering while bypassing caches,
   // so we have no hope of showing a useful runtime stage.
@@ -2344,6 +2351,7 @@ async function getErrorRSCPayload(
 // This component must run in an SSR context. It will render the RSC root component
 function App<T>({
   reactServerStream,
+  flightTee,
   reactDebugStream,
   debugEndTime,
   preinitScripts,
@@ -2352,7 +2360,8 @@ function App<T>({
   images,
 }: {
   /* eslint-disable @next/internal/no-ambiguous-jsx -- React Client */
-  reactServerStream: Readable | BinaryStreamOf<T>
+  reactServerStream: Readable | BinaryStreamOf<T> | undefined
+  flightTee?: FlightTee
   reactDebugStream: AnyStream | undefined
   debugEndTime: number | undefined
   preinitScripts: () => void
@@ -2363,14 +2372,22 @@ function App<T>({
   nonce?: string
 }): JSX.Element {
   preinitScripts()
-  const response = ReactClient.use(
-    getFlightStream<InitialRSCPayload>(
+  let responsePromise: Promise<InitialRSCPayload>
+  if (flightTee) {
+    responsePromise = getFlightTeeResponse<InitialRSCPayload>(flightTee)
+  } else if (reactServerStream) {
+    responsePromise = getFlightStream<InitialRSCPayload>(
       reactServerStream,
       reactDebugStream,
       debugEndTime,
       nonce
     )
-  )
+  } else {
+    throw new InvariantError(
+      'Expected either flightTee or reactServerStream when rendering App'
+    )
+  }
+  const response = ReactClient.use(responsePromise)
 
   const initialState = createInitialRouterState({
     // This is not used during hydration, so we don't have to pass a
@@ -3752,7 +3769,15 @@ async function renderToStream(
     )
 
     let reactServerResult: null | ReactServerResult = null
+    let flightTee: FlightTee | undefined
     let reactDebugStream: AnyStream | undefined
+    const canUseFlightTee =
+      process.env.__NEXT_USE_NODE_STREAMS &&
+      experimental.flightTee &&
+      !(
+        typeof renderOpts.postponed === 'string' &&
+        postponedState?.type === DynamicState.DATA
+      )
 
     const setHeader = res.setHeader.bind(res)
     const appendHeader = res.appendHeader.bind(res)
@@ -3815,6 +3840,7 @@ async function renderToStream(
           // or draft mode.
           !isBypassingCachesInDev(requestStore, workStore)
         ) {
+          flightTee = canUseFlightTee ? createFlightTee(nonce) : undefined
           const { stream: serverStream, debugChannel: returnedDebugChannel } =
             await stagedRenderWithCachesInDev({
               prefetchMode,
@@ -3833,14 +3859,23 @@ async function renderToStream(
               },
               // We currently only abort HMR refresh requests.
               requestAbortSignal: undefined,
+              tee: flightTee,
             })
 
           reactServerResult = new ReactServerResult(serverStream)
 
           if (returnedDebugChannel) {
-            debugChannelClientStream = new ReplayableNodeStream(
-              returnedDebugChannel.clientSide.readable
-            )
+            if (flightTee) {
+              setReactDebugChannel?.(
+                returnedDebugChannel.clientSide,
+                htmlRequestId,
+                requestId
+              )
+            } else {
+              debugChannelClientStream = new ReplayableNodeStream(
+                returnedDebugChannel.clientSide.readable
+              )
+            }
           }
         } else {
           logValidationSkipped(ctx)
@@ -3849,6 +3884,7 @@ async function renderToStream(
           // Do a dynamic render, but with (basic) environment labels.
 
           const debugChannel = setReactDebugChannel && createNodeDebugChannel()
+          flightTee = canUseFlightTee ? createFlightTee(nonce) : undefined
 
           const serverStream = await stagedRenderWithoutCachesInDevNode(
             ctx,
@@ -3858,14 +3894,23 @@ async function renderToStream(
               onError: serverComponentsErrorHandler,
               filterStackFrame,
               debugChannel: debugChannel?.serverSide,
+              tee: flightTee,
             }
           )
           reactServerResult = new ReactServerResult(serverStream)
 
           if (debugChannel) {
-            debugChannelClientStream = new ReplayableNodeStream(
-              debugChannel.clientSide.readable
-            )
+            if (flightTee) {
+              setReactDebugChannel?.(
+                debugChannel.clientSide,
+                htmlRequestId,
+                requestId
+              )
+            } else {
+              debugChannelClientStream = new ReplayableNodeStream(
+                debugChannel.clientSide.readable
+              )
+            }
           }
         }
 
@@ -3990,6 +4035,7 @@ async function renderToStream(
                 immediateTracker,
                 runInSequentialTasks<Readable>
               ) as typeof runInSequentialTasks<Readable>)
+        flightTee = canUseFlightTee ? createFlightTee(nonce) : undefined
         const flightStream = await runRenderTasks(
           () => {
             stageController.advanceStage(RenderStage.ShellStatic)
@@ -4003,6 +4049,7 @@ async function renderToStream(
               {
                 onError: serverComponentsErrorHandler,
                 filterStackFrame,
+                tee: flightTee,
               }
             ) as Readable
 
@@ -4046,19 +4093,30 @@ async function renderToStream(
             )
 
           const debugChannel = setReactDebugChannel && createNodeDebugChannel()
+          flightTee = canUseFlightTee ? createFlightTee(nonce) : undefined
 
           if (debugChannel) {
-            const [readableSsr, readableBrowser] = teeStream(
-              debugChannel.clientSide.readable
-            )
+            if (flightTee) {
+              // The tee receives debug rows directly from the Flight server in
+              // order, so SSR doesn't consume a separate debug stream.
+              setReactDebugChannel(
+                debugChannel.clientSide,
+                htmlRequestId,
+                requestId
+              )
+            } else {
+              const [readableSsr, readableBrowser] = teeStream(
+                debugChannel.clientSide.readable
+              )
 
-            reactDebugStream = readableSsr
+              reactDebugStream = readableSsr
 
-            setReactDebugChannel(
-              { readable: readableBrowser },
-              htmlRequestId,
-              requestId
-            )
+              setReactDebugChannel(
+                { readable: readableBrowser },
+                htmlRequestId,
+                requestId
+              )
+            }
           }
 
           reactServerResult = new ReactServerResult(
@@ -4072,6 +4130,7 @@ async function renderToStream(
                 filterStackFrame,
                 onError: serverComponentsErrorHandler,
                 debugChannel: debugChannel?.serverSide,
+                tee: flightTee,
               }
             )
           )
@@ -4158,7 +4217,10 @@ async function renderToStream(
 
             const resumeAppElement = (
               <App
-                reactServerStream={reactServerResult.tee()}
+                reactServerStream={
+                  flightTee ? undefined : reactServerResult.tee()
+                }
+                flightTee={flightTee}
                 reactDebugStream={reactDebugStream}
                 debugEndTime={undefined}
                 preinitScripts={preinitScripts}
@@ -4219,7 +4281,8 @@ async function renderToStream(
 
         const appElement = (
           <App
-            reactServerStream={reactServerResult.tee()}
+            reactServerStream={flightTee ? undefined : reactServerResult.tee()}
+            flightTee={flightTee}
             // TODO: Pass Node.js debugStream
             reactDebugStream={reactDebugStream}
             debugEndTime={undefined}
@@ -5692,6 +5755,7 @@ interface StreamStagedRenderInDevOptions extends StagedDevRenderOptions {
   cacheSignal: CacheSignal
   environmentName: () => string
   debugChannel: NodeDebugChannelPair | undefined
+  tee?: FlightTee
 }
 
 /**
@@ -5719,6 +5783,7 @@ async function streamStagedRenderInDev({
   debugChannel,
   navigationKind,
   requestAbortSignal,
+  tee,
 }: StreamStagedRenderInDevOptions): Promise<{
   stream: Readable
   resultPromise: Promise<StagedDevRenderResult>
@@ -5878,6 +5943,7 @@ async function streamStagedRenderInDev({
             filterStackFrame,
             debugChannel: debugChannel?.serverSide,
             signal: requestAbortSignal,
+            tee,
           }
         ) as Readable
       )
@@ -6091,6 +6157,7 @@ interface StagedRenderWithCachesInDevOptions extends StagedDevRenderOptions {
   shouldValidate: boolean
   fallbackRouteParams: OpaqueFallbackRouteParams | null
   getDevRenderDidError: () => boolean
+  tee?: FlightTee
 }
 
 async function prerenderWithWarmCachesForStaticValidationInDev(
@@ -6283,6 +6350,7 @@ async function stagedRenderWithCachesInDev({
   getDevRenderDidError,
   navigationKind,
   requestAbortSignal,
+  tee,
 }: StagedRenderWithCachesInDevOptions): Promise<{
   stream: Readable
   debugChannel: NodeDebugChannelPair | undefined
@@ -6327,6 +6395,7 @@ async function stagedRenderWithCachesInDev({
       debugChannel,
       navigationKind,
       requestAbortSignal,
+      tee,
     })
 
     if (validationGeneration === undefined) {
@@ -10395,6 +10464,10 @@ async function prerenderToStream(
         { is404: responseStatus.statusCode === 404, isPrerendering: true }
       )
 
+      const legacyFlightTee =
+        process.env.__NEXT_USE_NODE_STREAMS && experimental.flightTee
+          ? createFlightTee(nonce)
+          : undefined
       let reactServerResult: ReactServerPrerenderResult
       reactServerResult = reactServerPrerenderResult =
         await createReactServerPrerenderResultFromRender(
@@ -10407,6 +10480,7 @@ async function prerenderToStream(
             {
               filterStackFrame,
               onError: serverComponentsErrorHandler,
+              tee: legacyFlightTee,
             }
           )
         )
@@ -10416,7 +10490,10 @@ async function prerenderToStream(
         renderFizzStream,
         // eslint-disable-next-line @next/internal/no-ambiguous-jsx
         <App
-          reactServerStream={reactServerResult.asUnclosingStream()}
+          reactServerStream={
+            legacyFlightTee ? undefined : reactServerResult.asUnclosingStream()
+          }
+          flightTee={legacyFlightTee}
           reactDebugStream={undefined}
           debugEndTime={undefined}
           preinitScripts={preinitScripts}

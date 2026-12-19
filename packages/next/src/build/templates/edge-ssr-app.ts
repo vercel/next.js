@@ -226,6 +226,7 @@ async function requestHandler(
             nextConfig.experimental.exposeTestingApiInProductionBuild === true),
         externalBrowserRuntime:
           nextConfig.experimental.externalBrowserRuntime === true,
+        flightTee: false,
       },
 
       incrementalCache: await pageRouteModule.getIncrementalCache(
