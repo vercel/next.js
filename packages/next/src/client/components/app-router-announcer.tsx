@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useEffect, useRef } from 'react'
 import type { FlightRouterState } from '../../shared/lib/app-router-types'
 
 const ANNOUNCER_TYPE = 'next-route-announcer'
@@ -28,12 +27,12 @@ function getAnnouncerNode() {
 }
 
 export function AppRouterAnnouncer({ tree }: { tree: FlightRouterState }) {
-  const [portalNode, setPortalNode] = useState<HTMLElement | null>(null)
+  const announcerRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
-    const announcer = getAnnouncerNode()
-    setPortalNode(announcer)
+    announcerRef.current = getAnnouncerNode()
     return () => {
+      announcerRef.current = null
       const container = document.getElementsByTagName(ANNOUNCER_TYPE)[0]
       if (container?.isConnected) {
         document.body.removeChild(container)
@@ -41,7 +40,6 @@ export function AppRouterAnnouncer({ tree }: { tree: FlightRouterState }) {
     }
   }, [])
 
-  const [routeAnnouncement, setRouteAnnouncement] = useState('')
   const previousText = useRef<string | undefined>(undefined)
 
   useEffect(() => {
@@ -58,12 +56,15 @@ export function AppRouterAnnouncer({ tree }: { tree: FlightRouterState }) {
     // Skip the first load because screen readers announce it automatically.
     if (
       previousText.current !== undefined &&
-      previousText.current !== currentText
+      previousText.current !== currentText &&
+      announcerRef.current
     ) {
-      setRouteAnnouncement(currentText)
+      // Translation can replace the text node. Update the live region itself
+      // so the next announcement never targets a detached node.
+      announcerRef.current.textContent = currentText
     }
     previousText.current = currentText
   }, [tree])
 
-  return portalNode ? createPortal(routeAnnouncement, portalNode) : null
+  return null
 }
