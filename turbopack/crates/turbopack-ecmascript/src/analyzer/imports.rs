@@ -2781,14 +2781,17 @@ mod tests {
             let unresolved_mark = Mark::new();
             let top_level_mark = Mark::new();
             program.visit_mut_with(&mut resolver(unresolved_mark, top_level_mark, false));
-            let context = EvalContext::new(
+            let eval_context = EvalContext::new(
                 Some(&program),
                 unresolved_mark,
                 top_level_mark,
                 Default::default(),
                 Some(&comments),
             );
-            let exports = context.imports.as_esm_exports(&[], &context).unwrap();
+            let exports = eval_context
+                .imports
+                .as_esm_exports(&[], &eval_context)
+                .unwrap();
             for (name, expected_annotation) in [("annotated", true), ("unannotated", false)] {
                 assert!(
                     matches!(

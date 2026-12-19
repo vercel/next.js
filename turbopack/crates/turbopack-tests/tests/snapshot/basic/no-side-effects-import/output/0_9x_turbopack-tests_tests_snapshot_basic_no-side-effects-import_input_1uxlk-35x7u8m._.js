@@ -1,4 +1,4 @@
-(()=>{"use strict";(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["output/0_9x_turbopack-tests_tests_snapshot_basic_no-side-effects-import_input_0hzc3c7_7upyo._.js","[project]/turbopack/crates/turbopack-tests/tests/snapshot/basic/no-side-effects-import/input/index.js [test] (ecmascript)",((__turbopack_context__) => {
+(()=>{"use strict";(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["output/0_9x_turbopack-tests_tests_snapshot_basic_no-side-effects-import_input_1uxlk-35x7u8m._.js","[project]/turbopack/crates/turbopack-tests/tests/snapshot/basic/no-side-effects-import/input/index.js [test] (ecmascript)",((__turbopack_context__) => {
 
 
 __turbopack_context__.s([]);
@@ -48,4 +48,4 @@ var __TURBOPACK__imported__module__$5b$project$5d2f$turbopack$2f$crates$2f$turbo
 ;
 })]);})()
 
-//# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_basic_no-side-effects-import_input_0hzc3c7_7upyo._.js.map
+//# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_basic_no-side-effects-import_input_1uxlk-35x7u8m._.js.map
