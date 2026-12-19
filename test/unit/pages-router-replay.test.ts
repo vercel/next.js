@@ -209,6 +209,26 @@ describe('Pages Router production replay', () => {
     expect((await run('--baseline', port)).code).toBe(0)
   })
 
+  it('rejects unsupported browser actions before capturing a baseline', async () => {
+    const item = { path: '/', selector: 'main' }
+    for (const invalid of [
+      { step: [] },
+      { steps: [{ action: 'submit', selector: 'main' }] },
+      { steps: [{ click: 'button', action: 'reload', selector: 'main' }] },
+      { steps: [{ click: 'button', selector: ' ' }] },
+      { locale: 'not a locale' },
+    ]) {
+      await save('requests.json', {
+        paths: { '/': ['/'] },
+        browser: [{ ...item, ...invalid }],
+      })
+      expect(await run('--baseline', port)).toMatchObject({
+        code: 1,
+        output: expect.not.stringContaining('@playwright/test'),
+      })
+    }
+  })
+
   it('rejects empty samples, off-origin paths and plan changes', async () => {
     for (const paths of [[], ['//example.org'], ['/unrelated']]) {
       await save('requests.json', { paths: { '/': paths }, browser: [] })

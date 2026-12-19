@@ -60,6 +60,17 @@ live service or change data. Never include sensitive parameters or credentials.
   on each screen, including translated URLs. Browser paths include the locale
   but not the base path. Each case runs with and without JavaScript. If browser
   checks are unavailable, record the gap; an empty list is not browser coverage.
+- Add `steps` for important client journeys. Each step clicks a visible element
+  or uses `back`, `forward` or `reload`, then checks a visible result. Use a
+  selector that appears only once the expected screen or state is ready. For
+  async controls, wait for a loaded or selected state, not a persistent heading.
+  Steps run only with JavaScript on, in the same tab. Only use reviewed,
+  read-only interactions. The browser blocks requests outside the local origin
+  and methods other than GET and HEAD. Never try to submit a live form.
+- Each browser case starts in a fresh context. To check for shared responses,
+  repeat the same URL with different `locale` values, then revisit the first
+  locale. Use the app's isolated test suite for authenticated identities,
+  writes and invalidation; locale differences do not prove account isolation.
 
 ```json
 {
@@ -67,7 +78,19 @@ live service or change data. Never include sensitive parameters or credentials.
     "/": ["/"],
     "/notes/[id]": ["/notes/42", "/notes/42?tag=a&tag=b"]
   },
-  "browser": [{ "path": "/notes/42", "selector": "main h1" }]
+  "browser": [
+    {
+      "path": "/",
+      "locale": "en-US",
+      "selector": "main h1",
+      "steps": [
+        { "click": "a[data-note='42']", "selector": "article[data-note='42']" },
+        { "action": "back", "selector": "main .notes-list" },
+        { "action": "forward", "selector": "article[data-note='42']" },
+        { "action": "reload", "selector": "article[data-note='42']" }
+      ]
+    }
+  ]
 }
 ```
 
@@ -189,9 +212,11 @@ The checker makes fresh GETs for each path and its slash variants twice,
 without following redirects. It compares status, redirect destination,
 Cache-Control, content type, language and direction. For i18n it also checks
 explicit prefixes, language negotiation, conflicting `NEXT_LOCALE` preferences
-and an unknown prefix. Browser cases compare visible text, final path, page
-errors and color-scheme metadata. Review every difference. A passing check
-covers only these observations, not all of the app's behavior.
+and an unknown prefix. Browser cases compare visible text, the URL (including
+query and fragment), control state, language, direction, page errors and color
+scheme metadata. Steps also check for unexpected full document navigations.
+Review every difference. Check `browserChecks` and `interactionChecks` in the
+result: zero means that part did not run. Passing covers only what was sampled.
 
 - Record each original route as migrated, deliberately retained, or blocked,
   with evidence and remaining work. Resolve every missing path, collision or

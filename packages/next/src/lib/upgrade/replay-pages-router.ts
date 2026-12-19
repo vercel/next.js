@@ -4,11 +4,17 @@ import { createHash } from 'crypto'
 import { existsSync, readFileSync, writeFileSync } from 'fs'
 import { createRequire } from 'module'
 import { join } from 'path'
+import type { BrowserContext, Page, Route } from '@playwright/test'
 import type { PagesRouterInventory } from './pages-router'
+
+type Step = { selector: string } & (
+  | { click: string }
+  | { action: 'back' | 'forward' | 'reload' }
+)
 
 type Plan = {
   paths: Record<string, string[]>
-  browser: { path: string; selector: string }[]
+  browser: { path: string; selector: string; locale?: string; steps?: Step[] }[]
 }
 type Probe = {
   route: string
@@ -119,10 +125,40 @@ function probesFor(
     }
     add('/', '/__next_upgrade_unknown_locale__', { negative: true })
   }
-  for (const { path, selector } of plan.browser) {
-    localPath(path)
-    if (typeof selector !== 'string' || !selector.trim())
+  for (const item of plan.browser) {
+    if (
+      Object.keys(item).some(
+        (key) => !['path', 'selector', 'locale', 'steps'].includes(key)
+      )
+    ) {
+      throw new Error(
+        'Unknown browser case option. Use path, selector, locale and steps.'
+      )
+    }
+    localPath(item.path)
+    if (
+      item.locale !== undefined &&
+      (typeof item.locale !== 'string' ||
+        !Intl.getCanonicalLocales(item.locale).length)
+    )
+      throw new Error('Provide a valid browser locale.')
+    if (typeof item.selector !== 'string' || !item.selector.trim())
       throw new Error('Provide a stable browser selector.')
+    if (item.steps !== undefined && !Array.isArray(item.steps))
+      throw new Error('Browser steps must be an array.')
+    for (const step of item.steps ?? []) {
+      if (
+        typeof step.selector !== 'string' ||
+        !step.selector.trim() ||
+        Object.keys(step).length !== 2 ||
+        ('click' in step
+          ? typeof step.click !== 'string' || !step.click.trim()
+          : !['back', 'forward', 'reload'].includes(step.action))
+      )
+        throw new Error(
+          'Each browser step needs a result selector and one click, back, forward or reload action.'
+        )
+    }
   }
   return probes
 }
@@ -191,88 +227,193 @@ async function observe(
   }
 }
 
+// The browser can follow redirects without another route callback. Inspect
+// each hop before handing the response back to Chromium.
+async function localRead(route: Route, origin: string) {
+  const request = route.request()
+  if (new URL(request.url()).origin !== origin) {
+    return route.abort()
+  }
+  const response = await route.fetch({ maxRedirects: 0, timeout: 15000 })
+  const location = response.headers().location
+  if (location && new URL(location, request.url()).origin !== origin)
+    return route.abort()
+  await route.fulfill({ response })
+}
+
+function visible(page: Page, selector: string) {
+  // Cache Components may preserve a hidden copy of the previous screen.
+  return page.locator(`css=${selector}`).filter({ visible: true })
+}
+
+async function browserSnapshot(page: Page, selector: string, origin: string) {
+  const element = visible(page, selector)
+  const shown = await element.waitFor({ state: 'visible', timeout: 5000 }).then(
+    () => true,
+    () => false
+  )
+  const state = shown
+    ? await element.evaluate((node) => {
+        // Text content alone misses changed control state. Don't read input values.
+        const controlSelector =
+          'input:not([type=hidden]),select,button,textarea,[aria-pressed],[aria-expanded],[aria-checked]'
+        const controls = Array.from(node.querySelectorAll(controlSelector))
+        if (node.matches(controlSelector)) controls.unshift(node)
+        return {
+          text: node instanceof HTMLElement ? node.innerText : node.textContent,
+          controls: controls.map((control) => [
+            control.tagName,
+            control.matches(':checked'),
+            control.matches(':disabled'),
+            control instanceof HTMLSelectElement ? control.selectedIndex : null,
+            control.getAttribute('aria-pressed'),
+            control.getAttribute('aria-expanded'),
+            control.getAttribute('aria-checked'),
+          ]),
+        }
+      })
+    : null
+  const metadata = await page.evaluate(() => ({
+    colorScheme:
+      document
+        .querySelector('meta[name="color-scheme"]')
+        ?.getAttribute('content') ?? null,
+    lang: document.documentElement.lang,
+    dir: document.documentElement.dir,
+  }))
+  return {
+    ...metadata,
+    text: state ? fingerprint(state.text ?? '') : null,
+    controls: state?.controls.length
+      ? fingerprint(JSON.stringify(state.controls))
+      : null,
+    path: fingerprint(page.url().slice(origin.length)),
+  }
+}
+
+async function observePage(
+  context: BrowserContext,
+  origin: string,
+  test: Plan['browser'][number],
+  label: string,
+  record: (sample: string, row: Observation) => void
+) {
+  const page = await context.newPage()
+  let closing = false
+  let errors = 0
+  let documents = 0
+  let blockedWrites = 0
+  try {
+    page.setDefaultTimeout(5000)
+    page.setDefaultNavigationTimeout(15000)
+    await context.route('**/*', async (route) => {
+      try {
+        const request = route.request()
+        // Pages uses HEAD to revalidate data after a client navigation.
+        if (!['GET', 'HEAD'].includes(request.method())) {
+          if (new URL(request.url()).origin === origin) blockedWrites++
+          return await route.abort()
+        }
+        await localRead(route, origin)
+      } catch {
+        // Prefetches can be cancelled by a transition or by teardown.
+        // Never let a late fulfill turn into an unhandled rejection.
+        if (!closing && !route.request().failure()) errors++
+        await route.abort().catch(() => {})
+      }
+    })
+    await context.routeWebSocket('**/*', (socket) => socket.close())
+    page.on('pageerror', () => errors++)
+    page.on('console', (message) => {
+      if (
+        message.type() === 'error' &&
+        /hydration|hydrating|Minified React error #418/i.test(message.text())
+      )
+        errors++
+    })
+    page.on('response', (response) => {
+      if (
+        response.request().isNavigationRequest() &&
+        response.frame() === page.mainFrame()
+      ) {
+        documents++
+      }
+    })
+    await page.goto(origin + test.path)
+    record(label, {
+      ...(await browserSnapshot(page, test.selector, origin)),
+      errors,
+      blockedWrites,
+    })
+    // The initial view is compared in both modes. A script-driven
+    // transition only makes sense in the hydrated context.
+    if (!test.steps?.length) return
+    for (const [i, step] of test.steps.entries()) {
+      const action = 'click' in step ? 'click' : step.action
+      const sample = `${label} step ${i + 1} (${action})`
+      const before = documents
+      try {
+        if ('click' in step) await visible(page, step.click).click()
+        else if (step.action === 'reload') await page.reload()
+        else if (step.action === 'back') await page.goBack()
+        else await page.goForward()
+      } catch {
+        throw new Error(
+          `${sample} could not complete. Check the action and its visible result.`
+        )
+      }
+      const row = await browserSnapshot(page, step.selector, origin)
+      record(sample, {
+        ...row,
+        errors,
+        blockedWrites,
+        documentNavigation: Number(documents > before),
+      })
+    }
+  } finally {
+    closing = true
+    await page.close()
+    await context.unrouteAll({ behavior: 'wait' })
+    await context.close()
+  }
+}
+
 async function observeBrowser(
   origin: string,
   basePath: string,
-  cases: Plan['browser']
+  cases: Plan['browser'],
+  record: (sample: string, row: Observation) => void
 ) {
   const requireFromApp = createRequire(join(process.cwd(), 'package.json'))
   const { chromium } = requireFromApp(
     '@playwright/test'
   ) as typeof import('@playwright/test')
   const browser = await chromium.launch()
-  const rows: Observation[] = []
   try {
-    for (const { path, selector } of cases) {
+    for (const [index, test] of cases.entries()) {
       for (const javaScriptEnabled of [false, true]) {
+        const label = `browser #${index + 1} JS ${javaScriptEnabled ? 'on' : 'off'}`
         const context = await browser.newContext({
           javaScriptEnabled,
+          locale: test.locale,
           serviceWorkers: 'block',
         })
-        try {
-          await context.route('**/*', async (route) => {
-            const request = route.request()
-            if (
-              new URL(request.url()).origin !== origin ||
-              request.method() !== 'GET'
-            )
-              return route.abort()
-            // Chromium can follow a redirect without another route callback.
-            // Fetch one hop and reject off-origin redirects before fulfillment.
-            const response = await route.fetch({
-              maxRedirects: 0,
-              timeout: 15000,
-            })
-            const location = response.headers().location
-            if (location && new URL(location, request.url()).origin !== origin)
-              return route.abort()
-            await route.fulfill({ response })
-          })
-          await context.routeWebSocket('**/*', (socket) => socket.close())
-          const page = await context.newPage()
-          let errors = 0
-          page.on('pageerror', () => errors++)
-          page.on('console', (message) => {
-            if (
-              message.type() === 'error' &&
-              /hydration|hydrating|Minified React error #418/i.test(
-                message.text()
-              )
-            )
-              errors++
-          })
-          await page.goto(origin + basePath + path, { timeout: 15000 })
-          const element = page.locator(`css=${selector}`)
-          const text = await element
-            .waitFor({ state: 'visible', timeout: 5000 })
-            .then(
-              async () => fingerprint(await element.innerText()),
-              () => null
-            )
-          const colorScheme = await page.evaluate(
-            () =>
-              document
-                .querySelector('meta[name="color-scheme"]')
-                ?.getAttribute('content') ?? null
-          )
-          rows.push({
-            text,
-            colorScheme,
-            errors,
-            path: fingerprint(page.url().slice(origin.length)),
-          })
-        } finally {
-          // Do not dispose fetch responses while late script or style requests
-          // are still being fulfilled.
-          await context.unrouteAll({ behavior: 'wait' })
-          await context.close()
-        }
+        await observePage(
+          context,
+          origin,
+          {
+            ...test,
+            path: basePath + test.path,
+            steps: javaScriptEnabled ? test.steps : undefined,
+          },
+          label,
+          record
+        )
       }
     }
   } finally {
     await browser.close()
   }
-  return rows
 }
 
 export async function replayPagesRouter(
@@ -297,7 +438,12 @@ export async function replayPagesRouter(
   const original: Baseline | null = baseline
     ? null
     : JSON.parse(readFileSync(file, 'utf8'))
-  const expectedLength = 2 * (probes.length + plan.browser.length)
+  const interactionChecks = plan.browser.reduce(
+    (n, item) => n + (item.steps?.length ?? 0),
+    0
+  )
+  const expectedLength =
+    2 * (probes.length + plan.browser.length) + interactionChecks
   if (
     !baseline &&
     (original?.plan !== planId ||
@@ -370,18 +516,16 @@ export async function replayPagesRouter(
     }
   }
   if (plan.browser.length) {
-    const rows = await observeBrowser(origin, basePath, plan.browser)
-    rows.forEach((row, i) => {
-      if (baseline && (row.text === null || row.errors))
+    await observeBrowser(origin, basePath, plan.browser, (sample, row) => {
+      if (baseline && (row.text === null || row.errors || row.blockedWrites))
         throw new Error(
-          `Browser sample ${Math.floor(i / 2) + 1} needs a visible element without page errors with JavaScript on and off.`
+          `${sample} needs a visible target without page errors or blocked writes.`
         )
-      record(
-        `browser #${Math.floor(i / 2) + 1} JS ${i % 2 ? 'on' : 'off'}`,
-        row
-      )
+      record(sample, row)
     })
   }
+  if (observations.length !== expectedLength)
+    throw new Error('Incomplete replay.')
   await checkBuild()
   if (baseline) {
     for (const { route } of inventory.pages) {
@@ -399,6 +543,7 @@ export async function replayPagesRouter(
     baselineBuildId: original?.buildId,
     httpRequests: probes.length * 2,
     browserChecks: plan.browser.length * 2,
+    interactionChecks,
     changes,
   }
 }

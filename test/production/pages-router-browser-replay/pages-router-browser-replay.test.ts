@@ -1,0 +1,129 @@
+import { execFile } from 'child_process'
+import { once } from 'events'
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
+import { createServer } from 'http'
+import { tmpdir } from 'os'
+import { dirname, join } from 'path'
+import { promisify } from 'util'
+
+// This exercises the local, copied CLI checker, not a deployed application.
+it('distinguishes a working page from a broken interaction with identical initial HTML', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'next-upgrade-browser-'))
+  const checker = join(dir, 'check-pages-router.cjs')
+  const save = (file: string, value: object) =>
+    writeFile(join(dir, file), JSON.stringify(value))
+  let broken = false
+  let attemptedWrite = false
+  let buildId = 'original'
+  let writes = 0
+  const server = createServer((req, res) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') writes++
+    if (req.url?.startsWith('/_next/static/')) {
+      res.end(buildId)
+      return
+    }
+    res.setHeader('Content-Type', 'text/html')
+    const french = req.headers['accept-language']?.startsWith('fr')
+    res.end(`<main><h1>${french ? 'Favoris' : 'Favorites'}</h1><button>Choose</button><input type="checkbox" /></main>
+      <script>
+        document.querySelector('button').onclick = async () => {
+          if (${attemptedWrite}) await fetch('/save', {method:'POST'}).catch(() => {});
+          document.querySelector('input').checked = ${!broken};
+          history.pushState(null, '', ${broken ? "'?item=a'" : "'?item=a&item=b#list'"});
+          document.querySelector('main').id = 'ready';
+        }
+      </script>`)
+  })
+  try {
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('No port')
+    const run = (mode: string) =>
+      promisify(execFile)(
+        process.execPath,
+        [checker, mode, String(address.port), dir],
+        { cwd: dirname(require.resolve('next/package.json')) }
+      )
+    await copyFile(
+      require.resolve('next/dist/lib/upgrade/check-pages-router'),
+      checker
+    )
+    await copyFile(
+      require.resolve('next/dist/lib/upgrade/replay-pages-router'),
+      join(dir, 'replay-pages-router.js')
+    )
+    await mkdir(join(dir, 'server'))
+    await save('routes.json', {
+      pages: [{ route: '/', file: 'pages/index.js' }],
+      api: [],
+      appPages: [],
+      appHandlers: [],
+      basePath: '',
+      cacheComponents: false,
+      i18n: null,
+    })
+    await save('requests.json', {
+      paths: { '/': ['/'] },
+      browser: [
+        {
+          path: '/',
+          selector: 'h1',
+          locale: 'fr-FR',
+          steps: [
+            { click: 'button', selector: 'main#ready' },
+            { action: 'back', selector: 'main' },
+            { action: 'forward', selector: 'main' },
+            { action: 'reload', selector: 'h1' },
+          ],
+        },
+      ],
+    })
+    await save('progress.json', {
+      '/': {
+        outcome: 'migrated',
+        evidence: 'checked favorites',
+        buildId: 'candidate',
+      },
+    })
+    async function build(id: string, cacheComponents: boolean) {
+      buildId = id
+      await writeFile(join(dir, 'BUILD_ID'), id)
+      await mkdir(join(dir, 'static', id), { recursive: true })
+      await writeFile(join(dir, 'static', id, '_buildManifest.js'), id)
+      await save('required-server-files.json', { config: { cacheComponents } })
+      await save(
+        'server/pages-manifest.json',
+        cacheComponents ? {} : { '/': 'pages/index.js' }
+      )
+      if (cacheComponents)
+        await save('app-path-routes-manifest.json', { '/page': '/' })
+    }
+    await build('original', false)
+    const baseline = await run('--baseline')
+    expect(JSON.parse(baseline.stdout)).toMatchObject({
+      browserChecks: 2,
+      interactionChecks: 4,
+    })
+    expect(await readFile(join(dir, 'baseline.json'), 'utf8')).not.toContain(
+      'Favoris'
+    )
+    await build('candidate', true)
+    expect(JSON.parse((await run('--verify')).stdout).changes).toEqual([])
+    broken = true
+    await expect(run('--verify')).rejects.toMatchObject({
+      code: 1,
+      stdout: expect.stringMatching(/step 1[\s\S]*controls[\s\S]*path/),
+    })
+    broken = false
+    attemptedWrite = true
+    await expect(run('--verify')).rejects.toMatchObject({
+      code: 1,
+      stdout: expect.stringContaining('blockedWrites'),
+    })
+    expect(writes).toBe(0)
+  } finally {
+    server.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 60000)
