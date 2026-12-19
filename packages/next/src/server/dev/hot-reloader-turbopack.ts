@@ -751,6 +751,18 @@ export async function createHotReloaderTurbopack(
     )
   }
 
+  // Pages Router `_app` can own lazily compiled chunks, but it has no route for
+  // `ensurePage` to rebuild, so its global endpoint is written directly.
+  async function writeGlobalAppEndpoint(key: EntryKey) {
+    await currentEntriesHandling
+    const endpoint = currentEntrypoints.global.app
+    if (!endpoint) return
+    const result = await endpoint.writeToDisk()
+    trackWrittenEndpoint(key, result)
+    clearRequireCache(key, result.value)
+    processIssues(currentEntryIssues, key, result, false, true)
+  }
+
   // Server HMR supports App Router entries on the Node.js runtime.
   function participatesInServerHmr(
     key: EntryKey,
@@ -1891,15 +1903,7 @@ export async function createHotReloaderTurbopack(
             for (const key of keys) {
               const { type, page } = splitEntryKey(key)
               if (type === 'pages' && page === '_app') {
-                // _app owns client chunks but has no route for ensurePage to rebuild.
-                await currentEntriesHandling
-                const endpoint = currentEntrypoints.global.app
-                if (endpoint) {
-                  const result = await endpoint.writeToDisk()
-                  trackWrittenEndpoint(key, result)
-                  clearRequireCache(key, result.value)
-                  processIssues(currentEntryIssues, key, result, false, true)
-                }
+                await writeGlobalAppEndpoint(key)
                 continue
               }
 
@@ -2756,6 +2760,10 @@ export async function createHotReloaderTurbopack(
 
       for (const key of keys) {
         const { page, type } = splitEntryKey(key)
+        if (type === 'pages' && page === '_app') {
+          await writeGlobalAppEndpoint(key)
+          continue
+        }
         await hotReloader.ensurePage({
           page,
           clientOnly: false,
