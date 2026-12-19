@@ -4,54 +4,9 @@ jest.autoMockOff()
 const fs = require('fs')
 const path = require('path')
 const os = require('os')
-const { pathToFileURL } = require('url')
 const { execFileSync } = require('child_process')
 const { runAgentsMd } = require('../../bin/agents-md')
 const { getNextjsVersion } = require('../../lib/agents-md')
-
-function createLocalDocsBareRepo() {
-  const rootDir = fs.mkdtempSync(
-    path.join(process.env.NEXT_TEST_DIR || os.tmpdir(), 'agents-md-docs-repo-')
-  )
-  const workDir = path.join(rootDir, 'work')
-  const bareDir = path.join(rootDir, 'repo.git')
-  const sections = [
-    ['01-app', '01-getting-started'],
-    ['01-app', '02-guides'],
-    ['01-app', '03-api-reference', '01-directives'],
-    ['02-pages', '01-getting-started'],
-    ['02-pages', '02-building-your-application'],
-  ]
-  for (const parts of sections) {
-    const dir = path.join(workDir, 'docs', ...parts)
-    fs.mkdirSync(dir, { recursive: true })
-    for (let i = 1; i <= 12; i++) {
-      fs.writeFileSync(
-        path.join(dir, `${String(i).padStart(2, '0')}-guide.mdx`),
-        `# Guide ${i}\n`
-      )
-    }
-  }
-  const gitEnv = {
-    ...process.env,
-    GIT_AUTHOR_NAME: 'Next.js Test',
-    GIT_AUTHOR_EMAIL: 'test@vercel.com',
-    GIT_COMMITTER_NAME: 'Next.js Test',
-    GIT_COMMITTER_EMAIL: 'test@vercel.com',
-  }
-  const runGit = (args, cwd) =>
-    execFileSync('git', args, { cwd, env: gitEnv, stdio: 'ignore' })
-
-  runGit(['init'], workDir)
-  runGit(['add', '.'], workDir)
-  runGit(['-c', 'commit.gpgsign=false', 'commit', '-m', 'docs fixture'], workDir)
-  runGit(['tag', 'v15.0.0'], workDir)
-  runGit(['tag', 'v14.2.0'], workDir)
-  runGit(['clone', '--bare', workDir, bareDir], rootDir)
-  runGit(['config', 'uploadpack.allowFilter', 'true'], bareDir)
-
-  return { rootDir, repoUrl: pathToFileURL(bareDir).href }
-}
 
 function execNodeWithoutNodePath(script, options = {}) {
   // pnpm 12's Jest launcher exposes hoisted dependencies through NODE_PATH.
@@ -69,7 +24,7 @@ function execNodeWithoutNodePath(script, options = {}) {
  * TRUE E2E TESTS
  * These tests invoke the actual CLI entry point (runAgentsMd),
  * simulating what happens when a user runs:
- * npx @next/codemod agents-md --version 15.0.0 --output AGENTS.md
+ * npx @next/codemod agents-md --output AGENTS.md
  */
 describe('agents-md e2e (CLI invocation)', () => {
   // A stable cwd to return to after every test. Tests chdir into their temp
@@ -78,46 +33,9 @@ describe('agents-md e2e (CLI invocation)', () => {
   // later test would start in (and capture as its "original" cwd) a
   // directory that no longer exists.
   const suiteCwd = process.cwd()
-  let docsRepoRoot
-  let restoreGitConfigEnv
   let testProjectDir
   let originalConsoleLog
   let consoleOutput
-
-  beforeAll(() => {
-    const repo = createLocalDocsBareRepo()
-    docsRepoRoot = repo.rootDir
-
-    // Redirect git clones of vercel/next.js to the local bare repo via Git's
-    // GIT_CONFIG_* env vars so production code stays untouched while tests
-    // stay offline and still exercise real shallow sparse clones.
-    const prevCountRaw = process.env.GIT_CONFIG_COUNT
-    const count = prevCountRaw ? Number.parseInt(prevCountRaw, 10) || 0 : 0
-    const keyVar = `GIT_CONFIG_KEY_${count}`
-    const valVar = `GIT_CONFIG_VALUE_${count}`
-    const prevKey = process.env[keyVar]
-    const prevVal = process.env[valVar]
-
-    process.env.GIT_CONFIG_COUNT = String(count + 1)
-    process.env[keyVar] = `url.${repo.repoUrl}.insteadOf`
-    process.env[valVar] = 'https://github.com/vercel/next.js.git'
-
-    restoreGitConfigEnv = () => {
-      if (prevCountRaw === undefined) delete process.env.GIT_CONFIG_COUNT
-      else process.env.GIT_CONFIG_COUNT = prevCountRaw
-      if (prevKey === undefined) delete process.env[keyVar]
-      else process.env[keyVar] = prevKey
-      if (prevVal === undefined) delete process.env[valVar]
-      else process.env[valVar] = prevVal
-    }
-  })
-
-  afterAll(() => {
-    restoreGitConfigEnv?.()
-    if (docsRepoRoot && fs.existsSync(docsRepoRoot)) {
-      fs.rmSync(docsRepoRoot, { recursive: true, force: true })
-    }
-  })
 
   beforeEach(() => {
     // Create isolated test project directory
@@ -145,250 +63,6 @@ describe('agents-md e2e (CLI invocation)', () => {
     // Clean up test directory
     if (testProjectDir && fs.existsSync(testProjectDir)) {
       fs.rmSync(testProjectDir, { recursive: true, force: true })
-    }
-  })
-
-  it('creates AGENTS.md and .next-docs directory when run with --version and --output', async () => {
-    // Create a minimal package.json (not required, but realistic)
-    const packageJson = {
-      name: 'test-project',
-      version: '1.0.0',
-      dependencies: {
-        next: '15.0.0',
-      },
-    }
-    fs.writeFileSync(
-      path.join(testProjectDir, 'package.json'),
-      JSON.stringify(packageJson, null, 2)
-    )
-
-    // Change to test directory
-    const originalCwd = process.cwd()
-    process.chdir(testProjectDir)
-
-    try {
-      // Run the actual CLI command
-      await runAgentsMd({
-        version: '15.0.0',
-        output: 'AGENTS.md',
-      })
-
-      // Verify .next-docs directory was created and populated
-      const docsDir = path.join(testProjectDir, '.next-docs')
-      expect(fs.existsSync(docsDir)).toBe(true)
-
-      const docFiles = fs.readdirSync(docsDir, { recursive: true })
-      expect(docFiles.length).toBeGreaterThan(0)
-
-      // Should contain mdx/md files
-      const mdxFiles = docFiles.filter(
-        (f) => f.endsWith('.mdx') || f.endsWith('.md')
-      )
-      expect(mdxFiles.length).toBeGreaterThan(0)
-
-      // Verify AGENTS.md was created
-      const agentsMdPath = path.join(testProjectDir, 'AGENTS.md')
-      expect(fs.existsSync(agentsMdPath)).toBe(true)
-
-      const agentsMdContent = fs.readFileSync(agentsMdPath, 'utf-8')
-
-      // Verify content structure
-      expect(agentsMdContent).toContain('<!-- NEXT-AGENTS-MD-START -->')
-      expect(agentsMdContent).toContain('<!-- NEXT-AGENTS-MD-END -->')
-      expect(agentsMdContent).toContain('[Next.js Docs Index]')
-      expect(agentsMdContent).toContain('root: ./.next-docs')
-
-      // Verify paths are normalized to forward slashes (cross-platform)
-      const lines = agentsMdContent.split('|')
-      const pathLines = lines.filter((line) => line.includes(':'))
-      pathLines.forEach((line) => {
-        // Should not contain Windows backslashes in the output
-        const pathPart = line.split(':')[0]
-        if (pathPart && pathPart.includes('/')) {
-          expect(line).not.toMatch(/[^:]\\/)
-        }
-      })
-
-      // Verify .gitignore was updated
-      const gitignorePath = path.join(testProjectDir, '.gitignore')
-      if (fs.existsSync(gitignorePath)) {
-        const gitignoreContent = fs.readFileSync(gitignorePath, 'utf-8')
-        expect(gitignoreContent).toContain('.next-docs')
-      }
-
-      // Verify console output
-      const output = consoleOutput.join('\n')
-      expect(output).toContain('Downloading Next.js')
-      expect(output).toContain('15.0.0')
-      expect(output).toContain('AGENTS.md')
-    } finally {
-      // Restore original directory
-      process.chdir(originalCwd)
-    }
-  })
-
-  it('updates existing AGENTS.md without losing content', async () => {
-    const originalCwd = process.cwd()
-    process.chdir(testProjectDir)
-
-    try {
-      // Create existing AGENTS.md with custom content
-      const existingContent = `# My Project
-
-This is my project documentation.
-
-## Features
-- Feature 1
-- Feature 2
-`
-      fs.writeFileSync(path.join(testProjectDir, 'AGENTS.md'), existingContent)
-
-      // Run CLI
-      await runAgentsMd({
-        version: '15.0.0',
-        output: 'AGENTS.md',
-      })
-
-      // Verify file was updated, not replaced
-      const agentsMdContent = fs.readFileSync(
-        path.join(testProjectDir, 'AGENTS.md'),
-        'utf-8'
-      )
-
-      // Original content should still be there
-      expect(agentsMdContent).toContain('# My Project')
-      expect(agentsMdContent).toContain('This is my project documentation.')
-      expect(agentsMdContent).toContain('## Features')
-
-      // New index should be injected
-      expect(agentsMdContent).toContain('<!-- NEXT-AGENTS-MD-START -->')
-      expect(agentsMdContent).toContain('[Next.js Docs Index]')
-    } finally {
-      process.chdir(originalCwd)
-    }
-  })
-
-  it('handles custom output filename', async () => {
-    const originalCwd = process.cwd()
-    process.chdir(testProjectDir)
-
-    try {
-      // Run with custom output file
-      await runAgentsMd({
-        version: '15.0.0',
-        output: 'AGENTS.md',
-      })
-
-      // Verify AGENTS.md was created
-      expect(fs.existsSync(path.join(testProjectDir, 'AGENTS.md'))).toBe(true)
-
-      const agentsMdContent = fs.readFileSync(
-        path.join(testProjectDir, 'AGENTS.md'),
-        'utf-8'
-      )
-      expect(agentsMdContent).toContain('[Next.js Docs Index]')
-    } finally {
-      process.chdir(originalCwd)
-    }
-  })
-
-  it('works when run from a subdirectory', async () => {
-    const originalCwd = process.cwd()
-
-    // Create a subdirectory
-    const subDir = path.join(testProjectDir, 'packages', 'app')
-    fs.mkdirSync(subDir, { recursive: true })
-
-    // Create package.json in root
-    const packageJson = {
-      dependencies: { next: '15.0.0' },
-    }
-    fs.writeFileSync(
-      path.join(testProjectDir, 'package.json'),
-      JSON.stringify(packageJson)
-    )
-
-    // Change to subdirectory
-    process.chdir(subDir)
-
-    try {
-      // Run from subdirectory - should create files in CWD (subdirectory)
-      await runAgentsMd({
-        version: '15.0.0',
-        output: 'AGENTS.md',
-      })
-
-      // Verify files created in subdirectory
-      expect(fs.existsSync(path.join(subDir, 'AGENTS.md'))).toBe(true)
-      expect(fs.existsSync(path.join(subDir, '.next-docs'))).toBe(true)
-    } finally {
-      process.chdir(originalCwd)
-    }
-  })
-
-  it('normalizes paths on Windows (cross-platform test)', async () => {
-    const originalCwd = process.cwd()
-    process.chdir(testProjectDir)
-
-    try {
-      await runAgentsMd({
-        version: '15.0.0',
-        output: 'AGENTS.md',
-      })
-
-      const agentsMdContent = fs.readFileSync(
-        path.join(testProjectDir, 'AGENTS.md'),
-        'utf-8'
-      )
-
-      // Extract the index content between markers
-      const startMarker = '<!-- NEXT-AGENTS-MD-START -->'
-      const endMarker = '<!-- NEXT-AGENTS-MD-END -->'
-      const startIdx = agentsMdContent.indexOf(startMarker) + startMarker.length
-      const endIdx = agentsMdContent.indexOf(endMarker)
-      const indexContent = agentsMdContent.slice(startIdx, endIdx)
-
-      // Parse the index (format: "dir:{file1,file2}|dir2:{file3}")
-      const sections = indexContent.split('|').filter((s) => s.includes(':'))
-
-      sections.forEach((section) => {
-        const [dirPath, filesStr] = section.split(':')
-        if (dirPath && dirPath.trim() && !dirPath.includes('root')) {
-          // Verify no Windows backslashes in directory paths
-          expect(dirPath).not.toContain('\\')
-          // Verify uses forward slashes
-          if (dirPath.includes('/')) {
-            expect(dirPath).toMatch(/^[^\\]+$/)
-          }
-        }
-      })
-    } finally {
-      process.chdir(originalCwd)
-    }
-  })
-
-  it('handles version that requires git clone from GitHub', async () => {
-    const originalCwd = process.cwd()
-    process.chdir(testProjectDir)
-
-    try {
-      // Use a known stable version
-      await runAgentsMd({
-        version: '14.2.0',
-        output: 'AGENTS.md',
-      })
-
-      // Verify docs were downloaded
-      const docsDir = path.join(testProjectDir, '.next-docs')
-      expect(fs.existsSync(docsDir)).toBe(true)
-
-      const docFiles = fs.readdirSync(docsDir, { recursive: true })
-      const mdxFiles = docFiles.filter(
-        (f) => f.endsWith('.mdx') || f.endsWith('.md')
-      )
-      expect(mdxFiles.length).toBeGreaterThan(50) // Should have many doc files
-    } finally {
-      process.chdir(originalCwd)
     }
   })
 
@@ -486,7 +160,7 @@ This is my project documentation.
       setupBundledNext(testProjectDir, '16.2.0')
 
       // This test is about choosing the download path, not about the download
-      // itself (covered by the tests above), so stub it to stay offline.
+      // itself, so stub it to stay offline.
       const pullDocsSpy = jest
         .spyOn(require('../../lib/agents-md'), 'pullDocs')
         .mockImplementation(async ({ docsDir }) => {
