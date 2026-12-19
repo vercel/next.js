@@ -70,12 +70,20 @@ let initialServerDataChunks: Array<Uint8Array> | null =
 let initialServerDataChunksForHydration = initialServerDataChunks
 
 let initialFormStateData: null | any = null
+let initialRuntimePrefetchStream: ReadableStream<Uint8Array> | undefined =
+  undefined
+let initialRuntimePrefetchWriter:
+  | ReadableStreamDefaultController<Uint8Array>
+  | undefined = undefined
 
 type FlightSegment =
   | [isBootStrap: 0]
   | [isNotBootstrap: 1, responsePartial: string]
   | [isFormState: 2, formState: any]
   | [isBinary: 3, responseBase64Partial: string]
+  | [isRuntimePrefetch: 4]
+  | [isRuntimePrefetch: 4, kind: 0]
+  | [isRuntimePrefetch: 4, kind: 1 | 3, chunk: string]
 
 type NextFlight = Omit<Array<FlightSegment>, 'push'> & {
   push: (seg: FlightSegment) => void
@@ -128,6 +136,35 @@ function nextServerDataCallback(seg: FlightSegment): void {
       initialServerDataWriter.enqueue(decodedChunk)
     } else {
       initialServerDataBuffer.push(decodedChunk)
+    }
+  } else if (seg[0] === 4) {
+    if (seg.length === 1) {
+      initialRuntimePrefetchStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          initialRuntimePrefetchWriter = controller
+        },
+        cancel() {
+          initialRuntimePrefetchWriter = undefined
+        },
+      })
+    } else if (seg[1] === 0) {
+      if (initialRuntimePrefetchWriter) {
+        initialRuntimePrefetchWriter.close()
+        initialRuntimePrefetchWriter = undefined
+      }
+    } else if (seg[1] === 1) {
+      if (initialRuntimePrefetchWriter) {
+        initialRuntimePrefetchWriter.enqueue(encoder.encode(seg[2]))
+      }
+    } else if (seg[1] === 3) {
+      if (initialRuntimePrefetchWriter) {
+        const binaryString = atob(seg[2])
+        const decodedChunk = new Uint8Array(binaryString.length)
+        for (var j = 0; j < binaryString.length; j++) {
+          decodedChunk[j] = binaryString.charCodeAt(j)
+        }
+        initialRuntimePrefetchWriter.enqueue(decodedChunk)
+      }
     }
   }
 }
@@ -192,6 +229,10 @@ const DOMContentLoaded = function () {
     initialServerDataFlushed = true
     initialServerDataBuffer = undefined
     initialServerDataChunks = null
+  }
+  if (initialRuntimePrefetchWriter) {
+    initialRuntimePrefetchWriter.close()
+    initialRuntimePrefetchWriter = undefined
   }
   initialServerDataLoaded = true
 }
@@ -465,11 +506,14 @@ export async function hydrate(
   const initialTimestamp = Date.now()
   const initialRSCPayloadChunks = initialServerDataChunksForHydration
   initialServerDataChunksForHydration = null
+  const initialRuntimePrefetch = initialRuntimePrefetchStream
+  initialRuntimePrefetchStream = undefined
   const actionQueue: AppRouterActionQueue = createMutableActionQueue(
     createInitialRouterState({
       navigatedAt: initialTimestamp,
       initialRSCPayload,
       initialRSCPayloadChunks,
+      initialRuntimePrefetchStream: initialRuntimePrefetch,
       location: window.location,
     })
   )

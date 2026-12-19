@@ -18,6 +18,7 @@ const INLINE_FLIGHT_PAYLOAD_BOOTSTRAP = 0
 const INLINE_FLIGHT_PAYLOAD_DATA = 1
 const INLINE_FLIGHT_PAYLOAD_FORM_STATE = 2
 const INLINE_FLIGHT_PAYLOAD_BINARY = 3
+const INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH = 4
 
 const flightResponses = new WeakMap<
   Readable | BinaryStreamOf<any> | FlightTee,
@@ -327,7 +328,7 @@ function writeFlightDataInstruction(
 export const FLIGHT_DATA_ATTRIBUTE = 'data-next-flight'
 
 export type FlightMarkup = {
-  initial: (formState: unknown | null) => string
+  initial: (formState: unknown | null, hasRuntimePrefetch?: boolean) => string
   data: (chunk: string | Uint8Array) => string
 }
 
@@ -367,10 +368,13 @@ export function createFlightMarkup(
       )}"></template>`
 
     return {
-      initial(formState) {
+      initial(formState, hasRuntimePrefetch) {
         let html = template([INLINE_FLIGHT_PAYLOAD_BOOTSTRAP])
         if (formState != null) {
           html += template([INLINE_FLIGHT_PAYLOAD_FORM_STATE, formState])
+        }
+        if (hasRuntimePrefetch) {
+          html += template([INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH])
         }
         return html
       },
@@ -383,7 +387,7 @@ export function createFlightMarkup(
   }
 
   return {
-    initial(formState) {
+    initial(formState, hasRuntimePrefetch) {
       let scriptContents = `(self.__next_f=self.__next_f||[]).push(${htmlEscapeJsonString(
         JSON.stringify([INLINE_FLIGHT_PAYLOAD_BOOTSTRAP])
       )})`
@@ -391,6 +395,12 @@ export function createFlightMarkup(
       if (formState != null) {
         scriptContents += `;self.__next_f.push(${htmlEscapeJsonString(
           JSON.stringify([INLINE_FLIGHT_PAYLOAD_FORM_STATE, formState])
+        )})`
+      }
+
+      if (hasRuntimePrefetch) {
+        scriptContents += `;self.__next_f.push(${htmlEscapeJsonString(
+          JSON.stringify([INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH])
         )})`
       }
 

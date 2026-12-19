@@ -163,6 +163,83 @@ describe('Node inline Flight data', () => {
           decodePayloads(Buffer.concat(output), externalBrowserRuntime)
         ).toEqual([[0], [3, '8J8='], [3, 'mIA=']])
       })
+
+      it('inlines runtime prefetch stream chunks and close marker separately from main Flight data', async () => {
+        const source = new PassThrough({ objectMode: true })
+        source.write('main-flight-chunk')
+        source.end()
+
+        const runtimeChunks = [
+          Buffer.from('~0:["hello","</script><template>&"]'),
+          new Uint8Array([0xff, 0x00, 0xfe, 0x80]),
+          Buffer.from('trailing-utf8-😀'),
+        ]
+        const runtimePrefetchStream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const chunk of runtimeChunks) {
+              controller.enqueue(chunk)
+            }
+            controller.close()
+          },
+        })
+
+        const html = await collect(
+          createNodeInlinedDataStream(
+            source,
+            'a"é',
+            null,
+            externalBrowserRuntime,
+            runtimePrefetchStream
+          ) as Readable
+        )
+
+        const payloads = decodePayloads(html, externalBrowserRuntime) as Array<
+          [number, ...any[]]
+        >
+        expect(payloads[0]).toEqual([0])
+        expect(payloads[1]).toEqual([4])
+        expect(payloads[2]).toEqual([1, 'main-flight-chunk'])
+        expect(payloads[payloads.length - 1]).toEqual([4, 0])
+
+        const runtimePayloads = payloads.slice(3, -1)
+        const received = Buffer.concat(
+          runtimePayloads.map(([, kind, value]) =>
+            Buffer.from(value, kind === 1 ? 'utf8' : 'base64')
+          )
+        )
+        expect(received).toEqual(Buffer.concat(runtimeChunks))
+      })
+
+      it('closes runtime prefetch stream gracefully if the runtime prefetch errors', async () => {
+        const source = new PassThrough({ objectMode: true })
+        source.write('main-flight-chunk')
+        source.end()
+
+        const runtimePrefetchStream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(Buffer.from('~partial'))
+            controller.error(new Error('runtime prefetch failed'))
+          },
+        })
+
+        const html = await collect(
+          createNodeInlinedDataStream(
+            source,
+            undefined,
+            null,
+            externalBrowserRuntime,
+            runtimePrefetchStream
+          ) as Readable
+        )
+
+        const payloads = decodePayloads(html, externalBrowserRuntime) as Array<
+          [number, ...any[]]
+        >
+        expect(payloads[0]).toEqual([0])
+        expect(payloads[1]).toEqual([4])
+        expect(payloads[2]).toEqual([1, 'main-flight-chunk'])
+        expect(payloads[payloads.length - 1]).toEqual([4, 0])
+      })
     }
   )
 

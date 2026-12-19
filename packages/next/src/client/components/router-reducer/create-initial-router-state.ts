@@ -22,6 +22,9 @@ export interface InitialRouterStateParameters {
   // The initial Flight stream's bytes, when they were kept, so a shell can be
   // cut from them. Null otherwise.
   initialRSCPayloadChunks: Array<Uint8Array> | null
+  // Runtime prefetch stream delivered alongside inline Flight data on HTML
+  // loads so the outer Flight render doesn't keep SSR pinned open.
+  initialRuntimePrefetchStream?: ReadableStream<Uint8Array>
   location: Location | null
 }
 
@@ -29,6 +32,7 @@ export function createInitialRouterState({
   navigatedAt,
   initialRSCPayload,
   initialRSCPayloadChunks,
+  initialRuntimePrefetchStream: inlineRuntimePrefetchStream,
   location,
 }: InitialRouterStateParameters): AppRouterState {
   const {
@@ -142,7 +146,7 @@ export function createInitialRouterState({
         r: initialRootVaryParams,
         s: initialStaleTime,
         a: initialShellByteLength,
-        p: initialRuntimePrefetchStream,
+        p: initialRuntimePrefetchStream ?? inlineRuntimePrefetchStream,
       },
       initialStaleTime === undefined ||
         initialRuntimeDataAccessed === undefined,

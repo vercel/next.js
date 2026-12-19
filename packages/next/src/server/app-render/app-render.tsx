@@ -3771,12 +3771,24 @@ async function renderToStream(
     let reactServerResult: null | ReactServerResult = null
     let flightTee: FlightTee | undefined
     let reactDebugStream: AnyStream | undefined
+    let inlineRuntimePrefetchStream: ReadableStream<Uint8Array> | undefined
+    // Skip Flight tee on PPR resumes that already have a static HTML prelude
+    // (or complete static HTML in DynamicState.DATA): Fizz only reads the
+    // postponed dynamic holes while Flight still serializes the full static
+    // shell for client hydration. Because React's current `createTee` eagerly
+    // copies every emitted row into the SSR side (whereas `createFromNodeStream`
+    // leaves unread rows unparsed), teeing on a non-empty static shell copies
+    // static rows Fizz never reads. Once React clones tee rows lazily on read,
+    // the `DynamicHTMLPreludeState.Full` exclusion can be removed.
     const canUseFlightTee =
       process.env.__NEXT_USE_NODE_STREAMS &&
       experimental.flightTee &&
       !(
         typeof renderOpts.postponed === 'string' &&
-        postponedState?.type === DynamicState.DATA
+        postponedState != null &&
+        (postponedState.type === DynamicState.DATA ||
+          (postponedState.type === DynamicState.HTML &&
+            postponedState.data[0] === DynamicHTMLPreludeState.Full))
       )
 
     const setHeader = res.setHeader.bind(res)
@@ -3993,7 +4005,17 @@ async function renderToStream(
           requestStore.cacheSignal = cacheSignal
 
           const runtimePrefetchTransform = new TransformStream<Uint8Array>()
-          runtimePrefetchStream = runtimePrefetchTransform.readable
+          if (process.env.__NEXT_USE_NODE_STREAMS) {
+            // Stream the runtime prefetch payload as its own inline `__next_f`
+            // channel instead of embedding it in `RSCPayload.p`. SSR never reads
+            // `RSCPayload.p`, so keeping it out of the outer Flight payload lets
+            // the main Flight render and `flightTee` close as soon as the page
+            // render completes, and avoids copying/buffering runtime prefetch
+            // binary chunks on the SSR Flight client.
+            inlineRuntimePrefetchStream = runtimePrefetchTransform.readable
+          } else {
+            runtimePrefetchStream = runtimePrefetchTransform.readable
+          }
 
           startRuntimePrefetchRender = async () => {
             await cacheSignal.cacheReady()
@@ -4193,12 +4215,15 @@ async function renderToStream(
             // We have a complete HTML Document in the prerender but we need to
             // still include the new server component render because it was not included
             // in the static prelude.
+            const runtimePrefetch = inlineRuntimePrefetchStream
+            inlineRuntimePrefetchStream = undefined
             const inlinedDataStream = withTurbopackBootstrap(
               createNodeInlinedDataStream(
                 reactServerResult.tee(),
                 nonce,
                 formState,
-                externalBrowserRuntime
+                externalBrowserRuntime,
+                runtimePrefetch
               ),
               turbopackBootstrap,
               nonce
@@ -4250,6 +4275,8 @@ async function renderToStream(
               }
             )
 
+            const runtimePrefetch = inlineRuntimePrefetchStream
+            inlineRuntimePrefetchStream = undefined
             return await continueDynamicHTMLResumeNode(htmlStream, {
               delayDataUntilFirstHtmlChunk:
                 preludeState === DynamicHTMLPreludeState.Empty,
@@ -4258,7 +4285,8 @@ async function renderToStream(
                   reactServerResult.consume(),
                   nonce,
                   formState,
-                  externalBrowserRuntime
+                  externalBrowserRuntime,
+                  runtimePrefetch
                 ),
                 turbopackBootstrap,
                 nonce
@@ -4321,13 +4349,16 @@ async function renderToStream(
             )
         )
 
+        const runtimePrefetch = inlineRuntimePrefetchStream
+        inlineRuntimePrefetchStream = undefined
         return await continueFizzStream(htmlStream, {
           inlinedDataStream: withTurbopackBootstrap(
             createNodeInlinedDataStream(
               reactServerResult.consume(),
               nonce,
               formState,
-              externalBrowserRuntime
+              externalBrowserRuntime,
+              runtimePrefetch
             ),
             externalBrowserRuntime ? turbopackBootstrap : undefined,
             nonce
@@ -4489,6 +4520,11 @@ async function renderToStream(
       }
       // MARK: renderToStream errorRecovery
     } catch (err) {
+      if (inlineRuntimePrefetchStream !== undefined) {
+        void inlineRuntimePrefetchStream.cancel().catch(() => {})
+        inlineRuntimePrefetchStream = undefined
+      }
+
       if (
         isStaticGenBailoutError(err) ||
         (typeof err === 'object' &&

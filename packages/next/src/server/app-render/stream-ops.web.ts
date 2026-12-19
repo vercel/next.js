@@ -215,7 +215,8 @@ export function createNodeInlinedDataStream(
   _source: AnyStream,
   _nonce: string | undefined,
   _formState: unknown | null,
-  _externalBrowserRuntime = false
+  _externalBrowserRuntime = false,
+  _runtimePrefetchStream?: ReadableStream<Uint8Array>
 ): AnyStream {
   throw new Error('not implemented')
 }

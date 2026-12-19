@@ -964,22 +964,32 @@ export function createNodeInlinedDataStream(
   source: AnyStream,
   nonce: string | undefined,
   formState: unknown | null,
-  externalBrowserRuntime: boolean = false
+  externalBrowserRuntime: boolean = false,
+  runtimePrefetchStream?: ReadableStream<Uint8Array>
 ): AnyStream {
   const markup = createFlightMarkup(nonce, externalBrowserRuntime)
 
   const dataStream = webToReadable(source)
   const pt = new PassThrough()
 
-  pt.push(Buffer.from(markup.initial(formState)))
+  pt.push(
+    Buffer.from(markup.initial(formState, runtimePrefetchStream !== undefined))
+  )
 
-  pullFlightData(dataStream, pt, nonce, externalBrowserRuntime)
+  pullFlightData(
+    dataStream,
+    pt,
+    nonce,
+    externalBrowserRuntime,
+    runtimePrefetchStream
+  )
 
   return pt
 }
 
 const INLINE_FLIGHT_PAYLOAD_DATA = 1
 const INLINE_FLIGHT_PAYLOAD_BINARY = 3
+const INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH = 4
 const INLINE_FLIGHT_DATA_SCRIPT_END = Buffer.from('"])</script>')
 const INLINE_FLIGHT_DATA_TEMPLATE_END = Buffer.from('&quot;]"></template>')
 
@@ -1054,7 +1064,8 @@ async function pullFlightData(
   dataStream: Readable,
   output: PassThrough,
   nonce: string | undefined,
-  externalBrowserRuntime: boolean
+  externalBrowserRuntime: boolean,
+  runtimePrefetchStream?: ReadableStream<Uint8Array>
 ): Promise<void> {
   const start = externalBrowserRuntime
     ? `<template ${FLIGHT_DATA_ATTRIBUTE}="[`
@@ -1127,14 +1138,108 @@ async function pullFlightData(
       }
 
       if (dataStream.readableEnded) {
-        output.end()
-        return
+        break
       }
 
       await waitForReadableOrEnd()
     }
+
+    if (runtimePrefetchStream !== undefined) {
+      await pullRuntimePrefetchData(
+        runtimePrefetchStream,
+        output,
+        start,
+        quote,
+        end,
+        externalBrowserRuntime
+      )
+    }
+
+    if (!output.destroyed) {
+      output.end()
+    }
   } catch (err) {
+    if (runtimePrefetchStream !== undefined) {
+      void runtimePrefetchStream.cancel().catch(() => {})
+    }
     output.destroy(err as Error)
+  }
+}
+
+async function pullRuntimePrefetchData(
+  runtimePrefetchStream: ReadableStream<Uint8Array>,
+  output: PassThrough,
+  start: string,
+  quote: string,
+  end: Buffer,
+  externalBrowserRuntime: boolean
+): Promise<void> {
+  if (output.destroyed) {
+    void runtimePrefetchStream.cancel().catch(() => {})
+    return
+  }
+
+  let textStart: Buffer | undefined
+  let binaryStart: Buffer | undefined
+  const reader = runtimePrefetchStream.getReader()
+  const onOutputClose = () => {
+    void reader.cancel().catch(() => {})
+  }
+  output.once('close', onOutputClose)
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) {
+        break
+      }
+      if (output.destroyed) {
+        void reader.cancel().catch(() => {})
+        return
+      }
+      if (value.byteLength === 0) {
+        continue
+      }
+      const bytes = Buffer.from(
+        value.buffer,
+        value.byteOffset,
+        value.byteLength
+      )
+      if (isUtf8(bytes)) {
+        let fragment = htmlEscapeJsonString(
+          JSON.stringify(bytes.toString('utf8')).slice(1, -1)
+        )
+        if (externalBrowserRuntime) {
+          fragment = htmlEscapeAttributeString(fragment)
+        }
+        textStart ??= Buffer.from(
+          `${start}${INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH},${INLINE_FLIGHT_PAYLOAD_DATA},${quote}`
+        )
+        output.push(encodeInlineFlightData([fragment], textStart, end))
+      } else {
+        const base64 = bytes.toString('base64')
+        binaryStart ??= Buffer.from(
+          `${start}${INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH},${INLINE_FLIGHT_PAYLOAD_BINARY},${quote}`
+        )
+        output.push(encodeInlineFlightData([base64], binaryStart, end))
+      }
+    }
+  } catch {
+    // Runtime prefetch failures are non-fatal for initial HTML hydration:
+    // close the client runtime prefetch stream so the page still completes.
+  } finally {
+    output.removeListener('close', onOutputClose)
+    reader.releaseLock()
+  }
+
+  if (!output.destroyed) {
+    const closeSuffix = externalBrowserRuntime
+      ? ']"></template>'
+      : '])</script>'
+    output.push(
+      Buffer.from(
+        `${start}${INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH},0${closeSuffix}`
+      )
+    )
   }
 }
 
