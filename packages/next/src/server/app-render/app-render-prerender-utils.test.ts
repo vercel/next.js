@@ -1,5 +1,33 @@
 import { PassThrough } from 'node:stream'
-import { ReplayableNodeStream } from './app-render-prerender-utils'
+import {
+  ReactServerPrerenderResult,
+  ReplayableNodeStream,
+} from './app-render-prerender-utils'
+
+describe('ReactServerPrerenderResult', () => {
+  it('batches adjacent replay chunks within a byte limit without splitting larger chunks', async () => {
+    const chunks = [
+      Uint8Array.of(1),
+      Uint8Array.of(2, 3),
+      Uint8Array.of(4, 5, 6, 7),
+      Uint8Array.of(8),
+      Uint8Array.of(9, 10),
+    ]
+    const result = new ReactServerPrerenderResult(chunks)
+
+    const original = result.asStream().getReader()
+    for (const chunk of chunks) {
+      expect((await original.read()).value).toBe(chunk)
+    }
+    expect((await original.read()).done).toBe(true)
+
+    const batched = result.consumeAsStream(3).getReader()
+    expect((await batched.read()).value).toEqual(Uint8Array.of(1, 2, 3))
+    expect((await batched.read()).value).toBe(chunks[2])
+    expect((await batched.read()).value).toEqual(Uint8Array.of(8, 9, 10))
+    expect((await batched.read()).done).toBe(true)
+  })
+})
 
 function collectBytes(
   stream: import('node:stream').Readable
