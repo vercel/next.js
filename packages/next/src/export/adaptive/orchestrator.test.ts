@@ -446,6 +446,7 @@ describe('runAdaptiveStaticGeneration', () => {
   })
 
   it('retries pages from a crashed worker one at a time', async () => {
+    jest.useFakeTimers()
     let crashed = false
     const crashOnce = (path: string, worker: FakeWorker) => {
       if (path === '/p/7' && !crashed) {
@@ -458,6 +459,7 @@ describe('runAdaptiveStaticGeneration', () => {
       new FakeWorker(1, { onPageStart: crashOnce, renderMs: () => 3 }),
     ]
     const { promise, logs } = run(workers, exportPaths(30))
+    await jest.runAllTimersAsync()
     const results = await promise
     expect(results.map((r) => r.path)).toEqual(
       exportPaths(30).map((p) => p.path)
@@ -485,6 +487,7 @@ describe('runAdaptiveStaticGeneration', () => {
   })
 
   it('fails the build when a page keeps crashing workers', async () => {
+    jest.useFakeTimers()
     const alwaysCrash = (path: string, worker: FakeWorker) => {
       if (path === '/p/3') setTimeout(() => worker.restart(), 0)
     }
@@ -493,12 +496,21 @@ describe('runAdaptiveStaticGeneration', () => {
       new FakeWorker(1, { onPageStart: alwaysCrash }),
     ]
     const { promise } = run(workers, exportPaths(10))
-    await expect(promise).rejects.toThrow(
+    const [outcome] = await Promise.all([
+      promise.then(
+        () => null,
+        (err: unknown) => err
+      ),
+      jest.runAllTimersAsync(),
+    ])
+    expect(outcome).toBeInstanceOf(Error)
+    expect((outcome as Error).message).toBe(
       'Static generation failed: rendering "/p/3" crashed the build worker 3 times.'
     )
   })
 
   it('escapes control characters in paths when recovering from a crash', async () => {
+    jest.useFakeTimers()
     let crashed = false
     const crashOnce = (path: string, worker: FakeWorker) => {
       if (path === '/p/0\nforged' && !crashed) {
@@ -511,6 +523,7 @@ describe('runAdaptiveStaticGeneration', () => {
     paths[0].path = '/p/0\nforged'
     const { promise, logs } = run(workers, paths)
 
+    await jest.runAllTimersAsync()
     expect(await promise).toHaveLength(3)
     const recovery = logs.find((line) => line.includes('crashed build worker'))
     expect(recovery).toContain('/p/0\\nforged')
