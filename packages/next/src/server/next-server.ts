@@ -29,7 +29,6 @@ import type { MiddlewareRouteMatch } from '../shared/lib/router/utils/middleware
 import type { RouteMatch } from './route-matches/route-match'
 import type { IncomingMessage, ServerResponse } from 'http'
 import type { ParsedUrlQuery } from 'querystring'
-import type { ParsedUrl } from '../shared/lib/router/utils/parse-url'
 import type { CacheControl } from './lib/cache-control'
 import type { WaitUntil } from './after/builtin-request-context'
 import type { AppPageModule } from './route-modules/app-page/module'
@@ -107,6 +106,7 @@ import { setHttpClientAndAgentOptions } from './setup-http-agent-env'
 import { isPagesAPIRouteMatch } from './route-matches/pages-api-route-match'
 import type { PagesAPIRouteMatch } from './route-matches/pages-api-route-match'
 import { BubbledError, getTracer } from './lib/trace/tracer'
+import { patchSetHeaderWithCookieSupport } from './lib/patch-set-header'
 import { NextNodeServerSpan } from './lib/trace/constants'
 import { nodeFs } from './lib/node-fs-methods'
 import { getRouteRegex } from '../shared/lib/router/utils/route-regex'
@@ -1311,6 +1311,51 @@ export default class NextNodeServer extends BaseServer<
     return !(res instanceof NodeNextResponse) ? new NodeNextResponse(res) : res
   }
 
+  /** @internal */
+  public async getProxyFastPathHandler() {
+    if (
+      this.dev ||
+      this.minimalMode ||
+      this.nextConfig.i18n ||
+      this.nextConfig.basePath ||
+      this.nextConfig.trailingSlash ||
+      this.nextConfig.skipProxyUrlNormalize ||
+      this.getMiddlewareManifest()?.middleware?.['/']
+    ) {
+      return null
+    }
+    await this.prepare()
+    if (getTracer().isOpenTelemetryEnabled()) return null
+    const config = this.getMiddlewareConfig()
+    if (!config || config.runtime === 'go') return null
+    const nodeMiddleware = await this.loadNodeMiddleware()
+    if (!nodeMiddleware) return null
+    const matchers:
+      | Parameters<typeof getMiddlewareRouteMatcher>[0]
+      | undefined = nodeMiddleware.config?.matchers
+    if (matchers?.some((matcher) => matcher.has || matcher.missing)) return null
+    return (
+      req: IncomingMessage,
+      res: ServerResponse,
+      parsed: NextUrlWithParsedQuery
+    ) => {
+      patchSetHeaderWithCookieSupport(req, res)
+      this.setForwardedHeaders(req.headers, req)
+      addRequestMeta(
+        req,
+        'initProtocol',
+        req.headers['x-forwarded-proto']?.includes('https') ? 'https' : 'http'
+      )
+      return this.runMiddleware({
+        request: this.normalizeReq(req),
+        response: this.normalizeRes(res),
+        parsedUrl: parsed,
+        parsed,
+        nodeMiddleware,
+      })
+    }
+  }
+
   public getRequestHandler(): NodeRequestHandler {
     const handler = this.makeRequestHandler()
     if (this.serverOptions.experimentalTestProxy) {
@@ -1743,8 +1788,9 @@ export default class NextNodeServer extends BaseServer<
   protected async runMiddleware(params: {
     request: NodeNextRequest
     response: NodeNextResponse
-    parsedUrl: ParsedUrl
+    parsedUrl: NextUrlWithParsedQuery
     parsed: NextUrlWithParsedQuery
+    nodeMiddleware?: any
     onWarning?: (warning: Error) => void
   }) {
     if (process.env.NEXT_MINIMAL) {
@@ -1792,17 +1838,16 @@ export default class NextNodeServer extends BaseServer<
       params?: { [key: string]: string | string[] }
     } = {}
 
-    const middleware = await this.getMiddleware()
-    if (!middleware) {
-      return { finished: false }
+    let middleware: MiddlewareRoutingItem | undefined
+    if (!params.nodeMiddleware) {
+      middleware = await this.getMiddleware()
+      if (!middleware || !(await this.hasMiddleware(middleware.page))) {
+        return { finished: false }
+      }
+      await this.ensureMiddleware(params.request.url)
     }
-    if (!(await this.hasMiddleware(middleware.page))) {
-      return { finished: false }
-    }
-
-    await this.ensureMiddleware(params.request.url)
     const middlewareInfo =
-      middleware.runtime === 'edge'
+      middleware?.runtime === 'edge'
         ? this.getEdgeFunctionInfo({ page: middleware.page, middleware: true })
         : undefined
 
@@ -1833,12 +1878,12 @@ export default class NextNodeServer extends BaseServer<
       | undefined
 
     // Node.js and Go middleware are described outside the Edge manifest.
-    if (middleware.runtime !== 'edge') {
+    if (middleware?.runtime !== 'edge') {
       const nativeEntry =
-        middleware.runtime === 'go' ? middleware.nativeEntry : undefined
+        middleware?.runtime === 'go' ? middleware.nativeEntry : undefined
       const middlewareModule = nativeEntry
         ? undefined
-        : await this.loadNodeMiddleware()
+        : params.nodeMiddleware || (await this.loadNodeMiddleware())
 
       if (!nativeEntry && !middlewareModule) {
         throw new MiddlewareNotFoundError()
