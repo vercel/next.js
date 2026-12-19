@@ -2569,25 +2569,25 @@ async fn emit_content(
     .cell())
 }
 
-/// Takes the `var` declaration out of a [`HoistedStmtKey::MergedValueBindings`] statement, keeping
-/// only the declarators that bind something no earlier one did.
+/// Takes the variable declaration out of a [`HoistedStmtKey::MergedValueBindings`] statement,
+/// keeping only the declarators that bind something no earlier one did.
 ///
 /// `bound` holds every binding declared so far, across all namespaces. A value binding's name is
 /// unique to its value, so a binding declared again, whether through the same namespace or through
 /// a re-export's, holds the same value and only the first declaration is kept.
 ///
-/// Panics unless the statement is a `var` declaration, which is the only shape that key is produced
-/// with.
+/// Panics unless the statement is a variable declaration, which is the only shape that key is
+/// produced with.
 fn take_unbound_var_decls(stmt: Stmt, bound: &mut FxHashSet<Id>) -> Box<ast::VarDecl> {
     let Stmt::Decl(Decl::Var(mut decl)) = stmt else {
-        panic!("mergeable hoisted statements must be `var` declarations");
+        panic!("mergeable hoisted statements must be variable declarations");
     };
     decl.decls
         .retain(|declarator| var_decl_binding(declarator).is_none_or(|id| bound.insert(id)));
     decl
 }
 
-/// The identifier a `var <binding> = …` declarator binds.
+/// The identifier a `<binding> = …` declarator binds.
 fn var_decl_binding(decl: &VarDeclarator) -> Option<Id> {
     match &decl.name {
         Pat::Ident(binding) => Some(binding.to_id()),
@@ -2731,7 +2731,9 @@ fn process_content_with_code_gens(
                 }
                 indexmap::map::Entry::Occupied(mut entry) => {
                     let Stmt::Decl(Decl::Var(existing)) = entry.get_mut() else {
-                        unreachable!("only `var` declarations are inserted under a mergeable key");
+                        unreachable!(
+                            "only variable declarations are inserted under a mergeable key"
+                        );
                     };
                     assert_eq!(
                         existing.kind, incoming.kind,

@@ -252,8 +252,10 @@ impl EsmBindings {
                                         DUMMY_SP,
                                         // The name is unique to the value, see
                                         // `ExportCapture::value_binding_name`, so it needs no
-                                        // syntax context even when several merged modules declare
-                                        // it.
+                                        // syntax context. When several merged modules declare
+                                        // it, renaming the merged modules apart gives each
+                                        // declaration its own name, so a `const` is never
+                                        // declared twice in one scope.
                                         Default::default(),
                                     );
                                     captures.push(ValueBindingCapture {
@@ -421,11 +423,32 @@ impl EsmBindings {
             }
         }
 
+        // A capture is declared `const` where the environment supports it, so that it keeps two
+        // errors of the import binding it replaces: an assignment throws a `TypeError`, and a read
+        // before the capture is assigned throws a `ReferenceError` from the temporal dead zone.
+        // Neither is expected: assignments to imports are rejected when parsing, and a module whose
+        // functions could run before its captures are assigned does not capture, see
+        // `importer_is_circuit_breaker`. Older environments get `var`, which would instead mutate
+        // the local or read `undefined`, the same trade-off `EsmModuleItem` makes for
+        // `export default <expr>`. Only read once there is a capture, so that modules without one
+        // don't depend on the target environment.
+        let kind = if captures.is_empty() {
+            VarDeclKind::Var
+        } else if *chunking_context
+            .environment()
+            .runtime_versions()
+            .supports_block_scoping()
+            .await?
+        {
+            VarDeclKind::Const
+        } else {
+            VarDeclKind::Var
+        };
         Ok(CodeGeneration::new(
             visitors,
             captures
                 .into_iter()
-                .map(ValueBindingCapture::into_hoisted_stmt)
+                .map(|capture| capture.into_hoisted_stmt(kind))
                 .collect(),
             vec![],
             vec![],
@@ -443,8 +466,8 @@ struct ValueBindingCapture {
 }
 
 impl ValueBindingCapture {
-    /// The hoisted `var <binding> = <namespace>["<export>"]` declaration.
-    fn into_hoisted_stmt(self) -> CodeGenerationHoistedStmt {
+    /// The hoisted `<kind> <binding> = <namespace>["<export>"]` declaration.
+    fn into_hoisted_stmt(self, kind: VarDeclKind) -> CodeGenerationHoistedStmt {
         let namespace = Ident::new(
             self.namespace_ident.as_str().into(),
             DUMMY_SP,
@@ -455,7 +478,7 @@ impl ValueBindingCapture {
         // worth it.
         let decl = VarDecl {
             span: DUMMY_SP,
-            kind: VarDeclKind::Var,
+            kind,
             declare: false,
             ctxt: Default::default(),
             decls: vec![VarDeclarator {

@@ -121,7 +121,8 @@ pub enum HoistedStmtKey {
     /// A later statement with the same key is the same statement again, so it is dropped and the
     /// first one is kept.
     Deduplicated(RcStr),
-    /// The `var` declarations that read one imported namespace.
+    /// The `const` (or, in older environments, `var`) declarations that read one imported
+    /// namespace.
     ///
     /// A later statement with the same key is merged into the first one: one source import is split
     /// into a separate reference per named export, so several statements legitimately declare
