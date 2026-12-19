@@ -274,7 +274,11 @@ export function createRequestStore(inputs: RequestStoreInputs): RequestStore {
     draftMode?: DraftModeProvider
   } = {}
 
-  return {
+  const hasMiddlewareSetCookie =
+    'x-middleware-set-cookie' in headers &&
+    typeof headers['x-middleware-set-cookie'] === 'string'
+
+  const store: RequestStore = {
     type: 'request',
     phase,
     implicitTags,
@@ -351,6 +355,44 @@ export function createRequestStore(inputs: RequestStoreInputs): RequestStore {
     stagedFallbackParams,
     usedDynamic: false,
   }
+
+  requestStoreMutableCookiesState.set(store, {
+    cache,
+    hasMiddlewareSetCookie,
+  })
+
+  return store
+}
+
+const requestStoreMutableCookiesState = new WeakMap<
+  RequestStore,
+  {
+    cache: { mutableCookies?: ResponseCookies }
+    hasMiddlewareSetCookie: boolean
+  }
+>()
+
+/**
+ * Returns `store.mutableCookies` only if it was already materialized (e.g. via
+ * `cookies()` or `draftMode()`) or if middleware provided cookies via
+ * `x-middleware-set-cookie`. Avoids triggering lazy cookie parsing and adapter
+ * allocation on requests that never touch cookies.
+ */
+export function getAccessedMutableCookies(
+  store: RequestStore
+): ResponseCookies | undefined {
+  const state = requestStoreMutableCookiesState.get(store)
+  if (!state) {
+    // Store was not created via createRequestStore (e.g. a test mock).
+    return store.mutableCookies
+  }
+  if (state.cache.mutableCookies) {
+    return state.cache.mutableCookies
+  }
+  if (state.hasMiddlewareSetCookie) {
+    return store.mutableCookies
+  }
+  return undefined
 }
 
 export function synchronizeMutableCookies(store: RequestStore) {

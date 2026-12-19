@@ -12,7 +12,10 @@ import {
   type RouteModuleHandleContext,
   type RouteModuleOptions,
 } from '../route-module'
-import { createRequestStoreForAPI } from '../../async-storage/request-store'
+import {
+  createRequestStoreForAPI,
+  getAccessedMutableCookies,
+} from '../../async-storage/request-store'
 import {
   createPrerenderWorkStore,
   createWorkStore,
@@ -21,6 +24,7 @@ import {
 import { type HTTP_METHOD, HTTP_METHODS, isHTTPMethod } from '../../web/http'
 import { getImplicitTags, type ImplicitTags } from '../../lib/implicit-tags'
 import { patchFetch } from '../../lib/patch-fetch'
+import { NEXT_PATCH_SYMBOL } from '../../lib/patch-fetch-symbol'
 import { getTracer } from '../../lib/trace/tracer'
 import {
   AppRouteRouteHandlersSpan,
@@ -30,6 +34,7 @@ import * as Log from '../../../build/output/log'
 import { autoImplementMethods } from './helpers/auto-implement-methods'
 import {
   appendMutableCookies,
+  getModifiedCookieValues,
   type ReadonlyRequestCookies,
 } from '../../web/spec-extension/adapters/request-cookies'
 import { HeadersAdapter } from '../../web/spec-extension/adapters/headers'
@@ -287,6 +292,11 @@ export class AppRouteRouteModule extends RouteModule<
   private _methods!: Record<HTTP_METHOD, AppRouteHandlerFn>
   private _hasNonStaticMethods!: boolean
   private _dynamic!: AppRouteUserlandModule['dynamic']
+  private _userlandLoaded = false
+  private readonly _patchFetchOptions = {
+    workAsyncStorage: this.workAsyncStorage,
+    workUnitAsyncStorage: this.workUnitAsyncStorage,
+  }
 
   override get userland(): AppRouteUserlandModule {
     return this._lazyUserland.assertLoaded()
@@ -354,6 +364,7 @@ export class AppRouteRouteModule extends RouteModule<
 
     // Get the dynamic property from the userland module.
     this._dynamic = userland.dynamic
+    this._userlandLoaded = true
     if (this.nextConfigOutput === 'export') {
       if (this._dynamic === 'force-dynamic') {
         throw new Error(
@@ -466,10 +477,10 @@ export class AppRouteRouteModule extends RouteModule<
       const headers = new Headers({ Location: url })
 
       // Let's append any cookies that were added by the cookie API.
-      // TODO leaving the gate here b/c it indicates that we might not actually
-      // want to do this on every handler invocation. During prerender there
-      // should be no mutableCookies because then they'd be dynamic.
-      appendMutableCookies(headers, requestStore.mutableCookies)
+      const mutableCookies = getAccessedMutableCookies(requestStore)
+      if (mutableCookies) {
+        appendMutableCookies(headers, mutableCookies)
+      }
 
       this.resolvePendingRevalidations(workStore, requestStore, context)
 
@@ -528,14 +539,19 @@ export class AppRouteRouteModule extends RouteModule<
     }
 
     // It's possible cookies were set in the handler, so we need to merge the
-    // modified cookies and the returned response here.
-    const headers = new Headers(res.headers)
-    if (appendMutableCookies(headers, requestStore.mutableCookies)) {
-      return new Response(res.body, {
-        status: res.status,
-        statusText: res.statusText,
-        headers,
-      })
+    // modified cookies and the returned response here. Avoid materializing the
+    // lazy mutableCookies getter or cloning response headers when no cookies
+    // were modified.
+    const mutableCookies = getAccessedMutableCookies(requestStore)
+    if (mutableCookies && getModifiedCookieValues(mutableCookies).length > 0) {
+      const headers = new Headers(res.headers)
+      if (appendMutableCookies(headers, mutableCookies)) {
+        return new Response(res.body, {
+          status: res.status,
+          statusText: res.statusText,
+          headers,
+        })
+      }
     }
 
     return res
@@ -553,10 +569,9 @@ export class AppRouteRouteModule extends RouteModule<
     const cacheComponentsEnabled = !!context.renderOpts.cacheComponents
 
     // Patch the global fetch.
-    patchFetch({
-      workAsyncStorage: this.workAsyncStorage,
-      workUnitAsyncStorage: this.workUnitAsyncStorage,
-    })
+    if (!(globalThis as Record<symbol, unknown>)[NEXT_PATCH_SYMBOL]) {
+      patchFetch(this._patchFetchOptions)
+    }
 
     const handlerContext: AppRouteHandlerFnContext = {
       params: context.params
@@ -909,10 +924,9 @@ export class AppRouteRouteModule extends RouteModule<
     context: AppRouteRouteHandlerContext
   ): Promise<Response> {
     // Patch the global fetch.
-    patchFetch({
-      workAsyncStorage: this.workAsyncStorage,
-      workUnitAsyncStorage: this.workUnitAsyncStorage,
-    })
+    if (!(globalThis as Record<symbol, unknown>)[NEXT_PATCH_SYMBOL]) {
+      patchFetch(this._patchFetchOptions)
+    }
 
     const handlerContext: AppRouteHandlerFnContext = {
       params: context.params
@@ -922,12 +936,10 @@ export class AppRouteRouteModule extends RouteModule<
 
     let res: unknown
     try {
-      res = await workUnitAsyncStorage.run(
-        requestStore,
-        handler,
-        request,
-        handlerContext
-      )
+      // executeRequest already runs renderToResponse inside
+      // workUnitAsyncStorage.run(requestStore, ...), so invoke the handler
+      // directly without entering a redundant AsyncLocalStorage frame.
+      res = await handler(request, handlerContext)
     } catch (err) {
       return this.handleHandlerError(
         err,
@@ -956,7 +968,9 @@ export class AppRouteRouteModule extends RouteModule<
 
     // Ensure userland is fully loaded (handles async modules with top-level
     // await, where require() returns a Promise instead of the module).
-    await this.ensureUserland()
+    if (!this._userlandLoaded) {
+      await this.ensureUserland()
+    }
 
     // In Turbopack dev mode, fetch the live userland module on every request
     // via the synchronous require() getter so server HMR updates are reflected
@@ -1066,7 +1080,7 @@ export class AppRouteRouteModule extends RouteModule<
                 break
               case undefined:
               case 'auto':
-                request = proxyNextRequest(req, workStore)
+                request = proxyNextRequest(req)
                 break
               default:
                 prepared.dynamic satisfies never
@@ -1148,7 +1162,7 @@ export class AppRouteRouteModule extends RouteModule<
                 break
               case undefined:
               case 'auto':
-                request = proxyNextRequest(req, workStore)
+                request = proxyNextRequest(req)
                 break
               default:
                 prepared.dynamic satisfies never
@@ -1374,92 +1388,95 @@ const forceStaticNextUrlHandlers = {
   },
 }
 
-function proxyNextRequest(request: NextRequest, workStore: WorkStore) {
-  const nextUrlHandlers = {
-    get(
-      target: NextURL & UrlSymbolTarget,
-      prop: string | symbol,
-      receiver: any
-    ): unknown {
-      switch (prop) {
-        case 'search':
-        case 'searchParams':
-        case 'url':
-        case 'href':
-        case 'toJSON':
-        case 'toString':
-        case 'origin': {
-          const workUnitStore = workUnitAsyncStorage.getStore()
-          trackDynamic(workStore, workUnitStore, `nextUrl.${prop}`)
-          return ReflectAdapter.get(target, prop, receiver)
-        }
-        case 'clone':
-          return (
-            target[urlCloneSymbol] ||
-            (target[urlCloneSymbol] = () =>
-              new Proxy(target.clone(), nextUrlHandlers))
-          )
-        default:
-          return ReflectAdapter.get(target, prop, receiver)
+const dynamicNextUrlHandlers = {
+  get(
+    target: NextURL & UrlSymbolTarget,
+    prop: string | symbol,
+    receiver: any
+  ): unknown {
+    switch (prop) {
+      case 'search':
+      case 'searchParams':
+      case 'url':
+      case 'href':
+      case 'toJSON':
+      case 'toString':
+      case 'origin': {
+        const workUnitStore = workUnitAsyncStorage.getStore()
+        trackDynamic(workUnitStore, `nextUrl.${prop}`)
+        return ReflectAdapter.get(target, prop, receiver)
       }
-    },
-  }
+      case 'clone':
+        return (
+          target[urlCloneSymbol] ||
+          (target[urlCloneSymbol] = () =>
+            new Proxy(target.clone(), dynamicNextUrlHandlers))
+        )
+      default:
+        return ReflectAdapter.get(target, prop, receiver)
+    }
+  },
+}
 
-  const nextRequestHandlers = {
-    get(
-      target: NextRequest & RequestSymbolTarget,
-      prop: string | symbol
-    ): unknown {
-      switch (prop) {
-        case 'nextUrl':
-          return (
-            target[nextURLSymbol] ||
-            (target[nextURLSymbol] = new Proxy(target.nextUrl, nextUrlHandlers))
-          )
-        case 'headers':
-        case 'cookies':
-        case 'url':
-        case 'body':
-        case 'blob':
-        case 'json':
-        case 'text':
-        case 'arrayBuffer':
-        case 'formData': {
-          const workUnitStore = workUnitAsyncStorage.getStore()
-          trackDynamic(workStore, workUnitStore, `request.${prop}`)
-          // The receiver arg is intentionally the same as the target to fix an issue with
-          // edge runtime, where attempting to access internal slots with the wrong `this` context
-          // results in an error.
-          return ReflectAdapter.get(target, prop, target)
-        }
-        case 'clone':
-          return (
-            target[requestCloneSymbol] ||
-            (target[requestCloneSymbol] = () =>
-              new Proxy(
-                // This is vaguely unsafe but it's required since NextRequest does not implement
-                // clone. The reason we might expect this to work in this context is the Proxy will
-                // respond with static-amenable values anyway somewhat restoring the interface.
-                // @TODO we need to rethink NextRequest and NextURL because they are not sufficientlly
-                // sophisticated to adequately represent themselves in all contexts. A better approach is
-                // to probably embed the static generation logic into the class itself removing the need
-                // for any kind of proxying
-                target.clone() as NextRequest,
-                nextRequestHandlers
-              ))
-          )
-        default:
-          // The receiver arg is intentionally the same as the target to fix an issue with
-          // edge runtime, where attempting to access internal slots with the wrong `this` context
-          // results in an error.
-          return ReflectAdapter.get(target, prop, target)
+const dynamicNextRequestHandlers = {
+  get(
+    target: NextRequest & RequestSymbolTarget,
+    prop: string | symbol
+  ): unknown {
+    switch (prop) {
+      case 'nextUrl':
+        return (
+          target[nextURLSymbol] ||
+          (target[nextURLSymbol] = new Proxy(
+            target.nextUrl,
+            dynamicNextUrlHandlers
+          ))
+        )
+      case 'headers':
+      case 'cookies':
+      case 'url':
+      case 'body':
+      case 'blob':
+      case 'json':
+      case 'text':
+      case 'arrayBuffer':
+      case 'formData': {
+        const workUnitStore = workUnitAsyncStorage.getStore()
+        trackDynamic(workUnitStore, `request.${prop}`)
+        // The receiver arg is intentionally the same as the target to fix an issue with
+        // edge runtime, where attempting to access internal slots with the wrong `this` context
+        // results in an error.
+        return ReflectAdapter.get(target, prop, target)
       }
-    },
-    // We don't need to proxy set because all the properties we proxy are ready only
-    // and will be ignored
-  }
+      case 'clone':
+        return (
+          target[requestCloneSymbol] ||
+          (target[requestCloneSymbol] = () =>
+            new Proxy(
+              // This is vaguely unsafe but it's required since NextRequest does not implement
+              // clone. The reason we might expect this to work in this context is the Proxy will
+              // respond with static-amenable values anyway somewhat restoring the interface.
+              // @TODO we need to rethink NextRequest and NextURL because they are not sufficientlly
+              // sophisticated to adequately represent themselves in all contexts. A better approach is
+              // to probably embed the static generation logic into the class itself removing the need
+              // for any kind of proxying
+              target.clone() as NextRequest,
+              dynamicNextRequestHandlers
+            ))
+        )
+      default:
+        // The receiver arg is intentionally the same as the target to fix an issue with
+        // edge runtime, where attempting to access internal slots with the wrong `this` context
+        // results in an error.
+        return ReflectAdapter.get(target, prop, target)
+    }
+  },
+  // We don't need to proxy set because all the properties we proxy are ready only
+  // and will be ignored
+}
 
-  return new Proxy(request, nextRequestHandlers)
+function proxyNextRequest(request: NextRequest) {
+  return new Proxy(request, dynamicNextRequestHandlers)
 }
 
 const ensureStaticRequestHandlers = {
@@ -1549,38 +1566,44 @@ function createCacheComponentsError(route: string) {
 }
 
 function trackDynamic(
-  store: WorkStore,
   workUnitStore: undefined | WorkUnitStore,
   expression: string
 ): void {
-  if (store.dynamicShouldError) {
-    throw new StaticGenBailoutError(
-      `Route ${store.route} with \`dynamic = "error"\` couldn't be rendered statically because it used \`${expression}\`. See more info here: https://nextjs.org/docs/app/building-your-application/rendering/static-and-dynamic#dynamic-rendering`
-    )
-  }
-
   if (workUnitStore) {
     switch (workUnitStore.type) {
+      case 'request':
+      case 'build-time-generator':
+        break
       case 'cache':
-      case 'private-cache':
+      case 'private-cache': {
+        const store = workAsyncStorage.getStore()
         // TODO: Should we allow reading cookies and search params from the
         // request for private caches in route handlers?
-        throw createRouteHandlerRequestInUseCacheError(store.route, expression)
-      case 'unstable-cache':
-        throw createRouteHandlerRequestInUnstableCacheError(
-          store.route,
+        throw createRouteHandlerRequestInUseCacheError(
+          store?.route ?? '',
           expression
         )
-      case 'prerender':
+      }
+      case 'unstable-cache': {
+        const store = workAsyncStorage.getStore()
+        throw createRouteHandlerRequestInUnstableCacheError(
+          store?.route ?? '',
+          expression
+        )
+      }
+      case 'prerender': {
+        const store = workAsyncStorage.getStore()
+        const route = store?.route ?? ''
         const error = new Error(
-          `Route ${store.route} used ${expression} without first calling \`await connection()\`. See more info here: https://nextjs.org/docs/messages/next-prerender-sync-request`
+          `Route ${route} used ${expression} without first calling \`await connection()\`. See more info here: https://nextjs.org/docs/messages/next-prerender-sync-request`
         )
         return abortAndThrowOnSynchronousRequestDataAccess(
-          store.route,
+          route,
           expression,
           error,
           workUnitStore
         )
+      }
       case 'prerender-client':
       case 'validation-client':
         throw new InvariantError(
@@ -1590,20 +1613,21 @@ function trackDynamic(
         throw new InvariantError(
           'A runtime prerender store should not be used for a route handler.'
         )
-      case 'prerender-legacy':
+      case 'prerender-legacy': {
         workUnitStore.revalidate = 0
 
+        const store = workAsyncStorage.getStore()
+        const route = store?.route ?? ''
         const err = new DynamicServerError(
-          `Route ${store.route} couldn't be rendered statically because it used \`${expression}\`. See more info here: https://nextjs.org/docs/messages/dynamic-server-error`
+          `Route ${route} couldn't be rendered statically because it used \`${expression}\`. See more info here: https://nextjs.org/docs/messages/dynamic-server-error`
         )
-        store.dynamicUsageDescription = expression
-        store.dynamicUsageStack = err.stack
+        if (store) {
+          store.dynamicUsageDescription = expression
+          store.dynamicUsageStack = err.stack
+        }
 
         throw err
-      case 'request':
-        break
-      case 'build-time-generator':
-        break
+      }
       default:
         workUnitStore satisfies never
     }
