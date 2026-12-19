@@ -1554,6 +1554,32 @@ describe('WorkerPool', () => {
       expect(options.execArgv).toEqual(['--max-old-space-size=512'])
       pool.shutdownNow()
     })
+
+    it("lets forkOptions.env override the parent's environment", () => {
+      const original = process.env.__NEXT_WORKER_OOM_SCORE_ADJ
+      process.env.__NEXT_WORKER_OOM_SCORE_ADJ = '1'
+      try {
+        const pool = new WorkerPool({
+          workerPath: '/fake/worker.js',
+          maxWorkers: 1,
+          forkOptions: { env: { __NEXT_WORKER_OOM_SCORE_ADJ: '0' } },
+        })
+        pool.dispatch('test', [])
+
+        const forkMock = (
+          require('child_process') as typeof import('child_process')
+        ).fork as jest.Mock
+        const options = forkMock.mock.calls.at(-1)[2]
+        expect(options.env.__NEXT_WORKER_OOM_SCORE_ADJ).toBe('0')
+        pool.shutdownNow()
+      } finally {
+        if (original === undefined) {
+          delete process.env.__NEXT_WORKER_OOM_SCORE_ADJ
+        } else {
+          process.env.__NEXT_WORKER_OOM_SCORE_ADJ = original
+        }
+      }
+    })
   })
 
   // -----------------------------------------------------------------------

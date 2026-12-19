@@ -547,9 +547,11 @@ describe('lib/worker env configuration', () => {
     const { Worker } = require('./worker') as typeof import('./worker')
 
     new Worker(__filename, noopOptions).shutdownNow()
-    expect(latestPoolOptions?.forkOptions?.env).not.toHaveProperty(
-      '__NEXT_WORKER_OOM_SCORE_ADJ'
-    )
+    // An explicit opt-out: the pool merges process.env into the final fork
+    // environment again, so leaving the key out wouldn't stop inheritance.
+    expect(
+      latestPoolOptions?.forkOptions?.env?.__NEXT_WORKER_OOM_SCORE_ADJ
+    ).toBe('0')
 
     new Worker(__filename, {
       ...noopOptions,
