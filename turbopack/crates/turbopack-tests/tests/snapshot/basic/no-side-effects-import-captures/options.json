@@ -1,0 +1,4 @@
+{
+  "removeUnusedImports": true,
+  "removeUnusedExports": true
+}

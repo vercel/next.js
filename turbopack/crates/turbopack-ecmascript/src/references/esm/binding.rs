@@ -510,6 +510,9 @@ impl EsmBindings {
                                                 |binding| {
                                                     let mut binding = binding.clone();
                                                     if no_side_effects {
+                                                        // The alias visitor attaches its marker to
+                                                        // the rewritten initializer's span, which
+                                                        // cannot be a dummy span.
                                                         binding.span = expr.span();
                                                     }
                                                     Expr::Ident(binding)
