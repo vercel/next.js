@@ -49,7 +49,7 @@ const ICNS = 'image/x-icns'
 const TIFF = 'image/tiff'
 const BMP = 'image/bmp'
 const PDF = 'application/pdf'
-const CACHE_VERSION = 4
+const CACHE_VERSION = 5
 const ANIMATABLE_TYPES = [WEBP, PNG, GIF]
 const BYPASS_TYPES = [SVG, ICO, ICNS, BMP, JXL, HEIC, TIFF]
 const BLUR_IMG_SIZE = 8 // should match `next-image-loader`
@@ -614,7 +614,9 @@ export class ImageOptimizerCache {
     quality: number
     mimeType: string
   }): string {
-    return getHash([CACHE_VERSION, href, width, quality, mimeType])
+    return getHash([
+      JSON.stringify([CACHE_VERSION, href, width, quality, mimeType]),
+    ])
   }
 
   constructor({
