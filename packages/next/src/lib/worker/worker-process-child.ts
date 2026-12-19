@@ -10,6 +10,12 @@ import {
   createMessageHandler,
   type ChildTransport,
 } from './worker-child-common'
+import { applyOomScoreAdj, WORKER_OOM_SCORE_ADJ_ENV } from './oom-score'
+
+// The parent may opt this pool's workers into the OOM killer bias. Remove the
+// variable so pools or processes this worker starts don't inherit the opt-in.
+applyOomScoreAdj(process.env[WORKER_OOM_SCORE_ADJ_ENV] === '1')
+delete process.env[WORKER_OOM_SCORE_ADJ_ENV]
 
 let disconnected = false
 
