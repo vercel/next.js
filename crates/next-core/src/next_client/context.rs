@@ -14,8 +14,9 @@ use turbopack_browser::{
 };
 use turbopack_core::{
     chunk::{
-        AssetSuffix, ChunkLoadRetry, ChunkingConfig, ChunkingContext, ContentHashing, CrossOrigin,
-        SourceMapSourceType, UnusedReferences, UrlBehavior, chunk_id_strategy::ModuleIdStrategy,
+        AssetSuffix, AsyncChunkingMode, ChunkLoadRetry, ChunkingConfig, ChunkingContext,
+        ContentHashing, CrossOrigin, SourceMapSourceType, UnusedReferences, UrlBehavior,
+        chunk_id_strategy::ModuleIdStrategy,
     },
     compile_time_info::{CompileTimeDefines, CompileTimeInfo, FreeVarReference, FreeVarReferences},
     emitted_output::EmittedFilesLocation,
@@ -511,7 +512,7 @@ pub struct ClientChunkingContextOptions {
     pub source_map_generation_options: Vc<SourceMapGenerationOptions>,
     pub no_mangling: Vc<bool>,
     pub scope_hoisting: Vc<bool>,
-    pub nested_async_chunking: Vc<bool>,
+    pub async_chunking_mode: Vc<AsyncChunkingMode>,
     pub shared_runtime: Vc<bool>,
     pub external_browser_runtime: Vc<bool>,
     pub per_page_module_graph: Vc<bool>,
@@ -566,7 +567,7 @@ pub async fn get_client_chunking_context(
         source_map_generation_options,
         no_mangling,
         scope_hoisting,
-        nested_async_chunking,
+        async_chunking_mode,
         shared_runtime,
         external_browser_runtime,
         per_page_module_graph,
@@ -624,7 +625,7 @@ pub async fn get_client_chunking_context(
     .debug_ids(*debug_ids.await?)
     .worker_asset_prefix(worker_asset_prefix.owned().await?)
     .should_use_absolute_url_references(*should_use_absolute_url_references.await?)
-    .nested_async_availability(*nested_async_chunking.await?)
+    .async_chunking_mode(*async_chunking_mode.await?)
     .worker_forwarded_globals(worker_forwarded_globals())
     .hash_salt(hash_salt)
     .default_url_behavior(UrlBehavior {

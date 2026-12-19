@@ -32,8 +32,9 @@ use turbopack_browser::BrowserChunkingContext;
 use turbopack_core::{
     asset::{Asset, AssetContent},
     chunk::{
-        ChunkingConfig, ChunkingContext, ChunkingContextExt, EmitOption, EvaluatableAsset,
-        EvaluatableAssetExt, SourceMapSourceType, availability_info::AvailabilityInfo,
+        AsyncChunkingMode, ChunkingConfig, ChunkingContext, ChunkingContextExt, EmitOption,
+        EvaluatableAsset, EvaluatableAssetExt, SourceMapSourceType,
+        availability_info::AvailabilityInfo,
     },
     compile_time_defines,
     compile_time_info::{
@@ -637,7 +638,7 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
                             ..Default::default()
                         },
                     )
-                    .nested_async_availability(true);
+                    .async_chunking_mode(AsyncChunkingMode::Nested);
             }
             Vc::upcast(builder.build())
         }
@@ -684,7 +685,7 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
                             ..Default::default()
                         },
                     )
-                    .nested_async_availability(true);
+                    .async_chunking_mode(AsyncChunkingMode::Nested);
             }
             Vc::upcast(builder.build())
         }
