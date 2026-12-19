@@ -72,6 +72,8 @@ pub struct LocalBinding {
     pub liveness: Liveness,
     /// Whether calling this export could maybe observe `this` passed by the caller.
     pub maybe_uses_this: bool,
+    /// Whether the binding explicitly carries a `NO_SIDE_EFFECTS` annotation.
+    pub no_side_effects: bool,
 }
 
 #[derive(Clone, Hash, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
@@ -141,6 +143,66 @@ pub async fn is_export_missing(
     }
 
     Ok(Vc::cell(true))
+}
+
+/// Returns whether a statically resolved ESM export is backed by a binding annotated with
+/// `NO_SIDE_EFFECTS`. Imported bindings and statically expandable star exports are followed to the
+/// local binding that defines the contract.
+#[turbo_tasks::function]
+pub async fn is_export_no_side_effects(
+    module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
+    export_name: RcStr,
+) -> Result<Vc<bool>> {
+    let mut module = module;
+    let mut export_name = export_name;
+    let mut visited = FxHashSet::default();
+
+    loop {
+        if !visited.insert((module, export_name.clone())) {
+            return Ok(Vc::cell(false));
+        }
+
+        let exports = module.get_exports().await?;
+        let EcmascriptExports::EsmExports(exports) = &*exports else {
+            return Ok(Vc::cell(false));
+        };
+        let exports_vc = *exports;
+        let exports = exports_vc.await?;
+        let export = if let Some(export) = exports.exports.get(&export_name) {
+            export.clone()
+        } else {
+            let expanded = exports_vc
+                .expand_exports(ModuleExportUsageInfo::all())
+                .await?;
+            // A dynamic star exporter may provide the same name at runtime, so do not infer a
+            // binding-level contract from a different, statically known star exporter.
+            if !expanded.dynamic_exports.is_empty() {
+                return Ok(Vc::cell(false));
+            }
+            let Some(export) = expanded.exports.get(&export_name) else {
+                return Ok(Vc::cell(false));
+            };
+            export.clone()
+        };
+
+        match &export {
+            EsmExport::LocalBinding(binding) => {
+                return Ok(Vc::cell(binding.no_side_effects));
+            }
+            EsmExport::ImportedBinding(reference, imported_name, _) => {
+                let ReferencedAsset::Some(imported_module) =
+                    ReferencedAsset::from_resolve_result(reference.resolve_reference()).await?
+                else {
+                    return Ok(Vc::cell(false));
+                };
+                module = imported_module;
+                export_name = imported_name.clone();
+            }
+            EsmExport::ImportedNamespace(_) | EsmExport::Error => {
+                return Ok(Vc::cell(false));
+            }
+        }
+    }
 }
 
 #[turbo_tasks::function]

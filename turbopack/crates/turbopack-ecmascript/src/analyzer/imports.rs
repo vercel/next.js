@@ -36,6 +36,7 @@ use crate::{
         cjs_ast::{is_global, is_module_dot_exports},
         graph::EvalContext,
         is_unresolved, is_unresolved_id,
+        no_side_effects::{NoSideEffectsInfo, collect_no_side_effects},
     },
     magic_identifier::{MAGIC_IDENTIFIER_DEFAULT_EXPORT, MAGIC_IDENTIFIER_DEFAULT_EXPORT_ATOM},
     module_fragments::{PartId, find_turbopack_part_id_in_asserts},
@@ -684,6 +685,9 @@ pub(crate) struct ImportMap {
     /// Map from exported name to local binding id (includes the syntax context).
     pub(crate) exports_ids: FxHashMap<RcStr, (Id, Span)>,
 
+    /// SWC-compatible binding-level `NO_SIDE_EFFECTS` annotations.
+    no_side_effects: NoSideEffectsInfo,
+
     /// CommonJS imports: stores the "resolved" imports (eg. `const { a } = require("m")`)
     /// and the generic whole-module imports (eg. `const x = require("m")`).
     cjs_imports: CjsImports,
@@ -1028,6 +1032,8 @@ impl ImportMap {
                                     .imports
                                     .get_export_ident_maybe_uses_this(&id, liveness),
                                 liveness,
+                                no_side_effects: self.no_side_effects.contains(&id)
+                                    || (name == "default" && self.no_side_effects.default_export()),
                             })
                         }
                         Export::ImportedBinding(i, name, is_fake_esm) => {
@@ -1098,7 +1104,10 @@ impl ImportMap {
         m: &Program,
         comments: Option<&dyn Comments>,
     ) -> Self {
-        let mut data = ImportMap::default();
+        let mut data = ImportMap {
+            no_side_effects: collect_no_side_effects(m, comments),
+            ..Default::default()
+        };
         let mut analyzer = Analyzer {
             unresolved_mark,
             data: &mut data,
