@@ -31,25 +31,23 @@ describe('app dir - default error page UI', () => {
 
     // In production mode, verify the client error page UI elements
 
-    // Check that the SVG icon is present (32x32 size)
-    const svgIcon = await browser.elementByCss('svg')
-    expect(await svgIcon.getAttribute('width')).toBe('32')
-    expect(await svgIcon.getAttribute('height')).toBe('32')
+    expect(await browser.eval('document.title')).toBe(
+      'Application error: This page couldn\u2019t load'
+    )
+    expect(
+      await browser.elementByCss('meta[name="robots"]').getAttribute('content')
+    ).toBe('noindex')
 
     // Check the error title
-    const title = await browser.elementByCss('h1')
+    const title = await browser.elementByCss('main[role="alert"] h1')
     expect(await title.text()).toBe('This page couldn\u2019t load')
 
-    // Check the error message - client errors show "Reload to try again, or go back."
-    const message = await browser.elementByCss('p')
-    expect(await message.text()).toContain('Reload to try again, or go back')
-
-    // Check the "Reload" button exists
-    const buttons = await browser.elementsByCss('button')
-    expect(await buttons[0].innerText()).toBe('Reload')
-
-    // Check "Back" button exists for client errors
-    expect(await buttons[1].innerText()).toBe('Back')
+    expect(await browser.elementByCss('button[type="submit"]').text()).toBe(
+      'Reload page'
+    )
+    expect(await browser.elementByCss('button[type="button"]').text()).toBe(
+      'Go back'
+    )
   })
 
   it('should reload the page when Reload page button is clicked', async () => {
@@ -67,7 +65,7 @@ describe('app dir - default error page UI', () => {
     const urlBefore = await browser.url()
 
     // Click the Reload page button
-    await browser.elementByCss('button').click()
+    await browser.elementByCss('button[type="submit"]').click()
 
     // Wait for page to reload (should be back to the trigger-error page)
     await browser.waitForElementByCss('#trigger-error')
@@ -79,30 +77,6 @@ describe('app dir - default error page UI', () => {
     // Verify the page content is showing (not the error)
     const pageTitle = await browser.elementByCss('h1')
     expect(await pageTitle.text()).toBe('Trigger Error Page')
-  })
-
-  it('should have proper styling in the default error page', async () => {
-    const browser = await next.browser('/trigger-error')
-
-    // Trigger a client-side error
-    await browser.elementByCss('#trigger-error').click()
-
-    // Skip in dev mode
-    if (isNextDev) {
-      return
-    }
-
-    // Check that the title has neutral dark color (not red)
-    const title = await browser.elementByCss('h1')
-    const titleColor = await title.getComputedCss('color')
-    // In light mode: #171717 = rgb(23, 23, 23)
-    expect(titleColor).toContain('23')
-
-    // Check that the primary button has dark background
-    const button = await browser.elementByCss('button')
-    const buttonBg = await button.getComputedCss('background-color')
-    // Dark = rgb(23, 23, 23) (#171717)
-    expect(buttonBg).toContain('23')
   })
 
   it('should display server error page with Error reference', async () => {
@@ -129,28 +103,23 @@ describe('app dir - default error page UI', () => {
     // In production mode, verify the server error page
     const html = await browser.eval('document.documentElement.innerHTML')
 
-    // Server errors show "This page couldn\u2019t load"
-    expect(html).toContain('This page couldn\u2019t load')
+    const buttons = await browser.elementsByCss('button')
+    expect(buttons.length).toBe(1)
+    expect(await buttons[0].innerText()).toBe('Reload page')
 
-    // Server errors show "A server error occurred"
-    expect(html).toContain('A server error occurred')
-
-    // Server errors show "ERROR" with digest
-    expect(html).toMatch(/ERROR \w+/)
-  })
-
-  it('should have left-aligned text in error page', async () => {
-    const browser = await next.browser('/trigger-error')
-
-    await browser.elementByCss('#trigger-error').click()
-
-    if (isNextDev) {
-      return
-    }
-
-    // Check that the h1 has left text alignment
-    const title = await browser.elementByCss('h1')
-    const textAlign = await title.getComputedCss('text-align')
-    expect(textAlign).toBe('left')
+    expect(await browser.eval('document.title')).toBe(
+      '500: This page couldn\u2019t load'
+    )
+    expect(
+      await browser.elementByCss('meta[name="robots"]').getAttribute('content')
+    ).toBe('noindex')
+    const metaDigest = await browser
+      .elementByCss('meta[name="next-error-digest"]')
+      .getAttribute('content')
+    expect(metaDigest).toMatch(/^\w+$/)
+    expect(html).toContain(`ERROR ${metaDigest}`)
+    expect(await browser.elementByCss('main[role="alert"] h1').text()).toBe(
+      'This page couldn\u2019t load'
+    )
   })
 })

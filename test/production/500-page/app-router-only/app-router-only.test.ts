@@ -26,6 +26,8 @@ describe('500-page app-router-only', () => {
       expect(html).toContain('__next_error__')
       // Server errors show "This page couldn\u2019t load"
       expect(html).toContain('This page couldn\u2019t load')
+      expect(html).toContain('<main role="alert"')
+      expect(html).toContain('Reload page')
       // global-error is not used in app router 500.html
       expect(html).not.toContain('app-router-global-error')
     })
