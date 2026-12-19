@@ -59,6 +59,12 @@ describe('Edge runtime configurable guards', () => {
     }
 
     describe('Multiple functions with different configurations', () => {
+      beforeAll(async () => {
+        // `Ready in` precedes the initial middleware compilation. Let it finish
+        // and start watching for changes before replacing the middleware.
+        await next.render('/')
+      })
+
       async function patchMultipleFunctions() {
         await next.patchFile(
           'middleware.js',

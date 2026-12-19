@@ -334,7 +334,6 @@ export default defineConfig({
       NEXT_TEST_PREFER_OFFLINE: '1',
       BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA: '1',
       TEST_CONCURRENCY: '8',
-      TURBO_TASKS_AVAILABLE_PARALLELISM: '4',
       NEXT_TURBOPACK_IO_CONCURRENCY: '64',
     },
     baseRefs: ['canary', 'origin/canary'],

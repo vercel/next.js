@@ -95,11 +95,11 @@ describe('next/dynamic with assetPrefix', () => {
 
     expect(
       await browser
-        .elementByCss('body div:nth-child(3)')
+        .elementById('dynamic-scss-content')
         .getComputedCss('background-color')
     ).toContain('221, 221, 221')
 
-    expect(await browser.eval('document.documentElement.innerHTML')).toContain(
+    expect(await browser.elementByCss('#dynamic-scss-content h1').text()).toBe(
       'Where does it come from?'
     )
   })

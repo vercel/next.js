@@ -1089,6 +1089,10 @@ async function main() {
     })
 
   let defaultTiming = 1
+  /** @param {TestFile} test */
+  const getSeconds = (test) =>
+    resolveTiming(testTimings, timingsVariant, test.file)?.seconds
+
   if (typeof argv.timingsData === 'string') {
     // An explicit flat `{ [file]: seconds }` map (e.g. from Storm's
     // `--timings-file`). It describes the current run, so it becomes this
@@ -1103,9 +1107,6 @@ async function main() {
         ),
       },
     })
-    /** @param {TestFile} test */
-    const getSeconds = (test) =>
-      resolveTiming(testTimings, timingsVariant, test.file)?.seconds
     const knownTimings = tests
       .map(getSeconds)
       .filter((time) => time !== undefined && time > 0)
@@ -1167,11 +1168,42 @@ async function main() {
       )
 
       const curGroupIdx = groupPos - 1
-      tests = groups[curGroupIdx]
+      // Filtering can leave the assignment loop above with no tests to group.
+      tests = groups[curGroupIdx] ?? []
+
+      // Space out competing Go builds within a shard, keeping explicit Storm
+      // schedules intact. Like the Go cache warm-up, identify fixtures by a
+      // go.mod next to the test rather than by their directory names.
+      if (process.env.IS_TURBOPACK_TEST && !argv.timingsData) {
+        const goTests = []
+        const otherTests = []
+        for (const test of tests) {
+          const dir = path.dirname(path.resolve(__dirname, test.file))
+          if (fs.existsSync(path.join(dir, 'go.mod'))) {
+            goTests.push(test)
+          } else {
+            otherTests.push(test)
+          }
+        }
+        if (goTests.length > 1) {
+          // Fill the earliest slots with the longest builds. Keep discovery
+          // order for ties and leave the order of unrelated suites alone.
+          goTests.sort(
+            (a, b) =>
+              (getSeconds(b) ?? defaultTiming) -
+              (getSeconds(a) ?? defaultTiming)
+          )
+          const stride = tests.length / goTests.length
+          goTests.forEach((test, i) => {
+            otherTests.splice(Math.floor(i * stride), 0, test)
+          })
+          tests = otherTests
+        }
+      }
 
       console.log(
         'Current group previous accumulated times:',
-        Math.round(groupTimes[curGroupIdx]) + 's'
+        Math.round(groupTimes[curGroupIdx] ?? 0) + 's'
       )
     } else {
       if (options.requireTimings) {
@@ -1196,10 +1228,6 @@ async function main() {
         )
       }
     }
-  }
-
-  if (!tests) {
-    tests = []
   }
 
   if (tests.length === 0) {
@@ -1806,6 +1834,11 @@ ${ENDGROUP}`)
     }
   }
 
+  // Windows and Switchyard run both bundlers in one job. Only the failing
+  // invocation knows whether the canary alert should name webpack.
+  if (hadFailures && process.env.IS_WEBPACK_TEST && process.env.GITHUB_OUTPUT) {
+    core.setOutput('webpack_failed', true)
+  }
   return hadFailures
 }
 

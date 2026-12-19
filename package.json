@@ -73,6 +73,8 @@
     "validate-review-owners": "node ./scripts/review-context.mjs --check",
     "check-unused-turbo-tasks": "node scripts/check-unused-turbo-tasks.mjs",
     "generate-browser-variant-aliases": "node scripts/generate-browser-variant-aliases.mjs",
+    "check-browser-variant-aliases": "pnpm generate-browser-variant-aliases && git diff --exit-code",
+    "check-pr-stack-ci-gate": "pnpm --dir .github/actions/pr-stack-ci-gate install --frozen-lockfile --ignore-scripts && pnpm --dir .github/actions/pr-stack-ci-gate types && pnpm --dir .github/actions/pr-stack-ci-gate build && pnpm --dir .github/actions/pr-stack-ci-gate test && git diff --exit-code",
     "lint": "run-p test-types lint-typescript format-check lint-oxlint lint-mdx lint-ast-grep lint-language check-unused-turbo-tasks",
     "lint-fix": "pnpm format-fix && pnpm lint-oxlint --fix && pnpm lint-mdx --fix",
     "lint-language": "alex . --quiet",
@@ -105,7 +107,12 @@
     "with-rspack": "cross-env NEXT_RSPACK=1 NEXT_TEST_USE_RSPACK=1",
     "with-turbo": "cross-env IS_TURBOPACK_TEST=1",
     "with-webpack": "cross-env IS_WEBPACK_TEST=1",
-    "with-experimental": "cross-env __NEXT_CACHE_COMPONENTS=true"
+    "with-experimental": "cross-env __NEXT_CACHE_COMPONENTS=true",
+    "ci:test-unit:node20": "bash scripts/vercel-ci/run-test.sh unit 20",
+    "ci:test-unit:node22": "bash scripts/vercel-ci/run-test.sh unit 22",
+    "ci:test-unit:node24": "bash scripts/vercel-ci/run-test.sh unit 24",
+    "ci:test-next-config-ts-native-ts:node22": "bash scripts/vercel-ci/run-test.sh next-config-ts-native-ts 22",
+    "ci:test-next-config-ts-native-ts:node24": "bash scripts/vercel-ci/run-test.sh next-config-ts-native-ts 24"
   },
   "peerDependencies": {
     "@next/mcp": "workspace:*",

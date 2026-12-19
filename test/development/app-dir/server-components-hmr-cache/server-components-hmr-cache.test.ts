@@ -1,20 +1,24 @@
-import { nextTestSetup } from 'e2e-utils'
+import { nextTestSetup, type Playwright } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
 const isCacheComponentsEnabled = process.env.__NEXT_CACHE_COMPONENTS === 'true'
 
 describe('server-components-hmr-cache', () => {
   const { next } = nextTestSetup({ files: __dirname, patchFileDelay: 1000 })
-  const loggedAfterValueRegexp = /After: (\d\.\d+)/
   let cliOutputLength: number
 
-  const getLoggedAfterValue = () => {
+  const getLoggedAfterValue = async (browser: Playwright) => {
+    // A previous test's after() can finish after this page has started loading.
+    // Match the render shown in the browser, not the first log in the window.
+    const renderValue = await browser.elementById('value').text()
     const match = next.cliOutput
       .slice(cliOutputLength)
-      .match(loggedAfterValueRegexp)
+      .split('\n')
+      .find((line) => line.includes(`(render: ${renderValue})`))
+      ?.match(/After: (\d\.\d+)/)
 
     if (!match) {
-      throw new Error('No logs from after() found')
+      throw new Error(`No logs from after() for render ${renderValue}`)
     }
     return match[1]
   }
@@ -62,7 +66,7 @@ describe('server-components-hmr-cache', () => {
     describe('in after()', () => {
       it('should use cached fetch calls for fast refresh requests', async () => {
         const browser = await next.browser(`/${runtime}`)
-        const valueBeforePatch = await retry(() => getLoggedAfterValue())
+        const valueBeforePatch = await retry(() => getLoggedAfterValue(browser))
         cliOutputLength = next.cliOutput.length
 
         await next.patchFile(
@@ -75,7 +79,9 @@ describe('server-components-hmr-cache', () => {
               // TODO: remove custom duration in case we increase the default.
             }, 5000)
 
-            const valueAfterPatch = await retry(() => getLoggedAfterValue())
+            const valueAfterPatch = await retry(() =>
+              getLoggedAfterValue(browser)
+            )
             expect(valueBeforePatch).toEqual(valueAfterPatch)
           }
         )
@@ -83,13 +89,15 @@ describe('server-components-hmr-cache', () => {
 
       it('should not use cached fetch calls for intentional refresh requests', async () => {
         const browser = await next.browser(`/${runtime}`)
-        const valueBeforeRefresh = await retry(() => getLoggedAfterValue())
+        const valueBeforeRefresh = await retry(() =>
+          getLoggedAfterValue(browser)
+        )
         cliOutputLength = next.cliOutput.length
 
         await browser.elementByCss(`button`).click().waitForIdleNetwork()
 
         await retry(async () => {
-          const valueAfterRefresh = getLoggedAfterValue()
+          const valueAfterRefresh = await getLoggedAfterValue(browser)
           expect(valueBeforeRefresh).not.toEqual(valueAfterRefresh)
           // TODO: remove custom duration in case we increase the default.
         }, 5000)

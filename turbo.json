@@ -27,14 +27,146 @@
       "dependsOn": ["^type-inputs"]
     },
     "typescript": {
-      "dependsOn": ["^type-inputs"]
+      "dependsOn": ["^build", "^type-inputs"],
+      "tags": ["ci", "ci:cpus:4"]
     },
     "//#typescript": {
       "dependsOn": [
+        "next#build:code",
+        "@next/eslint-plugin-next#build",
+        "@next/mcp#build",
+        "@next/third-parties#build",
+        "eslint-config-next#build",
         "next#type-inputs",
         "@next/mcp#type-inputs",
         "@next/third-parties#type-inputs"
-      ]
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#types:test-lib": {
+      "dependsOn": ["next#build:code"],
+      "tags": ["ci", "ci:cpus:8"]
+    },
+    "//#check-compiler-fixtures": {
+      "inputs": ["crates/next-custom-transforms/tests/fixture/**"],
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#format-check": {
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#lint-oxlint": {
+      "passThroughEnv": ["NODE_OPTIONS"],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#lint-mdx": {
+      "inputs": ["**/*.mdx", "eslint.config.mjs", ".oxlintrc.jsonc"],
+      "passThroughEnv": ["NODE_OPTIONS"],
+      "tags": ["ci", "ci:cpus:8"]
+    },
+    "//#lint-language": {
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#lint-ast-grep": {
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#check-examples": {
+      "inputs": [
+        "examples/**",
+        "packages/create-next-app/templates/**",
+        "scripts/check-examples.sh"
+      ],
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#validate-externals-doc": {
+      "dependsOn": ["next#build:code"],
+      "inputs": [
+        "packages/next/src/lib/server-external-packages.jsonc",
+        "docs/01-app/03-api-reference/05-config/01-next-config-js/serverExternalPackages.mdx",
+        "docs/02-pages/04-api-reference/04-config/01-next-config-js/serverExternalPackages.mdx",
+        "scripts/validate-externals-doc.js"
+      ],
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#validate-review-owners": {
+      "cache": false,
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#check-browser-variant-aliases": {
+      "inputs": [
+        "packages/next/src/**",
+        "crates/next-core/src/browser_variant_modules.rs",
+        "scripts/generate-browser-variant-aliases.mjs"
+      ],
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#check-pr-stack-ci-gate": {
+      "inputs": [
+        ".github/actions/pr-stack-ci-gate/**",
+        ".github/workflows/build_and_test.yml",
+        ".github/workflows/pr_stack_optimizer.yml",
+        "package.json",
+        "turbo.json"
+      ],
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#check-precompiled": {
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-unit:node20": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/codemod#build",
+        "@next/mcp#build",
+        "@next/routing#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-unit:node22": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/codemod#build",
+        "@next/mcp#build",
+        "@next/routing#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-unit:node24": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/codemod#build",
+        "@next/mcp#build",
+        "@next/routing#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+    },
+    "//#ci:test-next-config-ts-native-ts:node22": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/mcp#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-next-config-ts-native-ts:node24": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/mcp#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
     }
   },
   "ui": "tui"

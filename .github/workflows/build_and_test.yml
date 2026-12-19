@@ -232,37 +232,6 @@ jobs:
           retention-days: 5
           if-no-files-found: error
 
-  lint:
-    name: lint
-    needs: ['build-next']
-    if: ${{ !inputs.webpack-only }}
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      # oxfmt requires Node.js ^20.19.0 or >=22.12.0.
-      nodeVersion: 20.19.x
-      needsPlaywright: 'no'
-      skipNativeBuild: 'yes'
-      skipNativeInstall: 'yes'
-      afterBuild: |
-        pnpm lint-no-typescript
-        pnpm check-examples
-        pnpm validate-externals-doc
-        pnpm validate-review-owners
-        # Regenerate the browser-variant lists and fail if they changed, i.e. a
-        # `*.browser.{ts,tsx}` sibling was added/removed without running
-        # `pnpm generate-browser-variant-aliases` and committing the result.
-        pnpm generate-browser-variant-aliases
-        pnpm --dir .github/actions/pr-stack-ci-gate install --frozen-lockfile --ignore-scripts
-        pnpm --dir .github/actions/pr-stack-ci-gate types
-        pnpm --dir .github/actions/pr-stack-ci-gate build
-        pnpm --dir .github/actions/pr-stack-ci-gate test
-        git diff --exit-code
-      stepName: 'lint'
-    secrets: inherit
-
   validate-docs-links:
     needs: ['optimize-ci']
     if: ${{ !inputs.webpack-only }}
@@ -315,21 +284,6 @@ jobs:
         run: pnpm exec jest --config='{"rootDir":"test/unit","transform":{}}' --runInBand --runTestsByPath test/unit/bundled-docs-markdown.test.js test/unit/bundled-docs-links.test.js
         env:
           NEXT_TEST_BUNDLED_DOCS_DIR: ${{ github.workspace }}/packages/next/dist/docs
-
-  check-types-precompiled:
-    name: types and precompiled
-    needs: ['changes', 'build-native', 'build-next']
-    if: ${{ !inputs.webpack-only }}
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      needsPlaywright: 'no'
-      afterBuild: pnpm types-and-precompiled
-      stepName: 'types-and-precompiled'
-    secrets: inherit
 
   test-cargo-unit:
     name: test cargo unit
@@ -443,21 +397,6 @@ jobs:
       stepName: 'rustdoc-check'
     secrets: inherit
 
-  ast-grep:
-    needs: ['changes', 'build-next']
-    if: ${{ !inputs.webpack-only }}
-    runs-on: ubuntu-latest
-    name: ast-grep lint
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - name: ast-grep lint step
-        uses: ast-grep/action@cf62e780f0c88301228978d593a7784427a097a6 # v1.5.0
-        with:
-          # Keep in sync with the next.js repo's root package.json
-          version: 0.42.0
-
   test-turbopack-dev:
     name: test turbopack dev
     needs:
@@ -484,6 +423,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/build_reusable.yml
     with:
+      limitGoBuildParallelism: true
       afterBuild: |
         export IS_TURBOPACK_TEST=1
         export TURBOPACK_DEV=1
@@ -529,6 +469,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/build_reusable.yml
     with:
+      limitGoBuildParallelism: true
       nodeVersion: 20.9.0
       afterBuild: |
         export IS_TURBOPACK_TEST=1
@@ -713,58 +654,6 @@ jobs:
       stepName: 'test-next-napi-bindings-wasi'
     secrets: inherit
 
-  test-unit:
-    name: test unit
-    needs: ['changes', 'build-next', 'build-native']
-    if: ${{ needs.changes.outputs.standard-tests == 'true' }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        node: [20, 22, 24] # TODO: use env var like [env.NODE_MAINTENANCE_VERSION, env.NODE_LTS_VERSION]
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      needsPlaywright: 'no'
-      nodeVersion: ${{ matrix.node }}
-      afterBuild: exec node run-tests.js --type unit
-      stepName: 'test-unit-${{ matrix.node }}'
-
-    secrets: inherit
-
-  # TODO: Remove this once we bump minimum Node.js version to v22
-  test-next-config-ts-native-ts:
-    name: test next-config-ts-native-ts
-    needs: ['changes', 'build-next', 'build-native']
-    if: ${{ needs.changes.outputs.standard-tests == 'true' }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        # Playwright hangs on Node 24.16+, we can remove this exact node version
-        # pin once we update to playwright 1.60.0 or newer.
-        # https://github.com/microsoft/playwright/issues/40724
-        node: [22, '24.15.0']
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      nodeVersion: ${{ matrix.node }}
-      afterBuild: |
-        set -euo pipefail
-        export __NEXT_NODE_NATIVE_TS_LOADER_ENABLED=true
-        export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
-        export NODE_OPTIONS=--experimental-transform-types
-        exec node scripts/run-native-ts-config-tests.mjs test/e2e/app-dir/next-config-ts-native-{ts,mts}/**/*.test.ts
-      stepName: 'test-next-config-ts-native-ts-${{ matrix.node }}'
-
-    secrets: inherit
-
   test-unit-windows:
     name: test unit windows
     needs: ['changes', 'build-native-windows', 'build-next']
@@ -803,6 +692,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/build_reusable.yml
     with:
+      limitGoBuildParallelism: true
       afterBuild: |
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
         node scripts/test-new-tests.mjs \
@@ -1143,6 +1033,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/build_reusable.yml
     with:
+      limitGoBuildParallelism: true
       afterBuild: |
         export __NEXT_CACHE_COMPONENTS=true
         export __NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION=true
@@ -1181,6 +1072,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/build_reusable.yml
     with:
+      limitGoBuildParallelism: true
       afterBuild: |
         export __NEXT_CACHE_COMPONENTS=true
         export __NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION=true
@@ -1196,6 +1088,8 @@ jobs:
           --type production
       testTimingsArtifact: 'test-timings'
       stepName: 'test-cache-components-prod-${{ matrix.group }}'
+      # This matrix builds the same native Go fixtures as Turbopack production.
+      goBuildCacheTestMode: start
     secrets: inherit
 
   # Reruns the routing gate, Switchyard's behavior suite and the route.go
@@ -1288,12 +1182,8 @@ jobs:
       - build-native
       - build-next
       - fetch-test-timings
-      - lint
       - validate-docs-links
       - validate-bundled-docs
-      - check-types-precompiled
-      - test-unit
-      - test-next-config-ts-native-ts
       - test-dev
       - test-prod
       - test-firefox-safari
