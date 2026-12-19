@@ -1,13 +1,12 @@
 import type {
   AttributeValue,
+  Context,
   SpanStatus,
   Span,
   SpanContext,
   SpanOptions,
-  SpanStatusCode,
 } from 'next/dist/compiled/@opentelemetry/api'
 import {
-  captureLocalSpanRecorder,
   isLocalSpanRecordingEnabled,
   isLocalSpanSinkActive,
   type SpanStoreAttributes,
@@ -17,18 +16,22 @@ import {
   type LocalSpanParent,
 } from './span-store'
 import {
-  applyRequestIdentity,
+  captureOpenTelemetrySpanRecorder,
   captureRequestSpanRecorder,
-  getCurrentRequestIdentity,
 } from './request-insights-span-recorder'
 import { setRegisteredLocalSpanRecorder } from './local-span-recorder-registry'
-import type { OpenTelemetryReadableSpan } from './request-insights-otel'
-import { normalizeSpanStoreAttributes } from './span-attributes'
-import { api } from './otel-api'
+import {
+  SPAN_STATUS_ERROR,
+  cleanSpanStoreAttributes,
+  getSpanStoreLinks,
+  normalizeSpanStoreAttributes,
+} from './span-attributes'
+import { api, getTracerInstance } from './otel-api'
 import { runSpanAsync, SpanRecording } from '../../../shared/lib/span-recording'
 import { getOrCreateGlobalAsyncLocalStorage } from '../../app-render/async-local-storage'
-import { getTimestamp, hrTimeToMilliseconds } from './utils'
+import { getTimestamp } from './utils'
 import { AppRenderSpan } from './constants'
+import { recordSpanError } from './tracer'
 import type { RequestInsightSpanCategory } from '../../../shared/lib/request-insights'
 export { isLocalSpanRecordingEnabled } from './span-store'
 
@@ -44,8 +47,6 @@ function epochNanoseconds(time?: Parameters<Span['end']>[0]): bigint {
 
 const TRACE_ID_HEX_LENGTH = 32
 const SPAN_ID_HEX_LENGTH = 16
-// The OTel status code is part of its public API.
-const SPAN_STATUS_ERROR: SpanStatusCode = 2
 
 type LocalSpanOptions = {
   name: string
@@ -58,6 +59,8 @@ type LocalSpanOptions = {
   spanId?: string
   parentSpanId?: string
   delegateSpan?: Span
+  /** Starts the delegate; `name` defaults to the local name, `context` to the active one. */
+  openTelemetry?: { name?: string; options: SpanOptions; context?: Context }
   publicParentSpan?: Span
   isolateOpenTelemetry?: boolean
 }
@@ -73,8 +76,16 @@ export function createLocalSpanId(excludedId?: string): string {
   return spanId
 }
 
-export function createLocalSpan(options: LocalSpanOptions): Span {
-  return new LocalRecordingSpan(options)
+export function createLocalSpan(options: LocalSpanOptions): LocalRecordingSpan {
+  let delegateSpan = options.delegateSpan
+  if (!delegateSpan && options.openTelemetry) {
+    delegateSpan = getTracerInstance().startSpan(
+      options.openTelemetry.name ?? options.name,
+      options.openTelemetry.options,
+      options.openTelemetry.context
+    )
+  }
+  return new LocalRecordingSpan({ ...options, delegateSpan })
 }
 
 export function getActiveLocalSpan(): Span | undefined {
@@ -156,70 +167,53 @@ export function withLocalSpan<T>(
   return getLocalSpanAsyncStorage().run({ span, publicContext, rootSpanId }, fn)
 }
 
+/**
+ * Runs `fn` with `span` as the active local span. A non-isolated span also
+ * makes its OpenTelemetry span active (or clears it), so nested Next.js spans
+ * export under it.
+ */
+export function runInLocalSpan<T>(span: Span, fn: () => T): T {
+  const { context, trace } = api
+  let publicContext = context.active()
+  if (!isOpenTelemetryIsolatedSpan(span)) {
+    const publicSpan = getOpenTelemetrySpan(span)
+    publicContext = publicSpan
+      ? trace.setSpan(publicContext, publicSpan)
+      : trace.deleteSpan(publicContext)
+  }
+  return context.with(publicContext, () =>
+    withLocalSpan(span, fn, trace.getSpanContext(publicContext))
+  )
+}
+
 type TraceLocalSpanOptions = Pick<
   LocalSpanOptions,
-  'name' | 'attributes' | 'links' | 'startTime'
+  'name' | 'attributes' | 'links' | 'startTime' | 'openTelemetry'
 > & { parentSpan?: Span | null }
 
-// Validation operations deliberately isolate local context from the app SDK.
+// Validation stays local unless it exports a delegate or inherits a public scope.
 export async function traceLocalSpan<T>(
   { parentSpan, ...options }: TraceLocalSpanOptions,
   fn: (span: Span) => T | Promise<T>
 ): Promise<T> {
   const parent = parentSpan === undefined ? getActiveLocalSpan() : parentSpan
-  const span = new LocalRecordingSpan({
+  const isolateOpenTelemetry =
+    !options.openTelemetry && (!parent || isOpenTelemetryIsolatedSpan(parent))
+  const span = createLocalSpan({
     ...options,
     parent,
-    isolateOpenTelemetry: true,
+    isolateOpenTelemetry,
+    publicParentSpan: isolateOpenTelemetry
+      ? undefined
+      : api.trace.getSpan(api.context.active()),
   })
-  return withLocalSpan(span, () =>
+  return runInLocalSpan(span, () =>
     runSpanAsync(
       () => fn(span),
       (error) => span.recordError(error),
       () => span.end()
     )
   )
-}
-
-export function captureOpenTelemetrySpanRecorder():
-  | ((span: OpenTelemetryReadableSpan) => void)
-  | undefined {
-  const identity = getCurrentRequestIdentity()
-  if (!identity.requestId) {
-    return undefined
-  }
-
-  const deliver = captureLocalSpanRecorder()
-  return (span) => {
-    const { traceId, spanId } = span.spanContext()
-    const isError = span.status.code === SPAN_STATUS_ERROR
-    const record: SpanStoreRecord = {
-      timestamp: getTimestamp(),
-      name: span.name,
-      category: 'opentelemetry',
-      startTime: hrTimeToMilliseconds(span.startTime),
-      durationMs: hrTimeToMilliseconds(span.duration),
-      status: isError ? 'error' : 'ok',
-      traceId,
-      spanId,
-      parentSpanId: span.parentSpanContext?.spanId ?? span.parentSpanId,
-      attributes: cleanSpanStoreAttributes(span.attributes),
-      events: span.events.length
-        ? span.events.map((event) => ({
-            name: event.name,
-            timestamp: hrTimeToMilliseconds(event.time),
-            attributes: cleanSpanStoreAttributes(event.attributes),
-          }))
-        : undefined,
-      links: getSpanStoreLinks(span.links),
-      error:
-        isError && span.status.message
-          ? { message: span.status.message }
-          : undefined,
-    }
-    applyRequestIdentity(record, identity)
-    deliver([record])
-  }
 }
 
 export type LocalSpanRecorder = {
@@ -233,6 +227,7 @@ export type LocalSpanRecorder = {
   isOpenTelemetryIsolatedSpan: typeof isOpenTelemetryIsolatedSpan
   isLocalSpanRecordingEnabled: typeof isLocalSpanRecordingEnabled
   isLocalSpanSinkActive: typeof isLocalSpanSinkActive
+  runInLocalSpan: typeof runInLocalSpan
   traceLocalSpan: typeof traceLocalSpan
   withLocalSpan: typeof withLocalSpan
 }
@@ -253,6 +248,7 @@ export function registerLocalSpanRecorder({
       ? isLocalSpanSinkActive
       : isLocalSpanRecordingEnabled,
     isLocalSpanSinkActive,
+    runInLocalSpan,
     traceLocalSpan,
     withLocalSpan,
   })
@@ -430,8 +426,9 @@ class LocalRecordingSpan implements Span {
 
   recordError(error: unknown): void {
     try {
-      this.recordException(error as Error)
-    } finally {
+      recordSpanError(this, error as Error)
+    } catch {
+      // Keep error status even if the details cannot be read.
       this.setStatus({ code: SPAN_STATUS_ERROR })
     }
   }
@@ -513,36 +510,6 @@ class LocalRecordingSpan implements Span {
         : undefined)
     )
   }
-}
-
-function getSpanStoreLinks(
-  links: SpanOptions['links'] | OpenTelemetryReadableSpan['links'] | undefined
-): SpanStoreLink[] | undefined {
-  const spanStoreLinks = links?.map((link) => ({
-    traceId: link.context.traceId,
-    spanId: link.context.spanId,
-    attributes: cleanSpanStoreAttributes(link.attributes),
-  }))
-
-  return spanStoreLinks?.length ? spanStoreLinks : undefined
-}
-
-function cleanSpanStoreAttributes(
-  attributes:
-    | Record<string, AttributeValue | undefined>
-    | SpanStoreAttributes
-    | undefined
-): SpanStoreAttributes {
-  const cleanedAttributes: SpanStoreAttributes = {}
-  if (attributes) {
-    for (const key of Object.keys(attributes)) {
-      const value = attributes[key]
-      if (value !== undefined) {
-        cleanedAttributes[key] = value
-      }
-    }
-  }
-  return cleanedAttributes
 }
 
 function getLocalSpanCategory(
