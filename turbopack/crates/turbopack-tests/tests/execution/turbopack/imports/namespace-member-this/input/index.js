@@ -120,6 +120,10 @@ it('keeps the receiver when `this` is read in a computed field key', () => {
   expect(ns.viaComputedFieldKey()).toBe('has-this')
 })
 
+it('keeps the receiver when a computed key uses direct eval', () => {
+  expect(ns.viaEvalInComputedKey()).toBe('has-this')
+})
+
 it('keeps the receiver for an opaque initializer with a later arrow assignment', () => {
   expect(ns.opaqueInit()).toBe('has-this')
 })

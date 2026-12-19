@@ -124,6 +124,16 @@ export function viaComputedFieldKey() {
   return seen
 }
 
+// A direct `eval` in a computed key also runs with the enclosing function's receiver.
+export function viaEvalInComputedKey() {
+  class Inner {
+    [eval('this === undefined ? "no-this" : "has-this"')]() {}
+  }
+  return Object.getOwnPropertyNames(Inner.prototype).find((name) =>
+    name.endsWith('-this')
+  )
+}
+
 // The initializer is a call the analysis cannot see through, so the assignment below,
 // which never runs, must not make the binding look `this`-free.
 function makeThisReader() {
