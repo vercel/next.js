@@ -26,7 +26,10 @@ import { ImageError } from './image-error'
 import { validatePngChunks } from './validate-png-chunks'
 import { getSharp, optimizeImage } from './sharp'
 import { nsioOptimizeImage } from './nsio'
-import { DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS } from '../../shared/lib/image-optimizer-constants'
+import {
+  DEFAULT_IMG_OPT_MAX_INPUT_PIXELS,
+  DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS,
+} from '../../shared/lib/image-optimizer-constants'
 
 export { ImageError }
 export { getMaxAge }
@@ -43,6 +46,13 @@ const BYPASS_TYPES = [SVG, ICO, ICNS, BMP, JXL, HEIC, TIFF]
 // https://github.com/pnggroup/libpng/blob/v1.6.58/libpng-manual.txt#L660
 // https://www.w3.org/Graphics/JPEG/itu-t81.pdf#page=40
 const MAX_PNG_DIMENSION = 65_535
+
+// libheif decodes the full AVIF raster before resizing (there is no
+// shrink-on-load), so an AVIF costs far more memory per source pixel than
+// other formats: a ~1 KB 8,192 x 8,192 AVIF peaks at ~1.3 GB RSS, where a
+// JPEG, PNG or WebP of the same size stays under 100 MB. Divide the pixel limit
+// for AVIF sources so a tiny file can't make a decode use gigabytes.
+const AVIF_INPUT_PIXEL_LIMIT_DIVISOR = 4
 
 export interface ImageUpstream {
   buffer: Buffer
@@ -79,7 +89,11 @@ export interface ImageOptimizerTransformOptions {
   concurrency?: number | null
   /** Enables or disables the libvips operation cache. */
   operationCache?: boolean | null
-  /** The maximum number of pixels in a source image. */
+  /**
+   * The maximum number of pixels in a source image. Defaults to 67,108,864
+   * (8,192 x 8,192). With sharp, AVIF sources are limited to a quarter of this,
+   * rounded up.
+   */
   maxInputPixels?: number
   /** Passed to sharp as `sequentialRead`. */
   sequentialRead?: boolean | null
@@ -212,6 +226,12 @@ export async function imageOptimizerTransform(
       width,
       timeoutInSeconds,
     }
+    const maxInputPixels =
+      opts.maxInputPixels ?? DEFAULT_IMG_OPT_MAX_INPUT_PIXELS
+    optimizeOpts.maxInputPixels =
+      upstreamType === AVIF && !opts.safeImageOptimization
+        ? Math.ceil(maxInputPixels / AVIF_INPUT_PIXEL_LIMIT_DIVISOR)
+        : maxInputPixels
     const optimizedBuffer = opts.safeImageOptimization
       ? await nsioOptimizeImage(optimizeOpts)
       : await optimizeImage(optimizeOpts)
