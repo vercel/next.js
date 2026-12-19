@@ -1,7 +1,8 @@
-// Copied beside the inventory outside the project. This must run without
-// Next.js or any other dependencies after the agent changes versions.
-import { readFileSync } from 'fs'
+// Copied with the replay helper outside the project so changing Next.js
+// versions cannot change the verifier midway through a migration.
+import { existsSync, readFileSync } from 'fs'
 import { join } from 'path'
+import { replayPagesRouter } from './replay-pages-router'
 import type { Rewrite } from '../load-custom-routes'
 import type { PagesRouterInventory } from './pages-router'
 
@@ -10,7 +11,7 @@ type Progress = Record<
   {
     outcome: string
     evidence: string
-    localeEvidence?: Record<string, string>
+    buildId?: string
     appRoute?: string
   }
 >
@@ -30,7 +31,11 @@ export function checkPagesRouter(
   const basePath: string = config.basePath ?? ''
   const locales: string[] = config.i18n?.locales ?? []
   const pages = new Set(Object.keys(read('server/pages-manifest.json')))
-  const app: Record<string, string> = read('app-path-routes-manifest.json')
+  const appFile = 'app-path-routes-manifest.json'
+  // A Pages-only baseline has no App manifest.
+  const app: Record<string, string> = existsSync(join(distDir, appFile))
+    ? read(appFile)
+    : {}
   const ui = new Set<string>()
   const handlers = new Set<string>()
   for (const [key, route] of Object.entries(app)) {
@@ -48,7 +53,6 @@ export function checkPagesRouter(
   const rewritten: string[] = []
   const localized: string[] = []
   const unverified: string[] = []
-  const unverifiedLocales: { route: string; locales: string[] }[] = []
 
   // Rewrite rules include basePath. The filesystem manifests do not.
   function publicPath(route: string) {
@@ -84,14 +88,6 @@ export function checkPagesRouter(
   for (const { route } of inventory.pages) {
     const record = progress[route]
     const outcome = record?.evidence?.trim() ? record.outcome : 'pending'
-    // A plain App page can match the original route while dropping every
-    // locale alias. Check the original locales even if i18n was removed.
-    const unchecked = inventory.i18n?.locales.filter((locale) => {
-      const evidence = record?.localeEvidence?.[locale]
-      return typeof evidence !== 'string' || !evidence.trim()
-    })
-    if (unchecked?.length) unverifiedLocales.push({ route, locales: unchecked })
-
     // Automatic static optimization replaces a Pages entry with one key per locale.
     const localizedPages =
       locales.length > 0 &&
@@ -134,7 +130,6 @@ export function checkPagesRouter(
   return {
     cacheComponents,
     basePathChanged: basePath !== inventory.basePath,
-    unverifiedLocales,
     missingApp,
     rewritten,
     localized,
@@ -148,24 +143,56 @@ export function checkPagesRouter(
   }
 }
 
-if (require.main === module) {
-  try {
-    const inventory: PagesRouterInventory = JSON.parse(
-      readFileSync(join(__dirname, 'routes.json'), 'utf8')
+async function main() {
+  const inventory: PagesRouterInventory = JSON.parse(
+    readFileSync(join(__dirname, 'routes.json'), 'utf8')
+  )
+  const progress: Progress = JSON.parse(
+    readFileSync(join(__dirname, 'progress.json'), 'utf8')
+  )
+  const [mode, port, distDir = inventory.distDir] = process.argv.slice(2)
+  if (
+    (mode !== '--baseline' && mode !== '--verify') ||
+    !port ||
+    process.argv.length > 5
+  ) {
+    throw new Error(
+      'Run check-pages-router.cjs --baseline PORT [distDir] before migrating, then --verify PORT [distDir] on the new build. Manifest checks alone cannot verify a migration.'
     )
-    const progress: Progress = JSON.parse(
-      readFileSync(join(__dirname, 'progress.json'), 'utf8')
+  }
+  const result = checkPagesRouter(inventory, progress, distDir)
+  const baseline = mode === '--baseline'
+  if (
+    baseline &&
+    (result.basePathChanged ||
+      result.retained.length !== inventory.pages.length ||
+      result.missingApi.length ||
+      result.missingApp.length ||
+      result.cacheComponents !== inventory.cacheComponents)
+  ) {
+    throw new Error(
+      'Capture the baseline from the original production build, before moving routes or changing Cache Components.'
     )
-    const result = checkPagesRouter(
-      inventory,
-      progress,
-      process.argv[2] ?? inventory.distDir
+  }
+  const replay = await replayPagesRouter(inventory, distDir, port, baseline)
+  const stale = baseline
+    ? []
+    : inventory.pages
+        .filter(({ route }) => progress[route]?.buildId !== replay.buildId)
+        .map(({ route }) => route)
+  console.log(
+    JSON.stringify(
+      { mode, ...(!baseline && { ...result, stale }), ...replay },
+      null,
+      2
     )
-    console.log(JSON.stringify(result, null, 2))
-    if (
+  )
+  if (
+    !baseline &&
+    (stale.length ||
+      replay.changes.length ||
       !result.cacheComponents ||
       result.basePathChanged ||
-      result.unverifiedLocales.length ||
       result.missing.length ||
       result.missingApi.length ||
       result.missingApp.length ||
@@ -173,15 +200,17 @@ if (require.main === module) {
       result.unverified.length ||
       (!result.moved.length &&
         !result.rewritten.length &&
-        !result.localized.length)
-    ) {
-      process.exitCode = 1
-    }
-  } catch (error) {
+        !result.localized.length))
+  )
+    process.exitCode = 1
+}
+
+if (require.main === module) {
+  main().catch((error: unknown) => {
     console.error(
-      'Could not check the migration. Check the original inventory, progress file and production build directory.',
+      'Could not check the migration.',
       error instanceof Error ? error.message : error
     )
     process.exitCode = 1
-  }
+  })
 }

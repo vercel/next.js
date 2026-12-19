@@ -2085,83 +2085,109 @@ describe('agentic upgrade prompts', () => {
     expect(prompt).toContain('https://registry.npmjs.org/next/latest')
   })
 
-  it('hands off a portable Pages migration before Cache Components, even at the target version', async () => {
-    const pagesRouter = {
-      pages: [{ route: '/recital', file: 'pages/recital.tsx' }],
-      appPages: [],
-      appHandlers: [],
-      basePath: '/music',
-      api: [],
-      special: [],
-      cacheComponents: false,
-      distDir: '.next',
-      i18n: {
-        defaultLocale: 'en',
-        locales: ['en', 'it'],
-        domainRouting: false,
-        localeDetection: true,
-      },
-    }
-    jest.mocked(prepareUpgrade).mockResolvedValue({
-      status: 'ready',
-      installedVersion: '16.5.0',
-      targetVersion: '16.5.0',
-      references: [],
-      pagesRouter,
-      futureDefaults: [
-        {
-          name: 'Cache Components',
-          availableSince: '16.3.0',
-          isAdopted: () => false,
-          isApplicable: () => true,
-          adoptionDoc: [
-            'docs/app/guides/migrating-to-cache-components.md',
-            'skills/next-cache-components-adoption/SKILL.md',
-          ],
-          optimizationDoc: ['skills/next-cache-components-optimizer/SKILL.md'],
+  it.each([false, true])(
+    'hands off a portable Pages migration even at the target version (cacheComponents: %s)',
+    async (cacheComponents) => {
+      jest
+        .mocked(loadConfig)
+        .mockResolvedValue({ default: { cacheComponents } } as never)
+      const pagesRouter = {
+        pages: [
+          { route: '/recital', file: 'pages/recital.tsx' },
+          { route: '/show/[id]', file: 'pages/show/[id].tsx' },
+        ],
+        appPages: [],
+        appHandlers: [],
+        basePath: '/music',
+        api: [],
+        special: [],
+        cacheComponents,
+        distDir: '.next',
+        i18n: {
+          defaultLocale: 'en',
+          locales: ['en', 'it'],
+          domainRouting: false,
+          localeDetection: true,
         },
-      ],
-    })
-    // A failed remote skill download must not remove the local workflow.
-    crossSpawn.mockImplementation(() => {
-      throw new Error('offline')
-    })
-    await spawnNextUpgrade(
-      '/workspace/app',
-      { revision: 'latest', verbose: false, agent: 'experimental-future' },
-      null
-    )
-    expectBundledDocsSnapshot()
-    expect(normalizedCopiedSources()).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining('/lib/upgrade/pages-router.md'),
-        expect.stringContaining('/lib/upgrade/check-pages-router.js'),
-      ])
-    )
-    const files = Object.fromEntries(
-      normalizedFileWriteCalls().map(([file, data]) => [
-        String(file),
-        String(data),
-      ])
-    )
-    expect(
-      JSON.parse(files['/tmp/next-upgrade-test/upgrade/routes.json'])
-    ).toEqual(pagesRouter)
-    expect(
-      JSON.parse(files['/tmp/next-upgrade-test/upgrade/progress.json'])
-    ).toEqual({
-      '/recital': {
-        outcome: 'pending',
-        evidence: '',
-        localeEvidence: { en: '', it: '' },
-      },
-    })
-    const prompt = normalizedBootstrapCalls().flat().join(' ')
-    expect(prompt).toMatch(
-      /pages-router\.md[\s\S]*check-pages-router\.cjs[\s\S]*migrating-to-cache-components\.md/
-    )
-    expect(prompt).not.toContain('/recital')
-  })
+      }
+      jest.mocked(prepareUpgrade).mockResolvedValue({
+        status: 'ready',
+        installedVersion: '16.5.0',
+        targetVersion: '16.5.0',
+        references: [],
+        pagesRouter,
+        futureDefaults: [
+          {
+            name: 'Cache Components',
+            availableSince: '16.3.0',
+            isAdopted: () => false,
+            isApplicable: () => true,
+            adoptionDoc: [
+              'docs/app/guides/migrating-to-cache-components.md',
+              'skills/next-cache-components-adoption/SKILL.md',
+            ],
+            optimizationDoc: [
+              'skills/next-cache-components-optimizer/SKILL.md',
+            ],
+          },
+        ],
+      })
+      // A failed remote skill download must not remove the local workflow.
+      crossSpawn.mockImplementation(() => {
+        throw new Error('offline')
+      })
+      await spawnNextUpgrade(
+        '/workspace/app',
+        { revision: 'latest', verbose: false, agent: 'experimental-future' },
+        null
+      )
+      expectBundledDocsSnapshot()
+      expect(normalizedCopiedSources()).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining('/lib/upgrade/pages-router.md'),
+          expect.stringContaining('/lib/upgrade/check-pages-router.js'),
+          expect.stringContaining('/lib/upgrade/replay-pages-router.js'),
+        ])
+      )
+      const files = Object.fromEntries(
+        normalizedFileWriteCalls().map(([file, data]) => [
+          String(file),
+          String(data),
+        ])
+      )
+      expect(
+        JSON.parse(files['/tmp/next-upgrade-test/upgrade/routes.json'])
+      ).toEqual(pagesRouter)
+      expect(
+        JSON.parse(files['/tmp/next-upgrade-test/upgrade/requests.json'])
+      ).toEqual({
+        paths: { '/recital': ['/recital'], '/show/[id]': [] },
+        browser: [],
+      })
+      expect(
+        JSON.parse(files['/tmp/next-upgrade-test/upgrade/progress.json'])
+      ).toEqual({
+        '/show/[id]': { outcome: 'pending', evidence: '', buildId: '' },
+        '/recital': {
+          outcome: 'pending',
+          evidence: '',
+          buildId: '',
+        },
+      })
+      const prompt = normalizedBootstrapCalls().flat().join(' ')
+      expect(prompt).toMatch(
+        /pages-router\.md[\s\S]*check-pages-router\.cjs[\s\S]*migrating-to-cache-components\.md/
+      )
+      expect(prompt).toContain(
+        cacheComponents
+          ? 'Cache Components is already enabled'
+          : 'Cache Components is not enabled'
+      )
+      expect(prompt).toContain('--baseline PORT')
+      expect(prompt).toContain('--verify PORT')
+      expect(prompt).not.toContain('/recital')
+    }
+  )
 
   it('adds the Future Defaults guide after a same-major update', async () => {
     jest.mocked(prepareUpgrade).mockResolvedValue({
@@ -2238,6 +2264,7 @@ describe('agentic upgrade prompts', () => {
      Set \`experimental.agentUpgrade\` to "experimental-future" in the app's Next.js config as part of this upgrade. Preserve unrelated configuration. If the target Next.js version does not support this option, skip the setting and report why.
 
      After completing and verifying the version update, read and follow "/tmp/next-upgrade-test/upgrade/future-defaults.md".
+     Cache Components is not enabled. Using the App Router does not enable it.
      Adopt these Future Defaults in order:
      - Cache Components
        - Read and follow "/tmp/next-upgrade-test/docs/app/guides/migrating-to-cache-components.md".
@@ -2342,6 +2369,7 @@ describe('agentic upgrade prompts', () => {
 
      Set \`experimental.agentUpgrade\` to "experimental-future" in the app's Next.js config as part of this upgrade. Preserve unrelated configuration. If the target Next.js version does not support this option, skip the setting and report why.
 
+     Cache Components is not enabled. Using the App Router does not enable it.
      Adopt these Future Defaults in order:
      - Cache Components
        - Read and follow "/tmp/next-upgrade-test/docs/app/guides/migrating-to-cache-components.md".

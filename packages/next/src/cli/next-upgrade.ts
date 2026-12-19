@@ -560,14 +560,21 @@ export async function spawnNextUpgrade(
         await cp(join(bundledGuides, `${guideName}.md`), guidePath)
 
         if (result.pagesRouter) {
-          const { pages, i18n } = result.pagesRouter
-          const localeEvidence = i18n
-            ? Object.fromEntries(i18n.locales.map((locale) => [locale, '']))
-            : undefined
+          const { pages } = result.pagesRouter
+          const paths = Object.fromEntries(
+            pages.map(({ route }) => [
+              route,
+              route.includes('[') ? [] : [route],
+            ])
+          )
+          await writeFile(
+            join(guideDirectory, 'requests.json'),
+            JSON.stringify({ paths, browser: [] }, null, 2)
+          )
           const progress = Object.fromEntries(
             pages.map(({ route }) => [
               route,
-              { outcome: 'pending', evidence: '', localeEvidence },
+              { outcome: 'pending', evidence: '', buildId: '' },
             ])
           )
           await writeFile(
@@ -575,6 +582,10 @@ export async function spawnNextUpgrade(
             JSON.stringify(progress, null, 2)
           )
           await cp(join(bundledGuides, 'pages-router.md'), pagesGuidePath)
+          await cp(
+            join(bundledGuides, 'replay-pages-router.js'),
+            join(guideDirectory, 'replay-pages-router.js')
+          )
           await cp(
             join(bundledGuides, 'check-pages-router.js'),
             join(guideDirectory, 'check-pages-router.cjs')
@@ -701,7 +712,14 @@ export async function spawnNextUpgrade(
             ? `a newer ${releaseKind} Next.js release is available`
             : `the Future policy applies the latest ${releaseKind} release${preparedFutureDefaults.length > 0 ? ' and adopts its Future Defaults' : ''}`
       const pagesPrompt = result.pagesRouter
-        ? `Before running the Cache Components skill, follow ${JSON.stringify(pagesGuidePath)} to migrate Pages Router UI to the App Router with Cache Components (routes to review: ${result.pagesRouter.pages.length}). Unless the user already requested migration, confirm scope before moving routes. Use routes.json, progress.json and check-pages-router.cjs beside the guide. Do not report success for partial or unverified work.\n`
+        ? `Before running the Cache Components skill, follow ${JSON.stringify(pagesGuidePath)} to migrate Pages Router UI to the App Router with Cache Components (routes to review: ${result.pagesRouter.pages.length}). Unless the user already requested migration, confirm scope first. Review requests.json and run check-pages-router.cjs --baseline PORT on the original local production build before moving routes. Run --verify PORT on the rebuilt app. Keep routes.json and baseline.json unchanged and record results in progress.json. Do not report success for partial or unverified work.\n`
+        : ''
+      const cacheStatus = preparedFutureDefaults.some(
+        (entry) => entry.name === 'Cache Components'
+      )
+        ? productionConfig?.cacheComponents === true
+          ? 'Cache Components is already enabled. Keep it enabled while migrating the remaining Pages UI.\n'
+          : 'Cache Components is not enabled. Using the App Router does not enable it.\n'
         : ''
       const futureDefaultsList = preparedFutureDefaults
         .map(
@@ -711,7 +729,7 @@ export async function spawnNextUpgrade(
         .join('\n')
       const futureDefaultsPrompt =
         upgradeType === 'experimental-future'
-          ? `${needsVersionUpdate ? `After completing and verifying the version update, read and follow ${JSON.stringify(futureGuidePath)}.\n` : ''}${futureDefaultsList ? `Adopt these Future Defaults in order:\n${pagesPrompt}${futureDefaultsList}\nComplete each adoption. Temporary opt-outs and TODO markers are intermediate work only; do not stop until they are removed and the adoption is fully verified.` : 'No Future Defaults are pending adoption.'}`
+          ? `${needsVersionUpdate ? `After completing and verifying the version update, read and follow ${JSON.stringify(futureGuidePath)}.\n` : ''}${futureDefaultsList ? `${cacheStatus}Adopt these Future Defaults in order:\n${pagesPrompt}${futureDefaultsList}\nComplete each adoption. Temporary opt-outs and TODO markers are intermediate work only; do not stop until they are removed and the adoption is fully verified.` : 'No Future Defaults are pending adoption.'}`
           : ''
 
       // Pass resolved inputs directly; the agent owns repairs and verification.

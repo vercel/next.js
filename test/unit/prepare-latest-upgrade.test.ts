@@ -1101,7 +1101,6 @@ describe('prepare latest upgrade', () => {
     expect(checkPagesRouter(result.pagesRouter, progress, distDir)).toEqual({
       cacheComponents: true,
       basePathChanged: false,
-      unverifiedLocales: [],
       moved: ['/'],
       rewritten: [],
       localized: [],
@@ -1262,15 +1261,10 @@ describe('prepare latest upgrade', () => {
             outcome: 'localized',
             appRoute: '/[lang]',
             evidence: 'checked the default landing page',
-            localeEvidence: { es: '/es matched', fr: '/fr matched' },
           },
           '/chords': {
             outcome: 'retained',
             evidence: 'outside scope',
-            localeEvidence: {
-              es: '/es/chords matched',
-              fr: '/fr/chords matched',
-            },
           },
         },
         dir
@@ -1280,30 +1274,7 @@ describe('prepare latest upgrade', () => {
       missing: [],
       unverified: [],
       missingApp: ['/library'],
-      unverifiedLocales: [],
     })
-    // A direct App page can serve / even though every locale prefix now 404s.
-    await writeFile(
-      join(dir, 'app-path-routes-manifest.json'),
-      JSON.stringify({ '/page': '/' })
-    )
-    await writeFile(
-      join(dir, 'required-server-files.json'),
-      JSON.stringify({ config: { cacheComponents: true } })
-    )
-    const direct = { ...inventory, pages: inventory.pages.slice(0, 1) }
-    const home = { outcome: 'migrated', evidence: 'GET / returned 200' }
-    expect(checkPagesRouter(direct, { '/': home }, dir)).toMatchObject({
-      moved: ['/'],
-      unverifiedLocales: [{ route: '/', locales: ['es', 'fr'] }],
-    })
-    expect(
-      checkPagesRouter(
-        direct,
-        { '/': { ...home, localeEvidence: { es: '/es matched', fr: '  ' } } },
-        dir
-      ).unverifiedLocales
-    ).toEqual([{ route: '/', locales: ['fr'] }])
   })
 
   it('keeps version upgrades but excludes adoption for an API-only Pages directory', async () => {

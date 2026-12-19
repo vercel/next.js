@@ -44,6 +44,39 @@ is verified, not after the first checkpoint.
   response logic. Use Route Handlers for endpoints, not a component returning
   markup. Don't silently turn a hard status into streamed UI or a client redirect.
 
+### Capture the original local responses
+
+Before moving any route, run the production server on `127.0.0.1` with
+isolated local data. Review `requests.json` beside this guide. Only test safe,
+read-only pages. Stop if a GET, rewrite or application code could contact a
+live service or change data. Never include sensitive parameters or credentials.
+
+- `paths` lists paths **without** the base path or locale. Static routes are
+  prefilled. For each dynamic route, replace the empty array with concrete,
+  URL-encoded paths served by that route. Include a working sample and relevant
+  missing paths or query variants. Do not substitute the route pattern itself.
+- If the app has `@playwright/test` and Chromium installed, add representative
+  `browser` entries. Pick a stable, visible CSS target with meaningful text
+  on each screen, including translated URLs. Browser paths include the locale
+  but not the base path. Each case runs with and without JavaScript. If browser
+  checks are unavailable, record the gap; an empty list is not browser coverage.
+
+```json
+{
+  "paths": {
+    "/": ["/"],
+    "/notes/[id]": ["/notes/42", "/notes/42?tag=a&tag=b"]
+  },
+  "browser": [{ "path": "/notes/42", "selector": "main h1" }]
+}
+```
+
+From the app directory run `node <path-to-check-pages-router.cjs> --baseline PORT`
+with that local port. The checker compares the server's build manifest with
+local output. It saves `baseline.json` once, outside the app. Keep it and the
+request plan unchanged. If the baseline is wrong, start a new handoff from the
+original app. Do not recapture it from the migrated build.
+
 ## 2. Migrate a vertical slice, then repeat
 
 Start with the smallest representative group. Isolate styles across roots when
@@ -75,9 +108,11 @@ and optional catch-all segment names. Do not register the same URL twice.
 
 ## 3. Keep the rendering policy, not only the result
 
-Set top-level `cacheComponents: true` in the effective server config. Don't disable
-it to fix errors. Preserve explicit `partialPrefetching` choices; make an unset
-choice explicit for supported targets and verify the link behavior. In a hybrid
+Check the effective server config. Only a top-level `cacheComponents: true`
+means Cache Components is enabled. Never infer it from the App Router or an
+adoption prompt. Enable the flag and keep it on while fixing errors. Preserve
+explicit `partialPrefetching` choices; make an unset choice explicit for
+supported targets and verify the link behavior. In a hybrid
 app address incompatible `dynamic`, `dynamicParams`, `revalidate`, `fetchCache`
 and `runtime` exports across **all** App segments and handlers. Do not silently
 switch a static export or an Edge dependency to a different deployment model.
@@ -144,21 +179,19 @@ concrete checks in `evidence`. Use `blocked` for unresolved behavior, not
 `retained`. Leave untested rows pending. Invalidate affected evidence after
 shared code changes.
 
-If `localeEvidence` is present, fill each original locale's entry with the
-URLs, statuses and content checks that matched the baseline. Include the
-unprefixed default and its explicit alias, even when the App page keeps the
-original path. A working `/` does not prove `/fr` works. Check retained routes
-too. For large sets, generate this evidence from the replay results. Leave a
-failed or untested entry blank and report the gap. The checker lists missing
-entries in `unverifiedLocales`. It cannot verify the observations themselves.
+After each group, rebuild and restart the local production server. Record
+`buildId` from the current output's `BUILD_ID` for each route you rechecked.
+Do not carry results forward from an earlier build. From the app directory run
+`node <path-to-check-pages-router.cjs> --verify PORT`. Both commands accept an
+optional build directory after the port if `distDir` changed.
 
-After each group, run the full production build for the selected app. From the
-app directory run `node <absolute-path-to-check-pages-router.cjs>` using the
-file beside this guide. Pass a new build directory as the first argument only
-if `distDir` changed. The checker compares build manifests with the original
-inventory; it does not test behavior. It exits nonzero for incomplete coverage,
-a changed `basePath`, missing routes, conflicts, missing evidence, no moved UI
-or a disabled flag.
+The checker makes fresh GETs for each path and its slash variants twice,
+without following redirects. It compares status, redirect destination,
+Cache-Control, content type, language and direction. For i18n it also checks
+explicit prefixes, language negotiation, conflicting `NEXT_LOCALE` preferences
+and an unknown prefix. Browser cases compare visible text, final path, page
+errors and color-scheme metadata. Review every difference. A passing check
+covers only these observations, not all of the app's behavior.
 
 - Record each original route as migrated, deliberately retained, or blocked,
   with evidence and remaining work. Resolve every missing path, collision or
@@ -168,7 +201,8 @@ or a disabled flag.
   static App paths with matching sources can be recognized automatically. A
   rule with `has` or `missing` can serve one request but leave another at a 404.
 - Replay the baseline against the new server, including direct loads, browser
-  transitions, content updates, HTTP-only responses and retained routes. Check
+  transitions, content updates, HTTP-only responses and retained routes. Compare
+  light and dark screenshots and test controls after hydration. Check
   meaningful HTML outside scripts and hidden elements, hydration, network work
   and initial client JS. If the original delivered content without JavaScript,
   load it with JavaScript disabled too. A streamed response may contain the
