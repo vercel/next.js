@@ -64,6 +64,18 @@ const BLUR_QUALITY = 70 // should match `next-image-loader`
 // https://www.w3.org/Graphics/JPEG/itu-t81.pdf#page=40
 const MAX_PNG_DIMENSION = 65_535
 
+// The default for `experimental.imgOptMaxInputPixels`: 8,192 x 8,192 (2^26).
+// This matches the limit Vercel's image optimization uses, and is a quarter of
+// sharp's own default (0x3FFF x 0x3FFF).
+export const DEFAULT_IMG_OPT_MAX_INPUT_PIXELS = 67_108_864
+
+// libheif decodes the full AVIF raster before resizing (there is no
+// shrink-on-load), so an AVIF costs far more memory per source pixel than
+// other formats: a ~1 KB 8,192 x 8,192 AVIF peaks at ~1.3 GB RSS, where a
+// JPEG, PNG or WebP of the same size stays under 100 MB. Divide the pixel limit
+// for AVIF sources so a tiny file can't make a decode use gigabytes.
+const AVIF_INPUT_PIXEL_LIMIT_DIVISOR = 4
+
 // sharp 0.35 requires Node 20.9, so Node 18 resolves 0.34 instead. Only 0.35
 // exposes the module as a `default` export, so pick whichever this build has.
 type SharpModule = typeof import('sharp') extends { default: infer D }
@@ -1196,13 +1208,19 @@ export async function imageOptimizer(
         throw new ImageError(400, `Invalid PNG height: ${pngHeight} pixels`)
       }
     }
+    const maxInputPixels =
+      nextConfig.experimental.imgOptMaxInputPixels ??
+      DEFAULT_IMG_OPT_MAX_INPUT_PIXELS
     let optimizedBuffer = await optimizeImage({
       buffer: upstreamBuffer,
       contentType,
       quality,
       width,
       concurrency: nextConfig.experimental.imgOptConcurrency,
-      limitInputPixels: nextConfig.experimental.imgOptMaxInputPixels,
+      limitInputPixels:
+        upstreamType === AVIF
+          ? Math.ceil(maxInputPixels / AVIF_INPUT_PIXEL_LIMIT_DIVISOR)
+          : maxInputPixels,
       sequentialRead: nextConfig.experimental.imgOptSequentialRead,
       timeoutInSeconds: nextConfig.experimental.imgOptTimeoutInSeconds,
     })
