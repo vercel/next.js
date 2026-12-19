@@ -31,6 +31,7 @@ ENV_ARGS=(
   --env VERCEL_CI_NEED_NEXTEST
   --env VERCEL_CI_NEED_MIRI
   --env VERCEL_CI_NEED_PYTHON
+  --env VERCEL_CI_NEED_CHROMIUM
   --env TURBOPACK_BENCH_COUNTS
   --env TURBOPACK_BENCH_PROGRESS
   --env MIRIFLAGS
@@ -45,8 +46,13 @@ while IFS='=' read -r name _; do
   esac
 done < <(env)
 
+DOCKER_RUN_ARGS=(--rm --init --user root)
+if [ "${VERCEL_CI_NEED_CHROMIUM:-}" = "1" ]; then
+  DOCKER_RUN_ARGS+=(--ipc=host)
+fi
+
 exec "$DOCKER_BIN" "${DOCKER_SUBCMD[@]}" \
-  --rm --init --user root \
+  "${DOCKER_RUN_ARGS[@]}" \
   --volume "$REPO_ROOT:$REPO_ROOT" \
   --workdir "$REPO_ROOT" \
   "${ENV_ARGS[@]}" \
@@ -79,9 +85,20 @@ exec "$DOCKER_BIN" "${DOCKER_SUBCMD[@]}" \
         APT_PKGS+=(python3-setuptools)
       fi
     fi
+    if [ "${VERCEL_CI_NEED_CHROMIUM:-}" = "1" ]; then
+      if ! command -v chromium >/dev/null 2>&1 && ! command -v google-chrome >/dev/null 2>&1; then
+        APT_PKGS+=(chromium)
+      fi
+    fi
     if [ ${#APT_PKGS[@]} -gt 0 ]; then
       apt-get update -qq
       DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${APT_PKGS[@]}" >/dev/null
+    fi
+    if [ "${VERCEL_CI_NEED_CHROMIUM:-}" = "1" ] && [ -z "${CHROME:-}" ]; then
+      CHROME_BIN="$(command -v chromium || command -v google-chrome || true)"
+      if [ -n "$CHROME_BIN" ]; then
+        export CHROME="$CHROME_BIN"
+      fi
     fi
 
     NODE_REQ="${VERCEL_CI_NODE_VERSION:-24}"

@@ -102,6 +102,7 @@ case "$JOB" in
     ;;
   test-bench:turbopack-cli)
     export VERCEL_CI_NODE_VERSION=20
+    export VERCEL_CI_NEED_CHROMIUM=1
     export TURBOPACK_BENCH_COUNTS=100
     export TURBOPACK_BENCH_PROGRESS=1
     exec bash scripts/vercel-ci/run-rust.sh bash -euo pipefail -c '
