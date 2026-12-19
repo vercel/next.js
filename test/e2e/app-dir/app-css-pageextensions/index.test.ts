@@ -6,7 +6,7 @@ describe('app dir - css with pageextensions', () => {
     skipDeployment: true,
     dependencies: {
       '@picocss/pico': '1.5.7',
-      sass: '^1',
+      sass: '1.109.0',
     },
   })
 

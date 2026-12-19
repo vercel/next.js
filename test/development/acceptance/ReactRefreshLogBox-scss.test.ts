@@ -10,7 +10,7 @@ describe.skip('ReactRefreshLogBox scss', () => {
     files: new FileRef(path.join(__dirname, 'fixtures', 'default-template')),
     skipStart: true,
     dependencies: {
-      sass: '^1',
+      sass: '1.109.0',
     },
   })
 

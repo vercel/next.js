@@ -6,7 +6,7 @@ describe('not-found app dir css', () => {
     files: __dirname,
     skipDeployment: true,
     dependencies: {
-      sass: '^1',
+      sass: '1.109.0',
     },
   })
 

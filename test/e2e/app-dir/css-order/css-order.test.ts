@@ -255,7 +255,7 @@ const options = (mode: string) => ({
             }`,
   },
   dependencies: {
-    sass: '^1',
+    sass: '1.109.0',
   },
   skipDeployment: true,
 })

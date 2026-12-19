@@ -7,7 +7,7 @@ describe('app dir - css', () => {
     skipDeployment: true,
     dependencies: {
       '@picocss/pico': '1.5.7',
-      sass: '^1',
+      sass: '1.109.0',
       '@next/mdx': 'canary',
     },
   })
