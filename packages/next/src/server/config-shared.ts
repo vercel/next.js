@@ -17,7 +17,6 @@ import { deepFreeze } from '../shared/lib/deep-freeze'
 import type { FallbackRouteParam } from '../build/static-paths/types'
 import type { MemoryEvictionMode, TurbopackGcOptions } from '../build/swc/types'
 import type { CacheLife } from './use-cache/cache-life'
-import type { ImageResponseLegacyCompatibilityConfig } from './og/legacy-compatibility'
 import { DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS } from '../shared/lib/image-optimizer-constants'
 
 /**
@@ -570,22 +569,6 @@ export interface ExperimentalConfig {
    * regardless of this flag.
    */
   coldCacheBadge?: boolean
-
-  /**
-   * Layout behaviors of older versions of satori to keep in `ImageResponse`
-   * (`next/og`). By default, every option is set to its legacy value, so
-   * existing images keep their layout. Set individual options to opt into the
-   * new, browser-like defaults, or `false` to opt into all of them.
-   *
-   * The default behavior will change to Satori's browser-like defaults in
-   * Next.js 17.
-   *
-   * Per-image `experimental.imageResponse` options passed to `ImageResponse`
-   * take precedence over this config.
-   *
-   * @see https://github.com/vercel/satori#legacy-compatibility
-   */
-  imageResponseLegacyCompatibility?: ImageResponseLegacyCompatibilityConfig
   useSkewCookie?: boolean
   /** @deprecated use top-level `cacheHandlers` instead */
   cacheHandlers?: NextConfig['cacheHandlers']
