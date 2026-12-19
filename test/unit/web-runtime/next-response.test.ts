@@ -58,3 +58,14 @@ it('can return JSON', async () => {
   const response = NextResponse.json({ hello: 'world' })
   expect(await response.json()).toEqual({ hello: 'world' })
 })
+
+it('preserves custom content-type and rejects non-serializable values in NextResponse.json', async () => {
+  const custom = NextResponse.json(
+    { ok: true },
+    { headers: { 'content-type': 'application/problem+json' } }
+  )
+  expect(custom.headers.get('content-type')).toBe('application/problem+json')
+  expect(await custom.json()).toEqual({ ok: true })
+
+  expect(() => NextResponse.json(undefined)).toThrow(TypeError)
+})

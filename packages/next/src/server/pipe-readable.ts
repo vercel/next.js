@@ -125,7 +125,8 @@ function createWriterFromResponse(
 
 export async function streamToNodeResponse(
   readable: ReadableStream<Uint8Array>,
-  res: ServerResponse
+  res: ServerResponse,
+  waitUntilForEnd?: Promise<unknown>
 ): Promise<void> {
   if (res.errored || res.destroyed) return
 
@@ -156,7 +157,7 @@ export async function streamToNodeResponse(
     if (!chunk.done && !closed) {
       // Node ignores body writes for these responses, so flush headers explicitly.
       if (
-        res.req.method === 'HEAD' ||
+        res.req?.method === 'HEAD' ||
         res.statusCode < 200 ||
         res.statusCode === 204 ||
         res.statusCode === 304
@@ -182,11 +183,20 @@ export async function streamToNodeResponse(
       chunk = await reader.read()
     }
 
+    if (waitUntilForEnd) {
+      await waitUntilForEnd
+    }
+
     if (closed || res.writableFinished) return
 
     const finished = new Promise<void>((resolve) => {
-      res.once('finish', resolve)
-      res.once('close', resolve)
+      const onDone = () => {
+        res.off('finish', onDone)
+        res.off('close', onDone)
+        resolve()
+      }
+      res.once('finish', onDone)
+      res.once('close', onDone)
     })
     // `compression` wraps res.end(), so don't pass a callback.
     res.end()

@@ -1,6 +1,6 @@
 import type { I18NConfig } from '../../config-shared'
 import { NextURL } from '../next-url'
-import { toNodeOutgoingHttpHeaders, validateURL } from '../utils'
+import { validateURL } from '../utils'
 import { RemovedUAError, RemovedPageError } from '../error'
 import { RequestCookies } from './cookies'
 
@@ -44,8 +44,16 @@ export class NextRequest extends Request {
     cookies: RequestCookies | undefined
     /** The `cookie` header the request had when it was constructed. */
     cookie: string | null
-    url: string
-    nextUrl: NextURL
+    /** Initialized lazily on first access unless URL normalization is skipped. */
+    url: string | undefined
+    /** The validated URL string passed to the constructor. */
+    rawUrl: string
+    /** The `host` header the request had when it was constructed. */
+    host: string | null
+    /** Next.js config passed to the constructor for NextURL analysis. */
+    nextConfig: RequestInit['nextConfig']
+    /** Created when `nextUrl` (or normalized `url`) is first read. */
+    nextUrl: NextURL | undefined
   }
 
   constructor(input: URL | RequestInfo, init: RequestInit = {}) {
@@ -67,17 +75,14 @@ export class NextRequest extends Request {
     if (input instanceof Request) super(input, init)
     else super(url, init)
 
-    const nextUrl = new NextURL(url, {
-      headers: toNodeOutgoingHttpHeaders(this.headers),
-      nextConfig: init.nextConfig,
-    })
     this[INTERNALS] = {
       cookies: undefined,
       cookie: this.headers.get('cookie'),
-      nextUrl,
-      url: process.env.__NEXT_NO_MIDDLEWARE_URL_NORMALIZE
-        ? url
-        : nextUrl.toString(),
+      rawUrl: url,
+      host: this.headers.get('host'),
+      nextConfig: init.nextConfig,
+      nextUrl: undefined,
+      url: process.env.__NEXT_NO_MIDDLEWARE_URL_NORMALIZE ? url : undefined,
     }
   }
 
@@ -119,7 +124,20 @@ export class NextRequest extends Request {
   }
 
   public get nextUrl() {
-    return this[INTERNALS].nextUrl
+    const internals = this[INTERNALS]
+    let nextUrl = internals.nextUrl
+    if (nextUrl === undefined) {
+      // NextURL only reads `headers.host` via `getHostname`; avoid converting
+      // the full Headers map via `toNodeOutgoingHttpHeaders`.
+      nextUrl = internals.nextUrl = new NextURL(internals.rawUrl, {
+        headers: internals.host ? { host: internals.host } : undefined,
+        nextConfig: internals.nextConfig,
+      })
+      if (internals.url === undefined) {
+        internals.url = nextUrl.toString()
+      }
+    }
+    return nextUrl
   }
 
   /**
@@ -141,7 +159,13 @@ export class NextRequest extends Request {
   }
 
   public get url() {
-    return this[INTERNALS].url
+    const internals = this[INTERNALS]
+    let url = internals.url
+    if (url === undefined) {
+      url = this.nextUrl.toString()
+      internals.url = url
+    }
+    return url
   }
 }
 

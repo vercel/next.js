@@ -1,18 +1,33 @@
 import type { BaseNextRequest, BaseNextResponse } from './base-http'
 import { isNodeNextResponse } from './base-http/helpers'
 
-import { pipeToNodeResponse } from './pipe-readable'
+import { streamToNodeResponse } from './pipe-readable'
 import { splitCookiesString } from './web/utils'
 
 // The body may have been transparently decoded (e.g. fetch decompresses a
 // gzip body but preserves the original headers), in which case forwarding
 // these headers produces invalid response framing. Matches FORBIDDEN_HEADERS
 // in web/sandbox/sandbox.ts.
-const FORBIDDEN_HEADERS = [
+const FORBIDDEN_HEADERS = new Set([
   'content-length',
   'content-encoding',
   'transfer-encoding',
-]
+])
+
+// TODO: this is not spec-compliant behavior and we should not restrict
+// headers that are allowed to appear many times.
+//
+// See:
+// https://github.com/vercel/next.js/pull/70127
+const HEADERS_WITH_MULTIPLE_VALUES_ALLOWED = new Set([
+  // can add more headers to this list if needed
+  'set-cookie',
+  'www-authenticate',
+  'proxy-authenticate',
+  'vary',
+])
+
+const RESPONSE_RAW_BODY = Symbol.for('next.response.rawBody')
 
 const noop = () => {}
 
@@ -39,32 +54,21 @@ export async function sendResponse(
     res.statusCode = response.status
     res.statusMessage = response.statusText
 
-    // TODO: this is not spec-compliant behavior and we should not restrict
-    // headers that are allowed to appear many times.
-    //
-    // See:
-    // https://github.com/vercel/next.js/pull/70127
-    const headersWithMultipleValuesAllowed = [
-      // can add more headers to this list if needed
-      'set-cookie',
-      'www-authenticate',
-      'proxy-authenticate',
-      'vary',
-    ]
-
     // Copy over the response headers.
     response.headers?.forEach((value, name) => {
+      const lowerName = name.toLowerCase()
+
       // `x-middleware-set-cookie` is an internal header not needed for the response
-      if (name.toLowerCase() === 'x-middleware-set-cookie') {
+      if (lowerName === 'x-middleware-set-cookie') {
         return
       }
 
-      if (FORBIDDEN_HEADERS.includes(name)) {
+      if (FORBIDDEN_HEADERS.has(lowerName)) {
         return
       }
 
       // The append handling is special cased for `set-cookie`.
-      if (name.toLowerCase() === 'set-cookie') {
+      if (lowerName === 'set-cookie') {
         // TODO: (wyattjoh) replace with native response iteration when we can upgrade undici
         for (const cookie of splitCookiesString(value)) {
           res.appendHeader(name, cookie)
@@ -72,10 +76,9 @@ export async function sendResponse(
       } else {
         // only append the header if it is either not present in the outbound response
         // or if the header supports multiple values
-        const isHeaderPresent = res.hasHeader(name)
         if (
-          headersWithMultipleValuesAllowed.includes(name.toLowerCase()) ||
-          !isHeaderPresent
+          HEADERS_WITH_MULTIPLE_VALUES_ALLOWED.has(lowerName) ||
+          !res.hasHeader(name)
         ) {
           res.appendHeader(name, value)
         }
@@ -91,9 +94,53 @@ export async function sendResponse(
 
     const { originalResponse } = res
 
+    // Fast path for unconsumed buffered string bodies (e.g. NextResponse.json /
+    // new NextResponse(str)): flush headers + body in a single `res.end(body)`
+    // without materializing a ReadableStream.
+    const rawBody = (response as Response & { [RESPONSE_RAW_BODY]?: string })[
+      RESPONSE_RAW_BODY
+    ]
+    if (rawBody !== undefined && !response.bodyUsed) {
+      if (req.method === 'HEAD') {
+        originalResponse.end()
+        return
+      }
+      if (waitUntil) {
+        await waitUntil
+      }
+      if (
+        originalResponse.errored ||
+        originalResponse.destroyed ||
+        originalResponse.writableFinished
+      ) {
+        return
+      }
+      let settled = false
+      let cleanup = noop
+      const finished = new Promise<void>((resolve) => {
+        const onDone = () => {
+          if (settled) return
+          settled = true
+          originalResponse.off('finish', onDone)
+          originalResponse.off('close', onDone)
+          resolve()
+        }
+        cleanup = onDone
+        originalResponse.once('finish', onDone)
+        originalResponse.once('close', onDone)
+      })
+      originalResponse.end(rawBody)
+      if (!originalResponse.writableFinished && !originalResponse.destroyed) {
+        await finished
+      } else {
+        cleanup()
+      }
+      return
+    }
+
     // A response body must not be sent for HEAD requests. See https://httpwg.org/specs/rfc9110.html#HEAD
     if (response.body && req.method !== 'HEAD') {
-      await pipeToNodeResponse(response.body, originalResponse, waitUntil)
+      await streamToNodeResponse(response.body, originalResponse, waitUntil)
     } else {
       if (response.body) {
         // Cancel the unconsumed body without delaying or failing the HEAD response.

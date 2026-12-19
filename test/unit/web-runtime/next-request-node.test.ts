@@ -57,3 +57,16 @@ it('should handle Request with body', () => {
   expect(nextRequest.body).toBeTruthy()
   expect(nextRequest.method).toBe('POST')
 })
+
+it('preserves initial url and host header with lazy nextUrl', () => {
+  const req = new NextRequest('https://example.com/original?a=1', {
+    headers: { host: 'custom.example.com:8080' },
+  })
+  // Mutating headers after construction must not alter host seen by lazy nextUrl.
+  req.headers.set('host', 'mutated.example.com')
+
+  // Accessing nextUrl and mutating it must not alter req.url.
+  expect(req.nextUrl.pathname).toBe('/original')
+  req.nextUrl.pathname = '/mutated'
+  expect(req.url).toBe('https://example.com/original?a=1')
+})

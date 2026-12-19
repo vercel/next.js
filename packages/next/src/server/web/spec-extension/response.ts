@@ -1,12 +1,13 @@
 import { stringifyCookie } from '../../web/spec-extension/cookies'
 import type { I18NConfig } from '../../config-shared'
 import { NextURL } from '../next-url'
-import { toNodeOutgoingHttpHeaders, validateURL } from '../utils'
+import { validateURL } from '../utils'
 import { ReflectAdapter } from './adapters/reflect'
 
 import { ResponseCookies } from './cookies'
 
 const INTERNALS = Symbol('internal response')
+const RAW_BODY = Symbol.for('next.response.rawBody')
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 
 function handleMiddlewareField(
@@ -35,51 +36,27 @@ function handleMiddlewareField(
  */
 export class NextResponse<Body = unknown> extends Response {
   [INTERNALS]: {
-    cookies: ResponseCookies
+    cookies: ResponseCookies | undefined
+    init: ResponseInit
     url?: NextURL
     body?: Body
-  }
+  };
+  [RAW_BODY]?: string
 
   constructor(body?: BodyInit | null, init: ResponseInit = {}) {
     super(body, init)
 
-    const headers = this.headers
-    const cookies = new ResponseCookies(headers)
+    if (typeof body === 'string') {
+      this[RAW_BODY] = body
+    }
 
-    const cookiesProxy = new Proxy(cookies, {
-      get(target, prop, receiver) {
-        switch (prop) {
-          case 'delete':
-          case 'set': {
-            return (...args: [string, string]) => {
-              const result = Reflect.apply(target[prop], target, args)
-              const newHeaders = new Headers(headers)
-
-              if (result instanceof ResponseCookies) {
-                headers.set(
-                  'x-middleware-set-cookie',
-                  result
-                    .getAll()
-                    .map((cookie) => stringifyCookie(cookie))
-                    .join(',')
-                )
-              }
-
-              handleMiddlewareField(init, newHeaders)
-              return result
-            }
-          }
-          default:
-            return ReflectAdapter.get(target, prop, receiver)
-        }
-      },
-    })
-
+    const host = init.url ? this.headers.get('host') : null
     this[INTERNALS] = {
-      cookies: cookiesProxy,
+      cookies: undefined,
+      init,
       url: init.url
         ? new NextURL(init.url, {
-            headers: toNodeOutgoingHttpHeaders(headers),
+            headers: host ? { host } : undefined,
             nextConfig: init.nextConfig,
           })
         : undefined,
@@ -102,16 +79,67 @@ export class NextResponse<Body = unknown> extends Response {
     }
   }
 
+  public get body(): Response['body'] {
+    this[RAW_BODY] = undefined
+    return super.body
+  }
+
   public get cookies() {
-    return this[INTERNALS].cookies
+    const internals = this[INTERNALS]
+    let cookiesProxy = internals.cookies
+    if (cookiesProxy === undefined) {
+      const headers = this.headers
+      const init = internals.init
+      const cookies = new ResponseCookies(headers)
+
+      cookiesProxy = internals.cookies = new Proxy(cookies, {
+        get(target, prop, receiver) {
+          switch (prop) {
+            case 'delete':
+            case 'set': {
+              return (...args: [string, string]) => {
+                const result = Reflect.apply(target[prop], target, args)
+                const newHeaders = new Headers(headers)
+
+                if (result instanceof ResponseCookies) {
+                  headers.set(
+                    'x-middleware-set-cookie',
+                    result
+                      .getAll()
+                      .map((cookie) => stringifyCookie(cookie))
+                      .join(',')
+                  )
+                }
+
+                handleMiddlewareField(init, newHeaders)
+                return result
+              }
+            }
+            default:
+              return ReflectAdapter.get(target, prop, receiver)
+          }
+        },
+      })
+    }
+    return cookiesProxy
   }
 
   static json<JsonBody>(
     body: JsonBody,
     init?: ResponseInit
   ): NextResponse<JsonBody> {
-    const response: Response = Response.json(body, init)
-    return new NextResponse(response.body, response)
+    const serialized = JSON.stringify(body)
+    if (serialized === undefined) {
+      throw new TypeError('Value is not JSON serializable')
+    }
+    const headers = new Headers(init?.headers)
+    if (!headers.has('content-type')) {
+      headers.set('content-type', 'application/json')
+    }
+    return new NextResponse(serialized, {
+      ...init,
+      headers,
+    })
   }
 
   static redirect(url: string | NextURL | URL, init?: number | ResponseInit) {
