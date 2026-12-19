@@ -1563,7 +1563,7 @@ export const defaultConfig = Object.freeze({
     memoryBasedWorkersCount: false,
     imgOptConcurrency: null,
     imgOptTimeoutInSeconds: 7,
-    imgOptMaxInputPixels: 268_402_689, // https://sharp.pixelplumbing.com/api-constructor#:~:text=%5Boptions.limitInputPixels%5D
+    imgOptMaxInputPixels: 67_108_864, // 8,192 x 8,192, see DEFAULT_IMG_OPT_MAX_INPUT_PIXELS in image-optimizer.ts
     imgOptSequentialRead: null,
     isrFlushToDisk: true,
     workerThreads: false,
