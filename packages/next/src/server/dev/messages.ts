@@ -1,3 +1,7 @@
+import type {
+  EcmascriptModuleEntry,
+  Update as TurbopackUpdate,
+} from '../../build/swc/types'
 import { InvariantError } from '../../shared/lib/invariant-error'
 import {
   HMR_MESSAGE_SENT_TO_BROWSER,
@@ -6,6 +10,41 @@ import {
 
 export const FAST_REFRESH_RUNTIME_RELOAD =
   'Fast Refresh had to perform a full reload due to a runtime error.'
+
+// Lazy imports can subscribe to separate chunk lists containing the same
+// module. Preserve each list's URL and chunk changes, even for a client that
+// is not subscribed to the first list. One edit can span multiple messages.
+export function deduplicateTurbopackUpdates(
+  updates: TurbopackUpdate[],
+  seen: Map<string, EcmascriptModuleEntry>
+): TurbopackUpdate<EcmascriptModuleEntry | string>[] {
+  return updates.map((update) => {
+    if (update.type !== 'partial' || !update.instruction.merged) return update
+
+    const merged = update.instruction.merged.map((group) => {
+      if (!group.entries) return group
+
+      // The original update can also be queued for another client.
+      let entries: Record<string, EcmascriptModuleEntry | string> | undefined
+      for (const id of Object.keys(group.entries)) {
+        const entry = group.entries[id]
+        const previous = seen.get(id)
+        if (
+          previous &&
+          previous.code === entry.code &&
+          previous.map === entry.map
+        ) {
+          entries ??= { ...group.entries }
+          entries[id] = entry.url
+        } else {
+          seen.set(id, entry)
+        }
+      }
+      return entries ? { ...group, entries } : group
+    })
+    return { ...update, instruction: { ...update.instruction, merged } }
+  })
+}
 
 const textEncoder = new TextEncoder()
 

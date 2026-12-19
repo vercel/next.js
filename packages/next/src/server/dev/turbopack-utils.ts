@@ -7,6 +7,7 @@ import type {
   TurbopackResult,
   Endpoint,
   RawEntrypoints,
+  EcmascriptModuleEntry,
   Update as TurbopackUpdate,
   WrittenEndpoint,
 } from '../../build/swc/types'
@@ -130,6 +131,7 @@ export type ClientState = {
   clientIssues: EntryIssuesMap
   messages: Map<string, HmrMessageSentToBrowser>
   turbopackUpdates: TurbopackUpdate[]
+  turbopackEntries: Map<string, EcmascriptModuleEntry>
   subscriptions: Map<string, AsyncIterator<any>>
   hmrVersionChecked: boolean
 }

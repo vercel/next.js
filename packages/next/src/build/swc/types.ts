@@ -220,21 +220,29 @@ interface IssuesUpdate extends BaseUpdate {
   type: 'issues'
 }
 
-interface EcmascriptMergedUpdate {
-  type: 'EcmascriptMergedUpdate'
-  chunks: { [moduleName: string]: { type: 'partial' } }
-  entries: { [moduleName: string]: { code: string; map: string; url: string } }
+export interface EcmascriptModuleEntry {
+  code: string
+  url: string
+  map?: string
 }
 
-interface PartialUpdate extends BaseUpdate {
+interface EcmascriptMergedUpdate<Entry> {
+  type: 'EcmascriptMergedUpdate'
+  chunks: { [moduleName: string]: { type: 'partial' } }
+  entries?: Record<string, Entry>
+}
+
+interface PartialUpdate<Entry> extends BaseUpdate {
   type: 'partial'
   instruction: {
     type: 'ChunkListUpdate'
-    merged: EcmascriptMergedUpdate[] | undefined
+    merged: EcmascriptMergedUpdate<Entry>[] | undefined
   }
 }
 
-export type Update = IssuesUpdate | PartialUpdate
+export type Update<Entry = EcmascriptModuleEntry> =
+  | IssuesUpdate
+  | PartialUpdate<Entry>
 
 /**
  * IMPORTANT: This type is duplicated in:
