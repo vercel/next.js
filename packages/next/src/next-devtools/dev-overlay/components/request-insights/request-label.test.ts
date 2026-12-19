@@ -98,8 +98,20 @@ describe('request insight request labels', () => {
         spanId: 'span-1',
         label: 'render',
       })
-    ).toBe(
-      'Inspect Request Insights request request-1 with the get_request_insights MCP tool and focus on span span-1 (render). Explain what the span did, where its time went, and whether its children, fetches, cache behavior, or errors explain the duration.'
-    )
+    ).toContain('focus on span span-1 (render).')
+  })
+
+  it.each([
+    ['component', ' (React render)'],
+    ['await', ' (React await)'],
+    ['incomplete', ''],
+  ] as const)('omits the observed label for %s timings', (kind, descriptor) => {
+    const prompt = getRequestInsightSpanAgentPrompt('request-1', {
+      spanId: 'span-1',
+      label: 'Observed component name',
+      reactTimingKind: kind,
+    })
+    expect(prompt).toContain(`focus on span span-1${descriptor}.`)
+    expect(prompt).not.toContain('Observed component name')
   })
 })

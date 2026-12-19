@@ -546,6 +546,7 @@ function decodeNavigationResponse<T>(
   return createFromNextReadableStream<T>(stream, headers, {
     // Only a stream that closes on abort may end before the response does.
     allowPartialStream: signal !== undefined,
+    observeTiming: true,
   }) as Promise<T> & { _debugInfo?: Array<any> }
 }
 
@@ -764,12 +765,24 @@ export async function createFetch(
 export function createFromNextReadableStream<T>(
   flightStream: ReadableStream<Uint8Array>,
   requestHeaders: RequestHeaders | undefined,
-  options?: { allowPartialStream?: boolean }
+  options?: { allowPartialStream?: boolean; observeTiming?: boolean }
 ): Promise<T> {
+  const debugChannel = createDebugChannel && createDebugChannel(requestHeaders)
+  const reactTimingRequestId =
+    process.env.TURBOPACK &&
+    process.env.__NEXT_DEV_SERVER &&
+    process.env.__NEXT_REQUEST_INSIGHTS &&
+    options?.observeTiming
+      ? (
+          require('../../dev/react-render-timing') as typeof import('../../dev/react-render-timing')
+        ).observeReactTimings(requestHeaders?.[NEXT_REQUEST_ID_HEADER])
+      : undefined
+
   return createFromReadableStream(flightStream, {
     callServer,
     findSourceMapURL,
-    debugChannel: createDebugChannel && createDebugChannel(requestHeaders),
+    debugChannel,
     unstable_allowPartialStream: options?.allowPartialStream,
+    unstable_requestId: reactTimingRequestId,
   })
 }

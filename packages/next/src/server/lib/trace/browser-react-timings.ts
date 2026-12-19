@@ -1,0 +1,154 @@
+import { HMR_MESSAGE_SENT_TO_SERVER } from '../../dev/hot-reloader-types'
+import type { BrowserReactTimingsMessage } from '../../dev/hot-reloader-types'
+import type { ReactTimingRecord } from '../../../shared/lib/react-debug-timing'
+import {
+  copyBrowserReactTimingRecord,
+  isBrowserReactTimingRecord,
+  MAX_BROWSER_REACT_TIMING_BATCH,
+  MAX_BROWSER_REACT_TIMING_MESSAGE_LENGTH,
+} from '../../../shared/lib/react-debug-timing-transport'
+import {
+  getValidatedDevHtmlRequestId,
+  getValidatedDevRequestId,
+} from '../dev-request-id'
+import {
+  getRequestInsightForDebugRequest,
+  isRequestInsightsEnabled,
+  recordRequestInsightReactTimingWarning,
+} from './request-insights'
+import { createReactTimingSpanRecords } from './react-render-timing'
+import { createLocalSpanId } from './local-span-ids'
+import { recordSpans, type SpanStoreRecord } from './span-store'
+
+const MAX_REQUEST_RECORDS = 8192
+const MAX_REQUEST_DECODERS = 128
+
+type Decoder = {
+  renderId: string
+  highestRecordId: number
+}
+
+export type BrowserReactTimingState = {
+  decoders: Map<string, Decoder>
+  recordCount: number
+  byteLength: number
+  reserve(bytes: number): boolean
+  exhausted: boolean
+  partialReported: boolean
+}
+
+export function createBrowserReactTimingReceiver(
+  htmlRequestId: string | null,
+  enabled: boolean
+) {
+  const documentId = getValidatedDevHtmlRequestId(htmlRequestId ?? undefined)
+  let disposed = false
+
+  return {
+    receive(value: unknown, messageLength: number) {
+      if (
+        disposed ||
+        !enabled ||
+        !documentId ||
+        !isRequestInsightsEnabled() ||
+        !Number.isSafeInteger(messageLength) ||
+        messageLength < 0 ||
+        messageLength > MAX_BROWSER_REACT_TIMING_MESSAGE_LENGTH ||
+        !value ||
+        typeof value !== 'object'
+      ) {
+        return
+      }
+      const message = value as BrowserReactTimingsMessage
+      if (
+        message.event !== HMR_MESSAGE_SENT_TO_SERVER.REACT_DEBUG_TIMINGS ||
+        (!getValidatedDevRequestId(message.requestId) &&
+          message.requestId !== documentId) ||
+        typeof message.decoderId !== 'string' ||
+        !/^\d{1,16}$/.test(message.decoderId) ||
+        !Array.isArray(message.records) ||
+        (message.records.length === 0 && message.partial !== true) ||
+        (message.partial !== undefined && message.partial !== true) ||
+        message.records.length > MAX_BROWSER_REACT_TIMING_BATCH ||
+        !message.records.every(isBrowserReactTimingRecord)
+      ) {
+        return
+      }
+
+      const target = getRequestInsightForDebugRequest(
+        message.requestId,
+        documentId
+      )
+      if (!target?.parent) return
+      const { identity, insight, parent, browserTimings: state } = target
+      if (state.exhausted) return
+      let decoder = state.decoders.get(message.decoderId)
+      if (!decoder) {
+        if (state.decoders.size >= MAX_REQUEST_DECODERS) {
+          state.exhausted = true
+        } else {
+          decoder = {
+            renderId: createLocalSpanId(),
+            highestRecordId: -1,
+          }
+          state.decoders.set(message.decoderId, decoder)
+        }
+      }
+      const records: ReactTimingRecord[] = []
+      if (decoder) {
+        for (const record of message.records) {
+          const id = Number(record.id.slice(8))
+          if (id <= decoder.highestRecordId) continue
+          if (state.recordCount + records.length >= MAX_REQUEST_RECORDS) {
+            state.exhausted = true
+            break
+          }
+          decoder.highestRecordId = id
+          records.push(copyBrowserReactTimingRecord(record))
+        }
+      }
+      const context = {
+        requestId: identity.requestId,
+        parentRequestId: identity.parentRequestId,
+        requestInsightSource: insight?.source ?? identity.source,
+        requestInsightProxyStatus: insight?.proxyStatus ?? identity.proxyStatus,
+        htmlRequestId: identity.htmlRequestId,
+        route: insight?.route ?? identity.route,
+        url: insight?.url ?? identity.url,
+        traceId: parent.traceId,
+        parentSpanId: parent.spanId,
+      }
+      const spans: SpanStoreRecord[] = []
+      if (decoder) {
+        for (const span of createReactTimingSpanRecords(
+          records,
+          context,
+          decoder.renderId
+        )) {
+          const bytes = Buffer.byteLength(JSON.stringify(span), 'utf8')
+          if (!state.reserve(bytes)) {
+            state.exhausted = true
+            break
+          }
+          state.recordCount++
+          spans.push(span)
+        }
+      }
+      if (spans.length > 0) recordSpans(spans)
+      if ((message.partial || state.exhausted) && !state.partialReported) {
+        state.partialReported = true
+        recordRequestInsightReactTimingWarning(identity, {
+          reason: state.exhausted ? 'budget' : 'transport',
+          renderId: decoder?.renderId ?? createLocalSpanId(),
+          startTime: performance.timeOrigin + performance.now(),
+          traceId: parent.traceId,
+          spanId: createLocalSpanId(parent.spanId),
+          parentSpanId: parent.spanId,
+        })
+      }
+    },
+    dispose() {
+      disposed = true
+    },
+  }
+}

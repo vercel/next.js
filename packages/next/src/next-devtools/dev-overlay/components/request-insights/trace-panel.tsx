@@ -19,6 +19,7 @@ import {
   getTracePosition,
   getTraceRange,
   type TraceItem,
+  type TraceRange,
 } from './trace-viewer'
 import {
   RequestContextMenuItem,
@@ -30,9 +31,13 @@ const TRACE_TICK_COUNT = 5
 export function Trace({
   request,
   items,
+  range: suppliedRange,
+  title = 'Trace',
 }: {
   request: RequestInsight
   items: TraceItem[]
+  range?: TraceRange
+  title?: 'Trace' | 'Rendering' | 'Waiting'
 }) {
   const { shadowRoot } = useDevOverlayContext()
   const [activeItemId, setActiveItemId] = useState<string | null>(
@@ -49,7 +54,10 @@ export function Trace({
   const traceRowsRef = useRef<HTMLDivElement>(null)
   const shouldScrollActiveItemIntoViewRef = useRef(false)
   const traceId = useId()
-  const range = getTraceRange(request)
+  const itemLabel = title === 'Trace' ? 'span' : 'interval'
+  const range = suppliedRange
+    ? { ...suppliedRange, durationMs: Math.max(suppliedRange.durationMs, 0.1) }
+    : getTraceRange(request)
   const activeItemIndex = items.findIndex((item) => item.id === activeItemId)
   const safeActiveItemIndex =
     items.length === 0 ? -1 : Math.max(activeItemIndex, 0)
@@ -168,10 +176,10 @@ export function Trace({
   return (
     <div className="request-insights-section">
       <div className="request-insights-section-heading">
-        <div className="request-insights-section-title">Trace</div>
+        <div className="request-insights-section-title">{title}</div>
         <div className="request-insights-section-note">
-          {items.length} span{items.length === 1 ? '' : 's'} ·{' '}
-          {formatDuration(range.durationMs)}
+          {items.length} {itemLabel}
+          {items.length === 1 ? '' : 's'} · {formatDuration(range.durationMs)}
         </div>
       </div>
       <div className="request-insights-trace-viewport">
@@ -182,7 +190,7 @@ export function Trace({
           onPointerMove={handleTracePointerMove}
         >
           <div className="request-insights-trace-header">
-            <span>Span</span>
+            <span>{title === 'Trace' ? 'Span' : 'Interval'}</span>
             <span className="request-insights-trace-axis">
               {ticks.map((tick, index) => (
                 <span
@@ -220,7 +228,7 @@ export function Trace({
                   ? undefined
                   : `${traceId}-item-${safeActiveItemIndex}`
               }
-              aria-label={`Trace spans, ${items.length} item${items.length === 1 ? '' : 's'}. Use arrow keys to inspect timing.`}
+              aria-label={`${title} ${itemLabel}s, ${items.length} item${items.length === 1 ? '' : 's'}. Use arrow keys to inspect timing.`}
               className="request-insights-trace-rows"
               onBlur={() => setIsTraceFocused(false)}
               onFocus={() => setIsTraceFocused(true)}
@@ -258,6 +266,7 @@ export function Trace({
                       data-active={index === displayedItemIndex || undefined}
                       data-category={item.category}
                       data-kind={item.kind}
+                      data-react-kind={item.reactTiming?.kind}
                       data-trace-item-id={item.id}
                       data-trace-index={index}
                       id={`${traceId}-item-${index}`}
@@ -499,6 +508,7 @@ function TraceSpanContextMenu({
                 getRequestInsightSpanAgentPrompt(request.requestId, {
                   spanId,
                   label,
+                  reactTimingKind: item.reactTiming?.kind,
                 })
               }
               label="Copy agent prompt"

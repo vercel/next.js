@@ -1,5 +1,6 @@
 import type { RequestInsight } from '../../../shared/request-insights'
 import { removePathPrefix } from '../../../../shared/lib/router/utils/remove-path-prefix'
+import type { TraceItem } from './trace-viewer'
 
 type RequestIdentity = Pick<RequestInsight, 'requestId' | 'route' | 'url'>
 
@@ -23,9 +24,27 @@ export function getRequestInsightAgentPrompt(
 
 export function getRequestInsightSpanAgentPrompt(
   requestId: string,
-  span: { spanId: string; label: string }
+  {
+    spanId,
+    label,
+    reactTimingKind,
+  }: {
+    spanId: string
+    label: string
+    reactTimingKind?: NonNullable<TraceItem['reactTiming']>['kind']
+  }
 ): string {
-  return `Inspect Request Insights request ${requestId} with the get_request_insights MCP tool and focus on span ${span.spanId} (${span.label}). Explain what the span did, where its time went, and whether its children, fetches, cache behavior, or errors explain the duration.`
+  // Only ordinary spans may include the displayed label. Browser-observed
+  // React timings use fixed descriptions or, for incomplete timings, none.
+  let descriptor = ''
+  if (reactTimingKind === undefined) {
+    descriptor = ` (${label})`
+  } else if (reactTimingKind === 'component') {
+    descriptor = ' (React render)'
+  } else if (reactTimingKind === 'await') {
+    descriptor = ' (React await)'
+  }
+  return `Inspect Request Insights request ${requestId} with the get_request_insights MCP tool and focus on span ${spanId}${descriptor}. Explain what the span did, where its time went, and whether its children, fetches, cache behavior, or errors explain the duration.`
 }
 
 export function getRequestListDisplayUrl(

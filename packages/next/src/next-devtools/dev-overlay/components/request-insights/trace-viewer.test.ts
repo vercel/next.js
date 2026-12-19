@@ -13,6 +13,7 @@ import {
   isPageLoadRequest,
 } from './request-list'
 import {
+  getReactTimingGroups,
   getTraceItems,
   getTraceNavigationIndex,
   getTracePosition,
@@ -83,6 +84,43 @@ describe('request insights trace viewer', () => {
     expect(getRequestInsightRowType(background)).toMatchObject({
       type: 'background',
     })
+  })
+
+  it('groups React intervals by pass and environment without summing overlapping work', () => {
+    const items = getTraceItems(
+      createRequest({
+        spans: [
+          ['a', 'first', 'Server', 105, 80, 'component'],
+          ['b', 'first', 'Server', 115, 60, 'await'],
+          ['c', 'second', 'Server', 110, 5, 'component'],
+          ['d', 'first', 'Prerender', 100, 4, 'component'],
+        ].map(([spanId, pass, environment, startTime, durationMs, kind]) => ({
+          name: `ReactServerComponents.${kind}`,
+          spanId: String(spanId),
+          startTime: Number(startTime),
+          durationMs: Number(durationMs),
+          attributes: {
+            'next.span_type': `ReactServerComponents.${kind}`,
+            'next.rsc.render_id': pass,
+            'next.rsc.environment': environment,
+          },
+        })),
+      }),
+      false
+    )
+    const original = structuredClone(items)
+    expect(getReactTimingGroups(items)).toMatchObject([
+      { renderId: 'first', environment: 'Prerender' },
+      {
+        renderId: 'first',
+        environment: 'Server',
+        range: { startTime: 105, durationMs: 80 },
+        components: [{ spanId: 'a' }],
+        awaits: [{ spanId: 'b' }],
+      },
+      { renderId: 'second', environment: 'Server' },
+    ])
+    expect(items).toEqual(original)
   })
 
   it('moves the active trace row without leaving the listbox', () => {

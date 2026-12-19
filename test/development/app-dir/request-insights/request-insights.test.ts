@@ -7,6 +7,7 @@ import {
   toggleDevToolsIndicatorPopover,
   waitForNoRedbox,
 } from 'next-test-utils'
+import { REQUEST_INSIGHT_REQUEST_SPAN_TYPE } from 'next/dist/shared/lib/request-insights'
 
 type RequestInsight = {
   requestId: string
@@ -63,6 +64,146 @@ describe('request insights', () => {
   const { next, isTurbopack } = nextTestSetup({
     files: __dirname,
   })
+
+  function readSnapshot(): Promise<{ requests: RequestInsight[] }> {
+    return next
+      .fetch('/_next/development/request-insights')
+      .then((res) => res.json())
+  }
+
+  // Request Insights receives React timings only over Turbopack's HMR socket.
+  // @force-gate turbopack
+  it('expands React timings separately and preserves span inspection', async () => {
+    const browser = await next.browser('/decoder-observations')
+    await openRequestInsightsPanel(browser)
+    const group = browser
+      .locator('nextjs-portal .request-insights-react-toggle')
+      .first()
+    const interval = browser
+      .locator('nextjs-portal [data-react-kind="component"]')
+      .first()
+    await retry(async () => {
+      expect(await group.getAttribute('aria-expanded')).toBe('false')
+      expect(await interval.count()).toBe(0)
+    })
+    await group.click()
+    await interval.click()
+    await retry(async () => {
+      expect(
+        await browser
+          .locator('nextjs-portal [aria-label^="Span details for render "]')
+          .isVisible()
+      ).toBe(true)
+    })
+  })
+
+  // Request Insights receives React timings only over Turbopack's HMR socket.
+  // @force-gate turbopack
+  it('attributes React performance measures to initial loads, navigation and action responses', async () => {
+    const initial = '/decoder-observations'
+    const destination = `${initial}/destination`
+    const debugIds = new Map<string, string>()
+    const browser = await next.browser(initial, {
+      async beforePageLoad(page) {
+        await page.addInitScript(() => {
+          const observed: string[] = []
+          Reflect.set(window, '__riMeasures', observed)
+          new PerformanceObserver((list) => {
+            for (const entry of list.getEntries()) {
+              const tag = (entry as PerformanceMeasure).detail?.react
+              if (tag?.version === 1 && tag.kind === 'component')
+                observed.push(tag.requestId)
+            }
+          }).observe({ type: 'measure' })
+        })
+        page.on('request', (request) => {
+          if (new URL(request.url()).pathname !== destination) return
+          const id = request.headers()['x-nextjs-request-id']
+          if (id) debugIds.set(request.method(), id)
+        })
+      },
+    })
+
+    const htmlRequestId: string = await browser.eval('self.__next_r')
+    async function expectObservation(
+      route: string,
+      method: string,
+      debugId?: string
+    ) {
+      expect(debugId).toBeTruthy()
+      await retry(async () => {
+        expect(await browser.eval('window.__riMeasures')).toContain(debugId)
+        const { requests } = await readSnapshot()
+        const matchingRequests = requests.filter(
+          (request) =>
+            request.kind === 'request' &&
+            request.route === route &&
+            request.htmlRequestId === htmlRequestId
+        )
+        expect(
+          matchingRequests.some(({ spans }) => {
+            const root = spans.find(
+              ({ attributes }) =>
+                attributes?.['next.span_type'] ===
+                  REQUEST_INSIGHT_REQUEST_SPAN_TYPE &&
+                attributes['http.method'] === method
+            )
+            return (
+              root?.spanId &&
+              spans.some(
+                (span) =>
+                  span.parentSpanId === root.spanId &&
+                  span.traceId === root.traceId &&
+                  span.attributes?.['next.rsc.kind'] === 'component' &&
+                  span.attributes['next.rsc.observation'] === 'decoded'
+              )
+            )
+          })
+        ).toBe(true)
+      })
+    }
+
+    await expectObservation(initial, 'GET', htmlRequestId)
+    await browser.elementById('decoder-navigation').click()
+    const generation = await browser.elementById('decoder-generation').text()
+    await expectObservation(destination, 'GET', debugIds.get('GET'))
+    await browser.elementById('decoder-rerender').click()
+    await retry(async () => {
+      expect(await browser.elementById('decoder-generation').text()).not.toBe(
+        generation
+      )
+    })
+    await expectObservation(destination, 'POST', debugIds.get('POST'))
+  })
+
+  // Webpack can decode React Flight but doesn't transport browser timings.
+  // @force-gate !turbopack
+  it('does not collect browser React timings under webpack', async () => {
+    let connected = false
+    const timingMessages: string[] = []
+    const browser = await next.browser('/decoder-observations', {
+      beforePageLoad(page) {
+        page.on('websocket', (socket) => {
+          if (!socket.url().includes('/_next/hmr')) return
+          socket.on('framereceived', () => {
+            connected = true
+          })
+          socket.on('framesent', ({ payload }) => {
+            if (
+              typeof payload === 'string' &&
+              payload.includes('react-debug-timings')
+            )
+              timingMessages.push(payload)
+          })
+        })
+      },
+    })
+    await retry(() => expect(connected).toBe(true))
+    await browser.elementById('decoder-navigation').click()
+    expect(await browser.elementById('decoder-generation').text()).not.toBe('')
+    expect(timingMessages).toEqual([])
+  })
+
   function createRequest(index: number, fetchCount = 0): RequestInsight {
     return {
       requestId: `request-${index}`,
@@ -800,8 +941,9 @@ describe('request insights', () => {
     })
   })
 
-  it('records Instant Insights separately from its originating request', async () => {
-    await next.render('/instant-insights')
+  it('records Instant Insights phases without replaying the request React timings', async () => {
+    if (isTurbopack) await next.browser('/instant-insights')
+    else await next.render('/instant-insights')
 
     await retry(async () => {
       const snapshot = (await next
@@ -868,6 +1010,20 @@ describe('request insights', () => {
           span.attributes?.['next.span_type'] ===
           'AppRender.instantInsights.runValidation'
       )
+      const isBrowserReactSpan = ({
+        attributes,
+      }: RequestInsight['spans'][number]) =>
+        attributes?.['next.rsc.observation'] === 'decoded'
+      expect(instantInsights?.spans.some(isBrowserReactSpan)).toBe(false)
+      if (isTurbopack) {
+        expect(
+          request?.spans.some(
+            ({ attributes }) =>
+              attributes?.['next.rsc.kind'] === 'component' &&
+              attributes['next.rsc.observation'] === 'decoded'
+          )
+        ).toBe(true)
+      }
       const workerLoadSpan = instantInsights?.spans.find(
         (span) =>
           span.attributes?.['next.span_type'] ===
@@ -1712,11 +1868,15 @@ describe('request insights', () => {
         )
         return {
           label: popup?.getAttribute('aria-label') ?? '',
+          spanLabel:
+            popup?.querySelector('.request-insights-context-preview strong')
+              ?.textContent ?? '',
           text: popup?.textContent ?? '',
         }
       })
 
       expect(state.label).toMatch(/^Actions for span .+/)
+      expect(state.spanLabel).not.toBe('')
       expect(state.text).toContain('Copy span ID')
       expect(state.text).toContain('Copy agent prompt')
       return state
@@ -1773,7 +1933,9 @@ describe('request insights', () => {
         return testWindow.__requestInsightsCopiedValue ?? ''
       })
       expect(copied).toContain(selectedRequestId)
-      expect(copied).toContain(spanId)
+      expect(copied).toContain(
+        `focus on span ${spanId} (${spanMenu.spanLabel}).`
+      )
     })
 
     for (const failure of ['unavailable', 'rejected']) {

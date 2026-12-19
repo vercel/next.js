@@ -109,16 +109,41 @@ export type RequestInsightDelta = RequestInsight & {
 
 // Only the HMR transport carries window positions. HTTP and MCP snapshots
 // continue to expose plain RequestInsight rows.
-export type RequestInsightWindow = RequestInsight & { spanWindowStart: number }
+export type RequestInsightLiveMetadata = {
+  reactTimingWarning?: ReactTimingWarning
+}
+
+export type ReactTimingWarning = {
+  reason: 'transport' | 'budget'
+  renderId: string
+  startTime: number
+  traceId: string
+  spanId: string
+  parentSpanId: string
+}
+
+export type RequestInsightWindow = RequestInsight &
+  RequestInsightLiveMetadata & {
+    spanWindowStart: number
+  }
 export type RequestInsightsWindowSnapshot = {
   requests: RequestInsightWindow[]
 }
-export type RequestInsightWindowDelta = RequestInsightDelta & {
-  spanWindowStart: number
-  reset?: true
-}
+export type RequestInsightWindowDelta = RequestInsightDelta &
+  RequestInsightLiveMetadata & {
+    spanWindowStart: number
+    reset?: true
+  }
 
 export const MAX_REQUEST_INSIGHT_SPANS = 2000
+export const REACT_INCOMPLETE_SPAN_TYPE = 'ReactServerComponents.incomplete'
+
+export function isReactIncompleteSpan(span: RequestInsightSpan | undefined) {
+  return (
+    span?.attributes?.['next.span_type'] === REACT_INCOMPLETE_SPAN_TYPE &&
+    span.attributes['next.rsc.observation_partial'] === true
+  )
+}
 
 export const MAX_LIVE_COMPLETED_REQUEST_INSIGHTS = 500
 
@@ -138,6 +163,23 @@ export type RequestInsightWithValidations = {
   // Undefined once evicted; its validation renders can outlive it.
   request: RequestInsight | undefined
   instantInsights: RequestInsight[]
+}
+
+// Instant Insights names the request it validated; background work has its own source.
+export function getRequestInsightRelation(identity: {
+  parentRequestId?: string
+  source?: RequestInsightSource
+}): RequestInsightRelation {
+  if (identity.parentRequestId) {
+    return {
+      kind: 'instant-insights',
+      parentRequestId: identity.parentRequestId,
+    }
+  }
+  return {
+    kind: identity.source === 'background' ? 'background' : 'request',
+    source: identity.source ?? 'unknown',
+  }
 }
 
 export function findRequestInsight(

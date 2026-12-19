@@ -29,7 +29,7 @@ Click the Next.js DevTools button in the corner of the browser and select **Requ
 
 ### Step 2: Inspect the request timeline
 
-Selecting the `3.65s` `/reports` request opens its overview, **Trace** timeline, and **Fetches** table:
+Selecting the `3.65s` `/reports` request opens its overview, **Trace** timeline, **React Server Components** timings, and **Fetches** table:
 
 <Image
   alt="Request Insights highlighting a 3.53-second metadata fetch"
@@ -46,6 +46,8 @@ The trace places each server operation on the request timeline, nested under the
 - `ResolveMetadata.generateMetadata` spans `3.54s` of the `3.65s` request, and almost the entire bar is filled by a `3.53s` `GET /metadata` fetch (`cache: skip` in the **Fetches** table).
 
 This shows that `generateMetadata` blocked the response while waiting on `/metadata`, so the next step is to inspect `generateMetadata` and that endpoint.
+
+In Turbopack development with browser support, **React Server Components** shows render and await measures emitted by React, grouped by response and environment. These intervals can overlap, and the panel is not a complete record of React work: it does not include timing events that React reports only to the browser's performance track without emitting a measure, or component source locations.
 
 When part of a span bar is not covered by a child span, that unattributed time belongs to its nearest visible parent. Turn on **Verbose traces** in the Request Insights settings menu (the gear icon) to show framework spans hidden by default. For example, this reveals `route to render`, the handoff between routing and rendering.
 
