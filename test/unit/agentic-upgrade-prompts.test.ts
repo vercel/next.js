@@ -2094,6 +2094,7 @@ describe('agentic upgrade prompts', () => {
       const pagesRouter = {
         pages: [
           { route: '/recital', file: 'pages/recital.tsx' },
+          { route: '/café hall', file: 'pages/café hall.tsx' },
           { route: '/show/[id]', file: 'pages/show/[id].tsx' },
         ],
         appPages: [],
@@ -2162,12 +2163,17 @@ describe('agentic upgrade prompts', () => {
       expect(
         JSON.parse(files['/tmp/next-upgrade-test/upgrade/requests.json'])
       ).toEqual({
-        paths: { '/recital': ['/recital'], '/show/[id]': [] },
+        paths: {
+          '/recital': ['/recital'],
+          '/show/[id]': [],
+          '/café hall': ['/caf%C3%A9%20hall'],
+        },
         browser: [],
       })
       expect(
         JSON.parse(files['/tmp/next-upgrade-test/upgrade/progress.json'])
       ).toEqual({
+        '/café hall': { outcome: 'pending', evidence: '', buildId: '' },
         '/show/[id]': { outcome: 'pending', evidence: '', buildId: '' },
         '/recital': {
           outcome: 'pending',

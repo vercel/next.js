@@ -43,7 +43,16 @@ type Probe = {
   negative?: boolean
 }
 type Observation = Record<string, string | number | null>
-type Baseline = { plan: string; buildId: string; observations: Observation[] }
+type Baseline = {
+  plan: string
+  buildId: string
+  settings: {
+    output: string
+    assetPrefix: string
+    partialPrefetching?: boolean
+  }
+  observations: Observation[]
+}
 
 function fingerprint(value: string) {
   return createHash('sha256').update(value).digest('hex')
@@ -73,6 +82,13 @@ function probesFor(
 ) {
   const { i18n } = inventory
   const probes: Probe[] = []
+  // Pages locale matching is case-insensitive. A case-sensitive [lang]
+  // allowlist can serve every canonical URL while dropping existing aliases.
+  const prefixes = new Set(i18n?.locales)
+  for (const locale of i18n?.locales ?? []) {
+    prefixes.add(locale.toLowerCase())
+    prefixes.add(locale.toUpperCase())
+  }
   // A slash redirect can hide a broken destination. Probe both variants
   // without following redirects, preserving repeated query parameters.
   function add(
@@ -123,12 +139,15 @@ function probesFor(
             )
           )
             throw new Error(`Invalid sample for ${route}.`)
-        } else if ((pathname.replace(/\/$/, '') || '/') !== route) {
+        } else if (
+          (pathname.replace(/\/$/, '') || '/') !==
+          route.split('/').map(encodeURIComponent).join('/')
+        ) {
           throw new Error(`Invalid sample for ${route}.`)
         }
       }
       add(route, path)
-      for (const locale of i18n?.locales ?? []) {
+      for (const locale of prefixes) {
         const suffix = pathname === '/' ? path.slice(1) : path
         add(route, `/${locale}${suffix}`)
       }
@@ -269,6 +288,8 @@ async function observe(
   return {
     status: response.status,
     slashRedirect: Number(slashRedirect),
+    poweredBy: Number(response.headers.has('x-powered-by')),
+    deployment: html?.match(/\sdata-dpl-id=["']([^"']+)["']/i)?.[1] ?? null,
     location: target ? fingerprint(target) : null,
     cacheControl: response.headers.get('cache-control'),
     type,
@@ -582,6 +603,47 @@ async function observeFreshness(
   }
 }
 
+// Only the original build knows which dynamic routes had fallback: false.
+// Never invent URLs: require a reviewed unlisted path, not another query
+// or trailing slash on a known static page.
+function closedPaths(
+  inventory: PagesRouterInventory,
+  plan: Plan,
+  distDir: string
+) {
+  const untested = new Map<string, Set<string>>()
+  const dynamic = inventory.pages.filter(({ route }) => route.includes('['))
+  if (!dynamic.length) return untested
+  const { dynamicRoutes, routes, notFoundRoutes } = JSON.parse(
+    readFileSync(join(distDir, 'prerender-manifest.json'), 'utf8')
+  )
+  const listed = new Set([...Object.keys(routes), ...(notFoundRoutes ?? [])])
+  for (const { route } of dynamic) {
+    if (dynamicRoutes[route]?.fallback !== false) continue
+    const candidates = new Set<string>()
+    for (const path of plan.paths[route]) {
+      if (path.includes('?')) continue
+      const sample = path.replace(/\/$/, '') || '/'
+      const decoded = decodeURI(sample)
+      if (
+        listed.has(sample) ||
+        listed.has(decoded) ||
+        inventory.i18n?.locales.some((locale) =>
+          listed.has(`/${locale}${decoded === '/' ? '' : decoded}`)
+        )
+      )
+        continue
+      candidates.add(sample)
+    }
+    if (!candidates.size)
+      throw new Error(
+        `Add an unlisted path for ${route} to requests.json to check fallback: false.`
+      )
+    untested.set(route, candidates)
+  }
+  return untested
+}
+
 export async function replayPagesRouter(
   inventory: PagesRouterInventory,
   distDir: string,
@@ -626,12 +688,40 @@ export async function replayPagesRouter(
     !baseline &&
     (original?.plan !== planId ||
       !original.buildId ||
+      !original.settings ||
       !Array.isArray(original.observations) ||
       original.observations.length !== expectedLength)
   )
     throw new Error(
       'The baseline does not match the original routes and request plan.'
     )
+  const { config } = JSON.parse(
+    readFileSync(join(distDir, 'required-server-files.json'), 'utf8')
+  )
+  // A working HTML sample says nothing about the deployment artifact or
+  // prefetch policy. An unset prefetch option may be chosen during adoption.
+  const settings: Baseline['settings'] = {
+    output: config.output ?? 'default',
+    assetPrefix: fingerprint(config.assetPrefix ?? ''),
+    partialPrefetching: config.partialPrefetching,
+  }
+  const configChanges: string[] = []
+  if (original) {
+    for (const key of [
+      'output',
+      'assetPrefix',
+      'partialPrefetching',
+    ] as const) {
+      if (
+        original.settings[key] !== undefined &&
+        original.settings[key] !== settings[key]
+      )
+        configChanges.push(key)
+    }
+  }
+  const untested = baseline
+    ? closedPaths(inventory, plan, distDir)
+    : new Map<string, Set<string>>()
   const { basePath } = inventory
   if (basePath) localPath(basePath)
   const buildId = readFileSync(join(distDir, 'BUILD_ID'), 'utf8').trim()
@@ -673,9 +763,26 @@ export async function replayPagesRouter(
     observations.push(row)
   }
   const served = new Set<string>()
+  let matchedDeployment = false
   for (const [index, probe] of probes.entries()) {
     for (const visit of ['first', 'repeat']) {
-      const row = await observe(origin, basePath, probe)
+      const { deployment, ...row } = await observe(origin, basePath, probe)
+      // With deploymentId, separate releases can have identical BUILD_ID and
+      // _buildManifest.js. Check the serving HTML against *this* build, not
+      // the original release, and do not persist the deployment identifier.
+      if (config.deploymentId && deployment) {
+        if (deployment !== config.deploymentId)
+          throw new Error(
+            'Local server deployment ID does not match the selected build.'
+          )
+        matchedDeployment = true
+      }
+      if (
+        row.status === 404 &&
+        visit === 'first' &&
+        untested.get(probe.route)?.has(probe.path.replace(/\/$/, '') || '/')
+      )
+        untested.delete(probe.route)
       if (Number(row.status) >= 500)
         throw new Error(
           `Server error for ${probe.route} (sample ${index + 1}).`
@@ -693,6 +800,14 @@ export async function replayPagesRouter(
       record(`${probe.route} #${index + 1} ${variant} ${visit}`, row)
     }
   }
+  if (config.deploymentId && !matchedDeployment)
+    throw new Error(
+      'Could not verify the deployment ID. Include an HTML page from the selected build.'
+    )
+  if (untested.size)
+    throw new Error(
+      `Expected an unlisted 404 for fallback: false routes: ${[...untested.keys()].join(', ')}`
+    )
   if (plan.browser.length) {
     await observeBrowser(origin, basePath, plan.browser, (sample, row) => {
       if (baseline && (row.text === null || row.errors || row.blockedWrites))
@@ -721,13 +836,14 @@ export async function replayPagesRouter(
     }
     writeFileSync(
       file,
-      JSON.stringify({ plan: planId, buildId, observations }),
+      JSON.stringify({ plan: planId, buildId, settings, observations }),
       { flag: 'wx', mode: 0o600 }
     )
   }
   return {
     buildId,
     baselineBuildId: original?.buildId,
+    configChanges,
     httpRequests: probes.length * 2,
     browserChecks: plan.browser.length * 2,
     interactionChecks,

@@ -55,6 +55,9 @@ live service or change data. Never include sensitive parameters or credentials.
   prefilled. For each dynamic route, replace the empty array with concrete,
   URL-encoded paths served by that route. Include a working sample and relevant
   missing paths or query variants. Do not substitute the route pattern itself.
+  When `getStaticPaths` has `fallback: false`, include a safe, unlisted path
+  that returns 404 as well as a working one. A query or slash variant of a
+  listed URL is not a negative test. The checker never invents a missing ID.
 - If the app has `@playwright/test` and Chromium installed, add representative
   `browser` entries. Pick a stable, visible CSS target with meaningful text
   on each screen, including translated URLs. Browser paths include the locale
@@ -76,7 +79,7 @@ live service or change data. Never include sensitive parameters or credentials.
 {
   "paths": {
     "/": ["/"],
-    "/notes/[id]": ["/notes/42", "/notes/42?tag=a&tag=b"]
+    "/notes/[id]": ["/notes/42", "/notes/42?tag=a&tag=b", "/notes/unlisted"]
   },
   "browser": [
     {
@@ -96,7 +99,9 @@ live service or change data. Never include sensitive parameters or credentials.
 
 From the app directory run `node <path-to-check-pages-router.cjs> --baseline PORT`
 with that local port. The checker compares the server's build manifest with
-local output. It saves `baseline.json` once, outside the app. Keep it and the
+local output. If `deploymentId` is set, include an HTML response with the
+build's deployment marker. A build ID alone can be shared by multiple releases.
+The checker saves `baseline.json` once, outside the app. Keep it and the
 request plan unchanged. If the baseline is wrong, start a new handoff from the
 original app. Do not recapture it from the migrated build.
 
@@ -251,8 +256,10 @@ optional build directory after the port if `distDir` changed.
 The checker makes fresh GETs for each path and its slash variants twice,
 without following redirects. It compares status, redirect destination,
 Cache-Control, content type, language and direction. For i18n it also checks
-explicit prefixes, language negotiation, conflicting `NEXT_LOCALE` preferences
-and an unknown prefix. Browser cases compare visible text, the URL (including
+explicit prefixes (including upper- and lowercase aliases), language negotiation,
+conflicting `NEXT_LOCALE` preferences and an unknown prefix. It also flags
+changes to the output mode, asset prefix, explicit `partialPrefetching` choice
+or presence of `X-Powered-By`. Browser cases compare visible text, the URL (including
 query and fragment), control state, language, direction, page errors and color
 scheme metadata. Steps also check for unexpected full document navigations.
 Review every difference. Check `browserChecks`, `interactionChecks` and

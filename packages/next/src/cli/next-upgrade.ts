@@ -564,7 +564,9 @@ export async function spawnNextUpgrade(
           const paths = Object.fromEntries(
             pages.map(({ route }) => [
               route,
-              route.includes('[') ? [] : [route],
+              route.includes('[')
+                ? []
+                : [route.split('/').map(encodeURIComponent).join('/')],
             ])
           )
           await writeFile(

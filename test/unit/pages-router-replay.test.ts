@@ -27,6 +27,10 @@ describe('Pages Router production replay', () => {
       res.end(`manifest ${version}`)
       return
     }
+    if (req.url === '/book/unlisted' && regression !== 'opened') {
+      res.statusCode = 404
+    }
+    if (req.url === '/FR' && regression === 'case') res.statusCode = 404
     if (req.url === '/new' || req.url === '/old') {
       const visible =
         (req.url === '/new') === (published && regression !== 'ignored')
@@ -73,7 +77,7 @@ describe('Pages Router production replay', () => {
       res.setHeader('Content-Type', 'text/html; charset=utf-8')
     }
     res.end(
-      `<html lang="${req.url === '/fr' && regression !== 'language' ? 'fr' : 'en'}">local content</html>`
+      `<html ${regression.startsWith('deploy-') ? `data-dpl-id="${regression}"` : ''} lang="${req.url === '/fr' && regression !== 'language' ? 'fr' : 'en'}">local content</html>`
     )
   })
 
@@ -157,6 +161,11 @@ describe('Pages Router production replay', () => {
         localeDetection: true,
         domainRouting: false,
       },
+    })
+    await save('prerender-manifest.json', {
+      routes: {},
+      dynamicRoutes: {},
+      notFoundRoutes: [],
     })
     await save('requests.json', { paths: { '/': ['/'] }, browser: [] })
     await save('progress.json', {
@@ -253,6 +262,120 @@ describe('Pages Router production replay', () => {
     }
     await save('requests.json', {
       paths: { '/book/[id]': ['/book/123?q=a&q=b'] },
+      browser: [],
+    })
+    expect((await run('--baseline', port)).code).toBe(0)
+  })
+
+  it('catches locale aliases even when the canonical URLs work', async () => {
+    expect((await run('--baseline', port)).code).toBe(0)
+    await build('new', true)
+    regression = 'case'
+    expect(await run('--verify', port)).toMatchObject({
+      code: 1,
+      output: expect.stringContaining('/FR first'),
+    })
+  })
+
+  it('distinguishes deployments sharing a build ID and client manifest', async () => {
+    const config = (deploymentId: string) =>
+      save('required-server-files.json', {
+        config: { cacheComponents: true, deploymentId },
+      })
+    expect((await run('--baseline', port)).code).toBe(0)
+    await build('new', true)
+    await config('deploy-current')
+    regression = 'deploy-current'
+    expect((await run('--verify', port)).code).toBe(0)
+    regression = 'deploy-previous'
+    expect(await run('--verify', port)).toMatchObject({
+      code: 1,
+      output: expect.stringContaining('deployment ID'),
+    })
+    regression = ''
+    expect((await run('--verify', port)).code).toBe(1)
+  })
+
+  it('keeps standalone output and explicit prefetch settings independent of the route tree', async () => {
+    await save('required-server-files.json', {
+      config: {
+        cacheComponents: false,
+        output: 'standalone',
+        partialPrefetching: false,
+        assetPrefix: '/assets',
+      },
+    })
+    expect((await run('--baseline', port)).code).toBe(0)
+    await build('new', true)
+    await save('required-server-files.json', {
+      config: { cacheComponents: true, partialPrefetching: true },
+    })
+    const result = await run('--verify', port)
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.output).configChanges).toEqual(
+      expect.arrayContaining(['output', 'partialPrefetching', 'assetPrefix'])
+    )
+  })
+
+  it('requires a real unlisted 404 for closed paths, not a query or slash variant of a listed path', async () => {
+    const inv = JSON.parse(
+      await readFile(join(directory, 'routes.json'), 'utf8')
+    )
+    const route = '/book/[id]'
+    await save('routes.json', {
+      ...inv,
+      pages: [{ route, file: 'pages/book/[id].tsx' }],
+      i18n: null,
+    })
+    await save('routes-manifest.json', {
+      staticRoutes: [],
+      dynamicRoutes: [{ page: route, regex: '^/book/[^/]+$' }],
+    })
+    await save('server/pages-manifest.json', { [route]: 'pages/book/[id].js' })
+    await save('prerender-manifest.json', {
+      routes: { '/book/one': { srcRoute: route } },
+      dynamicRoutes: { [route]: { fallback: false } },
+    })
+    const paths = (samples: string[]) =>
+      save('requests.json', { paths: { [route]: samples }, browser: [] })
+    await paths(['/book/one', '/book/one?filter=two'])
+    expect(await run('--baseline', port)).toMatchObject({
+      code: 1,
+      output: expect.stringContaining('unlisted'),
+    })
+    await paths(['/book/one', '/book/unlisted'])
+    expect((await run('--baseline', port)).code).toBe(0)
+    await build('new', true)
+    await save('app-path-routes-manifest.json', { [route + '/page']: route })
+    await save('progress.json', {
+      [route]: {
+        buildId: 'new',
+        outcome: 'migrated',
+        evidence: 'checked both paths',
+      },
+    })
+    expect((await run('--verify', port)).code).toBe(0)
+    regression = 'opened'
+    expect(await run('--verify', port)).toMatchObject({
+      code: 1,
+      output: expect.stringContaining('404 -> 200'),
+    })
+  })
+
+  it('accepts encoded samples for static file names with non-ASCII characters and spaces', async () => {
+    const inv = JSON.parse(
+      await readFile(join(directory, 'routes.json'), 'utf8')
+    )
+    await save('routes.json', {
+      ...inv,
+      pages: [{ route: '/café hall', file: 'pages/café hall.js' }],
+      i18n: null,
+    })
+    await save('server/pages-manifest.json', {
+      '/café hall': 'pages/café hall.js',
+    })
+    await save('requests.json', {
+      paths: { '/café hall': ['/caf%C3%A9%20hall'] },
       browser: [],
     })
     expect((await run('--baseline', port)).code).toBe(0)

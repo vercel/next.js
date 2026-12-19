@@ -191,6 +191,7 @@ async function main() {
     !baseline &&
     (stale.length ||
       replay.changes.length ||
+      replay.configChanges.length ||
       !result.cacheComponents ||
       result.basePathChanged ||
       result.missing.length ||
