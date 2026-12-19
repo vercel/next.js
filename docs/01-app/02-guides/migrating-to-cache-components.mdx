@@ -412,7 +412,7 @@ export default async function Page() {
 
 Note the persistence difference. The `fetch` Data Cache persists cached responses across deployments and across serverless instances.
 
-`use cache` defaults to in-memory storage, so its entries are discarded when the serverless instance is destroyed and are scoped to a single deployment. Use [`use cache: remote`](/docs/app/api-reference/directives/use-cache-remote) or a [cache handler](/docs/app/api-reference/config/next-config-js/cacheHandlers) for storage that survives instance teardown. Even with durable storage, expect cached values to recompute after a new deployment.
+`use cache` defaults to in-memory storage, so its entries are discarded when the serverless instance is destroyed. Use [`use cache: remote`](/docs/app/api-reference/directives/use-cache-remote) or a [cache handler](/docs/app/api-reference/config/next-config-js/cacheHandlers) for storage that survives instance teardown. With durable storage, entries can also [persist across deployments](/docs/app/api-reference/directives/use-cache-remote#persistence-across-deploys) while the cached function's code is unchanged.
 
 ## `unstable_cache`
 
@@ -476,7 +476,7 @@ export async function getUser(id) {
 }
 ```
 
-Like the `fetch` Data Cache, `unstable_cache` persists cached values across deployments and serverless instances, while `use cache` does not. See [`fetch` cache options](#fetch-cache-options) above for the storage details.
+Like the `fetch` Data Cache, `unstable_cache` persists cached values across deployments and serverless instances. With `use cache`, the same persistence requires durable storage. See [`fetch` cache options](#fetch-cache-options) above for the storage details.
 
 ## `React.cache`
 
@@ -824,6 +824,8 @@ async function Results({ searchParams }) {
 **Replace `dynamic = 'force-static'` and `revalidate` with `use cache` and `cacheLife`.**
 
 With Cache Components, `GET` [Route Handlers](/docs/app/api-reference/file-conventions/route) follow the same model as pages: they prerender when they don't access uncached or runtime data. Remove the `dynamic` and `revalidate` configs and move data access that should be cached into a separate function marked with `use cache`. Set its revalidation time with [`cacheLife`](/docs/app/api-reference/functions/cacheLife). The directive can't be applied to the `GET` export itself, so the handler calls a cached helper.
+
+> **Good to know:** After removing `dynamic = 'force-static'`, confirm the handler is still prerendered by checking that it is marked `○` (Static) in the route table that `next build` prints. A handler that still does uncached work, such as a `fetch`, a database query, or a [random value or timestamp](/docs/app/getting-started/caching#random-values-and-timestamps), runs on every request instead, and the build does not report an error.
 
 ```ts filename="app/api/products/route.ts" switcher
 // Before

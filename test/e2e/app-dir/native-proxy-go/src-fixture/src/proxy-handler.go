@@ -2,7 +2,7 @@ package proxy
 
 import (
 	"net/http"
-	"next/go/proxy"
+	"nextjs.org/go/proxy"
 )
 
 func proxyHandler(w http.ResponseWriter, r *http.Request) {

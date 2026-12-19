@@ -9,7 +9,7 @@ use turbopack_go::{
 };
 
 /// The SDK ships in the installed `next` package; go.mod maps this path there.
-const SDK_PATH: &str = "next/go/proxy";
+const SDK_PATH: &str = "nextjs.org/go/proxy";
 /// The SDK's package clause, which applies to an import without an explicit name.
 const SDK_PACKAGE: &str = "proxy";
 
@@ -242,7 +242,7 @@ mod tests {
 
     use super::*;
 
-    const IMPORT: &[(&str, &str)] = &[("framework", "next/go/proxy")];
+    const IMPORT: &[(&str, &str)] = &[("framework", "nextjs.org/go/proxy")];
 
     fn pos(line: u32, column: u32) -> GoSourcePosition {
         GoSourcePosition {
@@ -303,6 +303,8 @@ mod tests {
                             .map(|(name, path)| GoImport {
                                 name: (*name).into(),
                                 path: (*path).into(),
+                                start: 0,
+                                end: 0,
                             })
                             .collect(),
                         value: value.clone(),
@@ -440,7 +442,7 @@ mod tests {
                 }],
             }))
         );
-        let unnamed = &[("", "next/go/proxy")];
+        let unnamed = &[("", "nextjs.org/go/proxy")];
         assert_eq!(
             proxy(composite(Some("proxy.Config"), &[]), unnamed),
             Ok(json!({}))
@@ -483,7 +485,7 @@ mod tests {
                 .unwrap_err()
                 .contains("static proxy.Config")
         );
-        for path in ["example.com/other", "next/go", "next/go/assets"] {
+        for path in ["example.com/other", "nextjs.org/go", "nextjs.org/go/assets"] {
             let other = [("framework", path)];
             assert!(
                 proxy(composite(Some("framework.Config"), &[]), &other)

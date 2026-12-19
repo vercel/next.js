@@ -9,7 +9,7 @@ use turbopack_core::{
         MergeableModules, MergeableModulesExposed,
     },
     ident::AssetIdent,
-    module::{Module, ModuleSideEffects},
+    module::{ExportBindings, Module, ModuleSideEffects},
     module_graph::ModuleGraph,
     reference::ModuleReferences,
     resolve::{ExportUsage, ModulePart},
@@ -28,7 +28,7 @@ use crate::{
     code_gen::CodeGens,
     references::{
         async_module::{AsyncModule, OptionAsyncModule},
-        esm::{EsmExport, EsmExports, base::EsmAssetReferences},
+        esm::{EsmExport, EsmExports, export::esm_export_bindings},
     },
     side_effect_optimization::reference::EcmascriptModulePartReference,
 };
@@ -158,6 +158,12 @@ impl Module for EcmascriptModuleRenameModule {
         Ok(*is_self_async)
     }
 
+    /// See `esm_export_bindings`.
+    #[turbo_tasks::function]
+    async fn export_bindings(self: Vc<Self>) -> Result<Vc<ExportBindings>> {
+        Ok(esm_export_bindings(self.get_exports()).await?.cell())
+    }
+
     #[turbo_tasks::function]
     fn side_effects(&self) -> Vc<ModuleSideEffects> {
         // This just re-exports another import
@@ -207,7 +213,7 @@ impl EcmascriptAnalyzable for EcmascriptModuleRenameModule {
             chunking_context,
             references: self.references().to_resolved().await?,
             part_references: vec![reference],
-            esm_references: EsmAssetReferences::empty().to_resolved().await?,
+            esm_references: None,
             code_generation: CodeGens::empty().to_resolved().await?,
             async_module: ResolvedVc::cell(Some(self.async_module().to_resolved().await?)),
             // The facade module cannot generate source maps, because the inserted references

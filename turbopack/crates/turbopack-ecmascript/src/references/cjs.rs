@@ -162,6 +162,7 @@ impl ModuleReference for CjsRequireAssetReference {
         BindingUsage {
             import: ImportUsage::TopLevel,
             export: self.usage.clone(),
+            required: false,
         }
     }
 
@@ -575,6 +576,6 @@ fn drop_object_literal_exports(obj: &mut ObjectLit, names: &[RcStr]) {
 
 impl From<CjsExportsDropCodeGen> for CodeGen {
     fn from(val: CjsExportsDropCodeGen) -> Self {
-        CodeGen::CjsExportsDropCodeGen(val)
+        CodeGen::CjsExportsDropCodeGen(Box::new(val))
     }
 }

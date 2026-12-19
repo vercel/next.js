@@ -114,6 +114,7 @@ import {
 } from './route-types-utils'
 import { writeCacheLifeTypes } from './cache-life-type-utils'
 import { writeRootParamsTypes } from './root-params-type-utils'
+import { serializeAndCoalesce } from './serialize-and-coalesce'
 import {
   addSlotIfNew,
   type RouteInfo,
@@ -128,6 +129,11 @@ import { ensureLeadingSlash } from '../../../shared/lib/page-path/ensure-leading
 import { Lockfile, type DevServerInfo } from '../../../build/lockfile'
 import { deobfuscateText } from '../../../shared/lib/magic-identifier'
 import { RouteKind } from '../../route-kind'
+import {
+  clearServerRuntimeErrors,
+  recordServerRuntimeError,
+} from '../../mcp/tools/next-instance-error-state'
+import { workAsyncStorage } from '../../app-render/work-async-storage.external'
 
 export type SetupOpts = {
   renderServer: LazyRenderServerInstance
@@ -143,6 +149,7 @@ export type SetupOpts = {
   nextConfig: NextConfigComplete
   port: number
   onDevServerCleanup: ((listener: () => Promise<void>) => void) | undefined
+  onDevServerLockAcquired?: () => void
   resetFetch: () => void
   serverFastRefresh?: boolean
   hasVulnerabilityInsight: Promise<boolean>
@@ -271,6 +278,8 @@ async function startWatcher(
       relativeDistDir: opts.nextConfig.distDir,
     }
   )
+
+  opts.onDevServerLockAcquired?.()
 
   const validFileMatcher = createValidFileMatcher(
     nextConfig.pageExtensions,
@@ -519,7 +528,11 @@ async function startWatcher(
     // Startup only waits this long for Watchpack to observe the files found by
     // the snapshot above, so a file it never reports cannot stall the server.
     const initialScanDeadline = initialWatchTime + 30_000
-    wp.on('aggregated', async () => {
+    // Watchpack doesn't await its listeners, and a scan awaits between reading
+    // the file snapshot and publishing the route state. Run one scan at a time
+    // and coalesce the events that arrive meanwhile into one trailing scan, so
+    // an older scan can't interleave with, or publish after, a newer one.
+    const scheduleScan = serializeAndCoalesce(async () => {
       const isInitialScan = !hadInitialScan
       let writeEnvDefinitions = false
       let typescriptStatusFromLastAggregation = enabledTypeScript
@@ -682,15 +695,13 @@ async function startWatcher(
 
         const isAppPath = Boolean(
           appDir &&
-            normalizePathSep(fileName).startsWith(
-              normalizePathSep(appDir) + '/'
-            )
+          normalizePathSep(fileName).startsWith(normalizePathSep(appDir) + '/')
         )
         const isPagePath = Boolean(
           pagesDir &&
-            normalizePathSep(fileName).startsWith(
-              normalizePathSep(pagesDir) + '/'
-            )
+          normalizePathSep(fileName).startsWith(
+            normalizePathSep(pagesDir) + '/'
+          )
         )
 
         const rootFile = absolutePathToPage(fileName, {
@@ -999,7 +1010,7 @@ async function startWatcher(
         }
       }
 
-      // A Go route or Proxy file can start importing next/go after startup.
+      // A Go route or Proxy file can start importing nextjs.org/go after startup.
       // Add the go.mod requirement before it is compiled; Turbopack tracks
       // go.mod. Other Go sources are covered when Turbopack recompiles the
       // endpoints that import them (see the hot reloader).
@@ -1624,6 +1635,11 @@ async function startWatcher(
         }
       }
     })
+    wp.on('aggregated', () => {
+      // Route additions and removals may not invalidate a compiled entry.
+      if (hadInitialScan) clearServerRuntimeErrors()
+      scheduleScan()
+    })
 
     wp.watch({ directories: [dir], startTime: 0 })
   })
@@ -1669,10 +1685,24 @@ async function startWatcher(
 
   function logErrorWithOriginalStack(
     err: unknown,
-    type?: 'unhandledRejection' | 'uncaughtException' | 'warning' | 'app-dir'
+    type?: 'unhandledRejection' | 'uncaughtException' | 'warning' | 'app-dir',
+    route?: string
   ) {
     if (err instanceof Error) {
       err.message = deobfuscateText(err.message)
+    }
+    if (
+      type !== 'warning' &&
+      !(err instanceof ModuleBuildError) &&
+      !(err instanceof TurbopackInternalError)
+    ) {
+      // Expose server errors to the MCP `get_errors` tool, so they are
+      // available even when no browser is connected. Compilation errors are
+      // reported separately as build errors.
+      recordServerRuntimeError(
+        err,
+        route ?? workAsyncStorage.getStore()?.route ?? null
+      )
     }
     if (err instanceof ModuleBuildError) {
       // Errors that may come from issues from the user's code

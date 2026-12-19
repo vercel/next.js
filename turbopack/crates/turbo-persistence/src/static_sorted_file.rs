@@ -23,7 +23,7 @@ use zerocopy::IntoBytes;
 #[cfg(feature = "mmap")]
 use crate::mmap_helper::advise_mmap_for_persistence;
 use crate::{
-    AccessMode, Compression, QueryKey,
+    AccessMode, Compression, KeyHash, QueryKey,
     arc_bytes::ArcBytes,
     be,
     compression::checksum_block,
@@ -1382,6 +1382,7 @@ pub struct StaticSortedFileIter {
     /// just the current one avoids redundant decompression.
     value_block_cache: Option<(u16, RcBytes)>,
     compression: Compression,
+    key_hash: KeyHash,
 }
 
 enum CurrentKeyBlockKind {
@@ -1456,6 +1457,7 @@ impl StaticSortedFileIter {
         db_path: &Path,
         meta: StaticSortedFileMetaData,
         compression: Compression,
+        key_hash: KeyHash,
     ) -> Result<Self> {
         let filename = format!("{:08}.sst", meta.sequence_number);
         let path = db_path.join(&filename);
@@ -1464,8 +1466,15 @@ impl StaticSortedFileIter {
         let block_offsets = BlockOffsets::read(&file, &meta, file_len)?;
         let index_block = read_index_block(&file, &block_offsets, &meta)
             .with_context(|| format!("Unable to open static sorted file {filename}"))?;
-        Self::new(file, block_offsets, index_block, meta, compression)
-            .with_context(|| format!("Unable to open static sorted file {filename}"))
+        Self::new(
+            file,
+            block_offsets,
+            index_block,
+            meta,
+            compression,
+            key_hash,
+        )
+        .with_context(|| format!("Unable to open static sorted file {filename}"))
     }
 
     /// `index_block` is the verified index block data from [`read_index_block`].
@@ -1475,6 +1484,7 @@ impl StaticSortedFileIter {
         index_block: RcBytes,
         meta: StaticSortedFileMetaData,
         compression: Compression,
+        key_hash: KeyHash,
     ) -> Result<Self> {
         let block = index_block;
         let block_len = block.len();
@@ -1489,8 +1499,14 @@ impl StaticSortedFileIter {
             - size_of::<u16>())
             / INDEX_BLOCK_ENTRY_SIZE;
 
-        let current_key_block =
-            Self::parse_key_block(&file, &block_offsets, &meta, first_child, compression)?;
+        let current_key_block = Self::parse_key_block(
+            &file,
+            &block_offsets,
+            &meta,
+            first_child,
+            compression,
+            key_hash,
+        )?;
         Ok(StaticSortedFileIter {
             file,
             block_offsets,
@@ -1501,6 +1517,7 @@ impl StaticSortedFileIter {
             current_key_block,
             value_block_cache: None,
             compression,
+            key_hash,
         })
     }
 
@@ -1511,6 +1528,7 @@ impl StaticSortedFileIter {
         meta: &StaticSortedFileMetaData,
         block_index: u16,
         compression: Compression,
+        key_hash: KeyHash,
     ) -> Result<CurrentKeyBlock> {
         let block = read_block_iter(file, block_offsets, meta, block_index, compression)?;
         let data = &*block;
@@ -1561,7 +1579,7 @@ impl StaticSortedFileIter {
         // Compute the hash order if needed
         let hash_order = match layout {
             KeyBlockLayout::HashThenKey => None,
-            KeyBlockLayout::KeyOnly => Some(hash_order_for_block(entry_count, |i| {
+            KeyBlockLayout::KeyOnly => Some(hash_order_for_block(entry_count, key_hash, |i| {
                 kind.entry(&entries, entry_count, i, hash_len)
             })?),
         };
@@ -1636,6 +1654,7 @@ impl StaticSortedFileIter {
                     &self.meta,
                     block_index,
                     self.compression,
+                    self.key_hash,
                 )?;
             } else {
                 return Ok(None);
@@ -1655,13 +1674,14 @@ struct GetKeyEntryResult<'l> {
 /// order.
 fn hash_order_for_block<'l>(
     entry_count: u32,
+    key_hash: KeyHash,
     get_entry: impl Fn(usize) -> Result<GetKeyEntryResult<'l>>,
 ) -> Result<Vec<HashOrderEntry>> {
     let mut order = Vec::with_capacity(entry_count as usize);
     for entry_index in 0..entry_count {
         let key = get_entry(entry_index as usize)?.key;
         order.push(HashOrderEntry {
-            hash: crate::key::hash_key(&key),
+            hash: key_hash.hash_key(&key),
             entry_index,
         });
     }
@@ -2123,7 +2143,7 @@ mod tests {
                 "StaticSortedFile::open ({access_mode:?}) returned an unexpected error: {err:#}"
             );
         }
-        let err = StaticSortedFileIter::open(dir.path(), meta, Compression::Lz4)
+        let err = StaticSortedFileIter::open(dir.path(), meta, Compression::Lz4, KeyHash::Xxh3)
             .err()
             .unwrap_or_else(|| panic!("StaticSortedFileIter::open accepted a corrupt file"));
         let message = format!("{err:#}");

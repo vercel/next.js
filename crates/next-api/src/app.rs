@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -12,8 +15,9 @@ use next_core::{
     get_edge_resolve_options_context, get_next_package,
     next_app::{
         AppEntry, AppPage, AppPath, get_app_client_references_chunks,
-        get_app_client_shared_chunk_group, get_app_page_entry, get_app_route_entry,
-        get_client_references_chunks_for_hmr, metadata::route::get_app_metadata_route_entry,
+        get_app_client_references_rsc_chunks, get_app_client_shared_chunk_group,
+        get_app_page_entry, get_app_route_entry, get_client_references_chunks_for_hmr,
+        metadata::route::get_app_metadata_route_entry,
     },
     next_client::{
         ClientContextType, get_client_module_options_context, get_client_resolve_options_context,
@@ -43,7 +47,7 @@ use smallvec::smallvec;
 use tracing::{Instrument, field::Empty};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    Completion, NonLocalValue, OrderedAutoMap, OrderedJsonValue, ResolvedVc, TryJoinIterExt,
+    FixintU64, NonLocalValue, OrderedAutoMap, OrderedJsonValue, ResolvedVc, TryJoinIterExt,
     ValueToString, Vc, fxindexset,
 };
 use turbo_tasks_fs::{File, FileContent, FileSystemEntryType, FileSystemPath, to_sys_path};
@@ -56,12 +60,13 @@ use turbopack::{
 use turbopack_core::{
     asset::{AssetContent, no_hash_salt},
     chunk::{
-        ChunkGroupResult, ChunkingContext, ChunkingContextExt, EvaluatableAsset, EvaluatableAssets,
-        HmrChunkListSource, availability_info::AvailabilityInfo,
+        ChunkGroupResult, ChunkingContext, ChunkingContextExt, EntryChunkGroupResult,
+        EvaluatableAsset, EvaluatableAssets, HmrChunkListSource,
+        availability_info::AvailabilityInfo,
     },
     file_source::FileSource,
     ident::{AssetIdent, Layer},
-    issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString},
+    issue::{Issue, IssueExt, IssueSeverity, IssueSource, IssueStage, StyledString},
     module::Module,
     module_graph::{
         GraphEntries, ModuleGraph, SingleModuleGraph, VisitedModules,
@@ -75,12 +80,13 @@ use turbopack_core::{
         FindContextFileResult, ResolveErrorMode, origin::PlainResolveOrigin, parse::Request,
         pattern::Pattern,
     },
+    source_pos::SourcePos,
     virtual_output::VirtualOutputAsset,
 };
 use turbopack_ecmascript::single_file_ecmascript_output::SingleFileEcmascriptOutput;
 use turbopack_go::{
-    GoBuildOutcome, GoBuildSession, GoDeclarations, GoSessionPool, GoSourceSelection, GoSourceSet,
-    GoToolchainOptions, go_declarations, go_package_bundle_from_sources,
+    GoBuildOutcome, GoBuildSession, GoDeclarations, GoImport, GoSessionPool, GoSourceSelection,
+    GoSourceSet, GoToolchainOptions, go_declarations, go_package_bundle_from_sources,
     go_packages_bundle_from_sources, go_packages_root, go_source_failure, go_source_set,
 };
 use turbopack_resolve::{ecmascript::cjs_resolve, resolve_options_context::ResolveOptionsContext};
@@ -92,7 +98,7 @@ use crate::{
     loadable_manifest::create_react_loadable_manifest,
     module_graph::{ClientReferencesGraphs, NextDynamicGraphs, ServerActionsGraphs},
     nft::{EndpointTraceResult, trace_endpoint},
-    nft_json::NftJsonAsset,
+    nft_json::{NftJsonAsset, app_prerender_manifest_path},
     paths::{
         all_asset_paths, all_paths_in_root, get_asset_paths_from_root, get_js_paths_from_root,
         get_wasm_paths_from_root, paths_to_bindings, wasm_paths_to_bindings,
@@ -180,7 +186,7 @@ impl AppProject {
         let conf = self.project.next_config();
         get_entrypoints(
             self.app_dir.clone(),
-            conf.page_extensions(),
+            conf.page_extensions_in_config_order(),
             conf.is_global_not_found_enabled(),
             conf.explicit_parallel_route_children(),
             conf.strict_route_matching(),
@@ -205,6 +211,7 @@ impl AppProject {
             project.next_config(),
             project.encryption_key(),
             project.client_source_map_generation_options(),
+            project.client_emitted_files_location(),
         ))
     }
 
@@ -240,6 +247,7 @@ impl AppProject {
             project.client_compile_time_info().environment(),
             *project.should_trace().await?,
             project.server_source_map_generation_options(),
+            project.server_emitted_files_location(NextRuntime::NodeJs),
         ))
     }
 
@@ -259,6 +267,7 @@ impl AppProject {
             // There is no NFT on edge
             false,
             project.server_source_map_generation_options(),
+            project.server_emitted_files_location(NextRuntime::Edge),
         ))
     }
 
@@ -277,6 +286,7 @@ impl AppProject {
             project.client_compile_time_info().environment(),
             *project.should_trace().await?,
             project.server_source_map_generation_options(),
+            project.server_emitted_files_location(NextRuntime::NodeJs),
         ))
     }
 
@@ -296,6 +306,7 @@ impl AppProject {
             // There is no NFT on edge
             false,
             project.server_source_map_generation_options(),
+            project.server_emitted_files_location(NextRuntime::Edge),
         ))
     }
 
@@ -351,17 +362,24 @@ impl AppProject {
 
     #[turbo_tasks::function]
     pub fn ecmascript_client_reference_transition(self: Vc<Self>) -> Vc<Box<dyn Transition>> {
+        // Flight payloads can be decoded by a consumer that has only loaded the RSC entry chunks:
+        // the dev validation worker, or a `use cache` hit in a process that never ran the
+        // dynamic import that loads a proxy. So the proxies get their own RSC chunk group. See
+        // `get_app_client_references_rsc_chunks`.
         Vc::upcast(NextEcmascriptClientReferenceTransition::new(
             Vc::upcast(self.client_transition()),
             Vc::upcast(self.ssr_transition()),
+            true,
         ))
     }
 
     #[turbo_tasks::function]
     pub fn edge_ecmascript_client_reference_transition(self: Vc<Self>) -> Vc<Box<dyn Transition>> {
+        // The edge runtime can't load chunks, so there is no RSC chunk group for the proxies.
         Vc::upcast(NextEcmascriptClientReferenceTransition::new(
             Vc::upcast(self.client_transition()),
             Vc::upcast(self.edge_ssr_transition()),
+            false,
         ))
     }
 
@@ -625,6 +643,8 @@ impl AppProject {
             self.project().client_compile_time_info().environment(),
             *self.project().should_trace().await?,
             self.project().server_source_map_generation_options(),
+            self.project()
+                .server_emitted_files_location(NextRuntime::NodeJs),
         ))
     }
 
@@ -643,6 +663,8 @@ impl AppProject {
             // There is no NFT on edge
             false,
             self.project().server_source_map_generation_options(),
+            self.project()
+                .server_emitted_files_location(NextRuntime::Edge),
         ))
     }
 
@@ -1110,6 +1132,7 @@ pub async fn app_entry_point_to_route(
         AppEntrypoint::AppGoRoute { page, path, .. } => {
             if !*app_project.project().next_config().go_routes().await? {
                 GoRouteIssue {
+                    source: None,
                     path: path.clone(),
                     message: rcstr!("route.go requires experimental.goRoutes: true"),
                 }
@@ -1215,6 +1238,17 @@ fn go_proxy_handler_source(skip_proxy_url_normalize: bool, base_path: &str) -> R
     ))
 }
 
+const LEGACY_GO_SDK_IMPORT_MESSAGE: &str =
+    "Import `next/go/proxy` is no longer supported. Use `nextjs.org/go/proxy` instead.";
+
+fn legacy_go_sdk_import<'a>(entry: &'a GoDeclarations, file: &str) -> Option<&'a GoImport> {
+    entry
+        .selected_imports
+        .get(file)?
+        .iter()
+        .find(|import| import.path == "next/go/proxy")
+}
+
 /// Adapter routing may skip the proxy entirely. Every native entrypoint must therefore validate
 /// the header fields its proxy conditions depend on, before Go can interpret a different value.
 /// Keep this separate from code generation so a proxy body edit does not rebuild every route.
@@ -1241,6 +1275,9 @@ async fn go_proxy_condition_keys(
             .get_path_to(path)
             .context("Go proxy outside module")?;
         let entry = go_declarations(sources, vec![RcStr::from(name)], session).await?;
+        if legacy_go_sdk_import(&entry, name).is_some() {
+            bail!(LEGACY_GO_SDK_IMPORT_MESSAGE);
+        }
         let config =
             go_entry_config(&entry.functions, &entry.values, true).map_err(anyhow::Error::msg)?;
         for matcher in config["matcher"].as_array().into_iter().flatten() {
@@ -1538,6 +1575,7 @@ mod go_package_alias_tests {
 struct GoRouteIssue {
     path: FileSystemPath,
     message: RcStr,
+    source: Option<IssueSource>,
 }
 
 #[async_trait]
@@ -1549,6 +1587,9 @@ impl Issue for GoRouteIssue {
     fn severity(&self) -> IssueSeverity {
         IssueSeverity::Error
     }
+    fn source(&self) -> Option<IssueSource> {
+        self.source
+    }
     async fn file_path(&self) -> Result<FileSystemPath> {
         Ok(self.path.clone())
     }
@@ -1559,6 +1600,146 @@ impl Issue for GoRouteIssue {
     }
     async fn description(&self) -> Result<Option<StyledString>> {
         Ok(Some(StyledString::Text(self.message.clone())))
+    }
+}
+
+#[turbo_tasks::value]
+struct GoCompilerIssue {
+    path: FileSystemPath,
+    source: IssueSource,
+    message: RcStr,
+    notes: Option<RcStr>,
+}
+
+#[async_trait]
+#[turbo_tasks::value_impl]
+impl Issue for GoCompilerIssue {
+    fn stage(&self) -> IssueStage {
+        IssueStage::CodeGen
+    }
+    fn severity(&self) -> IssueSeverity {
+        IssueSeverity::Error
+    }
+    fn source(&self) -> Option<IssueSource> {
+        Some(self.source)
+    }
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.path.clone())
+    }
+    async fn title(&self) -> Result<StyledString> {
+        Ok(StyledString::Text(
+            format!("Go compiler error: {}", self.message).into(),
+        ))
+    }
+    async fn description(&self) -> Result<Option<StyledString>> {
+        Ok(self.notes.clone().map(StyledString::Text))
+    }
+}
+
+/// Go reports diagnostics as `file.go:line[:column]: message`. The path may contain spaces,
+/// and on Windows it can begin with a drive letter.
+fn parse_go_compiler_diagnostic(line: &str) -> Option<(&str, SourcePos, &str)> {
+    if line.starts_with(char::is_whitespace) || line.starts_with("# ") {
+        return None;
+    }
+    let (file, location) = line.split_once(".go:")?;
+    let file = &line[..file.len() + ".go".len()];
+    let (position, message) = location.split_once(": ")?;
+    let (line, column) = match position.split_once(':') {
+        Some((line, column)) => (line, column.parse::<u32>().ok()?),
+        None => (position, 1),
+    };
+    Some((
+        file,
+        SourcePos {
+            line: line.parse::<u32>().ok()?.checked_sub(1)?,
+            column: column.checked_sub(1)?,
+        },
+        message,
+    ))
+}
+
+async fn go_compiler_issue_source(
+    project_root: &FileSystemPath,
+    project_directory: &Path,
+    module_directory: &Path,
+    file: &str,
+    pos: SourcePos,
+) -> Option<(FileSystemPath, IssueSource)> {
+    let absolute = module_directory.join(file);
+    let relative = absolute.strip_prefix(project_directory).ok()?.to_str()?;
+    let path = project_root
+        .join(&relative.replace(std::path::MAIN_SEPARATOR, "/"))
+        .ok()?;
+    // A Go //line directive can name any file. Only show code frames for real project sources.
+    if path.realpath().await.ok()?.ok()? != path {
+        return None;
+    }
+    let FileContent::Content(content) = &*path.read().await.ok()? else {
+        return None;
+    };
+    // Go and the code frame renderer both use byte columns. A stale or synthetic location
+    // can still be reported as plain compiler output.
+    let content = content.content().to_str().ok()?;
+    content
+        .split('\n')
+        .nth(pos.line as usize)?
+        .get(..pos.column as usize)?;
+    let source = ResolvedVc::upcast(FileSource::new(path.clone()).to_resolved().await.ok()?);
+    Some((path, IssueSource::from_single_line_col(source, pos)))
+}
+
+/// Emit one issue per diagnostic that points to user code. Return the remaining compiler
+/// output (for example, toolchain errors or diagnostics in generated files) for the caller.
+async fn emit_go_compiler_issues(
+    project_root: &FileSystemPath,
+    module_root: &FileSystemPath,
+    message: &RcStr,
+) -> Result<Option<RcStr>> {
+    let (Some(project_directory), Some(module_directory)) = (
+        to_sys_path(project_root.clone()).await?,
+        to_sys_path(module_root.clone()).await?,
+    ) else {
+        return Ok(Some(message.clone()));
+    };
+    let mut lines = message.lines().peekable();
+    let mut remaining = Vec::new();
+    while let Some(raw) = lines.next() {
+        if let Some((file, pos, text)) = parse_go_compiler_diagnostic(raw)
+            && let Some((path, source)) = go_compiler_issue_source(
+                project_root,
+                &project_directory,
+                &module_directory,
+                file,
+                pos,
+            )
+            .await
+        {
+            let mut notes = Vec::new();
+            while let Some(note) = lines.next_if(|line| line.starts_with([' ', '\t'])) {
+                notes.push(note);
+            }
+            GoCompilerIssue {
+                path,
+                source,
+                message: text.into(),
+                notes: (!notes.is_empty()).then(|| notes.join("\n").into()),
+            }
+            .resolved_cell()
+            .emit();
+        } else {
+            remaining.push(raw);
+        }
+    }
+    if remaining.len() == message.lines().count() {
+        Ok(Some(message.clone()))
+    } else if remaining
+        .iter()
+        .any(|line| !line.trim().is_empty() && !line.starts_with("# "))
+    {
+        Ok(Some(remaining.join("\n").into()))
+    } else {
+        Ok(None)
     }
 }
 
@@ -1901,6 +2082,17 @@ async fn analyze_go_package(
     }
     // Helpers compile with the entrypoint, but do not declare its handlers or configuration.
     let analysis = go_declarations(*sources, vec![RcStr::from(handler_name)], session).await?;
+    if let Some(import) = legacy_go_sdk_import(&analysis, handler_name) {
+        return go_package_failure(
+            *project,
+            path,
+            *sources,
+            session,
+            LEGACY_GO_SDK_IMPORT_MESSAGE.into(),
+            Some((import.start, import.end)),
+        )
+        .await;
+    }
     // Next.js owns the program entrypoint. It imports the route directory as an ordinary
     // package, so that directory cannot be a program itself. Only files Go selects count:
     // `//go:build ignore` generators commonly use `package main`.
@@ -1915,7 +2107,7 @@ async fn analyze_go_package(
              imports this directory as a package. Rename the package in every .go file in this \
              directory, for example to `package {suggestion}`."
         );
-        return go_package_failure(*project, path, *sources, session, message.into()).await;
+        return go_package_failure(*project, path, *sources, session, message.into(), None).await;
     }
     let config = if is_proxy
         && !analysis
@@ -1930,7 +2122,8 @@ async fn analyze_go_package(
     let config = match config {
         Ok(config) => config.into(),
         Err(message) => {
-            return go_package_failure(*project, path, *sources, session, message.into()).await;
+            return go_package_failure(*project, path, *sources, session, message.into(), None)
+                .await;
         }
     };
 
@@ -1952,6 +2145,7 @@ async fn go_package_failure(
     sources: Vc<GoSourceSet>,
     session: Vc<GoBuildSession>,
     message: RcStr,
+    source_range: Option<(u32, u32)>,
 ) -> Result<GoPackageAnalysis> {
     // Keep the source inputs with the failure so validation can retry after an edit.
     let result = go_source_failure(sources, session, message).await?;
@@ -1963,9 +2157,16 @@ async fn go_package_failure(
             "Go route inputs changed during analysis of {path}; run the build again"
         );
     } else if let GoBuildOutcome::Failed(message) = &result.outcome {
+        let source = if let Some((start, end)) = source_range {
+            let file = ResolvedVc::upcast(FileSource::new(path.clone()).to_resolved().await?);
+            Some(IssueSource::from_byte_offset(file, start, end).await?)
+        } else {
+            None
+        };
         GoRouteIssue {
             path: path.clone(),
             message: message.clone(),
+            source,
         }
         .resolved_cell()
         .emit();
@@ -2392,6 +2593,7 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
             duplicate_alias = true;
             for owner in [other, path] {
                 GoRouteIssue {
+                    source: None,
                     path: owner.clone(),
                     message: format!(
                         "Production builds compile every route.go into one executable, but {} and \
@@ -2421,6 +2623,7 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
         for (file, source) in shims {
             if let Err(error) = insert_go_shim(&mut shim_files, file, source, &package.route_id) {
                 GoRouteIssue {
+                    source: None,
                     path: path.clone(),
                     message: error.to_string().into(),
                 }
@@ -2502,6 +2705,9 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
     let content = match &result.outcome {
         GoBuildOutcome::Success(content) => *content,
         GoBuildOutcome::Failed(message) => {
+            let Some(message) = emit_go_compiler_issues(&source_root, &root, message).await? else {
+                return Ok(failed(route_entries, Some((*result).clone())));
+            };
             // Attribute the diagnostic to the routes whose files it names. A failure elsewhere,
             // such as in a shared package, affects every route.
             // Relative diagnostic paths are relative to the directory Go ran in.
@@ -2523,7 +2729,7 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
                         names.push(relative.to_string_lossy().into_owned());
                     }
                 }
-                if go_diagnostic_mentions_directory(message, &names) {
+                if go_diagnostic_mentions_directory(&message, &names) {
                     attributed.push(path.clone());
                 }
             }
@@ -2532,6 +2738,7 @@ async fn go_routes_bundle(project: ResolvedVc<Project>) -> Result<Vc<GoRoutesBun
             }
             for path in attributed {
                 GoRouteIssue {
+                    source: None,
                     path,
                     message: message.clone(),
                 }
@@ -2611,6 +2818,7 @@ impl Endpoint for GoEndpoint {
         };
         if !*project.next_config().go_routes().await? {
             GoRouteIssue {
+                source: None,
                 path: this.path.clone(),
                 message: if is_proxy {
                     rcstr!("proxy.go requires experimental.goRoutes: true")
@@ -2624,6 +2832,7 @@ impl Endpoint for GoEndpoint {
         }
         if is_proxy && let Some(message) = go_proxy_unsupported_reason(*project).await? {
             GoRouteIssue {
+                source: None,
                 path: this.path.clone(),
                 message,
             }
@@ -2748,12 +2957,18 @@ impl Endpoint for GoEndpoint {
             let content = match &result.outcome {
                 GoBuildOutcome::Success(content) => *content,
                 GoBuildOutcome::Failed(message) => {
-                    GoRouteIssue {
-                        path: this.path.clone(),
-                        message: message.clone(),
+                    let project_root = project.project_root_path().owned().await?;
+                    if let Some(message) =
+                        emit_go_compiler_issues(&project_root, &module_root, message).await?
+                    {
+                        GoRouteIssue {
+                            source: None,
+                            path: this.path.clone(),
+                            message,
+                        }
+                        .resolved_cell()
+                        .emit();
                     }
-                    .resolved_cell()
-                    .emit();
                     return native_failed(Some((*result).clone())).await;
                 }
                 GoBuildOutcome::Retry => {
@@ -2880,14 +3095,21 @@ impl Endpoint for GoEndpoint {
         .cell())
     }
     #[turbo_tasks::function]
-    async fn server_changed(self: Vc<Self>) -> Result<Vc<Completion>> {
+    async fn server_changed(self: Vc<Self>) -> Result<Vc<FixintU64>> {
         Ok(self
             .project()
             .server_changed(*self.output().await?.output_assets))
     }
     #[turbo_tasks::function]
-    fn client_changed(self: Vc<Self>) -> Vc<Completion> {
-        Completion::immutable()
+    async fn lazy_server_changed(self: Vc<Self>, key: RcStr) -> Result<Vc<FixintU64>> {
+        Ok(self
+            .project()
+            .lazy_server_changed(*self.output().await?.output_assets, key))
+    }
+    #[turbo_tasks::function]
+    fn client_changed(self: Vc<Self>) -> Vc<FixintU64> {
+        // There is no client side output, so it never changes.
+        Vc::cell(0)
     }
     #[turbo_tasks::function]
     fn entries(self: Vc<Self>) -> Vc<GraphEntries> {
@@ -3412,10 +3634,59 @@ impl AppEndpoint {
         let expanded_app_entry_chunks = app_entry_chunks.expand_all_assets();
         let all_app_entry_chunks = app_entry_chunks.all_assets().await?;
         server_assets.extend(all_app_entry_chunks.iter().copied());
+
+        // The RSC chunks of the client reference proxies, for consumers of Flight payloads that
+        // haven't loaded the proxies (e.g. the dev validation worker, or a `use cache` hit in a
+        // process that never ran the dynamic import that loads a proxy). See
+        // `get_app_client_references_rsc_chunks`.
+        let client_references_rsc_chunks = if is_app_page && runtime == NextRuntime::NodeJs {
+            let mut rsc_entry_availability_info = self
+                .node_app_entry_chunk_group(
+                    *client_references,
+                    *server_action_manifest_loader,
+                    server_path.clone(),
+                    process_client_assets,
+                    *module_graphs.full,
+                )
+                .await?
+                .availability_info;
+            // The page server component is not chunked as a separate group of the chain, but
+            // as part of the RSC entry chunk group, which continues into its shared chunk group.
+            // That shared group is available as well.
+            if let Some(&page) = client_references.await?.server_component_entries.last() {
+                let page_group = ChunkGroupKey::Shared(ResolvedVc::upcast(page));
+                let page_is_shared_group = module_graphs
+                    .full
+                    .chunk_group_info()
+                    .get_chunk_groups_for_module(Vc::upcast(*page))
+                    .await?
+                    .iter()
+                    .any(|group| group.kind.key().as_ref() == Some(&page_group));
+                if page_is_shared_group {
+                    rsc_entry_availability_info = rsc_entry_availability_info
+                        .with_chunk_group(module_graphs.full, page_group)
+                        .await?;
+                }
+            }
+            let rsc_chunks = get_app_client_references_rsc_chunks(
+                app_entry.rsc_entry.ident(),
+                *client_references,
+                *module_graphs.full,
+                project.runtime_chunking_context(process_client_assets, NextRuntime::NodeJs),
+                rsc_entry_availability_info,
+            )
+            .to_resolved()
+            .await?;
+            server_assets.extend(rsc_chunks.all_assets().await?.iter().copied());
+            Some(rsc_chunks)
+        } else {
+            None
+        };
         let app_entry_chunk_group_ref = app_entry_chunks.await?;
         let app_entry_chunks = app_entry_chunk_group_ref.assets;
         let app_entry_chunks_ref = app_entry_chunks.await?;
 
+        let mut server_dynamic_import_hmr_chunk_list = None;
         if runtime == NextRuntime::NodeJs
             && *project
                 .next_config()
@@ -3455,6 +3726,7 @@ impl AppEndpoint {
                 .to_resolved()
                 .await?;
             server_assets.insert(dynamic_import_hmr_chunks);
+            server_dynamic_import_hmr_chunk_list = Some(dynamic_import_hmr_chunks);
         }
 
         // these references are important for turbotrace
@@ -3482,6 +3754,7 @@ impl AppEndpoint {
                     entry_name: app_entry.original_name.clone(),
                     client_references,
                     client_references_chunks,
+                    client_references_rsc_chunks,
                     hmr_chunk_list: page_hmr_chunk_list,
                     client_chunking_context,
                     ssr_chunking_context,
@@ -3749,6 +4022,10 @@ impl AppEndpoint {
                         NftJsonAsset::new(
                             project,
                             Some(app_function_name(&app_entry.original_name).into()),
+                            Some(app_prerender_manifest_path(
+                                &app_entry.pathname,
+                                &app_entry.original_name,
+                            )?),
                             *rsc_chunk,
                             additional_assets,
                             self.trace_result(),
@@ -3764,6 +4041,7 @@ impl AppEndpoint {
                     rsc_chunk,
                     server_assets,
                     client_assets,
+                    server_dynamic_import_hmr_chunk_list,
                     first_load_chunks,
                 }
             }
@@ -3813,170 +4091,187 @@ impl AppEndpoint {
                     .concatenate(chunk_group2_assets)
             }
             NextRuntime::NodeJs => {
+                let entry_chunk_group = self
+                    .node_app_entry_chunk_group(
+                        client_references,
+                        *server_action_manifest_loader,
+                        server_path,
+                        process_client_assets,
+                        module_graph,
+                    )
+                    .await?;
+                OutputAssetsWithReferenced {
+                    assets: ResolvedVc::cell(vec![entry_chunk_group.asset]),
+                    referenced_assets: ResolvedVc::cell(vec![]),
+                    references: ResolvedVc::cell(vec![]),
+                }
+                .cell()
+            }
+        })
+    }
+
+    /// The Node.js RSC entry chunk group of the endpoint, chunked after the server utilities, the
+    /// layout segments and the server action manifest loader. Its availability info is the
+    /// availability of the RSC entry chunk group.
+    #[turbo_tasks::function]
+    async fn node_app_entry_chunk_group(
+        self: Vc<Self>,
+        client_references: Vc<ClientReferenceGraphResult>,
+        server_action_manifest_loader: ResolvedVc<Box<dyn EvaluatableAsset>>,
+        server_path: FileSystemPath,
+        process_client_assets: bool,
+        module_graph: Vc<ModuleGraph>,
+    ) -> Result<Vc<EntryChunkGroupResult>> {
+        let this = self.await?;
+        let project = this.app_project.project();
+        let app_entry = self.app_endpoint_entry().await?;
+
+        let chunking_context =
+            project.runtime_chunking_context(process_client_assets, NextRuntime::NodeJs);
+
+        async {
+            let mut current_chunk_group = ChunkGroupResult::empty_resolved();
+
+            let entry_chunk_group = ChunkGroupKey::Entry(vec![app_entry.rsc_entry]);
+
+            let client_references = client_references.await?;
+
+            // A manual shared chunk for the server utilities, created for development
+            // only.
+            //
+            // In development every endpoint gets its own module graph (see
+            // `per_page_module_graph`), so without this the layout segments would share
+            // very little across pages.
+            //
+            // It must not be created in production. The group is the merged child of
+            // *this* endpoint's entry chunk group, and that parent is part of a merged
+            // group's identity, so the group -- and hence the availability info it seeds
+            // into the layout segment chain below -- would differ for every endpoint.
+            // That makes each shared layout segment re-chunk once per descendant
+            // endpoint. In production a single whole-app module graph already shares
+            // these modules, so they are chunked as part of the entry instead.
+            if *project.per_page_module_graph().await? {
+                let chunk_group_info = module_graph.chunk_group_info();
+                let span = tracing::trace_span!("server utils");
                 async {
-                    let mut current_chunk_group = ChunkGroupResult::empty_resolved();
+                    let has_server_utils = !client_references.server_utils.is_empty();
 
-                    let entry_chunk_group = ChunkGroupKey::Entry(vec![app_entry.rsc_entry]);
+                    // The server utilities of this entry are merged into a single group:
+                    // the one merged child of the entry chunk group carrying the server
+                    // utility merge tag.
+                    let derived_group = if !has_server_utils {
+                        None
+                    } else {
+                        let entry_index = chunk_group_info
+                            .get_index_of(entry_chunk_group.clone())
+                            .await?;
+                        let merged = chunk_group_info
+                            .get_shared_merged_chunk_group(
+                                entry_index,
+                                NEXT_SERVER_UTILITY_MERGE_TAG.clone(),
+                            )
+                            .await?;
+                        merged.as_ref().and_then(|group| group.kind.key())
+                    };
 
-                    let client_references = client_references.await?;
+                    ensure!(
+                        !has_server_utils || derived_group.is_some(),
+                        "could not find a graph-derived shared merged group for server utilities"
+                    );
 
-                    // A manual shared chunk for the server utilities, created for development
-                    // only.
-                    //
-                    // In development every endpoint gets its own module graph (see
-                    // `per_page_module_graph`), so without this the layout segments would share
-                    // very little across pages.
-                    //
-                    // It must not be created in production. The group is the merged child of
-                    // *this* endpoint's entry chunk group, and that parent is part of a merged
-                    // group's identity, so the group -- and hence the availability info it seeds
-                    // into the layout segment chain below -- would differ for every endpoint.
-                    // That makes each shared layout segment re-chunk once per descendant
-                    // endpoint. In production a single whole-app module graph already shares
-                    // these modules, so they are chunked as part of the entry instead.
-                    if *project.per_page_module_graph().await? {
-                        let chunk_group_info = module_graph.chunk_group_info();
-                        let span = tracing::trace_span!("server utils");
-                        async {
-                            let has_server_utils = !client_references.server_utils.is_empty();
-
-                            // The server utilities of this entry are merged into a single group:
-                            // the one merged child of the entry chunk group carrying the server
-                            // utility merge tag.
-                            let derived_group = if !has_server_utils {
-                                None
-                            } else {
-                                let entry_index = chunk_group_info
-                                    .get_index_of(entry_chunk_group.clone())
-                                    .await?;
-                                let merged = chunk_group_info
-                                    .get_shared_merged_chunk_group(
-                                        entry_index,
-                                        NEXT_SERVER_UTILITY_MERGE_TAG.clone(),
-                                    )
-                                    .await?;
-                                merged.as_ref().and_then(|group| group.kind.key())
-                            };
-
-                            ensure!(
-                                !has_server_utils || derived_group.is_some(),
-                                "could not find a graph-derived shared merged group for server \
-                                 utilities"
-                            );
-
-                            let mut combined_chunk_group = ChunkGroupResult::empty_resolved();
-                            if let Some(group) = derived_group {
-                                combined_chunk_group = chunking_context
-                                    .chunk_group(
-                                        AssetIdent::from_path(
-                                            this.app_project
-                                                .project()
-                                                .project_path()
-                                                .owned()
-                                                .await?,
-                                        )
-                                        .with_modifier(rcstr!("server-utils"))
-                                        .into_vc(),
-                                        smallvec![group],
-                                        module_graph,
-                                        AvailabilityInfo::root(),
-                                    )
-                                    .to_resolved()
-                                    .await?;
-                            }
-
-                            current_chunk_group = combined_chunk_group;
-
-                            anyhow::Ok(())
-                        }
-                        .instrument(span)
-                        .await?;
-                    }
-                    for server_component in client_references
-                        .server_component_entries
-                        .iter()
-                        .copied()
-                        .take(
-                            client_references
-                                .server_component_entries
-                                .len()
-                                .saturating_sub(1),
-                        )
-                    {
-                        let span = tracing::trace_span!(
-                            "layout segment",
-                            name = display(server_component.ident().to_string().await?)
-                        );
-                        async {
-                            let chunk_group = chunking_context.chunk_group(
-                                server_component.ident(),
-                                smallvec![ChunkGroupKey::Shared(ResolvedVc::upcast(
-                                    server_component
-                                ))],
+                    let mut combined_chunk_group = ChunkGroupResult::empty_resolved();
+                    if let Some(group) = derived_group {
+                        combined_chunk_group = chunking_context
+                            .chunk_group(
+                                AssetIdent::from_path(
+                                    this.app_project.project().project_path().owned().await?,
+                                )
+                                .with_modifier(rcstr!("server-utils"))
+                                .into_vc(),
+                                smallvec![group],
                                 module_graph,
-                                current_chunk_group.await?.availability_info,
-                            );
-
-                            current_chunk_group = current_chunk_group
-                                .concatenate(chunk_group)
-                                .to_resolved()
-                                .await?;
-
-                            anyhow::Ok(())
-                        }
-                        .instrument(span)
-                        .await?;
-                    }
-
-                    {
-                        let chunk_group = chunking_context.chunk_group(
-                            server_action_manifest_loader.ident(),
-                            smallvec![ChunkGroupKey::Shared(ResolvedVc::upcast(
-                                server_action_manifest_loader,
-                            ))],
-                            module_graph,
-                            current_chunk_group.await?.availability_info,
-                        );
-
-                        current_chunk_group = current_chunk_group
-                            .concatenate(chunk_group)
+                                AvailabilityInfo::root(),
+                            )
                             .to_resolved()
                             .await?;
                     }
 
-                    let current_referenced_assets = current_chunk_group.referenced_assets();
-                    let chunk_group = current_chunk_group.await?;
-                    let current_availability_info = chunk_group.availability_info;
-                    let current_chunks = chunk_group.assets;
+                    current_chunk_group = combined_chunk_group;
 
-                    anyhow::Ok(
-                        OutputAssetsWithReferenced {
-                            assets: ResolvedVc::cell(vec![
-                                chunking_context
-                                    .entry_chunk_group_asset(
-                                        server_path.join(&format!(
-                                            "app{original_name}.js",
-                                            original_name = app_entry.original_name
-                                        ))?,
-                                        entry_chunk_group,
-                                        module_graph,
-                                        *current_chunks,
-                                        current_referenced_assets,
-                                        current_availability_info,
-                                    )
-                                    .to_resolved()
-                                    .await?,
-                            ]),
-                            referenced_assets: ResolvedVc::cell(vec![]),
-                            references: ResolvedVc::cell(vec![]),
-                        }
-                        .cell(),
-                    )
+                    anyhow::Ok(())
                 }
-                .instrument(tracing::trace_span!("server node entrypoint"))
-                .await?
+                .instrument(span)
+                .await?;
             }
-        })
+            for server_component in client_references
+                .server_component_entries
+                .iter()
+                .copied()
+                .take(
+                    client_references
+                        .server_component_entries
+                        .len()
+                        .saturating_sub(1),
+                )
+            {
+                let span = tracing::trace_span!(
+                    "layout segment",
+                    name = display(server_component.ident().to_string().await?)
+                );
+                async {
+                    let chunk_group = chunking_context.chunk_group(
+                        server_component.ident(),
+                        smallvec![ChunkGroupKey::Shared(ResolvedVc::upcast(server_component))],
+                        module_graph,
+                        current_chunk_group.await?.availability_info,
+                    );
+
+                    current_chunk_group = current_chunk_group
+                        .concatenate(chunk_group)
+                        .to_resolved()
+                        .await?;
+
+                    anyhow::Ok(())
+                }
+                .instrument(span)
+                .await?;
+            }
+
+            {
+                let chunk_group = chunking_context.chunk_group(
+                    server_action_manifest_loader.ident(),
+                    smallvec![ChunkGroupKey::Shared(ResolvedVc::upcast(
+                        server_action_manifest_loader,
+                    ))],
+                    module_graph,
+                    current_chunk_group.await?.availability_info,
+                );
+
+                current_chunk_group = current_chunk_group
+                    .concatenate(chunk_group)
+                    .to_resolved()
+                    .await?;
+            }
+
+            let current_referenced_assets = current_chunk_group.referenced_assets();
+            let chunk_group = current_chunk_group.await?;
+            let current_availability_info = chunk_group.availability_info;
+            let current_chunks = chunk_group.assets;
+
+            anyhow::Ok(chunking_context.entry_chunk_group(
+                server_path.join(&format!(
+                    "app{original_name}.js",
+                    original_name = app_entry.original_name
+                ))?,
+                entry_chunk_group,
+                module_graph,
+                *current_chunks,
+                current_referenced_assets,
+                current_availability_info,
+            ))
+        }
+        .instrument(tracing::trace_span!("server node entrypoint"))
+        .await
     }
 
     #[turbo_tasks::function]
@@ -4174,21 +4469,39 @@ impl Endpoint for AppEndpoint {
     }
 
     #[turbo_tasks::function]
-    async fn server_changed(self: Vc<Self>) -> Result<Vc<Completion>> {
+    async fn server_changed(self: Vc<Self>) -> Result<Vc<FixintU64>> {
         Ok(self
             .await?
             .app_project
             .project()
-            .server_changed(self.output().server_assets()))
+            .server_changed(self.output().changed_server_assets()))
     }
 
     #[turbo_tasks::function]
-    async fn client_changed(self: Vc<Self>) -> Result<Vc<Completion>> {
+    async fn client_changed(self: Vc<Self>) -> Result<Vc<FixintU64>> {
         Ok(self
             .await?
             .app_project
             .project()
             .client_changed(self.output().client_assets()))
+    }
+
+    #[turbo_tasks::function]
+    async fn lazy_server_changed(self: Vc<Self>, key: RcStr) -> Result<Vc<FixintU64>> {
+        Ok(self
+            .await?
+            .app_project
+            .project()
+            .lazy_server_changed(self.output().changed_server_assets(), key))
+    }
+
+    #[turbo_tasks::function]
+    async fn lazy_client_changed(self: Vc<Self>, key: RcStr) -> Result<Vc<FixintU64>> {
+        Ok(self
+            .await?
+            .app_project
+            .project()
+            .lazy_client_changed(self.output().client_assets(), key))
     }
 
     #[turbo_tasks::function]
@@ -4437,6 +4750,9 @@ enum AppEndpointOutput {
         rsc_chunk: ResolvedVc<Box<dyn OutputAsset>>,
         server_assets: ResolvedVc<OutputAssets>,
         client_assets: ResolvedVc<OutputAssets>,
+        /// The server HMR chunk list of the dynamic imports, which lists the chunks of activated
+        /// lazily compiled imports. It is in `server_assets`.
+        server_dynamic_import_hmr_chunk_list: Option<ResolvedVc<Box<dyn OutputAsset>>>,
         /// Only set for pages in production builds.
         first_load_chunks: Option<FirstLoadChunks>,
     },
@@ -4470,6 +4786,30 @@ impl AppEndpointOutput {
             AppEndpointOutput::NodeJs { server_assets, .. }
             | AppEndpointOutput::Edge { server_assets, .. } => *server_assets,
         }
+    }
+
+    /// [`AppEndpointOutput::server_assets`] without the server HMR chunk list of the dynamic
+    /// imports. Every chunk it lists is reachable from the other assets, but it also lists the
+    /// chunks of lazily compiled imports without going through their manifest chunks, so changes
+    /// to those would be reported as changes to the endpoint.
+    #[turbo_tasks::function]
+    pub async fn changed_server_assets(&self) -> Result<Vc<OutputAssets>> {
+        Ok(match *self {
+            AppEndpointOutput::NodeJs {
+                server_assets,
+                server_dynamic_import_hmr_chunk_list: Some(chunk_list),
+                ..
+            } => Vc::cell(
+                server_assets
+                    .await?
+                    .iter()
+                    .copied()
+                    .filter(|asset| *asset != chunk_list)
+                    .collect(),
+            ),
+            AppEndpointOutput::NodeJs { server_assets, .. }
+            | AppEndpointOutput::Edge { server_assets, .. } => *server_assets,
+        })
     }
 
     #[turbo_tasks::function]

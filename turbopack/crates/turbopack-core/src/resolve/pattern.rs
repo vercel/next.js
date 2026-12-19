@@ -31,6 +31,8 @@ pub enum Pattern {
 // Use a manual impl since llvm cannot prove the default generated recursive impl always returns
 // false from `is_transient`
 impl TaskInput for Pattern {
+    const MAY_NEED_RESOLVE: bool = false;
+
     fn is_transient(&self) -> bool {
         // contains no vcs
         false
@@ -1355,15 +1357,15 @@ impl Pattern {
 impl Pattern {
     pub fn new(mut pattern: Pattern) -> Vc<Self> {
         pattern.normalize();
-        Pattern::new_internal(pattern)
+        Pattern::new_internal(ReadRef::new_owned(pattern))
     }
 }
 
 #[turbo_tasks::value_impl]
 impl Pattern {
-    #[turbo_tasks::function]
-    fn new_internal(pattern: Pattern) -> Vc<Self> {
-        Self::cell(pattern)
+    #[turbo_tasks::function(skip_cell_serialization)]
+    fn new_internal(pattern: ReadRef<Pattern>) -> Vc<Self> {
+        ReadRef::cell(pattern)
     }
 }
 

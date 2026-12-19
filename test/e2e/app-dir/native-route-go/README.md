@@ -1,17 +1,16 @@
 # Native Go route verification
 
-Deploy mode is not currently runnable for this fixture: the deployment harness has
-no adapter that packages an `APP_ROUTE` with `runtime: 'go'` and provisions its
-PORT-based server. The experiment has no built-in hosted Go
-runtime. Deploying the fixture with the existing JS adapter cannot verify its HTTP
-contract, and adding a successful skipped assertion would not test that contract.
+On Vercel, the deploy tests run with the adapter builder, which provisions Go.
+They verify method dispatch, automatic and explicit `HEAD` and `OPTIONS`, and
+parameter decoding. The two dynamic Go rewrite tests run as expected failures
+on Vercel so they can flag an unexpected pass. The merged `Vary` header test
+still runs only locally.
 
 The main suite verifies public HTTP behavior in dev and start modes. Its start-mode
 adapter test copies each emitted executable and its assets into an isolated
 function directory, starts it without Next.js or Go, and exercises methods,
 streaming, rewritten destination URLs and dynamic parameters.
-The executables target the build host. This is executable adapter-contract
-coverage, not a claim of hosted deployment coverage.
+The executables target the build host, so those checks run in start mode.
 
 The standalone-output test builds with runtime-only Go initialization configuration
 unset, then supplies it when starting the packaged server. This verifies that
@@ -32,7 +31,3 @@ The `src/app` suite also moves local source directories and starts a local serve
 The diagnostics suite mutates module boundaries and route directories, then runs
 multiple local build commands against the same fixture. It verifies CLI
 diagnostics in addition to the adapter HTTP contract above.
-
-Once the deployment harness has a Go-capable adapter, enable a deploy smoke suite
-for the public HTTP cases. Keep source mutation, process inspection, relocation and
-failing-build checks local.

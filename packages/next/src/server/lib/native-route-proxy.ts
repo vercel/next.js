@@ -6,11 +6,11 @@ import {
 } from 'http'
 import { distinctHeaders, prepareNativeRequestHeaders } from './native-headers'
 
-// These fields use list syntax (Set-Cookie instead preserves separate field lines).
+// These fields use list syntax (Set-Cookie preserves separate field lines).
+// A Go handler's Vary replaces the proxy's value, matching hosted routing.
 const MERGED_RESPONSE_HEADERS = new Set([
   'set-cookie',
   'link',
-  'vary',
   'warning',
   'www-authenticate',
   'proxy-authenticate',

@@ -248,8 +248,7 @@ export interface GetIncrementalResponseCacheHandlerContext {
   isFallback: boolean
 }
 
-export interface GetIncrementalResponseCacheContext
-  extends GetIncrementalResponseCacheHandlerContext {
+export interface GetIncrementalResponseCacheContext extends GetIncrementalResponseCacheHandlerContext {
   /** Internal ownership used before invoking the storage handler. */
   route: ResponseCacheOwner
 }
@@ -277,8 +276,7 @@ export interface SetIncrementalResponseCacheHandlerContext {
   isFallback?: boolean
 }
 
-export interface SetIncrementalResponseCacheContext
-  extends SetIncrementalResponseCacheHandlerContext {
+export interface SetIncrementalResponseCacheContext extends SetIncrementalResponseCacheHandlerContext {
   /** Internal ownership used before invoking the storage handler. */
   route: ResponseCacheOwner
 }
@@ -295,6 +293,11 @@ export interface SetIncrementalImageCacheContext {
   route?: never
   fetchCache?: false
   cacheControl?: CacheControl
+  /**
+   * The value is the previous entry kept after a failed revalidation, so its
+   * short retry window must not be raised to `images.minimumCacheTTL`.
+   */
+  isRetainedAfterFailure?: boolean
 }
 
 export interface IncrementalResponseCache {

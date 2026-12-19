@@ -319,6 +319,18 @@ async function handleRequest(
   const nodeNextReq = new NodeNextRequest(req)
   const nodeNextRes = new NodeNextResponse(res)
 
+  // Fetch forbids these methods, so constructing a NextRequest would throw
+  // before the route can return a Method Not Allowed response.
+  if (
+    req.method === 'TRACE' ||
+    req.method === 'TRACK' ||
+    req.method === 'CONNECT'
+  ) {
+    res.statusCode = 405
+    res.end()
+    return null
+  }
+
   const nextReq = NextRequestAdapter.fromNodeNextRequest(
     nodeNextReq,
     signalFromNodeResponse(res)

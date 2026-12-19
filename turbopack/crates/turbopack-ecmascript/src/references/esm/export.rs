@@ -21,7 +21,7 @@ use turbopack_core::{
     chunk::{ChunkingContext, ModuleChunkItemIdExt, UnusedReferences},
     ident::AssetIdent,
     issue::{IssueExt, IssueSeverity, analyze::AnalyzeIssue},
-    module::{Module, ModuleSideEffects},
+    module::{ExportBinding, ExportBindings, Module, ModuleSideEffects},
     module_graph::binding_usage_info::ModuleExportUsageInfo,
     reference::ModuleReference,
     resolve::ModulePart,
@@ -38,7 +38,10 @@ use crate::{
     magic_identifier::MAGIC_IDENTIFIER_DEFAULT_EXPORT_ATOM,
     module_fragments::part::module::EcmascriptModulePartAsset,
     references::esm::{
-        base::{EsmAssetReference, ImportSource, ReferencedAsset, ReferencedAssetIdent},
+        base::{
+            EsmAssetReference, ImportSource, ReferencedAsset, ReferencedAssetIdent,
+            can_capture_export_value,
+        },
         mangle::mangled_export_names,
     },
     runtime_functions::{TURBOPACK_DYNAMIC, TURBOPACK_ESM, TURBOPACK_ESM_REEXPORT},
@@ -61,12 +64,20 @@ pub enum Liveness {
     Mutable,
 }
 
+/// An exported local binding.
+#[derive(Clone, Hash, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
+pub struct LocalBinding {
+    /// The name the binding has inside the module.
+    pub name: RcStr,
+    pub liveness: Liveness,
+    /// Whether calling this export could maybe observe `this` passed by the caller.
+    pub maybe_uses_this: bool,
+}
+
 #[derive(Clone, Hash, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
 pub enum EsmExport {
     /// A local binding that is exported (export { a } or export const a = 1)
-    ///
-    /// Fields: (local_name, liveness)
-    LocalBinding(RcStr, Liveness),
+    LocalBinding(LocalBinding),
     /// An imported binding that is exported (export { a as b } from "...")
     ///
     /// Fields: (module_reference, name, is_mutable)
@@ -441,10 +452,12 @@ pub async fn expand_star_exports(
                     esm_exports
                         .entry(key.clone())
                         .or_insert_with(|| match esm_export {
-                            EsmExport::LocalBinding(_, liveness) => EsmExport::ImportedBinding(
+                            // `maybe_uses_this` has no place on an imported binding, so the
+                            // conservative default applies again from here.
+                            EsmExport::LocalBinding(binding) => EsmExport::ImportedBinding(
                                 reference,
                                 key.clone(),
-                                *liveness == Liveness::Mutable,
+                                binding.liveness == Liveness::Mutable,
                             ),
                             _ => esm_export.clone(),
                         });
@@ -555,6 +568,42 @@ pub struct ExpandedExports {
     pub exports: FrozenMap<RcStr, EsmExport>,
     /// Modules we couldn't analyze all exports of.
     pub dynamic_exports: Vec<ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>>,
+}
+
+/// Describes `exports` for [`Module::export_bindings`], which the whole-graph export usage analysis
+/// uses to follow re-exports to the binding they forward.
+///
+/// A plain function rather than a turbo task: every caller is already the `export_bindings` task of
+/// one module, so caching this as well would only add a second task per module.
+pub async fn esm_export_bindings(exports: Vc<EcmascriptExports>) -> Result<ExportBindings> {
+    let EcmascriptExports::EsmExports(exports) = &*exports.await? else {
+        return Ok(ExportBindings::default());
+    };
+    let exports = exports.await?;
+    Ok(ExportBindings {
+        describes_exports: true,
+        exports: FrozenMap::from(
+            exports
+                .exports
+                .iter()
+                .map(|(name, export)| {
+                    let binding = match export {
+                        EsmExport::LocalBinding(binding) => ExportBinding::Local {
+                            is_constant: binding.liveness == Liveness::Constant,
+                            maybe_uses_this: binding.maybe_uses_this,
+                        },
+                        EsmExport::ImportedBinding(reference, name, _) => ExportBinding::Reexport {
+                            reference: *reference,
+                            name: name.clone(),
+                        },
+                        EsmExport::ImportedNamespace(_) | EsmExport::Error => ExportBinding::Opaque,
+                    };
+                    (name.clone(), binding)
+                })
+                .collect::<Vec<_>>(),
+        ),
+        star_reexports: exports.star_exports.clone(),
+    })
 }
 
 #[turbo_tasks::value_impl]
@@ -1258,7 +1307,7 @@ impl EsmExports {
                 EsmExport::Error => ExportBinding::Getter(quote!(
                     "(() => { throw new Error(\"Failed binding. See build errors!\"); })" as Expr,
                 )),
-                EsmExport::LocalBinding(name, liveness) => {
+                EsmExport::LocalBinding(LocalBinding { name, liveness, .. }) => {
                     // TODO ideally, this information would just be stored in
                     // EsmExport::LocalBinding and we wouldn't have to re-correlated this
                     // information with eval_context.imports.exports to get the syntax context.
@@ -1309,16 +1358,35 @@ impl EsmExports {
                 EsmExport::ImportedBinding(esm_ref, name, mutable) => {
                     let referenced_asset =
                         ReferencedAsset::from_resolve_result(esm_ref.resolve_reference()).await?;
-                    referenced_asset
+                    let ident = referenced_asset
                         .get_ident(chunking_context, Some(name.clone()), scope_hoisting_context)
+                        .await?;
+                    // Whether a re-export read through another module's namespace can be captured
+                    // as a value, see `can_capture_export_value`.
+                    let can_value_bind = match (&referenced_asset, &ident) {
+                        (
+                            ReferencedAsset::Some(module),
+                            Some(ReferencedAssetIdent::Module {
+                                import_source: ImportSource::Module { asset, .. },
+                                ..
+                            }),
+                        ) => can_capture_export_value(
+                            *asset,
+                            *module,
+                            name.clone(),
+                            chunking_context,
+                        )
                         .await?
-                        .map(|ident| {
+                        .value_binding_name
+                        .is_some(),
+                        _ => false,
+                    };
+                    ident.map(|ident| {
                             let expr = ident.as_expr_individual(DUMMY_SP);
                             let read_expr = expr.map_either(Expr::from, Expr::from).into_inner();
                             use crate::references::esm::base::ReferencedAssetIdent;
                             match &ident {
-                                ReferencedAssetIdent::LocalBinding {ctxt, liveness,.. } => {
-                                    debug_assert!(*mutable == (*liveness == Liveness::Mutable), "If the re-export is mutable, the merged local must be too");
+                                ReferencedAssetIdent::LocalBinding {liveness,.. } => {
                                     // If we are re-exporting something but got merged with it we can treat it like a local export
                                      match (liveness, export_usage_info.is_circuit_breaker) {
                                         (Liveness::Constant, false) => {
@@ -1331,6 +1399,9 @@ impl EsmExports {
                                             // came _before_ us, but we don't at this point.
                                             ExportBinding::Getter(quote!("() => $local" as Expr, local: Expr = read_expr))
                                         }
+                                        (Liveness::Mutable, _) if !mutable => {
+                                            ExportBinding::Getter(quote!("() => $local" as Expr, local: Expr = read_expr))
+                                        }
                                         (Liveness::Mutable, _) => {
                                             let assign_target = AssignTarget::Simple(
                                                         ident.as_expr_individual(DUMMY_SP).map_either(|i| SimpleAssignTarget::Ident(i.into()), SimpleAssignTarget::Member).into_inner());
@@ -1339,13 +1410,20 @@ impl EsmExports {
                                                 quote!(
                                                     "($new) => $lhs = $new" as Expr,
                                                     lhs: AssignTarget = assign_target,
-                                                    new = Ident::new(format!("new_{name}").into(), DUMMY_SP, *ctxt),
+                                                    new = Ident::new(format!("new_{name}").into(), DUMMY_SP, Default::default()),
                                                 )
                                             )
                                         }
                                     }
                                 },
                                 ReferencedAssetIdent::Module { .. } => {
+                                    // See if we can capture the module export as a 'value' to re-export it
+                                    if !*mutable
+                                        && can_value_bind
+                                        && !export_usage_info.is_circuit_breaker
+                                    {
+                                        return ExportBinding::Value(read_expr);
+                                    }
                                     // Otherwise we need to bind as a getter to preserve the 'liveness' of the other modules bindings.
                                     // TODO: If this becomes important it might be faster to use the runtime to copy PropertyDescriptors across modules
                                     // since that would reduce allocations and optimize access. We could do this by passing the module-id up.

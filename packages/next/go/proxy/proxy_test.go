@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"next/go/proxy"
+	"nextjs.org/go/proxy"
 )
 
 func TestHelpers(t *testing.T) {

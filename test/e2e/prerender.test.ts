@@ -37,6 +37,9 @@ describe('Prerender', () => {
     dependencies: {
       firebase: '7.14.5',
     },
+    // Only the next start suite checks the build summary. Deploy rejects
+    // environment keys starting with an underscore.
+    env: isNextStart ? { __NEXT_PRIVATE_DETERMINISTIC_BUILD_OUTPUT: '1' } : {},
     nextConfig: {
       async rewrites() {
         return [

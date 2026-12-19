@@ -11,7 +11,7 @@ use either::Either;
 use fs_err::File;
 
 use crate::{
-    Compression,
+    Compression, KeyHash,
     compression::{Compressor, checksum_block},
     constants::{MAX_INLINE_VALUE_SIZE, MAX_SMALL_VALUE_SIZE, MIN_SMALL_VALUE_BLOCK_SIZE},
     meta_file::MetaEntryFlags,
@@ -375,6 +375,7 @@ pub fn write_static_stored_file<E: Entry>(
     file: &Path,
     flags: MetaEntryFlags,
     compression: Compression,
+    key_hash: KeyHash,
 ) -> Result<(StaticSortedFileBuilderMeta<'static>, File)> {
     debug_assert!(
         entries
@@ -382,7 +383,8 @@ pub fn write_static_stored_file<E: Entry>(
             .map(|e| (e.key_hash(), e.key_bytes()))
             .is_sorted()
     );
-    let mut writer = StreamingSstWriter::new(file, flags, entries.len() as u64, compression)?;
+    let mut writer =
+        StreamingSstWriter::new(file, flags, entries.len() as u64, compression, key_hash)?;
     for entry in entries {
         if let Err(err) = writer.add(entry) {
             writer.cancel();
@@ -582,6 +584,7 @@ pub struct StreamingSstWriter<E: Entry> {
     compress_buffer: Vec<u8>,
     block_offsets: Vec<u32>,
     compressor: Compressor,
+    key_hash: KeyHash,
 
     /// Pending key entries waiting to be flushed as key blocks.
     ///
@@ -666,6 +669,7 @@ impl<E: Entry> StreamingSstWriter<E> {
         flags: MetaEntryFlags,
         max_entry_count: u64,
         compression: Compression,
+        key_hash: KeyHash,
     ) -> Result<Self> {
         let file_path = file.to_owned();
         let file = BufWriter::with_capacity(FILE_WRITE_BUFFER_SIZE, File::create(file)?);
@@ -691,6 +695,7 @@ impl<E: Entry> StreamingSstWriter<E> {
             compress_buffer: Vec::with_capacity(MIN_SMALL_VALUE_BLOCK_SIZE + MAX_SMALL_VALUE_SIZE),
             block_offsets: Vec::with_capacity(estimated_total_blocks),
             compressor,
+            key_hash,
             pending_keys: VecDeque::with_capacity(entries_per_value_block),
             first_pending_small_index: 0,
             #[cfg(debug_assertions)]
@@ -763,7 +768,8 @@ impl<E: Entry> StreamingSstWriter<E> {
         self.entry_count += 1;
 
         // Collect hash for deferred AMQF construction in close()
-        self.collected_fingerprints.push(key_hash as u32);
+        self.collected_fingerprints
+            .push(self.key_hash.amqf_fingerprint(key_hash) as u32);
 
         // Track key size for fullness and block capacity
         self.total_key_size += key_len;
@@ -1706,8 +1712,13 @@ mod tests {
         flags: MetaEntryFlags,
     ) -> Result<StaticSortedFileBuilderMeta<'static>> {
         let sst_path = dir.join(format!("{seq:08}.sst"));
-        let mut writer =
-            StreamingSstWriter::new(&sst_path, flags, entries.len() as u64, Compression::Lz4)?;
+        let mut writer = StreamingSstWriter::new(
+            &sst_path,
+            flags,
+            entries.len() as u64,
+            Compression::Lz4,
+            KeyHash::Xxh3,
+        )?;
         for entry in entries {
             if let Err(err) = writer.add(entry) {
                 writer.cancel();
@@ -1863,7 +1874,7 @@ mod tests {
     fn many_small_values() -> Result<()> {
         let dir = tempfile::tempdir()?;
         // Create enough small entries to trigger multiple small value block flushes.
-        // MIN_SMALL_VALUE_BLOCK_SIZE = 8KB, each value is 200 bytes -> ~40 entries per block.
+        // MIN_SMALL_VALUE_BLOCK_SIZE = 16KB, each value is 200 bytes -> ~80 entries per block.
         let count = 200;
         let mut entries: Vec<TestEntry> = (0..count)
             .map(|i| {
@@ -2077,9 +2088,14 @@ mod tests {
     fn cancel_after_failed_add_does_not_trigger_drop_assertion() {
         let dir = tempfile::tempdir().unwrap();
         let sst_path = dir.path().join("test.sst");
-        let mut writer =
-            StreamingSstWriter::new(&sst_path, MetaEntryFlags::default(), 1, Compression::Lz4)
-                .unwrap();
+        let mut writer = StreamingSstWriter::new(
+            &sst_path,
+            MetaEntryFlags::default(),
+            1,
+            Compression::Lz4,
+            KeyHash::Xxh3,
+        )
+        .unwrap();
 
         // Replace the output with an unbuffered, read-only handle to force a deterministic write
         // error without relying on the filesystem being full.
@@ -2103,9 +2119,14 @@ mod tests {
     fn failed_close_removes_partial_file() {
         let dir = tempfile::tempdir().unwrap();
         let sst_path = dir.path().join("test.sst");
-        let mut writer =
-            StreamingSstWriter::new(&sst_path, MetaEntryFlags::default(), 1, Compression::Lz4)
-                .unwrap();
+        let mut writer = StreamingSstWriter::new(
+            &sst_path,
+            MetaEntryFlags::default(),
+            1,
+            Compression::Lz4,
+            KeyHash::Xxh3,
+        )
+        .unwrap();
         writer.add(TestEntry::inline(b"key", b"value")).unwrap();
 
         // Force close() to fail while flushing the pending key block.
@@ -2124,9 +2145,14 @@ mod tests {
     fn is_full_entry_count_limit() {
         let dir = tempfile::tempdir().unwrap();
         let sst_path = dir.path().join("test.sst");
-        let mut writer =
-            StreamingSstWriter::new(&sst_path, MetaEntryFlags::default(), 100, Compression::Lz4)
-                .unwrap();
+        let mut writer = StreamingSstWriter::new(
+            &sst_path,
+            MetaEntryFlags::default(),
+            100,
+            Compression::Lz4,
+            KeyHash::Xxh3,
+        )
+        .unwrap();
 
         let max_entries = 50;
         for i in 0..max_entries {
@@ -2151,9 +2177,14 @@ mod tests {
     fn is_full_data_size_limit() {
         let dir = tempfile::tempdir().unwrap();
         let sst_path = dir.path().join("test.sst");
-        let mut writer =
-            StreamingSstWriter::new(&sst_path, MetaEntryFlags::default(), 100, Compression::Lz4)
-                .unwrap();
+        let mut writer = StreamingSstWriter::new(
+            &sst_path,
+            MetaEntryFlags::default(),
+            100,
+            Compression::Lz4,
+            KeyHash::Xxh3,
+        )
+        .unwrap();
 
         let value = vec![0u8; 1000];
         for i in 0..10 {
@@ -2194,6 +2225,7 @@ mod tests {
             &batch_path,
             MetaEntryFlags::default(),
             Compression::Lz4,
+            KeyHash::Xxh3,
         )?;
 
         // Write via streaming API
@@ -2203,6 +2235,7 @@ mod tests {
             MetaEntryFlags::default(),
             entries.len() as u64,
             Compression::Lz4,
+            KeyHash::Xxh3,
         )?;
         for entry in &entries {
             if let Err(err) = writer.add(entry) {
@@ -2295,6 +2328,7 @@ mod tests {
             MetaEntryFlags::default(),
             0,
             Compression::Lz4,
+            KeyHash::Xxh3,
         )
         .unwrap();
         writer.close().unwrap();
@@ -2554,7 +2588,7 @@ mod tests {
                 }
                 Err(err) => errors.push(err),
             }
-            match StaticSortedFileIter::open(dir, meta, Compression::Lz4) {
+            match StaticSortedFileIter::open(dir, meta, Compression::Lz4, KeyHash::Xxh3) {
                 Ok(iter) => {
                     let mut iteration_error = None;
                     let mut carries_corrupt_medium_block = false;
@@ -2653,6 +2687,7 @@ mod tests {
                             dir.path(),
                             meta,
                             Compression::Lz4,
+                            KeyHash::Xxh3,
                         )
                         .err(),
                     ];
@@ -2768,7 +2803,8 @@ mod tests {
             AccessMode::File,
         ];
         for &access_mode in access_modes {
-            let iter = StaticSortedFileIter::open(dir.path(), meta, Compression::Lz4)?;
+            let iter =
+                StaticSortedFileIter::open(dir.path(), meta, Compression::Lz4, KeyHash::Xxh3)?;
             let copied = iter
                 .map(|entry| {
                     let LookupEntry { key, value, .. } = entry?;

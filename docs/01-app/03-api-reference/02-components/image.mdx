@@ -285,7 +285,8 @@ Use `preload` for a known [Largest Contentful Paint (LCP)](https://nextjs.org/le
 
 - When you have multiple images that could be considered the [Largest Contentful Paint (LCP)](https://nextjs.org/learn/seo/web-performance/lcp) element depending on the viewport.
 - When the `loading` property is used.
-- When the `fetchPriority` property is used.
+
+`preload` does not set a fetch priority. On its own, the image and its preload hint use the browser's default priority. If you also set [`fetchPriority`](https://developer.mozilla.org/docs/Web/API/HTMLImageElement/fetchPriority), Next.js forwards the value to both the `<img>` element and the preload hint, so you can combine `preload` with `fetchPriority="high"` when the image also needs to be prioritized over other requests.
 
 In most cases, use [`loading="eager"`](#loading) for an above-the-fold image to disable lazy loading. Add [`fetchPriority="high"`](https://developer.mozilla.org/docs/Web/API/HTMLImageElement/fetchPriority) to ask the browser to prioritize that request over other images. `fetchPriority` alone does not disable lazy loading.
 
@@ -828,7 +829,7 @@ module.exports = {
 
 #### `maximumRedirects`
 
-The default image optimization loader will follow HTTP redirects when fetching remote images up to 3 times.
+The default image optimization loader will follow HTTP redirects when fetching local or remote images up to 3 times.
 
 ```js filename="next.config.js"
 module.exports = {
@@ -840,7 +841,7 @@ module.exports = {
 
 For your convenience, these redirects do not need to satisfy [remotePatterns](#remotepatterns).
 
-You can configure the number of redirects to follow when fetching remote images. Setting the value to `0` will disable following redirects.
+You can configure the number of redirects to follow when fetching images. Setting the value to `0` will disable following redirects.
 
 ```js filename="next.config.js"
 module.exports = {

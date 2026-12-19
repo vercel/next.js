@@ -36,10 +36,11 @@ func POST(w http.ResponseWriter, r *http.Request) {
 }
 
 func serveNative(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("crash") == "1" {
+	query := r.URL.Query()
+	if query.Get("crash") == "1" {
 		os.Exit(2)
 	}
-	if r.URL.Query().Get("stream") == "1" {
+	if query.Get("stream") == "1" {
 		w.Write([]byte("first"))
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
@@ -52,7 +53,9 @@ func serveNative(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Set-Cookie", "first=1; Path=/")
 	w.Header().Add("Set-Cookie", "second=2; Path=/")
 	w.Header().Set("X-Native-Route", "yes")
-	w.Header().Add("Vary", "X-Go")
+	if query.Get("omit-vary") != "1" {
+		w.Header().Add("Vary", "X-Go")
+	}
 	w.Header().Add("Link", "</go.css>; rel=preload")
 	w.WriteHeader(201)
 	json.NewEncoder(w).Encode(map[string]any{

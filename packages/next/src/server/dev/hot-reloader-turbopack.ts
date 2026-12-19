@@ -2,8 +2,7 @@ import type { Socket } from 'net'
 import { mkdir } from 'fs/promises'
 import { realpathSync } from 'fs'
 import * as inspector from 'inspector'
-import { join, extname, relative, isAbsolute, sep } from 'path'
-import { fileURLToPath, pathToFileURL } from 'url'
+import { join, extname, relative, sep, basename } from 'path'
 
 import ws from 'next/dist/compiled/ws'
 
@@ -107,6 +106,7 @@ import { isDeferredEntry } from '../../build/entries'
 import { isMetadataRouteFile } from '../../lib/metadata/is-metadata-route'
 import { setBundlerFindSourceMapImplementation } from '../patch-error-inspect'
 import { setBundlerFindSourceMapURLImplementation } from '../lib/source-maps'
+import { getSourceMapURLFromTurbopack } from './turbopack-source-map-url'
 import {
   formatIssue,
   getIssueKey,
@@ -129,7 +129,7 @@ import { getSupportedBrowsers } from '../../build/get-supported-browsers'
 import { printBuildErrors } from '../../build/print-build-errors'
 import { getStrictRouteMatchingDefaultWarning } from '../lib/router-utils/strict-route-matching-config'
 import { receiveBrowserLogsTurbopack } from './browser-logs/receive-logs'
-import { normalizePath } from '../../lib/normalize-path'
+import { getTurbopackProjectPath } from '../../lib/turbopack-root'
 import { seedTurbopackCacheIfNeeded } from '../../lib/turbopack-cache-seed'
 import {
   devToolsConfigMiddleware,
@@ -156,6 +156,7 @@ import {
 } from '../lib/trace/request-insights'
 import { resolvePathToRoute } from '../mcp/tools/utils/resolve-path-to-route'
 import { handleErrorStateResponse } from '../mcp/tools/get-errors'
+import { clearServerRuntimeErrors } from '../mcp/tools/next-instance-error-state'
 import { handlePageMetadataResponse } from '../mcp/tools/get-page-metadata'
 import { setStackFrameResolver } from '../mcp/tools/utils/format-errors'
 import { createRuntimeErrorStateHandler } from './runtime-error-state'
@@ -180,6 +181,9 @@ const sessionId = Math.floor(Number.MAX_SAFE_INTEGER * Math.random())
 
 /** Output directory (relative to `distDir`) of server-HMR-managed chunks. */
 const SERVER_HMR_CHUNKS_DIR = join('server', 'chunks')
+
+/** The file name of a Turbopack Node.js runtime chunk. */
+const TURBOPACK_RUNTIME_FILE = '[turbopack]_runtime.js'
 
 // How long a server component change observed outside of an update waits for
 // that update's start before it is announced on its own.
@@ -329,6 +333,13 @@ function setupServerHmr(
     return applyPromise
   }
 
+  /** Re-evaluates all modules on the next pull. */
+  function invalidate() {
+    pending = pending.then(() => {
+      needsReEvaluation = true
+    })
+  }
+
   function reset(): Promise<void> {
     const resetState = async () => {
       needsReEvaluation = false
@@ -345,7 +356,7 @@ function setupServerHmr(
     return resetPromise
   }
 
-  return { apply, reset }
+  return { apply, invalidate, reset }
 }
 
 function getSourceMapFromTurbopack(
@@ -363,47 +374,6 @@ function getSourceMapFromTurbopack(
   } else {
     return JSON.parse(sourceMapJson)
   }
-}
-
-function getSourceMapURLFromTurbopack(
-  distDir: string,
-  scriptNameOrSourceURL: string
-): string | null {
-  // React invokes this with the raw stack-frame filename, which arrives
-  // either as an absolute filesystem path or as a `file:` URL. Anything else
-  // (`file:` URLs with a query are eval'd server HMR modules carrying inline
-  // source maps, `webpack-internal://`, `node:internal/...`, `<anonymous>`,
-  // ...) is not something we have an emitted source map for.
-  let scriptPath = scriptNameOrSourceURL
-  if (scriptNameOrSourceURL.startsWith('file://')) {
-    if (scriptNameOrSourceURL.includes('?')) {
-      return null
-    }
-    try {
-      scriptPath = fileURLToPath(scriptNameOrSourceURL)
-    } catch {
-      return null
-    }
-  }
-  if (!isAbsolute(scriptPath)) {
-    return null
-  }
-
-  // Only chunks emitted into `distDir` have an on-disk source map to point at.
-  const relativePath = relative(distDir, scriptPath)
-  if (
-    relativePath.startsWith('..') ||
-    // On Windows an absolute path on a different drive is returned unchanged
-    // rather than as a `..`-prefixed relative path.
-    isAbsolute(relativePath)
-  ) {
-    return null
-  }
-
-  // The emitted source map lives next to its chunk with a `.map` suffix (see
-  // `SourceMapAsset::path`). Encode through `pathToFileURL` so any special
-  // characters in the path are escaped into a well-formed `file:` URL.
-  return pathToFileURL(scriptPath + '.map').href
 }
 
 export async function createHotReloaderTurbopack(
@@ -497,6 +467,9 @@ export async function createHotReloaderTurbopack(
     opts.nextConfig.outputFileTracingRoot ||
     projectPath
 
+  // Validate the root before seeding or creating anything for the project.
+  const turbopackProjectPath = getTurbopackProjectPath(rootPath, projectPath)
+
   if (nextConfig.experimental.turbopackSeedCacheFromWorktree) {
     seedTurbopackCacheIfNeeded({
       projectDir: projectPath,
@@ -507,7 +480,7 @@ export async function createHotReloaderTurbopack(
   const projectResult = await bindings.turbo.createProject(
     {
       rootPath,
-      projectPath: normalizePath(relative(rootPath, projectPath) || '.'),
+      projectPath: turbopackProjectPath,
       distDir,
       nextConfig: opts.nextConfig,
       watch: {
@@ -612,6 +585,25 @@ export async function createHotReloaderTurbopack(
   const currentTopLevelIssues: TopLevelIssuesMap = new Map()
   const currentEntryIssues: EntryIssuesMap = new Map()
 
+  function getAllCompilationErrors(logWarnings: boolean): Error[] {
+    const errors: Error[] = []
+    for (const issue of currentTopLevelIssues.values()) {
+      if (issue.severity !== 'warning') {
+        errors.push(new Error(formatIssue(issue)))
+      }
+    }
+    for (const entryIssues of currentEntryIssues.values()) {
+      for (const issue of entryIssues.values()) {
+        if (issue.severity !== 'warning') {
+          errors.push(new Error(formatIssue(issue)))
+        } else if (logWarnings) {
+          printNonFatalIssue(issue)
+        }
+      }
+    }
+    return errors
+  }
+
   const manifestLoader = new TurbopackManifestLoader({
     buildId,
     distDir,
@@ -622,6 +614,23 @@ export async function createHotReloaderTurbopack(
 
   // Dev specific
   const changeSubscriptions: ChangeSubscriptions = new Map()
+  type ChangeListener = {
+    endpoint: Endpoint
+    server: boolean
+    onChange: (change: TurbopackResult<void>) => Promise<void> | void
+  }
+  // What the entries' change subscriptions do on a change, which also applies to changes behind
+  // their activated lazy imports.
+  const changeListeners = new Map<EntryKey, ChangeListener>()
+  // The lazily compiled dynamic imports that have been activated, by the entry that imports them.
+  const activatedLazyKeys = new Map<EntryKey, Set<string>>()
+  const lazyChangeSubscriptions = new Map<
+    string,
+    {
+      listener: ChangeListener
+      changed: Promise<AsyncIterableIterator<TurbopackResult<void>>>
+    }
+  >()
   const serverPathState = new Map<string, string>()
   const readyIds: ReadyIds = new Set()
   let currentEntriesHandlingResolve: ((value?: unknown) => void) | undefined
@@ -702,12 +711,12 @@ export async function createHotReloaderTurbopack(
   const goSdk = goSdkOptions(projectPath, distDir, nextConfig)
   // The last written state of each Go endpoint: its stable descriptor path, or
   // none when compilation failed, and its issues. Executable hashes are not
-  // needed: an import that starts using next/go produces a compiler issue
+  // needed: an import that starts using nextjs.org/go produces a compiler issue
   // until the SDK requirement is synchronized.
   const goEndpointStates = new Map<EntryKey, string>()
   // Turbopack recompiles a Go endpoint when any of its tracked inputs change,
   // including imported packages outside the route directories that the dev
-  // server's file watcher sees. A source there can start importing next/go,
+  // server's file watcher sees. A source there can start importing nextjs.org/go,
   // which then fails to compile until go.mod requires it. Keep the go.mod
   // mapping current whenever an endpoint's result changes. Endpoints are also
   // written for requests that recompile nothing, so unchanged results are
@@ -727,6 +736,19 @@ export async function createHotReloaderTurbopack(
     if (goEndpointStates.get(key) === state) return
     goEndpointStates.set(key, state)
     void ensureGoSdkQueued(goSdk)
+  }
+
+  function trackWrittenEndpoint(
+    key: EntryKey,
+    result: TurbopackResult<WrittenEndpoint>
+  ) {
+    currentWrittenEntrypoints.set(key, result.value)
+    syncGoSdkIfChanged(key, result)
+    assetMapper.setPathsForKey(key, result.value.clientPaths)
+    serverAssetMapper.setPathsForKey(
+      key,
+      result.value.serverPaths.map(({ path }) => path)
+    )
   }
 
   // Server HMR supports App Router entries on the Node.js runtime.
@@ -835,6 +857,18 @@ export async function createHotReloaderTurbopack(
       }
     }
     deleteCache(filesToDelete)
+    // Re-evaluating a runtime that server HMR also uses replaces its HMR handler, so the
+    // modules that server HMR entries loaded in the previous instance stop receiving updates.
+    if (
+      !usesServerHmr &&
+      filesToDelete.some(
+        (file) =>
+          relative(distDir, file).startsWith(serverChunksPrefix) &&
+          basename(file) === TURBOPACK_RUNTIME_FILE
+      )
+    ) {
+      serverHmr?.invalidate()
+    }
 
     // Reset the fetch patch so patchFetch() can re-wrap on the next request.
     if (serverPaths.length > 0) {
@@ -984,7 +1018,9 @@ export async function createHotReloaderTurbopack(
   function flushServerComponentChanges() {
     clearTimeout(pendingServerComponentChangesTimeout)
     pendingServerComponentChangesTimeout = undefined
-    if (pendingServerComponentChanges) {
+    // While errors block announcing them, the changes stay pending until a
+    // flush without compilation errors announces them.
+    if (pendingServerComponentChanges && !hasCompilationErrors()) {
       pendingServerComponentChanges = false
       notifyServerComponentChanges()
     }
@@ -1107,12 +1143,25 @@ export async function createHotReloaderTurbopack(
 
     const changedPromise = endpoint.clientChanged()
     changeSubscriptions.set(key, changedPromise)
+    const isCurrent = () => changeSubscriptions.get(key) === changedPromise
+    // No browser message or server cache invalidation: connected clients
+    // still receive ordinary CSS/JS HMR through their chunk subscriptions.
+    const listener: ChangeListener = {
+      endpoint,
+      server: false,
+      onChange: markClientHmrChange,
+    }
+    setChangeListener(key, listener)
     let changed: Awaited<typeof changedPromise>
     try {
       // Resolves after the native baseline is established, not when consumption
       // ends. HTML must not be served while listening is still being set up.
       changed = await changedPromise
     } catch (error) {
+      deleteChangeListener(key, listener)
+      if (!isCurrent()) {
+        return
+      }
       changeSubscriptions.delete(key)
       sendHmr(key, {
         type: HMR_MESSAGE_SENT_TO_BROWSER.RELOAD_PAGE,
@@ -1124,19 +1173,25 @@ export async function createHotReloaderTurbopack(
     void (async () => {
       try {
         for await (const _change of changed) {
-          // No browser message or server cache invalidation: connected clients
-          // still receive ordinary CSS/JS HMR through their chunk subscriptions.
+          if (!isCurrent()) {
+            await changed.return?.()
+            continue
+          }
           markClientHmrChange()
         }
       } catch (error) {
+        if (!isCurrent()) {
+          return
+        }
         sendHmr(key, {
           type: HMR_MESSAGE_SENT_TO_BROWSER.RELOAD_PAGE,
           data: `error in ${key} client subscription: ${error}`,
         })
       } finally {
-        if (changeSubscriptions.get(key) === changedPromise) {
+        if (isCurrent()) {
           changeSubscriptions.delete(key)
         }
+        deleteChangeListener(key, listener)
       }
     })()
   }
@@ -1161,38 +1216,182 @@ export async function createHotReloaderTurbopack(
 
     const changedPromise = endpoint[`${side}Changed`](includeIssues)
     changeSubscriptions.set(key, changedPromise)
-    try {
-      const changed = await changedPromise
-
-      for await (const change of changed) {
-        processIssues(currentEntryIssues, key, change, false, true)
+    const isCurrent = () => changeSubscriptions.get(key) === changedPromise
+    const listener: ChangeListener = {
+      endpoint,
+      server: side === 'server',
+      onChange: async (change) => {
+        if (!isCurrent()) {
+          return
+        }
+        clearServerRuntimeErrors()
         // TODO: Get an actual content hash from Turbopack.
         const message = await createMessage(
           change,
           String(++serverComponentsHmrRefreshVersion)
         )
-        if (message) {
+        // The subscription can have been replaced while the message was
+        // created, and then its replacement reports the entry from then on.
+        if (message && isCurrent()) {
           sendHmr(key, message)
         }
+      },
+    }
+    // Before the baseline, so that an import activated meanwhile subscribes to this listener.
+    setChangeListener(key, listener)
+    try {
+      const changed = await changedPromise
+
+      for await (const change of changed) {
+        // A change delivered before the subscription was replaced belongs to
+        // a version of the entry that is gone.
+        if (!isCurrent()) {
+          await changed.return?.()
+          continue
+        }
+        processIssues(currentEntryIssues, key, change, false, true)
+        await listener.onChange(change)
       }
     } catch (e) {
+      if (!isCurrent()) {
+        return
+      }
       changeSubscriptions.delete(key)
       const payload = await onError?.(e as Error)
-      if (payload) {
+      if (payload && !changeSubscriptions.has(key)) {
         sendHmr(key, payload)
       }
       return
+    } finally {
+      deleteChangeListener(key, listener)
     }
-    changeSubscriptions.delete(key)
+    if (isCurrent()) {
+      changeSubscriptions.delete(key)
+    }
+  }
+
+  function setChangeListener(key: EntryKey, listener: ChangeListener) {
+    const previous = changeListeners.get(key)
+    if (previous) {
+      deleteChangeListener(key, previous)
+    }
+    changeListeners.set(key, listener)
+    for (const lazyKey of activatedLazyKeys.get(key) ?? []) {
+      void subscribeToLazyChange(key, lazyKey)
+    }
+  }
+
+  function deleteChangeListener(key: EntryKey, listener: ChangeListener) {
+    if (changeListeners.get(key) === listener) {
+      changeListeners.delete(key)
+    }
+    for (const [id, subscription] of lazyChangeSubscriptions) {
+      if (subscription.listener === listener) {
+        lazyChangeSubscriptions.delete(id)
+        subscription.changed.then(
+          (changed) => changed.return?.(),
+          () => {}
+        )
+      }
+    }
+  }
+
+  // Activating a lazily compiled dynamic import changes the output of the entries that import it
+  // without any of their sources changing, so their change subscriptions don't include what is
+  // behind the import. Its own subscription starts after the activation and reports later changes
+  // to the entries' subscriptions. `side` is where `chunkPath` is loaded.
+  async function subscribeToLazyChanges(
+    chunkPath: string,
+    keys: EntryKey[],
+    side: 'client' | 'server'
+  ) {
+    const lazyKey = chunkPath.match(/lazy-compilation-[0-9a-f]{16}/)?.[0]
+    if (!lazyKey) {
+      return
+    }
+    const entryKeys = new Set<EntryKey>()
+    for (const key of keys) {
+      const { type, page } = splitEntryKey(key)
+      entryKeys.add(getEntryKey(type, side, page))
+    }
+    await Promise.all(
+      [...entryKeys].map((key) => {
+        let lazyKeys = activatedLazyKeys.get(key)
+        if (!lazyKeys) {
+          lazyKeys = new Set()
+          activatedLazyKeys.set(key, lazyKeys)
+        }
+        lazyKeys.add(lazyKey)
+        // Without a listener yet, `setChangeListener` subscribes once there is one.
+        return subscribeToLazyChange(key, lazyKey)
+      })
+    )
+  }
+
+  async function subscribeToLazyChange(key: EntryKey, lazyKey: string) {
+    const listener = changeListeners.get(key)
+    if (!listener) {
+      return
+    }
+    const id = `${key} ${lazyKey}`
+    const existing = lazyChangeSubscriptions.get(id)
+    if (existing?.listener === listener) {
+      await existing.changed.catch(() => {})
+      return
+    }
+
+    const changedPromise = listener.endpoint.lazyChanged(
+      listener.server,
+      lazyKey
+    )
+    const subscription = { listener, changed: changedPromise }
+    lazyChangeSubscriptions.set(id, subscription)
+    let changed: Awaited<typeof changedPromise>
+    try {
+      changed = await changedPromise
+    } catch (error) {
+      lazyChangeSubscriptions.delete(id)
+      sendHmr(key, {
+        type: HMR_MESSAGE_SENT_TO_BROWSER.RELOAD_PAGE,
+        data: `error in ${key} lazy subscription: ${error}`,
+      })
+      return
+    }
+
+    void (async () => {
+      try {
+        for await (const change of changed) {
+          if (changeListeners.get(key) !== listener) {
+            break
+          }
+          await listener.onChange(change)
+        }
+      } catch (error) {
+        sendHmr(key, {
+          type: HMR_MESSAGE_SENT_TO_BROWSER.RELOAD_PAGE,
+          data: `error in ${key} lazy subscription: ${error}`,
+        })
+      } finally {
+        if (lazyChangeSubscriptions.get(id) === subscription) {
+          lazyChangeSubscriptions.delete(id)
+        }
+      }
+    })()
   }
 
   async function unsubscribeFromClientChanges(key: EntryKey) {
-    const subscription = await changeSubscriptions.get(key)
-    if (subscription) {
-      await subscription.return?.()
-      changeSubscriptions.delete(key)
+    const subscriptionPromise = changeSubscriptions.get(key)
+    // Remove the subscription before ending it so that a change it already
+    // delivered is dropped instead of reporting the removed entry's issues
+    // again, and a replacement added while awaiting return() isn't removed.
+    changeSubscriptions.delete(key)
+    const listener = changeListeners.get(key)
+    if (listener) {
+      deleteChangeListener(key, listener)
     }
     currentEntryIssues.delete(key)
+    const subscription = await subscriptionPromise?.catch(() => undefined)
+    await subscription?.return?.()
   }
 
   async function subscribeToClientHmrEvents(client: ws, id: string) {
@@ -1463,6 +1662,7 @@ export async function createHotReloaderTurbopack(
             sendHmrMessage: (message) => hotReloader.send(message),
             getActiveConnectionCount: () =>
               clientsWithoutHtmlRequestId.size + clientsByHtmlRequestId.size,
+            getCompilationErrors: async () => getAllCompilationErrors(false),
             getDevServerUrl: () => process.env.__NEXT_PRIVATE_ORIGIN,
             getTurbopackProject: () => project,
             compileRoute: async ({ routeSpecifier, path }) => {
@@ -1689,13 +1889,28 @@ export async function createHotReloaderTurbopack(
         try {
           if (keys.length > 0 && (await project.activateLazyChunk(chunkPath))) {
             for (const key of keys) {
+              const { type, page } = splitEntryKey(key)
+              if (type === 'pages' && page === '_app') {
+                // _app owns client chunks but has no route for ensurePage to rebuild.
+                await currentEntriesHandling
+                const endpoint = currentEntrypoints.global.app
+                if (endpoint) {
+                  const result = await endpoint.writeToDisk()
+                  trackWrittenEndpoint(key, result)
+                  clearRequireCache(key, result.value)
+                  processIssues(currentEntryIssues, key, result, false, true)
+                }
+                continue
+              }
+
               await hotReloader.ensurePage({
-                page: splitEntryKey(key).page,
+                page,
                 clientOnly: false,
                 definition: undefined,
                 url: req.url,
               })
             }
+            await subscribeToLazyChanges(chunkPath, keys, 'client')
           }
         } catch (err) {
           console.error(err)
@@ -1796,8 +2011,11 @@ export async function createHotReloaderTurbopack(
           clientStates.delete(client)
 
           if (htmlRequestId) {
-            clientsByHtmlRequestId.delete(htmlRequestId)
-            deleteReactDebugChannelForHtmlRequest(htmlRequestId)
+            // The document can have reconnected with another socket already.
+            if (clientsByHtmlRequestId.get(htmlRequestId) === client) {
+              clientsByHtmlRequestId.delete(htmlRequestId)
+              deleteReactDebugChannelForHtmlRequest(htmlRequestId)
+            }
           } else {
             clientsWithoutHtmlRequestId.delete(client)
           }
@@ -2150,23 +2368,7 @@ export async function createHotReloaderTurbopack(
       }
 
       // Otherwise, return all errors across pages
-      const errors = []
-      for (const issue of topLevelIssues) {
-        if (issue.severity !== 'warning') {
-          errors.push(new Error(formatIssue(issue)))
-        }
-      }
-      for (const entryIssues of currentEntryIssues.values()) {
-        for (const issue of entryIssues.values()) {
-          if (issue.severity !== 'warning') {
-            const message = formatIssue(issue)
-            errors.push(new Error(message))
-          } else {
-            printNonFatalIssue(issue)
-          }
-        }
-      }
-      return errors
+      return getAllCompilationErrors(true)
     },
     async invalidate({ reloadAfterInvalidation }) {
       if (reloadAfterInvalidation) {
@@ -2282,13 +2484,7 @@ export async function createHotReloaderTurbopack(
                 hooks: {
                   subscribeToChanges: subscribeToClientChanges,
                   handleWrittenEndpoint: (id, result, forceDeleteCache) => {
-                    currentWrittenEntrypoints.set(id, result.value)
-                    syncGoSdkIfChanged(id, result)
-                    assetMapper.setPathsForKey(id, result.value.clientPaths)
-                    serverAssetMapper.setPathsForKey(
-                      id,
-                      result.value.serverPaths.map(({ path }) => path)
-                    )
+                    trackWrittenEndpoint(id, result)
                     return clearRequireCache(id, result.value, {
                       force: forceDeleteCache,
                     })
@@ -2347,6 +2543,7 @@ export async function createHotReloaderTurbopack(
             await handleRouteType({
               dev,
               page,
+              entryName: isInsideAppDir ? normalizedAppPage : page,
               pathname,
               route,
               currentEntryIssues,
@@ -2368,13 +2565,7 @@ export async function createHotReloaderTurbopack(
                   : undefined,
                 handleServerComponentChanges,
                 handleWrittenEndpoint: (id, result, forceDeleteCache) => {
-                  currentWrittenEntrypoints.set(id, result.value)
-                  syncGoSdkIfChanged(id, result)
-                  assetMapper.setPathsForKey(id, result.value.clientPaths)
-                  serverAssetMapper.setPathsForKey(
-                    id,
-                    result.value.serverPaths.map(({ path }) => path)
-                  )
+                  trackWrittenEndpoint(id, result)
                   shouldPullServerHmr ||= participatesInServerHmr(
                     id,
                     result.value
@@ -2596,6 +2787,7 @@ export async function createHotReloaderTurbopack(
           }
         }
       }
+      await subscribeToLazyChanges(chunkPath, keys, 'server')
       deleteCache([join(distDir, chunkPath)])
     }
 

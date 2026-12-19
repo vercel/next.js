@@ -7,9 +7,7 @@ import { type InstantValidationCaseContext } from './harness.util'
 
 const partialPrefetching = !!process.env.__NEXT_PARTIAL_PREFETCHING
 
-export function registerSyncIoAndBlockingTests(
-  ctx: InstantValidationCaseContext
-) {
+export function registerSyncIoTests(ctx: InstantValidationCaseContext) {
   const {
     isNextDev,
     navigateTo,
@@ -341,6 +339,16 @@ export function registerSyncIoAndBlockingTests(
       }
     })
   })
+}
+
+export function registerBlockingLayoutTests(ctx: InstantValidationCaseContext) {
+  const {
+    isNextDev,
+    navigateTo,
+    expectNoDevValidationErrors,
+    getInstantInsight,
+    prerender,
+  } = ctx
 
   describe('blocking', () => {
     it('valid - blocking layout with instant = false is allowed to block', async () => {
