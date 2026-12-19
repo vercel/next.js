@@ -269,8 +269,11 @@ export async function pullDocs(options: PullOptions): Promise<PullResult> {
   }
 }
 
+const NEXTJS_REPO_URL = 'https://github.com/vercel/next.js.git'
+
 async function cloneDocsFolder(tag: string, destDir: string): Promise<void> {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'next-agents-md-'))
+  const repoUrl = process.env.__NEXT_AGENTS_MD_REPO_URL || NEXTJS_REPO_URL
 
   try {
     try {
@@ -284,7 +287,7 @@ async function cloneDocsFolder(tag: string, destDir: string): Promise<void> {
           '--sparse',
           '--branch',
           tag,
-          'https://github.com/vercel/next.js.git',
+          repoUrl,
           '.',
         ],
         { cwd: tempDir }

@@ -14,12 +14,15 @@ describe.each(['edge', 'nodejs'])(
       await browser.elementByCss(`a[href="/${runtime}/react-lazy"]`).click()
 
       await retry(async () => {
-        expect(await browser.waitForElementByCss('#red-button').text()).toBe(
+        expect(new URL(await browser.url()).pathname).toBe(
+          `/${runtime}/react-lazy`
+        )
+        expect(await browser.elementByCss('#red-button').text()).toBe(
           'Red Button'
         )
 
         const buttonBgColor = await browser
-          .elementByCss('button')
+          .elementByCss('#red-button')
           .getComputedCss('background-color')
 
         expect(buttonBgColor).toBe('rgb(255, 0, 0)')

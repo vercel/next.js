@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 
+if ! command -v sccache >/dev/null 2>&1; then
+  exit 0
+fi
+
 echo "=== sccache stats ==="
 sccache --show-stats || true
 sccache --stop-server 2>/dev/null || true
