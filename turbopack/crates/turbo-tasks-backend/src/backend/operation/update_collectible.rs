@@ -1,8 +1,12 @@
-//! Collectible resource tracking updates.
+//! Emitting collectibles.
 //!
-//! [`UpdateCollectibleOperation`] updates the reference count of a collectible resource
-//! emitted by a task and propagates the change through the aggregation tree so that
-//! collectible readers can observe the updated counts.
+//! [`UpdateCollectibleOperation`] adds a collectible to the set of collectibles the executing task
+//! emits. The task's own collectibles are a set, not counts: emitting the same collectible again
+//! doesn't add another contribution. Only adding a new collectible changes the task's
+//! contribution to the aggregated collectibles of its uppers, by `+1`. That `+1` is staged with
+//! [`stage_outgoing_collectibles`]: while the task is dirty it is held back and sent through the
+//! aggregation tree with the update that makes the task clean, so collectible readers observe it
+//! after a strongly consistent read.
 
 use smallvec::{SmallVec, smallvec};
 use turbo_tasks::TaskId;
@@ -19,7 +23,8 @@ use crate::{
     data::CollectibleRef,
 };
 
-/// Updates a collectible's reference count on a task and propagates through aggregation.
+/// Adds a collectible to a task's emitted set and, when it's new, propagates it through
+/// aggregation.
 pub struct UpdateCollectibleOperation;
 
 impl UpdateCollectibleOperation {

@@ -38,7 +38,7 @@ The main operations live in `src/backend/operation/`:
 | ------------------------------------ | ------------------------------------------------------------ |
 | `invalidate`                         | Marks tasks dirty and schedules them for re-execution        |
 | `update_cell`                        | Updates cell content and invalidates dependent tasks         |
-| `UpdateCollectibleOperation`         | Updates emitted collectible counts                           |
+| `UpdateCollectibleOperation`         | Adds a collectible to the set a task emits                   |
 | `connect_child` / `connect_children` | Links child tasks to a parent                                |
 | `cleanup_old_edges`                  | Removes stale edges after re-execution                       |
 | `AggregationUpdateQueue`             | Propagates aggregated data through the aggregation tree      |
