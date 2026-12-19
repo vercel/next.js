@@ -40,7 +40,11 @@ import { removePathPrefix } from '../../shared/lib/router/utils/remove-path-pref
 import { getServerUtils } from '../server-utils'
 import { detectDomainLocale } from '../../shared/lib/i18n/detect-domain-locale'
 import { getHostname } from '../../shared/lib/get-hostname'
-import { checkIsOnDemandRevalidate, type __ApiPreviewProps } from '../api-utils'
+import {
+  checkIsOnDemandRevalidate,
+  SYMBOL_PREVIEW_DATA,
+  type __ApiPreviewProps,
+} from '../api-utils'
 import type { PreviewData } from '../../types'
 import type { BuildManifest } from '../get-page-files'
 import type { ReactLoadableManifest } from '../load-components'
@@ -134,6 +138,9 @@ const dynamicImportEsmDefault = (id: string) =>
     (mod) => mod.default || mod
   )
 
+let isInstrumentationRegistered = false
+let installedProcessErrorHandlersOption: boolean | undefined
+
 /**
  * RouteModule is the base class for all route modules. This class should be
  * extended by all route modules.
@@ -170,6 +177,20 @@ export abstract class RouteModule<
   public relativeProjectDir: string
   public incrementCache?: IncrementalCache
   public responseCache?: ResponseCache
+
+  private cachedDefaultProjectDir?: { cwd: string; value: string }
+  private cachedManifests?: {
+    key: string
+    value: ReturnType<RouteModule['loadManifests']>
+  }
+  private cachedServerUtils?: {
+    normalizedSrcPage: string
+    routesManifest: DeepReadonly<DevRoutesManifest>
+    isPagesRoute: boolean
+    pageIsDynamic: boolean
+    trailingSlash: boolean
+    value: ReturnType<typeof getServerUtils>
+  }
 
   constructor({
     userland,
@@ -271,6 +292,13 @@ export abstract class RouteModule<
     interceptionRoutePatterns: RegExp[]
     previewProps: __ApiPreviewProps
   } {
+    const cacheKey = !this.isDev
+      ? `${srcPage}\0${projectDir ?? ''}\0${this.distDir}`
+      : undefined
+    if (cacheKey !== undefined && this.cachedManifests?.key === cacheKey) {
+      return this.cachedManifests.value
+    }
+
     let result
     if (process.env.NEXT_RUNTIME === 'edge') {
       const { getEdgePreviewProps } =
@@ -345,6 +373,7 @@ export abstract class RouteModule<
         this.definition.kind === RouteKind.PAGES_API
           ? 'pages'
           : 'app'
+      const isAppRoute = this.definition.kind === RouteKind.APP_ROUTE
 
       const [
         routesManifest,
@@ -392,13 +421,15 @@ export abstract class RouteModule<
           manifest: `server/${PREVIEW_PROPS_MANIFEST}`,
           shouldCache: !this.isDev,
         }),
-        loadManifestFromRelativePath<BuildManifest>({
-          projectDir,
-          distDir: this.distDir,
-          manifest: BUILD_MANIFEST,
-          shouldCache: !this.isDev,
-        }),
-        srcPage === '/_error'
+        isAppRoute
+          ? ({} as BuildManifest)
+          : loadManifestFromRelativePath<BuildManifest>({
+              projectDir,
+              distDir: this.distDir,
+              manifest: BUILD_MANIFEST,
+              shouldCache: !this.isDev,
+            }),
+        !isAppRoute && srcPage === '/_error'
           ? (loadManifestFromRelativePath<BuildManifest>({
               projectDir,
               distDir: this.distDir,
@@ -409,21 +440,25 @@ export abstract class RouteModule<
             }) ?? ({} as BuildManifest))
           : // TODO this cast is unsafe
             ({} as BuildManifest),
-        loadManifestFromRelativePath<ReactLoadableManifest>({
-          projectDir,
-          distDir: this.distDir,
-          manifest: process.env.TURBOPACK
-            ? `server/${router === 'app' ? 'app' : 'pages'}${normalizedPagePath}/${REACT_LOADABLE_MANIFEST}`
-            : REACT_LOADABLE_MANIFEST,
-          handleMissing: true,
-          shouldCache: !this.isDev,
-        }) ?? ({} satisfies ReactLoadableManifest),
-        loadManifestFromRelativePath<NextFontManifest>({
-          projectDir,
-          distDir: this.distDir,
-          manifest: `server/${NEXT_FONT_MANIFEST}.json`,
-          shouldCache: !this.isDev,
-        }),
+        isAppRoute
+          ? ({} satisfies ReactLoadableManifest)
+          : (loadManifestFromRelativePath<ReactLoadableManifest>({
+              projectDir,
+              distDir: this.distDir,
+              manifest: process.env.TURBOPACK
+                ? `server/${router === 'app' ? 'app' : 'pages'}${normalizedPagePath}/${REACT_LOADABLE_MANIFEST}`
+                : REACT_LOADABLE_MANIFEST,
+              handleMissing: true,
+              shouldCache: !this.isDev,
+            }) ?? ({} satisfies ReactLoadableManifest)),
+        isAppRoute
+          ? ({} as NextFontManifest)
+          : loadManifestFromRelativePath<NextFontManifest>({
+              projectDir,
+              distDir: this.distDir,
+              manifest: `server/${NEXT_FONT_MANIFEST}.json`,
+              shouldCache: !this.isDev,
+            }),
         router === 'app' && !isStaticMetadataRoute(srcPage)
           ? evalManifestFromRelativePath({
               distDir: this.distDir,
@@ -442,13 +477,15 @@ export abstract class RouteModule<
               shouldCache: !this.isDev,
             })
           : {},
-        loadManifestFromRelativePath<Record<string, string>>({
-          projectDir,
-          distDir: this.distDir,
-          manifest: `server/${SUBRESOURCE_INTEGRITY_MANIFEST}.json`,
-          handleMissing: true,
-          shouldCache: !this.isDev,
-        }),
+        isAppRoute
+          ? undefined
+          : loadManifestFromRelativePath<Record<string, string>>({
+              projectDir,
+              distDir: this.distDir,
+              manifest: `server/${SUBRESOURCE_INTEGRITY_MANIFEST}.json`,
+              handleMissing: true,
+              shouldCache: !this.isDev,
+            }),
         this.isDev
           ? undefined
           : loadManifestFromRelativePath<RequiredServerFilesManifest>({
@@ -466,14 +503,16 @@ export abstract class RouteModule<
               skipParse: true,
               shouldCache: true,
             }),
-        loadManifestFromRelativePath<any>({
-          projectDir,
-          distDir: this.distDir,
-          manifest: DYNAMIC_CSS_MANIFEST,
-          shouldCache: !this.isDev,
-          handleMissing: true,
-        }),
-        router === 'app'
+        isAppRoute
+          ? undefined
+          : loadManifestFromRelativePath<any>({
+              projectDir,
+              distDir: this.distDir,
+              manifest: DYNAMIC_CSS_MANIFEST,
+              shouldCache: !this.isDev,
+              handleMissing: true,
+            }),
+        router === 'app' && !isAppRoute
           ? loadManifestFromRelativePath<Record<string, any>>({
               projectDir,
               distDir: this.distDir,
@@ -503,10 +542,16 @@ export abstract class RouteModule<
         subresourceIntegrityManifest,
         dynamicCssManifest,
         prefetchHintsManifest,
-        interceptionRoutePatterns: routesManifest.rewrites.beforeFiles
-          .filter(isInterceptionRouteRewrite)
-          .map((rewrite) => new RegExp(rewrite.regex)),
+        interceptionRoutePatterns: isAppRoute
+          ? []
+          : routesManifest.rewrites.beforeFiles
+              .filter(isInterceptionRouteRewrite)
+              .map((rewrite) => new RegExp(rewrite.regex)),
       }
+    }
+
+    if (cacheKey !== undefined) {
+      this.cachedManifests = { key: cacheKey, value: result }
     }
 
     return result
@@ -800,38 +845,66 @@ export abstract class RouteModule<
       : undefined
 
     if (process.env.NEXT_RUNTIME !== 'edge') {
-      const { join, relative } =
-        require('node:path') as typeof import('node:path')
-
-      absoluteProjectDir = join(
-        /* turbopackIgnore: true */
-        process.cwd(),
-        getRequestMeta(req, 'relativeProjectDir') || this.relativeProjectDir
+      const relativeProjectDirOverride = getRequestMeta(
+        req,
+        'relativeProjectDir'
       )
-
       const absoluteDistDir = getRequestMeta(req, 'distDir')
 
-      if (absoluteDistDir) {
-        this.distDir = relative(absoluteProjectDir, absoluteDistDir)
+      if (!relativeProjectDirOverride && !absoluteDistDir) {
+        const cwd = process.cwd()
+        if (this.cachedDefaultProjectDir?.cwd === cwd) {
+          absoluteProjectDir = this.cachedDefaultProjectDir.value
+        } else {
+          const { join } = require('node:path') as typeof import('node:path')
+          absoluteProjectDir = join(
+            /* turbopackIgnore: true */
+            cwd,
+            this.relativeProjectDir
+          )
+          this.cachedDefaultProjectDir = { cwd, value: absoluteProjectDir }
+        }
+      } else {
+        const { join, relative } =
+          require('node:path') as typeof import('node:path')
+
+        absoluteProjectDir = join(
+          /* turbopackIgnore: true */
+          process.cwd(),
+          relativeProjectDirOverride || this.relativeProjectDir
+        )
+
+        if (absoluteDistDir) {
+          this.distDir = relative(absoluteProjectDir, absoluteDistDir)
+        }
       }
-      const {
-        ensureInstrumentationRegistered,
-        ensureInstrumentationRegisteredWithDeferredSpans,
-      } =
-        await import('../lib/router-utils/instrumentation-globals.external.js')
-      // ensure instrumentation is registered and pass
-      // onRequestError below. Awaited so any caller of `RouteModule.prepare`
-      // that bypasses `BaseServer.handleRequest` (where this is also awaited
-      // via `prepareImpl`) still observes the instrumentation hook completing
-      // before the userland route handler runs.
-      if (instrumentation) {
-        instrumentation.emitSpans =
-          await ensureInstrumentationRegisteredWithDeferredSpans(
+
+      if (!isInstrumentationRegistered) {
+        const {
+          ensureInstrumentationRegistered,
+          ensureInstrumentationRegisteredWithDeferredSpans,
+        } =
+          await import('../lib/router-utils/instrumentation-globals.external.js')
+        // ensure instrumentation is registered and pass
+        // onRequestError below. Awaited so any caller of `RouteModule.prepare`
+        // that bypasses `BaseServer.handleRequest` (where this is also awaited
+        // via `prepareImpl`) still observes the instrumentation hook completing
+        // before the userland route handler runs.
+        if (instrumentation) {
+          instrumentation.emitSpans =
+            await ensureInstrumentationRegisteredWithDeferredSpans(
+              absoluteProjectDir,
+              this.distDir
+            )
+        } else {
+          await ensureInstrumentationRegistered(
             absoluteProjectDir,
             this.distDir
           )
-      } else {
-        await ensureInstrumentationRegistered(absoluteProjectDir, this.distDir)
+        }
+        if (process.env.NEXT_PHASE !== 'phase-production-build') {
+          isInstrumentationRegistered = true
+        }
       }
     }
 
@@ -974,17 +1047,38 @@ export abstract class RouteModule<
     // the pathname format (e.g., /app/[slug]).
     const normalizedSrcPage = normalizeAppPath(srcPage)
 
-    const serverUtils = getServerUtils({
-      page: normalizedSrcPage,
-      i18n: isPagesRoute ? i18n : undefined,
-      basePath,
-      rewrites,
-      pageIsDynamic,
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      trailingSlash: process.env.__NEXT_TRAILING_SLASH as any as boolean,
-      caseSensitive: Boolean(routesManifest.caseSensitive),
-    })
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
+    const trailingSlash = process.env.__NEXT_TRAILING_SLASH as any as boolean
+    let serverUtils: ReturnType<typeof getServerUtils>
+    if (
+      this.cachedServerUtils &&
+      this.cachedServerUtils.normalizedSrcPage === normalizedSrcPage &&
+      this.cachedServerUtils.routesManifest === routesManifest &&
+      this.cachedServerUtils.isPagesRoute === isPagesRoute &&
+      this.cachedServerUtils.pageIsDynamic === pageIsDynamic &&
+      this.cachedServerUtils.trailingSlash === trailingSlash
+    ) {
+      serverUtils = this.cachedServerUtils.value
+    } else {
+      serverUtils = getServerUtils({
+        page: normalizedSrcPage,
+        i18n: isPagesRoute ? i18n : undefined,
+        basePath,
+        rewrites,
+        pageIsDynamic,
+        trailingSlash,
+        caseSensitive: Boolean(routesManifest.caseSensitive),
+      })
+      this.cachedServerUtils = {
+        normalizedSrcPage,
+        routesManifest,
+        isPagesRoute,
+        pageIsDynamic,
+        trailingSlash,
+        value: serverUtils,
+      }
+    }
 
     const domainLocale = detectDomainLocale(
       i18n?.domains,
@@ -1226,16 +1320,23 @@ export abstract class RouteModule<
 
     // preview data relies on non-edge utils
     if (process.env.NEXT_RUNTIME !== 'edge' && res) {
-      const { tryGetPreviewData } =
-        require('../api-utils/node/try-get-preview-data') as typeof import('../api-utils/node/try-get-preview-data')
+      if (
+        isOnDemandRevalidate ||
+        (!req.headers.cookie && !(SYMBOL_PREVIEW_DATA in req))
+      ) {
+        previewData = false
+      } else {
+        const { tryGetPreviewData } =
+          require('../api-utils/node/try-get-preview-data') as typeof import('../api-utils/node/try-get-preview-data')
 
-      previewData = tryGetPreviewData(
-        req,
-        res,
-        previewProps,
-        Boolean(multiZoneDraftMode)
-      )
-      isDraftMode = previewData !== false
+        previewData = tryGetPreviewData(
+          req,
+          res,
+          previewProps,
+          Boolean(multiZoneDraftMode)
+        )
+        isDraftMode = previewData !== false
+      }
     }
 
     if (!nextConfig) {
@@ -1243,14 +1344,19 @@ export abstract class RouteModule<
     }
 
     if (process.env.NEXT_RUNTIME !== 'edge') {
-      const { installProcessErrorHandlers } =
-        require('../node-environment-extensions/process-error-handlers') as typeof import('../node-environment-extensions/process-error-handlers')
-
-      installProcessErrorHandlers(
-        Boolean(
-          nextConfig.experimental.removeUncaughtErrorAndRejectionListeners
-        )
+      const removeListeners = Boolean(
+        nextConfig.experimental.removeUncaughtErrorAndRejectionListeners
       )
+      if (
+        this.isDev ||
+        installedProcessErrorHandlersOption !== removeListeners
+      ) {
+        const { installProcessErrorHandlers } =
+          require('../node-environment-extensions/process-error-handlers') as typeof import('../node-environment-extensions/process-error-handlers')
+
+        installProcessErrorHandlers(removeListeners)
+        installedProcessErrorHandlersOption = removeListeners
+      }
     }
 
     let resolvedPathname = normalizedSrcPage

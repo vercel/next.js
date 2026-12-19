@@ -202,3 +202,90 @@ describe('normalizeDynamicRouteParams', () => {
     })
   })
 })
+
+describe('handleRewrites', () => {
+  it('returns an isolated shallow copy without mutating parsedUrl when rewrites are empty', () => {
+    const { handleRewrites } = getServerUtils({
+      page: '/api/[id]',
+      basePath: '',
+      rewrites: { beforeFiles: [], afterFiles: [], fallback: [] },
+      i18n: undefined,
+      pageIsDynamic: true,
+      caseSensitive: false,
+    })
+
+    const parsedUrl = {
+      auth: null,
+      hash: null,
+      host: null,
+      hostname: null,
+      href: '/api/123?foo=bar',
+      path: '/api/123?foo=bar',
+      pathname: '/api/123',
+      port: null,
+      protocol: null,
+      query: { foo: 'bar' },
+      search: '?foo=bar',
+      slashes: null,
+    }
+
+    const { rewriteParams, rewrittenParsedUrl } = handleRewrites(
+      { headers: {} } as Parameters<typeof handleRewrites>[0],
+      parsedUrl
+    )
+
+    expect(rewriteParams).toEqual({})
+    expect(rewrittenParsedUrl.pathname).toBe('/api/123')
+    expect(rewrittenParsedUrl.query).toEqual({ foo: 'bar' })
+    expect(rewrittenParsedUrl).not.toBe(parsedUrl)
+    expect(rewrittenParsedUrl.query).not.toBe(parsedUrl.query)
+
+    rewrittenParsedUrl.pathname = '/mutated'
+    rewrittenParsedUrl.query.foo = 'changed'
+    expect(parsedUrl.pathname).toBe('/api/123')
+    expect(parsedUrl.query).toEqual({ foo: 'bar' })
+  })
+
+  it('reuses cached rewrite matchers across requests', () => {
+    const { handleRewrites } = getServerUtils({
+      page: '/dest/[slug]',
+      basePath: '',
+      rewrites: {
+        beforeFiles: [
+          {
+            source: '/src/:slug',
+            destination: '/dest/:slug',
+          },
+        ],
+        afterFiles: [],
+        fallback: [],
+      },
+      i18n: undefined,
+      pageIsDynamic: true,
+      caseSensitive: false,
+    })
+
+    const req = { headers: {} } as Parameters<typeof handleRewrites>[0]
+    const makeUrl = (pathname: string) => ({
+      auth: null,
+      hash: null,
+      host: null,
+      hostname: null,
+      href: pathname,
+      path: pathname,
+      pathname,
+      port: null,
+      protocol: null,
+      query: {},
+      search: null,
+      slashes: null,
+    })
+    const first = handleRewrites(req, makeUrl('/src/alpha'))
+    const second = handleRewrites(req, makeUrl('/src/beta'))
+
+    expect(first.rewriteParams).toEqual({ slug: 'alpha' })
+    expect(first.rewrittenParsedUrl.pathname).toBe('/dest/alpha')
+    expect(second.rewriteParams).toEqual({ slug: 'beta' })
+    expect(second.rewrittenParsedUrl.pathname).toBe('/dest/beta')
+  })
+})
