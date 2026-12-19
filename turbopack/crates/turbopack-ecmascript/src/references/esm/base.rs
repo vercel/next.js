@@ -466,6 +466,8 @@ impl ExportCapture {
 /// [`ModuleExportUsage::capturable_exports`]. `namespace_module` is the module whose namespace the
 /// capture reads, which is the one that must have finished evaluating before the capture runs. The
 /// two differ when scope hoisting has already resolved part of a re-export chain.
+///
+/// [`ModuleExportUsage::capturable_exports`]: turbopack_core::module_graph::binding_usage_info::ModuleExportUsage::capturable_exports
 pub(crate) async fn can_capture_export_value(
     namespace_module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
     module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
