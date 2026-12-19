@@ -1,33 +1,24 @@
-use std::{ops::Range, sync::Arc};
+//! JavaScript minification with the SWC Next minifier.
+//!
+//! The emitted code is parsed again, minified and printed. The code generator's source map maps
+//! the minified code to the code that was parsed; it is composed with the source maps of the
+//! input here, so that the result maps to the original sources.
+
+use std::ops::Range;
 
 use anyhow::{Context, Result, bail};
-use bytes_str::BytesStr;
-use swc_core::{
-    base::try_with_handler,
-    common::{
-        BytePos, DUMMY_SP, FileName, FilePathMapping, GLOBALS, LineCol, Mark,
-        SourceMap as SwcSourceMap,
-        comments::{Comments, SingleThreadedComments},
-    },
-    ecma::{
-        self,
-        ast::{
-            ArrowFunctionBody, AssignExpr, AssignOp, AssignTarget, EsVersion, Expr, ExprStmt,
-            Ident, Lit, Program, Script, SeqExpr, SimpleAssignTarget, Stmt,
-        },
-        codegen::{
-            Emitter, Node,
-            text_writer::{self, JsWriter, WriteJs},
-        },
-        minifier::option::{ExtraOptions, MinifyOptions},
-        parser::{Parser, StringInput, Syntax, lexer::Lexer},
-        transforms::base::{
-            fixer::paren_remover,
-            hygiene::{self, hygiene_with_config},
-        },
-        visit::VisitWith,
-    },
+use swc_next_allocator::Allocator;
+use swc_next_ecma_ast::{
+    ArrowFunctionBodyData, AssignmentExpression, Ast, AstCtx, ExprData, GetSpan, Severity,
+    SourceType, Span, StmtData,
 };
+use swc_next_ecma_codegen::{Options as GeneratorOptions, generate};
+use swc_next_ecma_minifier::{
+    CompressOptions as SwcCompressOptions, MangleOptions as SwcMangleOptions, Minifier,
+    MinifierOptions,
+};
+use swc_next_ecma_parser::{CommentMode, NoTokenParserConfig, Options as ParserOptions, Parser};
+use swc_sourcemap::RawToken;
 use tracing::instrument;
 use turbo_tasks_fs::rope::Rope;
 use turbopack_core::{
@@ -35,15 +26,11 @@ use turbopack_core::{
     source_map::{SourceMaps, structured::StructuredSourceMap},
 };
 
-use crate::parse::{IdentCollector, generate_js_source_map};
+use crate::emit_options::MinifyOptions;
 
 /// Minify a whole program, typically a finished chunk.
 #[instrument(level = "info", name = "minify ecmascript code", skip_all)]
-pub fn minify(
-    code: Code,
-    emit_source_maps: bool,
-    swc_minify_options: &MinifyOptions,
-) -> Result<Code> {
+pub fn minify(code: Code, emit_source_maps: bool, minify_options: &MinifyOptions) -> Result<Code> {
     // Pass None for the debug ID so we don't needlessly compute it for the pre-minified content, it
     // will be added by the Code object returned from this function
     let original_maps = code.source_maps()?;
@@ -54,14 +41,14 @@ pub fn minify(
     );
     let generate_debug_id = code.should_generate_debug_id();
     let sources_content_donors = code.structured_section_maps().cloned().collect::<Vec<_>>();
-    let source_code = BytesStr::from_utf8(code.into_source_code().into_bytes())?;
+    let source_code = code.source_code().to_str()?;
     minify_source(
-        source_code,
+        &source_code,
         original_maps,
         sources_content_donors.iter(),
         emit_source_maps,
         generate_debug_id,
-        swc_minify_options,
+        minify_options,
         MinifyTarget::Program,
     )
 }
@@ -78,7 +65,7 @@ pub fn minify(
 pub fn minify_chunk_item(
     code: &Code,
     emit_source_maps: bool,
-    swc_minify_options: &MinifyOptions,
+    minify_options: &MinifyOptions,
 ) -> Result<Code> {
     let original_maps = code.source_maps()?;
     let source_maps = code.has_source_map();
@@ -87,19 +74,19 @@ pub fn minify_chunk_item(
         "Cannot minify code with incompatible source map variants"
     );
     let generate_debug_id = code.should_generate_debug_id();
-    let source_code = BytesStr::from_utf8(code.source_code().clone().into_bytes())?;
+    let source_code = code.source_code().to_str()?;
     minify_source(
-        source_code,
+        &source_code,
         original_maps,
         code.structured_section_maps(),
         emit_source_maps,
         generate_debug_id,
-        swc_minify_options,
+        minify_options,
         MinifyTarget::ChunkItem,
     )
 }
 
-/// What [`minify_source`] is minifying. Everything except parsing the input and extracting the
+/// What [`minify_source`] is minifying. Everything except preparing the input and extracting the
 /// output is shared between the two.
 #[derive(Clone, Copy)]
 enum MinifyTarget {
@@ -109,14 +96,12 @@ enum MinifyTarget {
     /// module ids of a merged (scope hoisted) module, i.e. `id2, id3, <factory>`.
     ///
     /// On its own the factory is an unused expression the compressor would discard, so it is
-    /// wrapped in a synthetic `CHUNK_ITEM_SENTINEL = <factory>` assignment, which is stripped
-    /// again before printing. The leading ids are split off before minification (as part of a
-    /// sequence expression the compressor would drop them as side-effect free) and re-emitted
-    /// unchanged in front of the minified factory.
-    ///
-    /// The wrapper is added at the AST level rather than by prepending text: prepending would
-    /// shift every column on the first line and invalidate the item's existing source map. The
-    /// synthetic nodes carry `DUMMY_SP` and contribute no mappings or source map names.
+    /// minified as the right-hand side of a synthetic `CHUNK_ITEM_SENTINEL = (<item>);`
+    /// assignment, which is stripped again from the printed code. The wrapper's head is on a line
+    /// of its own, so it moves the item down by one line but keeps its columns, and the
+    /// code generator's source map only needs a line offset to map into the item. The leading ids
+    /// are split off before minification (as part of a sequence expression the compressor would
+    /// drop them as side-effect free) and re-emitted unchanged in front of the minified factory.
     ChunkItem,
 }
 
@@ -124,146 +109,177 @@ enum MinifyTarget {
 /// undeclared global is used because the mangler leaves unresolved names alone.
 const CHUNK_ITEM_SENTINEL: &str = "__TURBOPACK_CHUNK_ITEM__";
 
+const LOST_SENTINEL: &str = "chunk item minification lost its sentinel assignment; the compressor \
+                             rewrote the wrapper unexpectedly";
+
+/// The newest ECMAScript edition that compression may introduce syntax of. The SWC minifier this
+/// replaces defaulted to ES5, which keeps minification from raising the syntax level of the code;
+/// SWC Next's default would be ES2019.
+const COMPRESS_TARGET: u16 = 5;
+
+/// Converts Turbopack's minify options into the options of the SWC Next minifier.
+fn minifier_options(options: &MinifyOptions) -> MinifierOptions {
+    MinifierOptions {
+        compress: options
+            .compress
+            .as_ref()
+            .map(|compress| SwcCompressOptions {
+                target: COMPRESS_TARGET,
+                keep_class_names: compress.keep_class_names,
+                keep_fn_names: compress.keep_fn_names,
+                ..Default::default()
+            }),
+        mangle: options.mangle.as_ref().map(|mangle| SwcMangleOptions {
+            char_freq: mangle.char_freq,
+            reserved: mangle
+                .reserved
+                .iter()
+                .map(|name| name.to_string())
+                .collect(),
+            ..Default::default()
+        }),
+    }
+}
+
 /// `sources_content_donors` are the structured maps that `original_maps` were serialized from.
 /// The maps of the minified code share their `sourcesContent` instead of copying it, see
 /// [`StructuredSourceMap::share_sources_content_from`].
 fn minify_source<'a>(
-    source_code: BytesStr,
+    source_code: &str,
     original_maps: SourceMaps<Rope>,
     sources_content_donors: impl Iterator<Item = &'a StructuredSourceMap> + Clone,
     emit_source_maps: bool,
     generate_debug_id: bool,
-    swc_minify_options: &MinifyOptions,
+    minify_options: &MinifyOptions,
     target: MinifyTarget,
 ) -> Result<Code> {
     let source_maps = !matches!(original_maps, SourceMaps::None);
-    let cm = Arc::new(SwcSourceMap::new(FilePathMapping::empty()));
-    let fm = cm.new_source_file(FileName::Anon.into(), source_code);
 
-    // Collect all comments and pass to the minifier so that `PURE` comments are respected.
-    let comments = SingleThreadedComments::default();
-
-    let lexer = Lexer::new(
-        Syntax::default(),
-        EsVersion::latest(),
-        StringInput::from(&*fm),
-        Some(&comments),
-    );
-    let mut parser = Parser::new_from(lexer);
-
-    let (output, source_map_names) = try_with_handler(cm.clone(), Default::default(), |handler| {
-        GLOBALS.set(&Default::default(), || {
-            // Expressions emitted verbatim in front of a chunk item's factory (its additional
-            // module ids). Always empty for `MinifyTarget::Program`.
-            let mut item_prefix = Vec::new();
-            let parsed = match target {
-                MinifyTarget::Program => parser.parse_program(),
-                MinifyTarget::ChunkItem => parser.parse_expr().map(|expr| {
-                    let factory = match *expr {
-                        Expr::Seq(mut seq) if seq.exprs.len() > 1 => {
-                            let factory = seq.exprs.pop().unwrap();
-                            item_prefix = seq.exprs;
-                            factory
-                        }
-                        expr => Box::new(expr),
-                    };
-                    wrap_in_sentinel(factory)
-                }),
-            };
-            let program = match parsed {
-                Ok(program) => program,
-                Err(err) => {
-                    err.into_diagnostic(handler).emit();
-                    bail!("failed to parse source code\n{}", fm.src)
-                }
-            };
-
-            // Collect identifier names for source maps before minification. Synthetic nodes
-            // (the sentinel) have dummy spans and are skipped by the collector.
-            let source_map_names = if source_maps {
-                let mut collector = IdentCollector::default();
-                program.visit_with(&mut collector);
-                collector.into_map()
-            } else {
-                Default::default()
-            };
-
-            let mut program = optimize(program, &cm, &comments, swc_minify_options);
-
-            let output = match target {
-                MinifyTarget::Program => {
-                    let (src, src_map_buf) = print(&cm, &program, source_maps)?;
-                    MinifiedOutput {
-                        prefix: None,
-                        src,
-                        src_map_buf,
-                        strict_directive: None,
-                    }
-                }
-                // Emit only the factory expression, so the result can be spliced back into
-                // the chunk. Emitting it as a statement would turn a `function (…) {}`
-                // factory into a declaration.
-                MinifyTarget::ChunkItem => {
-                    let factory = take_sentinel_rhs(&mut program).context(
-                        "chunk item minification lost its sentinel assignment; the compressor \
-                         rewrote the wrapper unexpectedly",
-                    )?;
-                    // The additional module ids are synthetic code without mappings, so they
-                    // are printed on their own, in front of the factory.
-                    let prefix = match item_prefix.len() {
-                        0 => None,
-                        1 => Some(print(&cm, &*item_prefix[0], false)?.0),
-                        _ => Some(
-                            print(
-                                &cm,
-                                &Expr::Seq(SeqExpr {
-                                    span: DUMMY_SP,
-                                    exprs: item_prefix,
-                                }),
-                                false,
-                            )?
-                            .0,
-                        ),
-                    };
-                    let has_directive = body_starts_with_use_strict(factory);
-                    let (src, src_map_buf) = print(&cm, &*factory, source_maps)?;
-                    let strict_directive = if has_directive {
-                        find_leading_use_strict(&src)
-                    } else {
-                        None
-                    };
-                    MinifiedOutput {
-                        prefix,
-                        src,
-                        src_map_buf,
-                        strict_directive,
-                    }
-                }
-            };
-            Ok((output, source_map_names))
-        })
-    })
-    .map_err(|e| e.to_pretty_error())?;
-
-    let MinifiedOutput {
-        prefix,
-        src,
-        src_map_buf,
-        strict_directive,
-    } = output;
-    let src_map_buf = if let Some(directive) = &strict_directive {
-        mappings_after(&src, src_map_buf, directive.end)
-    } else {
-        src_map_buf
+    let wrapped;
+    let (input, source_type, line_offset) = match target {
+        // `Unambiguous` parses a program with module syntax as a module, like the SWC parser's
+        // `parse_program` did.
+        MinifyTarget::Program => (source_code, SourceType::Unambiguous, 0),
+        MinifyTarget::ChunkItem => {
+            // The wrapper's head ends with a line break, see `MinifyTarget::ChunkItem`. Its tail
+            // starts with one, so that a trailing line comment of the item doesn't comment it
+            // out.
+            wrapped = format!("{CHUNK_ITEM_SENTINEL}=(\n{source_code}\n);");
+            (&*wrapped, SourceType::Script, 1)
+        }
     };
+
+    let allocator = Allocator::default();
+    let parsed = Parser::init(
+        &allocator,
+        input,
+        ParserOptions {
+            source_type,
+            // Comments are only needed for the optimizer annotations (`/*#__PURE__*/` and
+            // `/*#__NOINLINE__*/`). They are never printed.
+            comments: CommentMode::Annotations,
+            preserve_parens: false,
+            ..Default::default()
+        },
+        NoTokenParserConfig,
+    )
+    .parse();
+    if parsed
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == Severity::Error)
+    {
+        let messages = parsed
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
+                let line = input[..diagnostic.span.start as usize]
+                    .matches('\n')
+                    .count();
+                format!(
+                    "{} (line {})",
+                    diagnostic.message,
+                    (line + 1).saturating_sub(line_offset)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        bail!("failed to parse source code: {messages}\n{source_code}")
+    }
+    let mut ast = parsed.ast;
+
+    // Code emitted verbatim in front of a chunk item's factory (its additional module ids).
+    let item_prefix = match target {
+        MinifyTarget::Program => Vec::new(),
+        MinifyTarget::ChunkItem => split_off_additional_ids(&mut ast)
+            .context("unexpected chunk item wrapper")?
+            .into_iter()
+            .map(|span| &input[span.start as usize..span.end as usize])
+            .collect(),
+    };
+
+    Minifier::minify(&mut ast, minifier_options(minify_options));
+
+    let has_directive = match target {
+        MinifyTarget::Program => false,
+        MinifyTarget::ChunkItem => factory_starts_with_use_strict(&ast).context(LOST_SENTINEL)?,
+    };
+
+    let generated = generate(
+        &ast,
+        GeneratorOptions {
+            minify: true,
+            comments: false,
+            // The path only names the single source of the map, which is replaced by the
+            // sources of the input's map when the maps are composed.
+            source_map_path: source_maps.then(|| "input.js".into()),
+            ..Default::default()
+        },
+    );
+    let code = generated.code;
+
+    // The byte range of the printed code that is emitted: all of it for a program, the factory
+    // for a chunk item.
+    let range = match target {
+        MinifyTarget::Program => 0..code.len(),
+        MinifyTarget::ChunkItem => {
+            let start = CHUNK_ITEM_SENTINEL.len() + 1;
+            if code
+                .get(..start)
+                .and_then(|head| head.strip_prefix(CHUNK_ITEM_SENTINEL))
+                != Some("=")
+            {
+                bail!(LOST_SENTINEL);
+            }
+            start..code.strip_suffix(';').unwrap_or(&code).len()
+        }
+    };
+    let src = &code[range.clone()];
+    let strict_directive = if has_directive {
+        find_leading_use_strict(src)
+    } else {
+        None
+    };
+
+    let minified_map = generated
+        .map
+        .map(|map| {
+            // Only the code after the directive is mapped, see below.
+            let mapped_start = range.start + strict_directive.as_ref().map_or(0, |d| d.end);
+            section_map(
+                &map.to_json_string(None),
+                &code,
+                mapped_start..range.end,
+                line_offset as u32,
+            )
+        })
+        .transpose()?;
     let mut maps = original_maps.try_map(|original_map| {
-        let mut map = generate_js_source_map(
-            &*cm,
-            &src_map_buf,
-            Some((None, &original_map)),
-            true,
-            false,
-            &source_map_names,
+        let mut map = compose_source_map(
+            &original_map,
+            minified_map
+                .clone()
+                .context("the code generator emitted no source map")?,
         )?;
         map.share_sources_content_from(sources_content_donors.clone());
         anyhow::Ok(map)
@@ -273,12 +289,16 @@ fn minify_source<'a>(
             swc_sourcemap::SourceMapBuilder::new(None).into_sourcemap(),
         )?);
     }
+
     let mut builder = CodeBuilder::new(generate_debug_id, maps.generation_options());
-    if let Some(prefix) = prefix {
-        builder.push_source(&format!("{prefix},").into(), SourceMaps::<Rope>::None)?;
+    if !item_prefix.is_empty() {
+        builder.push_source(
+            &format!("{},", item_prefix.join(",")).into(),
+            SourceMaps::<Rope>::None,
+        )?;
     }
     match strict_directive {
-        None => builder.push_source(&src.into(), maps)?,
+        None => builder.push_source(&src.to_string().into(), maps)?,
         Some(directive) => {
             // The directive becomes its own unmapped section, so that a chunk can remove it
             // without rewriting any source map. The code in front of it is the factory's
@@ -296,107 +316,65 @@ fn minify_source<'a>(
     Ok(builder.build())
 }
 
-struct MinifiedOutput {
-    /// Code emitted unmapped in front of `src`, followed by a comma.
-    prefix: Option<String>,
-    src: String,
-    src_map_buf: Vec<(BytePos, LineCol)>,
-    /// Byte range in `src` of the factory's leading `"use strict"` directive.
-    strict_directive: Option<Range<usize>>,
-}
-
-/// Run the resolver, the SWC minifier and the post-minification fixups on a parsed program.
-fn optimize(
-    program: Program,
-    cm: &Arc<SwcSourceMap>,
-    comments: &SingleThreadedComments,
-    swc_minify_options: &MinifyOptions,
-) -> Program {
-    let unresolved_mark = Mark::new();
-    let top_level_mark = Mark::new();
-
-    let program = program.apply(paren_remover(Some(comments)));
-
-    let program = program.apply(swc_core::ecma::transforms::base::resolver(
-        unresolved_mark,
-        top_level_mark,
-        false,
-    ));
-
-    let mut program = swc_core::ecma::minifier::optimize(
-        program,
-        cm.clone(),
-        Some(comments),
-        None,
-        swc_minify_options,
-        &ExtraOptions {
-            top_level_mark,
-            unresolved_mark,
-            mangle_name_cache: None,
-        },
-    );
-
-    if swc_minify_options.mangle.is_none() {
-        program.mutate(hygiene_with_config(hygiene::Config {
-            top_level_mark,
-            ..Default::default()
-        }));
-    }
-
-    program.apply(ecma::transforms::base::fixer::fixer(Some(
-        comments as &dyn Comments,
-    )))
-}
-
-/// Wrap a chunk item expression as `CHUNK_ITEM_SENTINEL = <expr>;`. See
+/// The synthetic `CHUNK_ITEM_SENTINEL = <item>` assignment of a chunk item being minified, see
 /// [`MinifyTarget::ChunkItem`].
-fn wrap_in_sentinel(expr: Box<Expr>) -> Program {
-    Program::Script(Script {
-        span: DUMMY_SP,
-        body: vec![Stmt::Expr(ExprStmt {
-            span: DUMMY_SP,
-            expr: Box::new(Expr::Assign(AssignExpr {
-                span: DUMMY_SP,
-                op: AssignOp::Assign,
-                left: AssignTarget::Simple(SimpleAssignTarget::Ident(
-                    Ident::new_no_ctxt(CHUNK_ITEM_SENTINEL.into(), DUMMY_SP).into(),
-                )),
-                right: expr,
-            })),
-        })],
-        shebang: None,
+fn sentinel_assignment<B>(ast: &Ast<'_, B>) -> Option<AssignmentExpression<B>> {
+    let body = ast.root_program().body(ast);
+    if body.len() != 1 {
+        return None;
+    }
+    let StmtData::ExpressionStatement(statement) =
+        ast.stmt_data(ast.get_node_in_sub_range(body.first()?))
+    else {
+        return None;
+    };
+    let ExprData::AssignmentExpression(assignment) = ast.expr_data(statement.expression(ast))
+    else {
+        return None;
+    };
+    Some(assignment)
+}
+
+/// Splits the additional module ids off the front of a parsed chunk item, so that only its
+/// factory is minified. Returns the spans of the ids in the parsed source.
+fn split_off_additional_ids(ast: &mut AstCtx<'_>) -> Option<Vec<Span>> {
+    ast.with_mut(|ast| {
+        let assignment = sentinel_assignment(ast)?;
+        let ExprData::SequenceExpression(sequence) = ast.expr_data(assignment.right(ast)) else {
+            return Some(Vec::new());
+        };
+        let expressions = sequence.expressions(ast);
+        let factory = ast.get_node_in_sub_range(expressions.last()?);
+        let ids = expressions
+            .iter()
+            .take(expressions.len() - 1)
+            .map(|id| ast.get_node_in_sub_range(id).span(ast))
+            .collect();
+        assignment.set_right(ast, factory);
+        Some(ids)
     })
 }
 
-/// Pull the right-hand side back out of the synthetic `SENTINEL = <factory>` wrapper.
-fn take_sentinel_rhs(program: &mut Program) -> Option<&mut Expr> {
-    let Program::Script(script) = program else {
-        return None;
-    };
-    let [Stmt::Expr(stmt)] = script.body.as_mut_slice() else {
-        return None;
-    };
-    let Expr::Assign(assign) = &mut *stmt.expr else {
-        return None;
-    };
-    Some(&mut assign.right)
-}
-
-/// Whether a factory function's body starts with a `"use strict"` directive.
-fn body_starts_with_use_strict(factory: &Expr) -> bool {
-    let body = match factory {
-        Expr::Paren(paren) => return body_starts_with_use_strict(&paren.expr),
-        Expr::Arrow(arrow) => match &*arrow.body {
-            ArrowFunctionBody::FunctionBody(body) => &body.stmts,
-            ArrowFunctionBody::Expr(_) => return false,
-        },
-        Expr::Fn(f) => match &f.function.body {
-            Some(block) => &block.stmts,
-            None => return false,
-        },
-        _ => return false,
-    };
-    body.first().is_some_and(is_use_strict_directive)
+/// Whether the minified factory's body starts with a `"use strict"` directive. `None` if the
+/// sentinel assignment is gone.
+fn factory_starts_with_use_strict(ast: &AstCtx<'_>) -> Option<bool> {
+    ast.with(|ast| {
+        let factory = sentinel_assignment(ast)?.right(ast);
+        let body = match ast.expr_data(factory) {
+            ExprData::Function(function) => function.body(ast),
+            ExprData::ArrowFunctionExpression(arrow) => {
+                match ast.arrow_function_body_data(arrow.body(ast)) {
+                    ArrowFunctionBodyData::FunctionBody(body) => body,
+                    ArrowFunctionBodyData::Expr(_) => return Some(false),
+                }
+            }
+            _ => return Some(false),
+        };
+        Some(body.directives(ast).first().is_some_and(|directive| {
+            let directive = ast.get_node_in_sub_range(directive);
+            ast.get_utf8(directive.value(ast)) == "use strict"
+        }))
+    })
 }
 
 /// Finds the `"use strict"` directive (with its `;`, if any) that starts the body of the printed
@@ -418,79 +396,72 @@ fn find_leading_use_strict(src: &str) -> Option<Range<usize>> {
     Some(start..start + len)
 }
 
-/// The generated mappings of `src` at or after byte `offset`, relative to `offset`.
-fn mappings_after(
-    src: &str,
-    mappings: Vec<(BytePos, LineCol)>,
-    offset: usize,
-) -> Vec<(BytePos, LineCol)> {
-    // Generated columns count UTF-16 code units.
-    let before = &src[..offset];
+/// The generated line and column (in UTF-16 code units) of byte `offset` of `code`.
+fn line_col(code: &str, offset: usize) -> (u32, u32) {
+    let before = &code[..offset];
     let line_start = before.rfind('\n').map_or(0, |i| i + 1);
     let line = before.matches('\n').count() as u32;
     let col = before[line_start..].encode_utf16().count() as u32;
-    mappings
-        .into_iter()
-        .filter(|(_, lc)| (lc.line, lc.col) >= (line, col))
-        .map(|(pos, lc)| {
-            let lc = if lc.line == line {
-                LineCol {
-                    line: 0,
-                    col: lc.col - col,
-                }
-            } else {
-                LineCol {
-                    line: lc.line - line,
-                    col: lc.col,
-                }
-            };
-            (pos, lc)
+    (line, col)
+}
+
+/// Decodes the code generator's source map `map` of `code`, and keeps the mappings of the
+/// generated code in byte range `section`, relative to the start of the section. The original
+/// lines move up by `line_offset` (the lines of a synthetic wrapper in front of the input), and
+/// mappings into those lines are dropped.
+///
+/// Only the positions are kept: the result is used to adjust the input's own source maps, which
+/// provide the sources and names.
+fn section_map(
+    map: &str,
+    code: &str,
+    section: Range<usize>,
+    line_offset: u32,
+) -> Result<swc_sourcemap::SourceMap> {
+    let map = swc_sourcemap::SourceMap::from_slice(map.as_bytes())?;
+    let start = line_col(code, section.start);
+    let end = line_col(code, section.end);
+    let tokens = map
+        .tokens()
+        .map(|token| token.get_raw_token())
+        .filter(|token| {
+            let dst = (token.dst_line, token.dst_col);
+            start <= dst && dst < end && token.src_line >= line_offset
         })
-        .collect()
+        .map(|token| RawToken {
+            dst_line: token.dst_line - start.0,
+            dst_col: if token.dst_line == start.0 {
+                token.dst_col - start.1
+            } else {
+                token.dst_col
+            },
+            src_line: token.src_line - line_offset,
+            name_id: !0,
+            ..token
+        })
+        .collect();
+    Ok(swc_sourcemap::SourceMap::new(
+        None,
+        tokens,
+        Vec::new(),
+        vec!["input.js".into()],
+        None,
+    ))
 }
 
-fn is_use_strict_directive(stmt: &Stmt) -> bool {
-    matches!(
-        stmt,
-        Stmt::Expr(ExprStmt { expr, .. })
-            if matches!(&**expr, Expr::Lit(Lit::Str(s)) if &*s.value == "use strict")
-    )
-}
-
-// From https://github.com/swc-project/swc/blob/11efd4e7c5e8081f8af141099d3459c3534c1e1d/crates/swc/src/lib.rs#L523-L560
-fn print(
-    cm: &Arc<SwcSourceMap>,
-    node: &impl Node,
-    source_maps: bool,
-) -> Result<(String, Vec<(BytePos, LineCol)>)> {
-    let mut src_map_buf = vec![];
-
-    let src = {
-        let mut buf = vec![];
-        {
-            let wr = Box::new(text_writer::omit_trailing_semi(Box::new(JsWriter::new(
-                cm.clone(),
-                "\n",
-                &mut buf,
-                source_maps.then_some(&mut src_map_buf),
-            )))) as Box<dyn WriteJs>;
-
-            let mut emitter = Emitter {
-                cfg: swc_core::ecma::codegen::Config::default().with_minify(true),
-                comments: None,
-                cm: cm.clone(),
-                wr,
-            };
-
-            node.emit_with(&mut emitter)
-                .context("failed to emit module")?;
-        }
-        // Invalid utf8 is valid in javascript world.
-        // SAFETY: SWC generates valid utf8.
-        unsafe { String::from_utf8_unchecked(buf) }
-    };
-
-    Ok((src, src_map_buf))
+/// Composes `original_map` (mapping the minifier's input to the original sources) with
+/// `minified_map` (mapping the minified code to the minifier's input).
+fn compose_source_map(
+    original_map: &Rope,
+    minified_map: swc_sourcemap::SourceMap,
+) -> Result<StructuredSourceMap> {
+    let bytes = original_map.to_bytes();
+    let mut map = swc_sourcemap::lazy::decode(&bytes)?.into_source_map()?;
+    map.adjust_mappings(minified_map);
+    let map = map.into_raw_sourcemap();
+    // The fallback covers raw maps with fields the structured form does not know.
+    StructuredSourceMap::from_serialize(&map)
+        .or_else(|_| StructuredSourceMap::from_json_slice(&serde_json::to_vec(&map)?))
 }
 
 #[cfg(test)]
@@ -749,6 +720,55 @@ mod tests {
     }
 
     #[test]
+    fn merged_module_keeps_source_map() {
+        // The additional ids are on lines of their own in front of the factory, as
+        // `module_factory` emits them, and are not mapped.
+        let src = "1, \n\"other\", \n((e) => {\ne.v(first);\n  e.w(second);\n})";
+        let mut map = SourceMapBuilder::new(None);
+        let id = map.add_source("a.js".into());
+        for (line, text) in src.lines().enumerate().skip(2) {
+            for (col, _) in text.char_indices() {
+                map.add_raw(
+                    line as u32,
+                    col as u32,
+                    line as u32,
+                    col as u32,
+                    Some(id),
+                    None,
+                    false,
+                );
+            }
+        }
+        let mut map_bytes = Vec::new();
+        map.into_sourcemap().to_writer(&mut map_bytes).unwrap();
+        let mut builder = CodeBuilder::new(false, BOTH);
+        builder
+            .push_source(
+                &src.to_string().into(),
+                SourceMaps::Shared(Rope::from(map_bytes)),
+            )
+            .unwrap();
+        let out = minify_chunk_item(&builder.build(), true, &optimal_size()).unwrap();
+        let text = out.source_code().to_str().unwrap().into_owned();
+        assert!(text.starts_with("1,\"other\","), "{text}");
+        let tokens = tokens(&out);
+        for (name, original) in [("first", (3, 4)), ("second", (4, 6))] {
+            let generated = text.find(name).unwrap() as u32;
+            assert!(
+                tokens.iter().any(|&(line, col, src_line, src_col)| {
+                    line == 0 && col == generated && (src_line, src_col) == original
+                }),
+                "{name} at {generated} is not mapped to {original:?}: {tokens:?}"
+            );
+        }
+        // Nothing maps into the ids.
+        assert!(
+            tokens.iter().all(|&(_, _, src_line, _)| src_line >= 2),
+            "{tokens:?}"
+        );
+    }
+
+    #[test]
     fn additional_module_ids_are_kept() {
         // Merged (scope hoisted) modules prefix their factory with their additional ids.
         let out = minify_item(
@@ -757,6 +777,17 @@ mod tests {
         );
         assert!(out.starts_with("85296,\"other id\","), "{out}");
         assert!(!out.contains(CHUNK_ITEM_SENTINEL), "{out}");
+    }
+
+    #[test]
+    fn pure_annotations_are_respected() {
+        let out = minify_item(
+            "(__turbopack_context__) => {\nconst unused = /*#__PURE__*/ create();\n             \
+             const kept = create();\n__turbopack_context__.v(1);\n}",
+            &optimal_size(),
+        );
+        assert_eq!(out.matches("create()").count(), 1, "{out}");
+        assert!(!out.contains("PURE"), "{out}");
     }
 
     #[test]

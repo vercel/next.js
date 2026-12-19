@@ -618,8 +618,11 @@ describe('app-dir - server source maps', () => {
       if (isTurbopack) {
         // TODO(veil): Sourcemap names
         // TODO(veil): relative paths
+        // The frame name depends on the minifier: `logError` keeps a mangled
+        // name, or the frame is `<unknown>` when it is inlined into the
+        // anonymous callback.
         expect(normalizeCliOutput(next.cliOutput)).toContain(
-          'at <unknown> (app/rsc-error-log-ignore-listed/page.js:8:17)'
+          '(app/rsc-error-log-ignore-listed/page.js:8:17)'
         )
         expect(normalizeCliOutput(next.cliOutput)).toContain(
           '' +
