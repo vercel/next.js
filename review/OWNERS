@@ -512,7 +512,7 @@ turbopack/scripts/**
 turbopack/benchmark-apps/**
 turbopack/AGENTS.md
 turbopack/tsconfig.json
-.github/workflows/turbopack-benchmark.yml
+.github/workflows/{turbopack-benchmark,test-turbopack-rust-bench-test}.yml
 
 [turbo-tasks] @lukesandberg @sokra
 turbopack/crates/turbo-tasks/**
