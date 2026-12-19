@@ -22,9 +22,20 @@ echo "Cache endpoint: ${TURBO_API:0:9}..."
 echo "TURBO_TOKEN: ${TURBO_TOKEN:0:3}..."
 echo "TURBO_TEAM: ${TURBO_TEAM}"
 
+# Temporary disable while we work out binstall issue.
+# Set ENABLE_SCCACHE=1 below (and uncomment RUSTC_WRAPPER) to re-enable.
+ENABLE_SCCACHE="${ENABLE_SCCACHE:-0}"
+if [ "$ENABLE_SCCACHE" != "1" ]; then
+  echo "sccache is temporarily disabled; skipping installation"
+  exit 0
+fi
+
 # Install vercel/sccache fork via cargo-binstall.
 # cargo-binstall is installed by .github/actions/setup-rust.
-cargo binstall --no-confirm --git https://github.com/vercel/sccache sccache
+if ! cargo binstall --no-confirm --git https://github.com/vercel/sccache sccache; then
+  echo "::warning::Failed to install sccache; continuing without compilation cache"
+  exit 0
+fi
 sccache --version
 
 # Set env vars for the sccache server (export) and subsequent steps (GITHUB_ENV).

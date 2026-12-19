@@ -197,6 +197,9 @@ describe('app dir - navigation', () => {
       it('should not continously initiate a mpa navigation to the same URL when router state changes', async () => {
         let requestCount = 0
         await next.browser('/mpa-nav-test', {
+          // The page immediately clicks a link to `/slow-page` (which stalls for
+          // 100s) inside useEffect, which can block Playwright's hydration eval.
+          waitHydration: false,
           beforePageLoad(page) {
             page.on('request', (request) => {
               const url = new URL(request.url())
@@ -206,6 +209,10 @@ describe('app dir - navigation', () => {
               }
             })
           },
+        })
+
+        await retry(async () => {
+          expect(requestCount).toBeGreaterThanOrEqual(1)
         })
 
         // wait a few seconds since prefetches are triggered in 1s intervals in the page component

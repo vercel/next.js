@@ -21,7 +21,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 type FakeWorkerBehavior = {
   /** ms to render a page. */
   renderMs?: (path: string) => number
-  waitForRender?: () => Promise<void>
+  waitForRender?: (
+    path: string,
+    worker: FakeWorker
+  ) => Promise<void> | undefined
   /** Throwing from here simulates the worker process dying mid-page. */
   onPageStart?: (path: string, worker: FakeWorker) => void
   memory?: () => Partial<MemorySnapshot>
@@ -106,8 +109,10 @@ class FakeWorker {
             this.maxRunning = Math.max(this.maxRunning, this.running)
             try {
               this.behavior.onPageStart?.(task.exportPath.path, this)
-              await (this.behavior.waitForRender?.() ??
-                sleep(this.behavior.renderMs?.(task.exportPath.path) ?? 1))
+              await (this.behavior.waitForRender?.(
+                task.exportPath.path,
+                this
+              ) ?? sleep(this.behavior.renderMs?.(task.exportPath.path) ?? 1))
               if (this.generation !== generation) {
                 // The process died; this render never reports back.
                 return new Promise<never>(() => {})
@@ -447,15 +452,33 @@ describe('runAdaptiveStaticGeneration', () => {
 
   it('retries pages from a crashed worker one at a time', async () => {
     let crashed = false
+    let crashing: { worker: FakeWorker; generation: number } | undefined
     const crashOnce = (path: string, worker: FakeWorker) => {
       if (path === '/p/7' && !crashed) {
         crashed = true
+        crashing = { worker, generation: worker.generation }
         setTimeout(() => worker.restart(), 0)
       }
     }
+    // Keep /p/7 in flight on the crashing generation so timer coarseness
+    // (e.g. 15.6ms Windows ticks) cannot let sleep(3) beat setTimeout(0).
+    const holdCrashPage = (path: string, worker: FakeWorker) =>
+      path === '/p/7' &&
+      crashing?.worker === worker &&
+      crashing.generation === worker.generation
+        ? new Promise<never>(() => {})
+        : undefined
     const workers = [
-      new FakeWorker(0, { onPageStart: crashOnce, renderMs: () => 3 }),
-      new FakeWorker(1, { onPageStart: crashOnce, renderMs: () => 3 }),
+      new FakeWorker(0, {
+        onPageStart: crashOnce,
+        waitForRender: holdCrashPage,
+        renderMs: () => 3,
+      }),
+      new FakeWorker(1, {
+        onPageStart: crashOnce,
+        waitForRender: holdCrashPage,
+        renderMs: () => 3,
+      }),
     ]
     const { promise, logs } = run(workers, exportPaths(30))
     const results = await promise
@@ -488,9 +511,17 @@ describe('runAdaptiveStaticGeneration', () => {
     const alwaysCrash = (path: string, worker: FakeWorker) => {
       if (path === '/p/3') setTimeout(() => worker.restart(), 0)
     }
+    const holdCrashPage = (path: string) =>
+      path === '/p/3' ? new Promise<never>(() => {}) : undefined
     const workers = [
-      new FakeWorker(0, { onPageStart: alwaysCrash }),
-      new FakeWorker(1, { onPageStart: alwaysCrash }),
+      new FakeWorker(0, {
+        onPageStart: alwaysCrash,
+        waitForRender: holdCrashPage,
+      }),
+      new FakeWorker(1, {
+        onPageStart: alwaysCrash,
+        waitForRender: holdCrashPage,
+      }),
     ]
     const { promise } = run(workers, exportPaths(10))
     await expect(promise).rejects.toThrow(
@@ -506,7 +537,15 @@ describe('runAdaptiveStaticGeneration', () => {
         setTimeout(() => worker.restart(), 0)
       }
     }
-    const workers = [new FakeWorker(0, { onPageStart: crashOnce })]
+    const workers = [
+      new FakeWorker(0, {
+        onPageStart: crashOnce,
+        waitForRender: (path, worker) =>
+          path === '/p/0\nforged' && worker.restarts === 0
+            ? new Promise<never>(() => {})
+            : undefined,
+      }),
+    ]
     const paths = exportPaths(3)
     paths[0].path = '/p/0\nforged'
     const { promise, logs } = run(workers, paths)
