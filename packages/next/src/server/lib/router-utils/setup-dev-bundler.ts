@@ -528,6 +528,26 @@ async function startWatcher(
     // Startup only waits this long for Watchpack to observe the files found by
     // the snapshot above, so a file it never reports cannot stall the server.
     const initialScanDeadline = initialWatchTime + 30_000
+    let initialScanFallback: NodeJS.Timeout | undefined
+    let initialScanTimedOut = false
+
+    const clearInitialScanFallback = () => {
+      if (initialScanFallback) {
+        clearTimeout(initialScanFallback)
+        initialScanFallback = undefined
+      }
+    }
+
+    const handleAggregationError = (e: unknown) => {
+      clearInitialScanFallback()
+      if (!resolved) {
+        reject(e)
+        resolved = true
+      } else {
+        Log.warn('Failed to reload dynamic routes:', e)
+      }
+    }
+
     // Watchpack doesn't await its listeners, and a scan awaits between reading
     // the file snapshot and publishing the route state. Run one scan at a time
     // and coalesce the events that arrive meanwhile into one trailing scan, so
@@ -546,6 +566,7 @@ async function startWatcher(
       // Bounded by a deadline so an unwatchable file can never block startup.
       if (
         !resolved &&
+        !initialScanTimedOut &&
         performance.now() + performance.timeOrigin < initialScanDeadline &&
         initialPageFiles.some(
           (file) => fs.existsSync(file) && !knownFiles.has(file)
@@ -553,7 +574,14 @@ async function startWatcher(
       ) {
         return
       }
+
+      // If Watchpack still failed to report an initial page file before the
+      // deadline, include files from the pre-watch snapshot that still exist.
+      const snapshotPageFiles = initialPageFiles.filter(
+        (file) => fs.existsSync(file) && !knownFiles.has(file)
+      )
       hadInitialScan = true
+      clearInitialScanFallback()
 
       const appPaths: Record<string, string[]> = {}
       const defaultAppPaths = new Set<string>()
@@ -585,9 +613,10 @@ async function startWatcher(
       staticMetadataFiles.clear()
       devPageFiles.clear()
 
-      const sortedKnownFiles: string[] = [...knownFiles.keys()].sort(
-        sortByPageExts(nextConfig.pageExtensions)
-      )
+      const sortedKnownFiles: string[] = [
+        ...knownFiles.keys(),
+        ...snapshotPageFiles,
+      ].sort(sortByPageExts(nextConfig.pageExtensions))
 
       let proxyFilePath: string | undefined
       let middlewareFilePath: string | undefined
@@ -1627,12 +1656,7 @@ async function startWatcher(
           resolved = true
         }
       } catch (e) {
-        if (!resolved) {
-          reject(e)
-          resolved = true
-        } else {
-          Log.warn('Failed to reload dynamic routes:', e)
-        }
+        handleAggregationError(e)
       }
     })
     wp.on('aggregated', () => {
@@ -1641,7 +1665,29 @@ async function startWatcher(
       scheduleScan()
     })
 
-    wp.watch({ directories: [dir], startTime: 0 })
+    if (!resolved) {
+      initialScanFallback = setTimeout(
+        () => {
+          initialScanFallback = undefined
+          initialScanTimedOut = true
+          if (!resolved && !hadInitialScan) {
+            scheduleScan()
+          }
+        },
+        Math.ceil(
+          Math.max(
+            0,
+            initialScanDeadline - (performance.now() + performance.timeOrigin)
+          )
+        )
+      )
+    }
+
+    wp.watch({
+      directories: [dir],
+      files: initialPageFiles,
+      startTime: 0,
+    })
   })
 
   const clientPagesManifestPath = `/_next/${CLIENT_STATIC_FILES_PATH}/development/${DEV_CLIENT_PAGES_MANIFEST}`
