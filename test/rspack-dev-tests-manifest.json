@@ -2151,6 +2151,15 @@
     "flakey": [],
     "runtimeError": false
   },
+  "test/development/acceptance-app/app-hmr-changes.test.ts": {
+    "passed": [],
+    "failed": [],
+    "pending": [
+      "Error overlay - RSC build errors Skipped in webpack should handle successive HMR changes with errors correctly"
+    ],
+    "flakey": [],
+    "runtimeError": false
+  },
   "test/development/acceptance-app/dynamic-metadata-error.test.ts": {
     "passed": [
       "dynamic metadata error should error if the default export of dynamic image is missing",

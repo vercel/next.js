@@ -48,6 +48,7 @@
       "test/development/acceptance-app/**/*.test.{t,j}s{,x}"
     ],
     "exclude": [
+      "test/development/acceptance-app/app-hmr-changes.test.ts",
       "test/development/acceptance-app/dynamic-metadata-error.test.ts",
       "test/development/acceptance-app/editor-links.test.ts",
       "test/development/acceptance-app/error-message-url.test.ts",
