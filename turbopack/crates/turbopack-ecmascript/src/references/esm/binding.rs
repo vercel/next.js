@@ -13,7 +13,13 @@ use swc_core::{
             ComputedPropName, Decl, Expr, Ident, KeyValueProp, Lit, MemberExpr, MemberProp, Pat,
             Prop, PropName, SimpleAssignTarget, Stmt, Str, VarDecl, VarDeclKind, VarDeclarator,
         },
-        visit::{AstParentKind, fields::{CalleeField, ExprField, MemberExprField, ParenExprField, PropField, TaggedTplField, VarDeclaratorField}},
+        visit::{
+            AstParentKind,
+            fields::{
+                CalleeField, ExprField, MemberExprField, ParenExprField, PropField, TaggedTplField,
+                VarDeclaratorField,
+            },
+        },
     },
 };
 use turbo_rcstr::RcStr;

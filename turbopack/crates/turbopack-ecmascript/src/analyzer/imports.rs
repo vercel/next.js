@@ -2796,8 +2796,12 @@ mod tests {
                 assert!(
                     matches!(
                         exports.get(&RcStr::from(name)),
-                        Some(EsmExport::LocalBinding(local, Liveness::Live, annotated))
-                            if local.as_str() == name && *annotated == expected_annotation
+                        Some(EsmExport::LocalBinding(LocalBinding {
+                            name: local,
+                            liveness: Liveness::Live,
+                            no_side_effects,
+                            ..
+                        })) if local.as_str() == name && *no_side_effects == expected_annotation
                     ),
                     "unexpected metadata for {name}: {exports:?}"
                 );
