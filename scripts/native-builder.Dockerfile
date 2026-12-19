@@ -107,14 +107,32 @@ RUN rustup target add \
     x86_64-unknown-linux-musl \
     aarch64-unknown-linux-musl
 
-# Install cargo-binstall, then use it for Rust tools.
+# Install cargo-binstall (for cargo-rustflags) and pinned vercel/sccache fork binary.
+# Downloading vercel/sccache directly from GitHub Releases avoids cargo-binstall's
+# unretried git shallow clone and its glibc->QuickInstall fallback to upstream
+# mozilla/sccache (which lacks the vercel_artifacts backend).
 ARG CARGO_BINSTALL_VERSION=1.18.1
-RUN ARCH=$(uname -m) && \
-    curl -fsSL "https://github.com/cargo-bins/cargo-binstall/releases/download/v${CARGO_BINSTALL_VERSION}/cargo-binstall-${ARCH}-unknown-linux-musl.tgz" \
-      | tar xz -C /root/.cargo/bin && \
-    npm i -g @napi-rs/cli@3.7.2 && \
-    cargo binstall --no-confirm --targets "${ARCH}-unknown-linux-musl" cargo-rustflags@0.4.0 && \
-    cargo binstall --no-confirm --git https://github.com/vercel/sccache sccache && \
+ARG SCCACHE_VERSION=v1.0.20260416
+ARG SCCACHE_SHA256_X64=dca4987ad84a0fd8460cc4afccbfe9fa253efaf208d1b6628dea951f130515a0
+ARG SCCACHE_SHA256_ARM64=93ffe6f25352e19088d333b311969ed18abdc4c2ce77d29dd694fb9ebc7a3d01
+RUN set -eu; \
+    ARCH=$(uname -m); \
+    case "$ARCH" in \
+      x86_64) SCCACHE_SHA256="${SCCACHE_SHA256_X64}" ;; \
+      aarch64) SCCACHE_SHA256="${SCCACHE_SHA256_ARM64}" ;; \
+      *) echo "unsupported host architecture: $ARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
+      "https://github.com/cargo-bins/cargo-binstall/releases/download/v${CARGO_BINSTALL_VERSION}/cargo-binstall-${ARCH}-unknown-linux-musl.tgz" \
+      | tar xz -C /root/.cargo/bin; \
+    npm i -g @napi-rs/cli@3.7.2; \
+    cargo binstall --no-confirm --targets "${ARCH}-unknown-linux-musl" cargo-rustflags@0.4.0; \
+    curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused -o /tmp/sccache.tar.gz \
+      "https://github.com/vercel/sccache/releases/download/${SCCACHE_VERSION}/sccache-${ARCH}-unknown-linux-musl.tar.gz"; \
+    echo "${SCCACHE_SHA256}  /tmp/sccache.tar.gz" | sha256sum --check --status; \
+    tar -xzf /tmp/sccache.tar.gz -C /root/.cargo/bin sccache; \
+    chmod +x /root/.cargo/bin/sccache; \
+    rm -f /tmp/sccache.tar.gz; \
     node --version && rustc --version && napi -h > /dev/null && cargo rustflags --help > /dev/null && sccache --version
 
 WORKDIR /build
