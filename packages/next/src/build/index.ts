@@ -58,7 +58,10 @@ import type {
   RouteHas,
 } from '../lib/load-custom-routes'
 import { nonNullable } from '../lib/non-nullable'
-import { recursiveDeleteSyncWithAsyncRetries } from '../lib/recursive-delete'
+import {
+  recursiveDeleteInBackground,
+  type BackgroundDeletion,
+} from '../lib/recursive-delete'
 import { verifyPartytownSetup } from '../lib/verify-partytown-setup'
 import {
   BUILD_ID_FILE,
@@ -1388,6 +1391,24 @@ export default async function build(
   let deferWarningsToExit = false
   process.once('exit', () => flushTurbopackWarnings())
 
+  // The previous build output is deleted in the background while compiling.
+  let oldOutputDeletion: BackgroundDeletion | undefined
+  let oldOutputDeleted: Promise<void> | undefined
+  // Called only after the cleanup started (or in the final `finally`), and
+  // possibly concurrently: every caller waits for the same deletion.
+  const waitForOldOutputDeletion = () =>
+    (oldOutputDeleted ??= (async () => {
+      const deletion = oldOutputDeletion
+      const err = await deletion?.wait()
+      if (deletion && err) {
+        // The old output was moved out of the way, so it can't affect this
+        // build. The next build retries the deletion.
+        Log.warn(
+          `Failed to delete the previous build output in ${deletion.path}, the next build will retry: ${isError(err) ? err.message : String(err)}`
+        )
+      }
+    })())
+
   try {
     const nextBuildSpan = trace('next-build', undefined, {
       buildMode: experimentalBuildMode,
@@ -1632,10 +1653,10 @@ export default async function build(
       )
 
       if (config.cleanDistDir && !isGenerateMode) {
-        await nextBuildSpan
+        oldOutputDeletion = await nextBuildSpan
           .traceChild('clean')
           .traceAsyncFn(() =>
-            recursiveDeleteSyncWithAsyncRetries(
+            recursiveDeleteInBackground(
               distDir,
               new Set(['cache', 'dev', 'diagnostics', 'lock', 'trace'])
             )
@@ -2252,7 +2273,9 @@ export default async function build(
 
                 buildTracesPromise = nextBuildSpan
                   .traceChild('collect-build-traces')
-                  .traceAsyncFn(() => {
+                  .traceAsyncFn(async () => {
+                    // Output file tracing may glob the output directory.
+                    await waitForOldOutputDeletion()
                     return buildTraceWorker
                       .collectBuildTraces({
                         dir,
@@ -2334,6 +2357,10 @@ export default async function build(
             )
           }
         }
+        // Nothing after compiling may see the previous build output.
+        await nextBuildSpan
+          .traceChild('wait-for-clean')
+          .traceAsyncFn(waitForOldOutputDeletion)
         await runAfterProductionCompile({
           config,
           buildSpan: nextBuildSpan,
@@ -5374,6 +5401,8 @@ export default async function build(
     }
     throw e
   } finally {
+    // When the build failed before it finished compiling.
+    await waitForOldOutputDeletion()
     // @ts-expect-error Existence of staticWorker is checked here intentionally.
     if (staticWorker) {
       await staticWorker.shutdown()
