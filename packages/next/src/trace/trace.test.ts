@@ -18,6 +18,7 @@ import {
   getTraceEvents,
   initializeTraceState,
   recordTraceEvents,
+  Span,
   trace,
 } from './trace'
 
@@ -90,6 +91,96 @@ describe('Trace', () => {
   })
 
   describe('Tracer', () => {
+    it('keeps explicit monotonic timing separate from the wall clock', () => {
+      const span = new Span({
+        name: 'monotonic',
+        startTime: BigInt(123_456_789),
+        wallStartTimeMs: 1_800_000_000_000,
+      })
+      span.stop(BigInt(123_462_788))
+      span.stop()
+      expect(getTraceEvents()).toMatchObject([
+        { timestamp: 123_456, duration: 5, startTime: 1_800_000_000_000 },
+      ])
+    })
+
+    it('records a backdated child under its numeric parent', () => {
+      const now = 1_800_000_000_000
+      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now)
+      const clockSpy = jest
+        .spyOn(process.hrtime, 'bigint')
+        .mockReturnValue(BigInt(1_000_000_000))
+      try {
+        const parent = trace('parent')
+        const start = BigInt(now - 10) * BigInt(1_000_000)
+        parent.manualTraceChild('child', start, start + BigInt(5_999), {
+          modules: ['one', 'two'],
+        })
+        expect(getTraceEvents()).toMatchObject([
+          {
+            name: 'child',
+            parentId: parent.getId(),
+            timestamp: 990_000,
+            startTime: now - 10,
+            duration: 5,
+            tags: { modules: ['one', 'two'] },
+          },
+        ])
+      } finally {
+        clockSpy.mockRestore()
+        nowSpy.mockRestore()
+      }
+    })
+
+    it.each(['sync', 'async'])(
+      'preserves the original %s trace error',
+      async (mode) => {
+        const tmpDir = await makeTmpDir()
+        setGlobal('distDir', tmpDir)
+        setGlobal('phase', 'anything')
+
+        const error = new Error()
+        Object.defineProperty(error, 'message', {
+          get() {
+            throw new Error('Cannot read the error message')
+          },
+        })
+        const fail = (span: Span) => {
+          span.setAttribute('before-error', true)
+          throw error
+        }
+
+        const span = trace('failed-span')
+        let received: unknown
+        try {
+          if (mode === 'sync') {
+            span.traceFn(fail)
+          } else {
+            await span.traceAsyncFn(async (child) => fail(child))
+          }
+        } catch (caught) {
+          received = caught
+        }
+        // Compare identity without asking Jest to format the unreadable error.
+        expect(received === error).toBe(true)
+
+        span.setAttribute('late', true)
+        span.stop()
+        expect(getTraceEvents()).toMatchObject([
+          {
+            name: 'failed-span',
+            tags: { failed: true, 'before-error': true, late: true },
+          },
+        ])
+        flushAllTraces()
+        const serializedTraces = readSpans(join(tmpDir, 'trace'))
+        expect(serializedTraces).toMatchObject([
+          { name: 'failed-span', tags: { failed: true, 'before-error': true } },
+        ])
+        expect(serializedTraces[0].tags).not.toHaveProperty('late')
+      }
+    )
+
     it('traces a block of code', async () => {
       const tmpDir = await makeTmpDir()
       setGlobal('distDir', tmpDir)
@@ -98,13 +189,15 @@ describe('Trace', () => {
       const root = trace('root-span', undefined, {
         'some-tag': 'some-value',
       })
-      root.traceChild('child-span').traceFn(() => null)
-      await root.traceChild('async-child-span').traceAsyncFn(async () => {
-        const delayedPromise = new Promise((resolve) => {
-          setTimeout(resolve, 100)
+      expect(root.traceChild('child-span').traceFn(() => null)).toBeNull()
+      await expect(
+        root.traceChild('async-child-span').traceAsyncFn(async () => {
+          const delayedPromise = new Promise<string>((resolve) => {
+            setTimeout(() => resolve('done'), 100)
+          })
+          return await delayedPromise
         })
-        await delayedPromise
-      })
+      ).resolves.toBe('done')
       root.stop()
       const traceEvents = getTraceEvents()
       expect(traceEvents.length).toEqual(3)

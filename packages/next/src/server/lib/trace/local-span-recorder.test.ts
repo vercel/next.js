@@ -52,14 +52,14 @@ describe('local recording span', () => {
   })
 
   it('records a snapshot exactly once when the span ends', () => {
+    const attributes = { 'next.phase': 'render' }
     const span = createLocalSpan({
       name: 'test.local-span',
       traceId: '0123456789abcdef0123456789abcdef',
       spanId: '0123456789abcdef',
-      attributes: {
-        'next.phase': 'render',
-      },
+      attributes,
     })
+    attributes['next.phase'] = 'mutated input'
 
     span.setAttribute('next.route', '/dashboard')
     expect(span.isRecording()).toBe(true)
@@ -274,6 +274,25 @@ describe('local recording span', () => {
           message: 'boom',
         },
       }),
+    ])
+  })
+
+  it('preserves the thrown value when error recording fails', async () => {
+    const original = new Error()
+    Object.defineProperty(original, 'message', {
+      get() {
+        throw new Error('Cannot read the error message')
+      },
+    })
+
+    const result = traceLocalSpan({ name: 'unreadable error' }, () => {
+      throw original
+    })
+    await expect(result.catch((error) => error === original)).resolves.toBe(
+      true
+    )
+    expect(spanRecords).toMatchObject([
+      { name: 'unreadable error', status: 'error' },
     ])
   })
 
