@@ -2468,84 +2468,83 @@ async fn directory_tree_to_entrypoints_internal_untraced(
             is_global_not_found_enabled || modules.global_not_found.is_some();
 
         let not_found_root_modules = modules.without_leaves();
-        let not_found_tree = AppPageLoaderTree {
-            page: app_page.clone(),
-            segment: directory_name.clone(),
-            parallel_routes: OrderedAutoMap::from_iter([(
-                rcstr!("children"),
-                Box::new(AppPageLoaderTree {
-                    page: app_page.clone(),
-                    segment: rcstr!("/_not-found"),
-                    parallel_routes: OrderedAutoMap::from_iter([(
-                        rcstr!("children"),
-                        Box::new(AppPageLoaderTree {
-                            // Keep the root identity so the synthetic leaf does not contribute
-                            // runtime or deployment config, matching webpack's layout inheritance.
-                            page: app_page.clone(),
-                            segment: rcstr!("__PAGE__"),
-                            parallel_routes: OrderedAutoMap::default(),
-                            modules: if use_global_not_found {
-                                // if global-not-found.js is present:
-                                // leaf module only keeps page pointing to empty-stub
-                                AppDirModules {
-                                    // page is built-in/empty-stub
-                                    page: Some(
-                                        get_next_package(app_dir.clone())
-                                            .await?
-                                            .join("dist/client/components/builtin/empty-stub.js")?,
-                                    ),
-                                    ..Default::default()
-                                }
-                            } else {
-                                // if global-not-found.js is not present:
-                                // we search if we can compose root layout with the root
-                                // not-found.js;
-                                AppDirModules {
-                                    page: match modules.not_found {
-                                        Some(v) => Some(v),
-                                        None => {
-                                            Some(get_next_package(app_dir.clone()).await?.join(
-                                                "dist/client/components/builtin/not-found.js",
-                                            )?)
-                                        }
-                                    },
-                                    ..Default::default()
-                                }
-                            },
-                            global_metadata,
-                            static_siblings: Vec::new(),
-                        }),
-                    )]),
-                    modules: AppDirModules {
-                        ..Default::default()
+        let not_found_tree =
+            AppPageLoaderTree {
+                page: app_page.clone(),
+                segment: directory_name.clone(),
+                parallel_routes: OrderedAutoMap::from_iter([(
+                    rcstr!("children"),
+                    Box::new(AppPageLoaderTree {
+                        page: app_page.clone(),
+                        segment: rcstr!("/_not-found"),
+                        parallel_routes: OrderedAutoMap::from_iter([(
+                            rcstr!("children"),
+                            Box::new(AppPageLoaderTree {
+                                // Keep the root identity so the synthetic leaf is not treated as
+                                // the route entry when collecting segment configuration.
+                                page: app_page.clone(),
+                                segment: rcstr!("__PAGE__"),
+                                parallel_routes: OrderedAutoMap::default(),
+                                modules: if use_global_not_found {
+                                    // if global-not-found.js is present:
+                                    // leaf module only keeps page pointing to empty-stub
+                                    AppDirModules {
+                                        // page is built-in/empty-stub
+                                        page: Some(get_next_package(app_dir.clone()).await?.join(
+                                            "dist/client/components/builtin/empty-stub.js",
+                                        )?),
+                                        ..Default::default()
+                                    }
+                                } else {
+                                    // if global-not-found.js is not present:
+                                    // we search if we can compose root layout with the root
+                                    // not-found.js;
+                                    AppDirModules {
+                                        page: match modules.not_found {
+                                            Some(v) => Some(v),
+                                            None => Some(
+                                                get_next_package(app_dir.clone()).await?.join(
+                                                    "dist/client/components/builtin/not-found.js",
+                                                )?,
+                                            ),
+                                        },
+                                        ..Default::default()
+                                    }
+                                },
+                                global_metadata,
+                                static_siblings: Vec::new(),
+                            }),
+                        )]),
+                        modules: AppDirModules {
+                            ..Default::default()
+                        },
+                        global_metadata,
+                        static_siblings: Vec::new(),
+                    }),
+                )]),
+                modules: AppDirModules {
+                    // `global-not-found.js` does not need a layout since it's included.
+                    // Skip it if it's present.
+                    // Otherwise, we need to compose it with the root layout to compose with
+                    // not-found.js boundary.
+                    layout: if use_global_not_found {
+                        match modules.global_not_found {
+                            Some(v) => Some(v),
+                            None => Some(
+                                get_next_package(app_dir.clone())
+                                    .await?
+                                    .join("dist/client/components/builtin/global-not-found.js")?,
+                            ),
+                        }
+                    } else {
+                        modules.layout
                     },
-                    global_metadata,
-                    static_siblings: Vec::new(),
-                }),
-            )]),
-            modules: AppDirModules {
-                // `global-not-found.js` does not need a layout since it's included.
-                // Skip it if it's present.
-                // Otherwise, we need to compose it with the root layout to compose with
-                // not-found.js boundary.
-                layout: if use_global_not_found {
-                    match modules.global_not_found {
-                        Some(v) => Some(v),
-                        None => Some(
-                            get_next_package(app_dir.clone())
-                                .await?
-                                .join("dist/client/components/builtin/global-not-found.js")?,
-                        ),
-                    }
-                } else {
-                    modules.layout
+                    ..not_found_root_modules
                 },
-                ..not_found_root_modules
-            },
-            global_metadata,
-            static_siblings: Vec::new(),
-        }
-        .resolved_cell();
+                global_metadata,
+                static_siblings: Vec::new(),
+            }
+            .resolved_cell();
 
         {
             let app_page = app_page

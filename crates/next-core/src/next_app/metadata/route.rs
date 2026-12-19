@@ -82,7 +82,7 @@ pub async fn get_app_metadata_route_entry(
     let is_dynamic_metadata = matches!(metadata, MetadataItem::Dynamic { .. });
     let config = segment_config.await?;
     let is_multi_dynamic = config.generate_sitemaps || config.generate_image_metadata;
-    let asset_context = if matches!(config.runtime, Some(NextRuntime::Edge)) {
+    let asset_context = if matches!(config.entry.runtime, Some(NextRuntime::Edge)) {
         edge_context
     } else {
         nodejs_context
