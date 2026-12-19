@@ -33,6 +33,7 @@ function parseURL(url: string | URL, base?: string | URL) {
 const Internal = Symbol('NextURLInternal')
 
 export class NextURL {
+  /** @internal */
   private [Internal]: {
     basePath: string
     buildId?: string
@@ -74,6 +75,7 @@ export class NextURL {
     this.analyze()
   }
 
+  /** @internal */
   private analyze() {
     const info = getNextPathnameInfo(this[Internal].url.pathname, {
       nextConfig: this[Internal].options.nextConfig,
@@ -104,6 +106,7 @@ export class NextURL {
     this[Internal].trailingSlash = info.trailingSlash
   }
 
+  /** @internal */
   private formatPathname() {
     return formatNextPathnameInfo({
       basePath: this[Internal].basePath,
@@ -117,6 +120,7 @@ export class NextURL {
     })
   }
 
+  /** @internal */
   private formatSearch() {
     return this[Internal].url.search
   }
