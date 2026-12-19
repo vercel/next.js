@@ -44,6 +44,18 @@ const BYPASS_TYPES = [SVG, ICO, ICNS, BMP, JXL, HEIC, TIFF]
 // https://www.w3.org/Graphics/JPEG/itu-t81.pdf#page=40
 const MAX_PNG_DIMENSION = 65_535
 
+// sharp's default `limitInputPixels` (0x3FFF * 0x3FFF), used when
+// `maxInputPixels` isn't set.
+const SHARP_DEFAULT_INPUT_PIXEL_LIMIT = 268_402_689
+
+// `limitInputPixels` assumes roughly 4 bytes of memory per source pixel, but
+// libheif decodes the full AVIF raster before resizing and uses 23-34 bytes per
+// source pixel. A few-KB AVIF that passes the default pixel limit can then
+// need several GB to decode. Divide the pixel limit for AVIF sources so that
+// the memory it permits stays close to what the limit permits for other
+// formats.
+const AVIF_INPUT_PIXEL_LIMIT_DIVISOR = 8
+
 export interface ImageUpstream {
   buffer: Buffer
   contentType: string | null | undefined
@@ -219,6 +231,12 @@ export async function imageOptimizerTransform(
       quality,
       width,
       timeoutInSeconds,
+    }
+    if (upstreamType === AVIF && !opts.safeImageOptimization) {
+      optimizeOpts.maxInputPixels = Math.floor(
+        (opts.maxInputPixels ?? SHARP_DEFAULT_INPUT_PIXEL_LIMIT) /
+          AVIF_INPUT_PIXEL_LIMIT_DIVISOR
+      )
     }
     const optimizedBuffer = opts.safeImageOptimization
       ? await nsioOptimizeImage(optimizeOpts)
