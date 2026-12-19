@@ -103,6 +103,25 @@ export function proxyNativeRequest(
       })
       res.once('finish', finish)
       response.pipe(res)
+      // With `compress` on, `res.write` feeds the `compression` middleware,
+      // which holds what it is given until its buffer fills or the response
+      // ends. The worker sent these chunks because its handler flushed or its
+      // own buffer filled, so flush what the middleware holds, as Next.js
+      // does for its own streams (pipe-readable.ts). The middleware adds
+      // `res.flush`. One flush covers the chunks that arrived together, once
+      // `pipe` has written them: a body written in many small pieces arrives
+      // as many chunks, and every flush makes it compress a little worse.
+      let flushQueued = false
+      response.on('data', () => {
+        if (flushQueued) return
+        flushQueued = true
+        process.nextTick(() => {
+          flushQueued = false
+          if ('flush' in res && typeof res.flush === 'function') {
+            res.flush()
+          }
+        })
+      })
     })
     req.pipe(upstream)
   })
