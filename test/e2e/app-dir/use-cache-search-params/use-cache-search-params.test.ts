@@ -141,6 +141,18 @@ describe('use-cache-search-params', () => {
     })
   })
 
+  // @force-gate dev
+  it('should not show an error when a child only reads forwarded params', async () => {
+    const getCliOutput = next.getCliOutputFromHere()
+    const browser = await next.browser('/search-params-unused/example?foo=1')
+
+    expect(await browser.waitForElementByCss('h1').text()).toBe('Page example')
+    await waitForNoRedbox(browser)
+    expect(stripAnsi(getCliOutput())).not.toContain(
+      getExpectedErrorMessage('/search-params-unused/[slug]')
+    )
+  })
+
   it('should show an error when searchParams are used inside of a cached generateMetadata', async () => {
     const route = '/search-params-used-generate-metadata'
     if (isNextDev) {
