@@ -1098,6 +1098,10 @@ impl ImportMap {
         }
     }
 
+    pub(crate) fn no_side_effects(&self) -> &NoSideEffectsInfo {
+        &self.no_side_effects
+    }
+
     /// Analyze ES import
     pub(super) fn analyze(
         unresolved_mark: Mark,
@@ -2483,7 +2487,16 @@ fn as_require_call(expr: &Expr, unresolved_mark: Mark) -> Option<&CallExpr> {
 
 #[cfg(test)]
 mod tests {
-    use swc_core::{atoms::Atom, common::DUMMY_SP};
+    use swc_core::{
+        atoms::Atom,
+        common::{DUMMY_SP, FileName, SourceMap, comments::SingleThreadedComments},
+        ecma::{
+            ast::EsVersion,
+            parser::{Syntax, parse_file_as_program},
+            transforms::base::resolver,
+            visit::VisitMutWith,
+        },
+    };
 
     use super::*;
 
@@ -2737,6 +2750,56 @@ mod tests {
             map.export_registration_mode(),
             ExportRegistrationMode::Mixed
         );
+    }
+
+    #[test]
+    fn reassigned_export_keeps_its_no_side_effects_annotation() {
+        GLOBALS.set(&Default::default(), || {
+            let source = SourceMap::default().new_source_file(
+                FileName::Anon.into(),
+                r#"
+                    export let annotated = /*#__NO_SIDE_EFFECTS__*/ () => 1;
+                    export let unannotated = () => 1;
+                    export function update() {
+                        annotated = () => 2;
+                        unannotated = () => 2;
+                    }
+                "#,
+            );
+            let comments = SingleThreadedComments::default();
+            let mut errors = Vec::new();
+            let mut program = parse_file_as_program(
+                &source,
+                Syntax::Es(Default::default()),
+                EsVersion::EsNext,
+                Some(&comments),
+                &mut errors,
+            )
+            .unwrap();
+            assert!(errors.is_empty());
+
+            let unresolved_mark = Mark::new();
+            let top_level_mark = Mark::new();
+            program.visit_mut_with(&mut resolver(unresolved_mark, top_level_mark, false));
+            let context = EvalContext::new(
+                Some(&program),
+                unresolved_mark,
+                top_level_mark,
+                Default::default(),
+                Some(&comments),
+            );
+            let exports = context.imports.as_esm_exports(&[], &context).unwrap();
+            for (name, expected_annotation) in [("annotated", true), ("unannotated", false)] {
+                assert!(
+                    matches!(
+                        exports.get(&RcStr::from(name)),
+                        Some(EsmExport::LocalBinding(local, Liveness::Live, annotated))
+                            if local.as_str() == name && *annotated == expected_annotation
+                    ),
+                    "unexpected metadata for {name}: {exports:?}"
+                );
+            }
+        });
     }
 
     #[test]

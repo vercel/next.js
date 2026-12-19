@@ -3,10 +3,7 @@ use std::collections::HashSet;
 use swc_core::{
     common::{Spanned, comments::Comments},
     ecma::{
-        ast::{
-            Decl, DefaultDecl, ExportDecl, ExportDefaultDecl, FnDecl, FnExpr, Id, Pat, Program,
-            VarDecl,
-        },
+        ast::{DefaultDecl, ExportDefaultDecl, FnDecl, FnExpr, Id, Pat, Program, VarDecl},
         visit::{Visit, VisitWith, noop_visit_type},
     },
 };
@@ -56,16 +53,6 @@ impl NoSideEffectsCollector<'_> {
 
 impl Visit for NoSideEffectsCollector<'_> {
     noop_visit_type!();
-
-    fn visit_export_decl(&mut self, export: &ExportDecl) {
-        export.visit_children_with(self);
-
-        if let Decl::Fn(function) = &export.decl
-            && self.has_annotation(function.function.span)
-        {
-            self.info.bindings.insert(function.ident.to_id());
-        }
-    }
 
     fn visit_fn_decl(&mut self, function: &FnDecl) {
         function.visit_children_with(self);

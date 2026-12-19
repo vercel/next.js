@@ -510,10 +510,25 @@ pub fn compute_module_evaluation_side_effects(
     comments: &dyn Comments,
     unresolved_mark: Mark,
 ) -> ModuleSideEffects {
+    let no_side_effects = collect_no_side_effects(program, Some(comments));
+    compute_module_evaluation_side_effects_with_annotations(
+        program,
+        comments,
+        unresolved_mark,
+        &no_side_effects,
+    )
+}
+
+/// `no_side_effects` must have been collected from this program and its comments.
+pub(crate) fn compute_module_evaluation_side_effects_with_annotations(
+    program: &Program,
+    comments: &dyn Comments,
+    unresolved_mark: Mark,
+    no_side_effects: &NoSideEffectsInfo,
+) -> ModuleSideEffects {
     let module_exports_tainted = module_exports_is_tainted(program, unresolved_mark);
     let module_exports_has_accessor = module_exports_has_accessor(program, unresolved_mark);
     let safe_assignment_constant_ids = collect_safe_assignment_constant_ids(program);
-    let no_side_effects = collect_no_side_effects(program, Some(comments));
     let mut visitor = SideEffectVisitor::new(
         comments,
         unresolved_mark,
@@ -545,7 +560,7 @@ struct SideEffectVisitor<'a> {
     /// Member mutations rooted at these are not module-evaluation side effects.
     safe_assignment_constant_ids: HashSet<Id>,
     /// Local bindings whose calls are covered by `NO_SIDE_EFFECTS`.
-    no_side_effects: NoSideEffectsInfo,
+    no_side_effects: &'a NoSideEffectsInfo,
     has_side_effects: bool,
     will_invoke_fn_exprs: bool,
     has_imports: bool,
@@ -558,7 +573,7 @@ impl<'a> SideEffectVisitor<'a> {
         module_exports_tainted: bool,
         module_exports_has_accessor: bool,
         safe_assignment_constant_ids: HashSet<Id>,
-        no_side_effects: NoSideEffectsInfo,
+        no_side_effects: &'a NoSideEffectsInfo,
     ) -> Self {
         Self {
             comments,
