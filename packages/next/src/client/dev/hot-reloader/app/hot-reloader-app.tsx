@@ -24,6 +24,9 @@ import {
 } from '../../../../server/dev/hot-reloader-types'
 import type {
   HmrMessageSentToBrowser,
+  RequestInsightsSnapshotMessage,
+  RequestInsightsUpdateMessage,
+  RequestInsightsWindowUpdateMessage,
   TurbopackMessageSentToBrowser,
 } from '../../../../server/dev/hot-reloader-types'
 import type { McpErrorStateResponse } from '../../../../shared/lib/mcp-error-types'
@@ -256,7 +259,12 @@ function tryApplyUpdatesWebpack(
 
 /** Handles messages from the server for the App Router. */
 export function processMessage(
-  message: HmrMessageSentToBrowser,
+  message: Exclude<
+    HmrMessageSentToBrowser,
+    | RequestInsightsSnapshotMessage
+    | RequestInsightsUpdateMessage
+    | RequestInsightsWindowUpdateMessage
+  >,
   sendMessage: (message: string) => void,
   processTurbopackMessage: (msg: TurbopackMessageSentToBrowser) => void,
   staticIndicatorState: StaticIndicatorState
@@ -374,8 +382,6 @@ export function processMessage(
         dispatcher.onDevIndicator(message.devIndicator)
       if ('devToolsConfig' in message)
         dispatcher.onDevToolsConfig(message.devToolsConfig)
-      if ('requestInsights' in message && message.requestInsights)
-        dispatcher.onRequestInsightsSnapshot(message.requestInsights)
 
       const hasErrors = Boolean(errors && errors.length)
       // Compilation with errors (e.g. syntax error or missing modules).
@@ -550,10 +556,6 @@ export function processMessage(
     }
     case HMR_MESSAGE_SENT_TO_BROWSER.DEVTOOLS_CONFIG: {
       dispatcher.onDevToolsConfig(message.data)
-      return
-    }
-    case HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_UPDATE: {
-      dispatcher.onRequestInsightsUpdate(message.insight)
       return
     }
     case HMR_MESSAGE_SENT_TO_BROWSER.REACT_DEBUG_CHUNK: {

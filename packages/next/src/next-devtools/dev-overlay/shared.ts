@@ -12,13 +12,10 @@ import type { DevIndicatorServerState } from '../../server/dev/dev-indicator-ser
 import { parseStack } from '../../server/lib/parse-stack'
 import { isConsoleError } from '../shared/console-error'
 import type { CacheIndicatorState } from './cache-indicator'
-import {
-  MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
-  type RequestInsight,
-  type RequestInsightDelta,
-  type RequestInsightsSnapshot,
+import type {
+  RequestInsight,
+  RequestInsightsSnapshot,
 } from '../shared/request-insights'
-import { getLatestPageRequestIds } from '../shared/request-insights-summary'
 import { readInstantNavCookieState } from './components/instant-navs/instant-nav-cookie'
 import { isBlockingRouteInNavError } from './container/errors'
 import { isDynamicRoute } from '../../shared/lib/router/utils/is-dynamic'
@@ -136,68 +133,7 @@ export const ACTION_INSTANT_NAVS_TOGGLE = 'instant-navs-toggle'
 export const ACTION_INSTANT_NAVS_RESET = 'instant-navs-reset'
 export const ACTION_INSTANT_ERRORS_CLEAR = 'instant-errors-clear'
 export const ACTION_REQUEST_INSIGHTS_SNAPSHOT = 'request-insights-snapshot'
-export const ACTION_REQUEST_INSIGHTS_UPDATE = 'request-insights-update'
 export const ACTION_VULNERABILITY_INSIGHT = 'vulnerability-insight'
-
-export function updateRequestInsights(
-  currentRequests: readonly RequestInsight[],
-  update: RequestInsight | RequestInsightDelta
-): RequestInsight[] {
-  const index = currentRequests.findIndex(
-    (request) => request.requestId === update.requestId
-  )
-  const previous = currentRequests[index]
-  let insight: RequestInsight
-  if ('spanOffset' in update) {
-    const { spanOffset, fetchOffset, ...metadata } = update
-    const spans = previous?.spans ?? []
-    const fetches = previous?.fetches ?? []
-    // Updates can arrive before the initial snapshot while HMR connects.
-    if (spanOffset > spans.length || fetchOffset > fetches.length) {
-      return [...currentRequests]
-    }
-    const addedSpans = update.spans.slice(spans.length - spanOffset)
-    const addedFetches = update.fetches.slice(fetches.length - fetchOffset)
-    insight = {
-      ...metadata,
-      completedAt: previous?.completedAt ?? update.completedAt,
-      status: previous?.status === 'error' ? 'error' : update.status,
-      spans: addedSpans.length > 0 ? [...spans, ...addedSpans] : spans,
-      fetches:
-        addedFetches.length > 0 ? [...fetches, ...addedFetches] : fetches,
-    }
-  } else {
-    insight = update
-  }
-  const requests = [...currentRequests]
-  if (index === -1) {
-    requests.push(insight)
-  } else if (
-    previous.completedAt === undefined &&
-    insight.completedAt !== undefined
-  ) {
-    requests.splice(index, 1)
-    requests.push(insight)
-  } else {
-    requests[index] = insight
-  }
-
-  const completed = requests.filter(
-    (request) => request.completedAt !== undefined
-  )
-  let excess = completed.length - MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
-  if (excess <= 0) {
-    return requests
-  }
-
-  const retained = getLatestPageRequestIds(completed)
-  return requests.filter((request) => {
-    if (request.completedAt === undefined || excess <= 0) return true
-    if (retained.has(request.requestId)) return true
-    excess--
-    return false
-  })
-}
 
 export const STORAGE_KEY_PANEL_POSITION_PREFIX =
   '__nextjs-dev-tools-panel-position'
@@ -335,11 +271,6 @@ interface RequestInsightsSnapshotAction {
   snapshot: RequestInsightsSnapshot
 }
 
-interface RequestInsightsUpdateAction {
-  type: typeof ACTION_REQUEST_INSIGHTS_UPDATE
-  insight: RequestInsightDelta
-}
-
 interface VulnerabilityInsightAction {
   type: typeof ACTION_VULNERABILITY_INSIGHT
   hasVulnerabilityInsight: boolean
@@ -374,7 +305,6 @@ export type DispatcherEvent =
   | InstantNavResetAction
   | InstantErrorsClearAction
   | RequestInsightsSnapshotAction
-  | RequestInsightsUpdateAction
   | VulnerabilityInsightAction
 
 const REACT_ERROR_STACK_BOTTOM_FRAME_REGEX =
@@ -778,15 +708,6 @@ export function useErrorOverlayReducer(
           return {
             ...state,
             hasVulnerabilityInsight: action.hasVulnerabilityInsight,
-          }
-        }
-        case ACTION_REQUEST_INSIGHTS_UPDATE: {
-          return {
-            ...state,
-            requestInsights: updateRequestInsights(
-              state.requestInsights,
-              action.insight
-            ),
           }
         }
         default: {

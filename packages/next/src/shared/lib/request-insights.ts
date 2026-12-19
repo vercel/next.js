@@ -93,6 +93,9 @@ export type RequestInsight = RequestInsightRelation & {
   status: 'ok' | 'error' | 'pending'
   spans: RequestInsightSpan[]
   fetches: RequestInsightFetch[]
+  // Records dropped past the per-request caps.
+  omittedSpans?: number
+  omittedFetches?: number
 }
 
 export type RequestInsightsSnapshot = {
@@ -104,28 +107,18 @@ export type RequestInsightDelta = RequestInsight & {
   fetchOffset: number
 }
 
-const MAX_REQUEST_INSIGHT_DELTA_RECORDS = 128
-
-export function createRequestInsightDelta(
-  request: RequestInsight,
-  spanOffset: number,
-  fetchOffset: number
-): RequestInsightDelta {
-  const spans = request.spans.slice(
-    spanOffset,
-    spanOffset + MAX_REQUEST_INSIGHT_DELTA_RECORDS
-  )
-  return {
-    ...request,
-    spanOffset,
-    fetchOffset,
-    spans,
-    fetches: request.fetches.slice(
-      fetchOffset,
-      fetchOffset + MAX_REQUEST_INSIGHT_DELTA_RECORDS - spans.length
-    ),
-  }
+// Only the HMR transport carries window positions. HTTP and MCP snapshots
+// continue to expose plain RequestInsight rows.
+export type RequestInsightWindow = RequestInsight & { spanWindowStart: number }
+export type RequestInsightsWindowSnapshot = {
+  requests: RequestInsightWindow[]
 }
+export type RequestInsightWindowDelta = RequestInsightDelta & {
+  spanWindowStart: number
+  reset?: true
+}
+
+export const MAX_REQUEST_INSIGHT_SPANS = 2000
 
 export const MAX_LIVE_COMPLETED_REQUEST_INSIGHTS = 500
 

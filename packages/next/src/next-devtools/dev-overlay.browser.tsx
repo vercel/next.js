@@ -30,7 +30,6 @@ import {
   ACTION_CACHE_INDICATOR,
   ACTION_INSTANT_NAVS_TOGGLE,
   ACTION_REQUEST_INSIGHTS_SNAPSHOT,
-  ACTION_REQUEST_INSIGHTS_UPDATE,
   ACTION_VULNERABILITY_INSIGHT,
 } from './dev-overlay/shared'
 
@@ -61,8 +60,13 @@ import type { SegmentTrieData } from '../shared/lib/mcp-page-metadata-types'
 import { EventQueue } from './dev-overlay/event-queue'
 import type {
   RequestInsightDelta,
-  RequestInsightsSnapshot,
+  RequestInsightWindowDelta,
 } from './shared/request-insights'
+import {
+  applyRequestInsightsUpdate,
+  isValidRequestInsightsSnapshot,
+  type LiveRequestInsightsSnapshot,
+} from '../shared/lib/request-insights-live'
 
 export interface Dispatcher {
   onBuildOk(): void
@@ -92,8 +96,14 @@ export interface Dispatcher {
     tree: FlightRouterState | null
   ): void
   instantNavsToggle(): void
-  onRequestInsightsSnapshot(snapshot: RequestInsightsSnapshot): void
-  onRequestInsightsUpdate(insight: RequestInsightDelta): void
+  onRequestInsightsSnapshot(
+    snapshot: LiveRequestInsightsSnapshot,
+    requireWindow?: boolean
+  ): boolean
+  onRequestInsightsUpdate(
+    mode: 'legacy' | 'window',
+    insight: RequestInsightDelta | RequestInsightWindowDelta
+  ): boolean
 }
 
 type Dispatch = ReturnType<typeof useErrorOverlayReducer>[1]
@@ -197,6 +207,23 @@ function createQueuable<Args extends any[]>(
       queueableFunction(dispatch, ...args)
     })
   }
+}
+
+// Fold HMR updates in socket order, not against React's potentially lagging
+// state. Keep only the latest view if the overlay hasn't mounted yet.
+let requestInsights: LiveRequestInsightsSnapshot['requests'] = []
+let requestInsightsPublishQueued = false
+
+function publishRequestInsights() {
+  if (requestInsightsPublishQueued) return
+  requestInsightsPublishQueued = true
+  eventQueue.enqueue((dispatch) => {
+    requestInsightsPublishQueued = false
+    dispatch({
+      type: ACTION_REQUEST_INSIGHTS_SNAPSHOT,
+      snapshot: { requests: requestInsights },
+    })
+  })
 }
 
 // TODO: Extract into separate functions that are imported
@@ -314,16 +341,20 @@ export const dispatcher: Dispatcher = {
   instantNavsToggle: createQueuable((dispatch: Dispatch) => {
     dispatch({ type: ACTION_INSTANT_NAVS_TOGGLE })
   }),
-  onRequestInsightsSnapshot: createQueuable(
-    (dispatch: Dispatch, snapshot: RequestInsightsSnapshot) => {
-      dispatch({ type: ACTION_REQUEST_INSIGHTS_SNAPSHOT, snapshot })
+  onRequestInsightsSnapshot(snapshot, requireWindow) {
+    if (!isValidRequestInsightsSnapshot(snapshot, requireWindow)) return false
+    requestInsights = snapshot.requests
+    publishRequestInsights()
+    return true
+  },
+  onRequestInsightsUpdate(mode, insight) {
+    const result = applyRequestInsightsUpdate(requestInsights, mode, insight)
+    if (result.kind === 'applied') {
+      requestInsights = result.requests
+      publishRequestInsights()
     }
-  ),
-  onRequestInsightsUpdate: createQueuable(
-    (dispatch: Dispatch, insight: RequestInsightDelta) => {
-      dispatch({ type: ACTION_REQUEST_INSIGHTS_UPDATE, insight })
-    }
-  ),
+    return result.kind !== 'gap'
+  },
 }
 
 function DevOverlayRoot({
