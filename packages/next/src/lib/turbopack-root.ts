@@ -11,6 +11,35 @@ function isPathInside(parent: string, child: string): boolean {
   )
 }
 
+export function getTurbopackSwcPluginRequest(
+  plugin: string,
+  rootPath: string,
+  projectPath: string
+): string {
+  if (!path.isAbsolute(plugin)) {
+    return plugin
+  }
+
+  let resolved = plugin
+  if (!isPathInside(rootPath, resolved)) {
+    // The CLI realpaths the project directory. An absolute plugin path may
+    // still use a symlink to that directory.
+    try {
+      resolved = fs.realpathSync(plugin)
+    } catch {
+      // Use the configured path in the root containment diagnostic.
+    }
+    if (!isPathInside(rootPath, resolved)) {
+      throw new Error(
+        `The SWC plugin "${plugin}" is not inside the Turbopack root directory "${rootPath}". Configure \`turbopack.root\` to contain the project and plugin.` +
+          '\n\nLearn more: https://nextjs.org/docs/app/api-reference/config/next-config-js/turbopack#root-directory'
+      )
+    }
+  }
+
+  return './' + normalizePath(path.relative(projectPath, resolved))
+}
+
 /**
  * Returns the project directory relative to the Turbopack root, as expected by
  * `ProjectOptions.projectPath`.
