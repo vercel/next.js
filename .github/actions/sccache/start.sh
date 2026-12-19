@@ -22,21 +22,34 @@ echo "Cache endpoint: ${TURBO_API:0:9}..."
 echo "TURBO_TOKEN: ${TURBO_TOKEN:0:3}..."
 echo "TURBO_TEAM: ${TURBO_TEAM}"
 
-# Install vercel/sccache fork via cargo-binstall.
-# cargo-binstall is installed by .github/actions/setup-rust.
-cargo binstall --no-confirm --git https://github.com/vercel/sccache sccache
-sccache --version
-
 # Set env vars for the sccache server (export) and subsequent steps (GITHUB_ENV).
 set_env() {
   export "$1=$2"
   echo "$1=$2" >> "$GITHUB_ENV"
 }
 
+# Keep incremental compilation disabled in CI even while sccache is off.
+set_env CARGO_INCREMENTAL 0
+
+# Temporary disable while we work out binstall issue.
+# Set ENABLE_SCCACHE=1 (and uncomment RUSTC_WRAPPER below) to re-enable.
+ENABLE_SCCACHE="${ENABLE_SCCACHE:-0}"
+if [ "$ENABLE_SCCACHE" != "1" ]; then
+  echo "sccache is temporarily disabled; skipping installation"
+  exit 0
+fi
+
+# Install vercel/sccache fork via cargo-binstall.
+# cargo-binstall is installed by .github/actions/setup-rust.
+if ! cargo binstall --no-confirm --git https://github.com/vercel/sccache sccache; then
+  echo "::warning::Failed to install sccache; continuing without compilation cache"
+  exit 0
+fi
+sccache --version
+
 # Temporary disable while we work out binstall issue
 #set_env RUSTC_WRAPPER sccache
 set_env SCCACHE_BASEDIRS "${INPUT_BASE_DIR:-${GITHUB_WORKSPACE}}"
-set_env CARGO_INCREMENTAL 0
 set_env SCCACHE_IDLE_TIMEOUT 0
 set_env SCCACHE_DIR "${HOME}/.sccache"
 set_env SCCACHE_RUST_CRATE_TYPE_ALLOW_HASH v1
