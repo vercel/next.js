@@ -903,7 +903,10 @@ export class NextInstance {
   public async stop(
     signal: 'SIGINT' | 'SIGTERM' | 'SIGKILL' = 'SIGKILL'
   ): Promise<void> {
-    if (this.childProcess) {
+    // Captured: the process's `close` handler can reset `this.childProcess`
+    // while the tree kill below is still in progress.
+    const childProcess = this.childProcess
+    if (childProcess) {
       if (this.isStopping !== null) {
         // warn for debugging, but don't prevent sending two signals in succession
         // (e.g. SIGINT and then SIGKILL)
@@ -914,16 +917,16 @@ export class NextInstance {
       }
       this.isStopping = Error()
       Error.captureStackTrace(this.isStopping, this.stop)
-      const closePromise = once(this.childProcess, 'close')
+      const closePromise = once(childProcess, 'close')
       await new Promise<void>((resolve) => {
-        treeKill(this.childProcess!.pid!, signal, (err) => {
+        treeKill(childProcess.pid!, signal, (err) => {
           if (err) {
             require('console').error('tree-kill', err)
           }
           resolve()
         })
       })
-      this.childProcess.kill(signal)
+      childProcess.kill(signal)
       await closePromise
       this.childProcess = undefined
       this.isStopping = null
