@@ -3,7 +3,11 @@ use bincode::{Decode, Encode};
 use rustc_hash::FxHashMap;
 use swc_core::{
     atoms::atom,
-    common::{DUMMY_SP, Spanned, SyntaxContext, comments::{Comment, CommentKind, Comments}, source_map::PURE_SP},
+    common::{
+        DUMMY_SP, Spanned, SyntaxContext,
+        comments::{Comment, CommentKind, Comments},
+        source_map::PURE_SP,
+    },
     ecma::{
         ast::{
             ComputedPropName, Decl, Expr, Ident, KeyValueProp, Lit, MemberExpr, MemberProp, Pat,
