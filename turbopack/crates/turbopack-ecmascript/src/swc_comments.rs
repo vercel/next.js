@@ -44,6 +44,15 @@ impl MutableComments {
         self.maps.lock().leading.is_empty()
     }
 
+    /// Checks for a flag anywhere in the leading comment map, without visiting the AST.
+    pub(crate) fn has_any_leading_flag(&self, flag: &str) -> bool {
+        self.maps
+            .lock()
+            .leading
+            .values()
+            .any(|comments| comments_have_flag(comments, flag))
+    }
+
     /// Returns `true` if there are no trailing comment entries.
     pub fn is_trailing_empty(&self) -> bool {
         self.maps.lock().trailing.is_empty()
@@ -184,17 +193,7 @@ impl Comments for MutableComments {
         let Some(comments) = maps.leading.get(&lo) else {
             return false;
         };
-        comments.iter().any(|c| {
-            c.kind == CommentKind::Block
-                && c.text.lines().any(|line| {
-                    // jsdoc
-                    let line = line.trim_start_matches(['*', ' ']).trim();
-                    line.len() == flag.len() + 5
-                        && (line.starts_with("#__") || line.starts_with("@__"))
-                        && line.ends_with("__")
-                        && flag == &line[3..line.len() - 2]
-                })
-        })
+        comments_have_flag(comments, flag)
     }
 }
 

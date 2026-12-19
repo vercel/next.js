@@ -36,6 +36,7 @@ use crate::{
         cjs_ast::{is_global, is_module_dot_exports},
         graph::EvalContext,
         is_unresolved, is_unresolved_id,
+        no_side_effects::NoSideEffectsInfo,
     },
     magic_identifier::{MAGIC_IDENTIFIER_DEFAULT_EXPORT, MAGIC_IDENTIFIER_DEFAULT_EXPORT_ATOM},
     module_fragments::{PartId, find_turbopack_part_id_in_asserts},
@@ -684,6 +685,9 @@ pub(crate) struct ImportMap {
     /// Map from exported name to local binding id (includes the syntax context).
     pub(crate) exports_ids: FxHashMap<RcStr, (Id, Span)>,
 
+    /// SWC-compatible binding-level `NO_SIDE_EFFECTS` annotations.
+    no_side_effects: NoSideEffectsInfo,
+
     /// CommonJS imports: stores the "resolved" imports (eg. `const { a } = require("m")`)
     /// and the generic whole-module imports (eg. `const x = require("m")`).
     cjs_imports: CjsImports,
@@ -1028,6 +1032,8 @@ impl ImportMap {
                                     .imports
                                     .get_export_ident_maybe_uses_this(&id, liveness),
                                 liveness,
+                                no_side_effects: self.no_side_effects.contains(&id)
+                                    || (name == "default" && self.no_side_effects.default_export()),
                             })
                         }
                         Export::ImportedBinding(i, name, is_fake_esm) => {
@@ -1092,13 +1098,21 @@ impl ImportMap {
         }
     }
 
+    pub(crate) fn no_side_effects(&self) -> &NoSideEffectsInfo {
+        &self.no_side_effects
+    }
+
     /// Analyze ES import
     pub(super) fn analyze(
         unresolved_mark: Mark,
         m: &Program,
         comments: Option<&dyn Comments>,
+        no_side_effects: NoSideEffectsInfo,
     ) -> Self {
-        let mut data = ImportMap::default();
+        let mut data = ImportMap {
+            no_side_effects,
+            ..Default::default()
+        };
         let mut analyzer = Analyzer {
             unresolved_mark,
             data: &mut data,
@@ -2474,7 +2488,16 @@ fn as_require_call(expr: &Expr, unresolved_mark: Mark) -> Option<&CallExpr> {
 
 #[cfg(test)]
 mod tests {
-    use swc_core::{atoms::Atom, common::DUMMY_SP};
+    use swc_core::{
+        atoms::Atom,
+        common::{DUMMY_SP, FileName, SourceMap, comments::SingleThreadedComments},
+        ecma::{
+            ast::EsVersion,
+            parser::{Syntax, parse_file_as_program},
+            transforms::base::resolver,
+            visit::VisitMutWith,
+        },
+    };
 
     use super::*;
 
@@ -2731,6 +2754,63 @@ mod tests {
     }
 
     #[test]
+    fn reassigned_export_keeps_its_no_side_effects_annotation() {
+        GLOBALS.set(&Default::default(), || {
+            let source = SourceMap::default().new_source_file(
+                FileName::Anon.into(),
+                r#"
+                    export let annotated = /*#__NO_SIDE_EFFECTS__*/ () => 1;
+                    export let unannotated = () => 1;
+                    export function update() {
+                        annotated = () => 2;
+                        unannotated = () => 2;
+                    }
+                "#,
+            );
+            let comments = SingleThreadedComments::default();
+            let mut errors = Vec::new();
+            let mut program = parse_file_as_program(
+                &source,
+                Syntax::Es(Default::default()),
+                EsVersion::EsNext,
+                Some(&comments),
+                &mut errors,
+            )
+            .unwrap();
+            assert!(errors.is_empty());
+
+            let unresolved_mark = Mark::new();
+            let top_level_mark = Mark::new();
+            program.visit_mut_with(&mut resolver(unresolved_mark, top_level_mark, false));
+            let eval_context = EvalContext::new(
+                Some(&program),
+                unresolved_mark,
+                top_level_mark,
+                Default::default(),
+                Some(&comments),
+            );
+            let exports = eval_context
+                .imports
+                .as_esm_exports(&[], &eval_context)
+                .unwrap();
+            for (name, expected_annotation) in [("annotated", true), ("unannotated", false)] {
+                assert!(
+                    matches!(
+                        exports.get(&RcStr::from(name)),
+                        Some(EsmExport::LocalBinding(LocalBinding {
+                            name: local,
+                            liveness: Liveness::Live,
+                            no_side_effects,
+                            ..
+                        })) if local.as_str() == name && *no_side_effects == expected_annotation
+                    ),
+                    "unexpected metadata for {name}: {exports:?}"
+                );
+            }
+        });
+    }
+
+    #[test]
     fn analyzer_tracks_order_for_dummy_span_declarations() {
         fn reexport(path: &str, name: &str) -> ModuleItem {
             ModuleItem::ModuleDecl(ModuleDecl::ExportNamed(NamedExport {
@@ -2776,7 +2856,9 @@ mod tests {
             shebang: None,
         });
         let globals = Default::default();
-        let map = GLOBALS.set(&globals, || ImportMap::analyze(Mark::new(), &program, None));
+        let map = GLOBALS.set(&globals, || {
+            ImportMap::analyze(Mark::new(), &program, None, NoSideEffectsInfo::default())
+        });
 
         assert_eq!(map.reference_declaration_orders, vec![0, 1, 0, 2]);
         assert_eq!(
