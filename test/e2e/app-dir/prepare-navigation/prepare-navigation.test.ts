@@ -115,6 +115,28 @@ describe('router.experimental_prepare', () => {
       expect(await getHistoryLength(browser)).toBe(historyLength + 1)
     })
 
+    it('recovers when a rewrite changes the route between prefetch and prepare', async () => {
+      const { browser, act } = await startBrowser()
+      await prefetchTarget(browser, act)
+
+      // The prepared response has no data for the prefetched /target page.
+      await browser.addCookie({ name: 'rewrite-target', value: '1' })
+      try {
+        await act(() => click(browser, 'button[data-prepare="/target"]'), {
+          includes: 'Hub B',
+        })
+        expect(await getPathname(browser)).toBe('/')
+
+        await act(() => click(browser, 'button[data-commit-push="/target"]'), {
+          includes: 'Hub B',
+        })
+        expect(await browser.elementById('hub-b').text()).toBe('Hub B')
+        expect(await getPathname(browser)).toBe('/target')
+      } finally {
+        await browser.deleteCookies()
+      }
+    })
+
     it('committing with replace reuses the prepared data', async () => {
       const { browser, act } = await startBrowser()
       await prefetchTarget(browser, act)
