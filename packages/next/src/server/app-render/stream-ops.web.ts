@@ -211,12 +211,16 @@ export function createWebInlinedDataStream(
   )
 }
 
+export type InlineRuntimePrefetch =
+  | ReadableStream<Uint8Array>
+  | Promise<Array<Uint8Array> | 'shell' | null>
+
 export function createNodeInlinedDataStream(
   _source: AnyStream,
   _nonce: string | undefined,
   _formState: unknown | null,
   _externalBrowserRuntime = false,
-  _runtimePrefetchStream?: ReadableStream<Uint8Array>
+  _runtimePrefetch?: InlineRuntimePrefetch
 ): AnyStream {
   throw new Error('not implemented')
 }

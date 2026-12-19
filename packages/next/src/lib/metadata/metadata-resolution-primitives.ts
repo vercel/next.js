@@ -258,6 +258,10 @@ export async function mergeMetadata(
     cloneResolvedMetadata?: boolean
   }
 ): Promise<ResolvedMetadata> {
+  if (metadata === null && staticFilesMetadata === null) {
+    return resolvedMetadata
+  }
+
   const newResolvedMetadata = cloneResolvedMetadata
     ? structuredClone(resolvedMetadata)
     : resolvedMetadata
@@ -486,39 +490,44 @@ export function mergeViewport({
   viewport: Viewport | null
   cloneResolvedViewport?: boolean
 }): ResolvedViewport {
-  const newResolvedViewport = cloneResolvedViewport
-    ? structuredClone(resolvedViewport)
+  if (!viewport) {
+    return resolvedViewport
+  }
+
+  const newResolvedViewport: ResolvedViewport = cloneResolvedViewport
+    ? {
+        ...resolvedViewport,
+        themeColor: resolvedViewport.themeColor
+          ? resolvedViewport.themeColor.map((item) => ({ ...item }))
+          : null,
+      }
     : resolvedViewport
 
-  if (viewport) {
-    for (const key_ in viewport) {
-      const key = key_ as keyof Viewport
+  for (const key_ in viewport) {
+    const key = key_ as keyof Viewport
 
-      switch (key) {
-        case 'themeColor': {
-          newResolvedViewport.themeColor = resolveThemeColor(
-            viewport.themeColor
-          )
-          break
-        }
-        case 'colorScheme':
-          newResolvedViewport.colorScheme = viewport.colorScheme || null
-          break
-        case 'width':
-        case 'height':
-        case 'initialScale':
-        case 'minimumScale':
-        case 'maximumScale':
-        case 'userScalable':
-        case 'viewportFit':
-        case 'interactiveWidget':
-          // always override the target with the source
-          // @ts-ignore viewport properties
-          newResolvedViewport[key] = viewport[key]
-          break
-        default:
-          key satisfies never
+    switch (key) {
+      case 'themeColor': {
+        newResolvedViewport.themeColor = resolveThemeColor(viewport.themeColor)
+        break
       }
+      case 'colorScheme':
+        newResolvedViewport.colorScheme = viewport.colorScheme || null
+        break
+      case 'width':
+      case 'height':
+      case 'initialScale':
+      case 'minimumScale':
+      case 'maximumScale':
+      case 'userScalable':
+      case 'viewportFit':
+      case 'interactiveWidget':
+        // always override the target with the source
+        // @ts-ignore viewport properties
+        newResolvedViewport[key] = viewport[key]
+        break
+      default:
+        key satisfies never
     }
   }
 

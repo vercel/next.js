@@ -1051,6 +1051,28 @@ function propagateCacheLifeAndTagsToRevalidateStore(
   }
 }
 
+function markAccessedRuntimePrefetchData(workUnitStore: WorkUnitStore): void {
+  switch (workUnitStore.type) {
+    case 'request':
+      if (workUnitStore.accessedRuntimePrefetchData === false) {
+        workUnitStore.accessedRuntimePrefetchData = true
+      }
+      break
+    case 'cache':
+    case 'private-cache':
+    case 'unstable-cache':
+    case 'prerender':
+    case 'prerender-runtime':
+    case 'prerender-legacy':
+    case 'prerender-client':
+    case 'validation-client':
+    case 'build-time-generator':
+      break
+    default:
+      workUnitStore satisfies never
+  }
+}
+
 function propagateCacheStaleTimeToRequestStore(
   requestStore: RequestStore,
   metadata: CacheResultMetadata
@@ -3039,6 +3061,14 @@ export async function cache(
         debug?.(logPrefix, 'Resume Data Cache entry found', serializedCacheKey)
 
         if (
+          rdcResult.entry.stale < MIN_SHELL_STALE ||
+          rdcResult.entry.expire < MIN_PRERENDERABLE_EXPIRE ||
+          rdcResult.entry.revalidate === 0
+        ) {
+          markAccessedRuntimePrefetchData(workUnitStore)
+        }
+
+        if (
           rdcResult.readRootParamNames &&
           rdcResult.readRootParamNames.size > 0
         ) {
@@ -3160,6 +3190,8 @@ export async function cache(
   // doing redundant work. This also saves cache handler `get` calls which may
   // be HTTP round-trips for remote handlers.
   if (stream === undefined) {
+    markAccessedRuntimePrefetchData(workUnitStore)
+
     const pendingInvocation =
       workStore.pendingCacheInvocations?.get(serializedCacheKey)
 

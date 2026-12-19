@@ -82,7 +82,7 @@ type FlightSegment =
   | [isFormState: 2, formState: any]
   | [isBinary: 3, responseBase64Partial: string]
   | [isRuntimePrefetch: 4]
-  | [isRuntimePrefetch: 4, kind: 0]
+  | [isRuntimePrefetch: 4, kind: 0 | 2]
   | [isRuntimePrefetch: 4, kind: 1 | 3, chunk: string]
 
 type NextFlight = Omit<Array<FlightSegment>, 'push'> & {
@@ -149,6 +149,14 @@ function nextServerDataCallback(seg: FlightSegment): void {
       })
     } else if (seg[1] === 0) {
       if (initialRuntimePrefetchWriter) {
+        initialRuntimePrefetchWriter.close()
+        initialRuntimePrefetchWriter = undefined
+      }
+    } else if (seg[1] === 2) {
+      if (initialRuntimePrefetchWriter) {
+        // '=' sentinel signals bufferAndWriteNavigationResponse to reuse the
+        // main Flight response's static shell prefix at stageByteLengths[0].
+        initialRuntimePrefetchWriter.enqueue(new Uint8Array([0x3d]))
         initialRuntimePrefetchWriter.close()
         initialRuntimePrefetchWriter = undefined
       }

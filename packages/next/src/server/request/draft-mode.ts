@@ -52,6 +52,9 @@ export function draftMode(): Promise<DraftMode> {
       }
     }
     case 'request':
+      if (workUnitStore.accessedRuntimePrefetchData === false) {
+        workUnitStore.accessedRuntimePrefetchData = true
+      }
       return createOrGetCachedDraftMode(workUnitStore.draftMode, workStore)
 
     case 'cache':

@@ -240,6 +240,55 @@ describe('Node inline Flight data', () => {
         expect(payloads[2]).toEqual([1, 'main-flight-chunk'])
         expect(payloads[payloads.length - 1]).toEqual([4, 0])
       })
+
+      it('coalesces Promise<Uint8Array[]> runtime prefetch chunks into one payload and supports shell reuse', async () => {
+        const source1 = new PassThrough({ objectMode: true })
+        source1.write('main-1')
+        source1.end()
+
+        const html1 = await collect(
+          createNodeInlinedDataStream(
+            source1,
+            undefined,
+            null,
+            externalBrowserRuntime,
+            Promise.resolve([
+              Buffer.from('~0:["part1",'),
+              Buffer.from('"part2"]'),
+            ])
+          ) as Readable
+        )
+        const payloads1 = decodePayloads(
+          html1,
+          externalBrowserRuntime
+        ) as Array<[number, ...any[]]>
+        expect(payloads1).toEqual([
+          [0],
+          [4],
+          [1, 'main-1'],
+          [4, 1, '~0:["part1","part2"]'],
+          [4, 0],
+        ])
+
+        const source2 = new PassThrough({ objectMode: true })
+        source2.write('main-2')
+        source2.end()
+
+        const html2 = await collect(
+          createNodeInlinedDataStream(
+            source2,
+            undefined,
+            null,
+            externalBrowserRuntime,
+            Promise.resolve('shell' as const)
+          ) as Readable
+        )
+        const payloads2 = decodePayloads(
+          html2,
+          externalBrowserRuntime
+        ) as Array<[number, ...any[]]>
+        expect(payloads2).toEqual([[0], [4], [1, 'main-2'], [4, 2]])
+      })
     }
   )
 

@@ -9,6 +9,7 @@
  */
 export type {
   AnyStream,
+  InlineRuntimePrefetch,
   ContinueFizzStreamOptions,
   ContinueStaticPrerenderOptions,
   ContinueStreamSharedOptions,
