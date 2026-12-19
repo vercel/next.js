@@ -1555,23 +1555,37 @@ describe('WorkerPool', () => {
       pool.shutdownNow()
     })
 
-    it("lets forkOptions.env override the parent's environment", () => {
+    it('never passes the OOM killer opt-in on from the parent environment', () => {
       const original = process.env.__NEXT_WORKER_OOM_SCORE_ADJ
       process.env.__NEXT_WORKER_OOM_SCORE_ADJ = '1'
-      try {
+      const forkMock = (
+        require('child_process') as typeof import('child_process')
+      ).fork as jest.Mock
+      const forkedEnv = (forkOptions?: { env: Record<string, string> }) => {
         const pool = new WorkerPool({
           workerPath: '/fake/worker.js',
           maxWorkers: 1,
-          forkOptions: { env: { __NEXT_WORKER_OOM_SCORE_ADJ: '0' } },
+          forkOptions,
         })
         pool.dispatch('test', [])
-
-        const forkMock = (
-          require('child_process') as typeof import('child_process')
-        ).fork as jest.Mock
-        const options = forkMock.mock.calls.at(-1)[2]
-        expect(options.env.__NEXT_WORKER_OOM_SCORE_ADJ).toBe('0')
         pool.shutdownNow()
+        return forkMock.mock.calls.at(-1)[2].env
+      }
+      try {
+        // Node leaves undefined values out of the child's environment.
+        expect(forkedEnv().__NEXT_WORKER_OOM_SCORE_ADJ).toBeUndefined()
+        expect(
+          forkedEnv({ env: { MY_VAR: 'x' } }).__NEXT_WORKER_OOM_SCORE_ADJ
+        ).toBeUndefined()
+        // Only the pool's own forkOptions.env opts in, or out.
+        expect(
+          forkedEnv({ env: { __NEXT_WORKER_OOM_SCORE_ADJ: '1' } })
+            .__NEXT_WORKER_OOM_SCORE_ADJ
+        ).toBe('1')
+        expect(
+          forkedEnv({ env: { __NEXT_WORKER_OOM_SCORE_ADJ: '0' } })
+            .__NEXT_WORKER_OOM_SCORE_ADJ
+        ).toBe('0')
       } finally {
         if (original === undefined) {
           delete process.env.__NEXT_WORKER_OOM_SCORE_ADJ

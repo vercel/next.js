@@ -6,6 +6,7 @@ import type { Readable } from 'stream'
 import { finished } from 'stream/promises'
 import path from 'path'
 import { createPromiseWithResolvers } from '../../shared/lib/promise-with-resolvers'
+import { WORKER_OOM_SCORE_ADJ_ENV } from './oom-score'
 import {
   CHILD_MESSAGE_INITIALIZE,
   CHILD_MESSAGE_CALL,
@@ -795,6 +796,9 @@ export class WorkerPool {
         cwd: process.cwd(),
         env: {
           ...process.env,
+          // Opting into the OOM killer bias takes `forkOptions.env`; it's
+          // never inherited from the parent's environment (see `oom-score.ts`).
+          [WORKER_OOM_SCORE_ADJ_ENV]: undefined,
           ...(forkOptions?.env as NodeJS.ProcessEnv),
         },
         execArgv:

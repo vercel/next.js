@@ -243,9 +243,8 @@ function buildWorkerEnv(options: BuildWorkerEnvOptions): {
     ...process.env,
     // Only a pool that asks for it (with '1') opts its workers into the OOM
     // killer bias (see `oom-score.ts`); never inherit it from the parent's
-    // environment. An explicit '0' rather than a removed key, because the
-    // pool merges `process.env` into a forked child's environment again, and
-    // rather than undefined, which worker threads would turn into 'undefined'.
+    // environment. An explicit '0' rather than undefined, which worker threads
+    // would turn into 'undefined'.
     [WORKER_OOM_SCORE_ADJ_ENV]: '0',
     ...(forkOptions?.env || {}),
     IS_NEXT_WORKER: 'true',
