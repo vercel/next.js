@@ -9,13 +9,37 @@ const exportedLater = /*@__NO_SIDE_EFFECTS__*/ function () {
 }
 export { exportedLater }
 
-export default /*#__NO_SIDE_EFFECTS__*/ function () {
+/*#__NO_SIDE_EFFECTS__*/
+export default function () {
   state++
 }
 
 export /*#__NO_SIDE_EFFECTS__*/ function annotatedDeclaration() {
   state++
 }
+
+/*#__NO_SIDE_EFFECTS__*/
+export function annotatedBeforeExport() {
+  state++
+}
+
+/*@__NO_SIDE_EFFECTS__*/
+export const annotatedExportedVariable = () => {
+  state++
+}
+
+export /*#__NO_SIDE_EFFECTS__*/ const annotatedVariableDeclaration = () => {
+  state++
+}
+
+export const destructurable = /*#__NO_SIDE_EFFECTS__*/ Object.assign(() => {}, {
+  effect(callback) {
+    callback()
+  },
+  *[Symbol.iterator]() {
+    yield this.effect
+  },
+})
 
 export function unannotated() {
   state++

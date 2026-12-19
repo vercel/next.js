@@ -1,5 +1,9 @@
 import annotatedDefault, {
   annotated,
+  annotatedBeforeExport,
+  annotatedExportedVariable,
+  annotatedVariableDeclaration,
+  destructurable,
   annotatedDeclaration,
   exportedLater,
   getState,
@@ -16,6 +20,9 @@ import { namespace } from '../../pure/input/namespace-reexport'
 
 annotated()
 annotatedDeclaration()
+annotatedBeforeExport()
+annotatedExportedVariable()
+annotatedVariableDeclaration()
 annotatedDefault()
 exportedLater()
 reexported()
@@ -37,6 +44,15 @@ annotated`tagged${argumentState++}`
 
 unannotated()
 unannotated`tagged`
+
+it('should preserve calls through destructured values', () => {
+  const { effect } = destructurable
+  const [iteratedEffect] = destructurable
+  let calls = 0
+  effect(() => calls++)
+  iteratedEffect(() => calls++)
+  expect(calls).toBe(2)
+})
 
 it('should preserve effectful calls chained after annotated factories', () => {
   const events = []

@@ -46,7 +46,7 @@ use turbopack_swc_utils::emitter::IssueEmitter;
 use super::EcmascriptModuleAssetType;
 use crate::{
     EcmascriptInputTransform,
-    analyzer::graph::EvalContext,
+    analyzer::{graph::EvalContext, no_side_effects::NoSideEffectsInfo},
     magic_identifier,
     swc_comments::{ImmutableComments, MutableComments},
     transform::{EcmascriptInputTransforms, TransformContext},
@@ -672,12 +672,15 @@ async fn parse_file_content(
                 ));
             });
 
-            let eval_context = EvalContext::new(
+            let no_side_effects =
+                NoSideEffectsInfo::from_parsed_program(&parsed_program, &comments);
+            let eval_context = EvalContext::new_with_no_side_effects(
                 Some(&parsed_program),
                 unresolved_mark,
                 top_level_mark,
                 Arc::new(var_with_ts_declare),
                 Some(&comments),
+                no_side_effects,
             );
 
             let (comments, source_mapping_url) =

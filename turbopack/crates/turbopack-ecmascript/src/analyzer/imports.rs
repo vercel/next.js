@@ -36,7 +36,7 @@ use crate::{
         cjs_ast::{is_global, is_module_dot_exports},
         graph::EvalContext,
         is_unresolved, is_unresolved_id,
-        no_side_effects::{NoSideEffectsInfo, collect_no_side_effects},
+        no_side_effects::NoSideEffectsInfo,
     },
     magic_identifier::{MAGIC_IDENTIFIER_DEFAULT_EXPORT, MAGIC_IDENTIFIER_DEFAULT_EXPORT_ATOM},
     module_fragments::{PartId, find_turbopack_part_id_in_asserts},
@@ -1107,9 +1107,10 @@ impl ImportMap {
         unresolved_mark: Mark,
         m: &Program,
         comments: Option<&dyn Comments>,
+        no_side_effects: NoSideEffectsInfo,
     ) -> Self {
         let mut data = ImportMap {
-            no_side_effects: collect_no_side_effects(m, comments),
+            no_side_effects,
             ..Default::default()
         };
         let mut analyzer = Analyzer {
@@ -2855,7 +2856,9 @@ mod tests {
             shebang: None,
         });
         let globals = Default::default();
-        let map = GLOBALS.set(&globals, || ImportMap::analyze(Mark::new(), &program, None));
+        let map = GLOBALS.set(&globals, || {
+            ImportMap::analyze(Mark::new(), &program, None, NoSideEffectsInfo::default())
+        });
 
         assert_eq!(map.reference_declaration_orders, vec![0, 1, 0, 2]);
         assert_eq!(

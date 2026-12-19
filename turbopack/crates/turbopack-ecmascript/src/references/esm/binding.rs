@@ -44,6 +44,7 @@ use crate::{
         export::is_export_no_side_effects,
     },
     swc_comments::MutableComments,
+    utils::unparen,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode, Hash)]
@@ -454,12 +455,36 @@ impl EsmBindings {
                             let annotate_invocation = no_side_effects
                                 && (is_call || is_tag)
                                 && !is_chained_invocation(trie, usage_path);
-                            let in_var_initializer = matches!(
-                                trie.get(usage_path),
-                                Some(swc_core::ecma::visit::AstParentKind::VarDeclarator(
-                                    VarDeclaratorField::Init
-                                ))
-                            );
+                            if no_side_effects
+                                && matches!(
+                                    trie.get(usage_path),
+                                    Some(AstParentKind::VarDeclarator(VarDeclaratorField::Init))
+                                )
+                            {
+                                // Inspect the declarator, not just its initializer's path: a
+                                // destructuring pattern does not bind the annotated value itself.
+                                let generated_comments = generated_comments.clone();
+                                visitors.push(create_visitor!(
+                                    exact,
+                                    trie,
+                                    trie.parent_or_root(usage_path),
+                                    visit_mut_var_declarator,
+                                    |declarator: &mut VarDeclarator| {
+                                        if matches!(declarator.name, Pat::Ident(_))
+                                            && let Some(init) = &declarator.init
+                                        {
+                                            generated_comments.add_leading(
+                                                unparen(init).span().lo,
+                                                Comment {
+                                                    kind: CommentKind::Block,
+                                                    span: DUMMY_SP,
+                                                    text: atom!("#__NO_SIDE_EFFECTS__"),
+                                                },
+                                            );
+                                        }
+                                    }
+                                ));
+                            }
                             let generated_comments = generated_comments.clone();
 
                             visitors.push(create_visitor!(
@@ -468,19 +493,13 @@ impl EsmBindings {
                                 ast_path,
                                 visit_mut_expr,
                                 |expr: &mut Expr| {
-                                    if no_side_effects
-                                        && (annotate_invocation || in_var_initializer)
-                                    {
+                                    if annotate_invocation {
                                         generated_comments.add_leading(
                                             expr.span().lo,
                                             Comment {
                                                 kind: CommentKind::Block,
                                                 span: DUMMY_SP,
-                                                text: if is_call || is_tag {
-                                                    atom!("#__PURE__")
-                                                } else {
-                                                    atom!("#__NO_SIDE_EFFECTS__")
-                                                },
+                                                text: atom!("#__PURE__"),
                                             },
                                         );
                                     }

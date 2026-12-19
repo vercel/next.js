@@ -12,6 +12,11 @@ alias()
 const parenthesizedAlias = (annotated)
 parenthesizedAlias()
 
+const { effect } = annotated
+effect()
+const [iteratedEffect] = annotated
+iteratedEffect()
+
 annotated()()
 annotated().authorize()
 annotated()`outer tag`
