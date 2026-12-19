@@ -4,7 +4,6 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   experimental: {
     cpus: 3,
-    staticGenerationAdaptive: true,
     staticGenerationMinPagesPerWorker: 10,
     staticGenerationMaxConcurrency: 2,
   },

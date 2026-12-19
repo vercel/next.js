@@ -4,7 +4,7 @@ description: Learn how to configure static generation in your Next.js applicatio
 version: experimental
 ---
 
-The `staticGeneration*` options allow you to configure the Static Generation process for advanced use cases.
+During `next build`, workers start rendering new pages as they finish earlier ones. Each worker adjusts how many pages it renders at once based on memory usage and how busy its event loop is. You can tune this behavior with the `staticGeneration*` options.
 
 ```ts filename="next.config.ts" switcher
 import type { NextConfig } from 'next'
@@ -37,5 +37,5 @@ module.exports = nextConfig
 The following options are available:
 
 - `staticGenerationRetryCount`: The number of times to retry a failed page generation before failing the build.
-- `staticGenerationMaxConcurrency`: The maximum number of pages to be processed per worker.
-- `staticGenerationMinPagesPerWorker`: The minimum number of pages to be processed before starting a new worker.
+- `staticGenerationMaxConcurrency`: The maximum number of pages a worker can render at the same time. Defaults to `8`.
+- `staticGenerationMinPagesPerWorker`: The number of pages Next.js uses to size the worker pool. With the default of `25`, Next.js uses at most one worker for 25 pages, two for 50 pages, and so on.
