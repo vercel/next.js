@@ -26,8 +26,9 @@ export function getMiddlewareRouteMatcher(
       }
 
       if (matcher.has || matcher.missing) {
-        // Test every value of a repeated query key so that a duplicate can't
-        // skip the Proxy for a handler that reads a different value.
+        // Test every value of a repeated query key or cookie name so that a
+        // duplicate can't skip the Proxy for a handler that reads a different
+        // value.
         const hasParams = matchHas(
           req,
           query,
