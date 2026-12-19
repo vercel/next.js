@@ -17,11 +17,10 @@ const nextConfig = {
 
 // AVIF sources are passed through untouched when the bundled libheif is not
 // safe to decode, so the pixel limit only applies when it is.
-const itWithAvifDecode = canDecodeAvif(null) ? it : it.skip
+const describeWithAvifDecode = canDecodeAvif(null) ? describe : describe.skip
 
-itWithAvifDecode(
-  'passes through an avif source over a quarter of imgOptMaxInputPixels',
-  async () => {
+describeWithAvifDecode('imgOptMaxInputPixels for AVIF sources', () => {
+  it('passes through an avif source over a quarter of imgOptMaxInputPixels', async () => {
     // One pixel row over 67,108,864 / 4 = 4,096 x 4,096, and under 600 bytes.
     // 8-bit 4:2:0 keeps the encode at ~250 MB above baseline RSS (10- or
     // 12-bit needs ~600 MB). The pixel limit rejects it before libheif
@@ -43,5 +42,5 @@ itWithAvifDecode(
     expect(result.contentType).toBe('image/avif')
     expect(result.etag).toBe('source-etag')
     expect(String(result.error)).toContain('exceeds pixel limit')
-  }
-)
+  })
+})
