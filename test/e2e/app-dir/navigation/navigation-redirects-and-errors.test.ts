@@ -1,5 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
-import { getTitle, retry, waitFor } from 'next-test-utils'
+import { getTitle, retry } from 'next-test-utils'
 
 describe('app dir - navigation', () => {
   const { next, isNextDev } = nextTestSetup({
@@ -319,18 +319,32 @@ describe('app dir - navigation', () => {
         .elementByCss("[href='/metadata-await-promise/nested']")
         .click()
 
-      await waitFor(resolveMetadataDuration + 500)
-
-      expect(await browser.elementById('page-content').text()).toBe('Content')
-      expect(await getTitle(browser)).toBe('Async Title')
+      await retry(async () => {
+        expect(await browser.elementById('page-content').text()).toBe('Content')
+        expect(await getTitle(browser)).toBe('Async Title')
+      }, resolveMetadataDuration + 5000)
     })
 
     it('shows a fallback when prefetch completed', async () => {
       const resolveMetadataDuration = 5000
-      const browser = await next.browser('/metadata-await-promise')
+      let prefetchCompletedPromise: Promise<unknown> | undefined
+      const browser = await next.browser('/metadata-await-promise', {
+        beforePageLoad(page) {
+          if (!isNextDev) {
+            prefetchCompletedPromise = page.waitForResponse(
+              (res) =>
+                new URL(res.url()).pathname ===
+                  '/metadata-await-promise/nested' &&
+                res.request().headers()['rsc'] === '1',
+              { timeout: resolveMetadataDuration + 10_000 }
+            )
+          }
+        },
+      })
 
       if (!isNextDev) {
-        await waitFor(resolveMetadataDuration + 500)
+        await prefetchCompletedPromise
+        await browser.waitForIdleNetwork()
       }
 
       await browser
