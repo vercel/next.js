@@ -150,12 +150,17 @@ func (t *Table) checkRequest(r Request) string {
 // and re-encoded, so every reader of the URL sees the same text.
 func plain(s string) bool {
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-' || c == '.' || c == '_' || c == '~') {
+		if !unreserved(s[i]) {
 			return false
 		}
 	}
 	return true
+}
+
+// unreserved reports whether c is a letter, a digit, "-", ".", "_" or "~".
+func unreserved(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' ||
+		c == '-' || c == '.' || c == '_' || c == '~'
 }
 
 // objectPrototypeKeys are names Node's query object already has (it is a
