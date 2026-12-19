@@ -1,8 +1,48 @@
 import type { CacheHandlerValue } from '.'
-import { CachedRouteKind } from '../../response-cache/types'
+import {
+  CachedRouteKind,
+  type IncrementalCacheValue,
+} from '../../response-cache/types'
 import { LRUCache } from '../lru-cache'
 
 let memoryCache: LRUCache<CacheHandlerValue> | undefined
+
+/**
+ * Small buffers, such as the ones `Buffer.concat` returns for segment data, are
+ * slices of a shared allocation pool (`Buffer.poolSize`, 64 KiB on Node.js
+ * 24.18+). A slice kept in the memory cache keeps its whole pool slab alive,
+ * while the cache only counts the slice's length, so the cache can retain far
+ * more memory than `cacheMaxMemorySize`. Such buffers are copied into a backing
+ * store of their own before they are cached.
+ */
+function toUnpooledBuffer(buffer: Buffer): Buffer {
+  if (buffer.byteLength === buffer.buffer.byteLength) {
+    return buffer
+  }
+  const copy = Buffer.allocUnsafeSlow(buffer.byteLength)
+  buffer.copy(copy)
+  return copy
+}
+
+export function toMemoryCacheValue(
+  value: IncrementalCacheValue | null
+): IncrementalCacheValue | null {
+  if (value?.kind !== CachedRouteKind.APP_PAGE) {
+    return value
+  }
+  return {
+    ...value,
+    rscData: value.rscData && toUnpooledBuffer(value.rscData),
+    segmentData:
+      value.segmentData &&
+      new Map(
+        Array.from(value.segmentData, ([segmentPath, buffer]) => [
+          segmentPath,
+          toUnpooledBuffer(buffer),
+        ])
+      ),
+  }
+}
 
 function getBufferSize(buffer: Buffer | undefined) {
   return buffer?.length || 0
