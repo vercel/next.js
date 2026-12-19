@@ -105,12 +105,14 @@ impl EsmBindings {
     ) -> Result<CodeGeneration> {
         let mut visitors = vec![];
         let mut captures = vec![];
-        // Captures are assigned after all of this module's imports have been evaluated. When the
-        // module is part of an evaluation cycle, another module of the cycle can run before that
-        // and call one of this module's hoisted functions, which would then read a capture that is
-        // still `undefined`. Such a module keeps reading through the namespace. Only looked up once
-        // a capture is possible.
-        let mut importer_in_cycle = None;
+        // Captures are assigned after all of this module's imports have been evaluated. When an
+        // evaluation cycle lets another module read this module's exports before that, i.e. when
+        // this module is a circuit breaker, that module can call one of this module's hoisted
+        // functions, which would then read a capture that is still `undefined`. Such a module keeps
+        // reading through the namespace. A module that is not a circuit breaker has finished
+        // evaluating before anything can read its exports, so its functions only run once its
+        // captures are assigned. Only looked up once a capture is possible.
+        let mut importer_is_circuit_breaker = None;
 
         let unused_references = chunking_context.unused_references();
 
@@ -213,20 +215,21 @@ impl EsmBindings {
                                     };
                                 let export_capture = match export_capture {
                                     Some(c) if c.value_binding_name.is_some() => {
-                                        let in_cycle = match importer_in_cycle {
-                                            Some(in_cycle) => in_cycle,
+                                        let is_circuit_breaker = match importer_is_circuit_breaker {
+                                            Some(is_circuit_breaker) => is_circuit_breaker,
                                             None => {
-                                                let in_cycle = chunking_context
+                                                let is_circuit_breaker = chunking_context
                                                     .module_export_usage(*ResolvedVc::upcast(
                                                         importer,
                                                     ))
                                                     .await?
                                                     .is_circuit_breaker;
-                                                importer_in_cycle = Some(in_cycle);
-                                                in_cycle
+                                                importer_is_circuit_breaker =
+                                                    Some(is_circuit_breaker);
+                                                is_circuit_breaker
                                             }
                                         };
-                                        (!in_cycle).then_some(c)
+                                        (!is_circuit_breaker).then_some(c)
                                     }
                                     c => c,
                                 };
