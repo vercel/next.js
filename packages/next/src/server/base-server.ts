@@ -659,6 +659,9 @@ export default abstract class Server<
           (this.dev === true ||
             this.nextConfig.experimental.exposeTestingApiInProductionBuild ===
               true),
+        suspenseLayoutShiftWarning:
+          this.dev === true &&
+          this.nextConfig.experimental.suspenseLayoutShiftWarning === true,
         externalBrowserRuntime:
           this.nextConfig.experimental.externalBrowserRuntime === true,
       },

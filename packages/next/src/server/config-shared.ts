@@ -1777,6 +1777,16 @@ export interface ExperimentalConfig {
   exposeRuntimeErrorsToHMR?: boolean
 
   /**
+   * In development, warn in the browser console when a streamed Suspense
+   * boundary's content has a different height than its fallback and moves
+   * the content after it. Next.js forwards the warning to the terminal by
+   * default. Configure forwarding with `logging.browserToTerminal`.
+   *
+   * @default false
+   */
+  suspenseLayoutShiftWarning?: boolean
+
+  /**
    * Hide logs that occur after a render has already aborted.
    * This can help reduce noise in the console when dealing with aborted renders.
    *
@@ -2657,6 +2667,7 @@ export const defaultConfig = Object.freeze({
     hideLogsAfterAbort: false,
     mcpServer: true,
     exposeRuntimeErrorsToHMR: false,
+    suspenseLayoutShiftWarning: false,
     turbopackLazyDynamicImports: true,
     turbopackLazyDynamicImportsSSR: true,
     turbopackFileSystemCacheForDev: true,
@@ -2797,6 +2808,7 @@ export interface NextConfigRuntime {
     | 'maxPostponedStateSize'
     | 'disableResumeDataCacheCompression'
     | 'exposeTestingApiInProductionBuild'
+    | 'suspenseLayoutShiftWarning'
     | 'instantInsights'
     | 'requestInsights'
     | 'externalBrowserRuntime'
@@ -2872,6 +2884,7 @@ export function getNextConfigRuntime(
     maxPostponedStateSize: ex.maxPostponedStateSize,
     disableResumeDataCacheCompression: ex.disableResumeDataCacheCompression,
     exposeTestingApiInProductionBuild: ex.exposeTestingApiInProductionBuild,
+    suspenseLayoutShiftWarning: ex.suspenseLayoutShiftWarning,
     instantInsights: ex.instantInsights,
     requestInsights: ex.requestInsights,
     externalBrowserRuntime: ex.externalBrowserRuntime,
