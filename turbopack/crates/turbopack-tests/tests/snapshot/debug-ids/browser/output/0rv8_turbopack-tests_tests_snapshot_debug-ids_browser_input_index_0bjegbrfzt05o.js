@@ -1,4 +1,4 @@
-;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="57dc4250-ba60-56cc-9fc0-e9a620772e5c")}catch(e){}}();
+;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="01553b3f-f74f-9dd4-0ff5-3c06adc63c2d")}catch(e){}}();
 (globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push([
     "output/0rv8_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js",
     {"otherChunks":["output/0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_03ibyvsq4xsbk.js"],"runtimeModuleIds":["[project]/turbopack/crates/turbopack-tests/tests/snapshot/debug-ids/browser/input/index.js [test] (ecmascript)"]}
@@ -896,6 +896,10 @@ contextPrototype.a = asyncModule;
 /**
  * Replaces `commonJsRequire` when the module graph contains async modules: `require()` of an
  * async module resolves to its `module.exports` rather than to its ESM namespace.
+ *
+ * For an async module this returns a promise derived from the module promise, not the module
+ * promise itself: the value a module exports with `exportValue` is only known once the module has
+ * evaluated. The derived promise implements the same async dependency protocol.
  */ function asyncModuleCommonJsRequire(id) {
     const module = getOrInstantiateModuleFromParent(id, this.m);
     const requireExports = module[turbopackRequireExports];
@@ -2776,5 +2780,5 @@ chunkListsToRegister.forEach(registerChunkList);
 })();
 
 
-//# debugId=57dc4250-ba60-56cc-9fc0-e9a620772e5c
+//# debugId=01553b3f-f74f-9dd4-0ff5-3c06adc63c2d
 //# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js.map

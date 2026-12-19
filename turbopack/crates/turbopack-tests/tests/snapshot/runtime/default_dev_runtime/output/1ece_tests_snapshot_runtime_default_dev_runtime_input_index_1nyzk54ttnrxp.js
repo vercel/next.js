@@ -895,6 +895,10 @@ contextPrototype.a = asyncModule;
 /**
  * Replaces `commonJsRequire` when the module graph contains async modules: `require()` of an
  * async module resolves to its `module.exports` rather than to its ESM namespace.
+ *
+ * For an async module this returns a promise derived from the module promise, not the module
+ * promise itself: the value a module exports with `exportValue` is only known once the module has
+ * evaluated. The derived promise implements the same async dependency protocol.
  */ function asyncModuleCommonJsRequire(id) {
     const module = getOrInstantiateModuleFromParent(id, this.m);
     const requireExports = module[turbopackRequireExports];
