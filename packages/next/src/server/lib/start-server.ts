@@ -708,7 +708,7 @@ export async function startServer(
         if (isDev) {
           if (initResult.mcpServer) {
             const { isLoopbackHostHeader } =
-              require('../mcp/get-mcp-middleware') as typeof import('../mcp/get-mcp-middleware')
+              require('../mcp/loopback') as typeof import('../mcp/loopback')
             if (isLoopbackHostHeader(formattedHostname)) {
               Log.bootstrap(`- MCP:           ${appUrl}/_next/mcp`)
             }
