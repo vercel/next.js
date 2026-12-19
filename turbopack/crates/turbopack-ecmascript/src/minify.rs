@@ -112,11 +112,6 @@ const CHUNK_ITEM_SENTINEL: &str = "__TURBOPACK_CHUNK_ITEM__";
 const LOST_SENTINEL: &str = "chunk item minification lost its sentinel assignment; the compressor \
                              rewrote the wrapper unexpectedly";
 
-/// The newest ECMAScript edition that compression may introduce syntax of. The SWC minifier this
-/// replaces defaulted to ES5, which keeps minification from raising the syntax level of the code;
-/// SWC Next's default would be ES2019.
-const COMPRESS_TARGET: u16 = 5;
-
 /// Converts Turbopack's minify options into the options of the SWC Next minifier.
 fn minifier_options(options: &MinifyOptions) -> MinifierOptions {
     MinifierOptions {
@@ -124,7 +119,7 @@ fn minifier_options(options: &MinifyOptions) -> MinifierOptions {
             .compress
             .as_ref()
             .map(|compress| SwcCompressOptions {
-                target: COMPRESS_TARGET,
+                target: compress.target,
                 keep_class_names: compress.keep_class_names,
                 keep_fn_names: compress.keep_fn_names,
                 ..Default::default()
@@ -788,6 +783,29 @@ mod tests {
         );
         assert_eq!(out.matches("create()").count(), 1, "{out}");
         assert!(!out.contains("PURE"), "{out}");
+    }
+
+    #[test]
+    fn compress_target_limits_introduced_syntax() {
+        let src = "(e) => {\nconst a = e.x(), b = e.y();\ne.v(function () { return a + b; \
+                   });\ne.w(a, b);\n}";
+        let minify_for = |target| {
+            let options = EcmascriptEmitOptions::builder()
+                .preset_minify_optimal_size()
+                .compress_target(target)
+                .build()
+                .chunk_item_minify_options
+                .unwrap();
+            minify_item(src, &options)
+        };
+        // ES5 output adds no ES2015 syntax; `const` of the input stays.
+        let es5 = minify_for(5);
+        assert!(es5.contains("const "), "{es5}");
+        assert!(!es5.contains("let "), "{es5}");
+        // With ES2015 the compressor may shorten `const` to `let`.
+        let es2015 = minify_for(2015);
+        assert!(es2015.contains("let "), "{es2015}");
+        assert!(!es2015.contains("const "), "{es2015}");
     }
 
     #[test]

@@ -13,8 +13,7 @@ use turbopack_core::chunk::{ChunkingContext, EmitOption, chunking_context::find_
 /// Options for the JavaScript minifier (SWC Next, see [`crate::minify`]).
 ///
 /// This is the subset of the minifier's options that Turbopack sets, owned by Turbopack so that it
-/// can be compared and hashed. Everything not listed here uses the minifier's defaults, except the
-/// compression target, see [`crate::minify`].
+/// can be compared and hashed. Everything not listed here uses the minifier's defaults.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MinifyOptions {
     /// Compression settings. `None` disables compression.
@@ -23,13 +22,32 @@ pub struct MinifyOptions {
     pub mangle: Option<MangleOptions>,
 }
 
+/// The compression target when none is set: ES5, the default of the SWC minifier that SWC Next
+/// replaced. With it, minification does not raise the syntax level of the code. (SWC Next's own
+/// default is ES2019.)
+pub const DEFAULT_COMPRESS_TARGET: u16 = 5;
+
 /// Compression settings of [`MinifyOptions`].
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CompressOptions {
+    /// The newest ECMAScript edition that compression may introduce syntax of: 5 or an edition
+    /// year. Syntax that is already in the input is kept. Defaults to
+    /// [`DEFAULT_COMPRESS_TARGET`].
+    pub target: u16,
     /// Keep the names of classes, and keep anonymous classes in the bindings that name them.
     pub keep_class_names: bool,
     /// Keep the names of functions, and keep anonymous functions in the bindings that name them.
     pub keep_fn_names: bool,
+}
+
+impl Default for CompressOptions {
+    fn default() -> Self {
+        Self {
+            target: DEFAULT_COMPRESS_TARGET,
+            keep_class_names: false,
+            keep_fn_names: false,
+        }
+    }
 }
 
 /// Name mangling settings of [`MinifyOptions`].
@@ -311,9 +329,28 @@ impl EcmascriptEmitOptionsBuilder {
             compress: Some(CompressOptions {
                 keep_class_names: true,
                 keep_fn_names: true,
+                ..Default::default()
             }),
             mangle: None,
         });
+        self
+    }
+
+    /// Set the compression target (see [`CompressOptions::target`]) of the chunk item and the
+    /// standalone minify options. Call it after a preset. It has no effect where compression is
+    /// off.
+    pub fn compress_target(mut self, target: u16) -> Self {
+        for options in [
+            &mut self.options.chunk_item_minify_options,
+            &mut self.options.standalone_minify_options,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(compress) = &mut options.compress {
+                compress.target = target;
+            }
+        }
         self
     }
 
