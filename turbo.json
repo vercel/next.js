@@ -167,6 +167,173 @@
         "@next/swc#ci:build-native"
       ],
       "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:rust-check": {
+      "inputs": [
+        ".cargo/**",
+        ".rustfmt.toml",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "crates/**",
+        "turbopack/crates/**",
+        "turbopack/xtask/**",
+        "scripts/send-trace-to-jaeger/**",
+        "**/Cargo.toml",
+        "!turbopack/crates/turbopack-tests/tests/execution/**/output/*",
+        "packages/next-swc/package.json",
+        "scripts/vercel-ci/run-rust.sh",
+        "scripts/vercel-ci/run-rust-ci.sh"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:rustdoc-check": {
+      "inputs": [
+        ".cargo/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "crates/**",
+        "turbopack/crates/**",
+        "turbopack/xtask/**",
+        "scripts/send-trace-to-jaeger/**",
+        "**/Cargo.toml",
+        "!turbopack/crates/turbopack-tests/tests/execution/**/output/*",
+        "scripts/check-rustdoc.sh",
+        "scripts/deploy-turbopack-docs.sh",
+        "scripts/vercel-ci/run-rust.sh",
+        "scripts/vercel-ci/run-rust-ci.sh"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-cargo-unit": {
+      "inputs": [
+        ".cargo/**",
+        ".config/nextest.toml",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "crates/**",
+        "turbopack/crates/**",
+        "turbopack/xtask/**",
+        "scripts/send-trace-to-jaeger/**",
+        "**/Cargo.toml",
+        "!turbopack/crates/turbopack-tests/tests/execution/**/output/*",
+        "packages/next-swc/package.json",
+        "scripts/vercel-ci/run-rust.sh",
+        "scripts/vercel-ci/run-rust-ci.sh"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:32"]
+    },
+    "//#ci:test-cargo-unit-miri": {
+      "inputs": [
+        ".cargo/**",
+        ".config/nextest.toml",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "crates/**",
+        "turbopack/crates/**",
+        "**/Cargo.toml",
+        "!turbopack/crates/turbopack-tests/tests/execution/**/output/*",
+        "packages/next-swc/package.json",
+        "scripts/vercel-ci/run-rust.sh",
+        "scripts/vercel-ci/run-rust-ci.sh"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-turbopack-nft": {
+      "inputs": [
+        ".cargo/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "crates/**",
+        "turbopack/crates/**",
+        "packages/tracing-napi/**",
+        "**/Cargo.toml",
+        "!turbopack/crates/turbopack-tests/tests/execution/**/output/*",
+        "scripts/vercel-ci/run-rust.sh",
+        "scripts/vercel-ci/run-rust-ci.sh"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-bench": {
+      "inputs": [
+        ".cargo/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "crates/**",
+        "turbopack/crates/**",
+        "turbopack/xtask/**",
+        "turbopack/benchmark-apps/**",
+        "scripts/send-trace-to-jaeger/**",
+        "**/Cargo.toml",
+        "!turbopack/crates/turbopack-tests/tests/execution/**/output/*",
+        "scripts/vercel-ci/run-rust.sh",
+        "scripts/vercel-ci/run-rust-ci.sh"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:32"]
+    },
+    "//#ci:test-next-napi-bindings-wasi": {
+      "inputs": [
+        ".cargo/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "crates/**",
+        "turbopack/crates/**",
+        "**/Cargo.toml",
+        "!turbopack/crates/turbopack-tests/tests/execution/**/output/*",
+        "scripts/setup-wasi-env.sh",
+        "scripts/wasi-test-host/**",
+        "scripts/vercel-ci/run-rust.sh",
+        "scripts/vercel-ci/run-rust-ci.sh"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
     }
   },
   "ui": "tui"

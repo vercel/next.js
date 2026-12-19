@@ -112,7 +112,14 @@
     "ci:test-unit:node22": "bash scripts/vercel-ci/run-test.sh unit 22",
     "ci:test-unit:node24": "bash scripts/vercel-ci/run-test.sh unit 24",
     "ci:test-next-config-ts-native-ts:node22": "bash scripts/vercel-ci/run-test.sh next-config-ts-native-ts 22",
-    "ci:test-next-config-ts-native-ts:node24": "bash scripts/vercel-ci/run-test.sh next-config-ts-native-ts 24"
+    "ci:test-next-config-ts-native-ts:node24": "bash scripts/vercel-ci/run-test.sh next-config-ts-native-ts 24",
+    "ci:rust-check": "bash scripts/vercel-ci/run-rust-ci.sh rust-check",
+    "ci:rustdoc-check": "bash scripts/vercel-ci/run-rust-ci.sh rustdoc-check",
+    "ci:test-cargo-unit": "bash scripts/vercel-ci/run-rust-ci.sh test-cargo-unit",
+    "ci:test-cargo-unit-miri": "bash scripts/vercel-ci/run-rust-ci.sh test-cargo-unit-miri",
+    "ci:test-turbopack-nft": "bash scripts/vercel-ci/run-rust-ci.sh test-turbopack-nft",
+    "ci:test-bench": "bash scripts/vercel-ci/run-rust-ci.sh test-bench",
+    "ci:test-next-napi-bindings-wasi": "bash scripts/vercel-ci/run-rust-ci.sh test-next-napi-bindings-wasi"
   },
   "peerDependencies": {
     "@next/mcp": "workspace:*",
