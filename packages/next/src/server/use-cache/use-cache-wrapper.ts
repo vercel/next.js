@@ -3123,15 +3123,18 @@ export async function cache(
           if (!cacheSignal) {
             // This is the final prerender (cacheSignal is null), which means
             // all caches should have been warmed during the prospective
-            // prerender. A cache miss here indicates that the cache key is
-            // non-deterministic (e.g. due to unstable array order in the
-            // arguments). Known dynamic keys (e.g. from fallback params) are
-            // already handled by the early return above. We return a hanging
-            // promise so this becomes a dynamic hole rather than generating a
-            // broken cache entry that gets aborted.
+            // prerender. A miss here means the warming phase left neither an
+            // entry nor an omission marker under this key. One cause is a
+            // non-deterministic cache key (e.g. unstable array order in the
+            // arguments); another is a path that ran the call while warming
+            // without recording its result in the Resume Data Cache. Known
+            // dynamic keys (e.g. from fallback params) are already handled by
+            // the early return above. We return a hanging promise so this
+            // becomes a dynamic hole rather than generating a broken cache
+            // entry that gets aborted.
             console.warn(new UnexpectedCacheMissError(workStore.route))
-            // This is an anomaly (non-deterministic cache key), so we can't
-            // know whether a runtime prerender would resolve it.
+            // The cause of the miss is unknown, so we can't know whether a
+            // runtime prerender would resolve it.
             return makeUnknownRuntimeDataHangingPromise(
               workUnitStore.renderSignal,
               workStore.route,

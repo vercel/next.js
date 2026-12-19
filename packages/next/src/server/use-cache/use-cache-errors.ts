@@ -32,7 +32,7 @@ export class NestedDynamicUseCacheError extends Error {
 }
 
 /** Exported separately because tests assert on it */
-export const UNEXPECTED_CACHE_MISS_MESSAGE = `Unexpected cache miss after cache warming phase during prerendering. This is likely caused by non-deterministic arguments that differ between the cache warming phase and the final prerender phase (e.g. unstable array order). Ensure that arguments passed to cached functions are deterministic.`
+export const UNEXPECTED_CACHE_MISS_MESSAGE = `Unexpected cache miss after cache warming phase during prerendering. A \`"use cache"\` result was not available in the final prerender, so it was left out of the prerendered output. One possible cause is arguments that differ between the cache warming phase and the final prerender phase (e.g. unstable array order), so check that arguments passed to cached functions are deterministic. If they are, please report this to Next.js with a reproduction.`
 
 export class UnexpectedCacheMissError extends Error {
   constructor(route: string) {

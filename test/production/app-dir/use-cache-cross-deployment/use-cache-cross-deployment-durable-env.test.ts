@@ -22,9 +22,7 @@ import {
       // changed in the meantime (among other things, to prevent tearing).
       //
       // Error: Route "foo": Unexpected cache miss after cache warming phase during prerendering.
-      // This is likely caused by non-deterministic arguments that differ between the cache warming
-      // phase and the final prerender phase (e.g. unstable array order). Ensure that arguments
-      // passed to cached functions are deterministic.
+      // A `"use cache"` result was not available in the final prerender, ...
       //
       // Error: Route "foo": Next.js encountered uncached or runtime data during prerendering.
       await next.stop()
