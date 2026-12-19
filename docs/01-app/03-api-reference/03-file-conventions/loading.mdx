@@ -129,7 +129,7 @@ With Cache Components, an interrupt can preserve its status when it runs during 
 
 ### Browser limits
 
-[Some browsers](https://bugs.webkit.org/show_bug.cgi?id=252413) buffer a streaming response. You may not see the streamed response until the response exceeds 1024 bytes. This typically only affects “hello world” applications, but not real applications.
+On initial page load, [Safari/WebKit](https://bugs.webkit.org/show_bug.cgi?id=252413) may not paint a loading UI with little visible content until the page content arrives. See [Streaming](/docs/app/guides/streaming#clients).
 
 ## Platform Support
 
