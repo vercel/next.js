@@ -12,7 +12,7 @@ describe('static-fallback-csp-nonce', () => {
     ['de', 'content-security-policy-report-only', 'fallback-report'],
     ['es', undefined, undefined],
   ] as const) {
-    it(`preserves the available nonce for ${locale}`, async () => {
+    it(`does not embed the request nonce for ${locale}`, async () => {
       const response = await next.fetch(
         `/static-fallback-csp-nonce/${locale}/new`,
         {
@@ -41,7 +41,9 @@ describe('static-fallback-csp-nonce', () => {
       // Cached deployment HTML may have no request-specific nonce.
       const renderedNonce = $(flight[0]).attr('nonce')
       if (isNextStart) {
-        expect(renderedNonce).toBe(nonce)
+        // The fallback shell is shared between visitors.
+        expect(renderedNonce).toBeUndefined()
+        if (nonce) expect($.html()).not.toContain(nonce)
       }
       for (const script of [...resume, ...flight]) {
         expect($(script).attr('nonce')).toBe(renderedNonce)
