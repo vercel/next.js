@@ -7,7 +7,6 @@ import { OL as ol } from 'app/(post)/components/ol'
 import { UL as ul } from 'app/(post)/components/ul'
 import { LI as li } from 'app/(post)/components/li'
 import { HR as hr } from 'app/(post)/components/hr'
-import { Tweet } from 'app/(post)/components/tweet'
 import { Image } from 'app/(post)/components/image'
 import { Snippet } from 'app/(post)/components/snippet'
 import { Caption } from 'app/(post)/components/caption'
@@ -28,7 +27,6 @@ const components = {
   pre: Snippet,
   img: Image,
   blockquote,
-  Tweet,
   Image,
   Snippet,
   Caption,
