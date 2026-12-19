@@ -55,6 +55,33 @@ func restoreHopHeaders(out, in http.Header) {
 	}
 }
 
+// Node parity: Node sends the client every header the app set.
+//
+// keepHopHeaders returns the response headers Go's proxy is about to remove
+// and Node passes on to the client: hopHeaders and the headers Connection
+// names, but not Connection itself. The caller puts them back once the proxy
+// has removed them; Go's server writes each as is.
+func keepHopHeaders(h http.Header) http.Header {
+	var kept http.Header
+	keep := func(name string) {
+		values, ok := h[name]
+		if !ok || name == "Connection" || name == "Transfer-Encoding" || name == "Trailer" {
+			return
+		}
+		if kept == nil {
+			kept = http.Header{}
+		}
+		kept[name] = values
+	}
+	for _, name := range hopHeaders {
+		keep(name)
+	}
+	for _, name := range connectionNames(h) {
+		keep(name)
+	}
+	return kept
+}
+
 // Node parity: Switchyard measures a request's headers as Node does
 // (nodeHeaderBytes, nodeHeaderLines, nodeRequestHeaders), and answers Node's
 // 431 when they reach Node's limit (withNodeHeaderLimits).
