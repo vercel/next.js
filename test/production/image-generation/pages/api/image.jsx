@@ -1,4 +1,4 @@
-import { ImageResponse } from '@vercel/og'
+import { ImageResponse } from 'next/og'
 
 export default async () => {
   return new ImageResponse(<div tw="w-full h-full text-5xl">hello</div>)

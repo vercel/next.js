@@ -321,6 +321,24 @@ export async function copy_babel_runtime(task, opts) {
 }
 
 externals['@vercel/og'] = 'next/dist/compiled/@vercel/og'
+
+// The wasm binaries are large and change with every satori release, so they're
+// copied from `node_modules` at build time instead of being committed to
+// `src/compiled` with the rest of `@vercel/og`.
+export async function copy_vercel_og_wasm(task) {
+  await task
+    .source(
+      join(
+        relative(
+          __dirname,
+          dirname(require.resolve('@vercel/og/package.json'))
+        ),
+        'dist/*.wasm'
+      )
+    )
+    .target('dist/compiled/@vercel/og')
+}
+
 export async function copy_vercel_og(task, opts) {
   function copy_og_asset(globPattern) {
     return task
@@ -336,17 +354,24 @@ export async function copy_vercel_og(task, opts) {
       .target('src/compiled/@vercel/og')
   }
 
+  // Remove assets that upstream renamed or dropped (e.g. `yoga.wasm`).
+  await fs.rm(join(__dirname, 'src/compiled/@vercel/og'), {
+    recursive: true,
+    force: true,
+  })
+
+  // `*.wasm` is copied by `copy_vercel_og_wasm` at build time instead.
   await copy_og_asset('./dist/*.ttf')
-  await copy_og_asset('./dist/*.wasm')
   await copy_og_asset('LICENSE')
   await copy_og_asset('./dist/index.*.js')
 
-  // Types are not bundled, include satori types here
-  await task
-    .source(
-      join(dirname(require.resolve('satori/package.json')), 'dist/index.d.ts')
-    )
-    .target('src/compiled/@vercel/og/satori')
+  // Types are not bundled, include satori types here. `index.d.ts` re-exports
+  // from a hashed `wasm-*.d.ts` chunk, so copy that too.
+  for (const pattern of ['dist/index.d.ts', 'dist/wasm-*.d.ts']) {
+    await task
+      .source(join(dirname(require.resolve('satori/package.json')), pattern))
+      .target('src/compiled/@vercel/og/satori')
+  }
   await task
     .source(join(dirname(require.resolve('satori/package.json')), 'LICENSE'))
     .target('src/compiled/@vercel/og/satori')
@@ -2337,6 +2362,7 @@ export async function ncc_safe_stable_stringify(task, opts) {
 const precompileTasks = [
   'browser_polyfills',
   'copy_ncced',
+  'copy_vercel_og_wasm',
   'copy_styled_jsx_assets',
 ]
 
