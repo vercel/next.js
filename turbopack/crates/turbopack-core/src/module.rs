@@ -68,6 +68,10 @@ pub enum ExportBinding {
 #[turbo_tasks::value(shared)]
 #[derive(Debug, Default)]
 pub struct ExportBindings {
+    /// Whether `exports` and `star_reexports` describe all of the module's exports. When false,
+    /// any name might be exported, so every export is opaque, including when it is reached
+    /// through an `export *`.
+    pub describes_exports: bool,
     /// The exports the module declares.
     pub exports: FrozenMap<RcStr, ExportBinding>,
     /// The `export * from` references, in declaration order. Of two that export the same name,

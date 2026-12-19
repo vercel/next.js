@@ -578,6 +578,7 @@ pub async fn esm_export_bindings(exports: Vc<EcmascriptExports>) -> Result<Expor
     };
     let exports = exports.await?;
     Ok(ExportBindings {
+        describes_exports: true,
         exports: FrozenMap::from(
             exports
                 .exports

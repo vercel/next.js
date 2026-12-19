@@ -124,6 +124,11 @@ impl ExportResolver<'_> {
         let Some(bindings) = self.export_bindings.get(&module) else {
             return Resolution::Opaque;
         };
+        if !bindings.describes_exports {
+            // The module might export the name, even through an `export *` that would otherwise
+            // fall through to a later one.
+            return Resolution::Opaque;
+        }
         match bindings.exports.get(name) {
             Some(ExportBinding::Local {
                 is_constant: true,
