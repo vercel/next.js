@@ -394,6 +394,10 @@ struct TestOptions {
     /// `browser`. The build must report at least one error, which is compared to `issues/`.
     #[serde(default)]
     diagnostics_only: bool,
+    /// The path of a package map, relative to the directory of the test. When set, packages are
+    /// located through the package map instead of the `node_modules` folders.
+    #[serde(default)]
+    package_map: Option<RcStr>,
 }
 
 fn default_true() -> bool {
@@ -428,6 +432,7 @@ impl Default for TestOptions {
             server_relative_root: default_true(),
             browser: false,
             diagnostics_only: false,
+            package_map: None,
         }
     }
 }
@@ -577,6 +582,12 @@ async fn test_asset_context(
         .resolved_cell(),
     );
 
+    let package_map = options
+        .package_map
+        .as_ref()
+        .map(|package_map| project_path.join(package_map))
+        .transpose()?;
+
     let asset_context: Vc<Box<dyn AssetContext>> = Vc::upcast(ModuleAssetContext::new(
         Default::default(),
         compile_time_info,
@@ -617,6 +628,7 @@ async fn test_asset_context(
         ResolveOptionsContext {
             enable_typescript: true,
             enable_node_modules: Some(project_root.clone()),
+            package_map: package_map.clone(),
             enable_node_native_modules: node_js,
             enable_node_externals: node_js,
             custom_conditions: vec![rcstr!("development")],
@@ -627,6 +639,7 @@ async fn test_asset_context(
                 ContextCondition::InNodeModules,
                 ResolveOptionsContext {
                     enable_node_modules: Some(project_root.clone()),
+                    package_map,
                     custom_conditions: vec![rcstr!("development")],
                     browser: true,
                     ..Default::default()

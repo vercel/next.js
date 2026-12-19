@@ -570,6 +570,7 @@ async fn track_loader_resolution(
     lookup_paths: &[RcStr],
     request: &RcStr,
     resolved_path: &RcStr,
+    package_map: Option<FileSystemPath>,
 ) -> Result<()> {
     let Some(expected_path) = build_dependency_path(cwd, resolved_path).await? else {
         return Ok(());
@@ -603,7 +604,7 @@ async fn track_loader_resolution(
         )
     };
 
-    let options = loader_resolve_options();
+    let options = loader_resolve_options(package_map);
     for path in paths {
         if resolve_matches_expected(path, parsed_request, options, &expected_realpath).await? {
             return Ok(());
@@ -622,6 +623,7 @@ async fn track_build_module_request(
     lookup_path: FileSystemPath,
     request: &str,
     expected_path: &FileSystemPath,
+    package_map: Option<FileSystemPath>,
 ) -> Result<()> {
     if is_absolute_path(request) {
         Completion::session_dependent().await?;
@@ -631,7 +633,7 @@ async fn track_build_module_request(
         return Ok(());
     };
 
-    let options = node_cjs_child_resolve_options();
+    let options = node_cjs_child_resolve_options(package_map);
 
     // Strip `.js`/`.json`/`.node` so adding an extensionless file or earlier extension invalidates
     // the cache. If a higher-priority file already existed on disk, retry with the explicit
@@ -712,6 +714,7 @@ async fn build_dependencies_changed(
     file_paths: Vec<RcStr>,
     module_paths: Vec<RcStr>,
     module_requests: Vec<(RcStr, RcStr, RcStr)>,
+    package_map: Option<FileSystemPath>,
 ) -> Result<Vc<CompletionWithTimestamps>> {
     let files = async {
         build_dependency_paths(&cwd, &file_paths)
@@ -743,7 +746,13 @@ async fn build_dependencies_changed(
                     build_dependency_path(&cwd, lookup_path).await?,
                     build_dependency_path(&cwd, expected_path).await?,
                 ) {
-                    track_build_module_request(lookup_path, request, &expected_path).await?;
+                    track_build_module_request(
+                        lookup_path,
+                        request,
+                        &expected_path,
+                        package_map.clone(),
+                    )
+                    .await?;
                 }
                 Ok::<_, anyhow::Error>(())
             })
@@ -819,6 +828,7 @@ async fn build_dependency_requests_changed(
     requests: Vec<(RcStr, bool)>,
     source: ResolvedVc<Box<dyn Source>>,
     tracing_context: Vc<Box<dyn AssetContext>>,
+    package_map: Option<FileSystemPath>,
 ) -> Result<Vc<CompletionWithTimestamps>> {
     let mut unknown_before_timestamp = None;
     for (request, is_directory) in requests {
@@ -875,9 +885,9 @@ async fn build_dependency_requests_changed(
         } else {
             let parsed_request = Request::parse(Pattern::Constant(request.clone()));
             let options = if request.ends_with(".mjs") {
-                node_esm_resolve_options()
+                node_esm_resolve_options(package_map.clone())
             } else {
-                node_cjs_resolve_options()
+                node_cjs_resolve_options(package_map.clone())
             };
             let resolved = resolve(
                 cwd.clone(),
@@ -965,6 +975,7 @@ impl WebpackLoadersProcessedAsset {
                 chunking_context,
                 env,
                 node_backend,
+                package_map: _,
             } = &*transform.execution_context.await?;
             let evaluate_context = transform.evaluate_context;
 
@@ -1391,6 +1402,15 @@ impl EvaluateContext for WebpackLoaderContext {
                     // until when a change might have gone unnoticed, which detects that case and
                     // invalidates the loader execution.
 
+                    // The loader runs in Node.js, which finds packages through the package map
+                    // when there is one.
+                    let package_map = match self.resolve_options_context {
+                        Some(resolve_options_context) => {
+                            resolve_options_context.await?.package_map.clone()
+                        }
+                        None => None,
+                    };
+
                     // Track all the subscriptions in parallel, since certain loaders like tailwind
                     // might add thousands of subscriptions. Each returns until when a change might
                     // have gone unnoticed.
@@ -1416,7 +1436,13 @@ impl EvaluateContext for WebpackLoaderContext {
                     let loader_resolution_subscriptions = loader_resolutions
                         .iter()
                         .map(|(lookup_paths, request, resolved_path)| {
-                            track_loader_resolution(&self.cwd, lookup_paths, request, resolved_path)
+                            track_loader_resolution(
+                                &self.cwd,
+                                lookup_paths,
+                                request,
+                                resolved_path,
+                                package_map.clone(),
+                            )
                         })
                         .try_join();
                     // Transforms by the same loaders report the same build dependencies, so they
@@ -1434,6 +1460,7 @@ impl EvaluateContext for WebpackLoaderContext {
                             loaded_build_file_paths,
                             build_module_paths,
                             build_module_requests,
+                            package_map.clone(),
                         )
                         .await?;
                         Ok(tracked.unknown_before_timestamp)
@@ -1447,6 +1474,7 @@ impl EvaluateContext for WebpackLoaderContext {
                             build_dependency_requests,
                             *self.context_source_for_issue,
                             *self.build_dependency_context,
+                            package_map.clone(),
                         )
                         .await?;
                         Ok(tracked.unknown_before_timestamp)
@@ -1765,8 +1793,10 @@ impl EvaluateContext for WebpackLoaderContext {
 /// Resolve options for tracking cached CommonJS child dependencies, matching webpack's
 /// `resolveCjsAsChild` (ignores `package.json` `exports` because Node already loaded the file).
 #[turbo_tasks::function]
-async fn node_cjs_child_resolve_options() -> Result<Vc<ResolveOptions>> {
-    let mut options = node_cjs_resolve_options().owned().await?;
+async fn node_cjs_child_resolve_options(
+    package_map: Option<FileSystemPath>,
+) -> Result<Vc<ResolveOptions>> {
+    let mut options = node_cjs_resolve_options(package_map).owned().await?;
     options
         .into_package
         .retain(|field| !matches!(field, ResolveIntoPackage::ExportsField { .. }));
@@ -1778,8 +1808,8 @@ async fn node_cjs_child_resolve_options() -> Result<Vc<ResolveOptions>> {
 /// so changing exports invalidates the evaluation without reproducing Node's version-dependent
 /// condition set.
 #[turbo_tasks::function]
-async fn loader_resolve_options() -> Result<Vc<ResolveOptions>> {
-    let mut options = node_cjs_resolve_options().owned().await?;
+async fn loader_resolve_options(package_map: Option<FileSystemPath>) -> Result<Vc<ResolveOptions>> {
+    let mut options = node_cjs_resolve_options(package_map).owned().await?;
     for field in &mut options.into_package {
         if let ResolveIntoPackage::ExportsField {
             conditions,
