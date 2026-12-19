@@ -453,7 +453,9 @@ impl RuntimeVersions {
         // "opera_mobile": "41",
         // "electron": "1.2"
         let data = &self.0;
-        let supported = data.chrome.is_none_or(|v| v.major >= 51)
+        // Internet Explorer never supported destructuring.
+        let supported = data.ie.is_none()
+            && data.chrome.is_none_or(|v| v.major >= 51)
             && data.opera.is_none_or(|v| v.major >= 38)
             && data.edge.is_none_or(|v| v.major >= 15)
             && data.firefox.is_none_or(|v| v.major >= 53)
