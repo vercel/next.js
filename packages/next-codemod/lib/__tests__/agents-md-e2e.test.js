@@ -4,9 +4,54 @@ jest.autoMockOff()
 const fs = require('fs')
 const path = require('path')
 const os = require('os')
+const { pathToFileURL } = require('url')
 const { execFileSync } = require('child_process')
 const { runAgentsMd } = require('../../bin/agents-md')
 const { getNextjsVersion } = require('../../lib/agents-md')
+
+function createLocalDocsBareRepo() {
+  const rootDir = fs.mkdtempSync(
+    path.join(process.env.NEXT_TEST_DIR || os.tmpdir(), 'agents-md-docs-repo-')
+  )
+  const workDir = path.join(rootDir, 'work')
+  const bareDir = path.join(rootDir, 'repo.git')
+  const sections = [
+    ['01-app', '01-getting-started'],
+    ['01-app', '02-guides'],
+    ['01-app', '03-api-reference', '01-directives'],
+    ['02-pages', '01-getting-started'],
+    ['02-pages', '02-building-your-application'],
+  ]
+  for (const parts of sections) {
+    const dir = path.join(workDir, 'docs', ...parts)
+    fs.mkdirSync(dir, { recursive: true })
+    for (let i = 1; i <= 12; i++) {
+      fs.writeFileSync(
+        path.join(dir, `${String(i).padStart(2, '0')}-guide.mdx`),
+        `# Guide ${i}\n`
+      )
+    }
+  }
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Next.js Test',
+    GIT_AUTHOR_EMAIL: 'test@vercel.com',
+    GIT_COMMITTER_NAME: 'Next.js Test',
+    GIT_COMMITTER_EMAIL: 'test@vercel.com',
+  }
+  const runGit = (args, cwd) =>
+    execFileSync('git', args, { cwd, env: gitEnv, stdio: 'ignore' })
+
+  runGit(['init'], workDir)
+  runGit(['add', '.'], workDir)
+  runGit(['-c', 'commit.gpgsign=false', 'commit', '-m', 'docs fixture'], workDir)
+  runGit(['tag', 'v15.0.0'], workDir)
+  runGit(['tag', 'v14.2.0'], workDir)
+  runGit(['clone', '--bare', workDir, bareDir], rootDir)
+  runGit(['config', 'uploadpack.allowFilter', 'true'], bareDir)
+
+  return { rootDir, repoUrl: pathToFileURL(bareDir).href }
+}
 
 function execNodeWithoutNodePath(script, options = {}) {
   // pnpm 12's Jest launcher exposes hoisted dependencies through NODE_PATH.
@@ -33,9 +78,46 @@ describe('agents-md e2e (CLI invocation)', () => {
   // later test would start in (and capture as its "original" cwd) a
   // directory that no longer exists.
   const suiteCwd = process.cwd()
+  let docsRepoRoot
+  let restoreGitConfigEnv
   let testProjectDir
   let originalConsoleLog
   let consoleOutput
+
+  beforeAll(() => {
+    const repo = createLocalDocsBareRepo()
+    docsRepoRoot = repo.rootDir
+
+    // Redirect git clones of vercel/next.js to the local bare repo via Git's
+    // GIT_CONFIG_* env vars so production code stays untouched while tests
+    // stay offline and still exercise real shallow sparse clones.
+    const prevCountRaw = process.env.GIT_CONFIG_COUNT
+    const count = prevCountRaw ? Number.parseInt(prevCountRaw, 10) || 0 : 0
+    const keyVar = `GIT_CONFIG_KEY_${count}`
+    const valVar = `GIT_CONFIG_VALUE_${count}`
+    const prevKey = process.env[keyVar]
+    const prevVal = process.env[valVar]
+
+    process.env.GIT_CONFIG_COUNT = String(count + 1)
+    process.env[keyVar] = `url.${repo.repoUrl}.insteadOf`
+    process.env[valVar] = 'https://github.com/vercel/next.js.git'
+
+    restoreGitConfigEnv = () => {
+      if (prevCountRaw === undefined) delete process.env.GIT_CONFIG_COUNT
+      else process.env.GIT_CONFIG_COUNT = prevCountRaw
+      if (prevKey === undefined) delete process.env[keyVar]
+      else process.env[keyVar] = prevKey
+      if (prevVal === undefined) delete process.env[valVar]
+      else process.env[valVar] = prevVal
+    }
+  })
+
+  afterAll(() => {
+    restoreGitConfigEnv?.()
+    if (docsRepoRoot && fs.existsSync(docsRepoRoot)) {
+      fs.rmSync(docsRepoRoot, { recursive: true, force: true })
+    }
+  })
 
   beforeEach(() => {
     // Create isolated test project directory
