@@ -420,7 +420,10 @@ impl RuntimeVersions {
         // "opera_mobile": "37",
         // "electron": "1.1"
         let data = &self.0;
-        let supported = data.chrome.is_none_or(|v| v.major >= 50)
+        // Internet Explorer is never listed above, so Babel always transforms block scoping for
+        // it: IE 11 only partially supports `let` and `const`.
+        let supported = data.ie.is_none()
+            && data.chrome.is_none_or(|v| v.major >= 50)
             && data.opera.is_none_or(|v| v.major >= 37)
             && data.edge.is_none_or(|v| v.major >= 14)
             && data.firefox.is_none_or(|v| v.major >= 53)
