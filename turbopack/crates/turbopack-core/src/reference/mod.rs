@@ -31,7 +31,7 @@ pub use source_map::SourceMapReference;
 /// [OutputAsset]: crate::output::OutputAsset
 #[turbo_tasks::value_trait]
 pub trait ModuleReference: ValueToString {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(self: Vc<Self>) -> Vc<ModuleResolveResult>;
     // TODO think about different types
     // fn kind(&self) -> Vc<AssetReferenceType>;
@@ -98,7 +98,7 @@ impl SingleChunkableModuleReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for SingleChunkableModuleReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         *ModuleResolveResult::module(self.asset)
     }
@@ -135,7 +135,7 @@ pub async fn referenced_modules_and_affecting_sources(
         .iter()
         .map(async |reference| {
             let trait_ref = reference.into_trait_ref().await?;
-            let resolve_result = reference.resolve_reference().await?;
+            let resolve_result = reference.resolve_reference().await?.await?;
             if let Some(chunking_type) = &trait_ref.chunking_type() {
                 let mut modules: SmallVec<[_; 2]> =
                     resolve_result.primary_modules_raw_iter().collect();
@@ -183,7 +183,7 @@ pub struct TracedModuleReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for TracedModuleReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         *ModuleResolveResult::module(self.module)
     }
@@ -212,7 +212,14 @@ pub async fn primary_referenced_modules(module: Vc<Box<dyn Module>>) -> Result<V
         .references()
         .await?
         .iter()
-        .map(async |reference| reference.resolve_reference().await?.primary_modules().await)
+        .map(async |reference| {
+            reference
+                .resolve_reference()
+                .await?
+                .await?
+                .primary_modules()
+                .await
+        })
         .try_join()
         .await?
         .into_iter()
@@ -266,6 +273,7 @@ pub async fn primary_chunkable_referenced_modules(
 
                 let resolved = reference
                     .resolve_reference()
+                    .await?
                     .await?
                     .primary_modules()
                     .await?;

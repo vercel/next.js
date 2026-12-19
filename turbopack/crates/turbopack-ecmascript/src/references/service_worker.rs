@@ -159,7 +159,7 @@ impl ServiceWorkerAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for ServiceWorkerAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         let result = url_resolve(
             *self.origin,

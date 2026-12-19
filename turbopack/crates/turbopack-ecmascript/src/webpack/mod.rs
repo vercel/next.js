@@ -108,7 +108,7 @@ impl WebpackChunkAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for WebpackChunkAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         let runtime = self.runtime.await?;
         Ok(match &*runtime {
@@ -157,7 +157,7 @@ pub struct WebpackEntryAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for WebpackEntryAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         Ok(*ModuleResolveResult::module(ResolvedVc::upcast(
             WebpackModuleAsset::new(
@@ -191,7 +191,7 @@ pub struct WebpackRuntimeAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for WebpackRuntimeAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         let origin = self.origin.into_trait_ref().await?;
         let options = origin.resolve_options();
