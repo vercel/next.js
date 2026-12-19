@@ -1,9 +1,0 @@
-{
-  "version": 3,
-  "sources": [],
-  "sections": [
-    {"offset": {"line": 3, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/imports/constant-bindings-unknown-star-provider/input/barrel.js"],"sourcesContent":["// The first `export *` that exports a name wins, and nothing says whether `./cjs.js` exports `x`.\nexport * from './cjs.js'\nexport * from './esm.js'\n"],"names":[],"mappings":"AAAA,kGAAkG;AAClG;AACA"}},
-    {"offset": {"line": 16, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/imports/constant-bindings-unknown-star-provider/input/esm.js"],"sourcesContent":["export const x = 'esm'\n"],"names":["x"],"mappings":"AAAO,MAAMA,IAAI"}},
-    {"offset": {"line": 25, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/imports/constant-bindings-unknown-star-provider/input/index.js"],"sourcesContent":["// `barrel.x` is not captured: the `export *` of a module that doesn't describe its exports\n// might be the one providing it. `esm.x` is a known constant and is captured.\nimport { x } from './barrel.js'\nimport { x as esmX } from './esm.js'\n\nconsole.log(x, esmX)\n"],"names":["console","log"],"mappings":"AAAA,2FAA2F;AAC3F,8EAA8E;AAC9E;AACA;;;;AAEAA,QAAQC,GAAG,CAAC,kPAAC"}},
-    {"offset": {"line": 36, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/imports/constant-bindings-unknown-star-provider/input/cjs.js"],"sourcesContent":["// A CommonJS module: its exports are not described statically.\nexports.x = 'cjs'\n"],"names":["exports","x"],"mappings":"AAAA,+DAA+D;AAC/DA,QAAQC,CAAC,GAAG"}}]
-}
