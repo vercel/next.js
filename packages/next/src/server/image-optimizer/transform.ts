@@ -91,7 +91,8 @@ export interface ImageOptimizerTransformOptions {
   operationCache?: boolean | null
   /**
    * The maximum number of pixels in a source image. Defaults to 67,108,864
-   * (8,192 x 8,192). AVIF sources are limited to a quarter of this.
+   * (8,192 x 8,192). With sharp, AVIF sources are limited to a quarter of this,
+   * rounded up.
    */
   maxInputPixels?: number
   /** Passed to sharp as `sequentialRead`. */
@@ -237,7 +238,7 @@ export async function imageOptimizerTransform(
       opts.maxInputPixels ?? DEFAULT_IMG_OPT_MAX_INPUT_PIXELS
     optimizeOpts.maxInputPixels =
       upstreamType === AVIF && !opts.safeImageOptimization
-        ? Math.floor(maxInputPixels / AVIF_INPUT_PIXEL_LIMIT_DIVISOR)
+        ? Math.ceil(maxInputPixels / AVIF_INPUT_PIXEL_LIMIT_DIVISOR)
         : maxInputPixels
     const optimizedBuffer = opts.safeImageOptimization
       ? await nsioOptimizeImage(optimizeOpts)
