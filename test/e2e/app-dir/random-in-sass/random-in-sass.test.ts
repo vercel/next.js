@@ -4,7 +4,7 @@ describe('random-in-sass', () => {
   const { next } = nextTestSetup({
     files: __dirname,
     dependencies: {
-      sass: 'latest',
+      sass: '1.109.0',
     },
   })
 
