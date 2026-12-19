@@ -174,6 +174,7 @@ fn find_cycles(
     let mut cycles = Vec::new();
     graph.traverse_cycles(is_composes_edge, |cycle| {
         let cycle: Vec<_> = cycle
+            .modules
             .iter()
             .filter_map(|module| ResolvedVc::try_downcast_type::<EcmascriptCssModule>(**module))
             // `traverse_cycles` also visits modules that are only reachable through unused
