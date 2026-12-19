@@ -26,7 +26,10 @@ import { ImageError } from './image-error'
 import { validatePngChunks } from './validate-png-chunks'
 import { getSharp, optimizeImage } from './sharp'
 import { nsioOptimizeImage } from './nsio'
-import { DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS } from '../../shared/lib/image-optimizer-constants'
+import {
+  DEFAULT_IMG_OPT_MAX_INPUT_PIXELS,
+  DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS,
+} from '../../shared/lib/image-optimizer-constants'
 
 export { ImageError }
 export { getMaxAge }
@@ -44,17 +47,12 @@ const BYPASS_TYPES = [SVG, ICO, ICNS, BMP, JXL, HEIC, TIFF]
 // https://www.w3.org/Graphics/JPEG/itu-t81.pdf#page=40
 const MAX_PNG_DIMENSION = 65_535
 
-// sharp's default `limitInputPixels` (0x3FFF * 0x3FFF), used when
-// `maxInputPixels` isn't set.
-const SHARP_DEFAULT_INPUT_PIXEL_LIMIT = 268_402_689
-
-// `limitInputPixels` assumes roughly 4 bytes of memory per source pixel, but
-// libheif decodes the full AVIF raster before resizing and uses 23-34 bytes per
-// source pixel. A few-KB AVIF that passes the default pixel limit can then
-// need several GB to decode. Divide the pixel limit for AVIF sources so that
-// the memory it permits stays close to what the limit permits for other
-// formats.
-const AVIF_INPUT_PIXEL_LIMIT_DIVISOR = 8
+// libheif decodes the full AVIF raster before resizing (there is no
+// shrink-on-load), so an AVIF costs far more memory per source pixel than
+// other formats: a ~1 KB 8,192 x 8,192 AVIF peaks at ~1.3 GB RSS, where a
+// JPEG, PNG or WebP of the same size stays under 100 MB. Divide the pixel limit
+// for AVIF sources so a tiny file can't make a decode use gigabytes.
+const AVIF_INPUT_PIXEL_LIMIT_DIVISOR = 4
 
 export interface ImageUpstream {
   buffer: Buffer
@@ -91,7 +89,10 @@ export interface ImageOptimizerTransformOptions {
   concurrency?: number | null
   /** Enables or disables the libvips operation cache. */
   operationCache?: boolean | null
-  /** The maximum number of pixels in a source image. */
+  /**
+   * The maximum number of pixels in a source image. Defaults to 67,108,864
+   * (8,192 x 8,192). AVIF sources are limited to a quarter of this.
+   */
   maxInputPixels?: number
   /** Passed to sharp as `sequentialRead`. */
   sequentialRead?: boolean | null
@@ -232,12 +233,12 @@ export async function imageOptimizerTransform(
       width,
       timeoutInSeconds,
     }
-    if (upstreamType === AVIF && !opts.safeImageOptimization) {
-      optimizeOpts.maxInputPixels = Math.floor(
-        (opts.maxInputPixels ?? SHARP_DEFAULT_INPUT_PIXEL_LIMIT) /
-          AVIF_INPUT_PIXEL_LIMIT_DIVISOR
-      )
-    }
+    const maxInputPixels =
+      opts.maxInputPixels ?? DEFAULT_IMG_OPT_MAX_INPUT_PIXELS
+    optimizeOpts.maxInputPixels =
+      upstreamType === AVIF && !opts.safeImageOptimization
+        ? Math.floor(maxInputPixels / AVIF_INPUT_PIXEL_LIMIT_DIVISOR)
+        : maxInputPixels
     const optimizedBuffer = opts.safeImageOptimization
       ? await nsioOptimizeImage(optimizeOpts)
       : await optimizeImage(optimizeOpts)

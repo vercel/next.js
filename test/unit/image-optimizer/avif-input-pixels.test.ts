@@ -24,21 +24,29 @@ async function transform(
 }
 
 it.each(['image/webp', 'image/avif', 'image/jpeg'])(
-  'divides the configured pixel limit by 8 for an AVIF source with %s output',
+  'divides the configured pixel limit by 4 for an AVIF source with %s output',
   async (mimeType) => {
-    await transform('test.avif', mimeType, 67_108_864)
+    await transform('test.avif', mimeType, 100_000_000)
 
     expect(optimizeImage).toHaveBeenCalledWith(
-      expect.objectContaining({ maxInputPixels: 8_388_608 })
+      expect.objectContaining({ maxInputPixels: 25_000_000 })
     )
   }
 )
 
-it("divides sharp's default pixel limit by 8 for an AVIF source", async () => {
+it('divides the default pixel limit by 4 for an AVIF source', async () => {
   await transform('test.avif', 'image/webp')
 
   expect(optimizeImage).toHaveBeenCalledWith(
-    expect.objectContaining({ maxInputPixels: 33_550_336 })
+    expect.objectContaining({ maxInputPixels: 16_777_216 })
+  )
+})
+
+it('uses a default pixel limit of 8,192 x 8,192 for other sources', async () => {
+  await transform('test.png', 'image/webp')
+
+  expect(optimizeImage).toHaveBeenCalledWith(
+    expect.objectContaining({ maxInputPixels: 67_108_864 })
   )
 })
 
@@ -47,12 +55,12 @@ it.each([
   ['test.jpg', 'image/avif'],
   ['test.png', 'image/webp'],
 ])(
-  'leaves the pixel limit unchanged for %s with %s output',
+  'leaves the configured pixel limit unchanged for %s with %s output',
   async (filename, mimeType) => {
-    await transform(filename, mimeType, 67_108_864)
+    await transform(filename, mimeType, 100_000_000)
 
     expect(optimizeImage).toHaveBeenCalledWith(
-      expect.objectContaining({ maxInputPixels: 67_108_864 })
+      expect.objectContaining({ maxInputPixels: 100_000_000 })
     )
   }
 )
