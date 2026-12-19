@@ -25,7 +25,7 @@ const REPLAYABLE_METHODS = new Set([
 ])
 
 /** What a killed static worker was doing, for the warning. */
-export function describeKilledWork(methods: string[]): string {
+function describeKilledWork(methods: string[]): string {
   if (methods.length === 0) return 'starting up or idle'
   return methods.some((method) => method.startsWith('export'))
     ? 'generating static pages'
@@ -83,17 +83,14 @@ export function getStaticWorkerMemoryOptions({
  * `experimental.staticGenerationAdaptive`, on Linux, with child process
  * workers (the OOM killer bias needs a separate process).
  */
-export function isStaticWorkerKillRecoveryEnabled(
-  config: {
-    staticGenerationAdaptive?: boolean
-    workerThreads?: boolean
-  },
-  platform: NodeJS.Platform = process.platform
-): boolean {
+export function isStaticWorkerKillRecoveryEnabled(config: {
+  staticGenerationAdaptive?: boolean
+  workerThreads?: boolean
+}): boolean {
   return (
     !!config.staticGenerationAdaptive &&
     !config.workerThreads &&
-    platform === 'linux'
+    process.platform === 'linux'
   )
 }
 

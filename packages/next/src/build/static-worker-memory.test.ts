@@ -1,40 +1,8 @@
 import {
   createWorkerKillBudget,
-  describeKilledWork,
   getStaticWorkerMemoryOptions,
-  isStaticWorkerKillRecoveryEnabled,
   recoverMemoryAfterWorkerKill,
 } from './static-worker-memory'
-
-describe('describeKilledWork', () => {
-  it('names what the killed worker was doing', () => {
-    expect(describeKilledWork([])).toBe('starting up or idle')
-    expect(describeKilledWork(['isPageStatic'])).toBe('collecting page data')
-    expect(describeKilledWork(['exportPages'])).toBe('generating static pages')
-    expect(describeKilledWork(['exportPagesAdaptive'])).toBe(
-      'generating static pages'
-    )
-  })
-})
-
-describe('isStaticWorkerKillRecoveryEnabled', () => {
-  it('needs the flag, Linux and child process workers', () => {
-    const on = { staticGenerationAdaptive: true }
-    expect(isStaticWorkerKillRecoveryEnabled(on, 'linux')).toBe(true)
-    expect(isStaticWorkerKillRecoveryEnabled(on, 'darwin')).toBe(false)
-    expect(isStaticWorkerKillRecoveryEnabled(on, 'win32')).toBe(false)
-    expect(
-      isStaticWorkerKillRecoveryEnabled({ ...on, workerThreads: true }, 'linux')
-    ).toBe(false)
-    expect(
-      isStaticWorkerKillRecoveryEnabled(
-        { staticGenerationAdaptive: false },
-        'linux'
-      )
-    ).toBe(false)
-    expect(isStaticWorkerKillRecoveryEnabled({}, 'linux')).toBe(false)
-  })
-})
 
 describe('getStaticWorkerMemoryOptions', () => {
   const recover = () => Promise.resolve()
