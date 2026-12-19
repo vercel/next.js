@@ -2,11 +2,17 @@
 // Next.js or any other dependencies after the agent changes versions.
 import { readFileSync } from 'fs'
 import { join } from 'path'
+import type { Rewrite } from '../load-custom-routes'
 import type { PagesRouterInventory } from './pages-router'
 
 type Progress = Record<
   string,
-  { outcome: string; evidence: string; appRoute?: string }
+  {
+    outcome: string
+    evidence: string
+    localeEvidence?: Record<string, string>
+    appRoute?: string
+  }
 >
 
 // Production manifests, rather than source files, account for custom page
@@ -21,12 +27,14 @@ export function checkPagesRouter(
   }
   readFileSync(join(distDir, 'BUILD_ID'), 'utf8')
   const { config } = read('required-server-files.json')
+  const basePath: string = config.basePath ?? ''
   const locales: string[] = config.i18n?.locales ?? []
   const pages = new Set(Object.keys(read('server/pages-manifest.json')))
   const app: Record<string, string> = read('app-path-routes-manifest.json')
   const ui = new Set<string>()
   const handlers = new Set<string>()
   for (const [key, route] of Object.entries(app)) {
+    if (key === '/_not-found/page' || key === '/_global-error/page') continue
     if (key.endsWith('/page')) ui.add(route)
     if (key.endsWith('/route')) handlers.add(route)
   }
@@ -40,24 +48,50 @@ export function checkPagesRouter(
   const rewritten: string[] = []
   const localized: string[] = []
   const unverified: string[] = []
+  const unverifiedLocales: { route: string; locales: string[] }[] = []
 
-  // Recognize simple, explicitly verified aliases only. A matching route
-  // pattern alone cannot establish that a rewrite serves the intended UI.
-  function hasRewrite(route: string) {
-    const source = route.replace(/\[([a-zA-Z0-9_]+)\]/g, ':$1')
-    const { rewrites } = read('routes-manifest.json')
-    const rules: { source: string; destination: string }[] = [
-      ...rewrites.beforeFiles,
-      ...rewrites.afterFiles,
-      ...rewrites.fallback,
-    ]
-    return rules.some(
-      (rule) => rule.source === source && ui.has(rule.destination.split('?')[0])
-    )
+  // Rewrite rules include basePath. The filesystem manifests do not.
+  function publicPath(route: string) {
+    return basePath && route === '/' ? basePath : basePath + route
   }
+
+  // Index only unconditional aliases to App pages. A request satisfying a
+  // header or query condition says nothing about the other visits to that URL.
+  let aliases: Set<string> | undefined
+  function hasRewrite(route: string) {
+    if (!aliases) {
+      aliases = new Set()
+      const destinations = new Set([...ui].map(publicPath))
+      // A query on a root destination (/?view=...) preserves the slash.
+      if (basePath && ui.has('/')) destinations.add(basePath + '/')
+      const { rewrites } = read('routes-manifest.json')
+      const rules: Rewrite[] = [
+        ...rewrites.beforeFiles,
+        ...rewrites.afterFiles,
+        ...rewrites.fallback,
+      ]
+      for (const rule of rules) {
+        if (rule.has?.length || rule.missing?.length) continue
+        if (destinations.has(rule.destination.split('?')[0])) {
+          aliases.add(rule.source)
+        }
+      }
+    }
+    const source = route.replace(/\[([a-zA-Z0-9_]+)\]/g, ':$1')
+    return aliases.has(publicPath(source))
+  }
+
   for (const { route } of inventory.pages) {
     const record = progress[route]
     const outcome = record?.evidence?.trim() ? record.outcome : 'pending'
+    // A plain App page can match the original route while dropping every
+    // locale alias. Check the original locales even if i18n was removed.
+    const unchecked = inventory.i18n?.locales.filter((locale) => {
+      const evidence = record?.localeEvidence?.[locale]
+      return typeof evidence !== 'string' || !evidence.trim()
+    })
+    if (unchecked?.length) unverifiedLocales.push({ route, locales: unchecked })
+
     // Automatic static optimization replaces a Pages entry with one key per locale.
     const localizedPages =
       locales.length > 0 &&
@@ -99,6 +133,8 @@ export function checkPagesRouter(
   ]
   return {
     cacheComponents,
+    basePathChanged: basePath !== inventory.basePath,
+    unverifiedLocales,
     missingApp,
     rewritten,
     localized,
@@ -128,6 +164,8 @@ if (require.main === module) {
     console.log(JSON.stringify(result, null, 2))
     if (
       !result.cacheComponents ||
+      result.basePathChanged ||
+      result.unverifiedLocales.length ||
       result.missing.length ||
       result.missingApi.length ||
       result.missingApp.length ||

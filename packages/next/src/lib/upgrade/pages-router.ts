@@ -22,6 +22,7 @@ export type PagesRouterInventory = {
   special: Route[]
   appPages: string[]
   appHandlers: string[]
+  basePath: string
   distDir: string
   cacheComponents: boolean
   i18n: {
@@ -96,6 +97,7 @@ export async function inventoryPagesRouter(
     special,
     appPages: [...appPages],
     appHandlers: [...appHandlers],
+    basePath: config.basePath ?? '',
     distDir: config.distDir ?? defaultConfig.distDir,
     cacheComponents: config.cacheComponents === true,
     i18n: i18n

@@ -2090,11 +2090,17 @@ describe('agentic upgrade prompts', () => {
       pages: [{ route: '/recital', file: 'pages/recital.tsx' }],
       appPages: [],
       appHandlers: [],
+      basePath: '/music',
       api: [],
       special: [],
       cacheComponents: false,
       distDir: '.next',
-      i18n: null,
+      i18n: {
+        defaultLocale: 'en',
+        locales: ['en', 'it'],
+        domainRouting: false,
+        localeDetection: true,
+      },
     }
     jest.mocked(prepareUpgrade).mockResolvedValue({
       status: 'ready',
@@ -2143,7 +2149,13 @@ describe('agentic upgrade prompts', () => {
     ).toEqual(pagesRouter)
     expect(
       JSON.parse(files['/tmp/next-upgrade-test/upgrade/progress.json'])
-    ).toEqual({ '/recital': { outcome: 'pending', evidence: '' } })
+    ).toEqual({
+      '/recital': {
+        outcome: 'pending',
+        evidence: '',
+        localeEvidence: { en: '', it: '' },
+      },
+    })
     const prompt = normalizedBootstrapCalls().flat().join(' ')
     expect(prompt).toMatch(
       /pages-router\.md[\s\S]*check-pages-router\.cjs[\s\S]*migrating-to-cache-components\.md/

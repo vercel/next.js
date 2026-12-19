@@ -140,22 +140,33 @@ from an App page. For an i18n route moved under a locale segment, set `outcome`
 to `localized` and `appRoute` to the built pattern (for example, `/[lang]/notes`
 for `/notes`) only after verifying the public aliases and domains. The checker
 can confirm the target pattern, not Proxy behavior. Record the reason and
-concrete checks in `evidence`. Use `blocked` for unresolved behavior, not `retained`. Leave
-untested rows pending. Invalidate affected evidence after shared code changes.
+concrete checks in `evidence`. Use `blocked` for unresolved behavior, not
+`retained`. Leave untested rows pending. Invalidate affected evidence after
+shared code changes.
+
+If `localeEvidence` is present, fill each original locale's entry with the
+URLs, statuses and content checks that matched the baseline. Include the
+unprefixed default and its explicit alias, even when the App page keeps the
+original path. A working `/` does not prove `/fr` works. Check retained routes
+too. For large sets, generate this evidence from the replay results. Leave a
+failed or untested entry blank and report the gap. The checker lists missing
+entries in `unverifiedLocales`. It cannot verify the observations themselves.
 
 After each group, run the full production build for the selected app. From the
 app directory run `node <absolute-path-to-check-pages-router.cjs>` using the
 file beside this guide. Pass a new build directory as the first argument only
 if `distDir` changed. The checker compares build manifests with the original
 inventory; it does not test behavior. It exits nonzero for incomplete coverage,
-missing routes, conflicts, missing evidence, no moved UI or a disabled flag.
+a changed `basePath`, missing routes, conflicts, missing evidence, no moved UI
+or a disabled flag.
 
 - Record each original route as migrated, deliberately retained, or blocked,
   with evidence and remaining work. Resolve every missing path, collision or
   handler substitution. A reviewed rewrite may intentionally replace a route
   pattern; demonstrate its actual URLs and report the checker exception for
-  manual review rather than suppressing it. Only simple static destinations
-  with matching rewrite sources can be recognized automatically.
+  manual review rather than suppressing it. Only unconditional rewrites to
+  static App paths with matching sources can be recognized automatically. A
+  rule with `has` or `missing` can serve one request but leave another at a 404.
 - Replay the baseline against the new server, including direct loads, browser
   transitions, content updates, HTTP-only responses and retained routes. Check
   meaningful HTML outside scripts and hidden elements, hydration, network work

@@ -560,10 +560,14 @@ export async function spawnNextUpgrade(
         await cp(join(bundledGuides, `${guideName}.md`), guidePath)
 
         if (result.pagesRouter) {
+          const { pages, i18n } = result.pagesRouter
+          const localeEvidence = i18n
+            ? Object.fromEntries(i18n.locales.map((locale) => [locale, '']))
+            : undefined
           const progress = Object.fromEntries(
-            result.pagesRouter.pages.map(({ route }) => [
+            pages.map(({ route }) => [
               route,
-              { outcome: 'pending', evidence: '' },
+              { outcome: 'pending', evidence: '', localeEvidence },
             ])
           )
           await writeFile(
@@ -697,7 +701,7 @@ export async function spawnNextUpgrade(
             ? `a newer ${releaseKind} Next.js release is available`
             : `the Future policy applies the latest ${releaseKind} release${preparedFutureDefaults.length > 0 ? ' and adopts its Future Defaults' : ''}`
       const pagesPrompt = result.pagesRouter
-        ? `Before running the Cache Components skill, follow ${JSON.stringify(pagesGuidePath)} to migrate Pages Router UI to the App Router with Cache Components (${result.pagesRouter.pages.length} route candidates). Unless the user already requested migration, confirm scope before moving routes. Use routes.json, progress.json and check-pages-router.cjs beside the guide. Do not report success for partial or unverified work.\n`
+        ? `Before running the Cache Components skill, follow ${JSON.stringify(pagesGuidePath)} to migrate Pages Router UI to the App Router with Cache Components (routes to review: ${result.pagesRouter.pages.length}). Unless the user already requested migration, confirm scope before moving routes. Use routes.json, progress.json and check-pages-router.cjs beside the guide. Do not report success for partial or unverified work.\n`
         : ''
       const futureDefaultsList = preparedFutureDefaults
         .map(

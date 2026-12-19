@@ -57,9 +57,8 @@ export async function prepareUpgrade(
     !!pagesRouter
   )
   if (
-    pagesRouter &&
-    pendingFutureDefaults.length &&
-    config.output === 'export'
+    config.output === 'export' &&
+    (pendingFutureDefaults.length > 0 || config.cacheComponents)
   ) {
     return {
       status: 'blocked',

@@ -1030,17 +1030,46 @@ describe('prepare latest upgrade', () => {
     ).resolves.toMatchObject({ status: 'unaffected' })
   })
 
-  it('does not ask an agent to change the deployment mode of a static export', async () => {
+  it.each(['pages', 'app', 'hybrid'])(
+    'keeps Cache Components out of a static export (%s)',
+    async (router) => {
+      const directory = await createApp('16.2.0')
+      if (router === 'pages') {
+        await rm(join(directory, 'app'), { recursive: true })
+      } else {
+        await writeFile(join(directory, 'app/page.jsx'), '')
+      }
+      if (router !== 'app') {
+        await mkdir(join(directory, 'pages'))
+        await writeFile(join(directory, 'pages/notes.jsx'), '')
+      }
+      mockFutureMetadata('<16.3.0')
+      const config = { output: 'export' } as const
+      await expect(
+        prepareUpgrade(directory, 'experimental-future', config)
+      ).resolves.toMatchObject({
+        status: 'blocked',
+        reason: expect.stringContaining('--agent=latest'),
+      })
+      await expect(
+        prepareUpgrade(directory, 'latest', config)
+      ).resolves.toMatchObject({
+        status: 'ready',
+        targetVersion: '16.4.0',
+        futureDefaults: [],
+      })
+    }
+  )
+
+  it('does not report an incompatible static export as already adopted', async () => {
     const directory = await createApp('16.4.0')
-    await mkdir(join(directory, 'pages'))
-    await writeFile(join(directory, 'pages', 'index.jsx'), '')
     mockFutureMetadata('<16.3.0')
     await expect(
-      prepareUpgrade(directory, 'experimental-future', { output: 'export' })
-    ).resolves.toMatchObject({
-      status: 'blocked',
-      reason: expect.stringContaining('--agent=latest'),
-    })
+      prepareUpgrade(directory, 'experimental-future', {
+        output: 'export',
+        cacheComponents: true,
+      })
+    ).resolves.toMatchObject({ status: 'blocked' })
   })
 
   it('checks built ownership, not the flag, an evidence claim or a deleted file', async () => {
@@ -1071,6 +1100,8 @@ describe('prepare latest upgrade', () => {
     }
     expect(checkPagesRouter(result.pagesRouter, progress, distDir)).toEqual({
       cacheComponents: true,
+      basePathChanged: false,
+      unverifiedLocales: [],
       moved: ['/'],
       rewritten: [],
       localized: [],
@@ -1113,6 +1144,71 @@ describe('prepare latest upgrade', () => {
     })
   })
 
+  it('checks public rewrite paths and rejects aliases that depend on request conditions', async () => {
+    const dir = await createApp('16.4.0')
+    await mkdir(join(dir, 'pages/event'), { recursive: true })
+    for (const file of ['index', 'event/[id]', 'tickets', 'venue', 'lost']) {
+      await writeFile(join(dir, `pages/${file}.tsx`), '')
+    }
+    mockFutureMetadata('<16.3.0')
+    const result = await prepareUpgrade(dir, 'experimental-future', {
+      basePath: '/music',
+    })
+    if (result.status !== 'ready' || !result.pagesRouter)
+      throw new Error('Expected an inventory')
+    const inventory = result.pagesRouter
+    expect(inventory.basePath).toBe('/music')
+    const progress = Object.fromEntries(
+      inventory.pages.map(({ route }) => [
+        route,
+        { outcome: 'rewritten', evidence: 'checked the event page' },
+      ])
+    )
+    await mkdir(join(dir, 'server'))
+    await writeFile(join(dir, 'BUILD_ID'), 'current')
+    const manifest = (file: string, value: object) =>
+      writeFile(join(dir, file), JSON.stringify(value))
+    await manifest('required-server-files.json', {
+      config: { cacheComponents: true, basePath: '/music' },
+    })
+    await manifest('server/pages-manifest.json', {})
+    await manifest('app-path-routes-manifest.json', {
+      '/(events)/show/page': '/show',
+      '/_not-found/page': '/_not-found',
+    })
+    const condition = [{ type: 'query', key: 'preview' }]
+    await manifest('routes-manifest.json', {
+      rewrites: {
+        beforeFiles: [{ source: '/music', destination: '/music/show' }],
+        afterFiles: [
+          { source: '/music/event/:id', destination: '/music/show?event=:id' },
+          {
+            source: '/music/tickets',
+            destination: '/music/show',
+            has: condition,
+          },
+          {
+            source: '/music/venue',
+            destination: '/music/show',
+            missing: condition,
+          },
+        ],
+        fallback: [{ source: '/music/lost', destination: '/music/_not-found' }],
+      },
+    })
+    expect(checkPagesRouter(inventory, progress, dir)).toMatchObject({
+      basePathChanged: false,
+      rewritten: ['/event/[id]', '/'],
+      missing: ['/lost', '/tickets', '/venue'],
+    })
+    await manifest('required-server-files.json', {
+      config: { cacheComponents: true },
+    })
+    expect(checkPagesRouter(inventory, progress, dir).basePathChanged).toBe(
+      true
+    )
+  })
+
   it('requires an evidenced locale mapping and checks retained locale entries and App siblings', async () => {
     const dir = await createApp('16.5.0')
     await mkdir(join(dir, 'server'))
@@ -1132,6 +1228,7 @@ describe('prepare latest upgrade', () => {
       special: [],
       appPages: ['/library'],
       appHandlers: ['/feed'],
+      basePath: '',
       cacheComponents: false,
       i18n,
       distDir: '.next',
@@ -1164,9 +1261,17 @@ describe('prepare latest upgrade', () => {
           '/': {
             outcome: 'localized',
             appRoute: '/[lang]',
-            evidence: 'checked default and explicit prefixes',
+            evidence: 'checked the default landing page',
+            localeEvidence: { es: '/es matched', fr: '/fr matched' },
           },
-          '/chords': { outcome: 'retained', evidence: 'outside scope' },
+          '/chords': {
+            outcome: 'retained',
+            evidence: 'outside scope',
+            localeEvidence: {
+              es: '/es/chords matched',
+              fr: '/fr/chords matched',
+            },
+          },
         },
         dir
       )
@@ -1175,7 +1280,30 @@ describe('prepare latest upgrade', () => {
       missing: [],
       unverified: [],
       missingApp: ['/library'],
+      unverifiedLocales: [],
     })
+    // A direct App page can serve / even though every locale prefix now 404s.
+    await writeFile(
+      join(dir, 'app-path-routes-manifest.json'),
+      JSON.stringify({ '/page': '/' })
+    )
+    await writeFile(
+      join(dir, 'required-server-files.json'),
+      JSON.stringify({ config: { cacheComponents: true } })
+    )
+    const direct = { ...inventory, pages: inventory.pages.slice(0, 1) }
+    const home = { outcome: 'migrated', evidence: 'GET / returned 200' }
+    expect(checkPagesRouter(direct, { '/': home }, dir)).toMatchObject({
+      moved: ['/'],
+      unverifiedLocales: [{ route: '/', locales: ['es', 'fr'] }],
+    })
+    expect(
+      checkPagesRouter(
+        direct,
+        { '/': { ...home, localeEvidence: { es: '/es matched', fr: '  ' } } },
+        dir
+      ).unverifiedLocales
+    ).toEqual([{ route: '/', locales: ['fr'] }])
   })
 
   it('keeps version upgrades but excludes adoption for an API-only Pages directory', async () => {
