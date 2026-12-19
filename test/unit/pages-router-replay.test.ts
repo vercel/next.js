@@ -1,9 +1,17 @@
 import { spawn } from 'child_process'
 import { once } from 'events'
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
+import {
+  copyFile,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from 'fs/promises'
 import { createServer } from 'http'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { dirname, join } from 'path'
 
 // Run the actual files handed to the agent, outside the app and without Next.
 describe('Pages Router production replay', () => {
@@ -11,9 +19,39 @@ describe('Pages Router production replay', () => {
   let port: string
   let version: string
   let regression: string
+  let published = false
+  let updatedReads = 0
+  let confirmUpdate = false
   const server = createServer((req, res) => {
     if (req.url === `/_next/static/${version}/_buildManifest.js`) {
       res.end(`manifest ${version}`)
+      return
+    }
+    if (req.url === '/new' || req.url === '/old') {
+      const visible =
+        (req.url === '/new') === (published && regression !== 'ignored')
+      res.statusCode = visible ? 200 : 404
+      res.setHeader('Content-Type', 'text/html')
+      res.end(visible ? '<output>public title</output>' : 'not found')
+      return
+    }
+    if (req.url === '/book' || req.url === '/other') {
+      const updated =
+        req.url === '/book'
+          ? published &&
+            regression !== 'missed' &&
+            (regression !== 'delayed' || updatedReads++ > 0)
+          : published && regression === 'broad'
+      const revision =
+        regression === 'unstable'
+          ? String(++updatedReads)
+          : updated
+            ? 'edition-two'
+            : 'edition-one'
+      res.setHeader('Content-Type', 'text/html; charset=utf-8')
+      res.end(
+        `<main><output>${revision}</output><script>ignored</script></main><div hidden><output>hidden</output></div>`
+      )
       return
     }
     const french = req.headers['accept-language'] === 'fr'
@@ -78,12 +116,23 @@ describe('Pages Router production replay', () => {
     }
     child.stdout.on('data', collect)
     child.stderr.on('data', collect)
+    if (confirmUpdate) {
+      child.stderr.on('data', () => {
+        if (!child.stdin.writableEnded && output.includes('type ready')) {
+          published = true
+          child.stdin.end('ready\n')
+        }
+      })
+    } else child.stdin.end()
     const [code] = await once(child, 'close')
     return { code, output }
   }
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), 'next-replay-'))
     regression = ''
+    published = false
+    updatedReads = 0
+    confirmUpdate = false
     await mkdir(join(directory, 'server'))
     for (const name of ['check-pages-router', 'replay-pages-router']) {
       await copyFile(
@@ -207,6 +256,132 @@ describe('Pages Router production replay', () => {
       browser: [],
     })
     expect((await run('--baseline', port)).code).toBe(0)
+  })
+
+  it('compares the first and settled revision and detects invalidation of an unrelated page', async () => {
+    await cp(
+      dirname(require.resolve('next/dist/compiled/node-html-parser')),
+      join(directory, 'node-html-parser'),
+      { recursive: true }
+    )
+    await save('requests.json', {
+      paths: { '/': ['/'] },
+      browser: [],
+      freshness: {
+        settleMs: 10,
+        targets: [
+          { path: '/book', selector: 'output', expect: 'changed' },
+          { path: '/other', selector: 'output', expect: 'unchanged' },
+        ],
+      },
+    })
+    expect((await run('--baseline', port)).code).toBe(1)
+    confirmUpdate = true
+    regression = 'unstable'
+    expect(await run('--baseline', port)).toMatchObject({
+      code: 1,
+      output: expect.stringContaining('changed before the update'),
+    })
+    regression = 'missed'
+    expect(await run('--baseline', port)).toMatchObject({
+      code: 1,
+      output: expect.stringContaining('did not change'),
+    })
+    published = false
+    regression = ''
+    expect(await run('--baseline', port)).toMatchObject({
+      code: 0,
+      output: expect.stringContaining('"freshnessChecks": 8'),
+    })
+    const baseline = await readFile(join(directory, 'baseline.json'), 'utf8')
+    expect(baseline).not.toContain('edition-one')
+    expect(baseline).not.toContain('edition-two')
+    await build('new', true)
+    expect(await run('--verify', port)).toMatchObject({
+      code: 1,
+      output: expect.stringContaining('restore the same starting data'),
+    })
+    for (const [failure, expected] of [
+      ['', []],
+      ['missed', ['#1 first', '#1 settled']],
+      ['delayed', ['#1 first']],
+      ['broad', ['#2 first', '#2 settled']],
+    ] as const) {
+      regression = failure
+      published = false
+      updatedReads = 0
+      const { code, output } = await run('--verify', port)
+      expect(code).toBe(failure ? 1 : 0)
+      const result = JSON.parse(output.slice(output.indexOf('{')))
+      expect(result.changes).toEqual(
+        expected.map((sample) => ({
+          sample: `freshness ${sample}`,
+          fields: ['revision'],
+        }))
+      )
+    }
+  })
+
+  it('catches a missing page that stays cached after publication and a deletion that stays visible', async () => {
+    await cp(
+      dirname(require.resolve('next/dist/compiled/node-html-parser')),
+      join(directory, 'node-html-parser'),
+      { recursive: true }
+    )
+    await save('requests.json', {
+      paths: { '/': ['/'] },
+      browser: [],
+      freshness: {
+        settleMs: 10,
+        targets: [
+          { path: '/new', selector: 'output', expect: 'published' },
+          { path: '/old', selector: 'output', expect: 'deleted' },
+        ],
+      },
+    })
+    confirmUpdate = true
+    expect((await run('--baseline', port)).code).toBe(0)
+    await build('new', true)
+    published = false
+    regression = 'ignored'
+    const result = await run('--verify', port)
+    expect(result.code).toBe(1)
+    expect(result.output).toContain('200 -> 404')
+    expect(result.output).toContain('404 -> 200')
+  })
+
+  it('does not silently skip an invalid update plan', async () => {
+    const target = { path: '/book', selector: 'output', expect: 'changed' }
+    const freshness = { settleMs: 20, targets: [target] }
+    for (const invalid of [
+      { freshnes: freshness },
+      { freshness: { ...freshness, targets: [] } },
+      { freshness: { ...freshness, targets: [target, target] } },
+      {
+        freshness: {
+          ...freshness,
+          targets: [{ ...target, expect: 'unchanged' }],
+        },
+      },
+      {
+        freshness: {
+          ...freshness,
+          targets: [{ ...target, path: '//example.org' }],
+        },
+      },
+      { freshness: { ...freshness, targets: [{ ...target, method: 'POST' }] } },
+      { freshness: { ...freshness, settleMs: -1 } },
+    ]) {
+      await save('requests.json', {
+        paths: { '/': ['/'] },
+        browser: [],
+        ...invalid,
+      })
+      const { code, output } = await run('--baseline', port)
+      expect(code).toBe(1)
+      expect(output).not.toContain('type ready')
+      expect(output).not.toContain('Cannot find module')
+    }
   })
 
   it('rejects unsupported browser actions before capturing a baseline', async () => {

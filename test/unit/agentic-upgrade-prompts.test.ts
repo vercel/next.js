@@ -2147,6 +2147,7 @@ describe('agentic upgrade prompts', () => {
           expect.stringContaining('/lib/upgrade/pages-router.md'),
           expect.stringContaining('/lib/upgrade/check-pages-router.js'),
           expect.stringContaining('/lib/upgrade/replay-pages-router.js'),
+          expect.stringContaining('/compiled/node-html-parser'),
         ])
       )
       const files = Object.fromEntries(

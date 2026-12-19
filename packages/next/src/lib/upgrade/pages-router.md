@@ -100,6 +100,46 @@ local output. It saves `baseline.json` once, outside the app. Keep it and the
 request plan unchanged. If the baseline is wrong, start a new handoff from the
 original app. Do not recapture it from the migrated build.
 
+### Check what changes after a local update
+
+For on-demand revalidation, publishing, deletion or timed refresh, include a
+`freshness` section in `requests.json` **before** capturing the baseline. Use
+only a disposable data source you can reset and an app-owned local test driver.
+If either is missing, report the behavior as unverified. Never use a live write.
+
+```json
+{
+  "freshness": {
+    "settleMs": 1000,
+    "targets": [
+      { "path": "/notes/42", "selector": "#revision", "expect": "changed" },
+      { "path": "/notes/43", "selector": "#revision", "expect": "unchanged" }
+    ]
+  }
+}
+```
+
+Use up to eight distinct public paths (without `basePath`), with at least one
+expected change. Select exactly one stable, nonempty piece of server-rendered
+text on a 200 response. Use `published` for 404 → 200 and `deleted` for 200 → 404.
+Include an unaffected sibling to check the scope of invalidation. This tests the
+HTML response, not visibility after hydration. Check that separately.
+
+1. Start both runs from the **same seed**. The checker reads each target twice
+   and stops if the revision is unstable. It never calls a write endpoint itself.
+2. When prompted on stderr, use the same isolated fixture operation in both
+   runs. After it completes, send `ready` and a newline on stdin within 120
+   seconds. For timed regeneration, let the original interval elapse first.
+   Don't preview the URL: that could consume the first stale response.
+3. The checker compares the very first read and another after `settleMs`
+   (1–60000 ms). It records status, Cache-Control and a text fingerprint, not
+   the body. A stale first response matters even if the next read is fresh.
+   These are samples, not a measurement of the exact refresh time. A successful
+   write without the expected change cannot establish a baseline.
+
+Use equivalent local timings and deterministic revisions. If the real interval
+is too long to test, report the limit rather than silently shortening it.
+
 ## 2. Migrate a vertical slice, then repeat
 
 Start with the smallest representative group. Isolate styles across roots when
@@ -215,8 +255,8 @@ explicit prefixes, language negotiation, conflicting `NEXT_LOCALE` preferences
 and an unknown prefix. Browser cases compare visible text, the URL (including
 query and fragment), control state, language, direction, page errors and color
 scheme metadata. Steps also check for unexpected full document navigations.
-Review every difference. Check `browserChecks` and `interactionChecks` in the
-result: zero means that part did not run. Passing covers only what was sampled.
+Review every difference. Check `browserChecks`, `interactionChecks` and
+`freshnessChecks`: zero means that part did not run. Passing covers only what was sampled.
 
 - Record each original route as migrated, deliberately retained, or blocked,
   with evidence and remaining work. Resolve every missing path, collision or

@@ -582,6 +582,12 @@ export async function spawnNextUpgrade(
             JSON.stringify(progress, null, 2)
           )
           await cp(join(bundledGuides, 'pages-router.md'), pagesGuidePath)
+          // Keep the SSR selector parser available even if the app replaces Next.
+          await cp(
+            join(__dirname, '../compiled/node-html-parser'),
+            join(guideDirectory, 'node-html-parser'),
+            { recursive: true }
+          )
           await cp(
             join(bundledGuides, 'replay-pages-router.js'),
             join(guideDirectory, 'replay-pages-router.js')
@@ -712,7 +718,7 @@ export async function spawnNextUpgrade(
             ? `a newer ${releaseKind} Next.js release is available`
             : `the Future policy applies the latest ${releaseKind} release${preparedFutureDefaults.length > 0 ? ' and adopts its Future Defaults' : ''}`
       const pagesPrompt = result.pagesRouter
-        ? `Before running the Cache Components skill, follow ${JSON.stringify(pagesGuidePath)} to migrate Pages Router UI to the App Router with Cache Components (routes to review: ${result.pagesRouter.pages.length}). Unless the user already requested migration, confirm scope first. Review requests.json and run check-pages-router.cjs --baseline PORT on the original local production build before moving routes. Run --verify PORT on the rebuilt app. Keep routes.json and baseline.json unchanged and record results in progress.json. Do not report success for partial or unverified work.\n`
+        ? `Before running the Cache Components skill, follow ${JSON.stringify(pagesGuidePath)} to migrate Pages Router UI to the App Router with Cache Components (routes to review: ${result.pagesRouter.pages.length}). Unless the user already requested migration, confirm scope first. Review requests.json, include freshness targets when an isolated update fixture is available, and run check-pages-router.cjs --baseline PORT on the original local production build before moving routes. Run --verify PORT on the rebuilt app. Keep routes.json and baseline.json unchanged and record results in progress.json. Do not report success for partial or unverified work.\n`
         : ''
       const cacheStatus = preparedFutureDefaults.some(
         (entry) => entry.name === 'Cache Components'

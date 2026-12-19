@@ -4,6 +4,8 @@ import { createHash } from 'crypto'
 import { existsSync, readFileSync, writeFileSync } from 'fs'
 import { createRequire } from 'module'
 import { join } from 'path'
+import { createInterface } from 'readline'
+import { setTimeout as delay } from 'timers/promises'
 import type { BrowserContext, Page, Route } from '@playwright/test'
 import type { PagesRouterInventory } from './pages-router'
 
@@ -12,7 +14,24 @@ type Step = { selector: string } & (
   | { action: 'back' | 'forward' | 'reload' }
 )
 
+const revisionOutcomes = [
+  'changed',
+  'unchanged',
+  'published',
+  'deleted',
+] as const
+
+type Freshness = {
+  settleMs: number
+  targets: {
+    path: string
+    selector: string
+    expect: (typeof revisionOutcomes)[number]
+  }[]
+}
+
 type Plan = {
+  freshness?: Freshness
   paths: Record<string, string[]>
   browser: { path: string; selector: string; locale?: string; steps?: Step[] }[]
 }
@@ -124,6 +143,38 @@ function probesFor(
       if (cookie !== language) add('/', '/', { language, cookie })
     }
     add('/', '/__next_upgrade_unknown_locale__', { negative: true })
+  }
+  if (plan.freshness !== undefined) {
+    const { settleMs, targets } = plan.freshness
+    if (
+      Object.keys(plan.freshness).length !== 2 ||
+      !Number.isInteger(settleMs) ||
+      settleMs < 1 ||
+      settleMs > 60000 ||
+      !Array.isArray(targets) ||
+      targets.length > 8 ||
+      !targets.some((target) => target.expect !== 'unchanged')
+    ) {
+      throw new Error(
+        'Freshness needs 1–8 targets, at least one changed revision and a settleMs interval of 1–60000.'
+      )
+    }
+    const paths = new Set<string>()
+    for (const target of targets) {
+      localPath(target.path)
+      if (
+        paths.has(target.path) ||
+        typeof target.selector !== 'string' ||
+        !target.selector.trim() ||
+        !revisionOutcomes.includes(target.expect) ||
+        Object.keys(target).length !== 3
+      ) {
+        throw new Error(
+          'Each freshness target needs a unique path, a selector and an expectation: changed, unchanged, published or deleted.'
+        )
+      }
+      paths.add(target.path)
+    }
   }
   for (const item of plan.browser) {
     if (
@@ -416,6 +467,121 @@ async function observeBrowser(
   }
 }
 
+// The app's own fixture performs the update. Never execute a command or
+// submit a mutation from the request plan. EOF, cancellation and timeout
+// must not silently turn a freshness test into two identical warm reads.
+async function waitForUpdate() {
+  const input = createInterface({
+    input: process.stdin,
+    terminal: false,
+    signal: AbortSignal.timeout(120_000),
+  })
+  try {
+    console.error(
+      'Apply the reviewed update to your isolated local fixture, then type ready within 120 seconds.'
+    )
+    for await (const line of input) {
+      if (line === 'ready') return
+      break
+    }
+    throw new Error('The local fixture update was not confirmed.')
+  } finally {
+    input.close()
+  }
+}
+
+async function observeFreshness(
+  origin: string,
+  basePath: string,
+  plan: Freshness,
+  original: Observation[] | undefined,
+  record: (sample: string, row: Observation) => void
+) {
+  const { parse } = require(
+    join(__dirname, 'node-html-parser')
+  ) as typeof import('next/dist/compiled/node-html-parser')
+  // Read the response directly: a hydration fetch or a browser retry can
+  // hide an incorrect first response from a stale-while-revalidate cache.
+  async function sample(phase: string) {
+    const rows = await Promise.all(
+      plan.targets.map(async ({ path, selector }, i) => {
+        const { response, body } = await get(origin, basePath + path)
+        const label = `freshness #${i + 1} ${phase}`
+        const { status } = response
+        const cacheControl = response.headers.get('cache-control')
+        if (status === 404)
+          return { label, status, revision: null, cacheControl }
+        if (
+          status !== 200 ||
+          response.headers.get('content-type')?.split(';')[0] !== 'text/html'
+        )
+          throw new Error(
+            `${label} needs a direct HTML response (received ${response.status}).`
+          )
+        const doc = parse(body.toString('utf8'))
+        for (const node of doc.querySelectorAll(
+          'script, style, template, [hidden]'
+        ))
+          node.remove()
+        const matches = doc.querySelectorAll(selector)
+        const text = matches[0]?.textContent.trim()
+        if (matches.length !== 1 || !text)
+          throw new Error(
+            `${label} needs exactly one nonempty server-rendered revision.`
+          )
+        return {
+          label,
+          status,
+          revision: fingerprint(text),
+          cacheControl,
+        }
+      })
+    )
+    for (const { label, ...row } of rows) record(label, row)
+    return rows
+  }
+  const before = await sample('before')
+  const warm = await sample('warm')
+  for (const [i, row] of before.entries()) {
+    // Never prompt for an update on an incorrectly seeded app.
+    if (original && row.revision !== original[i].revision) {
+      throw new Error(
+        `${row.label}: restore the same starting data as the original app.`
+      )
+    }
+    if (row.revision !== warm[i].revision) {
+      throw new Error(
+        `Freshness #${i + 1} changed before the update. Use a stable fixture and selector.`
+      )
+    }
+  }
+  await waitForUpdate()
+  const first = await sample('first')
+  await delay(plan.settleMs)
+  const settled = await sample('settled')
+  if (!original) {
+    for (const [i, { expect }] of plan.targets.entries()) {
+      const initial = before[i].revision
+      const final = settled[i].revision
+      if (expect === 'unchanged') {
+        if (first[i].revision !== initial || final !== initial)
+          throw new Error(`Baseline freshness #${i + 1} unexpectedly changed.`)
+        continue
+      }
+      if (initial === final)
+        throw new Error(
+          `Baseline freshness #${i + 1} did not change. Check the fixture and settling interval.`
+        )
+      const actual =
+        initial === null ? 'published' : final === null ? 'deleted' : 'changed'
+      if (actual !== expect)
+        throw new Error(
+          `Baseline freshness #${i + 1} expected ${expect}, observed ${actual}.`
+        )
+    }
+  }
+}
+
 export async function replayPagesRouter(
   inventory: PagesRouterInventory,
   distDir: string,
@@ -428,6 +594,15 @@ export async function replayPagesRouter(
   const plan: Plan = JSON.parse(
     readFileSync(join(__dirname, 'requests.json'), 'utf8')
   )
+  if (
+    Object.keys(plan).some(
+      (key) => !['paths', 'browser', 'freshness'].includes(key)
+    )
+  ) {
+    throw new Error(
+      'Unknown request plan option. Use paths, browser and optional freshness.'
+    )
+  }
   const probes = probesFor(inventory, plan, distDir, baseline)
   const file = join(__dirname, 'baseline.json')
   if (baseline && existsSync(file))
@@ -442,8 +617,11 @@ export async function replayPagesRouter(
     (n, item) => n + (item.steps?.length ?? 0),
     0
   )
+  const freshnessChecks = (plan.freshness?.targets.length ?? 0) * 4
   const expectedLength =
-    2 * (probes.length + plan.browser.length) + interactionChecks
+    2 * (probes.length + plan.browser.length) +
+    interactionChecks +
+    freshnessChecks
   if (
     !baseline &&
     (original?.plan !== planId ||
@@ -524,6 +702,15 @@ export async function replayPagesRouter(
       record(sample, row)
     })
   }
+  if (plan.freshness) {
+    await observeFreshness(
+      origin,
+      basePath,
+      plan.freshness,
+      original?.observations.slice(observations.length),
+      record
+    )
+  }
   if (observations.length !== expectedLength)
     throw new Error('Incomplete replay.')
   await checkBuild()
@@ -544,6 +731,7 @@ export async function replayPagesRouter(
     httpRequests: probes.length * 2,
     browserChecks: plan.browser.length * 2,
     interactionChecks,
+    freshnessChecks,
     changes,
   }
 }
