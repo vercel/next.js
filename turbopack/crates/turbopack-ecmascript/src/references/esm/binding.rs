@@ -16,7 +16,7 @@ use turbo_tasks::{FxIndexMap, NonLocalValue, ResolvedVc, Vc};
 use turbopack_core::chunk::ChunkingContext;
 
 use crate::{
-    ScopeHoistingContext,
+    EcmascriptChunkPlaceable, ScopeHoistingContext,
     analyzer::graph::{
         NamespaceAccess,
         namespace_access::{enclosing_position, is_this_receiver_position},
@@ -101,9 +101,16 @@ impl EsmBindings {
         trie: &AstPathTrie,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
         scope_hoisting_context: ScopeHoistingContext<'_>,
+        importer: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
     ) -> Result<CodeGeneration> {
         let mut visitors = vec![];
         let mut captures = vec![];
+        // Captures are assigned after all of this module's imports have been evaluated. When the
+        // module is part of an evaluation cycle, another module of the cycle can run before that
+        // and call one of this module's hoisted functions, which would then read a capture that is
+        // still `undefined`. Such a module keeps reading through the namespace. Only looked up once
+        // a capture is possible.
+        let mut importer_in_cycle = None;
 
         let unused_references = chunking_context.unused_references();
 
@@ -204,6 +211,25 @@ impl EsmBindings {
                                         }
                                         _ => None,
                                     };
+                                let export_capture = match export_capture {
+                                    Some(c) if c.value_binding_name.is_some() => {
+                                        let in_cycle = match importer_in_cycle {
+                                            Some(in_cycle) => in_cycle,
+                                            None => {
+                                                let in_cycle = chunking_context
+                                                    .module_export_usage(*ResolvedVc::upcast(
+                                                        importer,
+                                                    ))
+                                                    .await?
+                                                    .is_circuit_breaker;
+                                                importer_in_cycle = Some(in_cycle);
+                                                in_cycle
+                                            }
+                                        };
+                                        (!in_cycle).then_some(c)
+                                    }
+                                    c => c,
+                                };
                                 // Nothing is known about anything else, so it is read through the
                                 // namespace and called with it as the receiver.
                                 maybe_uses_this = export_capture.is_none_or(|c| c.maybe_uses_this);

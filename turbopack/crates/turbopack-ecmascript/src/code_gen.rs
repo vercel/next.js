@@ -268,7 +268,10 @@ impl CodeGen {
             Self::CollectReferenceCodeGen(v) => v.code_generation(trie, ctx).await,
             Self::ConstantValueCodeGen(v) => v.code_generation(trie, ctx).await,
             Self::DynamicExpression(v) => v.code_generation(trie, ctx).await,
-            Self::EsmBindings(v) => v.code_generation(trie, ctx, scope_hoisting_context).await,
+            Self::EsmBindings(v) => {
+                v.code_generation(trie, ctx, scope_hoisting_context, module)
+                    .await
+            }
             Self::EsmModuleItem(v) => v.code_generation(trie, ctx).await,
             Self::ExportsInfoBinding(v) => v.code_generation(trie, ctx, module, exports).await,
             Self::ExportsInfoRef(v) => v.code_generation(trie, ctx).await,
