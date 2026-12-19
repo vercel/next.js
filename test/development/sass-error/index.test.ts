@@ -6,7 +6,7 @@ describe('app dir - css', () => {
     files: __dirname,
     skipDeployment: true,
     dependencies: {
-      sass: 'latest',
+      sass: '1.109.0',
     },
   })
 
