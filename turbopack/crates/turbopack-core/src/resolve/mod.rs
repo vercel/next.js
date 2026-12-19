@@ -1764,17 +1764,12 @@ pub async fn resolve_raw(
     Ok(merge_results(results))
 }
 
-#[turbo_tasks::function]
+/// Resolves `request` from `lookup_path`, running the before- and after-resolve plugins.
+///
+/// Not a task of its own: the result is mostly forwarded from `resolve_internal`, which is cached
+/// without the `reference_type`, so caching here would add a task per reference type for little
+/// work.
 pub async fn resolve(
-    lookup_path: FileSystemPath,
-    reference_type: ReferenceType,
-    request: Vc<Request>,
-    options: Vc<ResolveOptions>,
-) -> Result<Vc<ResolveResult>> {
-    resolve_inline(lookup_path, reference_type, request, options).await
-}
-
-pub async fn resolve_inline(
     lookup_path: FileSystemPath,
     reference_type: ReferenceType,
     request: Vc<Request>,
@@ -1851,7 +1846,8 @@ pub async fn url_resolve(
         reference_type.clone(),
         rel_request,
         resolve_options,
-    );
+    )
+    .await?;
     let result =
         if rel_result.await?.is_unresolvable() && rel_request.to_resolved().await? != request {
             let result = resolve(
@@ -1859,7 +1855,8 @@ pub async fn url_resolve(
                 reference_type.clone(),
                 *request,
                 resolve_options,
-            );
+            )
+            .await?;
             if resolve_options.await?.collect_affecting_sources {
                 result.with_affecting_sources(
                     rel_result
@@ -4431,6 +4428,7 @@ mod tests {
                 Request::parse(pattern),
                 node_cjs_resolve_options(),
             )
+            .await?
             .await?;
             let mut entries = Vec::new();
             for (key, item) in &result.primary {
@@ -4518,6 +4516,7 @@ mod tests {
                     Request::parse_string(req),
                     node_cjs_resolve_options(),
                 )
+                .await?
                 .await?;
                 let Some(source) = result.first_source() else {
                     out.push((String::new(), String::new(), String::new()));
@@ -4632,6 +4631,7 @@ mod tests {
                 Request::parse(pattern),
                 node_cjs_resolve_options(),
             )
+            .await?
             .await?;
             let mut out = Vec::new();
             for (key, item) in &result.primary {
@@ -4738,6 +4738,7 @@ mod tests {
                     Request::parse_string(req),
                     node_cjs_resolve_options(),
                 )
+                .await?
                 .await?;
                 out.push(match result.first_source() {
                     Some(source) => {

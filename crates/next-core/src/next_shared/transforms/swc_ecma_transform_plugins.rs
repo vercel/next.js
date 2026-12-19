@@ -191,6 +191,7 @@ pub async fn get_swc_ecma_transform_rule_impl(
                         request,
                         resolve_options,
                     )
+                    .await?
                     .as_raw_module_result(),
                     ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined),
                     // TODO proper error location

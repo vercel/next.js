@@ -148,18 +148,18 @@ async fn resolve_extends(
         Request::Empty => {
             let request = Request::parse_string(rcstr!("./tsconfig"));
             Ok(resolve(parent_dir,
-                ReferenceType::TypeScript(TypeScriptReferenceSubType::Undefined), request, resolve_options).await?.first_source())
+                ReferenceType::TypeScript(TypeScriptReferenceSubType::Undefined), request, resolve_options).await?.await?.first_source())
         }
 
         // All other types are treated as module imports, and potentially joined with
         // "tsconfig.json". This includes "relative" imports like '.' and '..'.
         _ => {
-            let result = resolve(parent_dir.clone(), ReferenceType::TypeScript(TypeScriptReferenceSubType::Undefined), request, resolve_options).await?;
+            let result = resolve(parent_dir.clone(), ReferenceType::TypeScript(TypeScriptReferenceSubType::Undefined), request, resolve_options).await?.await?;
             if let Some(source) = result.first_source() {
                 return Ok(Some(source));
             }
             let request = Request::parse_string(format!("{extends}/tsconfig").into());
-            Ok(resolve(parent_dir, ReferenceType::TypeScript(TypeScriptReferenceSubType::Undefined), request, resolve_options).await?.first_source())
+            Ok(resolve(parent_dir, ReferenceType::TypeScript(TypeScriptReferenceSubType::Undefined), request, resolve_options).await?.await?.first_source())
         }
     }
 }
@@ -176,6 +176,7 @@ async fn resolve_extends_rooted_or_relative(
         request,
         resolve_options,
     )
+    .await?
     .await?;
 
     let mut result = result.first_source();
@@ -191,6 +192,7 @@ async fn resolve_extends_rooted_or_relative(
             request,
             resolve_options,
         )
+        .await?
         .await?
         .first_source();
     }
@@ -427,7 +429,8 @@ pub async fn type_resolve(
             ReferenceType::TypeScript(TypeScriptReferenceSubType::Undefined),
             request,
             options,
-        );
+        )
+        .await?;
         if !result1.await?.is_unresolvable() {
             result1
         } else {
@@ -437,6 +440,7 @@ pub async fn type_resolve(
                 types_request,
                 options,
             )
+            .await?
         }
     } else {
         resolve(
@@ -445,6 +449,7 @@ pub async fn type_resolve(
             request,
             options,
         )
+        .await?
     };
     let result = as_typings_result(
         origin_ref
