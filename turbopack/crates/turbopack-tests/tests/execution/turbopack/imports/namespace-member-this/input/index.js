@@ -158,7 +158,7 @@ it('still throws when a destructuring assignment writes to a read-only export', 
 it('still throws when a parenthesized assignment writes to a read-only export', () => {
   expect(() => {
     // prettier-ignore
-    (ns.readOnly) = 2
+    ;(ns.readOnly) = 2
   }).toThrow(TypeError)
   expect(ns.readOnly).toBe(1)
 })
