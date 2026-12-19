@@ -158,6 +158,79 @@ pub enum ModuleFederationSharedImport {
     NonLocalValue,
     OperationValue,
 )]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct UnnormalizedModuleFederationExposeOptions {
+    pub import: ModuleFederationStringOrStrings,
+    pub name: Option<RcStr>,
+}
+
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Encode,
+    Decode,
+    NonLocalValue,
+    OperationValue,
+)]
+#[serde(untagged)]
+pub enum UnnormalizedModuleFederationExpose {
+    String(RcStr),
+    Strings(Vec<RcStr>),
+    Options(UnnormalizedModuleFederationExposeOptions),
+}
+
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Encode,
+    Decode,
+    NonLocalValue,
+    OperationValue,
+)]
+#[serde(untagged)]
+pub enum UnnormalizedModuleFederationExposeArrayItem {
+    String(RcStr),
+    Object(BTreeMap<RcStr, UnnormalizedModuleFederationExpose>),
+}
+
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Encode,
+    Decode,
+    NonLocalValue,
+    OperationValue,
+)]
+#[serde(untagged)]
+pub enum UnnormalizedModuleFederationExposes {
+    Object(BTreeMap<RcStr, UnnormalizedModuleFederationExpose>),
+    Array(Vec<UnnormalizedModuleFederationExposeArrayItem>),
+}
+
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Encode,
+    Decode,
+    NonLocalValue,
+    OperationValue,
+)]
 #[serde(untagged)]
 pub enum UnnormalizedModuleFederationShared {
     String(RcStr),
@@ -234,7 +307,9 @@ pub enum ModuleFederationRemoteType {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct UnnormalizedModuleFederationConfig {
     pub name: Option<RcStr>,
+    pub filename: Option<RcStr>,
     pub remotes: Option<UnnormalizedModuleFederationRemotes>,
+    pub exposes: Option<UnnormalizedModuleFederationExposes>,
     pub shared: Option<UnnormalizedModuleFederationSharedEntries>,
     pub share_scope: Option<RcStr>,
     pub remote_type: Option<ModuleFederationRemoteType>,
@@ -244,7 +319,9 @@ pub struct UnnormalizedModuleFederationConfig {
 #[derive(Clone, Debug, Default)]
 pub struct ModuleFederationConfig {
     pub name: Option<RcStr>,
+    pub filename: Option<RcStr>,
     pub remotes: Vec<ModuleFederationRemote>,
+    pub exposes: Vec<ModuleFederationExpose>,
     pub shared: Vec<ModuleFederationShared>,
     pub share_scope: RcStr,
 }
@@ -260,6 +337,13 @@ pub struct ModuleFederationRemote {
 pub struct ModuleFederationRemoteExternal {
     pub global: RcStr,
     pub url: RcStr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, NonLocalValue)]
+pub struct ModuleFederationExpose {
+    pub request: RcStr,
+    pub imports: Vec<RcStr>,
+    pub chunk_name: Option<RcStr>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, NonLocalValue)]
@@ -297,6 +381,26 @@ impl UnnormalizedModuleFederationRemotes {
     }
 }
 
+impl UnnormalizedModuleFederationExposes {
+    fn into_entries(self) -> Vec<(RcStr, UnnormalizedModuleFederationExpose)> {
+        match self {
+            Self::Object(entries) => entries.into_iter().collect(),
+            Self::Array(items) => items
+                .into_iter()
+                .flat_map(|item| match item {
+                    UnnormalizedModuleFederationExposeArrayItem::String(request) => vec![(
+                        request.clone(),
+                        UnnormalizedModuleFederationExpose::String(request),
+                    )],
+                    UnnormalizedModuleFederationExposeArrayItem::Object(entries) => {
+                        entries.into_iter().collect()
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
 impl UnnormalizedModuleFederationSharedEntries {
     fn into_entries(self) -> Vec<(RcStr, UnnormalizedModuleFederationShared)> {
         match self {
@@ -322,6 +426,7 @@ impl UnnormalizedModuleFederationConfig {
         let share_scope = self.share_scope.unwrap_or_else(|| "default".into());
         let mut config = ModuleFederationConfig {
             name: self.name,
+            filename: self.filename,
             share_scope: share_scope.clone(),
             ..Default::default()
         };
@@ -365,6 +470,23 @@ impl UnnormalizedModuleFederationConfig {
             }
         }
 
+        if let Some(exposes) = self.exposes {
+            for (request, expose) in exposes.into_entries() {
+                let (imports, chunk_name) = match expose {
+                    UnnormalizedModuleFederationExpose::String(import) => (vec![import], None),
+                    UnnormalizedModuleFederationExpose::Strings(imports) => (imports, None),
+                    UnnormalizedModuleFederationExpose::Options(options) => {
+                        (options.import.into_vec(), options.name)
+                    }
+                };
+                config.exposes.push(ModuleFederationExpose {
+                    request,
+                    imports,
+                    chunk_name,
+                });
+            }
+        }
+
         if let Some(shared) = self.shared {
             for (request, shared) in shared.into_entries() {
                 let options = match shared {
@@ -405,6 +527,12 @@ impl ModuleFederationConfig {
         if self.name.as_deref().is_some_and(str::is_empty) {
             bail!("Module Federation host name must not be empty");
         }
+        if !self.exposes.is_empty() && self.name.is_none() {
+            bail!("Module Federation exposes require a non-empty container name");
+        }
+        if let Some(filename) = &self.filename {
+            validate_output_filename(filename)?;
+        }
         for remote in &self.remotes {
             if remote.request.is_empty() {
                 bail!("Module Federation remote request must not be empty");
@@ -444,9 +572,28 @@ fn parse_remote_external(external: &str) -> Result<ModuleFederationRemoteExterna
     })
 }
 
+pub fn validate_output_filename(filename: &str) -> Result<()> {
+    if filename.is_empty()
+        || filename.starts_with('/')
+        || filename.starts_with('\\')
+        || filename.contains('?')
+        || filename.contains('#')
+        || filename.contains("://")
+        || filename
+            .split(['/', '\\'])
+            .any(|segment| segment.is_empty() || segment == "..")
+    {
+        bail!(
+            "Module Federation filename must be a safe relative path without empty or '..' \
+             segments"
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::module_federation::UnnormalizedModuleFederationConfig;
+    use crate::module_federation::{UnnormalizedModuleFederationConfig, validate_output_filename};
 
     #[test]
     fn merges_duplicate_script_remotes_in_config_order() {
@@ -549,10 +696,25 @@ mod tests {
     }
 
     #[test]
-    fn rejects_options_that_require_container_or_shared_consumer_support() {
+    fn validates_output_filenames() {
+        assert!(validate_output_filename("remoteEntry.js").is_ok());
+        assert!(validate_output_filename("nested/remoteEntry.js").is_ok());
+        for invalid in [
+            "",
+            "/remoteEntry.js",
+            "../remoteEntry.js",
+            "nested//remoteEntry.js",
+            "https://example.test/remoteEntry.js",
+            "remoteEntry.js?x=1",
+            "remoteEntry.js#fragment",
+        ] {
+            assert!(validate_output_filename(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn rejects_options_that_require_shared_consumer_support() {
         for unsupported in [
-            r#"{"filename":"remoteEntry.js"}"#,
-            r#"{"exposes":{"./item":"./item.js"}}"#,
             r#"{"shared":{"react":{"singleton":true}}}"#,
             r#"{"shared":{"react":{"strictVersion":true}}}"#,
             r#"{"shared":{"react":{"packageName":"react"}}}"#,
