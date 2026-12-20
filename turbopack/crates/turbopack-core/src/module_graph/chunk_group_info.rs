@@ -899,30 +899,34 @@ impl ChunkGroupInfo {
     }
 }
 
-/// Like [`chunk_group_at`], for a keyed reader (which only depends on the entries it reads).
-fn keyed_chunk_group_at(
-    chunk_groups: &turbo_tasks::KeyedReadRef<ChunkGroupsByIndex>,
-    index: usize,
-) -> Result<&ChunkGroup> {
-    chunk_groups
-        .get(&index)
-        .with_context(|| format!("chunk group index {index} is out of range"))
-}
+/// See [`ChunkGroupInfo::chunk_group_of_key`].
+#[turbo_tasks::value(transparent)]
+pub struct ChunkGroupOfKey(ChunkGroup);
 
+/// See [`ChunkGroupInfo::chunk_group_ident_of_key`].
+#[turbo_tasks::value(transparent)]
+pub struct ChunkGroupIdentOfKey(ChunkGroupIdent);
+
+/// Per-key lookups of the keyed [`ChunkGroupKeyToIndex`], [`ChunkGroupsByIndex`] and
+/// [`ChunkGroupKeyToIdent`] cells.
+///
+/// Chunking looks up the same chunk groups over and over: every chunking call resolves its keys to
+/// their index, chunk group and identity, and so does the content and availability computation of
+/// each chunking call. Each read of a cell registers a dependency on the task that owns it, under
+/// that task's lock, and for these cells all of those readers contend for the lock of a single
+/// task. These tasks do each keyed read once per key instead, and the callers read the output of
+/// one small task per key, which spreads them over many tasks.
+///
+/// Each lookup has its own task, so a caller still only depends on what it reads: e.g. an
+/// identity reader isn't invalidated when the chunk groups are renumbered.
+#[turbo_tasks::value_impl]
 impl ChunkGroupInfo {
-    /// Returns the index of the chunk group identified by `key` in
-    /// [`ChunkGroupInfo::chunk_groups`].
-    ///
-    /// The lookup goes through the keyed [`ChunkGroupKeyToIndex`] cell, so the caller depends only
-    /// on the queried key: adding or changing an unrelated chunk group does not invalidate it.
-    ///
-    /// This is deliberately *not* a `turbo_tasks::function`. Making it one would create a separate
-    /// task per key argument, which is exactly the per-chunk-group overhead the keyed cell is meant
-    /// to avoid; the single argument-less [`ChunkGroupInfo::chunk_group_indices`] task is what
-    /// provides the caching.
-    pub async fn get_index_of(self: Vc<Self>, key: ChunkGroupKey) -> Result<usize> {
+    /// The index of the chunk group `key` in [`ChunkGroupInfo::chunk_groups`]. See
+    /// [`ChunkGroupInfo::get_index_of`].
+    #[turbo_tasks::function]
+    pub async fn chunk_group_index_of_key(self: Vc<Self>, key: ChunkGroupKey) -> Result<Vc<u32>> {
         if let Some(idx) = self.chunk_group_indices().get(&key).await? {
-            Ok(*idx as usize)
+            Ok(Vc::cell(*idx))
         } else if cfg!(debug_assertions) {
             // Only taken on the failure path, so the happy path keeps its narrow dependency.
             let this = self.await?;
@@ -942,21 +946,69 @@ impl ChunkGroupInfo {
         }
     }
 
+    /// The registered chunk group `key`. See [`ChunkGroupInfo::get_chunk_group`].
+    #[turbo_tasks::function]
+    pub async fn chunk_group_of_key(
+        self: Vc<Self>,
+        key: ChunkGroupKey,
+    ) -> Result<Vc<ChunkGroupOfKey>> {
+        let index = *self.chunk_group_index_of_key(key).await? as usize;
+        let chunk_group = self
+            .chunk_groups()
+            .get(&index)
+            .await?
+            .with_context(|| format!("chunk group index {index} is out of range"))?;
+        Ok(Vc::cell((*chunk_group).clone()))
+    }
+
+    /// The [`ChunkGroupIdent`] of the chunk group `key`. See
+    /// [`crate::chunk::available_chunk_groups::chunk_group_ident_of`].
+    #[turbo_tasks::function]
+    pub async fn chunk_group_ident_of_key(
+        self: Vc<Self>,
+        key: ChunkGroupKey,
+    ) -> Result<Vc<ChunkGroupIdentOfKey>> {
+        Ok(Vc::cell(
+            *self
+                .chunk_group_key_to_ident()
+                .get(&key)
+                .await?
+                .context("chunk group is not part of the module graph")?,
+        ))
+    }
+}
+
+/// Like [`chunk_group_at`], for a keyed reader (which only depends on the entries it reads).
+fn keyed_chunk_group_at(
+    chunk_groups: &turbo_tasks::KeyedReadRef<ChunkGroupsByIndex>,
+    index: usize,
+) -> Result<&ChunkGroup> {
+    chunk_groups
+        .get(&index)
+        .with_context(|| format!("chunk group index {index} is out of range"))
+}
+
+impl ChunkGroupInfo {
+    /// Returns the index of the chunk group identified by `key` in
+    /// [`ChunkGroupInfo::chunk_groups`].
+    ///
+    /// The lookup goes through the per-key [`ChunkGroupInfo::chunk_group_index_of_key`] task,
+    /// which reads the keyed [`ChunkGroupKeyToIndex`] cell, so the caller depends only on the
+    /// queried key: adding or changing an unrelated chunk group does not invalidate it. See
+    /// [`ChunkGroupInfo::chunk_group_index_of_key`] for why it goes through a task per key.
+    pub async fn get_index_of(self: Vc<Self>, key: ChunkGroupKey) -> Result<usize> {
+        Ok(*self.chunk_group_index_of_key(key).await? as usize)
+    }
+
     /// Returns the registered chunk group identified by `key`.
     ///
     /// Chunking takes a [`ChunkGroupKey`] and resolves the group here, so a group's contents (e.g.
     /// the entries of a merged group) always come from the module graph rather than the caller.
     ///
-    /// Only depends on the entries of that key and that chunk group, not on the whole
-    /// `ChunkGroupInfo`.
+    /// Only depends on that chunk group (through the per-key
+    /// [`ChunkGroupInfo::chunk_group_of_key`] task), not on the whole `ChunkGroupInfo`.
     pub async fn get_chunk_group(self: Vc<Self>, key: ChunkGroupKey) -> Result<ChunkGroup> {
-        let index = self.get_index_of(key).await?;
-        Ok((*self
-            .chunk_groups()
-            .get(&index)
-            .await?
-            .with_context(|| format!("chunk group index {index} is out of range"))?)
-        .clone())
+        Ok((*self.chunk_group_of_key(key).await?).clone())
     }
 }
 
