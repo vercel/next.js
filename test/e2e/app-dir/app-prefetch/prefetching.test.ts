@@ -465,8 +465,9 @@ describe('app dir - prefetching', () => {
 
           await retry(async () => {
             const logOccurrences =
-              next.cliOutput.slice(logStartIndex).split('re-fetching in layout')
-                .length - 1
+              next.cliOutput
+                .slice(logStartIndex)
+                .split('rendering dynamic layout').length - 1
 
             expect(logOccurrences).toBe(1)
           })

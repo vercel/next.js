@@ -145,10 +145,16 @@ if (!e2eGlobal.__NEXT_E2E_TEST_CONFIG_PATCHED__) {
 }
 
 if (testMode === 'dev') {
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   ;(global as any).isNextDev = true
 } else if (testMode === 'deploy') {
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   ;(global as any).isNextDeploy = true
 } else {
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   ;(global as any).isNextStart = true
 }
 
@@ -376,7 +382,7 @@ export function nextTestSetup(
   if (options.skipDeployment) {
     // When the environment is running for deployment tests.
     if (isNextDeploy) {
-      // eslint-disable-next-line jest/no-focused-tests
+      // oxlint-disable-next-line jest-js/no-focused-tests
       it.only('should skip next deploy', () => {})
       // No tests are run.
       skipped = true

@@ -15,6 +15,7 @@ import * as log from '../build/output/log'
 import loadConfig from './config'
 import path from 'node:path'
 import { NON_STANDARD_NODE_ENV } from '../lib/constants'
+import { warnWebpackDeprecated } from '../lib/bundler'
 import {
   PHASE_DEVELOPMENT_SERVER,
   SERVER_FILES_MANIFEST,
@@ -52,7 +53,7 @@ export type NextBundlerOptions = {
   turbo?: boolean
   /** Selects Turbopack as the bundler */
   turbopack?: boolean
-  /** Selects Webpack as the bundler */
+  /** @deprecated Webpack support will be removed in Next.js 17. Use `turbopack` instead. */
   webpack?: boolean
 }
 
@@ -267,7 +268,11 @@ export class NextServer implements NextWrapperServer {
   async logErrorWithOriginalStack(err: unknown, type: string) {
     const server = await this.getServer()
     // this is only available on dev server
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     if ((server as any).logErrorWithOriginalStack) {
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       return (server as any).logErrorWithOriginalStack(err, type)
     }
   }
@@ -504,6 +509,8 @@ class NextCustomServer implements NextWrapperServer {
   ) {
     if (!this.didWebSocketSetup) {
       this.didWebSocketSetup = true
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       customServer = customServer || (_req?.socket as any)?.server
 
       if (customServer) {
@@ -627,6 +634,8 @@ function createServer(
       process.env.TURBOPACK ??= '1'
     } else if (!selectWebpack && !selectRspack) {
       process.env.TURBOPACK ??= 'auto'
+    } else if (options.webpack && !selectRspack) {
+      warnWebpackDeprecated('webpack')
     }
   } else {
     if (options && (options.webpack || options.turbo || options.turbopack)) {
@@ -640,11 +649,15 @@ function createServer(
   if (
     options &&
     'typescript' in options &&
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     'version' in (options as any).typescript
   ) {
     const pluginMod: typeof import('./next-typescript') =
       require('./next-typescript') as typeof import('./next-typescript')
     return pluginMod.createTSPlugin(
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       options as any
     ) as unknown as NextWrapperServer
   }

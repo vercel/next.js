@@ -173,6 +173,12 @@ Examples:
 
 The font [`display`](https://developer.mozilla.org/docs/Web/CSS/@font-face/font-display) with possible string [values](https://developer.mozilla.org/docs/Web/CSS/@font-face/font-display#values) of `'auto'`, `'block'`, `'swap'`, `'fallback'` or `'optional'` with default value of `'swap'`.
 
+<AppOnly>
+
+See [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration#fonts) for how `next/font` reduces a flash of unstyled text (FOUT).
+
+</AppOnly>
+
 Used in `next/font/google` and `next/font/local`
 
 - Optional
@@ -572,7 +578,6 @@ Alternatively, you can create a [CSS variable](/docs/app/api-reference/component
 
 ```tsx filename="app/layout.tsx" switcher
 import { Inter, Roboto_Mono } from 'next/font/google'
-import styles from './global.css'
 
 const inter = Inter({
   subsets: ['latin'],

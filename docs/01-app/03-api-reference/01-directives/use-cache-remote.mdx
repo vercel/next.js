@@ -87,15 +87,35 @@ Next.js provides three caching directives, each designed for different use cases
 | **Server cache utilization**            | May be low outside static shell | High (shared across instances)    | N/A                    |
 | **Additional costs**                    | None                            | Infrastructure (storage, network) | None                   |
 | **Latency impact**                      | None                            | Cache handler lookup              | None                   |
-| **Persists across deploys**             | No                              | No                                | N/A                    |
+| **Persists across deploys**             | With a durable cache handler    | With a durable cache handler      | N/A                    |
 
 ### Persistence across deploys
 
-Remote cache entries do not persist across deploys. The cache key includes the `deploymentId` (when configured) or the `buildId`, so a new build produces new keys and the previous build's entries are no longer reachable. See [Cache keys](/docs/app/api-reference/directives/use-cache#cache-keys) for the full key composition.
+Cache entries can persist across deploys when the [cache handler](/docs/app/api-reference/config/next-config-js/cacheHandlers) that stores them is durable. In production builds with Turbopack, the cache key is derived from the cached function's code, the Next.js version, and the runtime environment variables that code reads, so a new deploy reuses an entry while those inputs are unchanged and the entry hasn't expired or been invalidated. See [Cache keys](/docs/app/api-reference/directives/use-cache#cache-keys) for the full key composition.
 
-This is intentional. Between builds, the function's identity hash or the shape of its return value can change. Upgrading a CMS client, refactoring a cached function, or changing a dependency could produce a value that doesn't match what older callers expect, so reusing entries across deploys risks serving stale or malformed data.
+A durable handler is the usual case for `use cache: remote`, where the hosting provider supplies the handler or you configure one. The cache key is built the same way for every `use cache` function, so the same applies to `use cache` if you configure a durable handler for it. With the in-memory handler, entries do not outlive the deployment.
 
-If you need entries that persist across deploys, use [`unstable_cache`](/docs/app/api-reference/functions/unstable_cache) for non-`fetch` functions, or rely on the [`fetch`](/docs/app/api-reference/functions/fetch) cache.
+A deploy that changes one of those inputs produces new keys, and the previous entries are no longer reachable. Refactoring a cached function, upgrading a CMS client, or changing a dependency could produce a value that doesn't match what the new code expects, so those entries are recomputed.
+
+#### When entries are not reused
+
+Next.js reuses an entry across deploys only when it knows every environment variable the cached code reads. Otherwise the cache key includes the build ID, and the function's entries are recomputed after each deploy. This happens in two cases:
+
+- **Dynamic `process.env` access**: The cached function's module, or a module it imports, reads `process.env` in a way that can't be analyzed statically. Any variable could affect the result, so Next.js cannot tell whether an entry from a previous deploy is still valid.
+- **webpack builds**: The cache key always includes the build ID.
+
+To keep entries reusable across deploys, read environment variables by name in cached code:
+
+```ts filename="lib/config.ts"
+// Reusable across deploys, the variable name is known at build time
+const apiUrl = process.env.API_URL
+
+// Not reusable across deploys, any variable could be read
+const region = process.env[regionKey]
+const settings = loadSettings(process.env)
+```
+
+For data that must persist across deploys in those cases, use [`unstable_cache`](/docs/app/api-reference/functions/unstable_cache) for non-`fetch` functions, or rely on the [`fetch`](/docs/app/api-reference/functions/fetch) cache.
 
 ### Caching with runtime data
 

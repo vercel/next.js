@@ -137,6 +137,19 @@ const MANIFEST_NODE_FACTORIES: &str = "const e = (id, chunks, async = false) => 
                                        \"*\", chunks, async }), n = (id, chunks, async) => ({ \
                                        \"*\": e(id, chunks, async) });\n";
 
+/// Appends `?dpl=<deployment id>` to the client chunk URLs of the manifest `m`, for when the
+/// deployment id is only known at runtime. Only the URL of a merged chunk gets the suffix, not its
+/// component paths.
+///
+/// Client modules share chunk lists (see [`ChunkTables`]), so each distinct list is rewritten once
+/// and the rewritten list is shared the same way. Every entry is its own object, built by `e`, so
+/// it is updated in place; the shared lists themselves are not mutated.
+const ADD_DEPLOYMENT_ID_AT_RUNTIME: &str =
+    "const q = `?dpl=${process.env.NEXT_DEPLOYMENT_ID}`, d = new Map();\nfor (const v of \
+     Object.values(m.clientModules)) { let c = d.get(v.chunks); if (!c) d.set(v.chunks, c = \
+     v.chunks.map((x) => typeof x === 'string' ? x + q : [x[0] + q, x[1], x[2]])); v.chunks = c; \
+     }\n";
+
 impl ManifestNode {
     fn write_js(&self, out: &mut String, chunks: &EncodedChunkTables) -> Result<()> {
         if self.module_exports.len() == 1
@@ -192,6 +205,17 @@ pub struct ClientReferenceManifest {
     pub entry_name: RcStr,
     pub client_references: ResolvedVc<ClientReferenceGraphResult>,
     pub client_references_chunks: ResolvedVc<ClientReferencesChunks>,
+    /// The RSC chunks of the route's client reference proxy modules (see
+    /// `get_app_client_references_rsc_chunks`). When present, they are listed as the `chunks` of
+    /// every entry of `rscModuleMapping`, so that a server consumer of a Flight payload can load
+    /// any proxy module, even one that isn't in the RSC entry chunks.
+    pub client_references_rsc_chunks: Option<ResolvedVc<OutputAssetsWithReferenced>>,
+    /// In development, the page's HMR chunk list register chunk(s). They are appended to the
+    /// chunks of every client component (`clientModules[].chunks`), so when a client-side
+    /// navigation loads the page's client components, it also loads the chunk list and
+    /// subscribes to updates for them. A full page load gets them from `rootMainFilesTree` in the
+    /// build manifest instead.
+    pub hmr_chunk_list: Option<ResolvedVc<OutputAssets>>,
     pub client_chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
     pub ssr_chunking_context: Option<ResolvedVc<Box<dyn ChunkingContext>>>,
     pub async_module_info: ResolvedVc<AsyncModulesInfo>,
@@ -248,6 +272,8 @@ async fn build_manifest(
         entry_name,
         client_references,
         client_references_chunks,
+        client_references_rsc_chunks,
+        hmr_chunk_list,
         client_chunking_context,
         ssr_chunking_context,
         async_module_info,
@@ -357,6 +383,51 @@ async fn build_manifest(
 
         let mut client_reference_chunk_paths: FxHashSet<RcStr> = FxHashSet::default();
 
+        // Not added to `client_reference_chunk_paths`, as they are not chunks of any client
+        // reference module.
+        let hmr_chunk_list_urls = if let Some(hmr_chunk_list) = hmr_chunk_list {
+            hmr_chunk_list
+                .await?
+                .iter()
+                .map(async |chunk| {
+                    let chunk_path = chunk.path().await?;
+                    let Some(path) = client_relative_path.get_path_to(&chunk_path) else {
+                        return Ok(None);
+                    };
+                    if !path.ends_with(".js") {
+                        return Ok(None);
+                    }
+                    let mut url =
+                        String::with_capacity(prefix_path.len() + path.len() + suffix_path.len());
+                    write!(url, "{prefix_path}{}{suffix_path}", encode_uri_path(path))?;
+                    Ok(Some(RcStr::from(url)))
+                })
+                .try_flat_join()
+                .await?
+        } else {
+            Vec::new()
+        };
+
+        // The chunks a server consumer of Flight needs to load to require any client reference
+        // proxy module of the route. See `client_references_rsc_chunks`.
+        let rsc_chunk_paths = if let Some(rsc_chunks) = client_references_rsc_chunks {
+            let rsc_chunks_ref = rsc_chunks.await?;
+            let primary = rsc_chunks_ref.assets.await?;
+            references.extend(primary.iter().copied());
+            references.extend(rsc_chunks.referenced_assets().await?.iter().copied());
+            cached_chunk_paths(&mut ssr_chunk_path_cache, primary.iter().copied())
+                .await?
+                .filter_map(|(_, chunk_path)| {
+                    node_root_ref
+                        .get_path_to(&chunk_path)
+                        .filter(|path| path.ends_with(".js"))
+                        .map(RcStr::from)
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+
         for (client_reference_module, client_reference_module_ref) in client_references_ecmascript {
             let app_client_reference_ty =
                 ClientReferenceType::EcmascriptClientReference(client_reference_module);
@@ -398,7 +469,7 @@ async fn build_manifest(
                     client_reference_chunk_paths.insert(RcStr::from(path.as_str()));
                 }
 
-                let chunk_paths = js_chunks
+                let mut chunk_paths = js_chunks
                     .into_iter()
                     .map(async |(chunk, path)| {
                         // Size for the common case where nothing needs escaping, so this is the
@@ -417,8 +488,7 @@ async fn build_manifest(
                         Ok(if components.is_empty() {
                             ClientChunk::Path(url)
                         } else {
-                            let (component_paths, component_sizes) =
-                                components.into_iter().unzip();
+                            let (component_paths, component_sizes) = components.into_iter().unzip();
                             ClientChunk::Merged {
                                 url,
                                 component_paths,
@@ -428,6 +498,7 @@ async fn build_manifest(
                     })
                     .try_join()
                     .await?;
+                chunk_paths.extend(hmr_chunk_list_urls.iter().cloned().map(ClientChunk::Path));
 
                 let is_async = async_modules.contains(&ResolvedVc::upcast(client_module));
 
@@ -507,7 +578,7 @@ async fn build_manifest(
                     rcstr!("*"),
                     ManifestNodeEntry {
                         id: rsc_chunk_item_id.into(),
-                        chunks: chunk_tables.chunk_paths([]),
+                        chunks: chunk_tables.chunk_paths(rsc_chunk_paths.iter().cloned()),
                         r#async: rsc_is_async,
                     },
                 );
@@ -627,32 +698,24 @@ async fn build_manifest(
         let normalized_manifest_entry = entry_name.replace("%5F", "_");
         Ok(ClientReferenceManifestResult {
             content: AssetContent::file(
-                FileContent::Content(File::from(formatdoc! {
-                    r#"
+                FileContent::Content(
+                    File::from(formatdoc! {
+                        r#"
                         (() => {{
-                        {declarations}{MANIFEST_NODE_FACTORIES}(globalThis.__RSC_MANIFEST ??= {{}})[{entry_name}] = {manifest};
+                        {declarations}{MANIFEST_NODE_FACTORIES}const m = {manifest};
+                        {add_deployment_id}(globalThis.__RSC_MANIFEST ??= {{}})[{entry_name}] = m;
                         }})();
-                        {suffix}
                     "#,
-                    entry_name = StringifyJs(&normalized_manifest_entry),
-                    suffix = if add_deployment_id_at_runtime {
-                        formatdoc!{
-                            r#"
-                            for (const key in globalThis.__RSC_MANIFEST[{entry_name}].clientModules) {{
-                                const val = {{ ...globalThis.__RSC_MANIFEST[{entry_name}].clientModules[key] }}
-                                globalThis.__RSC_MANIFEST[{entry_name}].clientModules[key] = val
-                                val.chunks = val.chunks.map((c) =>
-                                    typeof c === 'string'
-                                        ? `${{c}}?dpl=${{process.env.NEXT_DEPLOYMENT_ID}}`
-                                        : [`${{c[0]}}?dpl=${{process.env.NEXT_DEPLOYMENT_ID}}`, c[1], c[2]])
-                            }}
-                            "#,
-                            entry_name = StringifyJs(&normalized_manifest_entry),
-                        }
-                    } else {
-                        "".to_string()
-                    }
-                }))
+                        entry_name = StringifyJs(&normalized_manifest_entry),
+                        add_deployment_id = if add_deployment_id_at_runtime {
+                            ADD_DEPLOYMENT_ID_AT_RUNTIME
+                        } else {
+                            ""
+                        },
+                    })
+                    // The dev server reads this file while it may be rewritten.
+                    .with_atomic_write(),
+                )
                 .cell(),
             )
             .to_resolved()

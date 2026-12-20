@@ -16,7 +16,6 @@ for (const variant of [
       nextConfig: {
         compress: variant.compress,
         cacheComponents: false,
-        experimental: { cachedNavigations: false },
       },
       ...(variant.custom
         ? {

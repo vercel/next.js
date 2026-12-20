@@ -1,7 +1,6 @@
 use std::io::Write;
 
 use anyhow::{Result, bail};
-use async_trait::async_trait;
 use bincode::{Decode, Encode};
 use smallvec::SmallVec;
 use turbo_rcstr::{RcStr, rcstr};
@@ -12,7 +11,7 @@ use turbo_tasks_fs::{FileSystemPath, rope::Rope};
 use turbopack_core::{
     chunk::{
         AsyncModuleInfo, ChunkItem, ChunkItemWithAsyncModuleInfo, ChunkType, ChunkingContext,
-        ChunkingContextExt, MinifyType, ModuleId, SourceMapSourceType,
+        ChunkingContextExt, ModuleId, SourceMapSourceType,
     },
     code_builder::{Code, CodeBuilder, PersistedCode},
     ident::AssetIdent,
@@ -33,6 +32,7 @@ use crate::{
         chunk_type::EcmascriptChunkType, minified_module_factory,
         placeable::EcmascriptChunkPlaceable,
     },
+    emit_options::ChunkItemMinifyOptions,
     references::async_module::{AsyncModuleOptions, OptionAsyncModuleOptions},
     runtime_functions::TURBOPACK_ASYNC_MODULE,
     utils::StringifyJs,
@@ -256,13 +256,13 @@ impl EcmascriptChunkItemWithAsyncInfo {
     }
 }
 
-#[async_trait]
 #[turbo_tasks::value_trait]
 pub trait EcmascriptChunkItem: ChunkItem + OutputAssetsReference {
     /// Fetches the content of the chunk item with async module info.
     /// When `estimated` is true, it's ok to provide an estimated content, since it's only used for
     /// compute the chunking. When `estimated` is true, this function should not invoke other
     /// chunking operations that would cause cycles.
+    #[turbo_tasks::plain_function]
     async fn content_with_async_module_info(
         &self,
         async_module_info: Option<Vc<AsyncModuleInfo>>,
@@ -280,9 +280,8 @@ pub(crate) enum ChunkItemFactoryContent {
 }
 
 /// The content of a chunk item as it goes into a chunk, so that chunk size estimation and code
-/// generation agree on what a chunk item is: minified per item when `minify` asks for it
-/// (see [`ChunkMinification::per_item`](crate::chunk::ChunkMinification)), the raw content
-/// otherwise.
+/// generation agree on what a chunk item is: minified on its own when `minify` carries the options
+/// for it, the raw content otherwise.
 ///
 /// Fails if the content failed to generate. Callers decide what that means: sizing counts the item
 /// as empty, code generation falls back to [`EcmascriptChunkItemExt::code`], which reports the
@@ -291,22 +290,20 @@ pub(crate) async fn chunk_item_factory_content(
     chunk_item: ResolvedVc<Box<dyn EcmascriptChunkItem>>,
     async_module_info: Option<Vc<AsyncModuleInfo>>,
     estimated: bool,
-    minify: MinifyType,
+    minify: Option<Vc<ChunkItemMinifyOptions>>,
     source_maps: bool,
 ) -> Result<ChunkItemFactoryContent> {
     let content = chunk_item
-        .into_trait_ref()
-        .await?
         .content_with_async_module_info(async_module_info, estimated)
         .await?;
     Ok(match minify {
-        MinifyType::Minify { mangle } => ChunkItemFactoryContent::Minified {
+        Some(options) => ChunkItemFactoryContent::Minified {
             // Reading the content here surfaces a generation error before minifying rather than
             // inside it.
             strict: content.await?.options.strict,
-            factory: minified_module_factory(content, source_maps, mangle.is_some()),
+            factory: minified_module_factory(content, source_maps, options),
         },
-        MinifyType::NoMinify => ChunkItemFactoryContent::Unminified(content),
+        None => ChunkItemFactoryContent::Unminified(content),
     })
 }
 
@@ -347,8 +344,6 @@ async fn module_factory_with_code_generation_issue(
         async_module_info: Option<Vc<AsyncModuleInfo>>,
     ) -> Result<ReadRef<EcmascriptChunkItemContent>> {
         chunk_item
-            .into_trait_ref()
-            .await?
             .content_with_async_module_info(async_module_info, false)
             .await?
             .await
@@ -435,6 +430,7 @@ impl ChunkItem for EcmascriptModuleChunkItem {
             .chunk_item_content_ident(*self.chunking_context, *self.module_graph)
     }
 
+    #[turbo_tasks::plain_function]
     fn ty(&self) -> Vc<Box<dyn ChunkType>> {
         Vc::upcast(Vc::<EcmascriptChunkType>::default())
     }
@@ -444,6 +440,7 @@ impl ChunkItem for EcmascriptModuleChunkItem {
         Vc::upcast(*self.module)
     }
 
+    #[turbo_tasks::plain_function]
     fn chunking_context(&self) -> Vc<Box<dyn ChunkingContext>> {
         *self.chunking_context
     }
@@ -458,9 +455,9 @@ impl OutputAssetsReference for EcmascriptModuleChunkItem {
     }
 }
 
-#[async_trait]
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkItem for EcmascriptModuleChunkItem {
+    #[turbo_tasks::plain_function]
     async fn content_with_async_module_info(
         &self,
         async_module_info: Option<Vc<AsyncModuleInfo>>,

@@ -217,11 +217,12 @@ export const enum ScrollBehavior {
 
 export type ScrollHandlerRef = {
   /**
-   * The scroll ref from the most recent navigation. Set to whatever was
-   * accumulated during tree construction (or null if nothing was
-   * accumulated). On the next navigation, if new scroll targets are
-   * created, the previous scrollRef is invalidated by setting
-   * `current = false`.
+   * The scroll ref from the active scroll-owning navigation (or null when
+   * none is active). Carried forward across no-op navigations that create no
+   * new scroll targets (such as refreshes or revalidating server actions) so
+   * any pending route or hash scroll remains intact. On a subsequent
+   * navigation that creates new scroll targets or changes the hash, the
+   * previous scrollRef is invalidated (`current = false`, `hashFragment = null`).
    */
   scrollRef: ScrollRef | null
   /**
@@ -233,11 +234,7 @@ export type ScrollHandlerRef = {
    */
   forceScroll: boolean
   /**
-   * The hash fragment that should be scrolled to.
-   */
-  hashFragment: string | null
-  /**
-   * If only the URLs hash fragment changed
+   * If only the URL's hash fragment changed.
    */
   onlyHashChange: boolean
 }

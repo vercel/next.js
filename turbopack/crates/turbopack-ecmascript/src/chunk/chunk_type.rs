@@ -2,13 +2,18 @@ use anyhow::{Result, bail};
 use turbo_tasks::{ResolvedVc, TryJoinIterExt, ValueDefault, ValueToString, Vc};
 use turbopack_core::chunk::{
     AsyncModuleInfo, Chunk, ChunkItem, ChunkItemBatchGroup, ChunkItemOrBatchWithAsyncModuleInfo,
-    ChunkType, ChunkingContext, MinifyType, round_chunk_item_size,
+    ChunkType, ChunkingContext, round_chunk_item_size,
 };
 
-use super::{ChunkMinification, EcmascriptChunk, EcmascriptChunkContent, EcmascriptChunkItem};
-use crate::chunk::{
-    batch::{EcmascriptChunkItemBatchGroup, EcmascriptChunkItemOrBatchWithAsyncInfo},
-    item::{ChunkItemFactoryContent, chunk_item_factory_content},
+use super::{
+    EcmascriptChunk, EcmascriptChunkContent, EcmascriptChunkItem, chunk_item_minify_options,
+};
+use crate::{
+    chunk::{
+        batch::{EcmascriptChunkItemBatchGroup, EcmascriptChunkItemOrBatchWithAsyncInfo},
+        item::{ChunkItemFactoryContent, chunk_item_factory_content},
+    },
+    emit_options::ChunkItemMinifyOptions,
 };
 
 #[turbo_tasks::value]
@@ -27,9 +32,9 @@ impl ChunkType for EcmascriptChunkType {
     async fn chunk(
         &self,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
-        chunk_items: Vec<ChunkItemOrBatchWithAsyncModuleInfo>,
-        batch_groups: Vec<ResolvedVc<ChunkItemBatchGroup>>,
-        component_chunks: Vec<ResolvedVc<Box<dyn Chunk>>>,
+        chunk_items: Box<[ChunkItemOrBatchWithAsyncModuleInfo]>,
+        batch_groups: Box<[ResolvedVc<ChunkItemBatchGroup>]>,
+        component_chunks: Box<[ResolvedVc<Box<dyn Chunk>>]>,
     ) -> Result<Vc<Box<dyn Chunk>>> {
         let content = EcmascriptChunkContent {
             chunk_items: chunk_items
@@ -38,8 +43,8 @@ impl ChunkType for EcmascriptChunkType {
                 .try_join()
                 .await?,
             batch_groups: batch_groups
-                .into_iter()
-                .map(|batch_group| {
+                .iter()
+                .map(|&batch_group| {
                     EcmascriptChunkItemBatchGroup::from_chunk_item_batch_group(*batch_group)
                         .to_resolved()
                 })
@@ -50,7 +55,7 @@ impl ChunkType for EcmascriptChunkType {
         Ok(Vc::upcast(EcmascriptChunk::new(
             chunking_context,
             content,
-            ResolvedVc::deref_vec(component_chunks),
+            component_chunks,
         )))
     }
 
@@ -66,17 +71,17 @@ impl ChunkType for EcmascriptChunkType {
         else {
             bail!("Chunk item is not an ecmascript chunk item but reporting chunk type ecmascript");
         };
-        let minify = ChunkMinification::for_chunking_context(chunking_context)
+        let minify = chunk_item_minify_options(chunking_context)
             .await?
-            .per_item();
+            .map(|options| *options);
         // Asked the same way as code generation does (see the chunk content implementations),
         // so both share one minification.
         let source_maps = match minify {
-            MinifyType::Minify { .. } => match chunking_context.emitted_source_map_type().await {
+            Some(_) => match chunking_context.emitted_source_map_type().await {
                 Ok(ty) => ty.is_some(),
                 Err(_) => return Ok(Vc::cell(0)),
             },
-            MinifyType::NoMinify => false,
+            None => false,
         };
         Ok(Vc::cell(
             rounded_chunk_item_size(
@@ -96,7 +101,7 @@ impl ChunkType for EcmascriptChunkType {
 pub(crate) async fn rounded_chunk_item_size(
     chunk_item: ResolvedVc<Box<dyn EcmascriptChunkItem>>,
     async_module_info: Option<Vc<AsyncModuleInfo>>,
-    minify: MinifyType,
+    minify: Option<Vc<ChunkItemMinifyOptions>>,
     source_maps: bool,
 ) -> usize {
     estimated_chunk_item_size(chunk_item, async_module_info, minify, source_maps)
@@ -105,12 +110,13 @@ pub(crate) async fn rounded_chunk_item_size(
 }
 
 /// The size of a chunk item as it goes into a chunk (see [`chunk_item_factory_content`]), before
-/// rounding: its minified factory when chunk items are minified one by one, its raw code
-/// otherwise. Fails if the content failed to generate.
+/// rounding: its minified factory when minification is on, its raw code otherwise. `minify` is
+/// `Some` only when minification is on, see [`chunk_item_minify_options`]. Fails if the content
+/// failed to generate.
 pub(crate) async fn estimated_chunk_item_size(
     chunk_item: ResolvedVc<Box<dyn EcmascriptChunkItem>>,
     async_module_info: Option<Vc<AsyncModuleInfo>>,
-    minify: MinifyType,
+    minify: Option<Vc<ChunkItemMinifyOptions>>,
     source_maps: bool,
 ) -> Result<usize> {
     Ok(

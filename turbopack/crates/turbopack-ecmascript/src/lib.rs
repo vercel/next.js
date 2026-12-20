@@ -18,6 +18,7 @@ pub mod code_gen;
 mod collect_module;
 mod directive;
 pub mod embed_js;
+pub mod emit_options;
 mod errors;
 pub mod hmr;
 pub mod json_source_transform;
@@ -46,10 +47,10 @@ pub mod webpack;
 pub mod worker_chunk;
 
 use std::{
-    borrow::Cow,
     collections::hash_map::Entry,
     fmt::{Debug, Display, Formatter},
     mem::take,
+    ops::Deref,
     sync::{Arc, Mutex},
 };
 
@@ -66,13 +67,14 @@ use swc_core::{
         BytePos, DUMMY_SP, FileName, GLOBALS, Globals, Loc, Mark, SourceFile, SourceMap,
         SourceMapper, Span, SpanSnippetError, Spanned, SyntaxContext,
         comments::{Comment, CommentKind, Comments},
-        source_map::{FileLinesResult, Files, SourceMapLookupError},
+        source_map::{FileLinesResult, Files, PURE_SP, SourceMapLookupError},
         util::take::Take,
     },
     ecma::{
         ast::{
-            self, CallExpr, Callee, Decl, EmptyStmt, Expr, ExprStmt, Id, Ident, ModuleItem,
-            Program, Script, SourceMapperExt, Stmt,
+            self, CallExpr, Callee, ComputedPropName, Decl, EmptyStmt, Expr, ExprStmt, Id, Ident,
+            KeyValuePatProp, Lit, MemberExpr, MemberProp, ModuleItem, ObjectPat, ObjectPatProp,
+            Pat, Program, PropName, Script, SourceMapperExt, Stmt, Str, VarDeclarator,
         },
         codegen::{Emitter, text_writer::JsWriter},
         utils::StmtLikeInjector,
@@ -92,13 +94,15 @@ use turbopack_core::{
     chunk::{
         AsyncModuleInfo, ChunkItem, ChunkableModule, ChunkingContext, EvaluatableAsset,
         MergeableModule, MergeableModuleExposure, MergeableModules, MergeableModulesExposed,
-        MinifyType, ModuleChunkItemIdExt, ModuleId,
+        ModuleChunkItemIdExt, ModuleId,
     },
     compile_time_info::CompileTimeInfo,
     context::AssetContext,
+    emitted_output::source_output_assets,
     ident::AssetIdent,
-    module::{Module, ModuleSideEffects},
+    module::{ExportBindings, Module, ModuleSideEffects},
     module_graph::ModuleGraph,
+    output::OutputAssetsWithReferenced,
     reference::ModuleReferences,
     reference_type::InnerAssets,
     resolve::{FindContextFileResult, find_context_file, origin::ResolveOrigin, package_json},
@@ -120,15 +124,23 @@ use crate::{
         ecmascript_chunk_item,
         placeable::{SideEffectsDeclaration, get_side_effect_free_declaration},
     },
-    code_gen::{CodeGeneration, CodeGenerationHoistedStmt, CodeGens, ModifiableAst},
+    code_gen::{
+        CodeGeneration, CodeGenerationHoistedStmt, CodeGens, HoistedStmtKey, ModifiableAst,
+    },
     directive::parse_module_turbopack_directives,
+    emit_options::EcmascriptEmitOptions,
     merged_module::MergedEcmascriptModule,
     parse::{IdentCollector, ParseResult, generate_js_source_map, parse},
     path_visitor::{ApplyVisitors, Visitors},
     references::{
         analyze_ecmascript_module,
         async_module::OptionAsyncModule,
-        esm::{UrlRewriteBehavior, base::EsmAssetReferences, export},
+        esm::{
+            UrlRewriteBehavior,
+            base::{EsmAssetReference, EsmAssetReferences},
+            export,
+            export::esm_export_bindings,
+        },
         exports::compute_ecmascript_module_exports,
     },
     side_effect_optimization::reference::EcmascriptModulePartReference,
@@ -445,10 +457,10 @@ pub trait EcmascriptParsable {
 pub struct EnvVarInfo {
     /// List of environment variables accessed at runtime (not inlined) in the module.
     pub runtime: OrderedAutoMap<RcStr, EnvVarAccessMode>,
-    // TODO add this back once we can do it without regressing performance
-    // Whether the module potentially references all environment variables (because of a
-    // non-statically analyzeable `process.env`).
-    // pub runtime_all: Option<IssueSource>,
+    /// Set if the module potentially references all environment variables (because of a
+    /// non-statically analyzable `process.env` access, e.g. `process.env[key]` or passing
+    /// `process.env` to a function).
+    pub runtime_all: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
@@ -637,7 +649,7 @@ impl EcmascriptAnalyzable for EcmascriptModuleAsset {
 
     #[turbo_tasks::function]
     async fn env_var_info(self: Vc<Self>) -> Result<Vc<EnvVarInfo>> {
-        Ok(*self.analyze().await?.env_var_info)
+        Ok(self.analyze().await?.env_var_info())
     }
 
     /// Generates module contents without an analysis pass. This is useful for
@@ -679,7 +691,7 @@ impl EcmascriptAnalyzable for EcmascriptModuleAsset {
             specified_module_type: module_type_result.module_type,
             chunking_context,
             references: analyze.references().to_resolved().await?,
-            esm_references: analyze_ref.esm_references,
+            esm_references: Some(analyze_ref.esm_references),
             part_references: vec![],
             code_generation: analyze_ref.code_generation,
             async_module: analyze_ref.async_module,
@@ -924,6 +936,12 @@ impl Module for EcmascriptModuleAsset {
         }
     }
 
+    /// See `esm_export_bindings`.
+    #[turbo_tasks::function]
+    async fn export_bindings(self: Vc<Self>) -> Result<Vc<ExportBindings>> {
+        Ok(esm_export_bindings(self.get_exports()).await?.cell())
+    }
+
     #[turbo_tasks::function]
     async fn side_effects(self: Vc<Self>) -> Result<Vc<ModuleSideEffects>> {
         let this = self.await?;
@@ -997,6 +1015,15 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleAsset {
         .instrument(span)
         .await
     }
+
+    #[turbo_tasks::function]
+    fn chunk_item_output_assets(
+        &self,
+        _chunking_context: Vc<Box<dyn ChunkingContext>>,
+        _module_graph: Vc<ModuleGraph>,
+    ) -> Vc<OutputAssetsWithReferenced> {
+        source_output_assets(*self.source)
+    }
 }
 
 #[turbo_tasks::value_impl]
@@ -1065,7 +1092,8 @@ pub struct EcmascriptModuleContentOptions {
     chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
     references: ResolvedVc<ModuleReferences>,
     part_references: Vec<ResolvedVc<EcmascriptModulePartReference>>,
-    esm_references: ResolvedVc<EsmAssetReferences>,
+    /// `None` when the module has no ESM references.
+    esm_references: Option<ResolvedVc<EsmAssetReferences>>,
     code_generation: ResolvedVc<CodeGens>,
     async_module: ResolvedVc<OptionAsyncModule>,
     source_map_generation_options: SourceMapGenerationOptions,
@@ -1131,7 +1159,13 @@ impl EcmascriptModuleContentOptions {
 
         async {
             let async_module_ref = async_module.await?;
-            let esm_references_ref = esm_references.await?;
+            let esm_references_ref = match esm_references {
+                Some(esm_references) => Some(esm_references.await?),
+                None => None,
+            };
+            let esm_references: &[ResolvedVc<EsmAssetReference>] = esm_references_ref
+                .as_deref()
+                .map_or(&[], |references| references);
             // The export registration is computed first: when it can spell the whole module's
             // exports as one compact call, it also performs those imports, and reports which
             // references it subsumed so they don't emit them a second time.
@@ -1146,7 +1180,7 @@ impl EcmascriptModuleContentOptions {
                             export_registration_mode
                                 .unwrap_or_else(|| eval_context.imports.export_registration_mode()),
                             export_registration_mode
-                                .map(|_| (part_references.as_ref(), esm_references_ref.as_ref())),
+                                .map(|_| (part_references.as_ref(), esm_references)),
                             async_module_info.is_some(),
                         )
                         .await?;
@@ -1184,7 +1218,7 @@ impl EcmascriptModuleContentOptions {
                 .try_join()
                 .await?;
 
-            let esm_code_gens = esm_references_ref
+            let esm_code_gens = esm_references
                 .iter()
                 .map(|r| {
                     r.code_generation(
@@ -1243,7 +1277,7 @@ impl EcmascriptModuleContent {
             ..
         } = &*input;
 
-        let minify = chunking_context.minify_type().await?;
+        let ecma_emit = EcmascriptEmitOptions::get_or_default(**chunking_context).await?;
 
         let content = process_parse_result(
             *parsed,
@@ -1251,7 +1285,7 @@ impl EcmascriptModuleContent {
             *specified_module_type,
             *source_map_generation_options,
             *original_source_map,
-            *minify,
+            &ecma_emit,
             Some(&*input),
             None,
         )
@@ -1273,7 +1307,7 @@ impl EcmascriptModuleContent {
             specified_module_type,
             source_map_generation_options,
             None,
-            MinifyType::NoMinify,
+            EcmascriptEmitOptions::default_ref(),
             None,
             None,
         )
@@ -1317,12 +1351,17 @@ impl EcmascriptModuleContent {
 
             let globals_merged = Globals::default();
 
+            // Use the options from an arbitrary module, since they should all be the same with
+            // regards to emit_options and chunking_context.
+            let options = module_options.last().unwrap().await?;
+            let ecma_emit =
+                EcmascriptEmitOptions::get_or_default(*options.chunking_context).await?;
+
             let contents = module_options
                 .iter()
                 .map(async |options| {
                     let options = options.await?;
                     let EcmascriptModuleContentOptions {
-                        chunking_context,
                         parsed,
                         module,
                         specified_module_type,
@@ -1337,7 +1376,7 @@ impl EcmascriptModuleContent {
                         *specified_module_type,
                         *source_map_generation_options,
                         *original_source_map,
-                        *chunking_context.minify_type().await?,
+                        &ecma_emit,
                         Some(&*options),
                         Some(ScopeHoistingOptions {
                             module: *module,
@@ -1367,10 +1406,6 @@ impl EcmascriptModuleContent {
             let (merged_ast, comments, source_maps, original_source_maps, lookup_table) =
                 merge_modules(contents, &entry_points, &globals_merged).await?;
 
-            // Use the options from an arbitrary module, since they should all be the same with
-            // regards to minify_type and chunking_context.
-            let options = module_options.last().unwrap().await?;
-
             let modules_header_width = modules.len().next_power_of_two().trailing_zeros();
             let content = CodeGenResult {
                 program: merged_ast,
@@ -1390,7 +1425,7 @@ impl EcmascriptModuleContent {
                 original_source_map: CodeGenResultOriginalSourceMap::ScopeHoisting(
                     original_source_maps,
                 ),
-                minify: *options.chunking_context.minify_type().await?,
+                indent: ecma_emit.indent,
                 scope_hoisting_syntax_contexts: None,
             };
 
@@ -1477,7 +1512,7 @@ async fn merge_modules(
     Program,
     Vec<CodeGenResultComments>,
     Vec<CodeGenResultSourceMap>,
-    SmallVec<[ResolvedVc<Box<dyn GenerateSourceMap>>; 1]>,
+    SmallVec<[OriginalSourceMap; 1]>,
     Arc<Mutex<Vec<ModulePosition>>>,
 )> {
     struct SetSyntaxContextVisitor<'a> {
@@ -1847,12 +1882,12 @@ async fn merge_modules(
 
     let original_source_maps = contents
         .iter_mut()
-        .flat_map(|(_, content)| match content.original_source_map {
+        .flat_map(|(_, content)| match &content.original_source_map {
             CodeGenResultOriginalSourceMap::ScopeHoisting(_) => unreachable!(
                 "Didn't expect nested CodeGenResultOriginalSourceMap::ScopeHoisting: {:?}",
                 content.original_source_map
             ),
-            CodeGenResultOriginalSourceMap::Single(map) => map,
+            CodeGenResultOriginalSourceMap::Single(map) => map.clone(),
         })
         .collect();
 
@@ -1964,7 +1999,8 @@ struct CodeGenResult {
     is_esm: bool,
     strict: bool,
     original_source_map: CodeGenResultOriginalSourceMap,
-    minify: MinifyType,
+    /// Whether to indent JS output.
+    indent: bool,
     #[allow(clippy::type_complexity)]
     /// (Map<Module, corresponding context for imports>, `eval_context.imports.exports_ids`)
     scope_hoisting_syntax_contexts: Option<(
@@ -1984,32 +2020,16 @@ async fn process_parse_result(
     specified_module_type: SpecifiedModuleType,
     source_map_generation_options: SourceMapGenerationOptions,
     original_source_map: Option<ResolvedVc<Box<dyn GenerateSourceMap>>>,
-    minify: MinifyType,
+    emit_options: &EcmascriptEmitOptions,
     options: Option<&EcmascriptModuleContentOptions>,
     scope_hoisting_options: Option<ScopeHoistingOptions<'_>>,
 ) -> Result<CodeGenResult> {
     with_consumed_parse_result(
         parsed,
         async |mut program, source_map, globals, eval_context, comments| -> Result<CodeGenResult> {
-            let (top_level_mark, is_esm, strict) = eval_context
-                .as_ref()
-                .map_either(
-                    |e| {
-                        (
-                            e.top_level_mark,
-                            e.is_esm(specified_module_type),
-                            e.imports.strict,
-                        )
-                    },
-                    |e| {
-                        (
-                            e.top_level_mark,
-                            e.is_esm(specified_module_type),
-                            e.imports.strict,
-                        )
-                    },
-                )
-                .into_inner();
+            let top_level_mark = eval_context.top_level_mark;
+            let is_esm = eval_context.is_esm(specified_module_type);
+            let strict = eval_context.imports.strict;
 
             let (mut code_gens, ast_paths, retain_syntax_context, prepend_ident_comment) =
                 if let Some(scope_hoisting_options) = scope_hoisting_options {
@@ -2023,30 +2043,17 @@ async fn process_parse_result(
                         is_import_mark,
                         globals,
                     };
-                    let (code_gens, ast_paths) = options
-                        .unwrap()
-                        .merged_code_gens(
-                            ctx,
-                            match &eval_context {
-                                Either::Left(e) => e,
-                                Either::Right(e) => e,
-                            },
-                        )
-                        .await?;
+                    let (code_gens, ast_paths) =
+                        options.unwrap().merged_code_gens(ctx, eval_context).await?;
 
-                    let export_contexts = eval_context
-                        .map_either(
-                            |e| Cow::Owned(e.imports.exports_ids),
-                            |e| Cow::Borrowed(&e.imports.exports_ids),
-                        )
-                        .into_inner();
+                    let export_contexts = &eval_context.imports.exports_ids;
                     let preserved_exports =
                         match &*scope_hoisting_options.module.get_exports().await? {
                             EcmascriptExports::EsmExports(exports) => exports
                                 .await?
                                 .exports
                                 .iter()
-                                .filter(|(_, e)| matches!(e, export::EsmExport::LocalBinding(_, _)))
+                                .filter(|(_, e)| matches!(e, export::EsmExport::LocalBinding(_)))
                                 .map(|(name, e)| {
                                     if let Some(((sym, ctxt), _)) = export_contexts.get(name) {
                                         Ok((sym.clone(), *ctxt))
@@ -2058,7 +2065,7 @@ async fn process_parse_result(
                             _ => Default::default(),
                         };
 
-                    let prepend_ident_comment = if matches!(minify, MinifyType::NoMinify) {
+                    let prepend_ident_comment = if emit_options.merged_module_comments {
                         Some(Comment {
                             kind: CommentKind::Line,
                             span: DUMMY_SP,
@@ -2075,19 +2082,12 @@ async fn process_parse_result(
                             is_import_mark,
                             module_syntax_contexts_cache,
                             preserved_exports,
-                            export_contexts,
                         )),
                         prepend_ident_comment,
                     )
                 } else if let Some(options) = options {
                     let (code_gens, ast_paths) = options
-                        .merged_code_gens(
-                            ScopeHoistingContext::None,
-                            match &eval_context {
-                                Either::Left(e) => e,
-                                Either::Right(e) => e,
-                            },
-                        )
+                        .merged_code_gens(ScopeHoistingContext::None, eval_context)
                         .await?;
                     (code_gens, Some(ast_paths), None, None)
                 } else {
@@ -2096,11 +2096,25 @@ async fn process_parse_result(
 
             let extra_comments = MutableComments::new();
 
+            // Declarations reading one namespace are combined below, and a destructuring is only
+            // worth it once several bindings share one. That is knowable here and not earlier.
+            let supports_destructuring = match options {
+                Some(options) => {
+                    *options
+                        .chunking_context
+                        .environment()
+                        .runtime_versions()
+                        .supports_destructuring()
+                        .await?
+                }
+                None => false,
+            };
             let early_hoisted_count = process_content_with_code_gens(
                 &mut program,
                 globals,
                 ast_paths.as_deref().map(|p| &p.ast_paths),
                 &mut code_gens,
+                supports_destructuring,
             );
 
             // The visitors in `code_gens` may still hold clones of these comments; `take_all`
@@ -2157,7 +2171,7 @@ async fn process_parse_result(
                     }
                 }
 
-                if let Some((is_import_mark, _, preserved_exports, _)) = &retain_syntax_context {
+                if let Some((is_import_mark, _, preserved_exports)) = &retain_syntax_context {
                     program.visit_mut_with(&mut hygiene_rename_only(
                         Some(top_level_mark),
                         *is_import_mark,
@@ -2178,10 +2192,7 @@ async fn process_parse_result(
                 // when the code is printed (and re-parsed by the minifier), so the whole call
                 // would be removed as side-effect free.
                 {
-                    let parsed_comments: &ImmutableComments = match &comments {
-                        Either::Left(c) => c,
-                        Either::Right(c) => c,
-                    };
+                    let parsed_comments: &ImmutableComments = &comments;
                     let stores: [&dyn Comments; 2] = [parsed_comments, &extra_comments];
                     let fixer_comments = ReadOnlyComments::new(&stores);
                     program.visit_mut_with(&mut swc_core::ecma::transforms::base::fixer::fixer(
@@ -2210,11 +2221,22 @@ async fn process_parse_result(
                 },
                 is_esm,
                 strict,
-                original_source_map: CodeGenResultOriginalSourceMap::Single(original_source_map),
-                minify,
+                original_source_map: CodeGenResultOriginalSourceMap::Single(
+                    original_source_map
+                        .map(|map| {
+                            let file_name = source_map
+                                .files()
+                                .first()
+                                .context("Parsed source map has no source file")?
+                                .name
+                                .clone();
+                            anyhow::Ok((file_name, map))
+                        })
+                        .transpose()?,
+                ),
+                indent: emit_options.indent,
                 scope_hoisting_syntax_contexts: retain_syntax_context
-                    // TODO ideally don't clone here
-                    .map(|(_, ctxts, _, export_contexts)| (ctxts, export_contexts.into_owned())),
+                    .map(|(_, ctxts, _)| (ctxts, eval_context.take_exports_ids())),
             })
         },
         async |parse_result| -> Result<CodeGenResult> {
@@ -2251,7 +2273,7 @@ async fn process_parse_result(
                         is_esm: false,
                         strict: false,
                         original_source_map: CodeGenResultOriginalSourceMap::Single(None),
-                        minify: MinifyType::NoMinify,
+                        indent: true,
                         scope_hoisting_syntax_contexts: None,
                     }
                 }
@@ -2281,7 +2303,7 @@ async fn process_parse_result(
                         is_esm: false,
                         strict: false,
                         original_source_map: CodeGenResultOriginalSourceMap::Single(None),
-                        minify: MinifyType::NoMinify,
+                        indent: true,
                         scope_hoisting_syntax_contexts: None,
                     }
                 }
@@ -2295,6 +2317,41 @@ async fn process_parse_result(
     .await
 }
 
+/// The [`EvalContext`] handed to the success closure of [`with_consumed_parse_result`].
+///
+/// The closure receives this by reference rather than receiving an owned `EvalContext`, so that its
+/// future doesn't have to hold a whole `EvalContext` across every await point. It still allows
+/// moving data out when the parse result was uniquely owned.
+enum ParsedEvalContext<'a> {
+    /// The parse result was uniquely owned, so its data can be moved out.
+    Owned(&'a mut EvalContext),
+    /// The parse result is shared with other readers, so its data must be cloned.
+    Shared(&'a EvalContext),
+}
+
+impl ParsedEvalContext<'_> {
+    /// Returns `imports.exports_ids`, moving it out if owned and cloning it otherwise.
+    ///
+    /// When owned, `imports.exports_ids` is left empty afterwards.
+    fn take_exports_ids(&mut self) -> FxHashMap<RcStr, (Id, Span)> {
+        match self {
+            Self::Owned(eval_context) => take(&mut eval_context.imports.exports_ids),
+            Self::Shared(eval_context) => eval_context.imports.exports_ids.clone(),
+        }
+    }
+}
+
+impl Deref for ParsedEvalContext<'_> {
+    type Target = EvalContext;
+
+    fn deref(&self) -> &EvalContext {
+        match self {
+            Self::Owned(eval_context) => eval_context,
+            Self::Shared(eval_context) => eval_context,
+        }
+    }
+}
+
 /// Try to avoid cloning the AST and Globals by unwrapping the ReadRef (and cloning otherwise).
 async fn with_consumed_parse_result<T>(
     parsed: Option<ResolvedVc<ParseResult>>,
@@ -2302,14 +2359,14 @@ async fn with_consumed_parse_result<T>(
         Program,
         &Arc<SourceMap>,
         &Arc<Globals>,
-        Either<EvalContext, &'_ EvalContext>,
-        Either<ImmutableComments, Arc<ImmutableComments>>,
+        &mut ParsedEvalContext<'_>,
+        Arc<ImmutableComments>,
     ) -> Result<T>,
     error: impl AsyncFnOnce(&ParseResult) -> Result<T>,
 ) -> Result<T> {
     let Some(parsed) = parsed else {
         let globals = Globals::new();
-        let eval_context = GLOBALS.set(&globals, || EvalContext {
+        let mut eval_context = GLOBALS.set(&globals, || EvalContext {
             unresolved_mark: Mark::new(),
             top_level_mark: Mark::new(),
             imports: Default::default(),
@@ -2319,8 +2376,8 @@ async fn with_consumed_parse_result<T>(
             Program::Module(swc_core::ecma::ast::Module::dummy()),
             &Default::default(),
             &Default::default(),
-            Either::Left(eval_context),
-            Either::Left(Default::default()),
+            &mut ParsedEvalContext::Owned(&mut eval_context),
+            Arc::new(Default::default()),
         )
         .await;
     };
@@ -2329,7 +2386,7 @@ async fn with_consumed_parse_result<T>(
     match &*parsed {
         ParseResult::Ok { .. } => {
             let mut parsed = ReadRef::try_unwrap(parsed);
-            let (program, source_map, globals, eval_context, comments) = match &mut parsed {
+            let (program, source_map, globals, mut eval_context, comments) = match &mut parsed {
                 Ok(ParseResult::Ok {
                     program,
                     source_map,
@@ -2341,19 +2398,8 @@ async fn with_consumed_parse_result<T>(
                     program.take(),
                     &*source_map,
                     &*globals,
-                    Either::Left(std::mem::replace(
-                        eval_context,
-                        EvalContext {
-                            unresolved_mark: eval_context.unresolved_mark,
-                            top_level_mark: eval_context.top_level_mark,
-                            imports: Default::default(),
-                            force_free_values: Default::default(),
-                        },
-                    )),
-                    match Arc::try_unwrap(take(comments)) {
-                        Ok(comments) => Either::Left(comments),
-                        Err(comments) => Either::Right(comments),
-                    },
+                    ParsedEvalContext::Owned(eval_context),
+                    take(comments),
                 ),
                 Err(parsed) => {
                     let ParseResult::Ok {
@@ -2371,14 +2417,14 @@ async fn with_consumed_parse_result<T>(
                         program.clone(),
                         source_map,
                         globals,
-                        Either::Right(eval_context),
-                        Either::Right(comments.clone()),
+                        ParsedEvalContext::Shared(eval_context),
+                        comments.clone(),
                     )
                 }
                 _ => unreachable!(),
             };
 
-            success(program, source_map, globals, eval_context, comments).await
+            success(program, source_map, globals, &mut eval_context, comments).await
         }
         _ => error(&parsed).await,
     }
@@ -2396,7 +2442,7 @@ async fn emit_content(
         is_esm,
         strict,
         original_source_map,
-        minify,
+        indent,
         scope_hoisting_syntax_contexts: _,
     } = content;
 
@@ -2428,7 +2474,7 @@ async fn emit_content(
             &mut bytes,
             generate_source_map.then_some(&mut mappings),
         );
-        if matches!(minify, MinifyType::Minify { .. }) {
+        if !indent {
             wr.set_indent_str("");
         }
 
@@ -2449,7 +2495,12 @@ async fn emit_content(
     let original_source_maps = if generate_source_map && source_map_generation_options.full {
         original_source_map
             .iter()
-            .map(|map| map.generate_source_map(SourceMapType::Full))
+            .map(async |(file_name, map)| {
+                anyhow::Ok((
+                    file_name,
+                    map.generate_source_map(SourceMapType::Full).await?,
+                ))
+            })
             .try_join()
             .await?
     } else {
@@ -2457,8 +2508,10 @@ async fn emit_content(
     };
     let original_source_maps = original_source_maps
         .iter()
-        .filter_map(|map| map.as_content())
-        .map(|map| map.content())
+        .filter_map(|(file_name, map)| {
+            map.as_content()
+                .map(|map| (Some(*file_name), map.content()))
+        })
         .collect::<Vec<_>>();
 
     let shallow_source_map = if generate_source_map && source_map_generation_options.shallow {
@@ -2516,6 +2569,131 @@ async fn emit_content(
     .cell())
 }
 
+/// Takes the variable declaration out of a [`HoistedStmtKey::MergedValueBindings`] statement,
+/// keeping only the declarators that bind something no earlier one did.
+///
+/// `bound` holds every binding declared so far, across all namespaces. A value binding's name is
+/// unique to its value, so a binding declared again, whether through the same namespace or through
+/// a re-export's, holds the same value and only the first declaration is kept.
+///
+/// Panics unless the statement is a variable declaration, which is the only shape that key is
+/// produced with.
+fn take_unbound_var_decls(stmt: Stmt, bound: &mut FxHashSet<Id>) -> Box<ast::VarDecl> {
+    let Stmt::Decl(Decl::Var(mut decl)) = stmt else {
+        panic!("mergeable hoisted statements must be variable declarations");
+    };
+    decl.decls
+        .retain(|declarator| var_decl_binding(declarator).is_none_or(|id| bound.insert(id)));
+    decl
+}
+
+/// The identifier a `<binding> = …` declarator binds.
+fn var_decl_binding(decl: &VarDeclarator) -> Option<Id> {
+    match &decl.name {
+        Pat::Ident(binding) => Some(binding.to_id()),
+        _ => None,
+    }
+}
+
+/// Rewrites runs of declarators that read properties of one object into a destructuring of it.
+///
+/// `var a = ns.a, b = ns.b` becomes `var {"a": a, "b": b} = ns`, which is smaller. A lone binding
+/// is left alone: a minifier that renames the local would have to write the key back out, making
+/// `var {a: x} = ns` longer than `var x = ns.a`.
+fn destructure_shared_namespaces(decls: &mut Vec<VarDeclarator>) {
+    let mut grouped: FxIndexMap<Id, Vec<(Str, Ident)>> = FxIndexMap::default();
+    let mut rest = Vec::new();
+
+    for decl in decls.drain(..) {
+        match as_namespace_read(&decl) {
+            Some((namespace, key, binding)) => {
+                grouped.entry(namespace).or_default().push((key, binding));
+            }
+            None => rest.push(decl),
+        }
+    }
+
+    for (namespace, members) in grouped {
+        let namespace = Ident::new(namespace.0, DUMMY_SP, namespace.1);
+        if members.len() < 2 {
+            // Rebuild the original single declarator, pure annotation included.
+            for (key, binding) in members {
+                rest.push(namespace_read_decl(&namespace, key, binding));
+            }
+            continue;
+        }
+        rest.push(VarDeclarator {
+            span: DUMMY_SP,
+            name: Pat::Object(ObjectPat {
+                // `PURE_SP` emits a `/*#__PURE__*/` annotation, asking that the declaration be
+                // dropped when the bindings are unused. On a pattern it also asserts that the
+                // initializer is not nullish, which holds: it is a module namespace object.
+                //
+                // The annotation is only specified for calls today. Extending it to other
+                // expressions is still being discussed in
+                // https://github.com/javascript-compiler-hints/compiler-notations-spec/issues/16, so until
+                // minifiers adopt that it is inert rather than wrong.
+                span: PURE_SP,
+                optional: false,
+                type_ann: None,
+                props: members
+                    .into_iter()
+                    .map(|(key, binding)| {
+                        ObjectPatProp::KeyValue(KeyValuePatProp {
+                            key: PropName::Str(key),
+                            value: Box::new(Pat::Ident(binding.into())),
+                        })
+                    })
+                    .collect(),
+            }),
+            init: Some(Box::new(Expr::Ident(namespace))),
+            definite: false,
+        });
+    }
+
+    *decls = rest;
+}
+
+/// Matches `<binding> = <namespace>["<key>"]`, the shape value binding declarations are built in.
+fn as_namespace_read(decl: &VarDeclarator) -> Option<(Id, Str, Ident)> {
+    let Pat::Ident(binding) = &decl.name else {
+        return None;
+    };
+    let Some(Expr::Member(member)) = decl.init.as_deref() else {
+        return None;
+    };
+    let Expr::Ident(namespace) = &*member.obj else {
+        return None;
+    };
+    let MemberProp::Computed(prop) = &member.prop else {
+        return None;
+    };
+    let Expr::Lit(Lit::Str(key)) = &*prop.expr else {
+        return None;
+    };
+    Some((namespace.to_id(), key.clone(), binding.id.clone()))
+}
+
+fn namespace_read_decl(namespace: &Ident, key: Str, binding: Ident) -> VarDeclarator {
+    VarDeclarator {
+        span: DUMMY_SP,
+        name: Pat::Ident(binding.into()),
+        init: Some(Box::new(Expr::Member(MemberExpr {
+            // `PURE_SP` emits a `/*#__PURE__*/` annotation, asking that the declaration be dropped
+            // when the binding is unused. It is only specified for calls today, see
+            // https://github.com/javascript-compiler-hints/compiler-notations-spec/issues/16, so until
+            // minifiers adopt that it is inert rather than wrong.
+            span: PURE_SP,
+            obj: Box::new(Expr::Ident(namespace.clone())),
+            prop: MemberProp::Computed(ComputedPropName {
+                span: DUMMY_SP,
+                expr: Box::new(Expr::Lit(Lit::Str(key))),
+            }),
+        }))),
+        definite: false,
+    }
+}
+
 /// Applies the code generations, returning the number of early hoisted statements it prepended.
 #[instrument(level = Level::TRACE, skip_all, name = "apply code generation")]
 fn process_content_with_code_gens(
@@ -2523,24 +2701,55 @@ fn process_content_with_code_gens(
     globals: &Globals,
     trie: Option<&AstPathTrie>,
     code_gens: &mut Vec<CodeGeneration>,
+    supports_destructuring: bool,
 ) -> usize {
     let mut visitors = Vec::new();
     let mut root_visitors = Vec::new();
     let mut early_hoisted_stmts = FxIndexMap::default();
     let mut hoisted_stmts = FxIndexMap::default();
+    // Every binding the mergeable statements declare so far, to drop duplicates as they arrive.
+    let mut value_bindings = FxHashSet::default();
+    // How many bindings each mergeable statement declares.
+    let mut value_binding_counts: FxIndexMap<HoistedStmtKey, usize> = FxIndexMap::default();
     let mut early_late_stmts = FxIndexMap::default();
     let mut late_stmts = FxIndexMap::default();
     for code_gen in code_gens {
         for CodeGenerationHoistedStmt { key, stmt } in code_gen.hoisted_stmts.drain(..) {
-            hoisted_stmts.entry(key).or_insert(stmt);
+            if !key.is_mergeable() {
+                // A duplicate is the same statement again, so the first one wins.
+                hoisted_stmts.entry(key).or_insert(stmt);
+                continue;
+            }
+            let incoming = take_unbound_var_decls(stmt, &mut value_bindings);
+            if incoming.decls.is_empty() {
+                continue;
+            }
+            *value_binding_counts.entry(key.clone()).or_default() += incoming.decls.len();
+            match hoisted_stmts.entry(key) {
+                indexmap::map::Entry::Vacant(entry) => {
+                    entry.insert(Stmt::Decl(Decl::Var(incoming)));
+                }
+                indexmap::map::Entry::Occupied(mut entry) => {
+                    let Stmt::Decl(Decl::Var(existing)) = entry.get_mut() else {
+                        unreachable!(
+                            "only variable declarations are inserted under a mergeable key"
+                        );
+                    };
+                    assert_eq!(
+                        existing.kind, incoming.kind,
+                        "mergeable hoisted declarations must all be of the same kind"
+                    );
+                    existing.decls.extend(incoming.decls);
+                }
+            }
         }
-        for CodeGenerationHoistedStmt { key, stmt } in code_gen.early_hoisted_stmts.drain(..) {
+        for CodeGenerationHoistedStmt { key, stmt, .. } in code_gen.early_hoisted_stmts.drain(..) {
             early_hoisted_stmts.insert(key.clone(), stmt);
         }
-        for CodeGenerationHoistedStmt { key, stmt } in code_gen.late_stmts.drain(..) {
+        for CodeGenerationHoistedStmt { key, stmt, .. } in code_gen.late_stmts.drain(..) {
             late_stmts.insert(key.clone(), stmt);
         }
-        for CodeGenerationHoistedStmt { key, stmt } in code_gen.early_late_stmts.drain(..) {
+        for CodeGenerationHoistedStmt { key, stmt, .. } in code_gen.early_late_stmts.drain(..) {
             early_late_stmts.insert(key.clone(), stmt);
         }
         for (path, visitor) in &code_gen.visitors {
@@ -2548,6 +2757,20 @@ fn process_content_with_code_gens(
                 root_visitors.push(&**visitor);
             } else {
                 visitors.push((*path, &**visitor));
+            }
+        }
+    }
+
+    // Only once every declaration has arrived is it known how many bindings read each namespace,
+    // so destructuring happens once here rather than on every merge.
+    if supports_destructuring {
+        for (key, &count) in &value_binding_counts {
+            // Each key is one namespace, and a lone binding stays a plain read.
+            if count < 2 {
+                continue;
+            }
+            if let Some(Stmt::Decl(Decl::Var(decl))) = hoisted_stmts.get_mut(key) {
+                destructure_shared_namespaces(&mut decl.decls);
             }
         }
     }
@@ -2989,20 +3212,21 @@ impl SourceMapperExt for CodeGenResultSourceMap {
     }
 }
 
+type OriginalSourceMap = (Arc<FileName>, ResolvedVc<Box<dyn GenerateSourceMap>>);
+
 #[derive(Debug)]
 enum CodeGenResultOriginalSourceMap {
-    Single(Option<ResolvedVc<Box<dyn GenerateSourceMap>>>),
-    ScopeHoisting(SmallVec<[ResolvedVc<Box<dyn GenerateSourceMap>>; 1]>),
+    Single(Option<OriginalSourceMap>),
+    ScopeHoisting(SmallVec<[OriginalSourceMap; 1]>),
 }
 
 impl CodeGenResultOriginalSourceMap {
-    fn iter(&self) -> impl Iterator<Item = ResolvedVc<Box<dyn GenerateSourceMap>>> {
-        match self {
-            CodeGenResultOriginalSourceMap::Single(map) => Either::Left(map.iter().copied()),
-            CodeGenResultOriginalSourceMap::ScopeHoisting(maps) => {
-                Either::Right(maps.iter().copied())
-            }
-        }
+    fn iter(&self) -> impl Iterator<Item = (&FileName, ResolvedVc<Box<dyn GenerateSourceMap>>)> {
+        let maps = match self {
+            CodeGenResultOriginalSourceMap::Single(map) => Either::Left(map.iter()),
+            CodeGenResultOriginalSourceMap::ScopeHoisting(maps) => Either::Right(maps.iter()),
+        };
+        maps.map(|(file_name, map)| (file_name.as_ref(), *map))
     }
 }
 
@@ -3011,7 +3235,7 @@ struct ModulePosition(u32, u32);
 
 enum CodeGenResultComments {
     Single {
-        comments: Either<ImmutableComments, Arc<ImmutableComments>>,
+        comments: Arc<ImmutableComments>,
         extra_comments: MutableComments,
     },
     ScopeHoisting {
@@ -3115,10 +3339,7 @@ impl CodeGenResultComments {
                 comments,
                 extra_comments,
             } => CodeGenResultCommentsConsumable::Single {
-                comments: match comments {
-                    Either::Left(comments) => comments.consumable(),
-                    Either::Right(comments) => comments.consumable(),
-                },
+                comments: comments.consumable(),
                 extra_comments,
             },
             CodeGenResultComments::ScopeHoisting {
@@ -3470,7 +3691,65 @@ fn merge_option_vec<T>(a: Option<Vec<T>>, b: Option<Vec<T>>) -> Option<Vec<T>> {
 
 #[cfg(test)]
 mod tests {
+    use swc_core::ecma::ast::{VarDecl, VarDeclKind};
+
     use super::*;
+
+    fn eval_context_with_exports(names: &[&str]) -> EvalContext {
+        GLOBALS.set(&Globals::new(), || {
+            let mut eval_context = EvalContext {
+                unresolved_mark: Mark::new(),
+                top_level_mark: Mark::new(),
+                imports: Default::default(),
+                force_free_values: Default::default(),
+            };
+            for name in names {
+                eval_context.imports.exports_ids.insert(
+                    RcStr::from(*name),
+                    ((Atom::from(*name), SyntaxContext::empty()), DUMMY_SP),
+                );
+            }
+            eval_context
+        })
+    }
+
+    fn sorted_keys(map: &FxHashMap<RcStr, (Id, Span)>) -> Vec<RcStr> {
+        let mut keys: Vec<_> = map.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn parsed_eval_context_owned_moves_exports_ids() {
+        let mut eval_context = eval_context_with_exports(&["a", "b"]);
+        let capacity = eval_context.imports.exports_ids.capacity();
+        let mut parsed = ParsedEvalContext::Owned(&mut eval_context);
+        assert_eq!(parsed.imports.exports_ids.len(), 2, "derefs to the context");
+
+        let exports_ids = parsed.take_exports_ids();
+
+        assert_eq!(sorted_keys(&exports_ids), vec![rcstr!("a"), rcstr!("b")]);
+        // The map was moved, not cloned: it keeps its allocation and the source is left empty.
+        assert_eq!(exports_ids.capacity(), capacity);
+        assert!(eval_context.imports.exports_ids.is_empty());
+        assert_eq!(eval_context.imports.exports_ids.capacity(), 0);
+    }
+
+    #[test]
+    fn parsed_eval_context_shared_clones_exports_ids() {
+        let eval_context = eval_context_with_exports(&["a", "b"]);
+        let mut parsed = ParsedEvalContext::Shared(&eval_context);
+        assert_eq!(parsed.imports.exports_ids.len(), 2, "derefs to the context");
+
+        let exports_ids = parsed.take_exports_ids();
+
+        assert_eq!(sorted_keys(&exports_ids), vec![rcstr!("a"), rcstr!("b")]);
+        // A shared context is left untouched.
+        assert_eq!(
+            sorted_keys(&eval_context.imports.exports_ids),
+            vec![rcstr!("a"), rcstr!("b")]
+        );
+    }
 
     #[test]
     fn source_maps_without_inputs_ignore_completeness() {
@@ -3501,6 +3780,96 @@ mod tests {
         assert_eq!(generate(false), generate(true));
     }
 
+    /// `var <binding> = <namespace>["<key>"]`, the shape value binding declarations arrive in.
+    fn namespace_read_stmt(namespace: &str, key: &str, binding: &str) -> Stmt {
+        let ident = |sym: &str| Ident::new(sym.into(), DUMMY_SP, SyntaxContext::empty());
+        let key = Str {
+            span: DUMMY_SP,
+            value: key.into(),
+            raw: None,
+        };
+        Stmt::Decl(Decl::Var(Box::new(VarDecl {
+            span: DUMMY_SP,
+            kind: VarDeclKind::Var,
+            declare: false,
+            ctxt: Default::default(),
+            decls: vec![namespace_read_decl(&ident(namespace), key, ident(binding))],
+        })))
+    }
+
+    /// Merges `stmts` the way hoisted value bindings are merged, then destructures them.
+    fn merge_value_bindings(stmts: Vec<Stmt>) -> Vec<VarDeclarator> {
+        let mut bound = FxHashSet::default();
+        let mut decls: Vec<_> = stmts
+            .into_iter()
+            .flat_map(|stmt| take_unbound_var_decls(stmt, &mut bound).decls)
+            .collect();
+        destructure_shared_namespaces(&mut decls);
+        decls
+    }
+
+    #[test]
+    fn value_binding_read_through_several_namespaces_is_declared_once() {
+        // A value binding's name is unique to its value, so reading it again through a
+        // re-export's namespace declares nothing new.
+        let decls = merge_value_bindings(vec![
+            namespace_read_stmt("ns", "a", "x"),
+            namespace_read_stmt("reexport", "b", "x"),
+        ]);
+        assert_eq!(decls.len(), 1);
+        assert!(matches!(
+            as_namespace_read(&decls[0]),
+            Some((namespace, _, binding)) if &*namespace.0 == "ns" && &*binding.sym == "x"
+        ));
+    }
+
+    #[test]
+    fn value_bindings_of_one_namespace_destructure_once() {
+        let decls = merge_value_bindings(vec![
+            namespace_read_stmt("ns", "a", "x"),
+            namespace_read_stmt("ns", "b", "y"),
+            // A second use of `x` declares it again.
+            namespace_read_stmt("ns", "a", "x"),
+            namespace_read_stmt("other", "c", "z"),
+        ]);
+
+        assert_eq!(decls.len(), 2);
+        // Several bindings of `ns` share one destructuring, each declared once. Namespaces keep
+        // the order they were first read in.
+        let Pat::Object(pat) = &decls[0].name else {
+            panic!("expected a destructuring, got {:?}", decls[0].name);
+        };
+        let members: Vec<_> = pat
+            .props
+            .iter()
+            .map(|prop| match prop {
+                ObjectPatProp::KeyValue(KeyValuePatProp {
+                    key: PropName::Str(key),
+                    value,
+                }) => {
+                    let Pat::Ident(binding) = &**value else {
+                        panic!("expected a binding, got {value:?}");
+                    };
+                    (
+                        key.value.to_string_lossy().into_owned(),
+                        binding.sym.to_string(),
+                    )
+                }
+                prop => panic!("unexpected property {prop:?}"),
+            })
+            .collect();
+        assert_eq!(
+            members,
+            [("a".into(), "x".into()), ("b".into(), "y".into())] as [(String, String); 2]
+        );
+        assert!(matches!(decls[0].init.as_deref(), Some(Expr::Ident(ns)) if &*ns.sym == "ns"));
+
+        // A lone binding stays a plain read, which keeps its pure annotation.
+        assert!(matches!(&decls[1].name, Pat::Ident(binding) if &*binding.sym == "z"));
+        assert!(
+            matches!(decls[1].init.as_deref(), Some(Expr::Member(member)) if member.span == PURE_SP)
+        );
+    }
     fn bytepos_ensure_identical(modules_header_width: u32, pos: BytePos) {
         let module_count = 2u32.pow(modules_header_width);
         let lookup_table = Arc::new(Mutex::new(Vec::new()));

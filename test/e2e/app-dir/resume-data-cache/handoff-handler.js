@@ -50,7 +50,7 @@ module.exports = {
      */
     const chunks = []
     const reader = value.getReader()
-    for (let result; !(result = await reader.read()).done; ) {
+    for (let result; !(result = await reader.read()).done;) {
       chunks.push(result.value)
     }
     entries.set(cacheKey, { ...metadata, chunks })

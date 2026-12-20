@@ -101,7 +101,7 @@ use crate::{
                 EdgeSide, EdgeTransition, FollowerCountChange, apply_follower_delta,
                 edge_balance_side, edge_write_side, follower_delta, net_debt,
             },
-            invalidate::make_task_dirty_internal,
+            invalidate::{TasksToSchedule, make_task_dirty_without_scheduling},
         },
         storage_schema::{ActivenessAccessors, TaskStorageAccessors},
     },
@@ -146,6 +146,103 @@ pub fn is_aggregating_node(aggregation_number: u32) -> bool {
 /// Returns true, when a node is aggregating the whole subgraph.
 pub fn is_root_node(aggregation_number: u32) -> bool {
     aggregation_number == u32::MAX
+}
+
+/// Whether the task counts as dirty for strongly consistent reads, i.e. as a dirty container that
+/// is not clean in the current session in all of its uppers.
+fn is_effectively_dirty(task: &TaskGuard<'_>) -> bool {
+    task.is_dirty().is_some() || task.has_dirty_containers()
+}
+
+/// Delayed collectible propagation: decides which collectible changes of `update`, an update of
+/// the contribution of `task` to its uppers, are sent now. Must be called under the lock of `task`,
+/// after its dirty state has been updated, for every outgoing update of the task that changes
+/// collectibles or can make the task clean.
+///
+/// - While the task is dirty (itself or through its children), the collectible changes are moved
+///   into the task's `pending_collectibles`, where positive and negative changes of the same
+///   collectible cancel out. Only the dirty state part of `update` is sent. This also applies when
+///   the task has no uppers yet: a task that is executing can temporarily have many collectibles
+///   that it removes again before it's clean, and these shouldn't be propagated.
+/// - Once the task is clean, the pending changes are netted with the changes of `update` and added
+///   to it, so `update` stays normalized (one entry per collectible). The update that makes the
+///   task clean always passes here, so they are sent together with it. Without uppers, the update
+///   isn't sent, which drops the pending changes: nobody has seen the contribution.
+///
+/// A dirty subgraph often changes the same collectibles back and forth before it is clean again,
+/// e.g. a task that takes the collectibles of a recomputed child cancels the child's changes when
+/// it re-executes. Delaying the changes avoids propagating them through all uppers twice.
+///
+/// This keeps the invariant that a task with pending collectibles is a dirty container (not clean
+/// in the current session) in all its uppers, so these uppers aren't clean either. A strongly
+/// consistent read waits until the task it reads is clean, so it never misses pending changes.
+/// Collectibles are only stable after a strongly consistent read of their source: a read that
+/// isn't strongly consistent may miss changes that are still pending in the dirty subgraph.
+///
+/// [`AggregatedDataUpdate::from_task`] subtracts the pending changes, so that new and removed
+/// uppers see the same contribution as the existing uppers.
+pub fn stage_outgoing_collectibles(task: &mut TaskGuard<'_>, update: &mut AggregatedDataUpdate) {
+    let has_pending = !task.is_pending_collectibles_empty();
+    if update.collectibles_update.is_empty() && !has_pending {
+        return;
+    }
+    let is_dirty = is_effectively_dirty(task);
+    if !is_dirty && !has_pending {
+        // Clean and nothing pending: send the changes as they are.
+        return;
+    }
+    for (collectible, count) in take(&mut update.collectibles_update) {
+        let _ = task.update_pending_collectibles_count(collectible, count);
+    }
+    if !is_dirty && let Some(pending) = task.take_pending_collectibles() {
+        update.collectibles_update.extend(pending);
+    }
+}
+
+/// Checks the invariant of delayed collectible propagation for `task_id` (see
+/// [`stage_outgoing_collectibles`]): a task with pending collectibles is effectively dirty and is
+/// listed as an effectively dirty container (dirty, not clean in the current session) in every
+/// upper. Used by `verify_aggregation_graph`, which runs while the graph is idle.
+#[cfg(any(test, feature = "verify_aggregation_graph"))]
+pub fn check_pending_collectibles_invariant(
+    ctx: &mut ExecuteContext<'_>,
+    task_id: TaskId,
+) -> Result<(), String> {
+    let (pending, is_dirty, upper_ids) = {
+        let task = ctx.task(task_id, TaskDataCategory::Meta);
+        if task.is_pending_collectibles_empty() {
+            return Ok(());
+        }
+        (
+            task.pending_collectibles_len(),
+            is_effectively_dirty(&task),
+            get_uppers(&task),
+        )
+    };
+    if !is_dirty {
+        return Err(format!(
+            "Task {task_id} has {pending} pending collectibles, but is not dirty"
+        ));
+    }
+    for upper_id in upper_ids {
+        let upper = ctx.task(upper_id, TaskDataCategory::Meta);
+        let dirty = upper
+            .get_aggregated_dirty_containers(&task_id)
+            .copied()
+            .unwrap_or_default();
+        let clean = upper
+            .get_aggregated_current_session_clean_containers(&task_id)
+            .copied()
+            .unwrap_or_default();
+        if dirty <= 0 || dirty <= clean {
+            return Err(format!(
+                "Task {task_id} has {pending} pending collectibles, but is not a dirty container \
+                 of its upper {upper_id} (dirty count {dirty}, current session clean count \
+                 {clean})"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Returns a list of tasks that are considered as "following" the task.
@@ -256,6 +353,8 @@ pub fn get_aggregation_number(task: &TaskGuard<'_>) -> u32 {
         .unwrap_or_default()
 }
 
+/// Input for computing how a task's dirty/clean state change affects the aggregated counters of
+/// its upper nodes.
 #[derive(Debug)]
 pub struct ComputeDirtyAndCleanUpdate {
     pub old_dirty_container_count: i32,
@@ -268,6 +367,7 @@ pub struct ComputeDirtyAndCleanUpdate {
     pub new_current_session_self_clean: bool,
 }
 
+/// The computed delta to propagate to the upper nodes in the aggregation tree.
 pub struct ComputeDirtyAndCleanUpdateResult {
     pub dirty_count_update: i32,
     pub current_session_clean_update: i32,
@@ -329,6 +429,8 @@ impl ComputeDirtyAndCleanUpdateResult {
     }
 }
 
+/// Payload of [`AggregationUpdateJob::InnerOfUppersHasNewFollowers`]: notifies the upper nodes
+/// `upper_ids` that one of their inner tasks has the new followers `new_follower_ids`.
 #[derive(Clone, Debug)]
 pub struct InnerOfUppersHasNewFollowersJob {
     pub upper_ids: TaskIdVec,
@@ -341,6 +443,8 @@ impl From<InnerOfUppersHasNewFollowersJob> for AggregationUpdateJob {
     }
 }
 
+/// Payload of [`AggregationUpdateJob::InnerOfUppersLostFollowers`]: notifies the upper nodes
+/// `upper_ids` that one of their inner tasks has lost the followers `lost_follower_ids`.
 #[derive(Clone, Debug)]
 pub struct InnerOfUppersLostFollowersJob {
     pub upper_ids: TaskIdVec,
@@ -353,6 +457,8 @@ impl From<InnerOfUppersLostFollowersJob> for AggregationUpdateJob {
     }
 }
 
+/// Payload of [`AggregationUpdateJob::AggregatedDataUpdate`]: propagates an aggregated data
+/// update to the upper nodes `upper_ids`.
 #[derive(Clone, Debug)]
 pub struct AggregatedDataUpdateJob {
     pub upper_ids: TaskIdVec,
@@ -451,10 +557,16 @@ impl AggregationUpdateJob {
         )
     }
 
+    /// Creates a job that sends `update` to the uppers of `task`. Callers that send collectible
+    /// changes or can make the task clean must pass `update` through
+    /// [`stage_outgoing_collectibles`] first.
     pub fn data_update(
         task: &mut TaskGuard<'_>,
         update: AggregatedDataUpdate,
     ) -> Option<AggregationUpdateJob> {
+        if update.is_empty() {
+            return None;
+        }
         let upper_ids: SmallVec<_> = get_uppers(task);
         if !upper_ids.is_empty() {
             Some(
@@ -516,7 +628,9 @@ impl AggregatedDataUpdate {
         let aggregation = get_aggregation_number(task);
         let mut dirty_count = 0;
         let mut current_session_clean_count = 0;
-        let collectibles_update = if is_aggregating_node(aggregation) {
+        // Whether `collectibles_update` can contain more than one entry per collectible.
+        let mut need_optimize = false;
+        let mut collectibles_update = if is_aggregating_node(aggregation) {
             dirty_count = task
                 .get_aggregated_dirty_container_count()
                 .copied()
@@ -536,10 +650,19 @@ impl AggregatedDataUpdate {
                     collectibles_update.push((*collectible, 1));
                 }
             }
+            // A collectible can be listed twice: own and aggregated.
+            need_optimize =
+                !task.is_collectibles_empty() && !task.is_aggregated_collectibles_empty();
             collectibles_update
         } else {
             task.iter_collectibles().map(|(&k, &v)| (k, v)).collect()
         };
+        // The uppers haven't seen the pending changes yet (see `stage_outgoing_collectibles`), so
+        // subtract them.
+        if !task.is_pending_collectibles_empty() {
+            collectibles_update.extend(task.iter_pending_collectibles().map(|(&k, &v)| (k, -v)));
+            need_optimize = true;
+        }
         let (dirty, current_session_clean) = task.dirty_state();
         if dirty {
             dirty_count += 1;
@@ -549,6 +672,12 @@ impl AggregatedDataUpdate {
         }
 
         let mut result = Self::new().collectibles_update(collectibles_update);
+        // Duplicate entries must net out before the update is applied: otherwise a collectible
+        // could disappear and appear again in the upper, which invalidates its readers. Not all
+        // callers optimize the update (`balance_edge` applies it while holding both locks).
+        if need_optimize {
+            result = result.optimize();
+        }
         if dirty_count > 0 {
             result = result.dirty_container_update(
                 task.id(),
@@ -862,6 +991,7 @@ impl AggregatedDataUpdate {
                 result.collectibles_update.push((*collectible, -1));
             }
         }
+        stage_outgoing_collectibles(task, &mut result);
         result
     }
 
@@ -1091,6 +1221,8 @@ type TestHook = Box<dyn FnOnce(&mut ExecuteContext<'_>) + Send>;
 /// Jobs are processed by priority: `jobs`, aggregation number updates, balancing, edge removals,
 /// optimizations, finding dirty tasks and scheduling them. Work that a job generates is again
 /// processed by this priority, so e.g. the data update of a removal runs before the next removal.
+/// Tasks that jobs invalidate (collectibles dependents) are only handed to the scheduler after the
+/// queue is drained, see `invalidated_tasks`.
 ///
 /// Edge removals (`InnerOf{Upper,Uppers}LostFollower(s)`) wait in `removal_jobs` until all
 /// additions and balancing in the queue are done. When the same edge, or a task reachable through
@@ -1116,6 +1248,13 @@ pub struct AggregationUpdateQueue {
     /// `MAX_OPTIMIZATIONS_PER_QUEUE`.
     optimizations_executed: usize,
     scheduled_tasks: FxHashMap<TaskId, TaskPriority>,
+    /// Tasks this queue invalidated (e.g. collectibles dependents), with their scheduling
+    /// priorities. They are already marked as scheduled, but are only handed to the scheduler
+    /// after the queue is drained, so the queue does not schedule them before it propagates their
+    /// dirty state to the aggregating uppers. [`Self::execute`] schedules them, while
+    /// [`Self::execute_without_scheduling`] returns them to the caller. Activation scheduling
+    /// (`find_and_schedule`) is unchanged.
+    invalidated_tasks: TasksToSchedule,
     /// One-shot interleaving at the unlocked boundary after the debt precheck and before the inner
     /// write. Per-queue (not global), and absent from production builds.
     #[cfg(test)]
@@ -1141,6 +1280,7 @@ impl AggregationUpdateQueue {
             optimize_queue: FxRingSet::default(),
             optimizations_executed: 0,
             scheduled_tasks: FxHashMap::default(),
+            invalidated_tasks: TasksToSchedule::new(),
             #[cfg(test)]
             before_inner_write: None,
             #[cfg(test)]
@@ -1188,6 +1328,7 @@ impl AggregationUpdateQueue {
             optimizations_executed: _,
             done_aggregation_number_updates: _,
             scheduled_tasks,
+            invalidated_tasks,
             #[cfg(test)]
                 before_inner_write: _,
             #[cfg(test)]
@@ -1202,6 +1343,7 @@ impl AggregationUpdateQueue {
             && balance_queue.is_empty()
             && optimize_queue.is_empty()
             && scheduled_tasks.is_empty()
+            && invalidated_tasks.is_empty()
     }
 
     /// Pushes a job to the queue.
@@ -1430,6 +1572,11 @@ impl AggregationUpdateQueue {
                 self.optimize_queue.is_empty(),
                 "a queue built with `new_without_optimizations` must never hold optimize jobs"
             );
+            // Removals can invalidate collectibles dependents. Their dirty state has been
+            // propagated, and they are already marked as scheduled, so hand them to the scheduler
+            // instead of dropping them.
+            self.schedule_invalidated_tasks(ctx);
+            debug_assert!(self.invalidated_tasks.is_empty());
             balance_queue
                 .into_iter()
                 .map(|job| (job.upper_id, job.task_id))
@@ -1723,14 +1870,21 @@ impl AggregationUpdateQueue {
                         // execution hasn't read these collectibles yet and will see the new ones
                         // when it does, so it must be made dirty but not stale.
                         let make_stale = !task.outdated_collectibles_dependencies_contains(&target);
-                        make_task_dirty_internal(
+                        // The queue hands the task to the scheduler only after it is drained,
+                        // when its dirty state has reached the aggregating uppers.
+                        if let Some(parent_priority) = make_task_dirty_without_scheduling(
                             &mut task,
                             make_stale,
                             #[cfg(feature = "task_dirty_cause")]
                             TaskDirtyCause::CollectiblesChange { collectible_type },
                             self,
                             ctx,
-                        );
+                        ) {
+                            self.invalidated_tasks.push((
+                                task_id,
+                                ctx.schedule_task_priority(&task, parent_priority),
+                            ));
+                        }
                     }
                 }
                 AggregationUpdateJob::AdjustParentCount { task_ids, delta } => {
@@ -3569,8 +3723,26 @@ impl AggregationUpdateQueue {
 }
 
 impl AggregationUpdateQueue {
+    /// Drains the queue, then schedules the tasks it invalidated.
     pub fn execute(&mut self, ctx: &mut ExecuteContext<'_>) {
         abort_on_aggregation_panic(|| while !self.process(ctx) {});
+        self.schedule_invalidated_tasks(ctx);
+    }
+
+    /// Drains the queue like [`Self::execute`], but returns its invalidated tasks instead of
+    /// scheduling them. They are already marked as scheduled, so the caller must schedule them.
+    /// Use this to schedule them in one batch with other tasks, after all their dirty state has
+    /// been propagated. Activation scheduling is unaffected.
+    #[must_use]
+    pub fn execute_without_scheduling(&mut self, ctx: &mut ExecuteContext<'_>) -> TasksToSchedule {
+        abort_on_aggregation_panic(|| while !self.process(ctx) {});
+        take(&mut self.invalidated_tasks)
+    }
+
+    fn schedule_invalidated_tasks(&mut self, ctx: &mut ExecuteContext<'_>) {
+        if !self.invalidated_tasks.is_empty() {
+            ctx.schedule_tasks(&take(&mut self.invalidated_tasks));
+        }
     }
 }
 
@@ -4305,7 +4477,7 @@ mod follower_debt_tests {
                 .set_restored(TaskDataCategory::All);
         }
         {
-            let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+            let mut ctx = ExecuteContext::new(&tt);
             for &(task_id, aggregation_number) in tasks {
                 let mut task = ctx.task(id(task_id), TaskDataCategory::All);
                 task.set_aggregation_number(AggregationNumber {
@@ -4325,14 +4497,14 @@ mod follower_debt_tests {
         tt: &TurboTasks<TurboTasksBackend>,
         jobs: impl IntoIterator<Item = AggregationUpdateJob>,
     ) {
-        let mut ctx = ExecuteContext::new(tt.backend(), tt);
+        let mut ctx = ExecuteContext::new(tt);
         let mut queue = AggregationUpdateQueue::new_without_optimizations();
         queue.extend(jobs);
         queue.execute(&mut ctx);
     }
 
     pub(super) fn followers(tt: &TurboTasks<TurboTasksBackend>, upper: u32) -> Vec<(TaskId, i32)> {
-        let mut ctx = ExecuteContext::new(tt.backend(), tt);
+        let mut ctx = ExecuteContext::new(tt);
         let task = ctx.task(id(upper), TaskDataCategory::Meta);
         let mut followers: Vec<_> = task.iter_followers().map(|(&id, &c)| (id, c)).collect();
         followers.sort();
@@ -4340,7 +4512,7 @@ mod follower_debt_tests {
     }
 
     pub(super) fn uppers(tt: &TurboTasks<TurboTasksBackend>, task: u32) -> Vec<(TaskId, u32)> {
-        let mut ctx = ExecuteContext::new(tt.backend(), tt);
+        let mut ctx = ExecuteContext::new(tt);
         let task = ctx.task(id(task), TaskDataCategory::Meta);
         let mut uppers: Vec<_> = task.iter_upper().map(|(&id, &c)| (id, c)).collect();
         uppers.sort();
@@ -4349,7 +4521,7 @@ mod follower_debt_tests {
 
     /// The aggregated collectible count of `upper`, i.e. how many inner tasks it aggregates.
     pub(super) fn aggregated(tt: &TurboTasks<TurboTasksBackend>, upper: u32) -> i32 {
-        let mut ctx = ExecuteContext::new(tt.backend(), tt);
+        let mut ctx = ExecuteContext::new(tt);
         let task = ctx.task(id(upper), TaskDataCategory::Meta);
         task.get_aggregated_collectibles(&collectible())
             .copied()
@@ -4531,7 +4703,7 @@ mod follower_debt_tests {
             run(&tt, (3..3 + count).map(|task| add(1, task)));
             assert_eq!(aggregated(&tt, 2), 1 + count as i32);
             {
-                let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+                let mut ctx = ExecuteContext::new(&tt);
                 let mut queue = AggregationUpdateQueue::new_without_optimizations();
                 if count == 1 {
                     queue.inner_of_upper_lost_follower(&mut ctx, id(3), id(1));
@@ -4570,7 +4742,7 @@ mod follower_debt_tests {
         run(&tt, [add(2, 1), add_count(1, 3, 2), add_count(1, 4, 2)]);
         assert_eq!(aggregated(&tt, 2), 3);
         {
-            let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+            let mut ctx = ExecuteContext::new(&tt);
             let mut queue = AggregationUpdateQueue::new_without_optimizations();
             queue.inner_of_upper_lost_followers(&mut ctx, smallvec![id(3), id(4)], id(1));
             assert!(queue.is_empty(), "2→1 must not emit disappearance effects");
@@ -4609,7 +4781,7 @@ mod follower_debt_tests {
         assert_eq!(aggregated(&tt, 1), 1);
         assert_eq!(aggregated(&tt, 2), 4);
         {
-            let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+            let mut ctx = ExecuteContext::new(&tt);
             let mut queue = AggregationUpdateQueue::new_without_optimizations();
             queue.inner_of_upper_lost_followers(
                 &mut ctx,
@@ -4683,7 +4855,7 @@ mod follower_debt_tests {
         run(&tt, [add_count(1, 2, 2)]);
         assert_eq!(uppers(&tt, 2), vec![(id(1), 2)]);
         {
-            let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+            let mut ctx = ExecuteContext::new(&tt);
             let mut queue = AggregationUpdateQueue::new_without_optimizations();
             // Removal steps 2 and 3, as if step 1 ran before the addition.
             queue.remove_follower_edges(&mut ctx, id(1), Some(id(2)));
@@ -4714,7 +4886,7 @@ mod follower_debt_tests {
                 remove(1, 4),
             ],
         );
-        let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+        let mut ctx = ExecuteContext::new(&tt);
         let mut queue = AggregationUpdateQueue::new_without_optimizations();
         let assert_paid = |queue: &AggregationUpdateQueue| {
             assert!(queue.is_empty(), "paying debt must not need follow-up jobs");
@@ -4751,7 +4923,7 @@ mod follower_debt_tests {
         assert_eq!(aggregated(&tt, 1), 1);
         // Removal steps 2 and 3, as if step 1 ran before the addition.
         {
-            let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+            let mut ctx = ExecuteContext::new(&tt);
             let mut queue = AggregationUpdateQueue::new_without_optimizations();
             queue.remove_follower_edges(&mut ctx, id(1), Some(id(2)));
             assert_eq!(followers(&tt, 1), vec![(id(2), -1)]);
@@ -4781,7 +4953,7 @@ mod follower_debt_tests {
             let (entry, panic) = mode.split_once('/').unwrap();
             let panic = panic == "panic";
             let tt = setup(&[(1, UPPER), (2, INNER), (3, INNER)]);
-            let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+            let mut ctx = ExecuteContext::new(&tt);
             let mut queue = AggregationUpdateQueue::new_without_optimizations();
             queue.extend([add(1, 2), add(1, 3)]);
             queue.before_inner_write = Some(Box::new(move |ctx| {
@@ -4903,7 +5075,7 @@ mod follower_debt_tests {
     fn addition_after_concurrent_debt(shape: AddShape, emit: bool) {
         let tt = setup_with_data(&[(1, UPPER), (2, UPPER), (3, INNER), (4, INNER)], emit);
         let edges = shape.edges();
-        let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+        let mut ctx = ExecuteContext::new(&tt);
         let mut queue = AggregationUpdateQueue::new_without_optimizations();
         queue.before_inner_write = Some(Box::new(move |ctx| {
             let mut removal = AggregationUpdateQueue::new_without_optimizations();
@@ -5002,7 +5174,7 @@ mod follower_debt_tests {
     async fn optimization_thresholds_keep_single_and_batch_distinct() {
         let tt = setup(&[(1, UPPER)]);
         {
-            let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+            let mut ctx = ExecuteContext::new(&tt);
             let mut task = ctx.task(id(1), TaskDataCategory::Meta);
             for (before, after, single, batch) in [
                 (0, 0, false, false),
@@ -5056,7 +5228,7 @@ mod follower_debt_tests {
             (5, FOLLOWER),
         ]);
         {
-            let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+            let mut ctx = ExecuteContext::new(&tt);
             {
                 let mut upper = ctx.task(id(1), TaskDataCategory::Meta);
                 for follower in 2..5 {
@@ -5104,8 +5276,7 @@ mod follower_debt_tests {
         let noted = RefCell::new(Vec::new());
         let collector = |task_id: TaskId| noted.borrow_mut().push(task_id);
         {
-            let mut ctx =
-                ExecuteContext::new_with_gc_collectible_for_testing(tt.backend(), &tt, &collector);
+            let mut ctx = ExecuteContext::new_with_gc_collectible_for_testing(&tt, &collector);
             let mut queue = AggregationUpdateQueue::new_without_optimizations();
             queue.push(add(1, 2));
             queue.execute(&mut ctx);
@@ -5121,7 +5292,7 @@ mod follower_debt_tests {
     /// Give fixtures output and session-clean dirty state so active traversal observes data without
     /// scheduling synthetic task IDs. Seeding before edges exist avoids missing propagation jobs.
     fn seed_effects(tt: &TurboTasks<TurboTasksBackend>, dirty_tasks: &[u32], active_tasks: &[u32]) {
-        let mut ctx = ExecuteContext::new(tt.backend(), tt);
+        let mut ctx = ExecuteContext::new(tt);
         for &task_id in dirty_tasks {
             let mut task = ctx.task(id(task_id), TaskDataCategory::All);
             task.set_output(OutputValue::Cell(collectible().cell));
@@ -5141,7 +5312,7 @@ mod follower_debt_tests {
 
     /// (dirty containers, current-session-clean containers, active counter).
     fn effects(tt: &TurboTasks<TurboTasksBackend>, task_id: u32) -> (i32, i32, i32) {
-        let mut ctx = ExecuteContext::new(tt.backend(), tt);
+        let mut ctx = ExecuteContext::new(tt);
         let task = ctx.task(id(task_id), TaskDataCategory::Meta);
         (
             task.get_aggregated_dirty_container_count()
@@ -5180,7 +5351,7 @@ mod follower_debt_tests {
                     before
                 );
                 {
-                    let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+                    let mut ctx = ExecuteContext::new(&tt);
                     let mut queue = AggregationUpdateQueue::new_without_optimizations();
                     shape.apply(&mut queue, &mut ctx);
                     assert!(
@@ -5210,7 +5381,7 @@ mod follower_debt_tests {
             run(&tt, edges.iter().map(|&(u, f)| remove(u, f)));
             // First addition pays debt, second creates exactly one real edge per pair.
             for _ in 0..2 {
-                let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+                let mut ctx = ExecuteContext::new(&tt);
                 let mut queue = AggregationUpdateQueue::new_without_optimizations();
                 shape.apply(&mut queue, &mut ctx);
                 queue.execute(&mut ctx);
@@ -5249,7 +5420,7 @@ mod follower_debt_tests {
     async fn split_cancellation_reverses_dirty_snapshot_once() {
         for shape in [AddShape::Single, AddShape::Uppers, AddShape::Followers] {
             let tt = propagation_fixture(INNER);
-            let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+            let mut ctx = ExecuteContext::new(&tt);
             let mut queue = AggregationUpdateQueue::new_without_optimizations();
             shape.apply(&mut queue, &mut ctx);
             queue.execute(&mut ctx);
@@ -5281,7 +5452,7 @@ mod follower_debt_tests {
         let tt = setup(&[(1, UPPER), (2, INNER), (3, FOLLOWER), (4, 5), (9, ROOT)]);
         seed_effects(&tt, &[2, 3, 4], &[1]);
         {
-            let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+            let mut ctx = ExecuteContext::new(&tt);
             ctx.task(id(2), TaskDataCategory::Meta)
                 .extend_children([id(3), id(4)]);
         }
@@ -5320,7 +5491,7 @@ mod follower_debt_tests {
         for (upper_number, valid) in [(ROOT, false), (UPPER, false), (1, true)] {
             let tt = setup(&[(1, upper_number), (2, INNER)]);
             {
-                let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+                let mut ctx = ExecuteContext::new(&tt);
                 update_follower_count(&mut ctx.task(id(1), TaskDataCategory::Meta), id(2), 1);
             }
             let edges = tt.backend().storage.aggregation_edges_for_verification();
@@ -5337,7 +5508,7 @@ mod follower_debt_tests {
         // must not be mistaken for a real zero (which would imply the wrong placement).
         drop(tt.backend().storage.access_mut(id(2)));
         {
-            let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+            let mut ctx = ExecuteContext::new(&tt);
             update_follower_count(&mut ctx.task(id(1), TaskDataCategory::Meta), id(2), 1);
         }
         let edges = tt.backend().storage.aggregation_edges_for_verification();
@@ -5350,7 +5521,7 @@ mod follower_debt_tests {
         let tt = setup(&[(1, UPPER), (2, FOLLOWER)]);
         run(&tt, [remove(1, 2)]);
         {
-            let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+            let mut ctx = ExecuteContext::new(&tt);
             let upper = ctx.task(id(1), TaskDataCategory::Meta);
             assert_eq!(upper.get_followers(&id(2)), Some(&-1));
             assert!(
@@ -5369,7 +5540,7 @@ mod follower_debt_tests {
             true,
             StorageMode::ReadWriteOnShutdown,
         );
-        let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+        let mut ctx = ExecuteContext::new(&tt);
         let mut queue = AggregationUpdateQueue::new_without_optimizations();
         queue.push(remove(1, 2));
         queue.execute(&mut ctx);
@@ -5437,7 +5608,7 @@ mod follower_debt_tests {
             .collect::<Vec<_>>();
         let tt = setup_with_data(&tasks, false);
         let result = {
-            let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+            let mut ctx = ExecuteContext::new(&tt);
             {
                 let mut task = ctx.task(id(TASK), TaskDataCategory::Meta);
                 for &(upper, _) in uppers {
@@ -5537,6 +5708,363 @@ mod follower_debt_tests {
     }
 }
 
+/// Deterministic tests of delayed collectible propagation (see `stage_outgoing_collectibles`).
+#[cfg(test)]
+mod delayed_collectibles_tests {
+    use smallvec::smallvec;
+    use turbo_tasks::{TaskPriority, TurboTasks};
+
+    use super::{
+        AggregatedDataUpdate, AggregationUpdateQueue, check_pending_collectibles_invariant,
+        follower_debt_tests::{
+            FOLLOWER, INNER, UPPER, add, aggregated, balance, collectible, id, remove, run,
+            setup_with_data, uppers,
+        },
+        stage_outgoing_collectibles,
+    };
+    use crate::{
+        backend::{
+            TaskDataCategory, TurboTasksBackend,
+            operation::{ExecuteContext, UpdateCollectibleOperation},
+            storage_schema::TaskStorageAccessors,
+        },
+        data::{AggregationNumber, CellRef, CollectibleRef, Dirtyness},
+    };
+
+    fn set_dirty(tt: &TurboTasks<TurboTasksBackend>, task: u32, dirty: bool) {
+        let mut ctx = ExecuteContext::new(tt);
+        let job = {
+            let mut task = ctx.task(id(task), TaskDataCategory::All);
+            task.update_dirty_state(dirty.then_some(Dirtyness::Dirty {
+                parent_priority: TaskPriority::leaf(),
+                #[cfg(feature = "task_dirty_cause")]
+                cause: turbo_tasks::TaskDirtyCause::InitialDirty,
+            }))
+        };
+        if let Some(job) = job {
+            let mut queue = AggregationUpdateQueue::new_without_optimizations();
+            queue.push(job);
+            queue.execute(&mut ctx);
+        }
+    }
+
+    fn emit(tt: &TurboTasks<TurboTasksBackend>, task: u32, count: i32) {
+        UpdateCollectibleOperation::run(id(task), collectible(), count, ExecuteContext::new(tt));
+    }
+
+    fn pending(tt: &TurboTasks<TurboTasksBackend>, task: u32) -> i32 {
+        let mut ctx = ExecuteContext::new(tt);
+        let task = ctx.task(id(task), TaskDataCategory::Meta);
+        task.get_pending_collectibles(&collectible())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn has_dirty_containers(tt: &TurboTasks<TurboTasksBackend>, task: u32) -> bool {
+        let mut ctx = ExecuteContext::new(tt);
+        let task = ctx.task(id(task), TaskDataCategory::Meta);
+        task.has_dirty_containers()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn changes_net_while_dirty_and_flush_with_clean() {
+        let tt = setup_with_data(&[(1, UPPER), (2, INNER)], false);
+        run(&tt, [add(1, 2)]);
+        set_dirty(&tt, 2, true);
+        assert!(has_dirty_containers(&tt, 1));
+
+        emit(&tt, 2, 1);
+        assert_eq!((aggregated(&tt, 1), pending(&tt, 2)), (0, 1));
+        emit(&tt, 2, -1);
+        assert_eq!((aggregated(&tt, 1), pending(&tt, 2)), (0, 0));
+        emit(&tt, 2, 1);
+        assert_eq!((aggregated(&tt, 1), pending(&tt, 2)), (0, 1));
+
+        set_dirty(&tt, 2, false);
+        assert!(!has_dirty_containers(&tt, 1));
+        assert_eq!((aggregated(&tt, 1), pending(&tt, 2)), (1, 0));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn edges_use_the_published_contribution() {
+        let tt = setup_with_data(&[(1, UPPER), (2, INNER), (3, UPPER)], false);
+        run(&tt, [add(1, 2)]);
+        set_dirty(&tt, 2, true);
+        emit(&tt, 2, 1);
+
+        run(&tt, [add(3, 2)]);
+        assert_eq!((aggregated(&tt, 1), aggregated(&tt, 3)), (0, 0));
+
+        set_dirty(&tt, 2, false);
+        assert_eq!((aggregated(&tt, 1), aggregated(&tt, 3)), (1, 1));
+
+        run(&tt, [remove(3, 2)]);
+        assert_eq!((aggregated(&tt, 1), aggregated(&tt, 3)), (1, 0));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dirty_children_delay_changes_until_clean() {
+        // 3 is dirty, which makes 2 a task with a dirty container, while 2 itself is clean.
+        let tt = setup_with_data(&[(1, UPPER + 1), (2, UPPER), (3, INNER)], false);
+        run(&tt, [add(1, 2), add(2, 3)]);
+        set_dirty(&tt, 3, true);
+        assert!(has_dirty_containers(&tt, 2));
+
+        emit(&tt, 2, 1);
+        assert_eq!((aggregated(&tt, 1), pending(&tt, 2)), (0, 1));
+
+        // The child becoming clean makes 2 clean, which sends the pending changes.
+        set_dirty(&tt, 3, false);
+        assert!(!has_dirty_containers(&tt, 1));
+        assert_eq!((aggregated(&tt, 1), pending(&tt, 2)), (1, 0));
+    }
+
+    /// A task that read the collectibles of an upper, so it is invalidated when they change.
+    const READER: u32 = 999;
+
+    /// Registers `READER` as a dependent of the collectibles of `upper`.
+    fn add_reader(tt: &TurboTasks<TurboTasksBackend>, upper: u32) {
+        let mut ctx = ExecuteContext::new(tt);
+        let mut task = ctx.task(id(upper), TaskDataCategory::All);
+        let _ = task.add_collectibles_dependents((collectible().collectible_type, id(READER)));
+    }
+
+    /// Whether `READER` was invalidated.
+    fn reader_is_dirty(tt: &TurboTasks<TurboTasksBackend>) -> bool {
+        let mut ctx = ExecuteContext::new(tt);
+        let task = ctx.task(id(READER), TaskDataCategory::All);
+        task.get_dirty().is_some()
+    }
+
+    fn set_aggregation_number(tt: &TurboTasks<TurboTasksBackend>, task: u32, number: u32) {
+        let mut ctx = ExecuteContext::new(tt);
+        let mut task = ctx.task(id(task), TaskDataCategory::All);
+        task.set_aggregation_number(AggregationNumber {
+            base: number,
+            distance: 0,
+            effective: number,
+        });
+    }
+
+    /// A task that becomes an inner task of a new upper while it has pending changes contributes
+    /// only its published collectibles. Its own collectibles and the subtracted pending changes
+    /// must net out before they are applied, so the new upper never sees the unpublished
+    /// collectible appear and disappear again, which would invalidate its readers.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn new_inner_edge_nets_out_pending_changes() {
+        // 2 is a follower of 1, and an inner task of 3, so changes of 2 are staged for 3.
+        let tt = setup_with_data(
+            &[(1, UPPER), (2, FOLLOWER), (3, FOLLOWER + 1), (READER, 0)],
+            false,
+        );
+        run(&tt, [add(1, 2), add(3, 2)]);
+        set_dirty(&tt, 2, true);
+        emit(&tt, 2, 1);
+        assert_eq!(pending(&tt, 2), 1);
+        add_reader(&tt, 1);
+
+        // Lowering the aggregation number of 2 turns the follower edge into an inner edge.
+        set_aggregation_number(&tt, 2, INNER);
+        run(&tt, [balance(1, 2)]);
+        assert_eq!(uppers(&tt, 2), vec![(id(1), 1), (id(3), 1)]);
+        assert_eq!((aggregated(&tt, 1), aggregated(&tt, 3)), (0, 0));
+        assert!(
+            !reader_is_dirty(&tt),
+            "the unpublished collectible must not invalidate the reader"
+        );
+
+        set_dirty(&tt, 2, false);
+        assert_eq!((aggregated(&tt, 1), aggregated(&tt, 3)), (1, 1));
+        assert!(reader_is_dirty(&tt), "publishing invalidates the reader");
+    }
+
+    /// A dirty task without uppers delays its changes too: an executing task can temporarily have
+    /// collectibles that it removes again before it's clean.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn changes_without_uppers_are_delayed_until_clean() {
+        let tt = setup_with_data(&[(1, UPPER), (2, INNER)], false);
+        set_dirty(&tt, 2, true);
+        emit(&tt, 2, 1);
+        assert_eq!(pending(&tt, 2), 1);
+
+        // A new upper sees only the published contribution.
+        run(&tt, [add(1, 2)]);
+        assert_eq!((aggregated(&tt, 1), pending(&tt, 2)), (0, 1));
+
+        set_dirty(&tt, 2, false);
+        assert_eq!((aggregated(&tt, 1), pending(&tt, 2)), (1, 0));
+    }
+
+    /// Without uppers, becoming clean drops the pending changes: nobody has seen them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clean_without_uppers_drops_pending_changes() {
+        let tt = setup_with_data(&[(1, UPPER), (2, INNER)], false);
+        set_dirty(&tt, 2, true);
+        emit(&tt, 2, 1);
+        assert_eq!(pending(&tt, 2), 1);
+        set_dirty(&tt, 2, false);
+        assert_eq!(pending(&tt, 2), 0);
+
+        // The collectible is still part of the contribution of 2.
+        run(&tt, [add(1, 2)]);
+        assert_eq!(aggregated(&tt, 1), 1);
+    }
+
+    /// `from_task` subtracts each pending count once, even when an aggregating task lists a
+    /// collectible twice (own and aggregated), and adds pending removals.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn from_task_nets_pending_changes() {
+        let tt = setup_with_data(&[(2, UPPER)], false);
+        let other = other_collectible();
+        let mut ctx = ExecuteContext::new(&tt);
+        let mut task = ctx.task(id(2), TaskDataCategory::All);
+        let _ = task.update_collectibles_positive_crossing(collectible(), 1);
+        task.update_aggregated_collectibles(collectible(), |_| Some(1));
+        let _ = task.update_pending_collectibles_count(collectible(), 1);
+        let _ = task.update_pending_collectibles_count(other, -1);
+        let mut update = AggregatedDataUpdate::from_task(&mut task).collectibles_update;
+        update.sort_by_key(|(collectible, _)| collectible.cell.task);
+        assert_eq!(update.as_slice(), [(collectible(), 1), (other, 1)]);
+    }
+
+    /// When both the own and the aggregated entry of a collectible are pending, `from_task` must
+    /// not leave opposite entries for it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn from_task_combines_own_and_aggregated_entries() {
+        let tt = setup_with_data(&[(2, UPPER)], false);
+        let mut ctx = ExecuteContext::new(&tt);
+        let mut task = ctx.task(id(2), TaskDataCategory::All);
+        let _ = task.update_collectibles_positive_crossing(collectible(), 1);
+        task.update_aggregated_collectibles(collectible(), |_| Some(1));
+        let _ = task.update_pending_collectibles_count(collectible(), 2);
+        let update = AggregatedDataUpdate::from_task(&mut task).collectibles_update;
+        assert!(update.is_empty(), "{update:?}");
+    }
+
+    /// Edge balancing of an aggregating task whose own and aggregated entries are both pending
+    /// doesn't invalidate the readers of the new upper, which already sees the collectible from
+    /// another inner task.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn new_inner_edge_with_own_and_aggregated_pending_changes() {
+        let tt = setup_with_data(
+            &[(1, UPPER), (2, FOLLOWER), (3, FOLLOWER + 1), (READER, 0)],
+            false,
+        );
+        run(&tt, [add(1, 2), add(3, 2)]);
+        set_dirty(&tt, 2, true);
+        {
+            let mut ctx = ExecuteContext::new(&tt);
+            let mut task = ctx.task(id(2), TaskDataCategory::All);
+            let _ = task.update_collectibles_positive_crossing(collectible(), 1);
+            task.update_aggregated_collectibles(collectible(), |_| Some(1));
+            let _ = task.update_pending_collectibles_count(collectible(), 2);
+        }
+        {
+            // Another inner task of 1 contributes the collectible already.
+            let mut ctx = ExecuteContext::new(&tt);
+            let mut task = ctx.task(id(1), TaskDataCategory::All);
+            task.update_aggregated_collectibles(collectible(), |_| Some(1));
+        }
+        add_reader(&tt, 1);
+
+        // Still aggregating, but lower than 1, so the follower edge becomes an inner edge.
+        set_aggregation_number(&tt, 2, UPPER / 2);
+        run(&tt, [balance(1, 2)]);
+        assert_eq!(uppers(&tt, 2), vec![(id(1), 1), (id(3), 1)]);
+        assert_eq!(aggregated(&tt, 1), 1);
+        assert!(
+            !reader_is_dirty(&tt),
+            "the unpublished collectible must not invalidate the reader"
+        );
+    }
+
+    /// A clean flush nets the update's changes with the pending ones: one non-zero entry per
+    /// collectible.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clean_flush_combines_update_and_pending_changes() {
+        let tt = setup_with_data(&[(1, UPPER), (2, INNER)], false);
+        run(&tt, [add(1, 2)]);
+        let other = other_collectible();
+        let third = CollectibleRef {
+            cell: CellRef {
+                task: id(1002),
+                ..collectible().cell
+            },
+            ..collectible()
+        };
+        let mut ctx = ExecuteContext::new(&tt);
+        let mut task = ctx.task(id(2), TaskDataCategory::All);
+        let _ = task.update_pending_collectibles_count(collectible(), 1);
+        let _ = task.update_pending_collectibles_count(other, 1);
+        let mut update = AggregatedDataUpdate::new()
+            .collectibles_update(smallvec![(collectible(), -1), (third, 1)]);
+        stage_outgoing_collectibles(&mut task, &mut update);
+        let mut update = update.collectibles_update;
+        update.sort_by_key(|(collectible, _)| collectible.cell.task);
+        assert_eq!(update.as_slice(), [(other, 1), (third, 1)]);
+        assert!(task.is_pending_collectibles_empty());
+    }
+
+    fn other_collectible() -> CollectibleRef {
+        CollectibleRef {
+            cell: CellRef {
+                task: id(1001),
+                ..collectible().cell
+            },
+            ..collectible()
+        }
+    }
+
+    fn check(tt: &TurboTasks<TurboTasksBackend>, task: u32) -> Result<(), String> {
+        let mut ctx = ExecuteContext::new(tt);
+        check_pending_collectibles_invariant(&mut ctx, id(task))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn invariant_check_accepts_pending_changes_of_dirty_tasks() {
+        let tt = setup_with_data(&[(1, UPPER), (2, INNER)], false);
+        run(&tt, [add(1, 2)]);
+        set_dirty(&tt, 2, true);
+        emit(&tt, 2, 1);
+        assert_eq!(pending(&tt, 2), 1);
+        assert_eq!(check(&tt, 2), Ok(()));
+        set_dirty(&tt, 2, false);
+        assert_eq!(check(&tt, 2), Ok(()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn invariant_check_reports_pending_changes_of_clean_tasks() {
+        let tt = setup_with_data(&[(1, UPPER), (2, INNER)], false);
+        run(&tt, [add(1, 2)]);
+        {
+            let mut ctx = ExecuteContext::new(&tt);
+            let mut task = ctx.task(id(2), TaskDataCategory::Meta);
+            let _ = task.update_pending_collectibles_count(collectible(), 1);
+        }
+        let error = check(&tt, 2).unwrap_err();
+        assert!(error.contains("is not dirty"), "{error}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn invariant_check_reports_pending_changes_missing_in_upper() {
+        let tt = setup_with_data(&[(1, UPPER), (2, INNER)], false);
+        run(&tt, [add(1, 2)]);
+        {
+            // Dirty and pending, but the dirty state was never sent to the upper.
+            let mut ctx = ExecuteContext::new(&tt);
+            let mut task = ctx.task(id(2), TaskDataCategory::All);
+            task.set_dirty(Dirtyness::Dirty {
+                parent_priority: TaskPriority::leaf(),
+                #[cfg(feature = "task_dirty_cause")]
+                cause: turbo_tasks::TaskDirtyCause::InitialDirty,
+            });
+            let _ = task.update_pending_collectibles_count(collectible(), 1);
+        }
+        let error = check(&tt, 2).unwrap_err();
+        assert!(error.contains("not a dirty container"), "{error}");
+    }
+}
+
 /// Deterministic tests of the deferred removal queue: within one queue, edge removals are
 /// processed after additions and balancing.
 #[cfg(test)]
@@ -5562,21 +6090,21 @@ mod deferred_removal_tests {
 
     /// Lets `task` emit the test collectible.
     fn emit(tt: &TurboTasks<TurboTasksBackend>, task: u32) {
-        let mut ctx = ExecuteContext::new(tt.backend(), tt);
+        let mut ctx = ExecuteContext::new(tt);
         let mut task = ctx.task(id(task), TaskDataCategory::All);
         let _ = task.update_collectibles_positive_crossing(collectible(), 1);
     }
 
     /// Registers `READER` as a dependent of the collectibles of `upper`.
     fn add_reader(tt: &TurboTasks<TurboTasksBackend>, upper: u32) {
-        let mut ctx = ExecuteContext::new(tt.backend(), tt);
+        let mut ctx = ExecuteContext::new(tt);
         let mut task = ctx.task(id(upper), TaskDataCategory::All);
         let _ = task.add_collectibles_dependents((collectible().collectible_type, id(READER)));
     }
 
     /// Whether `READER` was invalidated.
     fn reader_is_dirty(tt: &TurboTasks<TurboTasksBackend>) -> bool {
-        let mut ctx = ExecuteContext::new(tt.backend(), tt);
+        let mut ctx = ExecuteContext::new(tt);
         let task = ctx.task(id(READER), TaskDataCategory::All);
         task.get_dirty().is_some()
     }
@@ -5587,7 +6115,7 @@ mod deferred_removal_tests {
         jobs: impl IntoIterator<Item = AggregationUpdateJob>,
         mut check: impl FnMut(&AggregationUpdateQueue),
     ) {
-        let mut ctx = ExecuteContext::new(tt.backend(), tt);
+        let mut ctx = ExecuteContext::new(tt);
         let mut queue = AggregationUpdateQueue::new_without_optimizations();
         queue.extend(jobs);
         while !queue.process(&mut ctx) {
@@ -5667,13 +6195,59 @@ mod deferred_removal_tests {
         tt.backend().verify_aggregation_edges();
     }
 
+    /// A collectibles dependent that the queue invalidates is held back until the queue is
+    /// drained, so it can't start while the queue still propagates dirty state.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn collectibles_invalidation_is_scheduled_after_drain() {
+        let tt = setup_with_data(&[(1, UPPER), (2, INNER), (READER, 0)], false);
+        emit(&tt, 2);
+        run(&tt, [add(1, 2)]);
+        add_reader(&tt, 1);
+        {
+            // Only active tasks are scheduled when they are invalidated.
+            let mut ctx = ExecuteContext::new(&tt);
+            let mut reader = ctx.task(id(READER), TaskDataCategory::All);
+            reader.set_active_count(1);
+        }
+
+        let mut ctx = ExecuteContext::new(&tt);
+        let mut queue = AggregationUpdateQueue::new_without_optimizations();
+        queue.extend([remove(1, 2)]);
+        let mut held_back = false;
+        while !queue.process(&mut ctx) {
+            if queue
+                .invalidated_tasks
+                .iter()
+                .any(|&(task_id, _)| task_id == id(READER))
+            {
+                held_back = true;
+                assert!(
+                    !queue.is_empty(),
+                    "held back tasks keep the queue non-empty"
+                );
+            }
+        }
+        assert!(held_back, "the reader must be held back during the drain");
+        let to_schedule = queue.execute_without_scheduling(&mut ctx);
+        assert_eq!(
+            to_schedule
+                .iter()
+                .map(|&(task_id, _)| task_id)
+                .collect::<Vec<_>>(),
+            vec![id(READER)]
+        );
+        assert!(queue.is_empty());
+        drop(ctx);
+        assert!(reader_is_dirty(&tt), "the reader must be invalidated");
+    }
+
     /// A removal is only processed when no job, aggregation number update or balancing is pending.
     #[tokio::test(flavor = "multi_thread")]
     async fn removal_waits_for_jobs_and_balance() {
         let tt = setup_with_data(&[(1, UPPER), (2, INNER), (3, INNER)], true);
         run(&tt, [add(1, 2)]);
 
-        let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+        let mut ctx = ExecuteContext::new(&tt);
         let mut queue = AggregationUpdateQueue::new_without_optimizations();
         queue.extend([remove(1, 2), add(1, 3), balance(1, 3)]);
         queue.push(AggregationUpdateJob::UpdateAggregationNumber {
@@ -5721,7 +6295,7 @@ mod deferred_removal_tests {
         assert_eq!(followers(&tt, 2), vec![(id(3), 1)]);
         assert_eq!(uppers(&tt, 3), vec![(id(1), 1)]);
 
-        let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+        let mut ctx = ExecuteContext::new(&tt);
         let mut queue = AggregationUpdateQueue::new_without_optimizations();
         queue.extend([remove(1, 2), remove(1, 4)]);
         assert!(!queue.process(&mut ctx));
@@ -5754,7 +6328,7 @@ mod deferred_removal_tests {
         let tt = setup_with_data(&[(1, UPPER), (2, INNER), (3, FOLLOWER)], false);
         run(&tt, [add(1, 2)]);
 
-        let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+        let mut ctx = ExecuteContext::new(&tt);
         let mut queue = AggregationUpdateQueue::new_without_optimizations();
         // As if a concurrent addition added the inner edge after the removal recorded debt.
         queue.before_debt_recheck = Some(Box::new(|ctx| {
@@ -5773,7 +6347,7 @@ mod deferred_removal_tests {
         assert_eq!(followers(&tt, 1), vec![(id(3), -1)]);
         assert_eq!(uppers(&tt, 3), vec![(id(1), 1)]);
 
-        let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+        let mut ctx = ExecuteContext::new(&tt);
         let mut queue = AggregationUpdateQueue::new_without_optimizations();
         queue.extend_balance_edges(balance_edges, &mut ctx);
         queue.execute(&mut ctx);
@@ -5907,7 +6481,7 @@ mod overtake_benchmark {
             .collect();
         let tt = super::follower_debt_tests::setup_with_data(&tasks, false);
         {
-            let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+            let mut ctx = ExecuteContext::new(&tt);
             for i in 0..EDGES {
                 let mut task =
                     ctx.task(super::follower_debt_tests::id(i + 2), TaskDataCategory::All);
@@ -5919,18 +6493,196 @@ mod overtake_benchmark {
         }
         run(&tt, (0..EDGES).map(|i| add(1, i + 2)));
         {
-            let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+            let mut ctx = ExecuteContext::new(&tt);
             let mut task = ctx.task(super::follower_debt_tests::id(1), TaskDataCategory::All);
             let _ = task.add_collectibles_dependents((
                 super::follower_debt_tests::collectible().collectible_type,
                 super::follower_debt_tests::id(READER),
             ));
         }
-        let mut ctx = ExecuteContext::new(tt.backend(), &tt);
+        let mut ctx = ExecuteContext::new(&tt);
         let mut queue = AggregationUpdateQueue::new_without_optimizations();
         queue.extend((0..EDGES).map(|i| remove(1, i + 2)));
         queue.extend((0..EDGES).map(|i| add(1, i + 2)));
         queue.execute(&mut ctx);
         eprintln!("replace_work {:#?}", queue.stats);
+    }
+}
+
+/// Tests of partially strongly consistent reads: an eventually consistent read of the output of an
+/// aggregating task waits until the aggregated subgraph of the task is clean.
+#[cfg(test)]
+mod partially_consistent_read_tests {
+    use std::time::Duration;
+
+    use turbo_tasks::{
+        RawVc, ReadOutcome, ReadOutputOptions, TaskExecutionReason, TaskPriority, TurboTasks,
+        event::{EventDescription, EventListener},
+    };
+
+    use super::{
+        AggregationUpdateQueue, LEAF_NUMBER,
+        follower_debt_tests::{INNER, UPPER, add, id, run, setup_with_data},
+    };
+    use crate::{
+        backend::{
+            TaskDataCategory, TurboTasksBackend,
+            operation::ExecuteContext,
+            storage_schema::{ActivenessAccessors, TaskStorageAccessors},
+        },
+        data::{Dirtyness, InProgressState, OutputValue},
+    };
+
+    /// The aggregating task that is read.
+    const READ: u32 = 1;
+    /// An inner task of `READ`.
+    const CHILD: u32 = 2;
+    /// The task the output of `READ` points to.
+    const OUTPUT: u32 = 50;
+
+    fn set_dirty(tt: &TurboTasks<TurboTasksBackend>, task: u32, dirty: bool) {
+        let mut ctx = ExecuteContext::new(tt);
+        let job = {
+            let mut task = ctx.task(id(task), TaskDataCategory::All);
+            task.update_dirty_state(dirty.then_some(Dirtyness::Dirty {
+                parent_priority: TaskPriority::leaf(),
+                #[cfg(feature = "task_dirty_cause")]
+                cause: turbo_tasks::TaskDirtyCause::InitialDirty,
+            }))
+        };
+        if let Some(job) = job {
+            let mut queue = AggregationUpdateQueue::new_without_optimizations();
+            queue.push(job);
+            queue.execute(&mut ctx);
+        }
+    }
+
+    fn set_output(tt: &TurboTasks<TurboTasksBackend>, task: u32) {
+        let mut ctx = ExecuteContext::new(tt);
+        let mut task = ctx.task(id(task), TaskDataCategory::All);
+        let _ = task.set_output(OutputValue::Output(id(OUTPUT)));
+    }
+
+    /// Adds an `ActivenessState` to `task`, so a read that waits for it doesn't schedule anything.
+    fn make_active(tt: &TurboTasks<TurboTasksBackend>, task: u32) {
+        let mut ctx = ExecuteContext::new(tt);
+        let mut task_guard = ctx.task(id(task), TaskDataCategory::All);
+        let _ = task_guard.activeness_state_mut_or_insert(id(task));
+    }
+
+    fn has_activeness_state(tt: &TurboTasks<TurboTasksBackend>, task: u32) -> bool {
+        let mut ctx = ExecuteContext::new(tt);
+        let task = ctx.task(id(task), TaskDataCategory::All);
+        task.get_activeness_state().is_some()
+    }
+
+    fn is_active_until_clean(tt: &TurboTasks<TurboTasksBackend>, task: u32) -> bool {
+        let mut ctx = ExecuteContext::new(tt);
+        let task = ctx.task(id(task), TaskDataCategory::All);
+        task.is_active_until_clean()
+    }
+
+    /// Marks `task` as already scheduled, so activating its subgraph doesn't schedule it again.
+    /// The tasks of these tests have no task type and can't be executed.
+    fn mark_scheduled(tt: &TurboTasks<TurboTasksBackend>, task: u32) {
+        let mut ctx = ExecuteContext::new(tt);
+        let mut task = ctx.task(id(task), TaskDataCategory::All);
+        let _ = task.set_in_progress(InProgressState::new_scheduled(
+            TaskExecutionReason::Invalidated,
+            EventDescription::new(|| || "test task".to_string()),
+        ));
+    }
+
+    fn read(tt: &TurboTasks<TurboTasksBackend>, task: u32) -> ReadOutcome<RawVc> {
+        tt.backend()
+            .try_read_task_output(id(task), None, ReadOutputOptions::default(), tt)
+            .unwrap()
+    }
+
+    fn expect_value(outcome: ReadOutcome<RawVc>) {
+        let ReadOutcome::Value(vc) = outcome else {
+            panic!("expected the read to return the output");
+        };
+        assert_eq!(vc, RawVc::task_output(id(OUTPUT)));
+    }
+
+    fn expect_waiting(outcome: ReadOutcome<RawVc>) -> EventListener {
+        match outcome {
+            ReadOutcome::InProgress(listener) => listener,
+            ReadOutcome::Value(_) => {
+                panic!("expected the read to wait, but it returned the output")
+            }
+            ReadOutcome::Scheduled(_) => panic!("expected the read to wait, but it was scheduled"),
+        }
+    }
+
+    /// `READ` (aggregating) with the inner task `CHILD`. Both have no in-progress state.
+    fn setup(read_aggregation_number: u32) -> std::sync::Arc<TurboTasks<TurboTasksBackend>> {
+        let tt = setup_with_data(
+            &[(READ, read_aggregation_number), (CHILD, INNER), (OUTPUT, 0)],
+            false,
+        );
+        run(&tt, [add(READ, CHILD)]);
+        set_output(&tt, READ);
+        tt
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waits_for_dirty_inner_subgraph() {
+        let tt = setup(UPPER);
+        make_active(&tt, READ);
+        mark_scheduled(&tt, CHILD);
+        set_dirty(&tt, CHILD, true);
+
+        let listener = expect_waiting(read(&tt, READ));
+
+        set_dirty(&tt, CHILD, false);
+        tokio::time::timeout(Duration::from_secs(10), listener)
+            .await
+            .expect("the read is notified when the subgraph becomes clean");
+        expect_value(read(&tt, READ));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waits_for_dirty_task_itself() {
+        let tt = setup(UPPER);
+        make_active(&tt, READ);
+        set_dirty(&tt, READ, true);
+
+        let listener = expect_waiting(read(&tt, READ));
+
+        set_dirty(&tt, READ, false);
+        tokio::time::timeout(Duration::from_secs(10), listener)
+            .await
+            .expect("the read is notified when the task becomes clean");
+        expect_value(read(&tt, READ));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clean_aggregating_task_returns_output() {
+        let tt = setup(UPPER);
+        expect_value(read(&tt, READ));
+        assert!(!has_activeness_state(&tt, READ));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn leaf_task_stays_eventually_consistent() {
+        let tt = setup(LEAF_NUMBER - 1);
+        set_dirty(&tt, READ, true);
+        expect_value(read(&tt, READ));
+        assert!(!has_activeness_state(&tt, READ));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn inactive_dirty_subgraph_is_activated() {
+        let tt = setup(UPPER);
+        mark_scheduled(&tt, CHILD);
+        set_dirty(&tt, CHILD, true);
+        assert!(!has_activeness_state(&tt, READ));
+
+        let _listener = expect_waiting(read(&tt, READ));
+
+        // Like a strongly consistent read, the read keeps the subgraph active until it's clean.
+        assert!(is_active_until_clean(&tt, READ));
     }
 }

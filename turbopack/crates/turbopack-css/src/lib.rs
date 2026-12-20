@@ -6,8 +6,10 @@ mod asset;
 pub mod chunk;
 mod code_gen;
 pub mod embed;
+pub mod emit_options;
 mod lifetime_util;
 mod module_asset;
+mod module_composes;
 pub(crate) mod process;
 pub(crate) mod references;
 

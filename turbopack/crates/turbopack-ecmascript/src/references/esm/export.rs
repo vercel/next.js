@@ -2,7 +2,6 @@ use std::{cmp::Ordering, collections::BTreeMap, ops::ControlFlow};
 
 use anyhow::{Result, bail};
 use bincode::{Decode, Encode};
-use indexmap::map::Entry;
 use rustc_hash::FxHashSet;
 use swc_core::{
     common::{DUMMY_SP, Span, SyntaxContext},
@@ -15,13 +14,14 @@ use swc_core::{
 use turbo_frozenmap::FrozenMap;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    FxIndexMap, KeyedReadRef, NonLocalValue, ResolvedVc, TryFlatJoinIterExt, Vc, turbofmt,
+    FxIndexMap, KeyedReadRef, NonLocalValue, OrderedAutoMap, ResolvedVc, TryFlatJoinIterExt, Vc,
+    turbofmt,
 };
 use turbopack_core::{
     chunk::{ChunkingContext, ModuleChunkItemIdExt, UnusedReferences},
     ident::AssetIdent,
     issue::{IssueExt, IssueSeverity, analyze::AnalyzeIssue},
-    module::{Module, ModuleSideEffects},
+    module::{ExportBinding, ExportBindings, Module, ModuleSideEffects},
     module_graph::binding_usage_info::ModuleExportUsageInfo,
     reference::ModuleReference,
     resolve::ModulePart,
@@ -38,7 +38,10 @@ use crate::{
     magic_identifier::MAGIC_IDENTIFIER_DEFAULT_EXPORT_ATOM,
     module_fragments::part::module::EcmascriptModulePartAsset,
     references::esm::{
-        base::{EsmAssetReference, ImportSource, ReferencedAsset, ReferencedAssetIdent},
+        base::{
+            EsmAssetReference, ImportSource, ReferencedAsset, ReferencedAssetIdent,
+            can_capture_export_value,
+        },
         mangle::mangled_export_names,
     },
     runtime_functions::{TURBOPACK_DYNAMIC, TURBOPACK_ESM, TURBOPACK_ESM_REEXPORT},
@@ -61,12 +64,20 @@ pub enum Liveness {
     Mutable,
 }
 
+/// An exported local binding.
+#[derive(Clone, Hash, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
+pub struct LocalBinding {
+    /// The name the binding has inside the module.
+    pub name: RcStr,
+    pub liveness: Liveness,
+    /// Whether calling this export could maybe observe `this` passed by the caller.
+    pub maybe_uses_this: bool,
+}
+
 #[derive(Clone, Hash, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
 pub enum EsmExport {
     /// A local binding that is exported (export { a } or export const a = 1)
-    ///
-    /// Fields: (local_name, liveness)
-    LocalBinding(RcStr, Liveness),
+    LocalBinding(LocalBinding),
     /// An imported binding that is exported (export { a as b } from "...")
     ///
     /// Fields: (module_reference, name, is_mutable)
@@ -352,8 +363,7 @@ async fn find_export_from_reexports(
 #[turbo_tasks::value]
 struct AllExportNamesResult {
     /// A map from export name to how each export is defined.
-    #[bincode(with = "turbo_bincode::indexmap")]
-    esm_exports: FxIndexMap<RcStr, EsmExport>,
+    esm_exports: OrderedAutoMap<RcStr, EsmExport>,
     /// A list of all direct or indirectly referenced modules that are dynamically exporting
     dynamic_exporting_modules: Vec<ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>>,
 }
@@ -365,14 +375,14 @@ async fn get_all_export_names(
     let exports = module.get_exports().await?;
     let EcmascriptExports::EsmExports(exports) = &*exports else {
         return Ok(AllExportNamesResult {
-            esm_exports: FxIndexMap::default(),
+            esm_exports: OrderedAutoMap::default(),
             dynamic_exporting_modules: vec![module],
         }
         .cell());
     };
 
     let exports = exports.await?;
-    let mut esm_exports = FxIndexMap::default();
+    let mut esm_exports = OrderedAutoMap::default();
     let mut dynamic_exporting_modules = Vec::new();
     esm_exports.extend(
         exports
@@ -417,8 +427,7 @@ async fn get_all_export_names(
 
 #[turbo_tasks::value]
 pub struct ExpandStarResult {
-    #[bincode(with = "turbo_bincode::indexmap")]
-    pub esm_exports: FxIndexMap<RcStr, EsmExport>,
+    pub esm_exports: OrderedAutoMap<RcStr, EsmExport>,
     pub dynamic_exporting_modules: Vec<ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>>,
 }
 
@@ -427,7 +436,7 @@ pub async fn expand_star_exports(
     root_reference: ResolvedVc<Box<dyn ModuleReference>>,
     root_module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
 ) -> Result<Vc<ExpandStarResult>> {
-    let mut esm_exports = FxIndexMap::default();
+    let mut esm_exports = OrderedAutoMap::default();
     let mut dynamic_exporting_modules = Vec::new();
     let mut checked_modules = FxHashSet::default();
     checked_modules.insert(root_module);
@@ -440,16 +449,18 @@ pub async fn expand_star_exports(
                     if key == "default" {
                         continue;
                     }
-                    if let Entry::Vacant(entry) = esm_exports.entry(key.clone()) {
-                        entry.insert(match esm_export {
-                            EsmExport::LocalBinding(_, liveness) => EsmExport::ImportedBinding(
+                    esm_exports
+                        .entry(key.clone())
+                        .or_insert_with(|| match esm_export {
+                            // `maybe_uses_this` has no place on an imported binding, so the
+                            // conservative default applies again from here.
+                            EsmExport::LocalBinding(binding) => EsmExport::ImportedBinding(
                                 reference,
                                 key.clone(),
-                                *liveness == Liveness::Mutable,
+                                binding.liveness == Liveness::Mutable,
                             ),
                             _ => esm_export.clone(),
                         });
-                    }
                 }
                 for esm_ref in exports.star_exports.iter() {
                     if let ReferencedAsset::Some(asset) =
@@ -557,6 +568,42 @@ pub struct ExpandedExports {
     pub exports: FrozenMap<RcStr, EsmExport>,
     /// Modules we couldn't analyze all exports of.
     pub dynamic_exports: Vec<ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>>,
+}
+
+/// Describes `exports` for [`Module::export_bindings`], which the whole-graph export usage analysis
+/// uses to follow re-exports to the binding they forward.
+///
+/// A plain function rather than a turbo task: every caller is already the `export_bindings` task of
+/// one module, so caching this as well would only add a second task per module.
+pub async fn esm_export_bindings(exports: Vc<EcmascriptExports>) -> Result<ExportBindings> {
+    let EcmascriptExports::EsmExports(exports) = &*exports.await? else {
+        return Ok(ExportBindings::default());
+    };
+    let exports = exports.await?;
+    Ok(ExportBindings {
+        describes_exports: true,
+        exports: FrozenMap::from(
+            exports
+                .exports
+                .iter()
+                .map(|(name, export)| {
+                    let binding = match export {
+                        EsmExport::LocalBinding(binding) => ExportBinding::Local {
+                            is_constant: binding.liveness == Liveness::Constant,
+                            maybe_uses_this: binding.maybe_uses_this,
+                        },
+                        EsmExport::ImportedBinding(reference, name, _) => ExportBinding::Reexport {
+                            reference: *reference,
+                            name: name.clone(),
+                        },
+                        EsmExport::ImportedNamespace(_) | EsmExport::Error => ExportBinding::Opaque,
+                    };
+                    (name.clone(), binding)
+                })
+                .collect::<Vec<_>>(),
+        ),
+        star_reexports: exports.star_exports.clone(),
+    })
 }
 
 #[turbo_tasks::value_impl]
@@ -697,9 +744,10 @@ impl UnusedReferencesRead {
     }
 }
 
-/// Orders the exports by key and groups adjacent exports forwarded from the same module, or returns
-/// `None` if any export does not fit the compact shape (a plain, immutable forward of a named
-/// binding out of an in-graph module) so the caller falls back to the general registration.
+/// Orders the exports and groups adjacent exports forwarded from the same module, or returns `None`
+/// if any export does not fit the compact shape (a plain, immutable forward of a named binding out
+/// of an in-graph module) so the caller falls back to the general registration. Exports are in code
+/// unit order of their keys, or in import order when the names are mangled.
 async fn build_compact_reexports(
     exports: &FrozenMap<RcStr, EsmExport>,
     mangled_names: Option<&FrozenMap<RcStr, RcStr>>,
@@ -867,8 +915,19 @@ async fn build_compact_reexports(
     let sources: Vec<ReexportSource> = sources.into_values().collect();
 
     // The runtime defines the namespace properties in list order, and a module namespace object
-    // must list its keys in code unit order. Adjacent exports from the same module share a group.
-    pairs.sort_by(|(a, ..), (b, ..)| cmp_code_units(a, b));
+    // must list its keys in code unit order. Mangled names are only chosen when the namespace
+    // object cannot escape, so nothing can observe its key order: keep the exports in import order
+    // instead, which gives every module a single group so the imports can be subsumed when the
+    // checks below allow it. The source index keeps modules that share a position apart, and the
+    // stable sort keeps each module's exports in their original order.
+    // Adjacent exports from the same module share a group.
+    if mangled_names.is_some() {
+        pairs.sort_by_key(|(_, _, source)| {
+            (sources.get(*source).map(|source| source.order), *source)
+        });
+    } else {
+        pairs.sort_by(|(a, ..), (b, ..)| cmp_code_units(a, b));
+    }
     let mut groups: Vec<ReexportGroup> = Vec::new();
     for (exported, imported, source) in pairs {
         match groups.last_mut() {
@@ -1032,8 +1091,9 @@ async fn emit_compact_reexports(
 }
 
 /// A run of adjacent entries in a compact re-export registration that are forwarded from the same
-/// module: the `exported name -> name on that module` pairs, in code unit order of the exported
-/// names. A module whose exports interleave with another module's heads several groups.
+/// module: the `exported name -> name on that module` pairs. Without mangling the pairs are in code
+/// unit order of the exported names, and a module whose exports interleave with another module's
+/// heads several groups. With mangling every module heads a single group.
 struct ReexportGroup {
     /// Index into [`CompactReexports::sources`].
     source: usize,
@@ -1218,7 +1278,25 @@ impl EsmExports {
             return emit_compact_reexports(compact, chunking_context, scope_hoisting_context).await;
         }
 
-        for (exported, local) in &expanded.exports {
+        // The runtime defines the namespace properties in list order, and a module namespace object
+        // must list its keys in code unit order. The map is in UTF-8 byte order, which differs for
+        // characters outside the Basic Multilingual Plane, and mangling changes the emitted keys.
+        let mut exports: Vec<(&RcStr, &RcStr, &EsmExport)> = expanded
+            .exports
+            .iter()
+            .map(|(exported, local)| {
+                // The key this export is emitted under: the mangled one when this module's names
+                // are shortened, otherwise the original.
+                let key = mangled_names
+                    .as_ref()
+                    .and_then(|names| names.get(exported))
+                    .unwrap_or(exported);
+                (key, exported, local)
+            })
+            .collect();
+        exports.sort_by(|(a, ..), (b, ..)| cmp_code_units(a, b));
+
+        for (key, exported, local) in exports {
             if let EsmExport::ImportedBinding(reference, ..)
             | EsmExport::ImportedNamespace(reference) = local
                 && unused_references.contains(reference)
@@ -1229,7 +1307,7 @@ impl EsmExports {
                 EsmExport::Error => ExportBinding::Getter(quote!(
                     "(() => { throw new Error(\"Failed binding. See build errors!\"); })" as Expr,
                 )),
-                EsmExport::LocalBinding(name, liveness) => {
+                EsmExport::LocalBinding(LocalBinding { name, liveness, .. }) => {
                     // TODO ideally, this information would just be stored in
                     // EsmExport::LocalBinding and we wouldn't have to re-correlated this
                     // information with eval_context.imports.exports to get the syntax context.
@@ -1280,16 +1358,35 @@ impl EsmExports {
                 EsmExport::ImportedBinding(esm_ref, name, mutable) => {
                     let referenced_asset =
                         ReferencedAsset::from_resolve_result(esm_ref.resolve_reference()).await?;
-                    referenced_asset
+                    let ident = referenced_asset
                         .get_ident(chunking_context, Some(name.clone()), scope_hoisting_context)
+                        .await?;
+                    // Whether a re-export read through another module's namespace can be captured
+                    // as a value, see `can_capture_export_value`.
+                    let can_value_bind = match (&referenced_asset, &ident) {
+                        (
+                            ReferencedAsset::Some(module),
+                            Some(ReferencedAssetIdent::Module {
+                                import_source: ImportSource::Module { asset, .. },
+                                ..
+                            }),
+                        ) => can_capture_export_value(
+                            *asset,
+                            *module,
+                            name.clone(),
+                            chunking_context,
+                        )
                         .await?
-                        .map(|ident| {
+                        .value_binding_name
+                        .is_some(),
+                        _ => false,
+                    };
+                    ident.map(|ident| {
                             let expr = ident.as_expr_individual(DUMMY_SP);
                             let read_expr = expr.map_either(Expr::from, Expr::from).into_inner();
                             use crate::references::esm::base::ReferencedAssetIdent;
                             match &ident {
-                                ReferencedAssetIdent::LocalBinding {ctxt, liveness,.. } => {
-                                    debug_assert!(*mutable == (*liveness == Liveness::Mutable), "If the re-export is mutable, the merged local must be too");
+                                ReferencedAssetIdent::LocalBinding {liveness,.. } => {
                                     // If we are re-exporting something but got merged with it we can treat it like a local export
                                      match (liveness, export_usage_info.is_circuit_breaker) {
                                         (Liveness::Constant, false) => {
@@ -1302,6 +1399,9 @@ impl EsmExports {
                                             // came _before_ us, but we don't at this point.
                                             ExportBinding::Getter(quote!("() => $local" as Expr, local: Expr = read_expr))
                                         }
+                                        (Liveness::Mutable, _) if !mutable => {
+                                            ExportBinding::Getter(quote!("() => $local" as Expr, local: Expr = read_expr))
+                                        }
                                         (Liveness::Mutable, _) => {
                                             let assign_target = AssignTarget::Simple(
                                                         ident.as_expr_individual(DUMMY_SP).map_either(|i| SimpleAssignTarget::Ident(i.into()), SimpleAssignTarget::Member).into_inner());
@@ -1310,13 +1410,20 @@ impl EsmExports {
                                                 quote!(
                                                     "($new) => $lhs = $new" as Expr,
                                                     lhs: AssignTarget = assign_target,
-                                                    new = Ident::new(format!("new_{name}").into(), DUMMY_SP, *ctxt),
+                                                    new = Ident::new(format!("new_{name}").into(), DUMMY_SP, Default::default()),
                                                 )
                                             )
                                         }
                                     }
                                 },
                                 ReferencedAssetIdent::Module { .. } => {
+                                    // See if we can capture the module export as a 'value' to re-export it
+                                    if !*mutable
+                                        && can_value_bind
+                                        && !export_usage_info.is_circuit_breaker
+                                    {
+                                        return ExportBinding::Value(read_expr);
+                                    }
                                     // Otherwise we need to bind as a getter to preserve the 'liveness' of the other modules bindings.
                                     // TODO: If this becomes important it might be faster to use the runtime to copy PropertyDescriptors across modules
                                     // since that would reduce allocations and optimize access. We could do this by passing the module-id up.
@@ -1366,14 +1473,7 @@ impl EsmExports {
                 getters.push(Some(
                     Expr::Lit(Lit::Str(Str {
                         span: DUMMY_SP,
-                        // The key this export is emitted under: the mangled one when this module's
-                        // names are shortened, otherwise the original.
-                        value: mangled_names
-                            .as_ref()
-                            .and_then(|names| names.get(exported))
-                            .unwrap_or(exported)
-                            .as_str()
-                            .into(),
+                        value: key.as_str().into(),
                         raw: None,
                     }))
                     .into(),

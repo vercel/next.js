@@ -11,7 +11,7 @@ use either::Either;
 use fs_err::File;
 
 use crate::{
-    Compression,
+    Compression, KeyHash,
     compression::{Compressor, checksum_block},
     constants::{MAX_INLINE_VALUE_SIZE, MAX_SMALL_VALUE_SIZE, MIN_SMALL_VALUE_BLOCK_SIZE},
     meta_file::MetaEntryFlags,
@@ -375,6 +375,7 @@ pub fn write_static_stored_file<E: Entry>(
     file: &Path,
     flags: MetaEntryFlags,
     compression: Compression,
+    key_hash: KeyHash,
 ) -> Result<(StaticSortedFileBuilderMeta<'static>, File)> {
     debug_assert!(
         entries
@@ -382,7 +383,8 @@ pub fn write_static_stored_file<E: Entry>(
             .map(|e| (e.key_hash(), e.key_bytes()))
             .is_sorted()
     );
-    let mut writer = StreamingSstWriter::new(file, flags, entries.len() as u64, compression)?;
+    let mut writer =
+        StreamingSstWriter::new(file, flags, entries.len() as u64, compression, key_hash)?;
     for entry in entries {
         if let Err(err) = writer.add(entry) {
             writer.cancel();
@@ -451,8 +453,8 @@ fn write_block_to_file(
         (0, block)
     };
 
-    // Checksum is computed on the on-disk data (after compression).
-    let checksum = checksum_block(data_to_write);
+    // Checksum covers the length header and the on-disk data (after compression).
+    let checksum = checksum_block(uncompressed_size, data_to_write);
 
     write_raw_block_to_file(
         file,
@@ -582,6 +584,7 @@ pub struct StreamingSstWriter<E: Entry> {
     compress_buffer: Vec<u8>,
     block_offsets: Vec<u32>,
     compressor: Compressor,
+    key_hash: KeyHash,
 
     /// Pending key entries waiting to be flushed as key blocks.
     ///
@@ -666,6 +669,7 @@ impl<E: Entry> StreamingSstWriter<E> {
         flags: MetaEntryFlags,
         max_entry_count: u64,
         compression: Compression,
+        key_hash: KeyHash,
     ) -> Result<Self> {
         let file_path = file.to_owned();
         let file = BufWriter::with_capacity(FILE_WRITE_BUFFER_SIZE, File::create(file)?);
@@ -691,6 +695,7 @@ impl<E: Entry> StreamingSstWriter<E> {
             compress_buffer: Vec::with_capacity(MIN_SMALL_VALUE_BLOCK_SIZE + MAX_SMALL_VALUE_SIZE),
             block_offsets: Vec::with_capacity(estimated_total_blocks),
             compressor,
+            key_hash,
             pending_keys: VecDeque::with_capacity(entries_per_value_block),
             first_pending_small_index: 0,
             #[cfg(debug_assertions)]
@@ -763,7 +768,8 @@ impl<E: Entry> StreamingSstWriter<E> {
         self.entry_count += 1;
 
         // Collect hash for deferred AMQF construction in close()
-        self.collected_fingerprints.push(key_hash as u32);
+        self.collected_fingerprints
+            .push(self.key_hash.amqf_fingerprint(key_hash) as u32);
 
         // Track key size for fullness and block capacity
         self.total_key_size += key_len;
@@ -1132,7 +1138,7 @@ impl<E: Entry> StreamingSstWriter<E> {
                 index_block.put(hash, block);
             }
         }
-        let index_checksum = checksum_block(&index_buf);
+        let index_checksum = checksum_block(0, &index_buf);
         write_raw_block_to_file(
             &mut file,
             &mut self.block_offsets,
@@ -1546,10 +1552,12 @@ mod sort_by_packed_key_tests {
 mod tests {
     use super::*;
     use crate::{
+        AccessMode,
         key::hash_key,
-        lookup_entry::LookupValue,
+        lookup_entry::{IterValue, LookupEntry, LookupValue},
         static_sorted_file::{
-            BlockCache, SstLookupResult, StaticSortedFile, StaticSortedFileMetaData,
+            BlockCache, SstLookupResult, StaticSortedFile, StaticSortedFileIter,
+            StaticSortedFileMetaData,
         },
     };
 
@@ -1576,6 +1584,12 @@ mod tests {
         Medium(Vec<u8>),
         /// Already-formatted block with `uncompressed_size = 0` (stored as-is).
         MediumRaw(Vec<u8>),
+        /// Already-formatted block copied with its original header, as compaction does.
+        MediumRawWithHeader {
+            uncompressed_size: u32,
+            checksum: u32,
+            block: Vec<u8>,
+        },
         Blob(u32),
         KeyDeleted,
         KeyValueDeleted(Vec<u8>),
@@ -1649,8 +1663,17 @@ mod tests {
                 TestValueKind::MediumRaw(v) => EntryValue::MediumRaw {
                     // uncompressed_size = 0 means the block is stored as-is (no compression).
                     uncompressed_size: 0,
-                    checksum: checksum_block(v),
+                    checksum: checksum_block(0, v),
                     block: v,
+                },
+                TestValueKind::MediumRawWithHeader {
+                    uncompressed_size,
+                    checksum,
+                    block,
+                } => EntryValue::MediumRaw {
+                    uncompressed_size: *uncompressed_size,
+                    checksum: *checksum,
+                    block,
                 },
                 TestValueKind::Blob(id) => EntryValue::Large { blob: *id },
                 TestValueKind::KeyDeleted => EntryValue::KeyDeleted,
@@ -1689,8 +1712,13 @@ mod tests {
         flags: MetaEntryFlags,
     ) -> Result<StaticSortedFileBuilderMeta<'static>> {
         let sst_path = dir.join(format!("{seq:08}.sst"));
-        let mut writer =
-            StreamingSstWriter::new(&sst_path, flags, entries.len() as u64, Compression::Lz4)?;
+        let mut writer = StreamingSstWriter::new(
+            &sst_path,
+            flags,
+            entries.len() as u64,
+            Compression::Lz4,
+            KeyHash::Xxh3,
+        )?;
         for entry in entries {
             if let Err(err) = writer.add(entry) {
                 writer.cancel();
@@ -1846,7 +1874,7 @@ mod tests {
     fn many_small_values() -> Result<()> {
         let dir = tempfile::tempdir()?;
         // Create enough small entries to trigger multiple small value block flushes.
-        // MIN_SMALL_VALUE_BLOCK_SIZE = 8KB, each value is 200 bytes -> ~40 entries per block.
+        // MIN_SMALL_VALUE_BLOCK_SIZE = 16KB, each value is 200 bytes -> ~80 entries per block.
         let count = 200;
         let mut entries: Vec<TestEntry> = (0..count)
             .map(|i| {
@@ -2060,9 +2088,14 @@ mod tests {
     fn cancel_after_failed_add_does_not_trigger_drop_assertion() {
         let dir = tempfile::tempdir().unwrap();
         let sst_path = dir.path().join("test.sst");
-        let mut writer =
-            StreamingSstWriter::new(&sst_path, MetaEntryFlags::default(), 1, Compression::Lz4)
-                .unwrap();
+        let mut writer = StreamingSstWriter::new(
+            &sst_path,
+            MetaEntryFlags::default(),
+            1,
+            Compression::Lz4,
+            KeyHash::Xxh3,
+        )
+        .unwrap();
 
         // Replace the output with an unbuffered, read-only handle to force a deterministic write
         // error without relying on the filesystem being full.
@@ -2086,9 +2119,14 @@ mod tests {
     fn failed_close_removes_partial_file() {
         let dir = tempfile::tempdir().unwrap();
         let sst_path = dir.path().join("test.sst");
-        let mut writer =
-            StreamingSstWriter::new(&sst_path, MetaEntryFlags::default(), 1, Compression::Lz4)
-                .unwrap();
+        let mut writer = StreamingSstWriter::new(
+            &sst_path,
+            MetaEntryFlags::default(),
+            1,
+            Compression::Lz4,
+            KeyHash::Xxh3,
+        )
+        .unwrap();
         writer.add(TestEntry::inline(b"key", b"value")).unwrap();
 
         // Force close() to fail while flushing the pending key block.
@@ -2107,9 +2145,14 @@ mod tests {
     fn is_full_entry_count_limit() {
         let dir = tempfile::tempdir().unwrap();
         let sst_path = dir.path().join("test.sst");
-        let mut writer =
-            StreamingSstWriter::new(&sst_path, MetaEntryFlags::default(), 100, Compression::Lz4)
-                .unwrap();
+        let mut writer = StreamingSstWriter::new(
+            &sst_path,
+            MetaEntryFlags::default(),
+            100,
+            Compression::Lz4,
+            KeyHash::Xxh3,
+        )
+        .unwrap();
 
         let max_entries = 50;
         for i in 0..max_entries {
@@ -2134,9 +2177,14 @@ mod tests {
     fn is_full_data_size_limit() {
         let dir = tempfile::tempdir().unwrap();
         let sst_path = dir.path().join("test.sst");
-        let mut writer =
-            StreamingSstWriter::new(&sst_path, MetaEntryFlags::default(), 100, Compression::Lz4)
-                .unwrap();
+        let mut writer = StreamingSstWriter::new(
+            &sst_path,
+            MetaEntryFlags::default(),
+            100,
+            Compression::Lz4,
+            KeyHash::Xxh3,
+        )
+        .unwrap();
 
         let value = vec![0u8; 1000];
         for i in 0..10 {
@@ -2177,6 +2225,7 @@ mod tests {
             &batch_path,
             MetaEntryFlags::default(),
             Compression::Lz4,
+            KeyHash::Xxh3,
         )?;
 
         // Write via streaming API
@@ -2186,6 +2235,7 @@ mod tests {
             MetaEntryFlags::default(),
             entries.len() as u64,
             Compression::Lz4,
+            KeyHash::Xxh3,
         )?;
         for entry in &entries {
             if let Err(err) = writer.add(entry) {
@@ -2278,6 +2328,7 @@ mod tests {
             MetaEntryFlags::default(),
             0,
             Compression::Lz4,
+            KeyHash::Xxh3,
         )
         .unwrap();
         writer.close().unwrap();
@@ -2498,6 +2549,86 @@ mod tests {
         assert_corruption_detected(dir.path(), 1, &meta, &entries);
     }
 
+    /// Reads every entry through lookup in every access mode and through file-backed iteration,
+    /// collecting all errors.
+    /// A corrupt block must surface here as an error, not as a panic.
+    ///
+    /// With `raw_medium_length`, iteration may instead succeed if it hands out a raw medium value
+    /// block that still carries that corrupt length and fails its checksum: iteration passes
+    /// medium blocks to compaction unverified, to be copied as is (see
+    /// `corrupt_raw_medium_block_stays_detectable_after_copy`).
+    fn read_all_entries(
+        dir: &Path,
+        meta: StaticSortedFileMetaData,
+        entries: &[TestEntry],
+        raw_medium_length: Option<u32>,
+    ) -> Vec<anyhow::Error> {
+        let mut errors = Vec::new();
+        let access_modes: &[AccessMode] = &[
+            #[cfg(feature = "mmap")]
+            AccessMode::Mmap,
+            AccessMode::File,
+        ];
+        for &access_mode in access_modes {
+            match StaticSortedFile::open(dir, meta, Compression::Lz4, access_mode) {
+                Ok(sst) => {
+                    let kc = make_cache();
+                    let vc = make_cache();
+                    // Look up every entry rather than stopping at the first error, so that each
+                    // block, and with it the corrupt one, is read.
+                    let lookup_errors = entries
+                        .iter()
+                        .filter_map(|e| sst.lookup::<_, false>(e.hash, &e.key, &kc, &vc).err())
+                        .collect::<Vec<_>>();
+                    assert!(
+                        !lookup_errors.is_empty(),
+                        "lookups ({access_mode:?}) succeeded despite a corrupt block"
+                    );
+                    errors.extend(lookup_errors);
+                }
+                Err(err) => errors.push(err),
+            }
+            match StaticSortedFileIter::open(dir, meta, Compression::Lz4, KeyHash::Xxh3) {
+                Ok(iter) => {
+                    let mut iteration_error = None;
+                    let mut carries_corrupt_medium_block = false;
+                    for result in iter {
+                        match result {
+                            Ok(LookupEntry {
+                                value:
+                                    IterValue::Medium {
+                                        uncompressed_size,
+                                        checksum,
+                                        block,
+                                    },
+                                ..
+                            }) => {
+                                carries_corrupt_medium_block |= Some(uncompressed_size)
+                                    == raw_medium_length
+                                    && checksum_block(uncompressed_size, &block) != checksum;
+                            }
+                            Ok(_) => {}
+                            Err(err) => {
+                                iteration_error = Some(err);
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(err) = iteration_error {
+                        errors.push(err);
+                    } else {
+                        assert!(
+                            carries_corrupt_medium_block,
+                            "iteration ({access_mode:?}) succeeded despite a corrupt block"
+                        );
+                    }
+                }
+                Err(err) => errors.push(err),
+            }
+        }
+        errors
+    }
+
     /// Overwriting the directory entry of any non-index block of a real SST with an offset
     /// outside the data section must make lookup in every access mode and file-backed iteration
     /// fail to open it, with the block-offset validation error rather than a panic or later error.
@@ -2556,6 +2687,7 @@ mod tests {
                             dir.path(),
                             meta,
                             Compression::Lz4,
+                            KeyHash::Xxh3,
                         )
                         .err(),
                     ];
@@ -2577,6 +2709,147 @@ mod tests {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// The CRC covers the block header's uncompressed length, so corrupting only the length (with
+    /// valid offsets and payload) is reported as a checksum mismatch before it is used to size a
+    /// decompression buffer or to decide whether the block is compressed.
+    #[test]
+    fn corrupt_uncompressed_length_is_detected() -> Result<()> {
+        let mut entries = vec![TestEntry::medium(b"medium", &vec![0xAB; 8192])];
+        for i in 0..64u32 {
+            entries.push(TestEntry::small(
+                format!("small-{i:04}").as_bytes(),
+                &[i as u8; 64],
+            ));
+        }
+        sort_entries(&mut entries);
+
+        let dir = tempfile::tempdir()?;
+        let written = write_sst(dir.path(), 1, &entries, MetaEntryFlags::default())?;
+        let meta = StaticSortedFileMetaData {
+            sequence_number: 1,
+            block_count: written.block_count,
+        };
+        let path = dir.path().join("00000001.sst");
+        let original = std::fs::read(&path)?;
+        let directory_start = original.len() - usize::from(meta.block_count) * size_of::<u32>();
+
+        let mut saw_compressed = false;
+        let mut saw_uncompressed = false;
+        let mut block_start = 0;
+        for block_index in 0..usize::from(meta.block_count) {
+            let entry = directory_start + block_index * 4;
+            let block_end = u32::from_be_bytes(original[entry..entry + 4].try_into()?) as usize;
+            let length = u32::from_be_bytes(original[block_start..block_start + 4].try_into()?);
+            let corrupt_lengths = if length == 0 {
+                saw_uncompressed = true;
+                vec![1, u32::MAX]
+            } else {
+                saw_compressed = true;
+                vec![length + 1, length - 1, 0, u32::MAX]
+            };
+            for corrupt_length in corrupt_lengths {
+                let mut bytes = original.clone();
+                bytes[block_start..block_start + 4].copy_from_slice(&corrupt_length.to_be_bytes());
+                std::fs::write(&path, &bytes)?;
+                for err in read_all_entries(dir.path(), meta, &entries, Some(corrupt_length)) {
+                    let message = format!("{err:#}");
+                    assert!(
+                        message.contains("checksum mismatch"),
+                        "block {block_index} length {length} -> {corrupt_length}: unexpected \
+                         error: {message}"
+                    );
+                }
+            }
+            block_start = block_end;
+        }
+        assert!(saw_uncompressed, "expected uncompressed blocks");
+        // Compression is skipped under Miri, so only there every block is stored uncompressed.
+        assert!(cfg!(miri) || saw_compressed, "expected compressed blocks");
+        Ok(())
+    }
+
+    /// Iteration hands medium value blocks to compaction without verifying them, and compaction
+    /// copies them as is. A medium block with a corrupt length must therefore keep its original
+    /// checksum through the copy, so that the first read of the copied value detects it.
+    #[test]
+    fn corrupt_raw_medium_block_stays_detectable_after_copy() -> Result<()> {
+        let entries = vec![TestEntry::medium(b"medium", &vec![0xCD; 8192])];
+        let dir = tempfile::tempdir()?;
+        let written = write_sst(dir.path(), 1, &entries, MetaEntryFlags::default())?;
+        let meta = StaticSortedFileMetaData {
+            sequence_number: 1,
+            block_count: written.block_count,
+        };
+        // Medium value blocks are written before key and index blocks, so this is block 0.
+        let path = dir.path().join("00000001.sst");
+        let mut bytes = std::fs::read(&path)?;
+        let length = u32::from_be_bytes(bytes[..4].try_into()?);
+        // Compression is skipped under Miri, where the block is stored uncompressed.
+        assert!(
+            cfg!(miri) || length > 0,
+            "expected a compressed medium block"
+        );
+        let corrupt_length = if length == 0 { 1 } else { length + 1 };
+        bytes[..4].copy_from_slice(&corrupt_length.to_be_bytes());
+        std::fs::write(&path, &bytes)?;
+
+        let access_modes: &[AccessMode] = &[
+            #[cfg(feature = "mmap")]
+            AccessMode::Mmap,
+            AccessMode::File,
+        ];
+        for &access_mode in access_modes {
+            let iter =
+                StaticSortedFileIter::open(dir.path(), meta, Compression::Lz4, KeyHash::Xxh3)?;
+            let copied = iter
+                .map(|entry| {
+                    let LookupEntry { key, value, .. } = entry?;
+                    let IterValue::Medium {
+                        uncompressed_size,
+                        checksum,
+                        block,
+                    } = value
+                    else {
+                        panic!("expected a raw medium value");
+                    };
+                    assert_eq!(uncompressed_size, corrupt_length);
+                    Ok(TestEntry::new(
+                        &key,
+                        TestValueKind::MediumRawWithHeader {
+                            uncompressed_size,
+                            checksum,
+                            block: block.to_vec(),
+                        },
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            assert_eq!(copied.len(), 1);
+
+            let copy_dir = tempfile::tempdir()?;
+            let copy_meta = write_sst(copy_dir.path(), 2, &copied, MetaEntryFlags::default())?;
+            let copy = StaticSortedFile::open(
+                copy_dir.path(),
+                StaticSortedFileMetaData {
+                    sequence_number: 2,
+                    block_count: copy_meta.block_count,
+                },
+                Compression::Lz4,
+                access_mode,
+            )?;
+            let kc = make_cache();
+            let vc = make_cache();
+            let message = match copy.lookup::<_, false>(copied[0].hash, &copied[0].key, &kc, &vc) {
+                Ok(_) => panic!("lookup ({access_mode:?}) of the copied corrupt block succeeded"),
+                Err(err) => format!("{err:#}"),
+            };
+            assert!(
+                message.contains("checksum mismatch"),
+                "{access_mode:?}: unexpected error: {message}"
+            );
         }
         Ok(())
     }

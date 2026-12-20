@@ -40,6 +40,10 @@ on:
         required: false
         description: 'if nextest rust dep is needed'
         type: string
+      needsGo:
+        required: false
+        description: 'if Go is needed, e.g. to build switchyard (packages/next/src/server/switchyard)'
+        type: string
       needsRustJsInstall:
         required: false
         description: 'if Rust JS dependencies should be installed'
@@ -71,17 +75,18 @@ on:
         required: false
         type: string
         default: '["ubuntu-latest-16-core-arm-oss"]'
-      overrideProxyAddress:
-        description: Override the proxy address to use for the test
+      stagingProxyRegion:
+        description: Staging Proxy region for deploy tests using dedicated preview hostnames
         required: false
         type: string
-        default: ''
+        default: 'none'
       testTimingsArtifact:
         description: >
-          Name of an uploaded artifact containing test-timings.json. When set,
-          download it instead of fetching via turbo. This can be useful in
-          ensuring that when failed jobs are retried, they end up with exactly
-          the same set of timings, and therefore run the same set of tests.
+          Name of an uploaded artifact containing test-timings.json. Jobs
+          that use `run-tests.js --timings` must set this: only the
+          `fetch test timings` job reads timings from the KV store, and every
+          other job uses its artifact. This also makes retried jobs use exactly
+          the same timings, and therefore run the same set of tests.
         required: false
         type: string
         default: ''
@@ -90,6 +95,10 @@ on:
         required: false
         type: string
         default: ''
+      seedNativeIncremental:
+        description: 'Produce Linux ARM64 incremental state instead of the native artifact'
+        type: boolean
+        default: false
       uploadNativeArtifact:
         description: >
           When true, build and upload the native `next-swc.*.node` files as an
@@ -109,6 +118,23 @@ on:
         required: false
         type: string
         default: 'yes'
+      limitGoBuildParallelism:
+        description: 'Limit per-build Go parallelism when running multiple Turbopack fixtures at once.'
+        type: boolean
+        default: false
+      goBuildCacheTestMode:
+        description: >
+          Restore or warm the Go build cache for this test mode (dev or start).
+          For changed-test jobs, also set goBuildCacheTestGroup to limit
+          warm-up to groups with Go sources.
+        required: false
+        type: string
+        default: ''
+      goBuildCacheTestGroup:
+        description: 'Group (e.g. 1/5) of the scripts/test-new-tests.mjs run in this job'
+        required: false
+        type: string
+        default: ''
 env:
   # Also applies to Rust builds in jobs that skip the shared Rust setup.
   CARGO_BUILD_WARNINGS: deny
@@ -119,15 +145,11 @@ env:
   # drifting from the workspace devDependency (3.7.2) is acceptable.
   NAPI_CLI_VERSION: 3.4.1
   TURBO_VERSION: 2.11.10
-  TURBO_ARGS: '-v --env-mode loose --remote-cache-timeout 300 --log-order stream'
+  TURBO_ARGS: '--env-mode loose --remote-cache-timeout 300 --log-order stream'
   NODE_LTS_VERSION: 20.9.0
   # run-tests.js reads `TEST_CONCURRENCY` if no explicit `--concurrency` or `-c`
   # argument is provided
   TEST_CONCURRENCY: 8
-  # overrides `turbo_tasks::parallel::available_parallelism`. Smaller values are more CPU and memory
-  # efficient, but won't fully utilize all available CPU cores. A small value here makes sense since
-  # we're running many tests in parallel.
-  TURBO_TASKS_AVAILABLE_PARALLELISM: 4
   # disable backtrace for test snapshots
   RUST_BACKTRACE: 0
 
@@ -160,7 +182,7 @@ env:
   NEXT_TEST_PREVIEW_BUILDS_BASE_URL: ${{ vars.PREVIEW_BUILDS_BASE_URL }}
   NEXT_TEST_PREFER_OFFLINE: 1
   NEXT_CI_RUNNER: ${{ inputs.runs_on_labels }}
-  NEXT_TEST_PROXY_ADDRESS: ${{ inputs.overrideProxyAddress || '' }}
+  NEXT_TEST_STAGING_PROXY_REGION: ${{ inputs.stagingProxyRegion != 'none' && inputs.stagingProxyRegion || '' }}
 
   # defaults to 256, but we run a lot of tests in parallel, so the limit should be lower
   NEXT_TURBOPACK_IO_CONCURRENCY: 64
@@ -197,6 +219,32 @@ jobs:
           # default behavior of GitHub actions (ref on push, merge-commit on PR).
           fetch-depth: 25
           persist-credentials: false
+
+      - name: Identify compatible Linux native seed
+        id: native-seed
+        if: >-
+          github.repository == 'vercel/next.js' && runner.os == 'Linux' && runner.arch == 'ARM64' &&
+          inputs.uploadNativeArtifact && inputs.skipNativeBuild != 'yes' && inputs.rustBuildProfile == 'release-with-assertions' &&
+          ((inputs.seedNativeIncremental && github.event_name == 'push' && github.ref == 'refs/heads/canary') ||
+           (!inputs.seedNativeIncremental && inputs.stepName == 'build-native' && github.event_name == 'pull_request' && github.base_ref == 'canary'))
+        run: echo "name=native-arm64-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', '.cargo/config.toml', '.github/scripts/native-incremental.sh') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore canary native seed during setup
+        id: restore-native-seed
+        if: steps.native-seed.outputs.name != '' && !inputs.seedNativeIncremental
+        background: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEED_NAME: ${{ steps.native-seed.outputs.name }}
+        run: |
+          set -euo pipefail
+          timeout 45s bash .github/scripts/restore-native-incremental.sh || {
+            status=$?
+            reason="restore failed ($status)"
+            if [[ $status == 124 ]]; then reason='restore timed out after 45s'; fi
+            echo "::warning::Native seed $reason; using the normal native build"
+            echo "Native seed: $reason" >> "$GITHUB_STEP_SUMMARY"
+          }
 
       - name: Set up Turborepo remote cache
         if: ${{ vars.TURBO_TEAM != '' }}
@@ -254,7 +302,15 @@ jobs:
           curl -L --fail --retry 3 -o /tmp/fnm.zip \
             "https://github.com/Schniz/fnm/releases/download/$FNM_VERSION/$FNM_ASSET"
           echo "$FNM_SHA256  /tmp/fnm.zip" | sha256sum --check --status
-          unzip /tmp/fnm.zip "$FNM_EXE" -d "$FNM_BIN_DIR"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            # Git for Windows 2.56.1.windows.2+ no longer ships unzip.exe.
+            FNM_ZIP="$(cygpath -w /tmp/fnm.zip)" \
+            FNM_DEST="$(cygpath -w "$FNM_BIN_DIR")" \
+              powershell.exe -NoProfile -NonInteractive -Command \
+                '$ProgressPreference = "SilentlyContinue"; Expand-Archive -Force -ErrorAction Stop -Path $env:FNM_ZIP -DestinationPath $env:FNM_DEST'
+          else
+            unzip /tmp/fnm.zip "$FNM_EXE" -d "$FNM_BIN_DIR"
+          fi
           rm /tmp/fnm.zip
           chmod +x "$FNM_BIN"
 
@@ -320,8 +376,11 @@ jobs:
       - name: Wait for Rust toolchain
         wait: install-rust
 
-      - name: Install Go for native bundle tests
-        if: ${{ inputs.needsNextest == 'yes' }}
+      # One step for the nextest jobs and the needsGo jobs, so the version stays
+      # pinned here instead of following packages/next/src/server/switchyard/go.mod,
+      # which would let a switchyard bump change the nextest toolchain.
+      - name: Install Go
+        if: ${{ inputs.needsNextest == 'yes' || inputs.needsGo == 'yes' }}
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: '1.24.x'
@@ -365,15 +424,93 @@ jobs:
           name: next-swc-${{ steps.native-target.outputs.target }}
           path: packages/next-swc/native/
 
+      - name: Start measuring exposed restore wait
+        if: steps.native-seed.outputs.name != '' && !inputs.seedNativeIncremental
+        run: date +%s%3N > "$RUNNER_TEMP/native-wait-start"
+
+      - name: Wait for optional canary native seed
+        wait: restore-native-seed
+
       - name: Build native binary
         if: ${{ inputs.skipNativeBuild != 'yes' && (inputs.uploadNativeArtifact || steps.native-download.outcome != 'success') }}
         env:
           RUST_BUILD_PROFILE: ${{ inputs.rustBuildProfile }}
           NATIVE_TARGET: ${{ steps.native-target.outputs.target }}
-        run: pnpm dlx turbo@${TURBO_VERSION} run "build-native-${RUST_BUILD_PROFILE}" ${TURBO_ARGS} --summarize -- --target "${NATIVE_TARGET}"
+          SEED_NAME: ${{ steps.native-seed.outputs.name }}
+          SEED_BUILD: ${{ inputs.seedNativeIncremental }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$SEED_NAME" && "$SEED_BUILD" != true ]]; then
+            wait_ms=$(( $(date +%s%3N) - $(cat "$RUNNER_TEMP/native-wait-start") ))
+            echo "Native seed: ${wait_ms}ms wait after setup (including step overhead)" >> "$GITHUB_STEP_SUMMARY"
+            SECONDS=0
+            trap 'echo "Native build step: ${SECONDS}s (including Turbo lookup and any retry)" >> "$GITHUB_STEP_SUMMARY"' EXIT
+          fi
+          if [[ -n "$SEED_NAME" && ( "$SEED_BUILD" == true || -d "$RUNNER_TEMP/native-incremental" ) ]]; then
+            export NATIVE_FALLBACK_WRAPPER="${RUSTC_WRAPPER:-}"
+            install -m 755 .github/scripts/native-incremental.sh "$RUNNER_TEMP/native-rustc"
+            export RUSTC_WRAPPER="$RUNNER_TEMP/native-rustc"
+            echo 'Using selective native incremental compilation'
+          fi
+          if [[ "$SEED_BUILD" == true ]]; then
+            # A cached final .node has no rustc state. Run the same package
+            # script directly without reading or writing Turbo task results.
+            pnpm --dir packages/next-swc run build-native-release-with-assertions --target "$NATIVE_TARGET"
+          else
+            read -ra flags <<< "$TURBO_ARGS"
+            native_build() {
+              pnpm dlx "turbo@$TURBO_VERSION" run "build-native-$RUST_BUILD_PROFILE" "${flags[@]}" --summarize -- --target "$NATIVE_TARGET"
+            }
+            if [[ -n "$SEED_NAME" && -d "$RUNNER_TEMP/native-incremental" ]]; then
+              # Never publish a seeded binary under the clean build's shared key.
+              export TURBO_CACHE='local:rw,remote:r'
+              log="$RUNNER_TEMP/native-build.log"
+              native_build 2>&1 | tee "$log" || {
+                status=$?
+                sed -E 's/\x1b\[[0-9;]*m//g' "$log" > "$log.plain"
+                if ! grep -Eiq \
+                  -e 'internal compiler error|the compiler unexpectedly panicked|unstable fingerprints' \
+                  -e 'failed to (load|read) (the )?(incremental|dependency graph)' \
+                  -e 'error: could not load dep-graph from|error: failed to (create|move) dependency graph' \
+                  -e 'error: incremental compilation: could not create session directory lock file' \
+                  -e 'error: could not create incremental compilation .*directory' \
+                  "$log.plain"; then
+                  # A recoverable dep-graph warning only warrants a retry when
+                  # Cargo denies warnings, not when a source error follows it.
+                  grep -Fq 'warning: could not load dep-graph from' "$log.plain" || exit "$status"
+                  grep -Fq 'error: warnings are denied by `build.warnings` configuration' "$log.plain" || exit "$status"
+                fi
+                echo '::warning::Compiler failure with restored state; retrying once without incremental compilation'
+                echo "Native seed: compiler retry after ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"
+                export RUSTC_WRAPPER="$NATIVE_FALLBACK_WRAPPER"
+                bash .github/scripts/native-incremental.sh --clean
+                native_build
+              }
+            else
+              native_build
+            fi
+          fi
+
+      - name: Pack canary native seed
+        if: inputs.seedNativeIncremental && steps.native-seed.outputs.name != ''
+        run: |
+          set -euo pipefail
+          bash .github/scripts/native-incremental.sh --validate "$RUNNER_TEMP/native-incremental"
+          tar -C "$RUNNER_TEMP/native-incremental" -cf - . | zstd -1 -T4 -o "$RUNNER_TEMP/native.tar.zst"
+          echo "Native seed: $(du -h "$RUNNER_TEMP/native.tar.zst" | cut -f1) compressed" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload canary native seed
+        if: inputs.seedNativeIncremental && steps.native-seed.outputs.name != '' && github.event_name == 'push' && github.ref == 'refs/heads/canary'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.native-seed.outputs.name }}
+          path: ${{ runner.temp }}/native.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Upload native artifact
-        if: ${{ inputs.uploadNativeArtifact && inputs.skipNativeBuild != 'yes' }}
+        if: ${{ inputs.uploadNativeArtifact && !inputs.seedNativeIncremental && inputs.skipNativeBuild != 'yes' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: next-swc-${{ steps.native-target.outputs.target }}
@@ -393,7 +530,7 @@ jobs:
 
       - name: Get pnpm store directory
         id: get-store-path
-        run: echo STORE_PATH=$(pnpm store path) >> $GITHUB_OUTPUT
+        uses: ./.github/actions/get-pnpm-store-path
 
       - name: Cache pnpm store
         # conditions must be subset of runs executing pnpm install, otherwise we
@@ -416,6 +553,10 @@ jobs:
       - name: Install node-file-trace test dependencies
         if: ${{ inputs.needsRustJsInstall == 'yes' }}
         working-directory: turbopack/crates/turbopack-tracing/tests/node-file-trace
+        env:
+          # Ubuntu 26.04's GCC defaults to C23, which rejects the legacy function
+          # declarations in oniguruma@7.2.3. Keep GNU C17 for this install step only.
+          CFLAGS: -std=gnu17
         run: pnpm install --recursive
 
       # Tests running in /tmp use a separate store for hard links, so we need to copy the cache
@@ -472,13 +613,10 @@ jobs:
       - name: Wait for pnpm cache copy
         wait: copy-pnpm-cache
 
-      - name: Fetch test timings via turbo
-        background: true
-        if: ${{ inputs.testTimingsArtifact == '' }}
-        run: pnpm dlx turbo@${TURBO_VERSION} run get-test-timings -- --build ${{ github.sha }}
-
       - run: ANALYZE=1 pnpm build
         if: ${{ inputs.skipInstallBuild != 'yes' && inputs.skipBuild != 'yes' }}
+        env:
+          NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE: ${{ vars.NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE }}
 
       - name: Normalize input step names into path key
         uses: actions/github-script@d746ffe35508b1917358783b479e04febd2b8f71 # v9.0.0
@@ -501,8 +639,36 @@ jobs:
       - name: Wait for background setup steps
         wait-all:
 
+      # Tests with native Go routes compile the Go standard library on their
+      # first request. Concurrent test processes each repeat most of that work
+      # from a cold cache, which can take minutes on a loaded runner.
+      - name: Warm Go build cache
+        if: ${{ inputs.goBuildCacheTestMode != '' }}
+        # Cache setup is an optimization; it must not skip the tests.
+        continue-on-error: true
+        uses: ./.github/actions/warm-go-build-cache
+        with:
+          mode: ${{ inputs.goBuildCacheTestMode }}
+          group: ${{ inputs.goBuildCacheTestGroup }}
+
+      # Spacing native tests within a shard doesn't prevent overlapping builds,
+      # especially when flake detection runs three copies of one fixture.
+      - name: Limit Go build parallelism for concurrent tests
+        if: ${{ inputs.limitGoBuildParallelism && runner.os == 'Linux' }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${TURBOPACK_GO:-}" ]] && (( $(nproc) > 4 )); then
+            install -m 755 .github/scripts/go-for-tests.sh "$RUNNER_TEMP/go-for-tests"
+            echo "TURBOPACK_GO=$RUNNER_TEMP/go-for-tests" >> "$GITHUB_ENV"
+          fi
+
       - run: ${{ inputs.afterBuild }}
         id: after-build
+        # On cancellation or step timeout, the runner sends SIGINT/SIGTERM to
+        # this step's bash process only. `afterBuild` scripts end in
+        # `exec node run-tests.js` so the signal reaches run-tests.js, which
+        # then prints the buffered output of the tests that are still running.
+        #
         # defaults.run.shell sets a stronger options (`-leo pipefail`)
         # Set this back to github action's weaker defaults:
         # https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions#jobsjob_idstepsshell
@@ -510,6 +676,11 @@ jobs:
         # We must use a login shell: fnm installation may modify the `.profile`
         shell: bash -le {0}
         timeout-minutes: ${{ inputs.timeout_minutes }}
+
+      # retry_test.yml can read step names and conclusions, not step outputs.
+      - name: Annotate webpack test failure
+        if: ${{ failure() && steps.after-build.outputs.webpack_failed == 'true' }}
+        run: echo '::error::Webpack tests failed. See the job summary for details.'
 
       # Save the passed-tests file so the next attempt (if any) can skip
       # them. `always()` makes this run on success, failure, or cancellation.

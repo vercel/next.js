@@ -5,6 +5,7 @@
             "useMemo",
         ),
         member: None,
+        namespace_access: None,
         ast_path: [
             Program(
                 Module,
@@ -65,6 +66,7 @@
             ),
         ],
         span: 268..275,
+        usage: Escapes,
     },
     Call {
         func: Member(
@@ -258,6 +260,7 @@
             "jsx",
         ),
         member: None,
+        namespace_access: None,
         ast_path: [
             Program(
                 Module,
@@ -310,6 +313,7 @@
             ),
         ],
         span: 328..332,
+        usage: Escapes,
     },
     Call {
         func: Member(
@@ -488,7 +492,7 @@
                             ),
                         ],
                         span: 366..379,
-                        in_truthiness_context: false,
+                        usage: Escapes,
                     },
                     MemberCall {
                         obj: Variable(
@@ -829,6 +833,7 @@
                                                 "fooBar",
                                             ),
                                             member: None,
+                                            namespace_access: None,
                                             ast_path: [
                                                 Program(
                                                     Module,
@@ -931,6 +936,7 @@
                                                 ),
                                             ],
                                             span: 495..501,
+                                            usage: Escapes,
                                         },
                                         Call {
                                             func: Member(

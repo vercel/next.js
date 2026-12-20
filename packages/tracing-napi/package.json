@@ -1,15 +1,14 @@
 {
   "name": "@turbopack/nft",
-  "version": "16.5.0-canary.50",
+  "version": "16.6.0-canary.27",
   "private": true,
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
-    "build": "pnpm run build-native && pnpm run build-js",
-    "build-js": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json",
     "build-native": "napi build --platform -p turbopack-nft-napi --manifest-path ../../Cargo.toml --no-js --no-dts-header -o native",
     "build-native-release": "napi build --platform -p turbopack-nft-napi --manifest-path ../../Cargo.toml --release --no-js --no-dts-header -o native",
-    "test:unit": "pnpm run build && node --test test/unit.test.js",
+    "test:unit": "pnpm run build-native && pnpm run build && node --test test/unit.test.js",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "napi": {
@@ -27,6 +26,6 @@
   "devDependencies": {
     "@napi-rs/cli": "3.4.1",
     "@types/node": "20.17.7",
-    "typescript": "6.0.2"
+    "typescript": "7.0.2"
   }
 }

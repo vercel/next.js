@@ -100,9 +100,19 @@ pub fn value_impl(args: TokenStream, input: TokenStream) -> TokenStream {
                     FunctionArguments::default()
                 }
             };
+            if let Some(span) = func_args.plain {
+                span.unwrap()
+                    .error(
+                        "#[turbo_tasks::plain_function] is only supported on trait methods, use a \
+                         plain `async fn` outside of the `#[turbo_tasks::value_impl]` block \
+                         instead",
+                    )
+                    .emit();
+            }
             let is_self_used = func_args.operation.is_some() || is_self_used(block);
             let is_root = func_args.root.is_some();
             let is_session_dependent = func_args.session_dependent.is_some();
+            let is_skip_cell_serialization = func_args.skip_cell_serialization.is_some();
 
             let Some(turbo_fn) = TurboFn::new(
                 sig,
@@ -126,6 +136,7 @@ pub fn value_impl(args: TokenStream, input: TokenStream) -> TokenStream {
                 filter_trait_call_args: None, // not a trait method
                 is_root,
                 is_session_dependent,
+                is_skip_cell_serialization,
             };
 
             let native_function_ident = get_inherent_impl_function_ident(ty_ident, ident);
@@ -209,6 +220,7 @@ pub fn value_impl(args: TokenStream, input: TokenStream) -> TokenStream {
                 let is_self_used = func_args.operation.is_some() || is_self_used(block);
                 let is_root = func_args.root.is_some();
                 let is_session_dependent = func_args.session_dependent.is_some();
+                let is_skip_cell_serialization = func_args.skip_cell_serialization.is_some();
 
                 let Some(turbo_fn) = TurboFn::new(
                     sig,
@@ -243,6 +255,7 @@ pub fn value_impl(args: TokenStream, input: TokenStream) -> TokenStream {
                     filter_trait_call_args: turbo_fn.filter_trait_call_args(),
                     is_root,
                     is_session_dependent,
+                    is_skip_cell_serialization,
                 };
 
                 let native_function_ident =

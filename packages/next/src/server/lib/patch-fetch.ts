@@ -68,8 +68,8 @@ function shouldProcessFetchConfigForWorkUnit(
     case 'request':
       return Boolean(
         process.env.NODE_ENV === 'development' &&
-          process.env.__NEXT_CACHE_COMPONENTS &&
-          workUnitStore.stagedRendering
+        process.env.__NEXT_CACHE_COMPONENTS &&
+        workUnitStore.stagedRendering
       )
     case 'prerender-runtime':
     case 'validation-client':
@@ -199,10 +199,8 @@ function trackFetchMetric(
       recordRequestInsightFetch(
         {
           requestId: requestInsightsRequestId,
-          kind: requestInsightsIdentity?.kind,
           htmlRequestId:
             requestInsightsIdentity?.htmlRequestId ?? workStore.htmlRequestId,
-          route: workStore.route,
         },
         {
           url: metric.url,
@@ -393,6 +391,8 @@ export function createPatchedFetcher(
 
     // Do create a new span trace for internal fetches in the
     // non-verbose mode.
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     const isInternal = (init?.next as any)?.internal === true
     const hideSpan = process.env.NEXT_OTEL_FETCH_DISABLED === '1'
     // We don't track fetch metrics for internal fetches
@@ -462,7 +462,11 @@ export function createPatchedFetcher(
 
         const getRequestMeta = (field: string) => {
           // If request input is present but init is not, retrieve from input first.
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
           const value = (init as any)?.[field]
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
           return value || (isRequestInput ? (input as any)[field] : null)
         }
 
@@ -471,7 +475,9 @@ export function createPatchedFetcher(
           return typeof init?.next?.[field] !== 'undefined'
             ? init?.next?.[field]
             : isRequestInput
-              ? (input as any).next?.[field]
+              ? // TODO(as-any): pre-existing cast, not yet reviewed
+                // eslint-disable-next-line @next/internal/no-as-any
+                (input as any).next?.[field]
               : undefined
         }
         // RequestInit doesn't keep extra fields e.g. next so it's
@@ -653,7 +659,7 @@ export function createPatchedFetcher(
 
         let autoNoCache = Boolean(
           (hasUnCacheableHeader || isUnCacheableMethod) &&
-            revalidateStore?.revalidate === 0
+          revalidateStore?.revalidate === 0
         )
 
         let isImplicitBuildTimeCache = false
@@ -812,7 +818,7 @@ export function createPatchedFetcher(
                 // have time to resolve during the validation prerender anyway,
                 // so we leave it hanging. This can cause false negatives in shared parents,
                 // but we accept that for now, because client data fetching is non-idiomatic.
-                // eslint-disable-next-line no-fallthrough
+                // Fall through.
                 case 'validation-client':
                   if (cacheSignal) {
                     cacheSignal.endRead()
@@ -934,8 +940,12 @@ export function createPatchedFetcher(
           ]
 
           if (isRequestInput) {
+            // TODO(as-any): pre-existing cast, not yet reviewed
+            // eslint-disable-next-line @next/internal/no-as-any
             const reqInput: Request = input as any
             const reqOptions: RequestInit = {
+              // TODO(as-any): pre-existing cast, not yet reviewed
+              // eslint-disable-next-line @next/internal/no-as-any
               body: (reqInput as any)._ogBody || reqInput.body,
             }
 

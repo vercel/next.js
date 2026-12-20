@@ -3,6 +3,23 @@ const webpack = require('@rspack/core')
 const MODERN_BROWSERSLIST_TARGET = require('./src/shared/lib/modern-browserslist-target')
 const DevToolsIgnoreListPlugin = require('./webpack-plugins/devtools-ignore-list-plugin')
 
+// The overlay imports a few modules outside src/next-devtools. Catch new
+// imports at build time instead of silently reusing a stale overlay later.
+function checkDevtoolsInputs(compiler) {
+  const inputs = require('./turbo.json').tasks['build:devtools'].inputs
+  const matches = require('picomatch')(inputs)
+  compiler.hooks.afterCompile.tap('CheckDevtoolsInputs', (compilation) => {
+    for (const file of compilation.fileDependencies) {
+      const relative = path.relative(__dirname, file).split(path.sep).join('/')
+      if (relative.startsWith('src/') && !matches(relative)) {
+        throw new Error(
+          `Add ${relative} to build:devtools inputs in packages/next/turbo.json`
+        )
+      }
+    }
+  })
+}
+
 function shouldIgnorePath(modulePath) {
   // For consumers, everything will be considered 3rd party dependency if they use
   // the bundles we produce here.
@@ -17,9 +34,9 @@ function shouldIgnorePath(modulePath) {
  * @returns {webpack.Configuration}
  */
 module.exports = ({ dev, ...rest }) => {
-  const experimental = false
-
-  const bundledReactChannel = experimental ? '-experimental' : ''
+  // The overlay builds before dist exists. Resolve the checked-in copies that
+  // copy_ncced would otherwise have to finish installing first.
+  const compiled = path.join(__dirname, 'src/compiled')
 
   const target = `browserslist:${MODERN_BROWSERSLIST_TARGET.join(', ')}`
 
@@ -49,7 +66,7 @@ module.exports = ({ dev, ...rest }) => {
       ],
     },
     plugins: [
-      // TODO: React Compiler
+      !dev && checkDevtoolsInputs,
       new DevToolsIgnoreListPlugin({ shouldIgnorePath }),
     ].filter(Boolean),
     stats: {
@@ -57,35 +74,19 @@ module.exports = ({ dev, ...rest }) => {
     },
     resolve: {
       alias: {
-        // TODO: Get dedicated React version for NDT to uncouple development.
-        // Absolute paths keep dependencies from resolving a hoisted npm copy
-        // of Next and bundling a second React instance.
-        react: path.join(
-          __dirname,
-          `dist/compiled/react${bundledReactChannel}`
-        ),
-        'react-dom$': path.join(
-          __dirname,
-          `dist/compiled/react-dom${bundledReactChannel}`
-        ),
-        'react-dom/client$': path.join(
-          __dirname,
-          `dist/compiled/react-dom${bundledReactChannel}/client`
-        ),
-        'react-is$': path.join(
-          __dirname,
-          `dist/compiled/react-is${bundledReactChannel}`
-        ),
-        scheduler$: path.join(
-          __dirname,
-          `dist/compiled/scheduler${bundledReactChannel}`
-        ),
+        // Absolute paths keep the overlay on one copy of React.
+        'next/dist/compiled': compiled,
+        react: path.join(compiled, 'react'),
+        'react-dom$': path.join(compiled, 'react-dom'),
+        'react-dom/client$': path.join(compiled, 'react-dom/client'),
+        'react-is$': path.join(compiled, 'react-is'),
+        scheduler$: path.join(compiled, 'scheduler'),
       },
       extensions: ['.ts', '.tsx', '.js', '.json'],
     },
     module: {
       rules: [
-        { test: /\.m?js$/, loader: `source-map-loader`, enforce: `pre` },
+        { test: /\.m?js$/, extractSourceMap: true },
         {
           test: /\.(ts|tsx)$/,
           exclude: [/node_modules/],
@@ -145,9 +146,8 @@ module.exports = ({ dev, ...rest }) => {
                 // We've experienced `singletonStyleTag` that the later updated styles not being applied.
                 // Keep using `styleTag` to ensure when new styles injected the style can also be updated.
                 injectType: 'styleTag',
-                insert: require.resolve(
-                  './src/build/webpack/loaders/devtool/devtool-style-inject.js'
-                ),
+                insert:
+                  require.resolve('./src/build/webpack/loaders/devtool/devtool-style-inject.js'),
               },
             },
             { loader: 'css-loader', options: { sourceMap: false } },

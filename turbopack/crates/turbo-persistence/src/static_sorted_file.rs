@@ -11,7 +11,7 @@ use std::{
     },
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use fs_err::File;
 #[cfg(feature = "mmap")]
 use memmap2::Mmap;
@@ -23,7 +23,7 @@ use zerocopy::IntoBytes;
 #[cfg(feature = "mmap")]
 use crate::mmap_helper::advise_mmap_for_persistence;
 use crate::{
-    AccessMode, Compression, QueryKey,
+    AccessMode, Compression, KeyHash, QueryKey,
     arc_bytes::ArcBytes,
     be,
     compression::checksum_block,
@@ -34,6 +34,7 @@ use crate::{
     static_sorted_file_builder::{
         BLOCK_HEADER_SIZE, INDEX_BLOCK_ENTRY_SIZE, INDEX_BLOCK_HEADER_SIZE,
     },
+    unreadable::MarkUnreadable,
 };
 
 /// The block header for an index block.
@@ -482,8 +483,9 @@ impl IndexBlock {
 
 /// Reads an SST's index block, which is always its last block, with one positional read.
 ///
-/// Checks that the block is uncompressed (index blocks always are), that its CRC matches, and that
-/// it starts with the index block type. Returns the block data after the block header.
+/// Checks that its CRC (which covers the uncompressed length) matches, that the block is
+/// uncompressed (index blocks always are), and that it starts with the index block type. Returns
+/// the block data after the block header.
 fn read_index_block<B: SharedBytes>(
     file: &File,
     block_offsets: &BlockOffsets,
@@ -503,6 +505,9 @@ fn read_index_block<B: SharedBytes>(
                 block_index, meta.sequence_number
             )
         })?;
+    // Verified here rather than through `verified_blocks`: this is the one and only read of this
+    // block's bytes. Verified before the length check, since the checksum also covers the length.
+    verify_checksum(meta, uncompressed_length, &data, checksum, block_index)?;
     ensure!(
         uncompressed_length == 0,
         "index block {} of {:08}.sst is compressed, but index blocks are always written \
@@ -510,9 +515,6 @@ fn read_index_block<B: SharedBytes>(
         block_index,
         meta.sequence_number
     );
-    // Verified here rather than through `verified_blocks`: this is the one and only read of this
-    // block's bytes.
-    verify_checksum(meta, &data, checksum, block_index)?;
     ensure!(
         data.first() == Some(&BLOCK_TYPE_INDEX),
         "block {} of {:08}.sst is the last block but not an index block (type {:?})",
@@ -895,7 +897,14 @@ fn get_or_read_block<'l>(
         if uncompressed_length == 0 {
             // Uncompressed: borrow directly from the mmap, taking no refcount.
             // Verify CRC only once per file open.
-            verify_checksum_once(meta, block_data, checksum, block_index, verified_blocks)?;
+            verify_checksum_once(
+                meta,
+                uncompressed_length,
+                block_data,
+                checksum,
+                block_index,
+                verified_blocks,
+            )?;
             return Ok(BlockRef::Mmap(block_data));
         }
         Some((uncompressed_length, checksum, block_data))
@@ -927,14 +936,19 @@ fn get_or_read_block<'l>(
                     #[cfg(feature = "mmap")]
                     StaticSortedFileBacking::Mmap(_) => verify_checksum_once(
                         meta,
+                        uncompressed_length,
                         &block_data,
                         checksum,
                         block_index,
                         verified_blocks,
                     )?,
-                    StaticSortedFileBacking::File { .. } => {
-                        verify_checksum(meta, &block_data, checksum, block_index)?
-                    }
+                    StaticSortedFileBacking::File { .. } => verify_checksum(
+                        meta,
+                        uncompressed_length,
+                        &block_data,
+                        checksum,
+                        block_index,
+                    )?,
                 }
                 let block = if uncompressed_length == 0 {
                     block_data.into_arc_bytes()
@@ -1113,7 +1127,8 @@ fn get_raw_block<'a>(
         }
         StaticSortedFileBacking::File { file } => {
             let range = block_range(block_offsets, meta, block_index)?;
-            let (uncompressed_length, checksum, block) = pread_block(file, range)?;
+            let (uncompressed_length, checksum, block) = pread_block(file, range)
+                .mark_unreadable(|| format!("{:08}.sst", meta.sequence_number))?;
             Ok((uncompressed_length, checksum, RawBlock::Owned(block)))
         }
     }
@@ -1174,23 +1189,28 @@ fn pread_buf(file: &File, buf: io::BorrowedCursor<'_, u8>, offset: u64) -> io::R
     }
 }
 
-/// Verifies the CRC32 checksum of on-disk block data. Returns an error on mismatch.
+/// Verifies the CRC32 checksum of a block, which covers the header's `uncompressed_length` and the
+/// on-disk block data. Returns an error marked as [`CacheFileUnreadable`] on mismatch.
+///
+/// [`CacheFileUnreadable`]: crate::CacheFileUnreadable
 fn verify_checksum(
     meta: &StaticSortedFileMetaData,
+    uncompressed_length: u32,
     data: &[u8],
     expected: u32,
     block_index: u16,
 ) -> Result<()> {
-    let actual = checksum_block(data);
+    let actual = checksum_block(uncompressed_length, data);
     if actual != expected {
-        bail!(
+        return Err(anyhow!(
             "Cache corruption detected: checksum mismatch in block {} of {:08}.sst (expected \
              {:08x}, got {:08x})",
             block_index,
             meta.sequence_number,
             expected,
             actual
-        );
+        ))
+        .mark_unreadable(|| format!("{:08}.sst", meta.sequence_number));
     }
     Ok(())
 }
@@ -1215,6 +1235,7 @@ fn is_block_verified(block_index: u16, verified_blocks: &[AtomicU64]) -> bool {
 #[cfg_attr(not(feature = "mmap"), allow(dead_code))]
 fn verify_checksum_once(
     meta: &StaticSortedFileMetaData,
+    uncompressed_length: u32,
     data: &[u8],
     expected: u32,
     block_index: u16,
@@ -1225,7 +1246,7 @@ fn verify_checksum_once(
     if verified_blocks[word_idx].load(AtomicOrdering::Relaxed) & bit != 0 {
         return Ok(());
     }
-    verify_checksum(meta, data, expected, block_index)?;
+    verify_checksum(meta, uncompressed_length, data, expected, block_index)?;
     verified_blocks[word_idx].fetch_or(bit, AtomicOrdering::Relaxed);
     Ok(())
 }
@@ -1240,7 +1261,7 @@ fn read_block_lookup(
 ) -> Result<ArcBytes> {
     let (uncompressed_length, checksum, block) =
         get_raw_block(backing, block_offsets, meta, block_index)?;
-    verify_checksum(meta, &block, checksum, block_index)?;
+    verify_checksum(meta, uncompressed_length, &block, checksum, block_index)?;
     if uncompressed_length == 0 {
         return match (backing, block) {
             #[cfg(feature = "mmap")]
@@ -1268,7 +1289,7 @@ fn get_raw_block_iter(
     block_index: u16,
 ) -> Result<(u32, u32, RcBytes)> {
     let range = block_range(block_offsets, meta, block_index)?;
-    pread_block(file, range)
+    pread_block(file, range).mark_unreadable(|| format!("{:08}.sst", meta.sequence_number))
 }
 
 /// Reads an iteration block, decompresses it if needed, and verifies its checksum.
@@ -1281,7 +1302,7 @@ fn read_block_iter(
 ) -> Result<RcBytes> {
     let (uncompressed_length, checksum, block) =
         get_raw_block_iter(file, block_offsets, meta, block_index)?;
-    verify_checksum(meta, &block, checksum, block_index)?;
+    verify_checksum(meta, uncompressed_length, &block, checksum, block_index)?;
     if uncompressed_length == 0 {
         return Ok(block);
     }
@@ -1361,6 +1382,7 @@ pub struct StaticSortedFileIter {
     /// just the current one avoids redundant decompression.
     value_block_cache: Option<(u16, RcBytes)>,
     compression: Compression,
+    key_hash: KeyHash,
 }
 
 enum CurrentKeyBlockKind {
@@ -1435,6 +1457,7 @@ impl StaticSortedFileIter {
         db_path: &Path,
         meta: StaticSortedFileMetaData,
         compression: Compression,
+        key_hash: KeyHash,
     ) -> Result<Self> {
         let filename = format!("{:08}.sst", meta.sequence_number);
         let path = db_path.join(&filename);
@@ -1443,8 +1466,15 @@ impl StaticSortedFileIter {
         let block_offsets = BlockOffsets::read(&file, &meta, file_len)?;
         let index_block = read_index_block(&file, &block_offsets, &meta)
             .with_context(|| format!("Unable to open static sorted file {filename}"))?;
-        Self::new(file, block_offsets, index_block, meta, compression)
-            .with_context(|| format!("Unable to open static sorted file {filename}"))
+        Self::new(
+            file,
+            block_offsets,
+            index_block,
+            meta,
+            compression,
+            key_hash,
+        )
+        .with_context(|| format!("Unable to open static sorted file {filename}"))
     }
 
     /// `index_block` is the verified index block data from [`read_index_block`].
@@ -1454,6 +1484,7 @@ impl StaticSortedFileIter {
         index_block: RcBytes,
         meta: StaticSortedFileMetaData,
         compression: Compression,
+        key_hash: KeyHash,
     ) -> Result<Self> {
         let block = index_block;
         let block_len = block.len();
@@ -1468,8 +1499,14 @@ impl StaticSortedFileIter {
             - size_of::<u16>())
             / INDEX_BLOCK_ENTRY_SIZE;
 
-        let current_key_block =
-            Self::parse_key_block(&file, &block_offsets, &meta, first_child, compression)?;
+        let current_key_block = Self::parse_key_block(
+            &file,
+            &block_offsets,
+            &meta,
+            first_child,
+            compression,
+            key_hash,
+        )?;
         Ok(StaticSortedFileIter {
             file,
             block_offsets,
@@ -1480,6 +1517,7 @@ impl StaticSortedFileIter {
             current_key_block,
             value_block_cache: None,
             compression,
+            key_hash,
         })
     }
 
@@ -1490,6 +1528,7 @@ impl StaticSortedFileIter {
         meta: &StaticSortedFileMetaData,
         block_index: u16,
         compression: Compression,
+        key_hash: KeyHash,
     ) -> Result<CurrentKeyBlock> {
         let block = read_block_iter(file, block_offsets, meta, block_index, compression)?;
         let data = &*block;
@@ -1540,7 +1579,7 @@ impl StaticSortedFileIter {
         // Compute the hash order if needed
         let hash_order = match layout {
             KeyBlockLayout::HashThenKey => None,
-            KeyBlockLayout::KeyOnly => Some(hash_order_for_block(entry_count, |i| {
+            KeyBlockLayout::KeyOnly => Some(hash_order_for_block(entry_count, key_hash, |i| {
                 kind.entry(&entries, entry_count, i, hash_len)
             })?),
         };
@@ -1615,6 +1654,7 @@ impl StaticSortedFileIter {
                     &self.meta,
                     block_index,
                     self.compression,
+                    self.key_hash,
                 )?;
             } else {
                 return Ok(None);
@@ -1634,13 +1674,14 @@ struct GetKeyEntryResult<'l> {
 /// order.
 fn hash_order_for_block<'l>(
     entry_count: u32,
+    key_hash: KeyHash,
     get_entry: impl Fn(usize) -> Result<GetKeyEntryResult<'l>>,
 ) -> Result<Vec<HashOrderEntry>> {
     let mut order = Vec::with_capacity(entry_count as usize);
     for entry_index in 0..entry_count {
         let key = get_entry(entry_index as usize)?.key;
         order.push(HashOrderEntry {
-            hash: crate::key::hash_key(&key),
+            hash: key_hash.hash_key(&key),
             entry_index,
         });
     }
@@ -2102,7 +2143,7 @@ mod tests {
                 "StaticSortedFile::open ({access_mode:?}) returned an unexpected error: {err:#}"
             );
         }
-        let err = StaticSortedFileIter::open(dir.path(), meta, Compression::Lz4)
+        let err = StaticSortedFileIter::open(dir.path(), meta, Compression::Lz4, KeyHash::Xxh3)
             .err()
             .unwrap_or_else(|| panic!("StaticSortedFileIter::open accepted a corrupt file"));
         let message = format!("{err:#}");
@@ -2163,7 +2204,7 @@ mod tests {
         // A valid CRC of an empty uncompressed block must still be rejected by both readers before
         // they read the index block type.
         let mut data = 0_u32.to_be_bytes().to_vec();
-        data.extend_from_slice(&checksum_block(&[]).to_be_bytes());
+        data.extend_from_slice(&checksum_block(0, &[]).to_be_bytes());
         assert_open_fails(1, &data, &[8], "not an index block");
     }
 }

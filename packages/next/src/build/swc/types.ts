@@ -14,16 +14,10 @@ import type {
   TraceQueryResult,
   MemoryEvictionMode,
   NapiTurbopackGcOptions,
-  ServerHmrVersion as NativeServerHmrVersion,
   LockfileError,
   LockfileResult,
-  projectCompilationEventsSubscribe,
-  projectFeatureUsage,
-  projectInvalidateFileSystemCache,
-  projectOnExit,
-  projectShutdown,
-  projectUpdateInfoSubscribe,
 } from './generated-native'
+import type * as native from './generated-native'
 
 export type { TraceServerHandle, TraceQueryOptions, TraceQueryResult }
 export type { LockfileError }
@@ -274,17 +268,14 @@ export interface NodeJsPartialHmrUpdate {
   instruction: NodeJsEcmascriptMergedUpdate | NodeJsChunkListUpdate
 }
 
-/** Opaque baseline for the next pull. */
-export type ServerHmrVersion = ExternalObject<NativeServerHmrVersion>
-
 /** Restores the union flattened by napi. */
 export type ServerHmrUpdate =
-  | { kind: 'none'; version?: ServerHmrVersion }
-  | { kind: 'restart'; version: ServerHmrVersion }
+  | { kind: 'none' }
+  | { kind: 'restart' }
   | {
       kind: 'partial'
-      version: ServerHmrVersion
-      instruction: NodeJsPartialHmrUpdate['instruction']
+      /** One update per runtime directory, each touching only its chunks. */
+      updates: NodeJsEcmascriptMergedUpdate[]
     }
 
 export interface HmrChunkNames {
@@ -349,7 +340,7 @@ export interface Project {
    * walks the whole-app module graph and will error if invoked from a
    * development project, because dev builds do not produce a complete graph.
    *
-   * @see {@link projectFeatureUsage}
+   * @see {@link native.projectFeatureUsage}
    */
   featureUsage(): Promise<BuildFeatureUsage[]>
 
@@ -357,10 +348,20 @@ export interface Project {
     TurbopackResult<RawEntrypoints | {}>
   >
 
+  /**
+   * Pulls the update that brings the server runtimes up to date for the route
+   * with these entries, and records the route's modules as loaded.
+   */
   getServerHmrUpdate(
-    from: ServerHmrVersion | undefined,
     entryPaths: string[]
   ): Promise<TurbopackResult<ServerHmrUpdate>>
+
+  /**
+   * Forgets what the server runtimes have loaded. Must be called whenever all
+   * server modules are re-evaluated. When the runtimes load a route next, pass
+   * its entries to record its modules as loaded.
+   */
+  resetServerHmrState(entryPaths?: string[]): Promise<void>
 
   clientHmrEvents(
     identifier: string
@@ -381,24 +382,24 @@ export interface Project {
     currentDirectoryFileUrl: string
   ): Promise<TurbopackStackFrame | null>
 
-  /** @see {@link projectUpdateInfoSubscribe} */
+  /** @see {@link native.projectUpdateInfoSubscribe} */
   updateInfoSubscribe(
     aggregationMs: number
   ): AsyncIterableIterator<UpdateMessage>
 
-  /** @see {@link projectCompilationEventsSubscribe} */
+  /** @see {@link native.projectCompilationEventsSubscribe} */
   compilationEventsSubscribe(
     eventTypes?: string[]
   ): AsyncIterableIterator<CompilationEvent>
 
-  /** @see {@link projectInvalidateFileSystemCache} */
+  /** @see {@link native.projectInvalidateFileSystemCache} */
   invalidateFileSystemCache(): Promise<void>
 
-  /** @see {@link projectShutdown} */
-  shutdown(): ReturnType<typeof projectShutdown>
+  /** @see {@link native.projectShutdown} */
+  shutdown(): ReturnType<typeof native.projectShutdown>
 
-  /** @see {@link projectOnExit} */
-  onExit(): ReturnType<typeof projectOnExit>
+  /** @see {@link native.projectOnExit} */
+  onExit(): ReturnType<typeof native.projectOnExit>
 }
 
 export type Route =
@@ -447,6 +448,17 @@ export interface Endpoint {
    */
   serverChanged(
     includeIssues: boolean
+  ): Promise<AsyncIterableIterator<TurbopackResult<void>>>
+
+  /**
+   * Listen to changes to the output of the lazily compiled dynamic import
+   * `key`, which serverChanged() and clientChanged() don't include.
+   * After lazyChanged() has been awaited it will listen to changes.
+   * The async iterator will yield for each change.
+   */
+  lazyChanged(
+    server: boolean,
+    key: string
   ): Promise<AsyncIterableIterator<TurbopackResult<void>>>
 }
 
@@ -510,8 +522,10 @@ export type WrittenEndpoint =
       config: EndpointConfig
     }
 
-export interface ProjectOptions
-  extends Omit<NapiProjectOptions, 'nextConfig' | 'additionalRoots' | 'env'> {
+export interface ProjectOptions extends Omit<
+  NapiProjectOptions,
+  'nextConfig' | 'additionalRoots' | 'env'
+> {
   /**
    * The next.config.js contents.
    */
@@ -523,8 +537,10 @@ export interface ProjectOptions
   env: Record<string, string>
 }
 
-export interface PartialProjectOptions
-  extends Omit<NapiPartialProjectOptions, 'nextConfig' | 'env'> {
+export interface PartialProjectOptions extends Omit<
+  NapiPartialProjectOptions,
+  'nextConfig' | 'env'
+> {
   /**
    * The next.config.js contents.
    */

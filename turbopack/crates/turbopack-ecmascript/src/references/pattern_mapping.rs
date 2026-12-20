@@ -10,11 +10,13 @@ use swc_core::{
 };
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    FxIndexMap, NonLocalValue, ResolvedVc, TryJoinIterExt, ValueToString, Vc,
+    NonLocalValue, OrderedAutoMap, ResolvedVc, TryJoinIterExt, ValueToString, Vc,
     debug::ValueDebugFormat,
 };
 use turbopack_core::{
-    chunk::{ChunkableModule, ChunkingContext, ModuleChunkItemIdExt, ModuleId},
+    chunk::{
+        ChunkableModule, ChunkingContext, ModuleChunkItemIdExt, ModuleId, worker_type::WorkerType,
+    },
     issue::{
         IssueExt, IssueSeverity, StyledString, code_gen::CodeGenerationIssue,
         module::emit_unknown_module_type_error,
@@ -87,13 +89,14 @@ pub(crate) enum PatternMapping {
     /// ```js
     /// require(`./images/${name}.png`)
     /// ```
-    Map(#[bincode(with = "turbo_bincode::indexmap")] FxIndexMap<RcStr, SinglePatternMapping>),
+    Map(OrderedAutoMap<RcStr, SinglePatternMapping>),
 }
 
 #[turbo_tasks::task_input]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Encode, Decode)]
 pub(crate) enum ResolveType {
     AsyncChunkLoader,
+    WorkerLoader(WorkerType),
     ChunkItem,
 }
 
@@ -223,7 +226,7 @@ enum ImportMode {
 /// loaded that way, as `undefined` when it is ignored, and otherwise as a function
 /// that returns it, e.g. one that throws for a request that can't be resolved.
 fn create_context(
-    map: &FxIndexMap<RcStr, SinglePatternMapping>,
+    map: &OrderedAutoMap<RcStr, SinglePatternMapping>,
     key_expr: &Expr,
     import_mode: ImportMode,
 ) -> Expr {
@@ -425,6 +428,16 @@ async fn to_single_pattern_mapping(
                     .await?;
                 return Ok(SinglePatternMapping::ModuleLoader(loader_id));
             }
+            ResolveType::WorkerLoader(worker_type) => {
+                let ident =
+                    chunking_context.worker_loader_chunk_item_ident(*chunkable, worker_type);
+                let loader_id = chunking_context
+                    .chunk_item_id_strategy()
+                    .await?
+                    .get_id_from_ident(ident)
+                    .await?;
+                return Ok(SinglePatternMapping::ModuleLoader(loader_id));
+            }
             ResolveType::ChunkItem => {
                 let item_id = chunkable.chunk_item_id(chunking_context).await?;
                 return Ok(SinglePatternMapping::Module(item_id));
@@ -516,9 +529,9 @@ impl PatternMapping {
                         Ok((k, single_pattern_mapping))
                     })
                     .try_join()
-                    .await?
-                    .into_iter()
-                    .collect();
+                    .await?;
+                // The requests are unique: duplicates were filtered out above.
+                let map = OrderedAutoMap::from_unique_iterator(map);
                 Ok(PatternMapping::Map(map).cell())
             }
         }

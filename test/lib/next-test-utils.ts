@@ -221,7 +221,7 @@ export function fetchViaRawHttp(
   rawPath: string,
   opts?: {
     method?: string
-    headers?: Record<string, string>
+    headers?: Record<string, string | string[]>
     /** Accepted for drop-in compatibility; raw requests never follow redirects. */
     redirect?: 'manual'
     /** Passed to the TLS connection for https URLs (e.g. self-signed servers). */
@@ -240,6 +240,9 @@ export function fetchViaRawHttp(
         path: rawPath,
         method: opts?.method ?? 'GET',
         headers: opts?.headers,
+        // Disable Node's keep-alive globalAgent so raw test requests never
+        // reuse an idle socket right as the server's 5s keepAliveTimeout closes it.
+        agent: false,
         rejectUnauthorized: opts?.rejectUnauthorized,
       },
       (res) => {
@@ -534,6 +537,8 @@ export function runNextCommandDev(
         start: /✓ ready/i,
       }
 
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       const strippedMessage = stripAnsi(message) as any
 
       if (
@@ -666,7 +671,14 @@ export function buildTS(
   return new Promise((resolve, reject) => {
     const instance = spawn(
       'node',
-      ['--no-deprecation', require.resolve('typescript/lib/tsc'), ...args],
+      [
+        '--no-deprecation',
+        path.join(
+          path.dirname(require.resolve('typescript7/package.json')),
+          'lib/tsc.js'
+        ),
+        ...args,
+      ],
       { cwd, env }
     )
     let output = ''
@@ -2154,6 +2166,8 @@ export function normalizeManifest<T>(
 export function getDistDir(): '.next' | '.next/dev' {
   // global.isNextDev is set in e2e/development/production tests.
   // NEXT_TEST_MODE is set in CI or local test-* commands.
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   return (global as any).isNextDev || process.env.NEXT_TEST_MODE === 'dev'
     ? '.next/dev'
     : '.next'
@@ -2174,6 +2188,8 @@ export function getClientReferenceManifest(
   const modulePath = require.resolve(manifestPath)
 
   // Clear global
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   delete (globalThis as any).__RSC_MANIFEST
 
   // Need to use jest.isolateModules because Jest messes with require.cache and `delete
@@ -2183,6 +2199,8 @@ export function getClientReferenceManifest(
     require(modulePath)
   })
 
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   const manifest = (globalThis as any).__RSC_MANIFEST[
     route
   ] as ClientReferenceManifest

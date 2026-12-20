@@ -322,6 +322,47 @@ describe('Has conditions', () => {
     // Should not match the route, so stays at /feature
     expect(result.resolvedPathname).toBe('/feature')
   })
+
+  it('should test only the first duplicate query value for a rewrite condition', async () => {
+    const routes = {
+      beforeMiddleware: [],
+      beforeFiles: [
+        {
+          sourceRegex: '^/page$',
+          destination: '/preview-page',
+          has: [
+            {
+              type: 'query' as const,
+              key: 'preview',
+              value: 'true',
+            },
+          ],
+        },
+      ],
+      afterFiles: [],
+      dynamicRoutes: [],
+      onMatch: [],
+      fallback: [],
+    }
+
+    const firstMatches = await resolveRoutes(
+      createBaseParams({
+        url: new URL('https://example.com/page?preview=true&preview=false'),
+        routes,
+        pathnames: ['/page', '/preview-page'],
+      })
+    )
+    expect(firstMatches.resolvedPathname).toBe('/preview-page')
+
+    const lastMatches = await resolveRoutes(
+      createBaseParams({
+        url: new URL('https://example.com/page?preview=false&preview=true'),
+        routes,
+        pathnames: ['/page', '/preview-page'],
+      })
+    )
+    expect(lastMatches.resolvedPathname).toBe('/page')
+  })
 })
 
 describe('Missing conditions', () => {

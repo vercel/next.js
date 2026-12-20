@@ -8,8 +8,8 @@ use rustc_hash::FxHashMap;
 use tracing::Instrument;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    FxIndexMap, FxIndexSet, NonLocalValue, OrderedAutoSet, ResolvedVc, TryJoinIterExt,
-    ValueDefault, ValueToStringRef, Vc, debug::ValueDebugFormat, fxindexmap, turbobail,
+    FxIndexMap, FxIndexSet, NonLocalValue, OrderedAutoMap, OrderedAutoSet, ResolvedVc,
+    TryJoinIterExt, ValueDefault, ValueToStringRef, Vc, debug::ValueDebugFormat, turbobail,
 };
 use turbo_tasks_fs::{DirectoryContent, DirectoryEntry, FileSystemEntryType, FileSystemPath};
 use turbopack_core::issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString};
@@ -132,7 +132,9 @@ pub struct Metadata {
     pub icon: Vec<MetadataWithAltItem>,
     pub apple: Vec<MetadataWithAltItem>,
     pub twitter: Vec<MetadataWithAltItem>,
-    pub open_graph: Vec<MetadataWithAltItem>,
+    pub open_graph_image: Vec<MetadataWithAltItem>,
+    /// Static `opengraph-video.<ext>` file. Only a single file per segment is supported.
+    pub open_graph_video: Option<MetadataItem>,
     pub sitemap: Option<MetadataItem>,
     // The page indicates where the metadata is defined and captured.
     // The steps for capturing metadata (get_directory_tree) and constructing
@@ -150,14 +152,16 @@ impl Metadata {
             icon,
             apple,
             twitter,
-            open_graph,
+            open_graph_image,
+            open_graph_video,
             sitemap,
             base_page: _,
         } = self;
         icon.is_empty()
             && apple.is_empty()
             && twitter.is_empty()
-            && open_graph.is_empty()
+            && open_graph_image.is_empty()
+            && open_graph_video.is_none()
             && sitemap.is_none()
     }
 }
@@ -346,6 +350,7 @@ async fn get_directory_tree_internal(
     dir: FileSystemPath,
     page_extensions: Vc<Vec<RcStr>>,
 ) -> Result<Vc<DirectoryTree>> {
+    // DETERMINISM: Entries are sorted by full name below before selecting modules and metadata.
     let DirectoryContent::Entries(entries) = &*dir.read_dir().await? else {
         // the file watcher might invalidate things in the wrong order,
         // and we have to account for the eventual consistency of turbo-tasks
@@ -360,11 +365,18 @@ async fn get_directory_tree_internal(
 
     let mut subdirectories = BTreeMap::new();
     let mut modules = AppDirModules::default();
+    let mut module_extension_priorities = BTreeMap::new();
 
     let mut metadata_icon = Vec::new();
     let mut metadata_apple = Vec::new();
-    let mut metadata_open_graph = Vec::new();
+    let mut metadata_open_graph_image = Vec::new();
     let mut metadata_twitter = Vec::new();
+
+    // `read_dir` returns entries in the filesystem's order, which differs between filesystems.
+    // Iterate them sorted by name, so the result doesn't depend on the filesystem, e.g. which of
+    // `route.go` and `route.ts` handles the route when both exist.
+    let mut entries = entries.iter().collect::<Vec<_>>();
+    entries.sort_unstable_by_key(|(name, _)| *name);
 
     for (basename, entry) in entries {
         let entry = entry.clone().resolve_symlink().await?;
@@ -375,33 +387,46 @@ async fn get_directory_tree_internal(
                     continue;
                 }
                 if let Some((stem, ext)) = basename.split_once('.')
-                    && (page_extensions_value.iter().any(|e| e == ext) || basename == "route.go")
+                    && let Some(priority) = page_extensions_value
+                        .iter()
+                        .position(|e| e == ext)
+                        .or_else(|| (basename == "route.go").then_some(usize::MAX))
                 {
-                    match stem {
-                        "page" => modules.page = Some(file.clone()),
-                        "layout" => modules.layout = Some(file.clone()),
-                        "error" => modules.error = Some(file.clone()),
-                        "global-error" => modules.global_error = Some(file.clone()),
-                        "global-not-found" => modules.global_not_found = Some(file.clone()),
-                        "loading" => modules.loading = Some(file.clone()),
-                        "template" => modules.template = Some(file.clone()),
-                        "forbidden" => modules.forbidden = Some(file.clone()),
-                        "unauthorized" => modules.unauthorized = Some(file.clone()),
-                        "not-found" => modules.not_found = Some(file.clone()),
-                        "default" => modules.default = Some(file.clone()),
-                        "route" => {
-                            if let Some(existing) = &modules.route
-                                && (ext == "go" || existing.path.ends_with(".go"))
-                            {
-                                DirectoryTreeIssue {
-                                    app_dir: dir.clone(),
-                                    severity: IssueSeverity::Error,
-                                    message: StyledString::Text(format!("Conflicting App Router handlers: {} and {}", existing.path, file.path).into()).resolved_cell(),
-                                }.resolved_cell().emit();
-                            }
-                            modules.route = Some(file.clone());
-                        },
-                        _ => {}
+                    // Diagnose mixed native and JavaScript handlers even when extension priority
+                    // would otherwise discard one of them.
+                    if stem == "route"
+                        && let Some(existing) = &modules.route
+                        && (ext == "go" || existing.path.ends_with(".go"))
+                    {
+                        DirectoryTreeIssue {
+                            app_dir: dir.clone(),
+                            severity: IssueSeverity::Error,
+                            message: StyledString::Text(format!("Conflicting App Router handlers: {} and {}", existing.path, file.path).into()).resolved_cell(),
+                        }.resolved_cell().emit();
+                    }
+                    // Directory iteration order must not decide which extension wins.
+                    // Match webpack's first configured page extension for each special file.
+                    // This is the configured order, not the longest-suffix order.
+                    if module_extension_priorities
+                        .get(stem)
+                        .is_none_or(|previous| priority < *previous)
+                    {
+                        match stem {
+                            "page" => modules.page = Some(file.clone()),
+                            "layout" => modules.layout = Some(file.clone()),
+                            "error" => modules.error = Some(file.clone()),
+                            "global-error" => modules.global_error = Some(file.clone()),
+                            "global-not-found" => modules.global_not_found = Some(file.clone()),
+                            "loading" => modules.loading = Some(file.clone()),
+                            "template" => modules.template = Some(file.clone()),
+                            "forbidden" => modules.forbidden = Some(file.clone()),
+                            "unauthorized" => modules.unauthorized = Some(file.clone()),
+                            "not-found" => modules.not_found = Some(file.clone()),
+                            "default" => modules.default = Some(file.clone()),
+                            "route" => modules.route = Some(file.clone()),
+                            _ => {}
+                        }
+                        module_extension_priorities.insert(stem, priority);
                     }
                 }
 
@@ -418,7 +443,18 @@ async fn get_directory_tree_internal(
                     "icon" => &mut metadata_icon,
                     "apple-icon" => &mut metadata_apple,
                     "twitter-image" => &mut metadata_twitter,
-                    "opengraph-image" => &mut metadata_open_graph,
+                    "opengraph-image" => &mut metadata_open_graph_image,
+                    "opengraph-video" => {
+                        // Only a single video file is supported, prefer `.mp4` when both `.mp4`
+                        // and `.webm` exist to match the webpack behavior.
+                        if modules.metadata.open_graph_video.is_none()
+                            || basename.ends_with(".mp4")
+                        {
+                            modules.metadata.open_graph_video =
+                                Some(MetadataItem::Static { path: file });
+                        }
+                        continue;
+                    }
                     "sitemap" => {
                         if dynamic {
                             modules.metadata.sitemap = Some(MetadataItem::Dynamic { path: file });
@@ -472,7 +508,7 @@ async fn get_directory_tree_internal(
     modules.metadata.icon = sort(metadata_icon);
     modules.metadata.apple = sort(metadata_apple);
     modules.metadata.twitter = sort(metadata_twitter);
-    modules.metadata.open_graph = sort(metadata_open_graph);
+    modules.metadata.open_graph_image = sort(metadata_open_graph_image);
 
     Ok(DirectoryTree {
         subdirectories,
@@ -486,8 +522,8 @@ async fn get_directory_tree_internal(
 pub struct AppPageLoaderTree {
     pub page: AppPage,
     pub segment: RcStr,
-    #[bincode(with = "turbo_bincode::indexmap")]
-    pub parallel_routes: FxIndexMap<RcStr, AppPageLoaderTree>,
+    /// Boxed because a list storage keeps its entries inline, which a recursive type can't do.
+    pub parallel_routes: OrderedAutoMap<RcStr, Box<AppPageLoaderTree>>,
     pub modules: AppDirModules,
     pub global_metadata: ResolvedVc<GlobalMetadata>,
     /// For dynamic segments, contains the list of static sibling segments that
@@ -543,7 +579,7 @@ impl AppPageLoaderTree {
             || self
                 .parallel_routes
                 .values()
-                .any(AppPageLoaderTree::contains_catchall_page)
+                .any(|tree| tree.contains_catchall_page())
     }
 
     fn is_builtin_not_found_default(&self, builtin_default: &FileSystemPath) -> bool {
@@ -737,9 +773,7 @@ impl Entrypoint {
 }
 
 #[turbo_tasks::value(transparent)]
-pub struct Entrypoints(
-    #[bincode(with = "turbo_bincode::indexmap")] FxIndexMap<AppPath, Entrypoint>,
-);
+pub struct Entrypoints(OrderedAutoMap<AppPath, Entrypoint>);
 
 fn is_parallel_route(name: &str) -> bool {
     name.starts_with('@')
@@ -1191,7 +1225,7 @@ async fn directory_tree_to_entrypoints(
         .resolved_cell()
         .emit();
     }
-    Ok(Vc::cell(retained_entrypoints))
+    Ok(Vc::cell(retained_entrypoints.into()))
 }
 
 #[turbo_tasks::value]
@@ -1856,7 +1890,7 @@ async fn directory_tree_to_loader_tree_internal(
     let mut tree = AppPageLoaderTree {
         page: app_page.clone(),
         segment: directory_name.clone(),
-        parallel_routes: FxIndexMap::default(),
+        parallel_routes: OrderedAutoMap::default(),
         modules: modules.without_leaves(),
         global_metadata: global_metadata.to_resolved().await?,
         static_siblings,
@@ -1874,10 +1908,10 @@ async fn directory_tree_to_loader_tree_internal(
     {
         tree.parallel_routes.insert(
             rcstr!("children"),
-            AppPageLoaderTree {
+            Box::new(AppPageLoaderTree {
                 page: app_page.clone(),
                 segment: rcstr!("__PAGE__"),
-                parallel_routes: FxIndexMap::default(),
+                parallel_routes: OrderedAutoMap::default(),
                 modules: AppDirModules {
                     page: Some(page),
                     metadata: modules.metadata,
@@ -1885,7 +1919,7 @@ async fn directory_tree_to_loader_tree_internal(
                 },
                 global_metadata: global_metadata.to_resolved().await?,
                 static_siblings: Vec::new(),
-            },
+            }),
         );
     }
 
@@ -1987,7 +2021,7 @@ async fn directory_tree_to_loader_tree_internal(
                     missing_defaults.push((app_page.clone(), key.into()));
                 }
 
-                tree.parallel_routes.insert(key.into(), subtree);
+                tree.parallel_routes.insert(key.into(), Box::new(subtree));
                 continue;
             }
 
@@ -2006,10 +2040,11 @@ async fn directory_tree_to_loader_tree_internal(
                         || current_tree.get_specificity() < subtree.get_specificity())
                 {
                     tree.parallel_routes
-                        .insert(rcstr!("children"), subtree.clone());
+                        .insert(rcstr!("children"), Box::new(subtree.clone()));
                 }
             } else {
-                tree.parallel_routes.insert(rcstr!("children"), subtree);
+                tree.parallel_routes
+                    .insert(rcstr!("children"), Box::new(subtree));
             }
         } else if let Some(key) = parallel_route_key {
             bail!(
@@ -2069,7 +2104,9 @@ async fn directory_tree_to_loader_tree_internal(
 
             tree.parallel_routes.insert(
                 key.clone(),
-                retained_route_tree(app_dir.clone(), global_metadata, app_page.clone()).await?,
+                Box::new(
+                    retained_route_tree(app_dir.clone(), global_metadata, app_page.clone()).await?,
+                ),
             );
         }
     }
@@ -2107,7 +2144,8 @@ async fn directory_tree_to_loader_tree_internal(
             )
             .await?
         };
-        tree.parallel_routes.insert(rcstr!("children"), children);
+        tree.parallel_routes
+            .insert(rcstr!("children"), Box::new(children));
     }
 
     Ok(Some(tree))
@@ -2161,7 +2199,7 @@ async fn synthetic_default_route_tree(
     Ok(AppPageLoaderTree {
         page: app_page,
         segment: rcstr!("__DEFAULT__"),
-        parallel_routes: FxIndexMap::default(),
+        parallel_routes: OrderedAutoMap::default(),
         modules: AppDirModules {
             default: Some(default),
             ..Default::default()
@@ -2316,7 +2354,8 @@ async fn directory_tree_to_entrypoints_internal_untraced(
         icon,
         apple,
         twitter,
-        open_graph,
+        open_graph_image,
+        open_graph_video,
         sitemap,
         base_page: _,
     } = &modules.metadata;
@@ -2324,10 +2363,11 @@ async fn directory_tree_to_entrypoints_internal_untraced(
     for meta in sitemap
         .iter()
         .cloned()
+        .chain(open_graph_video.iter().cloned())
         .chain(icon.iter().cloned().map(MetadataItem::from))
         .chain(apple.iter().cloned().map(MetadataItem::from))
         .chain(twitter.iter().cloned().map(MetadataItem::from))
-        .chain(open_graph.iter().cloned().map(MetadataItem::from))
+        .chain(open_graph_image.iter().cloned().map(MetadataItem::from))
     {
         let route_name = get_metadata_route_name(meta.clone()).await?;
         let metadata_page = match app_page.clone_push_str(&route_name) {
@@ -2431,53 +2471,58 @@ async fn directory_tree_to_entrypoints_internal_untraced(
         let not_found_tree = AppPageLoaderTree {
             page: app_page.clone(),
             segment: directory_name.clone(),
-            parallel_routes: fxindexmap! {
-                rcstr!("children") => AppPageLoaderTree {
+            parallel_routes: OrderedAutoMap::from_iter([(
+                rcstr!("children"),
+                Box::new(AppPageLoaderTree {
                     page: app_page.clone(),
                     segment: rcstr!("/_not-found"),
-                    parallel_routes: fxindexmap! {
-                        rcstr!("children") => AppPageLoaderTree {
+                    parallel_routes: OrderedAutoMap::from_iter([(
+                        rcstr!("children"),
+                        Box::new(AppPageLoaderTree {
                             // Keep the root identity so the synthetic leaf does not contribute
                             // runtime or deployment config, matching webpack's layout inheritance.
                             page: app_page.clone(),
                             segment: rcstr!("__PAGE__"),
-                            parallel_routes: FxIndexMap::default(),
+                            parallel_routes: OrderedAutoMap::default(),
                             modules: if use_global_not_found {
                                 // if global-not-found.js is present:
                                 // leaf module only keeps page pointing to empty-stub
                                 AppDirModules {
                                     // page is built-in/empty-stub
-                                    page: Some(get_next_package(app_dir.clone())
-                                        .await?
-                                        .join("dist/client/components/builtin/empty-stub.js")?,
+                                    page: Some(
+                                        get_next_package(app_dir.clone())
+                                            .await?
+                                            .join("dist/client/components/builtin/empty-stub.js")?,
                                     ),
                                     ..Default::default()
                                 }
                             } else {
                                 // if global-not-found.js is not present:
-                                // we search if we can compose root layout with the root not-found.js;
+                                // we search if we can compose root layout with the root
+                                // not-found.js;
                                 AppDirModules {
                                     page: match modules.not_found {
                                         Some(v) => Some(v),
-                                        None => Some(get_next_package(app_dir.clone())
-                                            .await?
-                                            .join("dist/client/components/builtin/not-found.js")?,
-                                        ),
+                                        None => {
+                                            Some(get_next_package(app_dir.clone()).await?.join(
+                                                "dist/client/components/builtin/not-found.js",
+                                            )?)
+                                        }
                                     },
                                     ..Default::default()
                                 }
                             },
                             global_metadata,
                             static_siblings: Vec::new(),
-                        }
-                    },
+                        }),
+                    )]),
                     modules: AppDirModules {
                         ..Default::default()
                     },
                     global_metadata,
                     static_siblings: Vec::new(),
-                },
-            },
+                }),
+            )]),
             modules: AppDirModules {
                 // `global-not-found.js` does not need a layout since it's included.
                 // Skip it if it's present.
@@ -2528,20 +2573,22 @@ async fn directory_tree_to_entrypoints_internal_untraced(
             let global_error_tree = AppPageLoaderTree {
                 page: app_page.clone(),
                 segment: directory_name.clone(),
-                parallel_routes: fxindexmap! {
-                    rcstr!("children") => AppPageLoaderTree {
+                parallel_routes: OrderedAutoMap::from_iter([(
+                    rcstr!("children"),
+                    Box::new(AppPageLoaderTree {
                         page: app_page.clone(),
                         segment: rcstr!("__PAGE__"),
-                        parallel_routes: FxIndexMap::default(),
+                        parallel_routes: OrderedAutoMap::default(),
                         modules: AppDirModules {
-                            page: Some(next_package
-                                .join("dist/client/components/builtin/app-error.js")?),
+                            page: Some(
+                                next_package.join("dist/client/components/builtin/app-error.js")?,
+                            ),
                             ..Default::default()
                         },
                         global_metadata,
                         static_siblings: Vec::new(),
-                    }
-                },
+                    }),
+                )]),
                 // global-error is needed for getGlobalErrorStyles to work during rendering.
                 // Use user's custom global-error if defined, otherwise builtin fallback.
                 modules: AppDirModules {
@@ -2705,7 +2752,7 @@ async fn directory_tree_to_entrypoints_internal_untraced(
             }
         }
     }
-    Ok(Vc::cell(result))
+    Ok(Vc::cell(result.into()))
 }
 
 /// Returns the global metadata for an app directory.
@@ -2714,10 +2761,13 @@ pub async fn get_global_metadata(
     app_dir: FileSystemPath,
     page_extensions: Vc<Vec<RcStr>>,
 ) -> Result<Vc<GlobalMetadata>> {
+    // DETERMINISM: Sorting full filenames makes metadata-category overwrites deterministic.
     let DirectoryContent::Entries(entries) = &*app_dir.read_dir().await? else {
         bail!("app_dir must be a directory")
     };
     let mut metadata = GlobalMetadata::default();
+    let mut entries = entries.iter().collect::<Vec<_>>();
+    entries.sort_unstable_by_key(|(name, _)| *name);
 
     for (basename, entry) in entries {
         let DirectoryEntry::File(file) = entry else {
@@ -2889,7 +2939,8 @@ async fn directory_tree_has_entrypoints(directory_tree: Vc<DirectoryTree>) -> Re
         icon,
         apple,
         twitter,
-        open_graph,
+        open_graph_image,
+        open_graph_video,
         sitemap,
         base_page: _,
     } = &modules.metadata;
@@ -2899,7 +2950,8 @@ async fn directory_tree_has_entrypoints(directory_tree: Vc<DirectoryTree>) -> Re
         || !icon.is_empty()
         || !apple.is_empty()
         || !twitter.is_empty()
-        || !open_graph.is_empty()
+        || !open_graph_image.is_empty()
+        || open_graph_video.is_some()
         || sitemap.is_some()
     {
         return Ok(Vc::cell(true));

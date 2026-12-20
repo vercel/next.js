@@ -16,6 +16,7 @@ import { ChildProcess } from 'child_process'
 import spawn from 'cross-spawn'
 import { quote as shellQuote } from 'shell-quote'
 import { createNextInstall } from '../create-next-install'
+import { getDefaultTestDependencies } from '../default-test-deps'
 import { replaceFile } from '../replace-file'
 import {
   getCommitFromPreviewBuildUrl,
@@ -122,10 +123,6 @@ type OmitFirstArgument<F> = F extends (
   ? (...args: P) => R
   : never
 
-// Do not rename or format. sync-react script relies on this line.
-// prettier-ignore
-const nextjsReactPeerVersion = "19.3.1";
-
 const ROOT_PACKAGE_MANAGER: string =
   require('../../../package.json').packageManager
 
@@ -139,7 +136,7 @@ export class NextInstance {
   protected startCommand?: string
   protected startArgs?: string[]
   protected dependencies?: PackageJson['dependencies'] = {}
-  protected resolutions?: PackageJson['resolutions']
+  protected resolutions?: NextInstanceOpts['resolutions']
   protected events: { [eventName: string]: Set<any> } = {}
   public testDir: string
   public distDir: string
@@ -310,15 +307,8 @@ export class NextInstance {
         )
         this.distDir = getDistDir()
 
-        const reactVersion =
-          process.env.NEXT_TEST_REACT_VERSION || nextjsReactPeerVersion
         const finalDependencies = {
-          react: reactVersion,
-          'react-dom': reactVersion,
-          '@types/react': '19.2.2',
-          '@types/react-dom': '19.2.1',
-          typescript: '6.0.3',
-          '@types/node': '26.1.0',
+          ...getDefaultTestDependencies(),
           ...this.dependencies,
           ...this.packageJson?.dependencies,
         }
@@ -427,38 +417,22 @@ export class NextInstance {
 
           await this.beforeInstall(parentSpan)
         } else {
-          if (
-            process.env.NEXT_TEST_STARTER &&
-            !this.dependencies &&
-            !this.installCommand &&
-            !this.packageJson &&
-            !isNextDeploy
-          ) {
-            await fs.cp(process.env.NEXT_TEST_STARTER, this.testDir, {
-              recursive: true,
-            })
-
-            require('console').log(
-              'created next.js install, writing test files'
-            )
-            await this.beforeInstall(parentSpan)
-          } else {
-            await createNextInstall({
-              parentSpan: rootSpan,
-              dependencies: finalDependencies,
-              resolutions: this.resolutions ?? null,
-              installCommand: this.installCommand,
-              packageJson: this.packageJson,
-              subDir: this.subDir,
-              beforeInstall: async (span, installDir) => {
-                this.testDir = installDir
-                require('console').log(
-                  'created next.js install, writing test files'
-                )
-                await this.beforeInstall(span)
-              },
-            })
-          }
+          await createNextInstall({
+            parentSpan: rootSpan,
+            dependencies: finalDependencies,
+            resolutions: this.resolutions ?? null,
+            installCommand: this.installCommand,
+            packageJson: this.packageJson,
+            subDir: this.subDir,
+            starterDir: process.env.NEXT_TEST_STARTER,
+            beforeInstall: async (span, installDir) => {
+              this.testDir = installDir
+              require('console').log(
+                'created next.js install, writing test files'
+              )
+              await this.beforeInstall(span)
+            },
+          })
         }
 
         if (this.deleteWorkspaceFile) {
@@ -664,6 +638,8 @@ export class NextInstance {
         ...process.env,
         ...this.env,
         ...env,
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         NODE_ENV: this.env.NODE_ENV || ('' as any),
         PORT: this.forcedPort ?? '0',
         __NEXT_TEST_MODE: 'e2e',
@@ -821,6 +797,8 @@ export class NextInstance {
         ...process.env,
         ...this.env,
         ...env,
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         NODE_ENV: (env?.NODE_ENV ?? this.env.NODE_ENV ?? '') as any,
         __NEXT_TEST_MODE: 'e2e',
       },
@@ -897,6 +875,8 @@ export class NextInstance {
               exitSignal ? ` (signal ${exitSignal})` : ''
             }`
           )
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
           ;(err as any).result = result
           reject(err)
           return

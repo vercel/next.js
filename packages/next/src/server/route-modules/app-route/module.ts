@@ -225,11 +225,10 @@ export type AppRouteUserlandModule = AppRouteHandlers &
  * AppRouteRouteModuleOptions is the options that are passed to the app route
  * module from the bundled code.
  */
-export interface AppRouteRouteModuleOptions
-  extends Omit<
-    RouteModuleOptions<AppRouteRouteDefinition, AppRouteUserlandModule>,
-    'userland'
-  > {
+export interface AppRouteRouteModuleOptions extends Omit<
+  RouteModuleOptions<AppRouteRouteDefinition, AppRouteUserlandModule>,
+  'userland'
+> {
   readonly userland: () =>
     | AppRouteUserlandModule
     | Promise<AppRouteUserlandModule>
@@ -654,6 +653,8 @@ export class AppRouteRouteModule extends RouteModule<
         if (
           typeof prospectiveResult === 'object' &&
           prospectiveResult !== null &&
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
           typeof (prospectiveResult as any).then === 'function'
         ) {
           // The handler returned a Thenable. We'll listen for rejections to determine
