@@ -8238,7 +8238,7 @@ dependencies = [
 [[package]]
 name = "swc_next_allocator"
 version = "0.11.0"
-source = "git+https://github.com/swc-project/swc-next?rev=3c7664417bd40b38f6823c1010a9757e82a05fc4#3c7664417bd40b38f6823c1010a9757e82a05fc4"
+source = "git+https://github.com/swc-project/swc-next?rev=41e88f0b865d86a023daa983846738988d2e3d05#41e88f0b865d86a023daa983846738988d2e3d05"
 dependencies = [
  "allocator-api2",
  "bumpalo",
@@ -8250,7 +8250,7 @@ dependencies = [
 [[package]]
 name = "swc_next_ast_macros"
 version = "0.11.0"
-source = "git+https://github.com/swc-project/swc-next?rev=3c7664417bd40b38f6823c1010a9757e82a05fc4#3c7664417bd40b38f6823c1010a9757e82a05fc4"
+source = "git+https://github.com/swc-project/swc-next?rev=41e88f0b865d86a023daa983846738988d2e3d05#41e88f0b865d86a023daa983846738988d2e3d05"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8260,7 +8260,7 @@ dependencies = [
 [[package]]
 name = "swc_next_ecma_ast"
 version = "0.11.0"
-source = "git+https://github.com/swc-project/swc-next?rev=3c7664417bd40b38f6823c1010a9757e82a05fc4#3c7664417bd40b38f6823c1010a9757e82a05fc4"
+source = "git+https://github.com/swc-project/swc-next?rev=41e88f0b865d86a023daa983846738988d2e3d05#41e88f0b865d86a023daa983846738988d2e3d05"
 dependencies = [
  "cow-utils",
  "num-bigint 0.5.1",
@@ -8272,7 +8272,7 @@ dependencies = [
 [[package]]
 name = "swc_next_ecma_codegen"
 version = "0.11.0"
-source = "git+https://github.com/swc-project/swc-next?rev=3c7664417bd40b38f6823c1010a9757e82a05fc4#3c7664417bd40b38f6823c1010a9757e82a05fc4"
+source = "git+https://github.com/swc-project/swc-next?rev=41e88f0b865d86a023daa983846738988d2e3d05#41e88f0b865d86a023daa983846738988d2e3d05"
 dependencies = [
  "arrayvec 0.7.9",
  "bitflags 2.13.2",
@@ -8287,7 +8287,7 @@ dependencies = [
 [[package]]
 name = "swc_next_ecma_minifier"
 version = "0.11.0"
-source = "git+https://github.com/swc-project/swc-next?rev=3c7664417bd40b38f6823c1010a9757e82a05fc4#3c7664417bd40b38f6823c1010a9757e82a05fc4"
+source = "git+https://github.com/swc-project/swc-next?rev=41e88f0b865d86a023daa983846738988d2e3d05#41e88f0b865d86a023daa983846738988d2e3d05"
 dependencies = [
  "regex",
  "rustc-hash 2.1.5",
@@ -8300,7 +8300,7 @@ dependencies = [
 [[package]]
 name = "swc_next_ecma_parser"
 version = "0.11.0"
-source = "git+https://github.com/swc-project/swc-next?rev=3c7664417bd40b38f6823c1010a9757e82a05fc4#3c7664417bd40b38f6823c1010a9757e82a05fc4"
+source = "git+https://github.com/swc-project/swc-next?rev=41e88f0b865d86a023daa983846738988d2e3d05#41e88f0b865d86a023daa983846738988d2e3d05"
 dependencies = [
  "bitflags 2.13.2",
  "indexmap 2.15.0",
@@ -8315,7 +8315,7 @@ dependencies = [
 [[package]]
 name = "swc_next_ecma_semantic"
 version = "0.11.0"
-source = "git+https://github.com/swc-project/swc-next?rev=3c7664417bd40b38f6823c1010a9757e82a05fc4#3c7664417bd40b38f6823c1010a9757e82a05fc4"
+source = "git+https://github.com/swc-project/swc-next?rev=41e88f0b865d86a023daa983846738988d2e3d05#41e88f0b865d86a023daa983846738988d2e3d05"
 dependencies = [
  "bitflags 2.13.2",
  "chumsky",
@@ -8330,7 +8330,7 @@ dependencies = [
 [[package]]
 name = "swc_next_simd"
 version = "0.11.0"
-source = "git+https://github.com/swc-project/swc-next?rev=3c7664417bd40b38f6823c1010a9757e82a05fc4#3c7664417bd40b38f6823c1010a9757e82a05fc4"
+source = "git+https://github.com/swc-project/swc-next?rev=41e88f0b865d86a023daa983846738988d2e3d05#41e88f0b865d86a023daa983846738988d2e3d05"
 
 [[package]]
 name = "swc_node_comments"
