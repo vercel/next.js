@@ -366,7 +366,10 @@ export function navigateToKnownRoute(
   // data. If the page segment is fully static and prefetched, the request is
   // skipped. (This is also how refresh() works.)
   const isSamePageNavigation = url.href === currentUrl.href
-  const didSearchParamsChange = url.search !== currentUrl.search
+  // Use `canonicalUrl` rather than `url` so redirects that change the query
+  // string (e.g. `/go` -> `/static?page=2`) are detected as well.
+  const targetUrl = new URL(canonicalUrl, url)
+  const didSearchParamsChange = targetUrl.search !== currentUrl.search
   const navigation = startPPRNavigation(
     now,
     currentUrl,

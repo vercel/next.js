@@ -32,6 +32,38 @@ export function List() {
       >
         Next page without scroll
       </button>
+      <button
+        id="static-search-next-hash"
+        onClick={() =>
+          router.push(
+            `/static-search-scroll?page=${page + 1}#static-search-bottom`
+          )
+        }
+        style={{ height: 48, width: '100%' }}
+      >
+        Next page with hash
+      </button>
+      <button
+        id="static-search-clear"
+        onClick={() => router.push('/static-search-scroll')}
+        style={{ height: 48, width: '100%' }}
+      >
+        Clear search params
+      </button>
+      <button
+        id="static-search-same"
+        onClick={() => router.push(`/static-search-scroll?page=${page}`)}
+        style={{ height: 48, width: '100%' }}
+      >
+        Same URL push
+      </button>
+      <button
+        id="static-search-redirect"
+        onClick={() => router.push('/static-search-redirect')}
+        style={{ height: 48, width: '100%' }}
+      >
+        Redirect to page 2
+      </button>
       <div id="static-search-bottom">Bottom</div>
     </main>
   )
