@@ -1413,6 +1413,12 @@ export async function renderToHTMLImpl(
       return await renderToInitialFizzStream({
         ReactDOMServer: ReactDOMServerPages,
         element: content,
+        // The Pages Router waits for `allReady` and sends the document whole, so
+        // React must not outline completed Suspense boundaries: an outlined
+        // boundary is hidden at the end of the body and only revealed by an
+        // inline script (throttled since React 19.2), which delays content that
+        // is already in the HTML and makes it pop in after the first paint.
+        streamOptions: { progressiveChunkSize: Infinity },
       })
     }
 

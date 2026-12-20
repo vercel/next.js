@@ -50,6 +50,13 @@ describe('streaming SSR with custom next configs', () => {
     expect(html).toContain('link')
   })
 
+  it('should keep completed Suspense boundaries in place after a large shell', async () => {
+    const html = await renderViaHTTP(next.url, '/suspense-inline')
+    expect(html).not.toContain('<template id="B:')
+    expect(html).not.toMatch(/<div hidden id="S:/)
+    expect(html).toMatch(/<!--\$--><section id="after-large-shell">/)
+  })
+
   it('should render multi-byte characters correctly in streaming', async () => {
     const html = await renderViaHTTP(next.url, '/multi-byte')
     expect(html).toContain('マルチバイト'.repeat(28))
