@@ -128,6 +128,11 @@ jobs:
       skipInstallBuild: 'yes'
       stepName: 'build-native'
       uploadNativeArtifact: true
+      # A binary built with this runner's older glibc loads on both runners.
+      runs_on_labels: >-
+        ${{ github.event.pull_request.head.repo.full_name == github.repository &&
+        '{"group":"vercel-sandbox-public","labels":"vercel-sandbox-ubuntu-24.04-aarch64-16cpu-32gb"}' ||
+        '["ubuntu-latest-16-core-arm-oss"]' }}
     secrets: inherit
 
   build-native-windows:
