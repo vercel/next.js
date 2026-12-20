@@ -112,6 +112,41 @@ export function registerScrollRegressions(
         expect(await browser.eval(`window.scrollY`)).toBe(0)
       })
     })
+
+    it('should scroll to top on router.push with different search params on an unprefetched static page', async () => {
+      const browser = await next.browser('/static-search-scroll')
+
+      for (const nextPage of [2, 3]) {
+        await scrollLinkIntoView(browser, 'static-search-next')
+        expect(await getTopScroll(browser)).toBeGreaterThan(0)
+
+        await browser.elementByCss('#static-search-next').click()
+        await retry(async () => {
+          expect(await browser.elementById('static-search-title').text()).toBe(
+            `Page ${nextPage}`
+          )
+        })
+        await waitForScrollToComplete(browser, { x: 0, y: 0 })
+      }
+    })
+
+    it('should not scroll on router.push with scroll: false when search params change on an unprefetched static page', async () => {
+      const browser = await next.browser('/static-search-scroll')
+
+      await scrollLinkIntoView(browser, 'static-search-next-no-scroll')
+      const scrollYBeforeClick = await getTopScroll(browser)
+      expect(scrollYBeforeClick).toBeGreaterThan(0)
+
+      await browser.elementByCss('#static-search-next-no-scroll').click()
+      await retry(async () => {
+        expect(await browser.elementById('static-search-title').text()).toBe(
+          'Page 2'
+        )
+      })
+      expect(await getTopScroll(browser)).toBeGreaterThan(
+        scrollYBeforeClick - 100
+      )
+    })
   })
 
   it('should scroll to top even if React hoists children', async () => {
