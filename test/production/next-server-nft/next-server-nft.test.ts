@@ -358,6 +358,7 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/lib/warn-missing-react-dependencies.js",
            "/node_modules/next/dist/lib/with-promise-cache.js",
            "/node_modules/next/dist/lib/worker/index.js",
+           "/node_modules/next/dist/lib/worker/oom-score.js",
            "/node_modules/next/dist/lib/worker/types.js",
            "/node_modules/next/dist/lib/worker/worker-child-common.js",
            "/node_modules/next/dist/lib/worker/worker-pool.js",
