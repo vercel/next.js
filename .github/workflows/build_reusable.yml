@@ -662,6 +662,17 @@ jobs:
             echo "TURBOPACK_GO=$RUNNER_TEMP/go-for-tests" >> "$GITHUB_ENV"
           fi
 
+      - name: Start sampling memory and disk
+        if: ${{ inputs.testTimingsArtifact != '' && runner.os == 'Linux' }}
+        run: |
+          nohup bash -c '
+            while true; do
+              awk "/^MemTotal|^MemAvailable/ {printf \"%d \", \$2/1024}" /proc/meminfo
+              df -m --output=used / /tmp "$PWD" | tail -n +2 | tr -s " \n" " "
+              cut -d" " -f1 /proc/loadavg
+              sleep 5
+            done' > "$RUNNER_TEMP/usage.log" 2>&1 &
+
       - run: ${{ inputs.afterBuild }}
         id: after-build
         # On cancellation or step timeout, the runner sends SIGINT/SIGTERM to
@@ -676,6 +687,14 @@ jobs:
         # We must use a login shell: fnm installation may modify the `.profile`
         shell: bash -le {0}
         timeout-minutes: ${{ inputs.timeout_minutes }}
+
+      - name: Report memory and disk
+        if: ${{ always() && inputs.testTimingsArtifact != '' && runner.os == 'Linux' }}
+        run: |
+          nproc; df -h / /tmp "$PWD"
+          awk '{used=$1-$2; if (used>max) max=used; if ($6>load) load=$6; for (i=3;i<=5;i++) if ($i>d[i]) d[i]=$i}
+            END {printf "samples=%d total=%dMiB peak_used=%dMiB peak_load=%s disk_root=%dMiB disk_tmp=%dMiB disk_work=%dMiB\n", NR, $1, max, load, d[3], d[4], d[5]}' "$RUNNER_TEMP/usage.log"
+          tail -n 2 "$RUNNER_TEMP/usage.log"
 
       # retry_test.yml can read step names and conclusions, not step outputs.
       - name: Annotate webpack test failure
