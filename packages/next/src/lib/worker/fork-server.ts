@@ -195,11 +195,13 @@ export class ForkServerWorkerProcess extends EventEmitter {
       if (isInternalMessage(message)) return
       this.emit('message', message)
     })
-    // The worker's side closes when it exits; `exit` is reported separately
-    // (writing to it in the meantime fails with EPIPE). Any other failure,
-    // e.g. a message that isn't valid JSON, leaves a running worker
-    // unreachable, so kill it: the pool then sees it exit, like a crash,
-    // instead of waiting on calls it can no longer answer.
+    // The worker closes its side of the pipe only while it shuts down or
+    // exits: it then still flushes its output, and its exit is reported
+    // separately. Writing to the pipe in the meantime fails with EPIPE (or
+    // ECONNRESET), so leave those to the exit report. Any other failure, e.g.
+    // a message that isn't valid JSON, leaves a running worker unreachable,
+    // so kill it: the pool then sees it exit, like a crash, instead of waiting
+    // on calls it can no longer answer.
     socket.on('error', (error: NodeJS.ErrnoException) => {
       if (
         this._settled ||

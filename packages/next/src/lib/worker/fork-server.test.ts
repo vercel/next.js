@@ -314,7 +314,7 @@ describe('ForkServerWorkerProcess exit', () => {
     }
   })
 
-  it('leaves a worker whose message pipe broke to its exit report', async () => {
+  it('does not kill a worker that closed its side of the message pipe', async () => {
     const { worker, channel } = createWorker()
     const kill = jest.spyOn(worker, 'kill').mockReturnValue(true)
     const error: NodeJS.ErrnoException = new Error('write EPIPE')
