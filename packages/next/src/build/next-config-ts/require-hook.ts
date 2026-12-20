@@ -3,13 +3,20 @@ import Module from 'node:module'
 import { readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
-const oldJSHook = require.extensions['.js']
+type RequireExtensionHook = NonNullable<(typeof require.extensions)[string]>
+
 const extensions = ['.ts', '.cts', '.mts', '.cjs', '.mjs']
+const oldHooks = new Map<string, RequireExtensionHook | undefined>()
 
 export function registerHook(swcOptions: SWCOptions) {
   // lazy require swc since it loads React before even setting NODE_ENV
   // resulting loading Development React on Production
   const { transformSync } = require('../swc') as typeof import('../swc')
+
+  if (!oldHooks.has('.js')) {
+    oldHooks.set('.js', require.extensions['.js'])
+  }
+  const oldJSHook = oldHooks.get('.js')!
 
   require.extensions['.js'] = function (mod: any, oldFilename) {
     try {
@@ -28,7 +35,10 @@ export function registerHook(swcOptions: SWCOptions) {
   }
 
   for (const ext of extensions) {
-    const oldHook = require.extensions[ext] ?? oldJSHook
+    if (!oldHooks.has(ext)) {
+      oldHooks.set(ext, require.extensions[ext])
+    }
+    const oldHook = oldHooks.get(ext) ?? oldJSHook
     require.extensions[ext] = function (mod: any, oldFilename) {
       const _compile = mod._compile
 
@@ -43,8 +53,14 @@ export function registerHook(swcOptions: SWCOptions) {
 }
 
 export function deregisterHook() {
-  require.extensions['.js'] = oldJSHook
-  extensions.forEach((ext) => delete require.extensions[ext])
+  for (const [ext, oldHook] of oldHooks) {
+    if (oldHook) {
+      require.extensions[ext] = oldHook
+    } else {
+      delete require.extensions[ext]
+    }
+  }
+  oldHooks.clear()
 }
 
 export function requireFromString(code: string, filename: string) {
