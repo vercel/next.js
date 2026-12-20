@@ -153,7 +153,7 @@ export function createDrainingNodeStream(source: Readable): Readable {
     }
   })
 
-  source.on('error', (err: Error) => {
+  function onSourceError(err: Error) {
     sourceRef = null
     if (output.destroyed) {
       return
@@ -176,10 +176,18 @@ export function createDrainingNodeStream(source: Readable): Readable {
       }
       output.on('newListener', onNewListener)
     }
-  })
+  }
 
+  source.on('error', onSourceError)
   source.on('close', () => {
-    sourceRef = null
+    // End, error, and downstream cancellation already clear sourceRef.
+    if (sourceRef !== null) {
+      onSourceError(
+        Object.assign(new Error('Premature close'), {
+          code: 'ERR_STREAM_PREMATURE_CLOSE',
+        })
+      )
+    }
   })
 
   return output

@@ -607,6 +607,29 @@ describe('createDrainingNodeStream', () => {
     expect(await errorPromise).toBe(testError)
   })
 
+  it('rejects an active reader when the source closes without ending', async () => {
+    const source = new PassThrough()
+    const drained = createDrainingNodeStream(source)
+    const result = collectBytes(drained)
+    source.write(new Uint8Array([1]))
+    source.destroy()
+
+    await expect(result).rejects.toMatchObject({
+      code: 'ERR_STREAM_PREMATURE_CLOSE',
+    })
+  })
+
+  it('defers premature close until a reader attaches', async () => {
+    const source = new PassThrough()
+    const drained = createDrainingNodeStream(source)
+    source.destroy()
+    await tick()
+
+    await expect(collectBytes(drained)).rejects.toMatchObject({
+      code: 'ERR_STREAM_PREMATURE_CLOSE',
+    })
+  })
+
   it('destroys source when output stream is destroyed early', async () => {
     const source = new PassThrough()
     const drained = createDrainingNodeStream(source)
