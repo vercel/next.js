@@ -589,7 +589,7 @@ jobs:
         if: ${{ inputs.skipInstallBuild != 'yes' && inputs.needsPlaywright != 'no' }}
         env:
           PLAYWRIGHT_BROWSERS: ${{ inputs.browser }}
-          WITH_DEPS: ${{ inputs.browser != 'chromium' && '--with-deps' || '' }}
+          WITH_DEPS: ${{ (inputs.browser != 'chromium' || contains(inputs.runs_on_labels, 'vercel-sandbox')) && '--with-deps' || '' }}
         run: |
           # PLAYWRIGHT_BROWSERS can be a space-separated list, should expand
           # into multiple arguments
