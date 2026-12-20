@@ -1228,6 +1228,29 @@ impl<'e> ExecuteContext<'e> {
         )
     }
 
+    /// Locks a task without blocking. Returns `None` when its shard is locked (also by the current
+    /// thread), or when the task isn't resident and restored for `category`.
+    ///
+    /// For locking a task while the shard of another task is locked by the current thread (e.g.
+    /// shared, see `deferred_edges`): blocking there could deadlock.
+    pub fn try_task_nonblocking(
+        &mut self,
+        task_id: TaskId,
+        category: TaskDataCategory,
+    ) -> Option<TaskGuard<'e>> {
+        let task = self.backend().storage.try_access_mut(task_id)?;
+        if task.flags.deleted() || !task.flags.is_restored(category) {
+            return None;
+        }
+        self.task_lock_counter.acquire();
+        Some(TaskGuard::new(
+            task,
+            task_id,
+            category,
+            self.task_lock_counter.clone(),
+        ))
+    }
+
     /// Like [`Self::task_pair`], when the first task is already locked: returns `task` together
     /// with `task_id2`, without unlocking `task` when possible.
     ///

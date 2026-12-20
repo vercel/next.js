@@ -194,6 +194,9 @@ impl TurboTasksBackend {
         phase: &SnapshotPhase<'_>,
         interruptible: bool,
     ) -> (GcStats, GcPassResult, Option<Vec<(TaskId, TtlCounter)>>) {
+        // Collecting a task removes the reverse halves of its edges, so they must not be buffered.
+        self.flush_deferred_edges_excluded(turbo_tasks, phase);
+
         // Record the time at the beginning of the loop to have a consistent timestamp for the roots
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)

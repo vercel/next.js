@@ -11,6 +11,7 @@
 mod activity;
 mod cell_data;
 mod counter_map;
+mod deferred_edges;
 pub(crate) mod edge_codec;
 mod eviction;
 mod gc;
@@ -26,7 +27,10 @@ use std::{
     hash::BuildHasherDefault,
     mem::take,
     pin::Pin,
-    sync::{Arc, LazyLock},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::SystemTime,
 };
 
@@ -65,11 +69,14 @@ use turbo_tasks::{
 use turbo_tasks::{FunctionId, TaskDirtyCause};
 use turbo_tasks_malloc::TurboMalloc;
 
-use self::eviction::EvictionControl;
 #[cfg(not(target_family = "wasm"))]
 pub use self::operation::aggregation_queue;
 #[cfg(test)]
 pub(crate) use self::storage::TrackOutcome;
+use self::{
+    deferred_edges::{DeferredEdge, DeferredEdges},
+    eviction::EvictionControl,
+};
 pub use self::{
     eviction::EvictionMode,
     storage::{EvictionCounts, SpecificTaskDataCategory, TaskDataCategory},
@@ -85,7 +92,7 @@ use crate::{
             is_aggregating_node, make_task_dirty_without_scheduling, prepare_new_children,
             update_cell,
         },
-        snapshot_coordinator::{OperationGuard, SlowSettle, SnapshotCoordinator},
+        snapshot_coordinator::{OperationGuard, SlowSettle, SnapshotCoordinator, SnapshotPhase},
         storage::{Storage, StorageOptions, encode_snapshot_item},
         storage_schema::{ActivenessAccessors, TaskStorage, TaskStorageAccessors},
     },
@@ -190,6 +197,14 @@ pub struct BackendOptions {
     /// How long a GC pass runs before it will honour an interrupt. `None` (default) uses
     /// `GC_MIN_PROGRESS`.
     pub gc_min_progress: Option<Duration>,
+
+    /// Defers adding reverse dependency edges of tracked reads, so that reads of a resident task
+    /// only take a shared lock on it. See [`deferred_edges`]. Only takes effect with dependency
+    /// tracking. Enabled by default; setting the `TURBO_ENGINE_DEFERRED_EDGES` environment
+    /// variable to `0` disables it (for debugging). Edges are only deferred for reads of tasks
+    /// that are locked by another thread at the time; `TURBO_ENGINE_DEFERRED_EDGES=always` defers
+    /// them for all reads (for testing).
+    pub deferred_dependency_edges: bool,
 }
 
 impl Default for BackendOptions {
@@ -204,6 +219,7 @@ impl Default for BackendOptions {
             gc: None,
             gc_root_ttl: None,
             gc_min_progress: None,
+            deferred_dependency_edges: true,
         }
     }
 }
@@ -309,6 +325,13 @@ pub struct TurboTasksBackend {
     /// How long a GC pass runs before it will honour an interrupt
     gc_min_progress: Duration,
 
+    /// Buffered reverse dependency edges, when
+    /// [`BackendOptions::deferred_dependency_edges`] is in effect.
+    deferred_edges: Option<DeferredEdges>,
+
+    /// Defer edges also for reads of tasks that aren't contended (for testing).
+    defer_uncontended_reads: AtomicBool,
+
     #[cfg(feature = "verify_aggregation_graph")]
     root_tasks: Mutex<FxHashSet<TaskId>>,
 }
@@ -379,6 +402,20 @@ impl TurboTasksBackend {
             gc_enabled = false;
         }
 
+        let deferred_edges_env = std::env::var("TURBO_ENGINE_DEFERRED_EDGES");
+        let deferred_edges = (options.deferred_dependency_edges
+            && options.dependency_tracking
+            && deferred_edges_env.as_deref() != Ok("0"))
+        .then(|| {
+            DeferredEdges::new(
+                options
+                    .num_workers
+                    .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get())),
+            )
+        });
+        let defer_uncontended_reads =
+            AtomicBool::new(deferred_edges_env.as_deref() == Ok("always"));
+
         Self {
             options,
             gc_enabled,
@@ -403,6 +440,8 @@ impl TurboTasksBackend {
             backing_storage,
             gc_root_ttl,
             gc_min_progress,
+            deferred_edges,
+            defer_uncontended_reads,
             #[cfg(feature = "verify_aggregation_graph")]
             root_tasks: Default::default(),
         }
@@ -535,6 +574,20 @@ impl TurboTasksBackend {
             .unwrap_or(0)
     }
 
+    /// The number of buffered deferred reverse dependency edges (see `deferred_edges`), or `None`
+    /// when deferred edges are disabled. Test-only hook.
+    #[doc(hidden)]
+    pub fn deferred_edge_count_for_testing(&self) -> Option<usize> {
+        self.deferred_edges.as_ref().map(|deferred| deferred.len())
+    }
+
+    /// Defers dependency edges for all reads, not only reads of contended tasks, when deferred
+    /// edges are enabled. Test-only hook.
+    #[doc(hidden)]
+    pub fn defer_all_reads_for_testing(&self) {
+        self.defer_uncontended_reads.store(true, Ordering::Relaxed);
+    }
+
     /// The number of hashed keyed dependents (dependency edges of readers on keys of its cells,
     /// `cell_dependents_keyed`) of a task, restoring it if needed. Test-only hook.
     #[doc(hidden)]
@@ -544,9 +597,11 @@ impl TurboTasksBackend {
         turbo_tasks: &TurboTasks<TurboTasksBackend>,
     ) -> usize {
         let mut ctx = self.execute_context(turbo_tasks);
-        let Some(task) = ctx.try_task(task, TaskDataCategory::Data) else {
+        let Some(mut task) = ctx.try_task(task, TaskDataCategory::All) else {
             return 0;
         };
+        // Count the dependents whose reverse edge is still buffered too.
+        self.take_deferred_edges_into(&mut task);
         task.iter_cell_dependents_keyed().count()
     }
 
@@ -750,6 +805,74 @@ fn lock_task_and_optional_reader<'e>(
     }
 }
 
+/// Read-only access to a task's storage under a shared lock, for the read paths with deferred
+/// edges. The storage must be restored ([`TaskDataCategory::All`]).
+struct TaskReadView<'a>(&'a TaskStorage);
+
+impl TaskStorageAccessors for TaskReadView<'_> {
+    fn typed(&self) -> &TaskStorage {
+        self.0
+    }
+
+    fn typed_mut(&mut self) -> &mut TaskStorage {
+        unreachable!("TaskReadView is read-only")
+    }
+
+    fn track_modification(
+        &mut self,
+        _category: SpecificTaskDataCategory,
+        _name: &str,
+    ) -> storage::TrackOutcome {
+        unreachable!("TaskReadView is read-only")
+    }
+
+    fn undo_track_modification(&mut self, _outcome: storage::TrackOutcome) {
+        unreachable!("TaskReadView is read-only")
+    }
+
+    fn check_access(&self, _category: SpecificTaskDataCategory) {}
+}
+
+/// Whether a task can be read with only a shared lock: it's resident with all of its data and
+/// not deleted.
+fn is_readable_shared(task: &TaskStorage) -> bool {
+    !task.flags.deleted() && task.flags.is_restored(TaskDataCategory::All)
+}
+
+/// Whether reads of a task need dependency edges.
+fn needs_dependency_edges(task: &impl TaskStorageAccessors) -> bool {
+    !task.immutable() || cfg!(feature = "verify_immutable")
+}
+
+/// Adds deferred reverse edges to their read task, which is locked exclusively.
+fn apply_deferred_edges(task: &mut TaskGuard<'_>, edges: Vec<DeferredEdge>) {
+    // Immutable tasks never need dependency edges and can never be invalidated.
+    if edges.is_empty() || !needs_dependency_edges(task) {
+        return;
+    }
+    for edge in edges {
+        debug_assert_eq!(edge.target_task(), task.id());
+        match edge {
+            DeferredEdge::Output { reader, .. } => task.push_output_dependent(reader),
+            DeferredEdge::Cell { target, reader } => task.push_cell_dependents(CellRef {
+                task: reader,
+                cell: target.cell,
+            }),
+            DeferredEdge::KeyedCell {
+                target,
+                key,
+                reader,
+            } => task.add_keyed_cell_dependent((
+                CellRef {
+                    task: reader,
+                    cell: target.cell,
+                },
+                key,
+            )),
+        }
+    }
+}
+
 /// The error a read of a missing task (see [`lock_task_and_optional_reader`]) fails with.
 fn collected_task_read_error(task_id: TaskId, operation: &str) -> anyhow::Error {
     anyhow::anyhow!(
@@ -780,6 +903,226 @@ fn should_wait_until_clean_for_eventual_read(task: &TaskGuard<'_>) -> bool {
 
 // Operations
 impl TurboTasksBackend {
+    /// Adds the taken deferred edges of `target` to it, see [`DeferredEdges::flush_all`].
+    fn apply_flushed_deferred_edges(
+        ctx: &mut ExecuteContext<'_>,
+        target: TaskId,
+        take: &mut dyn FnMut() -> Vec<DeferredEdge>,
+    ) {
+        // The read task can't be gone: GC applies all deferred edges before it collects tasks, and
+        // a read of a collected task fails without an edge.
+        let Some(mut task) = ctx.try_task(target, TaskDataCategory::All) else {
+            let edges = take();
+            debug_assert!(edges.is_empty(), "deferred edges of a missing task");
+            return;
+        };
+        let edges = take();
+        apply_deferred_edges(&mut task, edges);
+    }
+
+    /// Applies the deferred edges buffered by the current thread. Must be called without holding
+    /// a task lock.
+    fn flush_own_deferred_edges(&self, ctx: &mut ExecuteContext<'_>) {
+        if let Some(deferred) = &self.deferred_edges {
+            deferred
+                .flush_own(|target, take| Self::apply_flushed_deferred_edges(ctx, target, take));
+        }
+    }
+
+    /// Applies all deferred edges. Must be called without holding a task lock.
+    fn flush_all_deferred_edges(&self, ctx: &mut ExecuteContext<'_>) {
+        if let Some(deferred) = &self.deferred_edges
+            && !deferred.is_empty()
+        {
+            deferred
+                .flush_all(|target, take| Self::apply_flushed_deferred_edges(ctx, target, take));
+        }
+    }
+
+    /// Applies all deferred edges in the exclusion phase of a snapshot or GC pass, where no other
+    /// operation can buffer new ones.
+    fn flush_deferred_edges_excluded(
+        &self,
+        turbo_tasks: &TurboTasks<TurboTasksBackend>,
+        phase: &SnapshotPhase<'_>,
+    ) {
+        if self.deferred_edges.as_ref().is_some_and(|d| !d.is_empty()) {
+            // Applying an edge doesn't make a task collectible, so there is nothing to report.
+            let mut ctx = ExecuteContext::new_for_gc(turbo_tasks, phase, &|_| {});
+            self.flush_all_deferred_edges(&mut ctx);
+            debug_assert!(self.deferred_edges.as_ref().is_none_or(|d| d.is_empty()));
+        }
+    }
+
+    /// Adds the deferred reverse edges of `task` to it, before its dependents are collected.
+    pub(crate) fn take_deferred_edges_into(&self, task: &mut TaskGuard<'_>) {
+        if let Some(deferred) = &self.deferred_edges {
+            let edges = deferred.take_for_target(task.id());
+            apply_deferred_edges(task, edges);
+        }
+    }
+
+    /// Removes a deferred reverse edge that is still buffered, returning whether it was. The
+    /// caller holds the exclusive lock of the edge's read task.
+    pub(crate) fn remove_deferred_edge(&self, edge: &DeferredEdge) -> bool {
+        self.deferred_edges
+            .as_ref()
+            .is_some_and(|deferred| deferred.remove(edge))
+    }
+
+    /// Reads a cell with a deferred reverse edge (see [`deferred_edges`]), taking only a shared
+    /// lock on the read task. `reader` is `None` for a read that doesn't add a dependency edge.
+    /// Returns `None` when this doesn't apply, e.g. when the cell content is missing or the reader
+    /// can't be locked right away; the caller then uses the normal read path.
+    fn try_read_task_cell_with_deferred_edge(
+        &self,
+        ctx: &mut ExecuteContext<'_>,
+        deferred: &DeferredEdges,
+        task_id: TaskId,
+        reader: Option<TaskId>,
+        cell: CellId,
+        key: Option<CellKey>,
+    ) -> Option<SharedReference> {
+        let mut flush = false;
+        let content = self.storage.with_task(task_id, |task| {
+            if !is_readable_shared(task) {
+                return None;
+            }
+            let view = TaskReadView(task);
+            let content = view.get_cell_data(&cell)?.clone();
+            let Some(reader) = reader.filter(|_| needs_dependency_edges(&view)) else {
+                return Some(content);
+            };
+            // Add the forward edge on the reader and queue the reverse edge while the read task
+            // stays locked, so that a change of the cell after this read finds the edge. The read
+            // task's shard is locked, so the reader is only try-locked.
+            let mut reader_task = ctx.try_task_nonblocking(reader, TaskDataCategory::All)?;
+            let target = CellRef {
+                task: task_id,
+                cell,
+            };
+            // Only a new forward edge needs its reverse edge, see `try_read_task_cell`.
+            match key {
+                None => {
+                    if !reader_task.remove_outdated_cell_dependencies(&target)
+                        && reader_task.add_cell_dependencies(target)
+                    {
+                        flush = deferred.push(DeferredEdge::Cell { target, reader });
+                    }
+                }
+                Some(key) => {
+                    if !reader_task.remove_outdated_cell_dependencies_keyed(&(target, key))
+                        && reader_task.add_cell_dependencies_keyed((target, key))
+                    {
+                        flush = deferred.push(DeferredEdge::KeyedCell {
+                            target,
+                            key,
+                            reader,
+                        });
+                    }
+                }
+            }
+            Some(content)
+        })??;
+        if flush {
+            self.flush_own_deferred_edges(ctx);
+        }
+        Some(content)
+    }
+
+    /// Reads a task output with a deferred reverse edge, like
+    /// [`Self::try_read_task_cell_with_deferred_edge`].
+    fn try_read_task_output_with_deferred_edge(
+        &self,
+        ctx: &mut ExecuteContext<'_>,
+        deferred: &DeferredEdges,
+        task_id: TaskId,
+        reader: Option<TaskId>,
+    ) -> Option<RawVc> {
+        let mut flush = false;
+        // The reader's updated leaf distance together with its output dependents, which need to be
+        // updated after all locks are released.
+        let mut leaf_distance_propagation: Option<(LeafDistance, SmallVec<[TaskId; 4]>)> = None;
+        let output = self.storage.with_task(task_id, |task| {
+            if !is_readable_shared(task) {
+                return None;
+            }
+            let view = TaskReadView(task);
+            if view.get_in_progress().is_some() {
+                return None;
+            }
+            // Reads of aggregating tasks wait until they are clean, see
+            // `should_wait_until_clean_for_eventual_read`. That needs the normal path.
+            if is_aggregating_node(
+                view.get_aggregation_number()
+                    .map(|a| a.effective)
+                    .unwrap_or_default(),
+            ) {
+                let is_dirty = match view.get_dirty() {
+                    None => false,
+                    Some(Dirtyness::Dirty { .. }) => true,
+                    Some(Dirtyness::SessionDependent) => !view.current_session_clean(),
+                };
+                let dirty_containers = view
+                    .get_aggregated_dirty_container_count()
+                    .copied()
+                    .unwrap_or_default();
+                let has_dirty_containers = dirty_containers > 0
+                    && dirty_containers
+                        > view
+                            .get_aggregated_current_session_clean_container_count()
+                            .copied()
+                            .unwrap_or_default();
+                if is_dirty || has_dirty_containers {
+                    return None;
+                }
+            }
+            let output = match view.get_output()? {
+                OutputValue::Cell(cell) => RawVc::task_cell(cell.task, cell.cell),
+                OutputValue::Output(task) => RawVc::task_output(*task),
+                // Errors need to be reconstructed, which needs the normal path.
+                OutputValue::Error(_) => return None,
+            };
+            let Some(reader) = reader.filter(|_| needs_dependency_edges(&view)) else {
+                return Some(output);
+            };
+            // See `try_read_task_cell_with_deferred_edge`, and `try_read_task_output` for the
+            // leaf distance.
+            let mut reader_task = ctx.try_task_nonblocking(reader, TaskDataCategory::All)?;
+            if !reader_task.remove_outdated_output_dependencies(&task_id)
+                && reader_task.add_output_dependencies(task_id)
+            {
+                flush = deferred.push(DeferredEdge::Output {
+                    target: task_id,
+                    reader,
+                });
+                let leaf_distance = view.get_leaf_distance().copied().unwrap_or_default();
+                if let Some(new_reader_leaf_distance) = compute_leaf_distance_update(
+                    reader_task.get_leaf_distance().copied().unwrap_or_default(),
+                    leaf_distance.distance,
+                    leaf_distance.max_distance_in_buffer,
+                ) {
+                    reader_task.set_leaf_distance(new_reader_leaf_distance);
+                    let dependents: SmallVec<[TaskId; 4]> =
+                        reader_task.iter_output_dependent().collect();
+                    if !dependents.is_empty() {
+                        leaf_distance_propagation = Some((new_reader_leaf_distance, dependents));
+                    }
+                }
+            }
+            Some(output)
+        })??;
+        if let Some((reader_leaf_distance, dependents)) = leaf_distance_propagation {
+            let mut queue = LeafDistanceUpdateQueue::new();
+            queue.push_dependents(dependents, reader_leaf_distance);
+            queue.execute(ctx);
+        }
+        if flush {
+            self.flush_own_deferred_edges(ctx);
+        }
+        Some(output)
+    }
+
     fn try_read_task_output(
         &self,
         task_id: TaskId,
@@ -796,6 +1139,22 @@ impl TurboTasksBackend {
                 && reader_id != task_id)
                 .then_some(reader_id)
         });
+        if let Some(deferred) = &self.deferred_edges
+            && matches!(options.consistency, ReadConsistency::Eventual)
+            // Deferring only pays off when the read task is contended: otherwise the normal path
+            // is cheaper.
+            && (self.defer_uncontended_reads.load(Ordering::Relaxed)
+                || self.storage.is_locked(task_id))
+            && let Some(output) = self.try_read_task_output_with_deferred_edge(
+                &mut ctx,
+                deferred,
+                task_id,
+                // Only a tracked read of a successful output adds an edge.
+                need_reader_task.filter(|_| matches!(options.tracking, ReadTracking::Tracked)),
+            )
+        {
+            return Ok(ReadOutcome::Value(output));
+        }
         let Some((mut task, mut reader_task)) =
             lock_task_and_optional_reader(&mut ctx, task_id, need_reader_task)
         else {
@@ -1212,6 +1571,29 @@ impl TurboTasksBackend {
                 && reader_id != task_id)
                 .then_some(reader_id)
         });
+        if let Some(deferred) = &self.deferred_edges
+            && !final_read_hint
+            // Provisional dependencies are refined right away, which needs the reverse edge.
+            && tracking.key().is_none_or(|key| !key.is_provisional())
+            // Deferring only pays off when the read task is contended: otherwise the normal path
+            // is cheaper.
+            && (self.defer_uncontended_reads.load(Ordering::Relaxed)
+                || self.storage.is_locked(task_id))
+            && let Some(content) = self.try_read_task_cell_with_deferred_edge(
+                &mut ctx,
+                deferred,
+                task_id,
+                // Only a tracked read of existing content adds an edge.
+                need_reader_task.filter(|_| tracking.should_track(false)),
+                cell,
+                tracking.key(),
+            )
+        {
+            return Ok(ReadOutcome::Value(TypedCellContent(
+                cell.type_id(),
+                CellContent(Some(content)),
+            )));
+        }
         let Some((mut task, reader_task)) =
             lock_task_and_optional_reader(&mut ctx, task_id, need_reader_task)
         else {
@@ -1573,6 +1955,9 @@ impl TurboTasksBackend {
                 None => return Ok(None),
             }
         };
+        // Apply all deferred reverse edges while no operation runs, so the snapshot (and GC) sees
+        // both halves of every dependency edge. See `deferred_edges`.
+        self.flush_deferred_edges_excluded(turbo_tasks, &snapshot_phase);
         let (gc_elapsed, gc_roots_to_persist, gc_outcome) = if self.gc_enabled {
             let gc_span = tracing::info_span!(
                 "gc",
@@ -2015,6 +2400,14 @@ impl TurboTasksBackend {
     #[allow(unused_variables)]
     fn idle_start(&self, turbo_tasks: &TurboTasks<TurboTasksBackend>) {
         self.activity.publish_idle_state(|| turbo_tasks.is_idle());
+
+        // Apply buffered dependency edges while idle, so a later change finds them in the tasks
+        // instead of scanning the buffers.
+        if self.deferred_edges.as_ref().is_some_and(|d| !d.is_empty())
+            && let Some(mut ctx) = self.try_execute_context(turbo_tasks)
+        {
+            self.flush_all_deferred_edges(&mut ctx);
+        }
 
         #[cfg(feature = "verify_aggregation_graph")]
         {
@@ -2937,6 +3330,8 @@ impl TurboTasksBackend {
         let mut output_dependent_tasks = SmallVec::<[_; 4]>::new();
         // When output has changed, grab the dependent tasks
         if new_output.is_some() && ctx.should_track_dependencies() {
+            // Dependents whose reverse edge is still buffered need to be invalidated too.
+            self.take_deferred_edges_into(&mut task);
             output_dependent_tasks = task.iter_output_dependent().collect();
         }
 
@@ -4555,5 +4950,87 @@ mod persist_failure_tests {
             "the second snapshot must not start"
         );
         assert!(!task.flags.any_snapshot_pending());
+    }
+}
+
+#[cfg(test)]
+mod deferred_edges_tests {
+    use std::time::Duration;
+
+    use turbo_tasks::{TaskId, TurboTasks};
+
+    use crate::{
+        backend::{
+            BackendOptions, SnapshotReason, StorageMode, TaskDataCategory, TurboTasksBackend,
+            deferred_edges::DeferredEdge, operation::ExecuteContext,
+            storage_schema::TaskStorageAccessors,
+        },
+        noop_backing_storage,
+    };
+
+    /// An edge buffered while a snapshot waits for an admitted operation is applied inside the
+    /// snapshot's exclusion phase, after the operation finished and before tasks are captured.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn snapshot_applies_edges_buffered_while_it_waits() {
+        let tt = TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions {
+                // `ReadWrite` snapshots during the session. The noop backing storage rejects the
+                // write, which happens after the exclusion phase this test checks.
+                storage_mode: Some(StorageMode::ReadWrite),
+                num_workers: Some(2),
+                small_preallocation: true,
+                gc: Some(false),
+                ..Default::default()
+            },
+            noop_backing_storage(),
+        ));
+        let backend = tt.backend();
+        let Some(deferred) = &backend.deferred_edges else {
+            // Disabled with `TURBO_ENGINE_DEFERRED_EDGES=0`.
+            return;
+        };
+        let target = TaskId::new(1).unwrap();
+        let reader = TaskId::new(2).unwrap();
+        for id in [target, reader] {
+            backend
+                .storage
+                .access_mut(id)
+                .flags
+                .set_restored(TaskDataCategory::All);
+        }
+
+        // An admitted operation, like a read in flight.
+        let operation = ExecuteContext::new(&tt);
+        let snapshot = tokio::task::spawn_blocking({
+            let tt = tt.clone();
+            move || {
+                let _ = tt
+                    .backend()
+                    .snapshot_and_persist(None, SnapshotReason::Test, &tt);
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !backend.snapshot_coord.is_waiting_for_operations() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the snapshot waits for the operation");
+
+        // The operation buffers an edge while the snapshot waits, holding a shared lock on the
+        // read task like a deferred read.
+        backend.storage.with_task(target, |_| {
+            deferred.push(DeferredEdge::Output { target, reader });
+        });
+        drop(operation);
+        snapshot.await.unwrap();
+
+        assert!(
+            deferred.is_empty(),
+            "the snapshot applies all buffered edges"
+        );
+        let mut ctx = ExecuteContext::new(&tt);
+        let task = ctx.task(target, TaskDataCategory::All);
+        assert_eq!(task.iter_output_dependent().collect::<Vec<_>>(), [reader]);
     }
 }
