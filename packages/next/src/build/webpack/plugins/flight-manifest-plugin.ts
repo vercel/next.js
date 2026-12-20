@@ -548,9 +548,13 @@ export class ClientReferenceManifestPlugin {
       }
 
       // We also need to create manifests for route handler entrypoints to
-      // enable `'use cache'`.
-      if (/\/route$/.test(entryName)) {
-        manifestEntryFiles.push(entryName)
+      // enable `'use cache'`. A route's entry name can have extensions, e.g.:
+      // - app/api/foo/route
+      // - app/api/foo/route.page
+      if (/\/route(\.[^/]+)?$/.test(entryName)) {
+        manifestEntryFiles.push(
+          entryName.replace(/\/route(\.[^/]+)?$/, '/route')
+        )
       }
 
       const groupName = entryNameToGroupName(entryName)
