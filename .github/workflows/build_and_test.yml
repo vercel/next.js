@@ -328,7 +328,11 @@ jobs:
           --concurrency 10
       testTimingsArtifact: 'test-timings'
       stepName: 'test-turbopack-dev-react-${{ matrix.react }}-${{ matrix.group }}'
-      runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
+      runs_on_labels: >-
+        ${{ matrix.group == '1/7' && matrix.react == '' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        '{"group":"vercel-sandbox-public","labels":"vercel-sandbox-ubuntu-24.04-aarch64-16cpu-32gb"}' ||
+        '["ubuntu-latest-16-core-arm-oss"]' }}
     secrets: inherit
 
   test-turbopack-production:
@@ -372,7 +376,11 @@ jobs:
       stepName: 'test-turbopack-production-react-${{ matrix.react }}-${{ matrix.group }}'
       # Compile the Go standard library once before native routes build in parallel.
       goBuildCacheTestMode: start
-      runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
+      runs_on_labels: >-
+        ${{ matrix.group == '1/7' && matrix.react == '' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        '{"group":"vercel-sandbox-public","labels":"vercel-sandbox-ubuntu-24.04-aarch64-16cpu-32gb"}' ||
+        '["ubuntu-latest-16-core-arm-oss"]' }}
     secrets: inherit
 
   test-rspack-dev:
