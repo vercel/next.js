@@ -12,6 +12,7 @@ it('distinguishes a working page from a broken interaction with identical initia
   const checker = join(dir, 'check-pages-router.cjs')
   const save = (file: string, value: object) =>
     writeFile(join(dir, file), JSON.stringify(value))
+  let changedResult = false
   let broken = false
   let attemptedWrite = false
   let buildId = 'original'
@@ -26,6 +27,9 @@ it('distinguishes a working page from a broken interaction with identical initia
     const french = req.headers['accept-language']?.startsWith('fr')
     res.end(`<main><h1>${french ? 'Favoris' : 'Favorites'}</h1><button>Choose</button><input type="checkbox" /></main>
       <script>
+        const result = document.createElement('output');
+        result.textContent = ${changedResult} ? 'Wrong list' : 'Reading list';
+        document.querySelector('main').append(result);
         document.querySelector('button').onclick = async () => {
           if (${attemptedWrite}) await fetch('/save', {method:'POST'}).catch(() => {});
           document.querySelector('input').checked = ${!broken};
@@ -69,6 +73,7 @@ it('distinguishes a working page from a broken interaction with identical initia
         {
           path: '/',
           selector: 'h1',
+          hydratedSelector: 'main output',
           locale: 'fr-FR',
           steps: [
             { click: 'button', selector: 'main#ready' },
@@ -110,6 +115,13 @@ it('distinguishes a working page from a broken interaction with identical initia
     )
     await build('candidate', true)
     expect(JSON.parse((await run('--verify')).stdout).changes).toEqual([])
+    // The heading is identical, but the content loaded with JavaScript differs.
+    changedResult = true
+    await expect(run('--verify')).rejects.toMatchObject({
+      code: 1,
+      stdout: expect.stringMatching(/browser #1 JS on[\s\S]*text/),
+    })
+    changedResult = false
     broken = true
     await expect(run('--verify')).rejects.toMatchObject({
       code: 1,

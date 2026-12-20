@@ -30,6 +30,9 @@ describe('Pages Router production replay', () => {
     if (req.url === '/book/unlisted' && regression !== 'opened') {
       res.statusCode = 404
     }
+    if (req.url === '/book/%6Fne' && regression === 'raw-path') {
+      res.statusCode = 404
+    }
     if (req.url === '/FR' && regression === 'case') res.statusCode = 404
     if (req.url === '/new' || req.url === '/old') {
       const visible =
@@ -338,12 +341,12 @@ describe('Pages Router production replay', () => {
     })
     const paths = (samples: string[]) =>
       save('requests.json', { paths: { [route]: samples }, browser: [] })
-    await paths(['/book/one', '/book/one?filter=two'])
+    await paths(['/book/one', '/book/%6Fne', '/book/one?filter=two'])
     expect(await run('--baseline', port)).toMatchObject({
       code: 1,
       output: expect.stringContaining('unlisted'),
     })
-    await paths(['/book/one', '/book/unlisted'])
+    await paths(['/book/one', '/book/%6Fne', '/book/unlisted'])
     expect((await run('--baseline', port)).code).toBe(0)
     await build('new', true)
     await save('app-path-routes-manifest.json', { [route + '/page']: route })
@@ -355,6 +358,12 @@ describe('Pages Router production replay', () => {
       },
     })
     expect((await run('--verify', port)).code).toBe(0)
+    // A rewrite matching the raw ID can reject an encoded form of a listed path.
+    regression = 'raw-path'
+    expect(await run('--verify', port)).toMatchObject({
+      code: 1,
+      output: expect.stringContaining('200 -> 404'),
+    })
     regression = 'opened'
     expect(await run('--verify', port)).toMatchObject({
       code: 1,
@@ -515,6 +524,8 @@ describe('Pages Router production replay', () => {
       { steps: [{ click: 'button', action: 'reload', selector: 'main' }] },
       { steps: [{ click: 'button', selector: ' ' }] },
       { locale: 'not a locale' },
+      { hydratedSelector: ' ' },
+      { hydratedSelector: 1 },
     ]) {
       await save('requests.json', {
         paths: { '/': ['/'] },

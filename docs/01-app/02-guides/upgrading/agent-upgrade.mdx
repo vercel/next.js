@@ -67,9 +67,9 @@ Use the same `experimental-future` command to migrate Pages Router UI to the App
 
 The CLI looks for page files using the app's configured extensions. It prepares the migration even if the target version is already installed or a mixed app has enabled Cache Components. API routes and special files such as `_app` alone don't trigger a router migration. Static exports need a server deployment before they can use Cache Components.
 
-The agent confirms the scope with you unless you already requested the migration. It checks the original behavior, moves related pages together, and leaves independent API routes in place. For localized apps, it checks the original URLs, including default-locale aliases, separately from translated content.
+The agent confirms the scope with you unless you already requested the migration. By default, it moves related pages in one change, reuses your components and data loaders, and leaves independent API routes in place. You can ask it to migrate in stages instead.
 
-The CLI saves a route inventory, a progress file and a production build checker alongside the temporary guides. The checker compares the original routes with the built App and Pages manifests. It can't verify redirects, freshness, authentication or browser behavior. The agent tests those separately and reports any retained or blocked routes.
+The CLI saves a route inventory, request plan, progress file and checker alongside the temporary guides. The agent records a baseline from the original local production build, then replays the same requests after migration. The checker compares route manifests, status codes, redirects, cache headers and locale behavior. It can also replay selected browser interactions with Playwright and check freshness with an isolated update fixture. The agent checks authentication and other behavior outside those samples separately, reviews the diff and reports any retained or blocked routes.
 
 For the manual steps, see [Migrating from Pages to App](/docs/app/guides/migrating/app-router-migration).
 

@@ -720,7 +720,10 @@ export async function spawnNextUpgrade(
             ? `a newer ${releaseKind} Next.js release is available`
             : `the Future policy applies the latest ${releaseKind} release${preparedFutureDefaults.length > 0 ? ' and adopts its Future Defaults' : ''}`
       const pagesPrompt = result.pagesRouter
-        ? `Before running the Cache Components skill, follow ${JSON.stringify(pagesGuidePath)} to migrate Pages Router UI to the App Router with Cache Components (routes to review: ${result.pagesRouter.pages.length}). Unless the user already requested migration, confirm scope first. Review requests.json, include freshness targets when an isolated update fixture is available, and run check-pages-router.cjs --baseline PORT on the original local production build before moving routes. Run --verify PORT on the rebuilt app. Keep routes.json and baseline.json unchanged and record results in progress.json. Do not report success for partial or unverified work.\n`
+        ? `First follow ${JSON.stringify(pagesGuidePath)} to migrate Pages Router UI to the App Router with cacheComponents: true (routes to review: ${result.pagesRouter.pages.length}). Unless the user already requested migration, confirm scope before moving routes.
+Once approved, make one reviewable change: move the existing code and adapt only the router, data and cache boundaries. Unless the user requested stages, use the Direct repair and verification steps below, not a separate strategy prompt or delivery workflow.
+Review requests.json, including freshness targets when an isolated update fixture is available. Run check-pages-router.cjs --baseline PORT on the original local production build before editing routes. Keep routes.json and baseline.json unchanged. Run --verify PORT on the rebuilt app and record results in progress.json.
+`
         : ''
       const cacheStatus = preparedFutureDefaults.some(
         (entry) => entry.name === 'Cache Components'
@@ -735,9 +738,12 @@ export async function spawnNextUpgrade(
             `- ${futureDefault.name}\n${futureDefault.documents.map((document) => `  - Read and follow ${JSON.stringify(document)}.`).join('\n')}`
         )
         .join('\n')
+      const completion = result.pagesRouter
+        ? 'Review the diff against the original files. Remove unrelated edits, unnecessary wrappers and temporary opt-outs. Do not add private imports or runtime workarounds to pass verification. Report unresolved differences as blockers, not success.'
+        : 'Complete each adoption. Temporary opt-outs and TODO markers are intermediate work only; do not stop until they are removed and the adoption is fully verified.'
       const futureDefaultsPrompt =
         upgradeType === 'experimental-future'
-          ? `${needsVersionUpdate ? `After completing and verifying the version update, read and follow ${JSON.stringify(futureGuidePath)}.\n` : ''}${futureDefaultsList ? `${cacheStatus}Adopt these Future Defaults in order:\n${pagesPrompt}${futureDefaultsList}\nComplete each adoption. Temporary opt-outs and TODO markers are intermediate work only; do not stop until they are removed and the adoption is fully verified.` : 'No Future Defaults are pending adoption.'}`
+          ? `${needsVersionUpdate ? `After completing and verifying the version update, read and follow ${JSON.stringify(futureGuidePath)}.\n` : ''}${futureDefaultsList ? `${cacheStatus}Adopt these Future Defaults in order:\n${pagesPrompt}${futureDefaultsList}\n${completion}` : 'No Future Defaults are pending adoption.'}`
           : ''
 
       // Pass resolved inputs directly; the agent owns repairs and verification.

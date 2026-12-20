@@ -2085,9 +2085,13 @@ describe('agentic upgrade prompts', () => {
     expect(prompt).toContain('https://registry.npmjs.org/next/latest')
   })
 
-  it.each([false, true])(
-    'hands off a portable Pages migration even at the target version (cacheComponents: %s)',
-    async (cacheComponents) => {
+  it.each([
+    { cacheComponents: false, offline: true, installedVersion: '16.5.0' },
+    { cacheComponents: true, offline: true, installedVersion: '16.5.0' },
+    { cacheComponents: false, offline: false, installedVersion: '15.5.0' },
+  ])(
+    'hands off one reviewable Pages migration from $installedVersion (cacheComponents: $cacheComponents, offline: $offline)',
+    async ({ cacheComponents, offline, installedVersion }) => {
       jest
         .mocked(loadConfig)
         .mockResolvedValue({ default: { cacheComponents } } as never)
@@ -2113,7 +2117,7 @@ describe('agentic upgrade prompts', () => {
       }
       jest.mocked(prepareUpgrade).mockResolvedValue({
         status: 'ready',
-        installedVersion: '16.5.0',
+        installedVersion,
         targetVersion: '16.5.0',
         references: [],
         pagesRouter,
@@ -2135,7 +2139,16 @@ describe('agentic upgrade prompts', () => {
       })
       // A failed remote skill download must not remove the local workflow.
       crossSpawn.mockImplementation(() => {
-        throw new Error('offline')
+        if (offline) throw new Error('offline')
+        const child = Object.assign(new EventEmitter(), {
+          stdout: Object.assign(new EventEmitter(), { setEncoding: jest.fn() }),
+          stderr: Object.assign(new EventEmitter(), { setEncoding: jest.fn() }),
+        })
+        process.nextTick(() => {
+          child.stdout.emit('data', 'Choose a strategy before adopting.\n')
+          child.emit('close', 0)
+        })
+        return child
       })
       await spawnNextUpgrade(
         '/workspace/app',
@@ -2193,6 +2206,19 @@ describe('agentic upgrade prompts', () => {
       expect(prompt).toContain('--baseline PORT')
       expect(prompt).toContain('--verify PORT')
       expect(prompt).not.toContain('/recital')
+      expect(prompt).toContain('confirm scope')
+      expect(prompt).toContain('one reviewable change')
+      expect(prompt).toContain('move the existing code')
+      expect(prompt).toContain('App Router with cacheComponents: true')
+      expect(prompt).toContain('Direct repair and verification')
+      expect(prompt).toContain('Review the diff')
+      expect(prompt).toContain('blockers, not success')
+      expect(prompt).not.toContain('do not stop until')
+      if (!offline) {
+        expect(prompt).toMatch(
+          /version update[\s\S]*pages-router\.md[\s\S]*Direct[\s\S]*next-cache-components-adoption\/PROMPT\.md/
+        )
+      }
     }
   )
 

@@ -33,7 +33,13 @@ type Freshness = {
 type Plan = {
   freshness?: Freshness
   paths: Record<string, string[]>
-  browser: { path: string; selector: string; locale?: string; steps?: Step[] }[]
+  browser: {
+    path: string
+    selector: string
+    hydratedSelector?: string
+    locale?: string
+    steps?: Step[]
+  }[]
 }
 type Probe = {
   route: string
@@ -198,11 +204,14 @@ function probesFor(
   for (const item of plan.browser) {
     if (
       Object.keys(item).some(
-        (key) => !['path', 'selector', 'locale', 'steps'].includes(key)
+        (key) =>
+          !['path', 'selector', 'hydratedSelector', 'locale', 'steps'].includes(
+            key
+          )
       )
     ) {
       throw new Error(
-        'Unknown browser case option. Use path, selector, locale and steps.'
+        'Unknown browser case option. Use path, selector, hydratedSelector, locale and steps.'
       )
     }
     localPath(item.path)
@@ -212,7 +221,13 @@ function probesFor(
         !Intl.getCanonicalLocales(item.locale).length)
     )
       throw new Error('Provide a valid browser locale.')
-    if (typeof item.selector !== 'string' || !item.selector.trim())
+    if (
+      typeof item.selector !== 'string' ||
+      !item.selector.trim() ||
+      (item.hydratedSelector !== undefined &&
+        (typeof item.hydratedSelector !== 'string' ||
+          !item.hydratedSelector.trim()))
+    )
       throw new Error('Provide a stable browser selector.')
     if (item.steps !== undefined && !Array.isArray(item.steps))
       throw new Error('Browser steps must be an array.')
@@ -476,6 +491,10 @@ async function observeBrowser(
           {
             ...test,
             path: basePath + test.path,
+            selector:
+              javaScriptEnabled && test.hydratedSelector
+                ? test.hydratedSelector
+                : test.selector,
             steps: javaScriptEnabled ? test.steps : undefined,
           },
           label,
