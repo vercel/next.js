@@ -17,6 +17,7 @@ use turbopack_core::{
     module::Module,
     module_graph::ModuleGraph,
     output::{OutputAssets, OutputAssetsWithReferenced},
+    reference::ModuleReference,
     resolve::{FindContextFileResult, find_context_file, package_json},
 };
 
@@ -34,6 +35,14 @@ pub trait EcmascriptChunkPlaceable: ChunkableModule + Module {
     fn get_exports(self: Vc<Self>) -> Vc<EcmascriptExports>;
     #[turbo_tasks::function]
     fn get_async_module(self: Vc<Self>) -> Vc<OptionAsyncModule> {
+        Vc::cell(None)
+    }
+
+    /// What calls of this module's CommonJS exports can rely on about `this`, from the module's
+    /// own analysis. `None` when nothing is known, in particular for any module that isn't
+    /// CommonJS.
+    #[turbo_tasks::function]
+    fn cjs_export_this_info(self: Vc<Self>) -> Vc<OptionCjsExportThisInfo> {
         Vc::cell(None)
     }
 
@@ -366,3 +375,23 @@ pub struct CjsStaticExports {
     /// Whether `exports.__esModule = true` is set.
     pub has_es_module: bool,
 }
+
+/// What calls of a CommonJS module's exports can rely on about `this`, from the module's own
+/// analysis. See [`EcmascriptChunkPlaceable::cjs_export_this_info`].
+///
+/// This only describes the module's own writes. Any holder of the exports object can replace an
+/// export at runtime, e.g. a test mock, which this can't see.
+#[derive(Clone, Debug, Hash)]
+#[turbo_tasks::value(shared)]
+pub enum CjsExportThisInfo {
+    /// The export names, sorted, for which every live recognized write assigns a function that
+    /// provably never observes `this`. Only for a module whose writes all are recognized, see
+    /// [`CjsStaticExports`].
+    ThisFree(Vec<RcStr>),
+    /// The module sets `module.exports` to exactly the exports of the module this `require`
+    /// reference resolves to, and does nothing else.
+    Forward(ResolvedVc<Box<dyn ModuleReference>>),
+}
+
+#[turbo_tasks::value(transparent)]
+pub struct OptionCjsExportThisInfo(Option<CjsExportThisInfo>);

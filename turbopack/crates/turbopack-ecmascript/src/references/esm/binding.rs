@@ -28,7 +28,7 @@ use crate::{
         EsmAssetReference,
         base::{
             ExportCapture, ImportSource, ReferencedAsset, ReferencedAssetIdent,
-            can_capture_export_value,
+            can_capture_export_value, cjs_export_is_this_free,
         },
     },
 };
@@ -148,6 +148,9 @@ impl EsmBindings {
                 // Whether calling the export could observe `this`, conservatively true until the
                 // capture analysis below says otherwise.
                 let mut maybe_uses_this = true;
+                // Whether the ESM analysis proves that calling the export never observes `this`,
+                // whether or not the export can be captured.
+                let mut esm_export_is_this_free = false;
                 let imported_ident = match &imported_module {
                     ReferencedAsset::None => ImportedIdent::None,
                     ReferencedAsset::Empty => {
@@ -213,6 +216,8 @@ impl EsmBindings {
                                         }
                                         _ => None,
                                     };
+                                esm_export_is_this_free =
+                                    export_capture.is_some_and(|c| !c.maybe_uses_this);
                                 let export_capture = match export_capture {
                                     Some(c) if c.value_binding_name.is_some() => {
                                         let is_circuit_breaker = match importer_is_circuit_breaker {
@@ -342,15 +347,32 @@ impl EsmBindings {
                             ast_path = trie.parent_or_root(ast_path);
                             // `ast_path` no longer names the trailing `Expr`, so it starts at the
                             // position the expression sits in.
+                            let in_receiver_position = is_this_receiver_position(
+                                enclosing_position(trie.iter_rev(ast_path)),
+                            );
                             let in_call = match &imported_ident {
+                                // A named import called directly is called without a receiver
+                                // in the source, so the namespace it is read from must not become
+                                // the receiver, unless the export provably never observes it.
+                                ImportedIdent::Module(imported_ident, None)
+                                    if in_receiver_position
+                                        && binding.namespace_access.is_none() =>
+                                {
+                                    !export_is_this_free(
+                                        export.as_ref(),
+                                        imported_ident,
+                                        esm_export_is_this_free,
+                                        chunking_context,
+                                    )
+                                    .await?
+                                }
                                 ImportedIdent::Module(..) => {
-                                    !binding.keeps_namespace(maybe_uses_this)
+                                    in_receiver_position
+                                        && !binding.keeps_namespace(maybe_uses_this)
                                 }
                                 // Only the module case builds an expression that could be called.
                                 _ => false,
-                            } && is_this_receiver_position(enclosing_position(
-                                trie.iter_rev(ast_path),
-                            ));
+                            };
 
                             visitors.push(create_visitor!(
                                 exact,
@@ -513,4 +535,37 @@ impl ValueBindingCapture {
             Stmt::Decl(Decl::Var(Box::new(decl))),
         )
     }
+}
+
+/// Whether calling the named import `export`, read through the namespace as `imported_ident`,
+/// provably never observes `this`. Then a direct call can keep the namespace as its receiver
+/// instead of detaching the callee with `(0, …)`.
+///
+/// `esm_export_is_this_free` is the ESM analysis's answer, see
+/// [`ExportCapture::maybe_uses_this`]. Anything else is asked as a CommonJS export, see
+/// [`cjs_export_is_this_free`].
+async fn export_is_this_free(
+    export: Option<&RcStr>,
+    imported_ident: &ReferencedAssetIdent,
+    esm_export_is_this_free: bool,
+    chunking_context: Vc<Box<dyn ChunkingContext>>,
+) -> Result<bool> {
+    let ReferencedAssetIdent::Module {
+        import_source: ImportSource::Module { asset, .. },
+        export: Some(read_export),
+        ..
+    } = imported_ident
+    else {
+        return Ok(false);
+    };
+    // A default import keeps its output. For a CommonJS module it is the exports value, or its
+    // `default` property, chosen by the interop at runtime, which the per-name analysis doesn't
+    // describe.
+    if export.is_none_or(|export| export == "default") || read_export == "default" {
+        return Ok(false);
+    }
+    if esm_export_is_this_free {
+        return Ok(true);
+    }
+    cjs_export_is_this_free(*asset, read_export, chunking_context).await
 }
