@@ -31,8 +31,9 @@ export class WorkerExitError extends Error {
   code: number | null
   signal: string | null
   /**
-   * The pool killed the worker itself (e.g. it hung while booting), so the
-   * exit wasn't caused by anything outside the pool, like the OOM killer.
+   * The pool killed the worker itself (e.g. it hung while booting), or the
+   * fork server that spawned it did (e.g. it was lost), so the exit wasn't
+   * caused by anything outside the pool, like the OOM killer.
    */
   killedByPool: boolean
 
@@ -202,6 +203,8 @@ interface ChildProcessLike extends NodeJS.EventEmitter {
   kill(signal?: NodeJS.Signals): boolean
   stdout: NodeJS.ReadableStream | null
   stderr: NodeJS.ReadableStream | null
+  /** Set by `ForkServerWorkerProcess` when the fork server killed it. */
+  readonly killedByForkServer?: boolean
 }
 
 /**
@@ -222,6 +225,14 @@ class WorkerHandle {
       this._thread = null
       this._process = proc
     }
+  }
+
+  /**
+   * Whether the fork server that spawned this worker killed it itself (see
+   * `ForkServerWorkerProcess.killedByForkServer`).
+   */
+  get killedByForkServer(): boolean {
+    return this._process?.killedByForkServer === true
   }
 
   /** Send a message to the worker */
@@ -1097,9 +1108,13 @@ export class WorkerPool {
     this._options.onWorkerExit?.(code, signal)
 
     // A SIGKILL here didn't come from the pool (the pool marks the workers
-    // it kills as SHUTTING_DOWN). The caller may hold back queued calls, so
-    // they don't start new workers while memory is still short.
-    if (signal === 'SIGKILL') {
+    // it kills as SHUTTING_DOWN), unless the fork server that spawned the
+    // worker killed it (e.g. because the fork server was lost); that's
+    // handled like a crash. The caller may hold back queued calls, so they
+    // don't start new workers while memory is still short.
+    const killedByPool =
+      signal === 'SIGKILL' && worker.handle.killedByForkServer
+    if (signal === 'SIGKILL' && !killedByPool) {
       const until = this._options.onExternalKill?.({
         code,
         signal,
@@ -1111,7 +1126,7 @@ export class WorkerPool {
     }
 
     // Reject all in-flight requests and remove from pool
-    const error = new WorkerExitError(code, signal)
+    const error = new WorkerExitError(code, signal, undefined, { killedByPool })
     this._rejectActiveRequests(worker, error)
 
     this._allWorkers.delete(worker)

@@ -146,6 +146,8 @@ exports.add = (a, b) => a + b
 exports.ppid = () => process.ppid
 exports.fail = () => { throw new Error('boom from worker') }
 exports.crash = () => process.exit(7)
+exports.pid = () => process.pid
+exports.wait = () => new Promise(() => {})
 exports.channelEnv = () => process.env.NODE_CHANNEL_FD ?? null
 exports.environment = () => ({
   execArgv: process.execArgv,
@@ -305,6 +307,7 @@ describe('ForkServerWorkerProcess exit', () => {
       channel.write('not json\n')
       await new Promise((resolve) => setImmediate(resolve))
       expect(kill).toHaveBeenCalledWith('SIGKILL')
+      expect(worker.killedByForkServer).toBe(true)
       expect(consoleError).toHaveBeenCalledWith(
         expect.stringContaining('Lost the message channel to worker 1'),
         expect.any(SyntaxError)
@@ -568,6 +571,7 @@ describeUnix('ForkServer', () => {
     const exit = nextEvent(worker, 'exit')
     process.kill(server.pid!, 'SIGKILL')
     expect(await exit).toEqual([null, 'SIGKILL'])
+    expect(worker.killedByForkServer).toBe(true)
     await waitFor(() => !isAlive(workerPid), 'orphaned worker to be killed')
     expect(server.isAvailable).toBe(false)
 
@@ -687,6 +691,41 @@ describeUnix('WorkerPool with a fork server', () => {
     await expect(crash).rejects.toMatchObject({ code: 7, signal: null })
     expect(onWorkerExit).toHaveBeenCalledWith(7, null)
     expect(await pool.dispatch('add', [5, 5])).toBe(10)
+    await pool.shutdown()
+  })
+
+  it('does not report workers killed because the fork server was lost as external kills', async () => {
+    const onExternalKill = jest.fn()
+    const pool = createPool({ maxWorkers: 1, onExternalKill })
+    expect(await pool.dispatch('ppid', [])).toBe(server.pid)
+    const call = pool.dispatch('wait', [])
+    process.kill(server.pid!, 'SIGKILL')
+    await expect(call).rejects.toMatchObject({
+      signal: 'SIGKILL',
+      killedByPool: true,
+    })
+    expect(onExternalKill).not.toHaveBeenCalled()
+    // The replacement is forked from this process.
+    expect(await pool.dispatch('ppid', [])).toBe(process.pid)
+    await pool.shutdown()
+  })
+
+  it('reports workers killed from outside as external kills', async () => {
+    const onExternalKill = jest.fn()
+    const pool = createPool({ maxWorkers: 1, onExternalKill })
+    const pid = await pool.dispatch('pid', [])
+    const call = pool.dispatch('wait', [])
+    process.kill(pid as number, 'SIGKILL')
+    await expect(call).rejects.toMatchObject({
+      signal: 'SIGKILL',
+      killedByPool: false,
+    })
+    expect(onExternalKill).toHaveBeenCalledTimes(1)
+    expect(onExternalKill).toHaveBeenCalledWith({
+      code: null,
+      signal: 'SIGKILL',
+      methods: ['wait'],
+    })
     await pool.shutdown()
   })
 

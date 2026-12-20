@@ -79,6 +79,12 @@ export class ForkServerWorkerProcess extends EventEmitter {
   readonly stdout = this._createOutput('stdout')
   readonly stderr = this._createOutput('stderr')
   pid: number | undefined
+  /**
+   * The fork server killed this worker itself (its message pipe failed, or
+   * the fork server was lost), so a SIGKILL exit wasn't caused by anything
+   * outside the pool, like the OOM killer.
+   */
+  killedByForkServer = false
 
   /** The pipes `stdout`/`stderr` are read from, once they arrived */
   private _outputSources: Partial<Record<OutputName, WorkerPipe>> = {}
@@ -162,6 +168,13 @@ export class ForkServerWorkerProcess extends EventEmitter {
     }
   }
 
+  /** @internal */
+  _killFromForkServer(): void {
+    if (this._settled) return
+    this.killedByForkServer = true
+    this.kill('SIGKILL')
+  }
+
   /** Whether the fork server reported this worker as started */
   get _isSpawned(): boolean {
     return this.pid !== undefined
@@ -214,7 +227,7 @@ export class ForkServerWorkerProcess extends EventEmitter {
         `Lost the message channel to worker ${this.pid ?? '(starting)'}, killing it:`,
         error
       )
-      this.kill('SIGKILL')
+      this._killFromForkServer()
     })
     const pending = this._pendingMessages!
     this._pendingMessages = undefined
@@ -479,7 +492,7 @@ export class ForkServer {
     this._updateRef()
     for (const worker of workers) {
       if (worker._isSpawned) {
-        worker.kill('SIGKILL')
+        worker._killFromForkServer()
         worker._exit(null, 'SIGKILL')
       } else {
         worker._fallBackToFork()
