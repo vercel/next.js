@@ -27,6 +27,30 @@ describe('Pages Router production replay', () => {
       res.end(`manifest ${version}`)
       return
     }
+    if (
+      req.url === '/__next_upgrade_unknown_locale__' &&
+      regression.startsWith('error-')
+    ) {
+      res.statusCode = 404
+      res.setHeader('Content-Type', 'text/html')
+      const content =
+        regression === 'error-blank' ? '' : '<h1>Missing book</h1>'
+      res.end(
+        `<html><head><title>Error</title></head><body>${content}<div hidden>Missing book</div><script>ignored</script></body></html>`
+      )
+      return
+    }
+    if (
+      req.url === '/' &&
+      req.headers['user-agent'] === 'facebookexternalhit/1.1'
+    ) {
+      res.statusCode = 404
+      res.setHeader('Content-Type', 'text/html')
+      res.end(
+        regression === 'preview' ? '<body></body>' : '<body>Missing</body>'
+      )
+      return
+    }
     if (req.url === '/book/unlisted' && regression !== 'opened') {
       res.statusCode = 404
     }
@@ -141,6 +165,11 @@ describe('Pages Router production replay', () => {
     updatedReads = 0
     confirmUpdate = false
     await mkdir(join(directory, 'server'))
+    await cp(
+      dirname(require.resolve('next/dist/compiled/node-html-parser')),
+      join(directory, 'node-html-parser'),
+      { recursive: true }
+    )
     for (const name of ['check-pages-router', 'replay-pages-router']) {
       await copyFile(
         require.resolve(`next/dist/lib/upgrade/${name}`),
@@ -237,6 +266,82 @@ describe('Pages Router production replay', () => {
     expect(await run('--verify', port)).toMatchObject({
       code: 1,
       output: expect.stringContaining('"unverified": ['),
+    })
+  })
+
+  it('flags new empty dynamic shells, not existing shells or blocking static paths', async () => {
+    const empty = { response: 'empty', compute: 'dynamic', routeType: 'page' }
+    const existing = {
+      '/sibling': empty,
+      '/book/2': { ...empty, srcRoute: '/book/[id]' },
+    }
+    await save('prerender-manifest.json', {
+      routes: existing,
+      dynamicRoutes: {},
+    })
+    expect((await run('--baseline', port)).code).toBe(0)
+    await build('new', true)
+    const dynamicRoutes = {
+      '/book/[id]': { ...empty, compute: 'static' },
+      '/writer/[id]': { ...empty, compute: 'blocking' },
+    }
+    await save('prerender-manifest.json', {
+      routes: { ...existing, '/': { ...empty, response: 'initial' } },
+      dynamicRoutes,
+    })
+    expect((await run('--verify', port)).code).toBe(0)
+    await save('prerender-manifest.json', {
+      routes: {
+        ...existing,
+        '/': empty,
+        '/book/1': { ...empty, srcRoute: '/book/[id]' },
+        '/api': { ...empty, routeType: 'route' },
+      },
+      dynamicRoutes: { ...dynamicRoutes, '/book/[id]': empty },
+    })
+    const result = await run('--verify', port)
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.output).newEmptyShells).toEqual([
+      '/',
+      '/book/[id]',
+    ])
+  })
+
+  it('distinguishes a blank HTML 404 from a real error page even without a browser', async () => {
+    regression = 'error-original'
+    expect((await run('--baseline', port)).code).toBe(0)
+    await build('new', true)
+    expect((await run('--verify', port)).code).toBe(0)
+    regression = 'error-blank'
+    const result = await run('--verify', port)
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.output).changes).toEqual(
+      ['first', 'repeat'].map((visit) => ({
+        sample: expect.stringContaining(
+          `/__next_upgrade_unknown_locale__ ${visit}`
+        ),
+        fields: ['has404Text'],
+      }))
+    )
+  })
+
+  it('checks an HTML-limited preview only for explicitly reviewed paths', async () => {
+    const plan = { paths: { '/': ['/'] }, browser: [] }
+    for (const previewPaths of ['/', ['/not-reviewed']]) {
+      await save('requests.json', { ...plan, previewPaths })
+      expect(await run('--baseline', port)).toMatchObject({
+        code: 1,
+        output: expect.stringContaining('previewPaths'),
+      })
+    }
+    await save('requests.json', { ...plan, previewPaths: ['/'] })
+    expect((await run('--baseline', port)).code).toBe(0)
+    await build('new', true)
+    expect((await run('--verify', port)).code).toBe(0)
+    regression = 'preview'
+    expect(await run('--verify', port)).toMatchObject({
+      code: 1,
+      output: expect.stringMatching(/preview \/ first[\s\S]*has404Text/),
     })
   })
 
@@ -391,11 +496,6 @@ describe('Pages Router production replay', () => {
   })
 
   it('compares the first and settled revision and detects invalidation of an unrelated page', async () => {
-    await cp(
-      dirname(require.resolve('next/dist/compiled/node-html-parser')),
-      join(directory, 'node-html-parser'),
-      { recursive: true }
-    )
     await save('requests.json', {
       paths: { '/': ['/'] },
       browser: [],
@@ -455,11 +555,6 @@ describe('Pages Router production replay', () => {
   })
 
   it('catches a missing page that stays cached after publication and a deletion that stays visible', async () => {
-    await cp(
-      dirname(require.resolve('next/dist/compiled/node-html-parser')),
-      join(directory, 'node-html-parser'),
-      { recursive: true }
-    )
     await save('requests.json', {
       paths: { '/': ['/'] },
       browser: [],

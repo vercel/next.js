@@ -66,12 +66,17 @@ live service or change data. Never include sensitive parameters or credentials.
   of a listed ID too (e.g. `42` and `%34%32`): a rewrite matching raw paths can
   miss valid aliases. A query, encoding or slash variant of a listed URL is
   not a negative test. The checker never invents a missing ID.
+- For link previews, put reviewed paths (including a missing record) in
+  `previewPaths` as well as `paths`. This repeats those local HTTP checks
+  with an HTML-limited user agent (`facebookexternalhit/1.1`). Review the
+  initial metadata separately. No external preview service is contacted.
 - If the app has `@playwright/test` and Chromium installed, add representative
   `browser` entries. Pick a stable, visible CSS target with meaningful text
-  on each screen, including translated URLs. Browser paths include the locale
-  but not the base path. Each case runs with and without JavaScript. If the
-  original has a loading shell, use `selector` for the no-JavaScript view and
-  `hydratedSelector` for the loaded result (e.g. `ul:has(a[href='/items/1'])`).
+  on each screen, including translated URLs and the actual 404 UI for a
+  missing record. Browser paths include the locale but not the base path.
+  Each case runs with and without JavaScript. For a loading shell, use
+  `selector` for the no-JavaScript view and `hydratedSelector` for the loaded
+  result (e.g. `ul:has(a[href='/items/1'])`).
   Otherwise `selector` applies to both. Don't sample the whole document while
   data is loading or change app code to make a sample deterministic. If browser
   checks are unavailable, record the gap; an empty list is not browser coverage.
@@ -100,6 +105,7 @@ live service or change data. Never include sensitive parameters or credentials.
       "/notes/unlisted"
     ]
   },
+  "previewPaths": ["/notes/42", "/notes/unlisted"],
   "browser": [
     {
       "path": "/",
@@ -188,6 +194,11 @@ not a blank template. Choose the smallest change that works:
   Keep server-only imports out of the client. Don't cache constants or wrap
   each old data hook in a generic adapter. Keep cache policy local to the
   route when a shared loader has consumers with different requirements.
+- **Read ownership:** keep independent reads parallel. If metadata and UI now
+  load the same record, measure the calls. Reuse a server-only read keyed by
+  the resolved ID, not the whole route object. For duplicate request-time
+  work without `fetch` memoization, use React `cache()` in one shared module,
+  not `'use cache'` across requests. Don't add both by default.
 - **Shared shell:** reuse the current layout or move `_document` and `_app`
   responsibilities into one root layout. Preserve language, direction, styles,
   fonts, scripts, metadata, viewport, provider lifetime and checks on protected
@@ -220,7 +231,8 @@ switch a static export or an Edge dependency to a different deployment model.
   `headers()` or promised `searchParams` in an async child under the smallest
   useful Suspense boundary. If there is no request API, `await connection()`
   before work that must happen per request. Do not cache that read merely to
-  satisfy prerendering. Keep meaningful stable content outside the fallback.
+  satisfy prerendering. Keep stable headings and links outside the fallback.
+  Resolve route props at the boundary and pass the values the view uses.
   Check two identities and count actual reads; a private HTTP header does not
   prevent reuse inside a shared cache. Never put credentials in cache keys.
 - **SSG / ISR:** keep automatic static pages static. When `getStaticProps`
@@ -283,6 +295,10 @@ Check the data, rendering policy and first and repeat responses. Do not patch
 Node's HTTP layer, import `next/dist` internals, duplicate the router in Proxy,
 or add a mount effect solely to make samples match. Use scoped routing only
 for a demonstrated URL requirement, not to reproduce framework internals.
+Use server metadata for server data. If an old title was missing until
+hydration, report the difference rather than adding client code to hide it.
+Keep missing-record handling with the resource read. Don't rely on metadata
+alone for a 404 or copy the framework's error UI to match a snapshot.
 If preserving a contract requires such a workaround, keep the simplest working
 patch, mark that route blocked and report the exact difference and impact.
 Never edit the baseline, relax a test or silently accept a caching change.
@@ -313,12 +329,24 @@ Cache-Control, content type, language and direction. For i18n it also checks
 explicit prefixes (including upper- and lowercase aliases), language negotiation,
 conflicting `NEXT_LOCALE` preferences and an unknown prefix. It also flags
 changes to the output mode, asset prefix, explicit `partialPrefetching` choice
-or presence of `X-Powered-By`. Browser cases compare visible text, the URL (including
-query and fragment), control state, language, direction, page errors and color
-scheme metadata. Steps also check for unexpected full document navigations.
-Review every difference. Check `browserChecks`, `interactionChecks` and
-`freshnessChecks`: zero means that part did not run. Passing covers only what was sampled.
+or presence of `X-Powered-By`. `has404Text` checks for body text outside
+scripts, styles, templates and hidden subtrees, not visibility under CSS.
+Browser cases compare visible text and controls, URL, language, direction,
+page errors, color scheme, title, description and canonical URL. Use stable
+selectors and check delayed metadata separately. Steps also check for
+unexpected full document navigations. Check `browserChecks`, `interactionChecks`
+and `freshnessChecks`: zero means that part did not run. Review every difference.
 
+- Test the loading sequence. Hold a slow read in the local test harness and
+  inspect what is visible before and after it resolves.
+  Check the initial document and a client transition. Ignore earlier screens
+  hidden by Activity. Don't add a new skeleton or folder hierarchy by default.
+- `newEmptyShells` flags new empty, dynamically rendered HTML shells on builds
+  that classify them. This is not a static ISR miss. Investigate the nearest
+  boundary and check siblings. Do not wrap the document in Suspense or add
+  `instant = false` to make replay pass. Mark a necessary blocking exception
+  `blocked` and explain the tradeoff for review, even if final HTML matches.
+  Older manifests can lack this signal; inspect the source and build too.
 - Record each original route as migrated, deliberately retained, or blocked,
   with evidence and remaining work. Resolve every missing path, collision or
   handler substitution. A reviewed rewrite may intentionally replace a route
@@ -333,9 +361,8 @@ Review every difference. Check `browserChecks`, `interactionChecks` and
   and initial client JS. If the original delivered content without JavaScript,
   load it with JavaScript disabled too. A streamed response may contain the
   expected text but leave it hidden behind a fallback. Treat that as a real
-  change, not a passing check. Try a narrower boundary. If essential content
-  requires a blocking exception, explain the latency tradeoff and get approval
-  rather than silently weakening validation or claiming full adoption.
+  change, not a passing check. Try a narrower boundary. Get approval for any
+  exception instead of silently weakening validation or claiming full adoption.
   Update route-specific test targets and request patterns for RSC traffic without
   weakening assertions. Match the destination path including RSC query strings,
   not arbitrary prefetched traffic. Check the dev overlay, types and production

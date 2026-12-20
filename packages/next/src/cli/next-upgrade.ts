@@ -739,7 +739,7 @@ Review requests.json, including freshness targets when an isolated update fixtur
         )
         .join('\n')
       const completion = result.pagesRouter
-        ? 'Review the diff against the original files. Remove unrelated edits, unnecessary wrappers and temporary opt-outs. Do not add private imports or runtime workarounds to pass verification. Report unresolved differences as blockers, not success.'
+        ? 'Review the diff against the original files. Remove unrelated edits, unnecessary wrappers and temporary opt-outs. Do not add private imports, runtime workarounds, client-only metadata, document-wide fallbacks or validation opt-outs to pass verification. Report unresolved differences as blockers, not success.'
         : 'Complete each adoption. Temporary opt-outs and TODO markers are intermediate work only; do not stop until they are removed and the adoption is fully verified.'
       const futureDefaultsPrompt =
         upgradeType === 'experimental-future'

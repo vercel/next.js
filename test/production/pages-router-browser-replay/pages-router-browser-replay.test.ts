@@ -12,6 +12,7 @@ it('distinguishes a working page from a broken interaction with identical initia
   const checker = join(dir, 'check-pages-router.cjs')
   const save = (file: string, value: object) =>
     writeFile(join(dir, file), JSON.stringify(value))
+  let changedHead = false
   let changedResult = false
   let broken = false
   let attemptedWrite = false
@@ -25,8 +26,14 @@ it('distinguishes a working page from a broken interaction with identical initia
     }
     res.setHeader('Content-Type', 'text/html')
     const french = req.headers['accept-language']?.startsWith('fr')
-    res.end(`<main><h1>${french ? 'Favoris' : 'Favorites'}</h1><button>Choose</button><input type="checkbox" /></main>
+    res.end(`<title>${changedHead ? 'Lost' : 'Saved titles'}</title>
+      <meta name="description" content="${changedHead ? 'Empty' : 'My books'}">
+      <link rel="canonical" href="/${changedHead ? 'other' : 'shelf'}">
+      <main><h1>${french ? 'Favoris' : 'Favorites'}</h1><button>Choose</button><input type="checkbox" /></main>
       <script>
+        if (${buildId !== 'original'}) {
+          document.querySelector('main').insertAdjacentHTML('beforeend', '<section style="display:none"><input checked type="checkbox"></section>');
+        }
         const result = document.createElement('output');
         result.textContent = ${changedResult} ? 'Wrong list' : 'Reading list';
         document.querySelector('main').append(result);
@@ -58,6 +65,7 @@ it('distinguishes a working page from a broken interaction with identical initia
       join(dir, 'replay-pages-router.js')
     )
     await mkdir(join(dir, 'server'))
+    await save('prerender-manifest.json', { routes: {}, dynamicRoutes: {} })
     await save('routes.json', {
       pages: [{ route: '/', file: 'pages/index.js' }],
       api: [],
@@ -110,11 +118,20 @@ it('distinguishes a working page from a broken interaction with identical initia
       browserChecks: 2,
       interactionChecks: 4,
     })
-    expect(await readFile(join(dir, 'baseline.json'), 'utf8')).not.toContain(
-      'Favoris'
-    )
+    const saved = await readFile(join(dir, 'baseline.json'), 'utf8')
+    for (const value of ['Favoris', 'Saved titles', 'My books', '/shelf']) {
+      expect(saved).not.toContain(value)
+    }
     await build('candidate', true)
     expect(JSON.parse((await run('--verify')).stdout).changes).toEqual([])
+    changedHead = true
+    await expect(run('--verify')).rejects.toMatchObject({
+      code: 1,
+      stdout: expect.stringMatching(
+        /"title"[\s\S]*"description"[\s\S]*"canonical"/
+      ),
+    })
+    changedHead = false
     // The heading is identical, but the content loaded with JavaScript differs.
     changedResult = true
     await expect(run('--verify')).rejects.toMatchObject({

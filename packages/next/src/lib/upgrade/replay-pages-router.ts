@@ -7,6 +7,7 @@ import { join } from 'path'
 import { createInterface } from 'readline'
 import { setTimeout as delay } from 'timers/promises'
 import type { BrowserContext, Page, Route } from '@playwright/test'
+import type { PrerenderManifest } from '../../build'
 import type { PagesRouterInventory } from './pages-router'
 
 type Step = { selector: string } & (
@@ -33,6 +34,7 @@ type Freshness = {
 type Plan = {
   freshness?: Freshness
   paths: Record<string, string[]>
+  previewPaths?: string[]
   browser: {
     path: string
     selector: string
@@ -47,6 +49,7 @@ type Probe = {
   language?: string
   cookie?: string
   negative?: boolean
+  preview?: boolean
 }
 type Observation = Record<string, string | number | null>
 type Baseline = {
@@ -58,6 +61,7 @@ type Baseline = {
     partialPrefetching?: boolean
   }
   observations: Observation[]
+  emptyShells: string[]
 }
 
 function fingerprint(value: string) {
@@ -88,6 +92,9 @@ function probesFor(
 ) {
   const { i18n } = inventory
   const probes: Probe[] = []
+  if (plan.previewPaths !== undefined && !Array.isArray(plan.previewPaths))
+    throw new Error('Use an array of reviewed paths for previewPaths.')
+  const previews = new Set(plan.previewPaths)
   // Pages locale matching is case-insensitive. A case-sensitive [lang]
   // allowlist can serve every canonical URL while dropping existing aliases.
   const prefixes = new Set(i18n?.locales)
@@ -100,7 +107,7 @@ function probesFor(
   function add(
     route: string,
     path: string,
-    variant?: Pick<Probe, 'language' | 'cookie' | 'negative'>
+    variant?: Pick<Probe, 'language' | 'cookie' | 'negative' | 'preview'>
   ) {
     const pathname = localPath(path)
     probes.push({ route, path, ...variant })
@@ -153,12 +160,17 @@ function probesFor(
         }
       }
       add(route, path)
+      // Link previews can take a different rendering path. Only repeat URLs
+      // the agent already reviewed for normal GETs, never arbitrary headers.
+      if (previews.delete(path)) add(route, path, { preview: true })
       for (const locale of prefixes) {
         const suffix = pathname === '/' ? path.slice(1) : path
         add(route, `/${locale}${suffix}`)
       }
     }
   }
+  if (previews.size)
+    throw new Error('Each previewPaths entry must also appear in paths.')
   if (i18n) {
     // Check real behavior even when automatic detection was disabled. An
     // App migration must not silently introduce redirects either.
@@ -276,12 +288,25 @@ async function get(
   return { response, body: Buffer.concat(chunks) }
 }
 
+// Inspect the server response, not the Flight payload or a hidden fallback.
+// This is a text-presence check, not a substitute for JS-off browser coverage.
+function serverDocument(body: Buffer) {
+  const { parse } = require(
+    join(__dirname, 'node-html-parser')
+  ) as typeof import('next/dist/compiled/node-html-parser')
+  const doc = parse(body.toString('utf8'))
+  for (const node of doc.querySelectorAll('script, style, template, [hidden]'))
+    node.remove()
+  return doc
+}
+
 async function observe(
   origin: string,
   basePath: string,
   probe: Probe
 ): Promise<Observation> {
   const headers: Record<string, string> = {}
+  if (probe.preview) headers['User-Agent'] = 'facebookexternalhit/1.1'
   if (probe.language) headers['Accept-Language'] = probe.language
   if (probe.cookie) headers.Cookie = `NEXT_LOCALE=${probe.cookie}`
   const { response, body } = await get(origin, basePath + probe.path, headers)
@@ -302,6 +327,12 @@ async function observe(
   // destinations without recording them or the generated locale cookie.
   return {
     status: response.status,
+    has404Text:
+      response.status === 404 && type === 'text/html'
+        ? Number(
+            !!serverDocument(body).querySelector('body')?.textContent.trim()
+          )
+        : null,
     slashRedirect: Number(slashRedirect),
     poweredBy: Number(response.headers.has('x-powered-by')),
     deployment: html?.match(/\sdata-dpl-id=["']([^"']+)["']/i)?.[1] ?? null,
@@ -348,28 +379,56 @@ async function browserSnapshot(page: Page, selector: string, origin: string) {
         if (node.matches(controlSelector)) controls.unshift(node)
         return {
           text: node instanceof HTMLElement ? node.innerText : node.textContent,
-          controls: controls.map((control) => [
-            control.tagName,
-            control.matches(':checked'),
-            control.matches(':disabled'),
-            control instanceof HTMLSelectElement ? control.selectedIndex : null,
-            control.getAttribute('aria-pressed'),
-            control.getAttribute('aria-expanded'),
-            control.getAttribute('aria-checked'),
-          ]),
+          // A visible wrapper can also contain a previous route hidden by Activity.
+          controls: controls
+            .filter((control) =>
+              control.checkVisibility({ visibilityProperty: true })
+            )
+            .map((control) => [
+              control.tagName,
+              control.matches(':checked'),
+              control.matches(':disabled'),
+              control instanceof HTMLSelectElement
+                ? control.selectedIndex
+                : null,
+              control.getAttribute('aria-pressed'),
+              control.getAttribute('aria-expanded'),
+              control.getAttribute('aria-checked'),
+            ]),
         }
       })
     : null
-  const metadata = await page.evaluate(() => ({
-    colorScheme:
-      document
-        .querySelector('meta[name="color-scheme"]')
-        ?.getAttribute('content') ?? null,
-    lang: document.documentElement.lang,
-    dir: document.documentElement.dir,
-  }))
+  const { title, description, canonical, ...metadata } = await page.evaluate(
+    () => ({
+      title: document.title,
+      description:
+        document
+          .querySelector('meta[name="description"]')
+          ?.getAttribute('content') ?? null,
+      canonical:
+        document.querySelector<HTMLLinkElement>('link[rel="canonical"]')
+          ?.href ?? null,
+      colorScheme:
+        document
+          .querySelector('meta[name="color-scheme"]')
+          ?.getAttribute('content') ?? null,
+      lang: document.documentElement.lang,
+      dir: document.documentElement.dir,
+    })
+  )
   return {
     ...metadata,
+    // Metadata can contain user content. Ignore only the ephemeral test origin.
+    title: fingerprint(title),
+    description: description === null ? null : fingerprint(description),
+    canonical:
+      canonical === null
+        ? null
+        : fingerprint(
+            canonical.startsWith(origin + '/')
+              ? canonical.slice(origin.length)
+              : canonical
+          ),
     text: state ? fingerprint(state.text ?? '') : null,
     controls: state?.controls.length
       ? fingerprint(JSON.stringify(state.controls))
@@ -537,9 +596,6 @@ async function observeFreshness(
   original: Observation[] | undefined,
   record: (sample: string, row: Observation) => void
 ) {
-  const { parse } = require(
-    join(__dirname, 'node-html-parser')
-  ) as typeof import('next/dist/compiled/node-html-parser')
   // Read the response directly: a hydration fetch or a browser retry can
   // hide an incorrect first response from a stale-while-revalidate cache.
   async function sample(phase: string) {
@@ -558,12 +614,7 @@ async function observeFreshness(
           throw new Error(
             `${label} needs a direct HTML response (received ${response.status}).`
           )
-        const doc = parse(body.toString('utf8'))
-        for (const node of doc.querySelectorAll(
-          'script, style, template, [hidden]'
-        ))
-          node.remove()
-        const matches = doc.querySelectorAll(selector)
+        const matches = serverDocument(body).querySelectorAll(selector)
         const text = matches[0]?.textContent.trim()
         if (matches.length !== 1 || !text)
           throw new Error(
@@ -628,14 +679,11 @@ async function observeFreshness(
 function closedPaths(
   inventory: PagesRouterInventory,
   plan: Plan,
-  distDir: string
+  { dynamicRoutes, routes, notFoundRoutes }: PrerenderManifest
 ) {
   const untested = new Map<string, Set<string>>()
   const dynamic = inventory.pages.filter(({ route }) => route.includes('['))
   if (!dynamic.length) return untested
-  const { dynamicRoutes, routes, notFoundRoutes } = JSON.parse(
-    readFileSync(join(distDir, 'prerender-manifest.json'), 'utf8')
-  )
   const listed = new Set([...Object.keys(routes), ...(notFoundRoutes ?? [])])
   for (const { route } of dynamic) {
     if (dynamicRoutes[route]?.fallback !== false) continue
@@ -663,6 +711,28 @@ function closedPaths(
   return untested
 }
 
+// Final HTML can match after waiting for the entire document. Compare the
+// initial HTML classification too. Blocking ISR misses aren't dynamic shells.
+function emptyDynamicShells(manifest: PrerenderManifest) {
+  const shells = new Map<string, string>()
+  for (const group of [manifest.routes, manifest.dynamicRoutes]) {
+    for (const [path, entry] of Object.entries(group)) {
+      if (
+        entry.response === 'empty' &&
+        entry.compute === 'dynamic' &&
+        entry.routeType !== 'route'
+      ) {
+        // Compare individual outputs, but report a dynamic route only once.
+        shells.set(
+          fingerprint(path),
+          ('srcRoute' in entry && entry.srcRoute) || path
+        )
+      }
+    }
+  }
+  return shells
+}
+
 export async function replayPagesRouter(
   inventory: PagesRouterInventory,
   distDir: string,
@@ -677,11 +747,11 @@ export async function replayPagesRouter(
   )
   if (
     Object.keys(plan).some(
-      (key) => !['paths', 'browser', 'freshness'].includes(key)
+      (key) => !['paths', 'previewPaths', 'browser', 'freshness'].includes(key)
     )
   ) {
     throw new Error(
-      'Unknown request plan option. Use paths, browser and optional freshness.'
+      'Unknown request plan option. Use paths, browser, previewPaths and freshness.'
     )
   }
   const probes = probesFor(inventory, plan, distDir, baseline)
@@ -708,6 +778,7 @@ export async function replayPagesRouter(
     (original?.plan !== planId ||
       !original.buildId ||
       !original.settings ||
+      !Array.isArray(original.emptyShells) ||
       !Array.isArray(original.observations) ||
       original.observations.length !== expectedLength)
   )
@@ -738,8 +809,19 @@ export async function replayPagesRouter(
         configChanges.push(key)
     }
   }
+  const prerender: PrerenderManifest = JSON.parse(
+    readFileSync(join(distDir, 'prerender-manifest.json'), 'utf8')
+  )
+  const emptyShells = emptyDynamicShells(prerender)
+  const previous = new Set(original?.emptyShells)
+  const newEmptyShells = new Set<string>()
+  if (original) {
+    for (const [path, route] of emptyShells) {
+      if (!previous.has(path)) newEmptyShells.add(route)
+    }
+  }
   const untested = baseline
-    ? closedPaths(inventory, plan, distDir)
+    ? closedPaths(inventory, plan, prerender)
     : new Map<string, Set<string>>()
   const { basePath } = inventory
   if (basePath) localPath(basePath)
@@ -798,6 +880,7 @@ export async function replayPagesRouter(
       }
       if (
         row.status === 404 &&
+        !probe.preview &&
         visit === 'first' &&
         untested.get(probe.route)?.has(probe.path.replace(/\/$/, '') || '/')
       )
@@ -810,12 +893,13 @@ export async function replayPagesRouter(
         Number(row.status) < 400 &&
         !row.slashRedirect &&
         !probe.language &&
+        !probe.preview &&
         !probe.negative
       )
         served.add(probe.route)
       const variant = probe.language
         ? `Accept-Language: ${probe.language}${probe.cookie ? ' with conflicting locale cookie' : ''}`
-        : (basePath + probe.path).split('?')[0]
+        : `${probe.preview ? 'preview ' : ''}${(basePath + probe.path).split('?')[0]}`
       record(`${probe.route} #${index + 1} ${variant} ${visit}`, row)
     }
   }
@@ -855,13 +939,20 @@ export async function replayPagesRouter(
     }
     writeFileSync(
       file,
-      JSON.stringify({ plan: planId, buildId, settings, observations }),
+      JSON.stringify({
+        plan: planId,
+        buildId,
+        settings,
+        observations,
+        emptyShells: [...emptyShells.keys()],
+      }),
       { flag: 'wx', mode: 0o600 }
     )
   }
   return {
     buildId,
     baselineBuildId: original?.buildId,
+    newEmptyShells: [...newEmptyShells],
     configChanges,
     httpRequests: probes.length * 2,
     browserChecks: plan.browser.length * 2,
