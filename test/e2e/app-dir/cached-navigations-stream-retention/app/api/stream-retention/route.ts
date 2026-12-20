@@ -31,7 +31,6 @@ export async function GET(req: NextRequest) {
     }
     return NextResponse.json({
       found: true,
-      supportsDetached: 'detached' in ArrayBuffer.prototype,
       collected: entry.ref.deref() === undefined,
     })
   }

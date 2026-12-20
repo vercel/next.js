@@ -91,49 +91,57 @@ describe('cached-navigations-stream-retention', () => {
     expect(secondDynamic).not.toBe(firstDynamic)
   })
 
-  // Requires local next start with single-process V8 GC and an in-memory gate.
-  // @force-gate start
-  it('releases already-flushed RSC Flight chunks for GC while a later Suspense boundary is still pending', async () => {
-    const id = randomUUID()
-    const browser = await next.browser(`/hub?id=${id}`)
+  // React Flight's emitTypedArrayChunk copies >4096-byte TypedArrays when
+  // ArrayBuffer.prototype.detached is absent (Node 20), which detaches the
+  // WeakRef from the streamed chunk. Skip explicitly on runtimes without it
+  // instead of bypassing the assertion inside the test body.
+  const describeWithDetachedArrayBuffer =
+    'detached' in ArrayBuffer.prototype ? describe : describe.skip
 
-    await browser.elementByCss('#go-stream-retention').click()
+  describeWithDetachedArrayBuffer('in-flight stream GC release', () => {
+    // Requires local next start with single-process V8 GC and an in-memory gate.
+    // @force-gate start
+    it('releases already-flushed RSC Flight chunks for GC while a later Suspense boundary is still pending', async () => {
+      const id = randomUUID()
+      const browser = await next.browser(`/hub?id=${id}`)
 
-    try {
-      // Wait until the early binary chunk has streamed through the RSC
-      // response and rendered in the browser while HeldTail is still open.
-      await retry(async () => {
-        expect(await browser.elementByCss('#early-binary').text()).toBe(
-          `binary:${id}:16384`
-        )
-        expect(await browser.elementByCss('#tail-fallback').text()).toBe(
-          'Holding tail...'
-        )
-      })
+      await browser.elementByCss('#go-stream-retention').click()
 
-      // While the RSC response stream is still open waiting on HeldTail, the
-      // already-flushed 16KB ArrayBuffer must not be retained by an undisposed
-      // ReplayableNodeStream._chunks buffer.
-      await retry(async () => {
-        const res = await next.fetch(
-          `/api/stream-retention?id=${id}&action=gc-check`
-        )
-        const data = (await res.json()) as {
-          found: boolean
-          supportsDetached?: boolean
-          collected?: boolean
-        }
-        expect(data.found).toBe(true)
-        if (data.supportsDetached) {
+      try {
+        // Wait until the early binary chunk has streamed through the RSC
+        // response and rendered in the browser while HeldTail is still open.
+        await retry(async () => {
+          expect(await browser.elementByCss('#early-binary').text()).toBe(
+            `binary:${id}:16384`
+          )
+          expect(await browser.elementByCss('#tail-fallback').text()).toBe(
+            'Holding tail...'
+          )
+        })
+
+        // While the RSC response stream is still open waiting on HeldTail, the
+        // already-flushed 16KB ArrayBuffer must not be retained by an undisposed
+        // ReplayableNodeStream._chunks buffer.
+        await retry(async () => {
+          const res = await next.fetch(
+            `/api/stream-retention?id=${id}&action=gc-check`
+          )
+          const data = (await res.json()) as {
+            found: boolean
+            collected?: boolean
+          }
+          expect(data.found).toBe(true)
           expect(data.collected).toBe(true)
-        }
-      })
-    } finally {
-      await next.fetch(`/api/stream-retention?id=${id}&action=release`)
-    }
+        })
+      } finally {
+        await next.fetch(`/api/stream-retention?id=${id}&action=release`)
+      }
 
-    await retry(async () => {
-      expect(await browser.elementByCss('#tail-done').text()).toBe(`tail:${id}`)
+      await retry(async () => {
+        expect(await browser.elementByCss('#tail-done').text()).toBe(
+          `tail:${id}`
+        )
+      })
     })
   })
 })
