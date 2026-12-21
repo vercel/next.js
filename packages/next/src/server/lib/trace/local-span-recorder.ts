@@ -34,6 +34,7 @@ import {
 import { getOrCreateGlobalAsyncLocalStorage } from '../../app-render/async-local-storage'
 import { getTimestamp } from './utils'
 import { AppRenderSpan } from './constants'
+import { recordSpanError } from './tracer'
 import type { RequestInsightSpanCategory } from '../../../shared/lib/request-insights'
 export { isLocalSpanRecordingEnabled } from './span-store'
 
@@ -78,7 +79,7 @@ export function createLocalSpanId(excludedId?: string): string {
   return spanId
 }
 
-export function createLocalSpan(options: LocalSpanOptions): Span {
+export function createLocalSpan(options: LocalSpanOptions): LocalRecordingSpan {
   let delegateSpan = options.delegateSpan
   if (!delegateSpan && options.openTelemetry) {
     delegateSpan = getTracerInstance().startSpan(
@@ -435,8 +436,9 @@ class LocalRecordingSpan implements Span {
 
   recordError(error: unknown): void {
     try {
-      this.recordException(error as Error)
-    } finally {
+      recordSpanError(this, error as Error)
+    } catch {
+      // Keep error status even if the details cannot be read.
       this.setStatus({ code: SPAN_STATUS_ERROR })
     }
   }
