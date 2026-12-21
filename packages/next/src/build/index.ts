@@ -891,19 +891,11 @@ async function writePrerenderManifest<
     PrerenderManifest | PrerenderManifestRuntime,
     'routes' | 'dynamicRoutes'
   >,
->(
-  manifestPath: string,
-  manifest: T,
-  { minify = false }: { minify?: boolean } = {}
-): Promise<void> {
+>(manifestPath: string, manifest: T): Promise<void> {
   // Sort for deterministic outputs
   manifest.routes = sortPagesObject(manifest.routes)
   manifest.dynamicRoutes = sortPagesObject(manifest.dynamicRoutes)
-  if (minify) {
-    await writeFileUtf8(manifestPath, JSON.stringify(manifest))
-  } else {
-    await writeManifest(manifestPath, manifest)
-  }
+  await writeManifest(manifestPath, manifest)
 }
 async function writeClientSsgManifest(
   prerenderManifest: DeepReadonly<PrerenderManifest>,
@@ -5122,8 +5114,6 @@ export default async function build(
       const adapterCapabilities = adapter?.getCapabilities?.({ config })
 
       // Write the per-route prerender manifests which are used by the Next.js runtime.
-      // They are only read by the runtime, so they are written without
-      // formatting to keep the build output small.
       // With the `minimalModeOnly` adapter capability, the build is only served
       // in minimal mode, which never reads the 'default' fields.
       const minimalModeOnly = adapterCapabilities?.minimalModeOnly === true
@@ -5138,27 +5128,23 @@ export default async function build(
       for (const [manifestPath, manifest] of prerenderRoutes) {
         const file = path.join(distDir, SERVER_DIRECTORY, manifestPath)
         await mkdir(path.dirname(file), { recursive: true })
-        await writePrerenderManifest(
-          file,
-          {
-            version: 4,
-            routes: Object.fromEntries(
-              Object.entries(manifest.routes).map(([route, value]) => [
-                route,
-                pickKeys(value, routeRuntimeKeys),
-              ])
-            ),
-            dynamicRoutes: Object.fromEntries(
-              Object.entries(manifest.dynamicRoutes).map(([route, value]) => [
-                route,
-                pickKeys(value, dynamicRouteRuntimeKeys),
-              ])
-            ),
-            // Populate with the global list of not-found routes.
-            notFoundRoutes,
-          } satisfies PrerenderManifestRuntime,
-          { minify: true }
-        )
+        await writePrerenderManifest(file, {
+          version: 4,
+          routes: Object.fromEntries(
+            Object.entries(manifest.routes).map(([route, value]) => [
+              route,
+              pickKeys(value, routeRuntimeKeys),
+            ])
+          ),
+          dynamicRoutes: Object.fromEntries(
+            Object.entries(manifest.dynamicRoutes).map(([route, value]) => [
+              route,
+              pickKeys(value, dynamicRouteRuntimeKeys),
+            ])
+          ),
+          // Populate with the global list of not-found routes.
+          notFoundRoutes,
+        } satisfies PrerenderManifestRuntime)
       }
 
       await writeManifest(

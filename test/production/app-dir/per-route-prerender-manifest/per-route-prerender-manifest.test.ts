@@ -94,21 +94,55 @@ describe('per-route-prerender-manifest', () => {
     )
   })
 
-  it('writes the per-route prerender manifests as compact JSON', async () => {
-    const manifests = walk(path.join(serverDir(), 'manifests')).filter((file) =>
-      ROUTE_PRERENDER_MANIFEST.test(path.basename(file))
-    )
-    expect(manifests.length).toBeGreaterThan(0)
-    for (const file of manifests) {
+  // Production builds write manifests as compact JSON.
+  function expectCompact(files: string[]) {
+    expect(files.length).toBeGreaterThan(0)
+    for (const file of files) {
       const content = fs.readFileSync(file, 'utf8')
       expect({ file, content }).toEqual({
         file,
         content: JSON.stringify(JSON.parse(content)),
       })
     }
-    // The global manifest, which is read by builders and adapters, stays
-    // formatted.
-    expect(await next.readFile('.next/prerender-manifest.json')).toContain('\n')
+  }
+
+  it('writes the manifests as compact JSON', async () => {
+    const distDir = path.join(next.testDir, '.next')
+    // Written by `next build` itself.
+    expectCompact([
+      path.join(distDir, 'routes-manifest.json'),
+      path.join(distDir, 'prerender-manifest.json'),
+      path.join(distDir, 'required-server-files.json'),
+      ...walk(path.join(serverDir(), 'manifests')).filter((file) =>
+        ROUTE_PRERENDER_MANIFEST.test(path.basename(file))
+      ),
+    ])
+
+    if (isTurbopack) {
+      // Merged from the manifests of all entries.
+      expectCompact([
+        path.join(distDir, 'build-manifest.json'),
+        path.join(serverDir(), 'app-paths-manifest.json'),
+        path.join(serverDir(), 'pages-manifest.json'),
+        path.join(serverDir(), 'middleware-manifest.json'),
+      ])
+      // Written by Turbopack for each entry.
+      const entryManifests = [
+        ...walk(path.join(serverDir(), 'app')),
+        ...walk(path.join(serverDir(), 'pages')),
+      ].filter((file) =>
+        /^(app-paths|pages|middleware)-manifest\.json$/.test(
+          path.basename(file)
+        )
+      )
+      expect(entryManifests).toContain(
+        path.join(serverDir(), 'app', 'page', 'app-paths-manifest.json')
+      )
+      expectCompact(entryManifests)
+    } else {
+      // Manifests written by webpack plugins keep their formatting.
+      expect(await next.readFile('.next/build-manifest.json')).toContain('\n  ')
+    }
   })
 
   it('lists the prerender manifest of each route in its file trace', async () => {
