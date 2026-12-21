@@ -31,6 +31,12 @@ The build checks TypeScript unless [`typescript.ignoreBuildErrors`](/docs/app/ap
 
 ## Reading the build output
 
+<AgentsOnly>
+
+> **For coding agents**: While you are still changing code, [`next check`](/docs/app/api-reference/cli/next#next-check-options) with a route's path, such as `next check route /dashboard`, reports how that route renders (static, partial prerender or dynamic) and its errors on `next dev`, without a build. Run `next build` once, after your last change.
+
+</AgentsOnly>
+
 The build command depends on your package manager:
 
 ```bash package="pnpm"
