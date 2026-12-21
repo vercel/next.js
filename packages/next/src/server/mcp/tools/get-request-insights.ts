@@ -1,6 +1,6 @@
 import type { McpServer } from 'next/dist/compiled/@modelcontextprotocol/sdk/server/mcp'
 import z from 'next/dist/compiled/zod'
-import { isRequestInsightFor } from '../../../shared/lib/request-insights'
+import { findRequestInsight } from '../../../shared/lib/request-insights'
 import { summarizeRequestInsight } from '../../../shared/lib/request-insights-summary'
 import {
   getRequestInsightsSnapshot,
@@ -17,7 +17,7 @@ export function registerGetRequestInsightsTool(server: McpServer) {
     'get_request_insights',
     {
       description:
-        'List recent Request Insights or inspect a request by ID, using the in-memory request window. Useful for debugging slow renders, server fetches, cache behavior, and request timelines without an external OTEL collector. Requires experimental.requestInsights.',
+        'List recent Request Insights or inspect a retained request by ID. Useful for debugging slow renders, server fetches, cache behavior, and request timelines without an external OTEL collector. Requires experimental.requestInsights to be enabled.',
       inputSchema: {
         requestId: z.string().optional(),
         htmlRequestId: z.string().optional(),
@@ -41,14 +41,18 @@ export function registerGetRequestInsightsTool(server: McpServer) {
       }
 
       const snapshot = getRequestInsightsSnapshot()
-      const memoryRequests = snapshot.requests.filter((insight) => {
-        return (
-          (request.requestId === undefined ||
-            isRequestInsightFor(insight, request.requestId)) &&
-          (request.htmlRequestId === undefined ||
-            insight.htmlRequestId === request.htmlRequestId)
+      let memoryRequests = snapshot.requests
+      if (request.requestId !== undefined) {
+        const found = findRequestInsight(memoryRequests, request.requestId)
+        memoryRequests = found.request
+          ? [found.request, ...found.instantInsights]
+          : found.instantInsights
+      }
+      if (request.htmlRequestId !== undefined) {
+        memoryRequests = memoryRequests.filter(
+          (insight) => insight.htmlRequestId === request.htmlRequestId
         )
-      })
+      }
 
       if (
         request.requestId === undefined &&

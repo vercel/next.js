@@ -117,12 +117,15 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
             _write_guard: write_guard,
             parallel_scheduler,
             db_path: path,
+            collectors: std::array::from_fn(|i| {
+                Mutex::new(GlobalCollectorState::Unsharded(Collector::new(
+                    family_configs[i].key_hash,
+                )))
+            }),
             family_configs,
             shard_bits,
             current_sequence_number: AtomicU32::new(current),
             thread_locals: ThreadLocal::new(),
-            collectors: [(); FAMILIES]
-                .map(|_| Mutex::new(GlobalCollectorState::Unsharded(Collector::new()))),
             meta_collectors: [(); FAMILIES].map(|_| Mutex::new(Vec::new())),
             new_sst_files: Mutex::new(Vec::new()),
         }
@@ -156,8 +159,10 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
         family: u32,
     ) -> Result<&'l mut Collector<K, THREAD_LOCAL_SIZE_SHIFT>> {
         debug_assert!(usize_from_u32(family) < FAMILIES);
+        let family_usize = usize_from_u32(family);
+        let key_hash = self.family_configs[family_usize].key_hash;
         let collector =
-            state.collectors[usize_from_u32(family)].get_or_insert_with(|| Collector::new());
+            state.collectors[family_usize].get_or_insert_with(|| Collector::new(key_hash));
         if collector.is_full() {
             self.flush_thread_local_collector(family, collector)?;
         }
@@ -171,6 +176,7 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
         collector: &mut Collector<K, THREAD_LOCAL_SIZE_SHIFT>,
     ) -> Result<()> {
         let mut full_collectors = SmallVec::<[_; 2]>::new();
+        let key_hash = self.family_configs[usize_from_u32(family)].key_hash;
         {
             let mut global_collector_state = self.collectors[usize_from_u32(family)].lock();
             for entry in collector.drain() {
@@ -180,11 +186,11 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
                         if collector.is_full() {
                             let collector_bits = self.collector_bits(family);
                             if collector_bits.count() == 1 {
-                                full_collectors.push(replace(collector, Collector::new()));
+                                full_collectors.push(replace(collector, Collector::new(key_hash)));
                             } else {
                                 // When full, split the entries by key hash prefix.
                                 let mut shards = (0..collector_bits.count())
-                                    .map(|_| Collector::new())
+                                    .map(|_| Collector::new(key_hash))
                                     .collect::<Box<[_]>>();
                                 for entry in collector.drain() {
                                     let shard = collector_bits.shard_of(entry.key.hash) as usize;
@@ -195,8 +201,10 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
                                 // after the split.
                                 for collector in shards.iter_mut() {
                                     if collector.is_full() {
-                                        full_collectors
-                                            .push(replace(&mut *collector, Collector::new()));
+                                        full_collectors.push(replace(
+                                            &mut *collector,
+                                            Collector::new(key_hash),
+                                        ));
                                     }
                                 }
                                 *global_collector_state =
@@ -209,7 +217,8 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
                         let collector = &mut shards[shard];
                         collector.add_entry(entry);
                         if collector.is_full() {
-                            full_collectors.push(replace(&mut *collector, Collector::new()));
+                            full_collectors
+                                .push(replace(&mut *collector, Collector::new(key_hash)));
                         }
                     }
                 }
@@ -349,7 +358,7 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
             GlobalCollectorState::Sharded(..) => {
                 let GlobalCollectorState::Sharded(_, mut shards) = replace(
                     &mut *collector_state,
-                    GlobalCollectorState::Unsharded(Collector::new()),
+                    GlobalCollectorState::Unsharded(Collector::new(family_config.key_hash)),
                 ) else {
                     unreachable!();
                 };
@@ -418,8 +427,11 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
         let mut new_sst_files = take(self.new_sst_files.get_mut());
         let shared_new_sst_files = Mutex::new(&mut new_sst_files);
 
-        let new_collectors =
-            [(); FAMILIES].map(|_| Mutex::new(GlobalCollectorState::Unsharded(Collector::new())));
+        let new_collectors = std::array::from_fn(|i| {
+            Mutex::new(GlobalCollectorState::Unsharded(Collector::new(
+                self.family_configs[i].key_hash,
+            )))
+        });
         let collectors = replace(&mut self.collectors, new_collectors);
         let collectors = collectors
             .into_iter()
@@ -473,6 +485,7 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
                     let mut builder = MetaFileBuilder::new(
                         family,
                         self.family_configs[usize_from_u32(family)].compression,
+                        self.family_configs[usize_from_u32(family)].key_hash,
                         self.shard_bits[usize_from_u32(family)],
                     );
                     for (seq, sst) in sst_files {
@@ -554,11 +567,13 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
         let seq = self.current_sequence_number.fetch_add(1, Ordering::SeqCst) + 1;
 
         let path = self.db_path.join(format!("{seq:08}.sst"));
+        let family_config = self.family_configs[usize_from_u32(family)];
         let (meta, file) = write_static_stored_file(
             entries,
             &path,
             MetaEntryFlags::FRESH,
-            self.family_configs[usize_from_u32(family)].compression,
+            family_config.compression,
+            family_config.key_hash,
         )
         .with_context(|| format!("Unable to write SST file {seq:08}.sst"))?;
 
@@ -568,7 +583,6 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
 
             use crate::{
                 collector_entry::CollectorEntryValue,
-                key::hash_key,
                 lookup_entry::LookupValue,
                 static_sorted_file::{
                     BlockCache, SstLookupResult, StaticSortedFile, StaticSortedFileMetaData,
@@ -583,7 +597,7 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
                     sequence_number: seq,
                     block_count: meta.block_count,
                 },
-                self.family_configs[usize_from_u32(family)].compression,
+                family_config.compression,
                 crate::mmap_access_mode(),
             )?;
             let cache2 = BlockCache::with(
@@ -601,11 +615,16 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
                 Default::default(),
             );
             let mut key_buf = Vec::new();
-            let family_config = self.family_configs[usize_from_u32(family)].kind;
+            let family_kind = family_config.kind;
             for entry in entries {
                 entry.write_key_to(&mut key_buf);
                 let result = sst
-                    .lookup::<_, true>(hash_key(&key_buf), &key_buf, &cache2, &cache3)
+                    .lookup::<_, true>(
+                        family_config.key_hash.hash_key(&key_buf),
+                        &key_buf,
+                        &cache2,
+                        &cache3,
+                    )
                     .expect("key found");
                 key_buf.clear();
                 match result {
@@ -614,7 +633,7 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
                             use crate::FamilyKind;
 
                             assert!(
-                                values.len() == 1 || family_config == FamilyKind::MultiValue,
+                                values.len() == 1 || family_kind == FamilyKind::MultiValue,
                                 "only multi-value tables can have more than one value, got {} \
                                  values",
                                 values.len()

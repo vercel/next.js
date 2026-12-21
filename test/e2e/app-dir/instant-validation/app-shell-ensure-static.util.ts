@@ -28,8 +28,16 @@ function expectInsightsToMatchPattern(
   }
 }
 
+type EnsureStaticGroup =
+  | 'all'
+  | 'cookies'
+  | 'params'
+  | 'prefetch'
+  | 'navigation'
+
 export function registerAppShellEnsureStaticTests(
-  ctx: InstantValidationCaseContext
+  ctx: InstantValidationCaseContext,
+  group: EnsureStaticGroup
 ) {
   const {
     isNextDev,
@@ -42,6 +50,8 @@ export function registerAppShellEnsureStaticTests(
   describe('app shell validation', () => {
     describe('ensureStatic', () => {
       describe('cookies in shell without suspense', () => {
+        if (group !== 'all' && group !== 'cookies') return
+
         const errorPattern = INSTANT_INSIGHT_PATTERNS.runtimeData
 
         const getUrlInDev = (ensureStaticConfig: string | false) =>
@@ -242,6 +252,8 @@ export function registerAppShellEnsureStaticTests(
         })
       })
       describe('static params without suspense', () => {
+        if (group !== 'all' && group !== 'params') return
+
         const errorPattern = INSTANT_INSIGHT_PATTERNS.urlData
 
         const getUrlInDev = (ensureStaticConfig: string | false) =>
@@ -487,6 +499,8 @@ export function registerAppShellEnsureStaticTests(
       })
 
       describe('prefetch() without suspense', () => {
+        if (group !== 'all' && group !== 'prefetch') return
+
         const getUrlInDev = (ensureStaticConfig: string | false) =>
           `/shells/ensure-static/${ensureStaticConfig}/prefetch-without-suspense`
         const getRouteInBuild = (ensureStaticConfig: string | false) =>
@@ -746,6 +760,8 @@ export function registerAppShellEnsureStaticTests(
       })
 
       describe('navigation() without suspense', () => {
+        if (group !== 'all' && group !== 'navigation') return
+
         const errorPattern = INSTANT_INSIGHT_PATTERNS.navigation
 
         const getUrlInDev = (ensureStaticConfig: string | false) =>

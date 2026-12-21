@@ -43,7 +43,7 @@ use crate::{
         DATA_THRESHOLD_PER_COMPACTED_FILE, KEY_BLOCK_AVG_SIZE, KEY_BLOCK_CACHE_SIZE,
         MAX_ENTRIES_PER_COMPACTED_FILE, VALUE_BLOCK_AVG_SIZE, VALUE_BLOCK_CACHE_SIZE,
     },
-    key::{StoreKey, hash_key},
+    key::{KeyHash, StoreKey},
     lookup_entry::{IterValue, LookupEntry, LookupValue},
     merge_iter::MergeIter,
     meta_file::{EagerSstOpen, MetaEntryFlags, MetaFile, MetaLookupResult, StaticSortedFileRange},
@@ -1886,11 +1886,13 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                                         (range.min_hash, range.max_hash, entry.amqf())
                                     })
                                     .collect::<Vec<_>>();
+                                let key_hash = self.config.family_configs[family as usize].key_hash;
                                 move |hash: u64| {
+                                    let fp = key_hash.amqf_fingerprint(hash);
                                     !older_filters.iter().any(|(min, max, amqf)| {
                                         hash >= *min
                                             && hash <= *max
-                                            && amqf.contains_fingerprint(hash)
+                                            && amqf.contains_fingerprint(fp)
                                     })
                                 }
                             };
@@ -1909,6 +1911,7 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                                         path,
                                         entry.sst_metadata(),
                                         meta_file.compression(),
+                                        meta_file.key_hash(),
                                     )
                                 })
                                 .collect::<Result<Vec<_>>>()?;
@@ -1925,6 +1928,7 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                                 writer: Option<(u32, StreamingSstWriter<LookupEntry>)>,
                                 flags: MetaEntryFlags,
                                 compression: Compression,
+                                key_hash: KeyHash,
                                 new_sst_files:
                                     Vec<(u32, File, StaticSortedFileBuilderMeta<'static>)>,
                                 /// Hash of the last key added. Used to ensure we only split
@@ -1938,12 +1942,14 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                                 fn new(
                                     flags: MetaEntryFlags,
                                     compression: Compression,
+                                    key_hash: KeyHash,
                                     shard_bits: ShardBits,
                                 ) -> Self {
                                     Self {
                                         writer: None,
                                         flags,
                                         compression,
+                                        key_hash,
                                         new_sst_files: Vec::new(),
                                         last_hash: None,
                                         shard_bits,
@@ -1966,6 +1972,7 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                                             self.flags,
                                             MAX_ENTRIES_PER_COMPACTED_FILE as u64,
                                             self.compression,
+                                            self.key_hash,
                                         )?;
                                         self.writer = Some((seq, writer));
                                     }
@@ -2050,10 +2057,11 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                                     }
                                 }
                             }
-                            let compression =
-                                self.config.family_configs[family as usize].compression;
+                            let family_config = &self.config.family_configs[family as usize];
+                            let compression = family_config.compression;
+                            let key_hash = family_config.key_hash;
                             let mut collector =
-                                Collector::new(output_flags, compression, shard_bits);
+                                Collector::new(output_flags, compression, key_hash, shard_bits);
                             // A bottom merge writes the entries of recently read keys into separate
                             // hot files, so that reading them again touches fewer blocks.
                             let mut hot_collector =
@@ -2061,6 +2069,7 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                                     Collector::new(
                                         MetaEntryFlags::HOT_BOTTOM,
                                         compression,
+                                        key_hash,
                                         shard_bits,
                                     )
                                 });
@@ -2081,7 +2090,6 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                                 BuildHasherDefault<FxHasher>,
                                 1,
                             > = AutoSet::default();
-                            let family_config = &self.config.family_configs[family as usize];
 
                             let result: Result<_> = (|| {
                                 for entry in iter {
@@ -2143,8 +2151,9 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                                                     "if we have a hot collector used key hashes \
                                                      must be computed",
                                                 )
-                                                .contains_fingerprint(entry.hash)
-                                        {
+                                                .contains_fingerprint(
+                                                    key_hash.amqf_fingerprint(entry.hash),
+                                                ) {
                                             hot_collector
                                         } else {
                                             &mut collector
@@ -2215,9 +2224,11 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                     let mut blob_seq_numbers_to_delete = Vec::with_capacity(blob_delete_len);
 
                     let meta_seq = sequence_number.fetch_add(1, Ordering::SeqCst) + 1;
+                    let family_config = self.config.family_configs[family as usize];
                     let mut meta_file_builder = MetaFileBuilder::new(
                         family,
-                        self.config.family_configs[family as usize].compression,
+                        family_config.compression,
+                        family_config.key_hash,
                         shard_bits,
                     );
 
@@ -2391,7 +2402,8 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
         key: &K,
         span: &EnteredSpan,
     ) -> Result<SmallVec<[ArcBytes; 1]>> {
-        let hash = hash_key(key);
+        let key_hash = self.config.family_configs[family].key_hash;
+        let hash = key_hash.hash_key(key);
         let inner = self.inner.read();
         let mut output: SmallVec<[ArcBytes; 1]> = SmallVec::new();
         // Track whether we found the key in any SST (even if deleted).
@@ -2452,7 +2464,7 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                         {
                             found_in_sst = true;
                         }
-                        inner.accessed_key_hashes[family].insert(hash);
+                        inner.accessed_key_hashes[family].insert(key_hash.amqf_fingerprint(hash));
                         for value in values {
                             match value {
                                 LookupValue::KeyDeleted => {
@@ -2574,11 +2586,12 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
             u32::try_from(keys.len()).is_ok(),
             "`batch_get` supports at most u32::MAX keys"
         );
+        let key_hash = self.config.family_configs[family].key_hash;
         // `(key hash, key index)`, sorted by key hash.
         let mut cells: Vec<(u64, u32)> = keys
             .iter()
             .enumerate()
-            .map(|(index, key)| (hash_key(key), index as u32))
+            .map(|(index, key)| (key_hash.hash_key(key), index as u32))
             .collect();
         cells.sort_unstable_by_key(|(hash, _)| *hash);
         let inner_guard = self.inner.read();
@@ -2664,9 +2677,10 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
             u32::try_from(cells.len()).expect("batch_get limits the number of keys to u32::MAX"),
         );
         let mut resolved_count = 0;
+        let key_hash = self.config.family_configs[family].key_hash;
         let mut on_found = |position: usize, value: LookupValue| -> Result<()> {
             let (hash, index) = cells[position];
-            inner.accessed_key_hashes[family].insert(hash);
+            inner.accessed_key_hashes[family].insert(key_hash.amqf_fingerprint(hash));
             let value = match value {
                 LookupValue::KeyDeleted => {
                     counts.deleted += 1;

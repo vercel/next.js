@@ -225,11 +225,10 @@ export type AppRouteUserlandModule = AppRouteHandlers &
  * AppRouteRouteModuleOptions is the options that are passed to the app route
  * module from the bundled code.
  */
-export interface AppRouteRouteModuleOptions
-  extends Omit<
-    RouteModuleOptions<AppRouteRouteDefinition, AppRouteUserlandModule>,
-    'userland'
-  > {
+export interface AppRouteRouteModuleOptions extends Omit<
+  RouteModuleOptions<AppRouteRouteDefinition, AppRouteUserlandModule>,
+  'userland'
+> {
   readonly userland: () =>
     | AppRouteUserlandModule
     | Promise<AppRouteUserlandModule>

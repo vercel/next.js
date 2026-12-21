@@ -1,11 +1,9 @@
 import path from 'path'
 import crypto from 'crypto'
 import fs from 'fs/promises'
-import { pathToFileURL } from 'url'
 import * as Log from '../output/log'
 import { isMiddlewareFilename } from '../utils'
 import { RenderingMode } from '../rendering-mode'
-import { interopDefault } from '../../lib/interop-default'
 import type { RouteHas } from '../../lib/load-custom-routes'
 import { recursiveReadDir } from '../../lib/recursive-readdir'
 import { isDynamicRoute } from '../../shared/lib/router/utils'
@@ -19,6 +17,7 @@ import {
 import {
   APP_PATHS_MANIFEST,
   AdapterOutputType,
+  PRERENDER_MANIFEST,
   type PHASE_TYPE,
 } from '../../shared/lib/constants'
 import { normalizePagePath } from '../../shared/lib/page-path/normalize-page-path'
@@ -580,6 +579,13 @@ export interface NextAdapterCapabilities {
    * bypass rules.
    */
   supportsPrerenderMethodBypass?: boolean
+  /**
+   * The deployment target always serves the build in minimal mode, where the
+   * platform handles routing, caching and revalidation instead of the Next.js
+   * server. This allows Next.js to create fewer and smaller files in the build
+   * outputs.
+   */
+  minimalModeOnly?: boolean
 }
 
 export interface NextAdapter {
@@ -715,6 +721,7 @@ function getRscHeaders(
 export async function handleBuildComplete({
   dir,
   config,
+  capabilities,
   appType,
   buildId,
   configOutDir,
@@ -723,7 +730,7 @@ export async function handleBuildComplete({
   bundler,
   repoRoot,
   outputFileTracingRoot,
-  adapterPath,
+  adapter: adapterMod,
   appPageKeys,
   staticPages,
   nextVersion,
@@ -745,7 +752,7 @@ export async function handleBuildComplete({
   distDir: string
   buildId: string
   configOutDir: string
-  adapterPath: string
+  adapter: NextAdapter
   /** The repository root. The base for relative output paths. */
   repoRoot: string
   /** A normalized version of config.outputFileTracingRoot  */
@@ -757,6 +764,7 @@ export async function handleBuildComplete({
   bundler: Bundler
   staticPages: Set<string>
   config: NextConfigComplete
+  capabilities: NextAdapterCapabilities | undefined
   pageKeys: readonly string[]
   serverPropsPages: Set<string>
   requiredServerFiles: string[]
@@ -767,12 +775,7 @@ export async function handleBuildComplete({
   appPageKeys?: readonly string[] | undefined
   functionsConfigManifest: FunctionsConfigManifest
 }) {
-  const adapterMod = interopDefault(
-    await import(pathToFileURL(require.resolve(adapterPath)).href)
-  ) as NextAdapter
-
   if (typeof adapterMod.onBuildComplete === 'function') {
-    const capabilities = adapterMod.getCapabilities?.({ config })
     const htmlLimitedBotsPattern = `.*(?:${
       config.htmlLimitedBots || HTML_LIMITED_BOT_UA_RE_STRING
     }).*`
@@ -900,7 +903,8 @@ export async function handleBuildComplete({
           repoRoot,
           `${entryFilePath}.nft.json`,
           syntheticSymlinks,
-          config.outputHashSalt || ''
+          config.outputHashSalt || '',
+          bundler
         )
         // Go proxies only need their native trace, not Node.js bootstrap or
         // instrumentation files.
@@ -1476,7 +1480,8 @@ export async function handleBuildComplete({
               repoRoot,
               `${descriptorPath}.nft.json`,
               syntheticSymlinks,
-              salt
+              salt,
+              bundler
             )
             const { assets, assetsHashes } = goRouteExecutable
             for (const [destination, source] of Object.entries(tracedAssets)) {
@@ -2530,7 +2535,6 @@ export async function handleBuildComplete({
 
     const dynamicRoutes: DynamicRouteItem[] = []
     const dynamicDataRoutes: DynamicRouteItem[] = []
-    const dynamicSegmentRoutes: DynamicRouteItem[] = []
 
     const getDestinationQuery = (routeKeys: Record<string, string>) => {
       const items = Object.entries(routeKeys ?? {})
@@ -2549,13 +2553,12 @@ export async function handleBuildComplete({
       },
     ]
 
-    // Without this collapse the loop below emits one entry per shell.
-    const fallbackShellRuns = config.experimental.collapseAdapterRoutes
-      ? collectFallbackShellRuns(
-          routesManifest.dynamicRoutes,
-          (page) => prerenderManifest.dynamicRoutes[page]?.fallback === false
-        )
-      : undefined
+    // Collapse runs of fallback shells so the loop below emits one entry per
+    // run instead of one entry per shell.
+    const fallbackShellRuns = collectFallbackShellRuns(
+      routesManifest.dynamicRoutes,
+      (page) => prerenderManifest.dynamicRoutes[page]?.fallback === false
+    )
     const escapedBasePath =
       config.basePath && config.basePath !== '/'
         ? escapeStringRegexp(path.posix.join('/', config.basePath))
@@ -2563,11 +2566,11 @@ export async function handleBuildComplete({
 
     for (const route of routesManifest.dynamicRoutes) {
       // An earlier entry in this loop serves this shell.
-      if (fallbackShellRuns?.replacedPages.has(route.page)) {
+      if (fallbackShellRuns.replacedPages.has(route.page)) {
         continue
       }
 
-      const fallbackShellRun = fallbackShellRuns?.byRepresentativePage.get(
+      const fallbackShellRun = fallbackShellRuns.byRepresentativePage.get(
         route.page
       )
 
@@ -2644,10 +2647,7 @@ export async function handleBuildComplete({
       // one case where they differ: it requires the bypass cookie on the
       // plain form, and not on the suffixed form. An entry holds one set of
       // conditions, so that case keeps a separate entry per form.
-      const canMergeSuffixedAndPlain =
-        config.experimental.collapseAdapterRoutes &&
-        hasAppPages &&
-        suffixedHas === plainHas
+      const canMergeSuffixedAndPlain = hasAppPages && suffixedHas === plainHas
 
       if (canMergeSuffixedAndPlain) {
         // One entry serves every form of a request for this page:
@@ -2709,29 +2709,9 @@ export async function handleBuildComplete({
         })
       }
 
-      // The entry above resolves a per-segment request on its own, because its
-      // suffix group accepts a segment path. A build that turns the collapse
-      // off emits a dedicated route for each segment, and the table lists those
-      // before that entry.
-      if (!config.experimental.collapseAdapterRoutes) {
-        for (const segmentRoute of route.prefetchSegmentDataRoutes || []) {
-          dynamicSegmentRoutes.push({
-            source: route.page,
-            sourceRegex: segmentRoute.source.replace(
-              '^',
-              () => `^${escapedBasePath}[/]?`
-            ),
-            destination: path.posix.join(
-              '/',
-              config.basePath,
-              segmentRoute.destination +
-                getDestinationQuery(segmentRoute.routeKeys)
-            ),
-            has: undefined,
-            missing: undefined,
-          })
-        }
-      }
+      // The entries above resolve a per-segment request on their own, because
+      // their suffix group accepts a segment path, so no dedicated route per
+      // segment is emitted.
     }
 
     const needsMiddlewareResolveRoutes =
@@ -2835,7 +2815,6 @@ export async function handleBuildComplete({
 
       const combinedDynamicRoutes = [
         ...dynamicDataRoutes,
-        ...dynamicSegmentRoutes,
         ...dynamicRoutes,
       ] satisfies Route[]
 
@@ -3051,10 +3030,10 @@ async function getSharedNodeAssets({
     // The require hook redirects shared-runtime imports from external packages
     // to the Pages vendored contexts. Those contexts load module.compiled, whose
     // runtime dependency is selected dynamically. Turbopack includes this via
-    // `Project::pages_traced_modules`; trace the Webpack runtime here.
-    const pagesRuntimePath = require.resolve(
-      'next/dist/compiled/next-server/pages.runtime.prod.js'
-    )
+    // `Project::pages_traced_modules`; trace the same Pages runtime here (one
+    // runtime bundle serves both bundlers).
+    const pagesRuntimePath =
+      require.resolve('next/dist/compiled/next-server/pages.runtime.prod.js')
     const pagesRuntimeTrace = await nodeFileTrace([pagesRuntimePath], {
       base: outputFileTracingRoot,
       ignore: sharedIgnoreFn,
@@ -3152,7 +3131,8 @@ async function getSharedNodeAssets({
       repoRoot,
       path.join(distDir, 'server', 'instrumentation.js.nft.json'),
       syntheticSymlinks,
-      salt
+      salt,
+      bundler
     )
 
     const fileOutputPath = path.relative(
@@ -3185,6 +3165,10 @@ async function getSharedNodeAssets({
   // Run after hasInstrumentationHook, which inserts the NFT-provided file hash for .next/server/instrumentation.js
   for (const file of requiredServerFiles) {
     const filePath = path.join(dir, file)
+    if (filePath === path.join(distDir, PRERENDER_MANIFEST)) {
+      // Ignore, instead per-route prerender manifests are used at runtime.
+      continue
+    }
     const fileOutputPath = path.relative(repoRoot, filePath)
     // Already a shared asset (e.g. instrumentation, distDir package.json).
     if (fileOutputPath in sharedNodeAssets) continue
@@ -3234,7 +3218,8 @@ async function loadNFT(
   repoRoot: string,
   traceFilePath: string,
   syntheticSymlinks: SyntheticSymlinkManager,
-  salt: string
+  salt: string,
+  bundler: Bundler
 ): Promise<{ entryHash?: string }> {
   const nft = JSON.parse(await fs.readFile(traceFilePath, 'utf8')) as NftJson
 
@@ -3253,6 +3238,10 @@ async function loadNFT(
         '.'
       hash = hashLinkTarget(salt, linkTarget)
       source = syntheticSymlinks.createLink(entry.source, linkTarget, hash)
+    } else if (hash === undefined && bundler === Bundler.Turbopack) {
+      // Turbopack hashes the files it traces, but not the ones written after
+      // it (e.g. the per-route prerender manifests).
+      hash = await hashFile(salt, source)
     }
 
     assets[entry.destination] = source

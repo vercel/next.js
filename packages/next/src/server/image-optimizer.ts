@@ -69,7 +69,7 @@ export { ImageError } from './image-optimizer/image-error'
 
 type XCacheHeader = 'MISS' | 'HIT' | 'STALE'
 
-const CACHE_VERSION = 4
+const CACHE_VERSION = 5
 const BLUR_IMG_SIZE = 8 // should match `next-image-loader`
 const BLUR_QUALITY = 70 // should match `next-image-loader`
 
@@ -382,7 +382,9 @@ export class ImageOptimizerCache {
     quality: number
     mimeType: string
   }): string {
-    return getHash([CACHE_VERSION, href, width, quality, mimeType])
+    return getHash([
+      JSON.stringify([CACHE_VERSION, href, width, quality, mimeType]),
+    ])
   }
 
   constructor({
@@ -433,13 +435,13 @@ export class ImageOptimizerCache {
 
         const now = Date.now()
         const lastModified = cacheData.lastModified || now
+        // set() already applied minimumCacheTTL, except to an entry retained
+        // after a failed revalidation, which must keep its short retry window
         const revalidate =
           typeof cacheData.value.revalidate === 'number'
             ? cacheData.value.revalidate
             : this.nextConfig.images.minimumCacheTTL
-        const revalidateAfter =
-          Math.max(revalidate, this.nextConfig.images.minimumCacheTTL) * 1000 +
-          lastModified
+        const revalidateAfter = revalidate * 1000 + lastModified
         const isStale = revalidateAfter < now
 
         return {
@@ -493,8 +495,10 @@ export class ImageOptimizerCache {
     value: IncrementalCacheValue | null,
     {
       cacheControl,
+      isRetainedAfterFailure,
     }: {
       cacheControl?: CacheControl
+      isRetainedAfterFailure?: boolean
     }
   ) {
     if (value?.kind !== CachedRouteKind.IMAGE) {
@@ -507,14 +511,15 @@ export class ImageOptimizerCache {
       throw new InvariantError('revalidate must be a number for image-cache')
     }
 
+    // Raising the retry window of a failed revalidation to minimumCacheTTL
+    // would keep serving the stale image without retrying for that long
+    const effectiveRevalidate = isRetainedAfterFailure
+      ? revalidate
+      : Math.max(revalidate, this.nextConfig.images.minimumCacheTTL)
+
     // If a custom cache handler is provided, use it
     if (this.cacheHandler) {
       try {
-        // Apply minimumCacheTTL at write time, similar to the implementation in the fallback filesystem cache
-        const effectiveRevalidate = Math.max(
-          revalidate,
-          this.nextConfig.images.minimumCacheTTL
-        )
         const valueWithRevalidate = {
           ...value,
           revalidate: effectiveRevalidate,
@@ -538,9 +543,7 @@ export class ImageOptimizerCache {
     }
 
     // Fall back to filesystem cache
-    const expireAt =
-      Math.max(revalidate, this.nextConfig.images.minimumCacheTTL) * 1000 +
-      Date.now()
+    const expireAt = effectiveRevalidate * 1000 + Date.now()
 
     try {
       const lru = await this.cacheDiskLRU

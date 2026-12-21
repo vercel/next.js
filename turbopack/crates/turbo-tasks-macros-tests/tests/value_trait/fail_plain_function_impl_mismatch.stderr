@@ -1,0 +1,35 @@
+error[E0277]: `Vc<u32>` is not a future
+  --> tests/value_trait/fail_plain_function_impl_mismatch.rs:24:42
+   |
+24 |     fn plain_in_trait(self: Vc<Self>) -> Vc<u32> {
+   |                                          ^^^^^^^ `Vc<u32>` is not a future
+   |
+   = help: the trait `Future` is not implemented for `Vc<u32>`
+note: required by a bound in `MyTrait::plain_in_trait::{anon_assoc#0}`
+  --> tests/value_trait/fail_plain_function_impl_mismatch.rs:9:1
+   |
+ 9 | #[turbo_tasks::value_trait]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `MyTrait::plain_in_trait::{anon_assoc#0}`
+   = note: this error originates in the attribute macro `turbo_tasks::value_trait` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0053]: method `task_in_trait` has an incompatible type for trait
+  --> tests/value_trait/fail_plain_function_impl_mismatch.rs:21:1
+   |
+21 | #[turbo_tasks::value_impl]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `Vc<u32>`, found future
+   |
+note: type in trait
+  --> tests/value_trait/fail_plain_function_impl_mismatch.rs:15:41
+   |
+ 9 | #[turbo_tasks::value_trait]
+...
+15 |     fn task_in_trait(self: Vc<Self>) -> Vc<u32>;
+   |                                         ^^^^^^^
+   = note: expected signature `fn(Vc<MyStruct>) -> Vc<u32>`
+              found signature `fn(Vc<MyStruct>) -> impl Future<Output = Result<Vc<u32>, turbo_tasks::Error>> + Send`
+   = note: this error originates in the attribute macro `turbo_tasks::value_impl` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: change the output type to match the trait
+   |
+21 - #[turbo_tasks::value_impl]
+21 + Vc<u32>
+   |

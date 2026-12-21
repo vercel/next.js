@@ -398,6 +398,7 @@ async fn build_assets(
                     asset_context
                         .resolve_asset(origin_path, request_vc, resolve_options, ty)
                         .await?
+                        .await?
                         .first_module()
                         .await?
                         .with_context(|| {

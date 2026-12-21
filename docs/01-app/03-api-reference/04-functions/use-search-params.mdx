@@ -379,6 +379,8 @@ export default function ExampleClientComponent() {
 }
 ```
 
+> **Good to know**: If you use `typedRoutes`, concatenating `pathname + '?' + ...` produces a `string` that fails type checking. To keep the current pathname, pass a query-only template literal such as `` `?${createQueryString('sort', 'asc')}` `` directly to `router.push` or the `href` prop of `Link`.
+
 ## Version History
 
 | Version   | Changes                       |

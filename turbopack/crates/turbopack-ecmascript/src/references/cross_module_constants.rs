@@ -1,9 +1,11 @@
-use std::hash::Hash;
+use std::{
+    fmt::{self, Write as _},
+    hash::Hash,
+};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use bincode::{Decode, Encode};
-use num_bigint::BigInt;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use swc_core::common::{GLOBALS, source_map::SmallPos};
@@ -23,17 +25,34 @@ use crate::{
     AnalyzeMode, EcmascriptParsable, SpecifiedModuleType,
     analyzer::{
         Bump, BumpVec, ConstantValue, JsValue, Modified, ModuleValue, ObjectMutability, ObjectPart,
-        builtin::replace_builtin, graph::create_graph, linker::link,
-        well_known::replace_well_known,
+        builtin::replace_builtin,
+        graph::create_graph,
+        linker::link,
+        well_known::{WellKnownEnvironment, replace_well_known},
     },
     directive::parse_module_turbopack_directives,
     parse::ParseResult,
     references::{early_value_visitor, esm::EsmAssetReference},
 };
 
-const STRING_INLINE_THRESHOLD: usize = 6;
-const NUMBER_INLINE_THRESHOLD: f64 = 1_000_000.0;
-const BIGINT_INLINE_THRESHOLD: i64 = 1_000_000;
+const INLINE_THRESHOLD: usize = 6;
+
+#[derive(Default)]
+struct DisplayLength(usize);
+
+impl fmt::Write for DisplayLength {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.0 += text.len();
+        Ok(())
+    }
+}
+
+// Measure the same representation as `to_string()` without allocating a string.
+fn number_display_len(value: f64) -> usize {
+    let mut sink = DisplayLength::default();
+    write!(&mut sink, "{value}").unwrap();
+    sink.0
+}
 
 /// Import names that are all-uppercase and contain at least one letter are eligible for automatic
 /// constant inlining, even without an import attribute.
@@ -126,18 +145,26 @@ impl ConstantsModule {
                         match value {
                             ConstantsModuleExport::Constant(value) => {
                                 if !has_opt_in {
-                                    // when not having opt in, only inline short literals
+                                    // Without opt-in, only inline short literals. Numeric lengths
+                                    // include the sign, decimal point, and (for bigints) the `n`
+                                    // suffix.
                                     match &value.0 {
                                         ConstantValue::Str(s)
-                                            if s.as_str().len() > STRING_INLINE_THRESHOLD =>
+                                            if s.as_str().len() > INLINE_THRESHOLD =>
                                         {
                                             JsValue::unknown_empty(
                                                 false,
                                                 rcstr!("constant too long"),
                                             )
                                         }
+                                        ConstantValue::Num(n) if !n.0.is_finite() => {
+                                            JsValue::unknown_empty(
+                                                false,
+                                                rcstr!("constant not supported"),
+                                            )
+                                        }
                                         ConstantValue::Num(n)
-                                            if n.0.abs() > NUMBER_INLINE_THRESHOLD =>
+                                            if number_display_len(n.0) > INLINE_THRESHOLD =>
                                         {
                                             JsValue::unknown_empty(
                                                 false,
@@ -145,8 +172,7 @@ impl ConstantsModule {
                                             )
                                         }
                                         ConstantValue::BigInt(n)
-                                            if **n > BigInt::from(BIGINT_INLINE_THRESHOLD)
-                                                || **n < BigInt::from(-BIGINT_INLINE_THRESHOLD) =>
+                                            if n.to_string().len() + 1 > INLINE_THRESHOLD =>
                                         {
                                             JsValue::unknown_empty(
                                                 false,
@@ -238,6 +264,7 @@ pub async fn get_constants(
     let var_cache = Mutex::new(FxHashMap::default());
 
     let compile_time_info_ref = compile_time_info.await?;
+    let environment = WellKnownEnvironment::read(compile_time_info).await?;
 
     let exports = eval_context
         .imports
@@ -285,8 +312,7 @@ pub async fn get_constants(
                     //     }
                     // }
 
-                    let (mut v, mut modified) =
-                        replace_well_known(&arena, v, compile_time_info, false).await?;
+                    let (mut v, mut modified) = replace_well_known(&arena, v, &environment, false)?;
                     if replace_builtin(arena.get_or_default(), &mut v).is_modified() {
                         modified = Modified::Yes;
                     }

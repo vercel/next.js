@@ -8,13 +8,17 @@ import {
   isLocalSpanRecordingEnabled,
   captureLocalSpanRecorder,
   isRequestInsightsEnabled,
-  recordSpan,
+  recordSpan as recordStoreSpan,
   recordSpans,
   setLocalSpanExporter,
   runWithLocalSpanSink,
   setSpanRecorderForTest,
   type SpanStoreRecord,
 } from './span-store'
+
+function recordSpan(span: Omit<SpanStoreRecord, 'timestamp' | 'category'>) {
+  recordStoreSpan({ category: 'application', ...span })
+}
 
 const originalRequestInsights = process.env.__NEXT_REQUEST_INSIGHTS
 const originalDevServer = process.env.__NEXT_DEV_SERVER
@@ -30,7 +34,7 @@ function restoreEnv(name: string, value: string | undefined) {
 describe('span recording', () => {
   beforeEach(() => {
     process.env.__NEXT_DEV_SERVER = '1'
-    delete process.env.__NEXT_REQUEST_INSIGHTS
+    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
   })
 
   afterEach(() => {
@@ -69,7 +73,7 @@ describe('span recording', () => {
   })
 
   it('forwards request spans directly to request insights', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+    process.env.__NEXT_DEV_SERVER = 'true'
     registerRequestInsightsExporter()
     startRequestInsight({ requestId: 'req_1' })
 
@@ -100,7 +104,7 @@ describe('span recording', () => {
   })
 
   it('scopes forwarded span recording without retaining it locally', () => {
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+    process.env.__NEXT_DEV_SERVER = 'true'
     const records: SpanStoreRecord[] = []
 
     runWithLocalSpanSink(
@@ -125,9 +129,9 @@ describe('span recording', () => {
     const sink = jest.fn(() => {
       throw new Error('failed scoped sink')
     })
-    const spans = [
-      { name: 'first', timestamp: 1 },
-      { name: 'second', timestamp: 2 },
+    const spans: SpanStoreRecord[] = [
+      { name: 'first', category: 'application', timestamp: 1 },
+      { name: 'second', category: 'application', timestamp: 2 },
     ]
 
     const record = runWithLocalSpanSink(sink, captureLocalSpanRecorder)
@@ -184,7 +188,6 @@ describe('span recording', () => {
   it('does not record spans outside the dev server', () => {
     const recorder = jest.fn()
     delete process.env.__NEXT_DEV_SERVER
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
     setSpanRecorderForTest(recorder)
 
     expect(isRequestInsightsEnabled()).toBe(false)
@@ -202,7 +205,11 @@ describe('span recording', () => {
       (span) => first.push(span),
       captureLocalSpanRecorder
     )
-    const span = { name: 'React render interval', timestamp: 1 }
+    const span: SpanStoreRecord = {
+      name: 'React render interval',
+      category: 'application',
+      timestamp: 1,
+    }
     runWithLocalSpanSink(
       (recorded) => second.push(recorded),
       () => record([span])
@@ -218,9 +225,9 @@ describe('span recording', () => {
   it('exports a completed batch once without requiring Request Insights', () => {
     const exportSpans = jest.fn()
     setLocalSpanExporter({ isEnabled: () => true, export: exportSpans })
-    const spans = [
-      { name: 'first', timestamp: 1 },
-      { name: 'second', timestamp: 2 },
+    const spans: SpanStoreRecord[] = [
+      { name: 'first', category: 'application', timestamp: 1 },
+      { name: 'second', category: 'application', timestamp: 2 },
     ]
 
     recordSpans(spans)

@@ -1,3 +1,5 @@
+//! Utility data structures and helpers used throughout the backend.
+
 pub mod dash_map_drop_contents;
 pub mod dash_map_entry;
 pub mod dash_map_multi;
