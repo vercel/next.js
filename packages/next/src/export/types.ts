@@ -18,40 +18,9 @@ import type { RenderResumeDataCache } from '../server/resume-data-cache/resume-d
 import type { StaticWorker } from '../build'
 import type { WorkerKillBudget } from '../lib/worker'
 import type { Bundler } from '../lib/bundler'
-import type { StaticGenerationPhase } from './static-generation-profile'
 
 export type ExportPathEntry = ExportPathMap[keyof ExportPathMap] & {
   path: string
-}
-
-export interface ExportPagesInput {
-  buildId: string
-  deploymentId: string
-  clientAssetToken: string
-  exportPaths: ExportPathEntry[]
-  dir: string
-  distDir: string
-  outDir: string
-  pagesDataDir: string
-  renderOpts: WorkerRenderOptsPartial
-  nextConfig: NextConfigComplete
-  cacheMaxMemorySize: NextConfigComplete['cacheMaxMemorySize']
-  fetchCache: boolean | undefined
-  cacheHandler: string | undefined
-  fetchCacheKeyPrefix: string | undefined
-  options: ExportAppOptions
-  renderResumeDataCachesByPage: Record<string, string> | undefined
-  /**
-   * Whether this export run should write static generation profiles. The
-   * parent decides once so a failed profile cleanup disables profiling in
-   * every worker, rather than letting each worker re-enable it from the
-   * environment.
-   */
-  profileStaticGeneration: boolean
-  /** Which static generation phase these pages belong to. */
-  phase?: StaticGenerationPhase
-  /** Why these pages were sent to this worker (for profiling). */
-  placement?: string
 }
 
 export interface ExportPageInput {

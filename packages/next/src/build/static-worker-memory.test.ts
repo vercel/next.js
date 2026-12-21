@@ -31,7 +31,6 @@ describe('getStaticWorkerMemoryOptions', () => {
       'hasCustomGetInitialProps',
       'isPageStatic',
       'getDefinedNamedExports',
-      'exportPages',
     ]) {
       expect(workerKillRecovery?.isRecoverable(method)).toBe(true)
     }
