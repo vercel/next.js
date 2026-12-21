@@ -13,6 +13,7 @@ use next_core::{
         get_entrypoints,
     },
     get_edge_resolve_options_context, get_next_package,
+    mode::NextMode,
     next_app::{
         AppEntry, AppPage, AppPath, get_app_client_references_chunks,
         get_app_client_references_rsc_chunks, get_app_client_shared_chunk_group,
@@ -33,6 +34,7 @@ use next_core::{
     next_manifests::{
         AppPathsManifest, BuildManifest, EdgeFunctionDefinition, MiddlewaresManifestV2,
         PagesManifest, ProxyMatcher, Regions, client_reference_manifest::ClientReferenceManifest,
+        manifest_to_string,
     },
     next_server::{
         ServerContextType, get_server_module_options_context, get_server_resolve_options_context,
@@ -3068,8 +3070,9 @@ impl Endpoint for GoEndpoint {
                 VirtualOutputAsset::new(
                     node_root.join("server/middleware/middleware-manifest.json")?,
                     AssetContent::file(
-                        FileContent::Content(File::from(serde_json::to_string_pretty(
+                        FileContent::Content(File::from(manifest_to_string(
                             &middleware_manifest,
+                            *project.next_mode().await?,
                         )?))
                         .cell(),
                     ),
@@ -3078,7 +3081,15 @@ impl Endpoint for GoEndpoint {
                 .await?,
             ));
         } else {
-            assets.push(create_app_paths_manifest(node_root, &original_name, entry.into()).await?);
+            assets.push(
+                create_app_paths_manifest(
+                    node_root,
+                    &original_name,
+                    entry.into(),
+                    *project.next_mode().await?,
+                )
+                .await?,
+            );
         }
         // Validate again before these assets are offered to the output writer.
         ensure!(
@@ -3574,6 +3585,7 @@ impl AppEndpoint {
                     })
                     .unwrap_or_default(),
                 chunk_loading_global,
+                mode: *project.next_mode().await?,
             };
             server_assets.insert(ResolvedVc::upcast(build_manifest.resolved_cell()));
         }
@@ -3782,6 +3794,7 @@ impl AppEndpoint {
                     pathname: app_entry.original_name.clone(),
                     client_assets,
                     app_dir: true,
+                    mode: *project.next_mode().await?,
                 }
                 .resolved_cell(),
             );
@@ -3865,6 +3878,7 @@ impl AppEndpoint {
                             app_entry.original_name
                         ))?,
                         NextRuntime::Edge,
+                        *project.next_mode().await?,
                     )
                     .await?;
 
@@ -3918,8 +3932,9 @@ impl AppEndpoint {
                                 "server/app{manifest_path_prefix}/middleware-manifest.json",
                             ))?,
                             AssetContent::file(
-                                FileContent::Content(File::from(serde_json::to_string_pretty(
+                                FileContent::Content(File::from(manifest_to_string(
                                     &middleware_manifest_v2,
+                                    *project.next_mode().await?,
                                 )?))
                                 .cell(),
                             ),
@@ -3935,6 +3950,7 @@ impl AppEndpoint {
                         node_root.clone(),
                         &app_entry.original_name,
                         entry_file,
+                        *project.next_mode().await?,
                     )
                     .await?;
                     server_assets.insert(app_paths_manifest_output);
@@ -3964,6 +3980,7 @@ impl AppEndpoint {
                                 "RSC chunk path should be within app paths manifest directory",
                             )?
                             .into(),
+                        *project.next_mode().await?,
                     )
                     .await?;
                     server_assets.insert(app_paths_manifest_output);
@@ -3990,6 +4007,7 @@ impl AppEndpoint {
                             app_entry.original_name
                         ))?,
                         NextRuntime::NodeJs,
+                        *project.next_mode().await?,
                     )
                     .await?;
 
@@ -4317,6 +4335,7 @@ async fn create_app_paths_manifest(
     node_root: FileSystemPath,
     original_name: &str,
     filename: RcStr,
+    mode: NextMode,
 ) -> Result<ResolvedVc<Box<dyn OutputAsset>>> {
     let manifest_path_prefix = original_name;
     let path = node_root.join(&format!(
@@ -4332,10 +4351,8 @@ async fn create_app_paths_manifest(
         VirtualOutputAsset::new(
             path,
             AssetContent::file(
-                FileContent::Content(File::from(serde_json::to_string_pretty(
-                    &app_paths_manifest,
-                )?))
-                .cell(),
+                FileContent::Content(File::from(manifest_to_string(&app_paths_manifest, mode)?))
+                    .cell(),
             ),
         )
         .to_resolved()
