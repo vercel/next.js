@@ -85,6 +85,10 @@ export function watchCompilers(
         warnings: warnings?.length ? warnings : null,
       }
 
+      // A compiler can finish without a corresponding invalidation hook.
+      // Include its diagnostics in this batch even if it wasn't marked loading.
+      building.add(key)
+
       if (compilerNames.some((name) => status[name].loading)) {
         publishLoading()
         return
