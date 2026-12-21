@@ -308,9 +308,10 @@ impl DeltaState {
 
         if needs_truncate {
             drop(reader);
-            if let Ok(f) = OpenOptions::new().write(true).open(&delta_path) {
-                let _ = f.set_len(valid_bytes);
-            }
+            OpenOptions::new()
+                .write(true)
+                .open(&delta_path)?
+                .set_len(valid_bytes)?;
             if valid_bytes > 0 {
                 state.reader = Some(Arc::new(FileReader::open(&delta_path)?));
             }
@@ -388,7 +389,8 @@ impl DeltaState {
         let raw_comp = reader.read_range(abs_off, len)?;
         let raw = decompress_blob(&raw_comp, len_raw)
             .ok_or_else(|| reader.unreadable(anyhow!("failed to decompress delta blob")))?;
-        Ok(DeltaLookup::Found(decode_task_storage(&raw, category)?))
+        let storage = decode_task_storage(&raw, category).map_err(|e| reader.unreadable(e))?;
+        Ok(DeltaLookup::Found(storage))
     }
 }
 

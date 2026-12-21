@@ -39,7 +39,7 @@ cache_dir/
 
 ### 3. Append-only delta log (`delta.rs`)
 
-- Normal incremental builds compress dirty tasks inline in parallel and append one CRC-checked framed record to `delta-{gen}.log` (~5–80 ms, no segment rewrites).
+- Normal incremental builds compress dirty tasks inline in parallel and append one framed record (header + index + magic trailer checksummed with xxh3) to `delta-{gen}.log` (~5–80 ms, no segment rewrites).
 - On startup, `DeltaState::open` uses `pread` to read only the record headers, compressed index, and trailers—never reading payload bytes until queried.
 
 ### 4. Selective compaction + atomic manifest (`mod.rs`)

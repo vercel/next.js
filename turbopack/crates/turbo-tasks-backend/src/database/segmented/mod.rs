@@ -2688,4 +2688,191 @@ mod tests {
         assert!(db.force_compact().is_err());
         Ok(())
     }
+
+    #[test]
+    fn hash_tag_collision_and_partial_delete() -> Result<()> {
+        let dir = test_temp_dir()?;
+        let path = dir.path().to_path_buf();
+
+        // Two distinct hashes that share the exact same top 4 shard bits AND 33-bit HT tag
+        // (differing only in the low 27 bits), plus a third task with the identical 64-bit hash.
+        let h_a: u64 = 0x5A12_3456_7800_0001;
+        let h_b: u64 = 0x5A12_3456_7800_0002; // same shard (0x5) & same 33-bit tag!
+        assert_eq!(ht_shard_index(h_a), ht_shard_index(h_b));
+        assert_eq!(h_a >> 27, h_b >> 27);
+
+        {
+            let db = SegmentedDatabase::new(path.clone(), TEST_OPTS)?;
+            db.save_snapshot(
+                None,
+                vec![vec![
+                    put_item(
+                        tid(1),
+                        Some(encoded_storage(1, SpecificTaskDataCategory::Meta)),
+                        None,
+                        Some(h_a.to_le_bytes()),
+                    ),
+                    put_item(
+                        tid(2),
+                        Some(encoded_storage(2, SpecificTaskDataCategory::Meta)),
+                        None,
+                        Some(h_b.to_le_bytes()),
+                    ),
+                    put_item(
+                        tid(3),
+                        Some(encoded_storage(3, SpecificTaskDataCategory::Meta)),
+                        None,
+                        Some(h_a.to_le_bytes()),
+                    ),
+                ]],
+            )?;
+
+            // All 3 share the same 37-bit (shard, tag), so both hashes return all 3 candidates
+            // (callers verify full task identity against TaskMeta).
+            let mut cands: Vec<u32> = db
+                .lookup_hash_candidates(h_a)?
+                .into_iter()
+                .map(|t| *t)
+                .collect();
+            cands.sort_unstable();
+            assert_eq!(cands, vec![1, 2, 3]);
+
+            // Delete tid(1) in delta, verify tid(2) and tid(3) survive both in delta and after
+            // compaction + reopen.
+            db.save_snapshot(
+                None,
+                vec![vec![SnapshotItem::Delete {
+                    task_id: tid(1),
+                    task_type_hash: h_a.to_le_bytes(),
+                }]],
+            )?;
+            let mut after_del: Vec<u32> = db
+                .lookup_hash_candidates(h_a)?
+                .into_iter()
+                .map(|t| *t)
+                .collect();
+            after_del.sort_unstable();
+            assert_eq!(after_del, vec![2, 3]);
+
+            db.force_compact()?;
+        }
+
+        let db = SegmentedDatabase::new(path, TEST_OPTS)?;
+        let mut reopened: Vec<u32> = db
+            .lookup_hash_candidates(h_b)?
+            .into_iter()
+            .map(|t| *t)
+            .collect();
+        reopened.sort_unstable();
+        assert_eq!(reopened, vec![2, 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn orphan_sweep_and_corrupt_ht_or_delta_surface_unreadable() -> Result<()> {
+        let dir = test_temp_dir()?;
+        let path = dir.path().to_path_buf();
+        let h1: u64 = 0x3000_1234_5678_9ABC;
+
+        {
+            let db = SegmentedDatabase::new(path.clone(), TEST_OPTS)?;
+            // Seed enough tasks so a subsequent update lands in delta-00000001.log.
+            let cold: Vec<SnapshotItem> = (1u32..=32)
+                .map(|i| {
+                    put_item(
+                        tid(i),
+                        Some(encoded_storage(i, SpecificTaskDataCategory::Meta)),
+                        Some(encoded_storage(i, SpecificTaskDataCategory::Data)),
+                        Some((if i == 1 { h1 } else { i as u64 * 0x9E37_79B9 }).to_le_bytes()),
+                    )
+                })
+                .collect();
+            db.save_snapshot(None, vec![cold])?;
+
+            // Append a large compressed delta payload for tid(1) so corrupting it fails
+            // decompression/decode cleanly.
+            db.save_snapshot(
+                None,
+                vec![vec![put_item(
+                    tid(1),
+                    None,
+                    Some(encoded_large_data_storage(42)),
+                    None,
+                )]],
+            )?;
+        }
+
+        // 1. Simulate a crash right before manifest rename: plant orphaned files.
+        let orphans = [
+            path.join("seg-0000-00000099.meta"),
+            path.join("ht-03-00000099.bin"),
+            path.join("delta-00000099.log"),
+            path.join("manifest.tmp"),
+        ];
+        for orphan in &orphans {
+            fs::write(orphan, b"orphan bytes from interrupted compaction")?;
+        }
+
+        {
+            let db = SegmentedDatabase::new(path.clone(), TEST_OPTS)?;
+            for orphan in &orphans {
+                assert!(
+                    !orphan.exists(),
+                    "orphan file {} must be swept on reopen",
+                    orphan.display()
+                );
+            }
+            assert_eq!(db.lookup_hash_candidates(h1)?.as_slice(), &[tid(1)]);
+            assert!(
+                db.lookup_data(tid(1), SpecificTaskDataCategory::Data)?
+                    .is_some()
+            );
+        }
+
+        // 2. Corrupt the delta blob payload in place and verify CacheFileUnreadable.
+        let (delta_blob_off, delta_blob_len) = {
+            let db = SegmentedDatabase::new(path.clone(), TEST_OPTS)?;
+            let loc = *db.snapshot.load().delta.locs.get(&tid(1)).unwrap();
+            (
+                loc.data_abs_off as usize,
+                (loc.data_len_raw & compression::BLOCK_LEN_MASK) as usize,
+            )
+        };
+        let delta_path = path.join(delta_file_name(1));
+        let mut delta_bytes = fs::read(&delta_path)?;
+        assert!(delta_blob_len >= 8);
+        for b in &mut delta_bytes[delta_blob_off..delta_blob_off + 8] {
+            *b ^= 0xFF;
+        }
+        fs::write(&delta_path, &delta_bytes)?;
+
+        {
+            let db = SegmentedDatabase::new(path.clone(), TEST_OPTS)?;
+            let err = db
+                .lookup_data(tid(1), SpecificTaskDataCategory::Data)
+                .expect_err("corrupt delta blob must fail");
+            assert!(
+                CacheFileUnreadable::find(&err).is_some(),
+                "expected CacheFileUnreadable for corrupt delta blob, got: {err:?}"
+            );
+        }
+
+        // 3. Corrupt the active HT shard (shard 0x3) and verify CacheFileUnreadable on lookup.
+        let ht_path = path.join(ht_file_name(ht_shard_index(h1), 1));
+        let mut ht_bytes = fs::read(&ht_path)?;
+        ht_bytes[32] ^= 0xFF; // inside packed slot table, covered by table_crc32
+        fs::write(&ht_path, &ht_bytes)?;
+
+        {
+            let db = SegmentedDatabase::new(path, TEST_OPTS)?;
+            let err = db
+                .lookup_hash_candidates(h1)
+                .expect_err("corrupt HT shard must fail CRC check");
+            assert!(
+                CacheFileUnreadable::find(&err).is_some(),
+                "expected CacheFileUnreadable for corrupt HT shard, got: {err:?}"
+            );
+        }
+        Ok(())
+    }
 }
