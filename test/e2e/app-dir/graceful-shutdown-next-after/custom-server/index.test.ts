@@ -1,5 +1,7 @@
 import { isNextDev, nextTestSetup } from 'e2e-utils'
+import { join } from 'node:path'
 import { retry } from 'next-test-utils'
+import { parseTraceFile } from '../../../../lib/parse-trace-file'
 
 // These tests send SIGINT/SIGTERM to server.mjs and check that after() finishes.
 // Deploy mode does not launch this custom server or give the test runner control
@@ -38,6 +40,21 @@ describe('after during server shutdown - custom server', () => {
       })
       await next.stop(signal)
       expect(next.cliOutput).toInclude('[after] finished sleep')
+
+      if (isNextDev) {
+        // The response closes after compilation; its span must be persisted by
+        // the custom server's close() even if no subsequent build occurs.
+        const { eventsByName } = parseTraceFile(
+          join(next.testDir, '.next/dev/trace')
+        )
+        expect(eventsByName.get('render-path')).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              tags: expect.objectContaining({ path: '/' }),
+            }),
+          ])
+        )
+      }
     }
   )
 })

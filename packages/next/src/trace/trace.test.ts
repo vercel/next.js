@@ -347,8 +347,8 @@ describe('Trace', () => {
       expect(child!.duration).toEqual(1_500_000)
     })
 
-    // Builds flush repeatedly -- after each compilation, and again at the
-    // end -- so every flush must leave the file usable.
+    // A reporter can flush more than once, so every flush must leave the file
+    // usable.
     it('writes buffered spans on each flush', async () => {
       const tmpDir = await makeTmpDir()
       setGlobal('distDir', tmpDir)
