@@ -136,7 +136,29 @@ let BACKEND: RuntimeBackend
  */
 const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
 
+/**
+ * Chunk `<script>` elements that failed to load. A tag inserted by someone else
+ * (e.g. React hoisting the chunk tags of a server payload) can fail before the
+ * runtime looks it up, and an `error` event that has already fired cannot be
+ * observed afterwards, so failures are recorded as they happen.
+ */
+const failedChunkScripts: WeakSet<HTMLScriptElement> = new WeakSet()
+
 ;(() => {
+  if (typeof document !== 'undefined') {
+    // Resource load errors do not bubble, so listen in the capture phase.
+    document.addEventListener(
+      'error',
+      (event) => {
+        const target = event.target
+        if (target instanceof HTMLScriptElement) {
+          failedChunkScripts.add(target)
+        }
+      },
+      true
+    )
+  }
+
   BACKEND = {
     async registerChunk(chunk, params) {
       // `chunk` is `undefined` for an inlined entry-only registration, which has no source chunk.
@@ -405,7 +427,15 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
           document.head.appendChild(createLink())
         }
       } else if (isJs(chunkUrl)) {
-        const previousScripts = findChunkScripts(chunkUrl)
+        const previousScripts = findChunkScripts(chunkUrl).filter((script) => {
+          if (!failedChunkScripts.has(script)) {
+            return true
+          }
+          // Its `error` event has already fired, so waiting for it would never
+          // settle. Drop it and insert a fresh tag below.
+          script.remove()
+          return false
+        })
         if (previousScripts.length > 0) {
           for (const script of previousScripts) {
             if (SUPPORT_MODULE_FEDERATION) {
