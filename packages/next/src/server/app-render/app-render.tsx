@@ -206,6 +206,7 @@ import {
   createDynamicValidationState,
   trackAllowedDynamicAccess,
   throwIfDisallowedDynamic,
+  throwIfDynamicHoleCannotRenderInBrowser,
   PreludeState,
   logDisallowedDynamicError,
   trackDynamicHoleInStaticShell,
@@ -10299,6 +10300,18 @@ async function prerenderToStream(
           renderResumeDataCache: createRenderResumeDataCache(resumeDataCache),
         }
       } else if (postponed != null) {
+        // Holes outside of Suspense can't be deferred to the browser, so the
+        // resume below would fail the build without naming the cause. This
+        // only matters when an empty shell is allowed, otherwise we've already
+        // thrown above. Static route validation also records holes inside
+        // Suspense in `dynamicErrors`, so this check doesn't apply to it.
+        if (
+          isBuildTimePrerendering &&
+          ensureStaticLevel !== EnsureStaticLevel.Navigation
+        ) {
+          throwIfDynamicHoleCannotRenderInBrowser(workStore, dynamicValidation)
+        }
+
         // We postponed but nothing dynamic was used. We resume the render now and immediately abort it
         // so we can set all the postponed boundaries to client render mode before we store the HTML response
         const foreverStream = createPendingStream()

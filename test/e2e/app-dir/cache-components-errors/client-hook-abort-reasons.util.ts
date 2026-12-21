@@ -2975,6 +2975,83 @@ export function registerClientHookAbortReasonsTests(
           })
         }
       })
+
+      describe('instant = false', () => {
+        if (!isNextDev) {
+          const buildRoute = async (pathname: string) => {
+            const args = [
+              '--experimental-build-mode',
+              'generate',
+              '--debug-build-paths',
+              `app${pathname}/page.tsx`,
+            ]
+
+            if (isDebugPrerender) {
+              args.push('--debug-prerender')
+            }
+
+            const { exitCode } = await next.build({ args })
+            const output = next.cliOutput.slice(cliOutputLength)
+
+            return { exitCode, output }
+          }
+
+          it('should name usePathname when it is used outside Suspense', async () => {
+            const pathname =
+              '/client-hook-abort-reasons/instant-false/use-pathname/[id]'
+            const { exitCode, output } = await buildRoute(pathname)
+
+            expect(exitCode).not.toBe(0)
+            expect(output).toContain(
+              `Route "${pathname}": Next.js encountered URL data \`usePathname()\` in a Client Component outside of \`<Suspense>\`.`
+            )
+            expect(output).toContain(
+              'Wrap the component in `<Suspense fallback={...}>`'
+            )
+            // The route already sets `instant = false`, so don't suggest it.
+            expect(output).not.toContain('export const instant = false')
+            expect(output).not.toContain(
+              'client rendering was requested outside a Suspense boundary'
+            )
+            expect(output).not.toContain('Render in Browser')
+
+            if (isDebugPrerender && isTurbopack) {
+              expect(output).toMatch(
+                /at UsePathname \([^)]*app\/client-hook-abort-reasons\/client\.tsx:\d+:\d+\)/
+              )
+            }
+          })
+
+          it('should name sync IO when it is used outside Suspense', async () => {
+            const pathname =
+              '/client-hook-abort-reasons/instant-false/sync-io/[id]'
+            const { exitCode, output } = await buildRoute(pathname)
+
+            expect(exitCode).not.toBe(0)
+            expect(output).toContain(`Route "${pathname}": Next.js encountered`)
+            expect(output).toContain('`Date.now()`')
+            expect(output).not.toContain(
+              'client rendering was requested outside a Suspense boundary'
+            )
+            expect(output).not.toContain('Render in Browser')
+
+            if (isDebugPrerender && isTurbopack) {
+              expect(output).toMatch(
+                /at SyncIO \([^)]*app\/client-hook-abort-reasons\/client\.tsx:\d+:\d+\)/
+              )
+            }
+          })
+
+          it('should build usePathname inside Suspense', async () => {
+            const { exitCode, output } = await buildRoute(
+              '/client-hook-abort-reasons/instant-false/use-pathname-suspense/[id]'
+            )
+
+            expect(output).not.toContain('Error occurred prerendering page')
+            expect(exitCode).toBe(0)
+          })
+        }
+      })
     })
   })
 }

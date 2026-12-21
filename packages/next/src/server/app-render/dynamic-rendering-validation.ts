@@ -1,7 +1,11 @@
 // Render validation is kept separate from the tracking utilities used by server bootstrap.
 import type { WorkStore } from './work-async-storage.external'
 import { StaticGenBailoutError } from '../../client/components/static-generation-bailout'
-import { isClientHookDynamicError } from '../dynamic-rendering-utils'
+import {
+  getClientHookDynamicErrorMessage,
+  isClientHookDynamicError,
+  type ClientHookDynamicError,
+} from '../dynamic-rendering-utils'
 import {
   METADATA_BOUNDARY_NAME,
   VIEWPORT_BOUNDARY_NAME,
@@ -913,6 +917,68 @@ export function throwIfDisallowedDynamic(
       throw new StaticGenBailoutError()
     }
   }
+}
+
+/**
+ * When the static shell is allowed to be empty (`instant = false`, or a
+ * build-time fallback shell), `throwIfDisallowedDynamic` doesn't report
+ * dynamic holes outside of Suspense. If the server prerender was complete, the
+ * HTML is finished by resuming the postponed client holes and aborting them so
+ * that they render in the browser. A hole without a Suspense boundary above it
+ * can't be deferred to the browser, so React would fail that resume with a
+ * generic "client rendering was requested outside a Suspense boundary" error
+ * that doesn't name the cause. Report the holes that were tracked during the
+ * client prerender instead.
+ *
+ * Must only be called with state from `trackAllowedDynamicAccess`, where
+ * `dynamicErrors` only contains holes without a Suspense boundary above them.
+ */
+export function throwIfDynamicHoleCannotRenderInBrowser(
+  workStore: WorkStore,
+  dynamicValidation: DynamicValidationState
+): void {
+  const dynamicErrors = dynamicValidation.dynamicErrors
+  if (dynamicErrors.length === 0) {
+    return
+  }
+
+  for (const error of dynamicErrors) {
+    logDisallowedDynamicError(
+      workStore,
+      isClientHookDynamicError(error)
+        ? createClientHookErrorWithoutBlockingFix(workStore.route, error)
+        : error
+    )
+  }
+
+  throw new StaticGenBailoutError()
+}
+
+/**
+ * The default client hook error suggests `instant = false` as a fix. That
+ * doesn't help when the shell is already allowed to be empty, so only suggest
+ * a Suspense boundary.
+ */
+function createClientHookErrorWithoutBlockingFix(
+  route: string,
+  clientHookError: ClientHookDynamicError
+): Error {
+  const error = new Error(
+    getClientHookDynamicErrorMessage(route, clientHookError.expression, false)
+  )
+
+  // Keep the component stack that `addErrorContext` attached to the original.
+  const originalHeader = clientHookError.name + ': ' + clientHookError.message
+  const originalStack = clientHookError.stack
+  if (originalStack?.startsWith(originalHeader)) {
+    error.stack =
+      error.name +
+      ': ' +
+      error.message +
+      originalStack.slice(originalHeader.length)
+  }
+
+  return error
 }
 
 export function throwIfDisallowedDynamicInStaticRoute(
