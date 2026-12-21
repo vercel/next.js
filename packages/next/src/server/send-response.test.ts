@@ -50,6 +50,8 @@ describe('sendResponse', () => {
   it('sets the byte length before compression commits uncompressed headers', async () => {
     const payload = { message: 'こんにちは' }
     server = createCompressedServer(async (req, res) => {
+      res.setHeader('x-quota', 42)
+      res.setHeader('x-tags', ['one', 'two'])
       const response = NextResponse.json(payload, {
         status: 201,
         headers: { 'x-custom': 'value' },
@@ -110,31 +112,39 @@ describe('sendResponse', () => {
     expect(Buffer.concat(res.buffers).toString()).toBe('replacement')
   })
 
-  it('keeps non-ASCII header bytes consistent with the streaming path', async () => {
-    server = http.createServer(async (req, res) => {
-      const init = {
-        statusText: 'Prêt',
-        headers: { 'content-disposition': 'attachment; filename="café.txt"' },
+  it.each(['status text', 'Fetch header', 'Node header', 'Node header array'])(
+    'keeps non-ASCII bytes consistent with streaming for %s',
+    async (source) => {
+      server = http.createServer(async (req, res) => {
+        const disposition = 'attachment; filename="café.txt"'
+        const init: ResponseInit = {}
+        if (source === 'status text') init.statusText = 'Prêt'
+        if (source === 'Fetch header')
+          init.headers = { 'content-disposition': disposition }
+        if (source === 'Node header')
+          res.setHeader('Content-Disposition', disposition)
+        if (source === 'Node header array')
+          res.setHeader('X-Tags', ['one', 'café'])
+        const response =
+          req.url === '/stream'
+            ? new Response('file', init)
+            : new NextResponse('file', init)
+        await sendResponse(
+          new NodeNextRequest(req),
+          new NodeNextResponse(res),
+          response
+        )
+      })
+      const url = await listen(server)
+      const streamed = await fetch(`${url}/stream`)
+      const buffered = await fetch(`${url}/buffered`)
+      expect(buffered.statusText).toEqual(streamed.statusText)
+      for (const name of ['content-disposition', 'x-tags']) {
+        expect(buffered.headers.get(name)).toEqual(streamed.headers.get(name))
       }
-      const response =
-        req.url === '/stream'
-          ? new Response('file', init)
-          : new NextResponse('file', init)
-      await sendResponse(
-        new NodeNextRequest(req),
-        new NodeNextResponse(res),
-        response
-      )
-    })
-    const url = await listen(server)
-    const streamed = await fetch(`${url}/stream`)
-    const buffered = await fetch(`${url}/buffered`)
-    expect(buffered.statusText).toEqual(streamed.statusText)
-    expect(buffered.headers.get('content-disposition')).toEqual(
-      streamed.headers.get('content-disposition')
-    )
-    expect(await buffered.text()).toBe(await streamed.text())
-  })
+      expect(await buffered.text()).toBe(await streamed.text())
+    }
+  )
 
   it.each([
     { method: 'HEAD', status: 200 },

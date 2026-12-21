@@ -1,3 +1,4 @@
+import type { ServerResponse } from 'node:http'
 import type { BaseNextRequest, BaseNextResponse } from './base-http'
 import { isNodeNextResponse } from './base-http/helpers'
 
@@ -31,6 +32,22 @@ const HEADERS_WITH_MULTIPLE_VALUES_ALLOWED = new Set([
 // with binary data. Keep the existing flush behavior for non-ASCII ByteStrings.
 const NON_ASCII = /[\x80-\xff]/
 
+// Inspect the merged headers: middleware, next.config and custom servers can
+// set values on the Node response that never appear in the Fetch headers.
+function hasNonAsciiHeaders(res: ServerResponse): boolean {
+  for (const name of res.getHeaderNames()) {
+    const value = res.getHeader(name)
+    if (typeof value === 'string') {
+      if (NON_ASCII.test(value)) return true
+    } else if (Array.isArray(value)) {
+      for (const item of value) {
+        if (NON_ASCII.test(item)) return true
+      }
+    }
+  }
+  return false
+}
+
 const noop = () => {}
 
 /**
@@ -56,8 +73,6 @@ export async function sendResponse(
     res.statusCode = response.status
     const statusText = response.statusText
     res.statusMessage = statusText
-    let bufferedBody = response[NEXT_RESPONSE_BUFFERED_BODY]
-    if (bufferedBody && NON_ASCII.test(statusText)) bufferedBody = undefined
 
     // Copy over the response headers.
     response.headers?.forEach((value, name) => {
@@ -81,8 +96,6 @@ export async function sendResponse(
       ) {
         return
       }
-
-      if (bufferedBody && NON_ASCII.test(value)) bufferedBody = undefined
 
       // The append handling is special cased for `set-cookie`.
       if (lowerName === 'set-cookie') {
@@ -121,7 +134,10 @@ export async function sendResponse(
       body,
       originalResponse,
       waitUntil,
-      body === bufferedBody
+      body === response[NEXT_RESPONSE_BUFFERED_BODY] &&
+        !waitUntil &&
+        !NON_ASCII.test(statusText) &&
+        !hasNonAsciiHeaders(originalResponse)
     )
   }
 }
