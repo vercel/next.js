@@ -120,6 +120,7 @@ impl AfterResolvePlugin for NextExternalResolvePlugin {
                 ty: ExternalType::CommonJs,
                 traced: ExternalTraced::Traced,
                 target: None,
+                package_folder: None,
             })
             .resolved_cell(),
         )))

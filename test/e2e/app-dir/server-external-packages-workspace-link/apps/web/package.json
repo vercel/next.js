@@ -5,6 +5,8 @@
   "dependencies": {
     "@my-scope/my-scoped-pkg": "workspace:*",
     "my-blocked-pkg": "workspace:*",
+    "my-bundled-pkg": "workspace:*",
+    "my-dist-pkg": "workspace:*",
     "my-dual-pkg": "workspace:*",
     "my-module-pkg": "workspace:*",
     "my-wasm-pkg": "workspace:*"

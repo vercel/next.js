@@ -165,6 +165,7 @@ impl AfterResolvePlugin for ExternalCjsModulesResolvePlugin {
             must_be_external,
             self.import_externals,
             None,
+            None,
         )
         .await
     }
@@ -230,12 +231,12 @@ impl BeforeResolvePlugin for ExternalSymlinkedPackagesResolvePlugin {
 
         // Packages that are not symlinked, or that are symlinked to a path inside of
         // `node_modules` (e.g. by pnpm), are handled by `ExternalCjsModulesResolvePlugin`.
-        if find_symlinked_package_outside_node_modules(lookup_path.clone(), package.clone())
-            .await?
-            .is_none()
-        {
+        let package_folder =
+            find_symlinked_package_outside_node_modules(lookup_path.clone(), package.clone())
+                .await?;
+        let Some(package_folder) = &*package_folder else {
             return Ok(ResolveResultOption::none());
-        }
+        };
 
         // Resolve the request like it would be resolved without this plugin, so import map entries
         // (e.g. aliases to `false` or to another file) are respected. Use the same `import` /
@@ -274,6 +275,7 @@ impl BeforeResolvePlugin for ExternalSymlinkedPackagesResolvePlugin {
             true,
             self.import_externals,
             Some(&resolved_path),
+            Some(package_folder),
         )
         .await
     }
@@ -324,7 +326,8 @@ async fn find_symlinked_package_outside_node_modules(
 
 /// Marks `request` as external if it can be resolved by Node.js from `lookup_path`. Otherwise, it
 /// is bundled, with a warning if `must_be_external` is set. If `expected_path` is set, `request` is
-/// only marked as external when Node.js resolves it to that path.
+/// only marked as external when Node.js resolves it to that path. `package_folder` must be set when
+/// the package is outside of `node_modules`.
 #[allow(clippy::too_many_arguments)]
 async fn externalize(
     lookup_path: FileSystemPath,
@@ -336,6 +339,7 @@ async fn externalize(
     must_be_external: bool,
     import_externals: bool,
     expected_path: Option<&FileSystemPath>,
+    package_folder: Option<&FileSystemPath>,
 ) -> Result<Vc<ResolveResultOption>> {
     let is_esm = import_externals
         && ReferenceTypeCondition::EcmaScriptModules(None).includes(&reference_type);
@@ -516,6 +520,7 @@ async fn externalize(
             ty: external_type,
             traced: ExternalTraced::Traced,
             target: Some(target),
+            package_folder: package_folder.cloned(),
         })
         .cell(),
     ))

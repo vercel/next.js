@@ -27,6 +27,11 @@ function setup(serverExternalPackagesMonorepo: boolean | undefined) {
       `,
     },
     overrideFiles: {
+      // A copy of the package.json in the build output. It's written here since
+      // Jest doesn't allow multiple package.json files with the same name.
+      'packages/my-dist-pkg/build/package.json': JSON.stringify(
+        require('./packages/my-dist-pkg/package.json')
+      ),
       'apps/web/next.config.js': `
         const path = require('path')
 
@@ -38,6 +43,8 @@ function setup(serverExternalPackagesMonorepo: boolean | undefined) {
             'my-blocked-pkg',
             '@my-scope/my-scoped-pkg',
             'my-module-pkg',
+            'my-aliased-pkg',
+            'my-dist-pkg',
           ],
           // Applies \`serverExternalPackages\` to the Pages Router too.
           bundlePagesRouterDependencies: true,
@@ -70,7 +77,7 @@ function setup(serverExternalPackagesMonorepo: boolean | undefined) {
 
 describe('server-external-packages-workspace-link', () => {
   describe('experimental.serverExternalPackagesMonorepo: true', () => {
-    const { next } = setup(true)
+    const { next, isTurbopack } = setup(true)
 
     it('should not bundle a workspace package listed in serverExternalPackages', async () => {
       const res = await next.fetch('/api/x')
@@ -122,6 +129,23 @@ describe('server-external-packages-workspace-link', () => {
       expect(entry).toBe('main')
     })
 
+    it('should use the symlink target as the package root', async () => {
+      const res = await next.fetch('/api/package-root')
+      expect(res.status).toBe(200)
+      const { aliasedFile, distFile } = await res.json()
+      // The dependency name differs from the `name` in the package.json. webpack
+      // bundles it, since it can't be resolved from the app.
+      if (isTurbopack) {
+        expect(aliasedFile).not.toMatch(/^\/ROOT\//)
+        expect(aliasedFile).toMatch(/packages[/\\]my-real-pkg[/\\]index\.js$/)
+      }
+      // A nested package.json has the same `name` as the package.
+      expect(distFile).not.toMatch(/^\/ROOT\//)
+      expect(distFile).toMatch(
+        /packages[/\\]my-dist-pkg[/\\]build[/\\]main\.js$/
+      )
+    })
+
     it('should not bundle a workspace package in the Pages Router with bundlePagesRouterDependencies', async () => {
       const res = await next.fetch('/api/pages-scoped')
       expect(res.status).toBe(200)
@@ -156,6 +180,18 @@ describe('server-external-packages-workspace-link', () => {
             'packages/my-scoped-pkg/sub.js',
             'packages/my-module-pkg/package.json',
             'packages/my-module-pkg/main.js',
+          ])
+        )
+        expect(await readTracedFiles('app/api/package-root/route')).toEqual(
+          expect.arrayContaining([
+            ...(isTurbopack
+              ? [
+                  'packages/my-real-pkg/package.json',
+                  'packages/my-real-pkg/index.js',
+                ]
+              : []),
+            'packages/my-dist-pkg/package.json',
+            'packages/my-dist-pkg/build/main.js',
           ])
         )
         expect(await readTracedFiles('pages/api/pages-scoped')).toEqual(
