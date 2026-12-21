@@ -9,7 +9,7 @@ use turbo_tasks_fs::{File, FileContent, FileSystemPath};
 use turbopack_core::{
     asset::{Asset, AssetContent},
     output::{OutputAsset, OutputAssets, OutputAssetsReference},
-    reference::all_assets_from_entries,
+    reference::all_assets_from_each_entry,
 };
 
 use crate::paths::get_font_paths_from_root;
@@ -60,7 +60,10 @@ impl Asset for FontManifest {
             mode,
             ..
         } = self;
-        let all_client_output_assets = all_assets_from_entries(**client_assets).await?;
+        // Every route has its own manifest, but routes share most of their client chunks. Reuse
+        // each chunk's expansion instead of walking the whole shared client graph per route.
+        let all_client_output_assets =
+            all_assets_from_each_entry(client_assets.await?.iter().copied()).await?;
 
         // `_next` gets added again later, so we "strip" it here via
         // `get_font_paths_from_root`.
