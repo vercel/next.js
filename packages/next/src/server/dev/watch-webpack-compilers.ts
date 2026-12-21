@@ -6,7 +6,9 @@ import {
 import { COMPILER_NAMES } from '../../shared/lib/constants'
 import type { CompilerNameValues } from '../../shared/lib/constants'
 import formatWebpackMessages from '../../shared/lib/format-webpack-messages'
-import { DevCompileTrace } from './compile-trace'
+import { teardownTraceSubscriber } from '../../build/swc'
+import { formatCompileTrigger } from '../../shared/lib/format-compile-trigger'
+import { flushAllTraces, trace, type Span } from '../../trace'
 
 const compilerNames = [
   COMPILER_NAMES.client,
@@ -28,7 +30,7 @@ export function watchCompilers(
   server: webpack.Compiler,
   edgeServer: webpack.Compiler
 ) {
-  const compileTrace = new DevCompileTrace()
+  let compileSpan: Span | undefined
   const compilers = {
     [COMPILER_NAMES.client]: client,
     [COMPILER_NAMES.server]: server,
@@ -45,7 +47,12 @@ export function watchCompilers(
   let url: string | undefined
 
   function publishLoading() {
-    if (trigger) compileTrace.start(trigger)
+    // Keep the first route trigger for the lifetime of this batch.
+    if (!compileSpan && trigger && trigger !== 'initial') {
+      compileSpan = trace('compile-path', undefined, {
+        trigger: formatCompileTrigger(trigger),
+      })
+    }
     consoleStore.setState(
       {
         bootstrap: false,
@@ -56,6 +63,12 @@ export function watchCompilers(
       } as OutputState,
       true
     )
+  }
+
+  function stopCompileSpan() {
+    const span = compileSpan
+    compileSpan = undefined
+    span?.stop()
   }
 
   publishLoading()
@@ -71,7 +84,9 @@ export function watchCompilers(
     compiler.hooks.failed.tap(`NextJsFailed-${key}`, () => {
       if (closed) return
       trigger = url = undefined
-      compileTrace.finish()
+      stopCompileSpan()
+      flushAllTraces()
+      teardownTraceSubscriber()
     })
     compiler.hooks.done.tap(`NextJsDone-${key}`, (stats: webpack.Stats) => {
       if (closed) return
@@ -107,7 +122,11 @@ export function watchCompilers(
         }
         if (result.warnings) allWarnings.push(...result.warnings)
       }
-      if (building.size) compileTrace.finish()
+      if (building.size) {
+        stopCompileSpan()
+        flushAllTraces()
+        teardownTraceSubscriber()
+      }
       building.clear()
       if (stats.compilation.modules.size > 0) trigger = url = undefined
 
@@ -138,7 +157,9 @@ export function watchCompilers(
     },
     close() {
       closed = true
-      compileTrace.finish()
+      stopCompileSpan()
+      flushAllTraces()
+      teardownTraceSubscriber()
     },
   }
 }
