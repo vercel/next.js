@@ -87,15 +87,14 @@ export function buildSwitchyardRouteTable(
   const reason = ineligibleReason(input)
   if (reason) return { contract: { version: VERSION }, reason }
 
-  // Headers added when a rule matches (a deploymentId adds two). One that
-  // only applies under /_next/ never meets a direct request; one that
+  // Headers added when a rule matches (a deploymentId adds two). Their
+  // sources carry no basePath, and Node matches them against the full path.
+  // One that only applies under /_next/ never meets a direct request (an app
+  // whose basePath starts with _next gets no direct routes); one that
   // depends on a request header sends requests with that header to Node.
   const nodeRequestHeaders = new Set<string>()
   for (const rule of input.onMatchHeaders) {
-    const source = rule.source.startsWith(input.basePath + '/')
-      ? rule.source.slice(input.basePath.length)
-      : rule.source
-    if (source.startsWith('/_next/')) continue
+    if (rule.source.startsWith('/_next/')) continue
     const header = rule.has?.find((condition) => condition.type === 'header')
     if (!header?.key) {
       return { contract: { version: VERSION }, reason: 'headers' }
@@ -175,28 +174,30 @@ function ineligibleReason(
   if (input.redirects.some((redirect) => !redirect.internal)) {
     return 'redirects'
   }
-  // Next.js's config accepts a basePath such as "/a//b" or "/a/./b", but Node
-  // redirects or rewrites every path under it, so such an app gets no direct
-  // routes. Each segment must be one that Switchyard accepts in a request
-  // path: not empty, "." or "..", and only letters, digits, "-", ".", "_"
-  // and "~".
-  if (
-    input.basePath &&
-    input.basePath
-      .slice(1)
-      .split('/')
-      .some(
+  // Next.js's config accepts any basePath that starts with "/" and doesn't
+  // end with one. Direct routes are kept to a conservative set of them:
+  // segments that are not empty, "." or "..", with only letters, digits,
+  // "-", ".", "_" and "~", and a first segment other than _next. Node
+  // redirects every path under "/a//b"; under "/_next/data/shop" (in any
+  // letter case) it adds a deploymentId's header through a rule that the
+  // table above leaves out.
+  if (input.basePath) {
+    const segments = input.basePath.slice(1).split('/')
+    if (
+      segments[0].toLowerCase() === '_next' ||
+      segments.some(
         (segment) =>
           segment === '.' || segment === '..' || !PLAIN_SEGMENT.test(segment)
       )
-  ) {
-    return `unsupported basePath ${input.basePath}`
+    ) {
+      return `unsupported basePath ${input.basePath}`
+    }
   }
   return undefined
 }
 
-// A path segment whose raw, decoded, and re-encoded forms are the same text;
-// the same set as `plain` in Switchyard's routing/decide.go.
+// Unreserved characters only, the set `plain` in Switchyard's
+// routing/decide.go accepts in a request path.
 const PLAIN_SEGMENT = /^[A-Za-z0-9\-._~]+$/
 
 /**

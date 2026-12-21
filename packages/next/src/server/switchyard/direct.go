@@ -90,6 +90,7 @@ func (s *directState) choose(r *http.Request) *goUpstream {
 		Host:          r.Host,
 		Header:        r.Header,
 		ContentLength: r.ContentLength,
+		Trailer:       r.Trailer,
 	})
 	// A route's worker is missing until Node has started it: the first
 	// request to a route goes through Node, which starts it and then
@@ -195,8 +196,6 @@ type directAttempt struct {
 	http.ResponseWriter
 	state *directState
 	up    *goUpstream
-	// The request as the client sent it, for handing it to Node.
-	request *http.Request
 	// The worker's response headers that Go's proxy removes and Node passes
 	// on (keepWorkerHopHeaders).
 	hopHeaders http.Header
@@ -207,9 +206,9 @@ type directAttempt struct {
 	// Whether any of the body has been written, so Flush has something
 	// to send.
 	wrote bool
-	// Whether the request went to Node after all (the worker couldn't be
-	// reached).
-	handedToNode bool
+	// The worker couldn't be reached and never got the request, so Node
+	// answers it instead (see ErrorHandler).
+	toNode bool
 	// The client's response headers before the proxy ran (the compressor's
 	// Vary, the Content-Type marker), and whether a 1xx response has since
 	// cleared them.
@@ -218,23 +217,22 @@ type directAttempt struct {
 }
 
 func (f *switchyard) serveDirect(w http.ResponseWriter, r *http.Request, s *directState, up *goUpstream) {
-	if !s.compress {
-		f.serveAttempt(w, r, s, up, w)
+	if f.proxyDirect(w, r, s, up) {
 		return
 	}
-	// The compressor sits between the attempt and the client, so the
-	// attempt's choices (which headers and when) apply before it.
-	client := w
-	compressDirect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.serveAttempt(w, r, s, up, client)
-	}))(w, r)
+	// Node answers on the server's own writer, after the compressor has
+	// returned: Node compresses its own responses, and finishRequestBody on
+	// Node's path needs that writer. The compressor wrote nothing, but it
+	// added its Vary to the headers.
+	w.Header().Del("Vary")
+	f.node.ServeHTTP(w, r)
 }
 
-// serveAttempt sends r to the worker up. client is Go's server's own
-// ResponseWriter for the request, under any compressor (finishRequestBody
-// needs it).
-func (f *switchyard) serveAttempt(w http.ResponseWriter, r *http.Request, s *directState, up *goUpstream, client http.ResponseWriter) {
-	attempt := &directAttempt{ResponseWriter: w, state: s, up: up, request: r}
+// proxyDirect sends r to the worker up and reports whether the client has
+// its answer; false means the request goes to Node. w is Go's server's own
+// ResponseWriter for the request.
+func (f *switchyard) proxyDirect(w http.ResponseWriter, r *http.Request, s *directState, up *goUpstream) bool {
+	attempt := &directAttempt{ResponseWriter: w, state: s, up: up}
 	ctx := context.WithValue(r.Context(), directAttemptKey{}, attempt)
 	// Go's Transport can send a request again on a new connection, so a
 	// failed dial doesn't mean no worker got it. The trace records whether
@@ -254,31 +252,44 @@ func (f *switchyard) serveAttempt(w http.ResponseWriter, r *http.Request, s *dir
 	})
 	// Node never guesses a Content-Type (see newProxy).
 	w.Header()["Content-Type"] = nil
-	attempt.before = w.Header().Clone()
 	// Node parity, as in newProxy: Node's proxy to the worker lets the
 	// worker answer while the client is still uploading; Go's server doesn't
 	// unless asked.
 	_ = http.NewResponseController(w).EnableFullDuplex()
 	out, body := withRequestBody(r, ctx)
 	if body != nil {
-		// As in newProxy: stop reading the body on a panic, and decide what
-		// happens to the rest of it once the response is done. A request
-		// handed to Node gets its own body wrapper there, which does this.
+		// As in newProxy: stop reading the body on a panic.
 		defer func() {
 			if p := recover(); p != nil {
-				if !attempt.handedToNode {
-					stopReadingBody(body, out)
-				}
+				stopReadingBody(body, out)
 				panic(p)
 			}
 		}()
-		f.direct.ServeHTTP(attempt, out)
-		if !attempt.handedToNode {
-			finishRequestBody(body, client, out)
-		}
-		return
 	}
-	f.direct.ServeHTTP(attempt, out)
+	if s.compress {
+		// The compressor sits between the attempt and the client, so the
+		// attempt's choices (which headers and when) apply before it. It
+		// holds the status until the body's first write or its own return,
+		// so whatever writes to w itself comes after it returns.
+		compressDirect(http.HandlerFunc(func(cw http.ResponseWriter, _ *http.Request) {
+			attempt.ResponseWriter = cw
+			attempt.before = cw.Header().Clone()
+			f.direct.ServeHTTP(attempt, out)
+		}))(w, out)
+	} else {
+		attempt.before = w.Header().Clone()
+		f.direct.ServeHTTP(attempt, out)
+	}
+	if attempt.toNode {
+		return false
+	}
+	// Decide what happens to the rest of the body once the response is
+	// done. A request handed to Node gets its own body wrapper there, which
+	// does this.
+	if body != nil {
+		finishRequestBody(body, w, out)
+	}
+	return true
 }
 
 func attemptOf(ctx context.Context) *directAttempt {
@@ -377,7 +388,12 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 				res.Header["Trailer"] = []string{strings.Join(slices.Sorted(maps.Keys(res.Trailer)), ", ")}
 				res.Trailer = nil
 			}
-			noteUpstreamCloses(res)
+			// Node parity: unlike Switchyard's proxy to Node, this doesn't
+			// record a worker's "Connection: close" (noteUpstreamCloses).
+			// Go's server sends one when a handler leaves a long upload
+			// unread; Node's worker proxy drops it (native-route-proxy.ts),
+			// reads the rest of the upload, and keeps the client's
+			// connection, as finishRequestBody then does.
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -426,11 +442,7 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 			// That needs the operating system to hand out the same port
 			// before Node's "gone" arrives, a window of milliseconds.
 			if isDialError(err) && !attempt.sent.Load() {
-				if attempt.state.compress {
-					keepNodesCompression(attempt.Header())
-				}
-				attempt.handedToNode = true
-				f.node.ServeHTTP(attempt.ResponseWriter, attempt.request)
+				attempt.toNode = true
 				return
 			}
 			closeIfBodyRemains(attempt.Header(), r)
