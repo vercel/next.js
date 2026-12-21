@@ -64,6 +64,7 @@ import {
 } from '../lib/render-server'
 import { denormalizePagePath } from '../../shared/lib/page-path/denormalize-page-path'
 import { trace } from '../../trace'
+import { DevCompileTrace } from './compile-trace'
 import {
   AssetMapper,
   type ChangeSubscriptions,
@@ -554,7 +555,13 @@ export async function createHotReloaderTurbopack(
     require('../lib/install-code-frame') as typeof import('../lib/install-code-frame')
   installCodeFrameSupport()
 
+  const compileTrace = new DevCompileTrace()
+  const building = new Set<object>()
+  let compileTrackingClosed = false
   opts.onDevServerCleanup?.(async () => {
+    compileTrackingClosed = true
+    building.clear()
+    compileTrace.finish()
     setBundlerFindSourceMapImplementation(() => undefined)
     setBundlerFindSourceMapURLImplementation(() => null)
     if (process.env.__NEXT_DEV_WAIT_FOR_TURBOPACK_SHUTDOWN === '1') {
@@ -891,13 +898,15 @@ export async function createHotReloaderTurbopack(
     return true
   }
 
-  const buildingIds = new Set()
-
   const startBuilding: StartBuilding = (id, requestUrl, forceRebuild) => {
-    if (!forceRebuild && readyIds.has(id)) {
+    if (compileTrackingClosed || (!forceRebuild && readyIds.has(id))) {
       return () => {}
     }
-    if (buildingIds.size === 0) {
+    const isFirst = building.size === 0
+    const build = {}
+    building.add(build)
+    if (isFirst) {
+      compileTrace.start(id)
       consoleStore.setState(
         {
           loading: true,
@@ -907,14 +916,11 @@ export async function createHotReloaderTurbopack(
         true
       )
     }
-    buildingIds.add(id)
-    return function finishBuilding() {
-      if (buildingIds.size === 0) {
-        return
-      }
-      readyIds.add(id)
-      buildingIds.delete(id)
-      if (buildingIds.size === 0) {
+    return function finishBuilding(success = true) {
+      if (!building.delete(build)) return
+      if (success) readyIds.add(id)
+      if (building.size === 0) {
+        compileTrace.finish()
         hmrEventHappened = false
         consoleStore.setState(
           {
@@ -2438,7 +2444,7 @@ export async function createHotReloaderTurbopack(
           const pathname = definition?.pathname ?? inputPage
 
           if (page === '/_error') {
-            let finishBuilding = startBuilding(pathname, requestUrl, false)
+            const finishBuilding = startBuilding(pathname, requestUrl, false)
             try {
               await handlePagesErrorRoute({
                 currentEntryIssues,
@@ -2457,8 +2463,9 @@ export async function createHotReloaderTurbopack(
                   },
                 },
               })
-            } finally {
               finishBuilding()
+            } finally {
+              finishBuilding(false)
             }
             return
           }
@@ -2550,8 +2557,9 @@ export async function createHotReloaderTurbopack(
             if (shouldPullServerHmr && serverHmrEntryPaths.length > 0) {
               await serverHmr?.apply(serverHmrEntryPaths)
             }
-          } finally {
             finishBuilding()
+          } finally {
+            finishBuilding(false)
             // Remove non-deferred entry from building set
             if (hasDeferredEntriesConfig) {
               nonDeferredBuildingEntries.delete(routeDef.page)

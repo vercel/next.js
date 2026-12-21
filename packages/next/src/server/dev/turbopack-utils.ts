@@ -121,7 +121,7 @@ export type StartBuilding = (
   id: string,
   requestUrl: string | undefined,
   forceRebuild: boolean
-) => () => void
+) => (success?: boolean) => void
 
 export type ReadyIds = Set<string>
 
@@ -759,10 +759,20 @@ export async function handleEntrypoints({
       )
       const key = getEntryKey('root', 'server', name)
 
-      const writtenEndpoint = await instrumentation[prop].writeToDisk()
-      dev.hooks.handleWrittenEndpoint(key, writtenEndpoint, false)
-      processIssues(currentEntryIssues, key, writtenEndpoint, false, logErrors)
-      finishBuilding()
+      try {
+        const writtenEndpoint = await instrumentation[prop].writeToDisk()
+        dev.hooks.handleWrittenEndpoint(key, writtenEndpoint, false)
+        processIssues(
+          currentEntryIssues,
+          key,
+          writtenEndpoint,
+          false,
+          logErrors
+        )
+        finishBuilding()
+      } finally {
+        finishBuilding(false)
+      }
     }
     await processInstrumentation('instrumentation.nodeJs', 'nodeJs')
     await processInstrumentation('instrumentation.edge', 'edge')
@@ -803,35 +813,49 @@ export async function handleEntrypoints({
         undefined,
         true
       )
-      const writtenEndpoint = await endpoint.writeToDisk()
-      dev.hooks.handleWrittenEndpoint(key, writtenEndpoint, false)
-      processIssues(currentEntryIssues, key, writtenEndpoint, false, logErrors)
-      if (logErrors && writtenEndpoint.value.type === 'native') {
-        // A Go proxy that failed to build has no fallback, so report its
-        // errors in the terminal as well as in the overlay.
-        for (const issue of writtenEndpoint.issues) {
-          if (issue.severity === 'error' || issue.severity === 'fatal') {
-            Log.error(formatIssue(issue))
+      try {
+        const writtenEndpoint = await endpoint.writeToDisk()
+        dev.hooks.handleWrittenEndpoint(key, writtenEndpoint, false)
+        processIssues(
+          currentEntryIssues,
+          key,
+          writtenEndpoint,
+          false,
+          logErrors
+        )
+        if (logErrors && writtenEndpoint.value.type === 'native') {
+          // A Go proxy that failed to build has no fallback, so report its
+          // errors in the terminal as well as in the overlay.
+          for (const issue of writtenEndpoint.issues) {
+            if (issue.severity === 'error' || issue.severity === 'fatal') {
+              Log.error(formatIssue(issue))
+            }
           }
         }
-      }
-      // A failed native compile publishes no descriptor. Still update routing
-      // so stale restrictive matchers cannot let requests bypass the proxy.
-      if (writtenEndpoint.value.type === 'native') {
-        await dev.hooks.loadNativeMiddleware(writtenEndpoint.value.entryPath)
-      }
-      await manifestLoader.loadMiddlewareManifest('middleware', 'middleware')
-      const middlewareConfig =
-        manifestLoader.getMiddlewareManifest(key)?.middleware['/']
-
-      if (dev && middlewareConfig && writtenEndpoint.value.type !== 'native') {
-        dev.serverFields.middleware = {
-          page: '/',
-          runtime: 'edge',
-          matchers: middlewareConfig.matchers,
+        // A failed native compile publishes no descriptor. Still update routing
+        // so stale restrictive matchers cannot let requests bypass the proxy.
+        if (writtenEndpoint.value.type === 'native') {
+          await dev.hooks.loadNativeMiddleware(writtenEndpoint.value.entryPath)
         }
+        await manifestLoader.loadMiddlewareManifest('middleware', 'middleware')
+        const middlewareConfig =
+          manifestLoader.getMiddlewareManifest(key)?.middleware['/']
+
+        if (
+          dev &&
+          middlewareConfig &&
+          writtenEndpoint.value.type !== 'native'
+        ) {
+          dev.serverFields.middleware = {
+            page: '/',
+            runtime: 'edge',
+            matchers: middlewareConfig.matchers,
+          }
+        }
+        finishBuilding()
+      } finally {
+        finishBuilding(false)
       }
-      finishBuilding()
     }
     await processMiddleware()
 
@@ -846,22 +870,25 @@ export async function handleEntrypoints({
             undefined,
             true
           )
-          await processMiddleware()
-          await dev.hooks.propagateServerField(
-            'actualMiddlewareFile',
-            dev.serverFields.actualMiddlewareFile
-          )
-          await dev.hooks.propagateServerField(
-            'middleware',
-            dev.serverFields.middleware
-          )
-          manifestLoader.writeManifests({
-            devRewrites,
-            productionRewrites: undefined,
-            entrypoints: currentEntrypoints,
-          })
-
-          finishBuilding?.()
+          try {
+            await processMiddleware()
+            await dev.hooks.propagateServerField(
+              'actualMiddlewareFile',
+              dev.serverFields.actualMiddlewareFile
+            )
+            await dev.hooks.propagateServerField(
+              'middleware',
+              dev.serverFields.middleware
+            )
+            manifestLoader.writeManifests({
+              devRewrites,
+              productionRewrites: undefined,
+              entrypoints: currentEntrypoints,
+            })
+            finishBuilding()
+          } finally {
+            finishBuilding(false)
+          }
           return {
             type: HMR_MESSAGE_SENT_TO_BROWSER.MIDDLEWARE_CHANGES,
           }
