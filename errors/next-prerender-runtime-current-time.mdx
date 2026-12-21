@@ -212,6 +212,8 @@ It may be that you want to make some rendering determination using the current t
 
 Next.js enforces that it can always produce at least a partially static initial HTML page so you will also need to ensure that there is a Suspense boundary somewhere above this component that informs Next.js about the intended fallback UI to use while prerendering this page.
 
+> **Good to know**: With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), prefer [`io()`](/docs/app/api-reference/functions/io) for excluding content from the static shell—it also works inside `"use cache"`, where it resolves immediately. Both `io()` and `connection()` defer the `<Suspense>` subtree to request time, excluding it from prerendered shells and prefetches.
+
 Before:
 
 ```jsx filename="app/page.js"
@@ -273,3 +275,4 @@ async function DynamicBanner() {
 - [`Suspense` React API](https://react.dev/reference/react/Suspense)
 - [`useLayoutEffect` React Hook](https://react.dev/reference/react/useLayoutEffect)
 - [`useEffect` React Hook](https://react.dev/reference/react/useEffect)
+- [`io` function](/docs/app/api-reference/functions/io)
