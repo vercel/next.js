@@ -615,8 +615,8 @@ describe('adapter-on-miss', () => {
 
     it('caches the result of an unclassified Route Handler miss', async () => {
       const response = await next.fetch('/route/unbuilt')
-      // The first request must execute the handler at runtime for this slug;
-      // the next must reuse its generated JSON from the cache.
+      // The miss must execute the handler at runtime for this slug; later cache
+      // hits must reuse its generated JSON.
       expect(response.status).toBe(200)
       expect(getCacheStatus(response)).toBe('MISS')
       const result = await response.json()
@@ -625,10 +625,14 @@ describe('adapter-on-miss', () => {
         phase: 'runtime',
         slug: 'unbuilt',
       })
-      const repeat = await next.fetch('/route/unbuilt')
-      expect(repeat.status).toBe(200)
-      expect(getCacheStatus(repeat)).toBe('HIT')
-      expect(await repeat.json()).toEqual(result)
+      // The proxy can serve another MISS before the generated response becomes
+      // visible in the cache.
+      await retry(async () => {
+        const repeat = await next.fetch('/route/unbuilt')
+        expect(repeat.status).toBe(200)
+        expect(await repeat.json()).toEqual(result)
+        expect(getCacheStatus(repeat)).toBe('HIT')
+      })
     })
 
     it('caches unclassified Pages data for an unbuilt parameter and handles notFound', async () => {
