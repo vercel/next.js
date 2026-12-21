@@ -150,9 +150,7 @@ const nodePathList = (process.env.NODE_PATH || '')
 
 const baseWatchOptions: webpack.Configuration['watchOptions'] = Object.freeze({
   aggregateTimeout: 5,
-  ignored:
-    // Matches **/node_modules/**, **/.git/** and **/.next/**
-    /^((?:[^/]*(?:\/|$))*)(\.(git|next)|node_modules)(\/((?:[^/]*(?:\/|$))*)(?:$|\/))?/,
+  ignored: /(?:^|[\\/])(?:\.git|\.next|node_modules)(?:[\\/]|$)/,
 })
 
 function isModuleCSS(module: { type: string }) {
