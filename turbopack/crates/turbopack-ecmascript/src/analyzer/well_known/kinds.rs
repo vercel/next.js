@@ -254,6 +254,9 @@ pub enum WellKnownFunctionKind<'a> {
     TurbopackEmit,
     /// `__turbopack_collect__` — Collect emitted data from the bundler.
     TurbopackCollect,
+    /// `__turbopack_composes__(name)` — The class names of the CSS module export `name`, including
+    /// its transitive `composes`. Only used in the generated code of CSS modules.
+    TurbopackComposes,
 }
 
 impl WellKnownFunctionKind<'_> {
@@ -465,6 +468,10 @@ impl WellKnownFunctionKind<'_> {
             Self::TurbopackCollect => (
                 "__turbopack_collect__".to_string(),
                 "The __turbopack_collect__ function for collecting emitted data from the bundler"
+            ),
+            Self::TurbopackComposes => (
+                "__turbopack_composes__".to_string(),
+                "The __turbopack_composes__ function for the class names of a CSS module export"
             )
         }
     }

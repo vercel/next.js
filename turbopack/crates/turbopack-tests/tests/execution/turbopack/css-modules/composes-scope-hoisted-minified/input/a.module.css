@@ -1,0 +1,13 @@
+.base {
+  color: red;
+}
+
+.usedClassName {
+  composes: base;
+  composes: other from './b.module.css';
+  color: blue;
+}
+
+.unusedClassName {
+  color: gray;
+}

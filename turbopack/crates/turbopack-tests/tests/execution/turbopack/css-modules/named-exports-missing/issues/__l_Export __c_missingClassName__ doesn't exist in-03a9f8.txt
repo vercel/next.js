@@ -1,0 +1,20 @@
+error - [bindings] /turbopack/crates/turbopack-tests/tests/execution/turbopack/css-modules/named-exports-missing/input/index.js:1:1  Export missingClassName doesn't exist in target module
+  
+         + v-------------------------------------------------------------v
+       1 + import { existing, missingClassName } from './style.module.css'
+         + ^-------------------------------------------------------------^
+       2 | 
+       3 | it('reports importing a class that does not exist and leaves it undefined', () => {
+       4 |   expect(existing).toMatch(/_existing$/)
+       5 |   expect(missingClassName).toBeUndefined()
+  
+  The export missingClassName was not found in module [project]/turbopack/crates/turbopack-tests/tests/execution/turbopack/css-modules/named-exports-missing/input/style.module.css { __turbopack_css_module_classes__ => "[project]/turbopack/crates/turbopack-tests/tests/execution/turbopack/css-modules/named-exports-missing/input/style.module.css [test] (css module)" } [test] (css module facade, ecmascript).
+  
+  Did you mean to import default?
+  
+  All exports of the module are statically known (It doesn't have dynamic exports). So it's known statically that the requested export doesn't exist.
+  
+  
+  | These are the exports of the module:
+  | default, existing
+  |

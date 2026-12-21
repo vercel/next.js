@@ -505,8 +505,27 @@ pub trait EcmascriptAnalyzableExt {
     fn module_content(
         self: Vc<Self>,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
+        module_graph: Vc<ModuleGraph>,
         async_module_info: Option<Vc<AsyncModuleInfo>>,
     ) -> Vc<EcmascriptModuleContent>;
+}
+
+/// Adds the chunk item's `module_graph` to `options`, but only when one of the module's code
+/// generations reads it (see [`CodeGens::needs_module_graph`]). Otherwise this returns `options`
+/// itself, so the code generation of all other modules ([`EcmascriptModuleContent::new`], which
+/// is keyed on the options) stays shared between module graphs.
+#[turbo_tasks::function]
+pub async fn module_content_options_with_graph(
+    options: ResolvedVc<EcmascriptModuleContentOptions>,
+    module_graph: ResolvedVc<ModuleGraph>,
+) -> Result<Vc<EcmascriptModuleContentOptions>> {
+    let current = options.await?;
+    if !current.code_generation.await?.needs_module_graph() {
+        return Ok(*options);
+    }
+    let mut with_graph = (*current).clone();
+    with_graph.module_graph = Some(module_graph);
+    Ok(with_graph.cell())
 }
 
 impl<T> EcmascriptAnalyzableExt for T
@@ -516,11 +535,12 @@ where
     fn module_content(
         self: Vc<Self>,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
+        module_graph: Vc<ModuleGraph>,
         async_module_info: Option<Vc<AsyncModuleInfo>>,
     ) -> Vc<EcmascriptModuleContent> {
         let analyzable = Vc::upcast_non_strict::<Box<dyn EcmascriptAnalyzable>>(self);
         let own_options = analyzable.module_content_options(chunking_context, async_module_info);
-        EcmascriptModuleContent::new(own_options)
+        EcmascriptModuleContent::new(module_content_options_with_graph(own_options, module_graph))
     }
 }
 
@@ -701,6 +721,7 @@ impl EcmascriptAnalyzable for EcmascriptModuleAsset {
             // Derived from this module's own `ImportMap` during code generation.
             export_registration_mode: None,
             async_module_info,
+            module_graph: None,
         }
         .cell())
     }
@@ -996,7 +1017,7 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleAsset {
     async fn chunk_item_content(
         self: Vc<Self>,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
-        _module_graph: Vc<ModuleGraph>,
+        module_graph: Vc<ModuleGraph>,
         async_module_info: Option<Vc<AsyncModuleInfo>>,
         _estimated: bool,
     ) -> Result<Vc<EcmascriptChunkItemContent>> {
@@ -1006,7 +1027,7 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleAsset {
         );
         async {
             let async_module_options = self.get_async_module().module_options(async_module_info);
-            let content = self.module_content(chunking_context, async_module_info);
+            let content = self.module_content(chunking_context, module_graph, async_module_info);
             EcmascriptChunkItemContent::new(content, chunking_context, async_module_options)
                 .to_resolved()
                 .await
@@ -1103,6 +1124,10 @@ pub struct EcmascriptModuleContentOptions {
     /// there is no `ImportMap` to classify them from.
     export_registration_mode: Option<ExportRegistrationMode>,
     async_module_info: Option<ResolvedVc<AsyncModuleInfo>>,
+    /// The module graph of the chunk item. Only set when one of the module's code generations
+    /// reads it (see [`module_content_options_with_graph`]), so the code generation of every other
+    /// module stays shared between module graphs.
+    module_graph: Option<ResolvedVc<ModuleGraph>>,
 }
 
 /// Generate the code of a processed virtual module under the identity of the module in the
@@ -1113,6 +1138,7 @@ pub async fn chunk_item_content_with_code_from(
     module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
     code_source: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
     chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
+    module_graph: ResolvedVc<ModuleGraph>,
     async_module_info: Option<Vc<AsyncModuleInfo>>,
 ) -> Result<Vc<EcmascriptChunkItemContent>> {
     let Some(analyzable) = ResolvedVc::try_sidecast::<Box<dyn EcmascriptAnalyzable>>(code_source)
@@ -1124,7 +1150,10 @@ pub async fn chunk_item_content_with_code_from(
         .await?;
     let mut options = (*source_options).clone();
     options.module = module;
-    let content = EcmascriptModuleContent::new(options.cell());
+    let content = EcmascriptModuleContent::new(module_content_options_with_graph(
+        options.cell(),
+        *module_graph,
+    ));
     let async_module_options = code_source
         .get_async_module()
         .module_options(async_module_info);
@@ -1154,6 +1183,7 @@ impl EcmascriptModuleContentOptions {
             exports,
             export_registration_mode,
             async_module_info,
+            module_graph,
             ..
         } = self;
 
@@ -1238,6 +1268,7 @@ impl EcmascriptModuleContentOptions {
                     c.code_generation(
                         &code_generation.ast_paths,
                         **chunking_context,
+                        module_graph.map(|graph| *graph),
                         scope_hoisting_context,
                         *module,
                         *exports,

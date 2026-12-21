@@ -14,7 +14,7 @@ describe('Valid CSS Module Usage from within node_modules', () => {
     const cssPreload = $('#nm-div')
     if (isTurbopack) {
       expect(cssPreload.text()).toMatchInlineSnapshot(
-        `"{"message":"Why hello there","default":{"message":"Why hello there"}} {"redText":"PIKFPa_redText","default":{"redText":"PIKFPa_redText"}}"`
+        `"{"message":"Why hello there","default":{"message":"Why hello there"}} {"default":{"redText":"PIKFPa_redText"},"redText":"PIKFPa_redText"}"`
       )
     } else {
       expect(cssPreload.text()).toMatchInlineSnapshot(

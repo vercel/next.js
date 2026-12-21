@@ -115,7 +115,7 @@ impl EcmascriptChunkPlaceable for MergedEcmascriptModule {
     async fn chunk_item_content(
         self: Vc<Self>,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
-        _module_graph: Vc<ModuleGraph>,
+        module_graph: Vc<ModuleGraph>,
         async_module_info: Option<Vc<AsyncModuleInfo>>,
         _estimated: bool,
     ) -> Result<Vc<EcmascriptChunkItemContent>> {
@@ -124,7 +124,12 @@ impl EcmascriptChunkPlaceable for MergedEcmascriptModule {
         let entry_points = &module.entry_points;
         let options = modules
             .iter()
-            .map(|(m, _)| m.module_content_options(chunking_context, async_module_info))
+            .map(|(m, _)| {
+                crate::module_content_options_with_graph(
+                    m.module_content_options(chunking_context, async_module_info),
+                    module_graph,
+                )
+            })
             .collect::<Vec<_>>();
 
         let content = EcmascriptModuleContent::new_merged(

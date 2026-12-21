@@ -155,6 +155,7 @@ impl EcmascriptAnalyzable for EcmascriptModuleLocalsModule {
             exports,
             export_registration_mode: None,
             async_module_info,
+            module_graph: None,
         }
         .cell())
     }
@@ -202,14 +203,14 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleLocalsModule {
     async fn chunk_item_content(
         self: Vc<Self>,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
-        _module_graph: Vc<ModuleGraph>,
+        module_graph: Vc<ModuleGraph>,
         async_module_info: Option<Vc<AsyncModuleInfo>>,
         _estimated: bool,
     ) -> Result<Vc<EcmascriptChunkItemContent>> {
         let analyze = self.await?.module.analyze().await?;
         let async_module_options = analyze.async_module.module_options(async_module_info);
 
-        let content = self.module_content(chunking_context, async_module_info);
+        let content = self.module_content(chunking_context, module_graph, async_module_info);
 
         Ok(EcmascriptChunkItemContent::new(
             content,

@@ -136,7 +136,11 @@ pub enum ModuleType {
     Raw,
     NodeAddon,
     CssModule {
+        /// The source maps of the module's generated JavaScript.
         source_map_generation_options: SourceMapGenerationOptions,
+        /// Whether the keys of the exports of the module's generated JavaScript may be shortened,
+        /// like [`EcmascriptOptions::mangle_export_names`].
+        mangle_export_names: bool,
     },
     Css {
         ty: CssModuleType,
@@ -320,6 +324,7 @@ impl ConfiguredModuleType {
             ConfiguredModuleType::CssModule => {
                 ModuleRuleEffect::ModuleType(ModuleType::CssModule {
                     source_map_generation_options,
+                    mangle_export_names: options.await?.mangle_export_names,
                 })
             }
             ConfiguredModuleType::Json => {
