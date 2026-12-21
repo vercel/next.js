@@ -1,6 +1,8 @@
 import type { BaseNextRequest, BaseNextResponse } from './base-http'
 import { isNodeNextResponse } from './base-http/helpers'
 
+import { NextNodeServerSpan } from './lib/trace/constants'
+import { getTracer } from './lib/trace/tracer'
 import { streamToNodeResponse } from './pipe-readable'
 import { splitCookiesString } from './web/utils'
 
@@ -112,12 +114,26 @@ export async function sendResponse(
       ) {
         return
       }
+      if (rawBody.length > 0) {
+        getTracer().trace(
+          NextNodeServerSpan.startResponse,
+          { spanName: 'start response' },
+          () => undefined
+        )
+      }
       if (waitUntil) {
         // Write the buffered body before awaiting waitUntil so headers and
         // body commit immediately, and a rejecting waitUntil leaves the
         // response intact for callers to end cleanly.
         if (rawBody.length > 0) {
           originalResponse.write(rawBody)
+          // Flush partial compressed output when compression middleware wraps res.
+          if (
+            'flush' in originalResponse &&
+            typeof originalResponse.flush === 'function'
+          ) {
+            originalResponse.flush()
+          }
         } else {
           originalResponse.flushHeaders()
         }

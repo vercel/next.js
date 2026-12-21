@@ -4,9 +4,13 @@
  */
 import type { AddressInfo } from 'node:net'
 import http from 'node:http'
+import zlib from 'node:zlib'
+import setupCompression from 'next/dist/compiled/compression'
 
 import { NodeNextRequest, NodeNextResponse } from './base-http/node'
 import { createRequestResponseMocks } from './lib/mock-request'
+import { NextNodeServerSpan } from './lib/trace/constants'
+import { getTracer } from './lib/trace/tracer'
 import { sendResponse } from './send-response'
 import { NextResponse } from './web/spec-extension/response'
 
@@ -229,5 +233,95 @@ describe('sendResponse', () => {
     rejectWaitUntil(new Error('revalidation failed'))
     await expect(res.text()).resolves.toBe('committed')
     expect(serverError).toBeInstanceOf(Error)
+  })
+
+  it('flushes compressed buffered body before waitUntil completes', async () => {
+    const compress = setupCompression({ threshold: 0 })
+    let resolveWaitUntil!: () => void
+    const payload = JSON.stringify({ hello: 'compressed world' })
+
+    server = http.createServer(async (req, res) => {
+      // @ts-expect-error not express req/res
+      compress(req, res, () => {})
+      const waitUntil = new Promise<void>((resolve) => {
+        resolveWaitUntil = resolve
+      })
+      await sendResponse(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        new NextResponse(payload, {
+          headers: { 'content-type': 'application/json' },
+        }),
+        waitUntil
+      )
+    })
+
+    const url = await listen(server)
+    const receivedBeforeWaitUntil = await new Promise<string>(
+      (resolve, reject) => {
+        const req = http.get(
+          url,
+          { headers: { 'accept-encoding': 'gzip' } },
+          (res) => {
+            expect(res.headers['content-encoding']).toBe('gzip')
+            const gunzip = zlib.createGunzip()
+            let text = ''
+            gunzip.on('data', (chunk: Buffer) => {
+              text += chunk.toString()
+              if (text === payload) {
+                resolveWaitUntil()
+              }
+            })
+            gunzip.on('end', () => resolve(text))
+            gunzip.on('error', reject)
+            res.pipe(gunzip)
+          }
+        )
+        req.on('error', reject)
+      }
+    )
+
+    expect(receivedBeforeWaitUntil).toBe(payload)
+  })
+
+  it('emits NextNodeServer.startResponse span for non-empty buffered responses', async () => {
+    const traceSpy = jest.spyOn(getTracer(), 'trace')
+    try {
+      const mockedNonEmpty = createRequestResponseMocks({
+        url: '/json',
+        method: 'GET',
+      })
+      await sendResponse(
+        new NodeNextRequest(mockedNonEmpty.req),
+        new NodeNextResponse(mockedNonEmpty.res),
+        NextResponse.json({ ok: true })
+      )
+
+      expect(traceSpy).toHaveBeenCalledWith(
+        NextNodeServerSpan.startResponse,
+        { spanName: 'start response' },
+        expect.any(Function)
+      )
+
+      traceSpy.mockClear()
+
+      const mockedEmpty = createRequestResponseMocks({
+        url: '/empty',
+        method: 'GET',
+      })
+      await sendResponse(
+        new NodeNextRequest(mockedEmpty.req),
+        new NodeNextResponse(mockedEmpty.res),
+        new NextResponse('')
+      )
+
+      expect(traceSpy).not.toHaveBeenCalledWith(
+        NextNodeServerSpan.startResponse,
+        expect.anything(),
+        expect.anything()
+      )
+    } finally {
+      traceSpy.mockRestore()
+    }
   })
 })
