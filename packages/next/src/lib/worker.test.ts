@@ -50,18 +50,30 @@ class WorkerPoolMock {
   shutdownNow() {
     this._shutdownNow = true
   }
+
+  rejectedQueues: Error[] = []
+  rejectQueued(error: Error) {
+    this.rejectedQueues.push(error)
+  }
 }
 
 class WorkerExitErrorMock extends Error {
   code: number | null
   signal: string | null
-  constructor(code: number | null, signal: string | null, workerName?: string) {
+  killedByPool: boolean
+  constructor(
+    code: number | null,
+    signal: string | null,
+    workerName?: string,
+    { killedByPool = false }: { killedByPool?: boolean } = {}
+  ) {
     super(
       `${workerName ?? 'Worker'} exited with code: ${code} and signal: ${signal}`
     )
     this.name = 'WorkerExitError'
     this.code = code
     this.signal = signal
+    this.killedByPool = killedByPool
   }
 }
 
@@ -528,6 +540,26 @@ describe('lib/worker env configuration', () => {
     jest.resetModules()
     latestPoolOptions = undefined
     latestPoolInstance = undefined
+  })
+
+  it('passes the OOM killer opt-in only when the pool asks for it', () => {
+    process.env.__NEXT_WORKER_OOM_SCORE_ADJ = '1'
+    const { Worker } = require('./worker') as typeof import('./worker')
+
+    new Worker(__filename, noopOptions).shutdownNow()
+    // An explicit opt-out: the pool merges process.env into the final fork
+    // environment again, so leaving the key out wouldn't stop inheritance.
+    expect(
+      latestPoolOptions?.forkOptions?.env?.__NEXT_WORKER_OOM_SCORE_ADJ
+    ).toBe('0')
+
+    new Worker(__filename, {
+      ...noopOptions,
+      forkOptions: { env: { __NEXT_WORKER_OOM_SCORE_ADJ: '1' } },
+    }).shutdownNow()
+    expect(
+      latestPoolOptions?.forkOptions?.env?.__NEXT_WORKER_OOM_SCORE_ADJ
+    ).toBe('1')
   })
 
   it('sets IS_NEXT_WORKER in worker env', () => {
@@ -1058,6 +1090,295 @@ describe('lib/worker maxRetries', () => {
     new Worker(__filename, noopOptions)
 
     expect(latestPoolOptions?.onWorkerExit).toBeUndefined()
+  })
+})
+
+describe('lib/worker recovery from killed workers', () => {
+  afterEach(() => {
+    jest.resetModules()
+    latestPoolOptions = undefined
+    latestPoolInstance = undefined
+  })
+
+  /** Like the real pool: report the kill synchronously, then reject. */
+  const killed = (pool = latestPoolInstance!, methods = ['compute']) => {
+    pool.options.onExternalKill?.({ code: null, signal: 'SIGKILL', methods })
+    return Promise.reject(new WorkerExitErrorMock(null, 'SIGKILL'))
+  }
+
+  function createWorker(
+    overrides: Partial<import('./worker').WorkerKillRecovery> = {}
+  ) {
+    const { Worker } = require('./worker') as typeof import('./worker')
+    const events: string[] = []
+    let releaseRecovery: () => void = () => {}
+    const recover = jest.fn(() => {
+      events.push('recover')
+      return new Promise<void>((resolve) => {
+        releaseRecovery = () => {
+          events.push('recovered')
+          resolve()
+        }
+      })
+    })
+    const worker = new Worker(__filename, {
+      ...noopOptions,
+      workerName: 'Test worker',
+      exposedMethods: ['compute', 'stateful'],
+      workerKillRecovery: {
+        isRecoverable: (method) => method !== 'stateful',
+        recover,
+        maxRetriesPerCall: 2,
+        budget: { remaining: 3 },
+        ...overrides,
+      },
+    }) as WorkerWithExposedMethods
+    return {
+      worker,
+      recover,
+      events,
+      release: () => releaseRecovery(),
+    }
+  }
+
+  it('waits for the recovery before retrying a call whose worker was killed', async () => {
+    const { worker, recover, events, release } = createWorker()
+    let calls = 0
+    latestPoolInstance!.dispatch = () => {
+      calls++
+      events.push(`dispatch ${calls}`)
+      return calls === 1 ? killed() : Promise.resolve('ok')
+    }
+
+    const result = worker.compute()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(recover).toHaveBeenCalledTimes(1)
+    expect(calls).toBe(1)
+
+    release()
+    await expect(result).resolves.toBe('ok')
+    expect(events).toEqual(['dispatch 1', 'recover', 'recovered', 'dispatch 2'])
+    worker.shutdownNow()
+  })
+
+  it('shares one recovery between kills that happen while it runs', async () => {
+    const { worker, recover, release } = createWorker()
+    const seen = new Set<unknown>()
+    latestPoolInstance!.dispatch = (_method: string, args: unknown[]) => {
+      if (!seen.has(args[0])) {
+        seen.add(args[0])
+        return killed()
+      }
+      return Promise.resolve(args[0])
+    }
+
+    const first = worker.compute('a')
+    const second = worker.compute('b')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(recover).toHaveBeenCalledTimes(1)
+
+    release()
+    await expect(Promise.all([first, second])).resolves.toEqual(['a', 'b'])
+    expect(recover).toHaveBeenCalledTimes(1)
+    worker.shutdownNow()
+  })
+
+  it('does not recover exits that are not external kills, or unrecoverable methods', async () => {
+    const { worker, recover } = createWorker()
+    const errors = [
+      new WorkerExitErrorMock(null, 'SIGKILL', undefined, {
+        killedByPool: true,
+      }),
+      new WorkerExitErrorMock(1, null),
+    ]
+    for (const error of errors) {
+      latestPoolInstance!.dispatch = () => Promise.reject(error)
+      await expect(worker.compute()).rejects.toThrow(
+        `Test worker exited with code: ${error.code} and signal: ${error.signal}`
+      )
+    }
+    expect(recover).not.toHaveBeenCalled()
+
+    // The kill still starts a recovery (the pool can't tell which calls a
+    // killed worker ran), but a call that can't be replayed fails right away.
+    latestPoolInstance!.dispatch = () => killed()
+    await expect(worker.stateful()).rejects.toThrow(
+      'Test worker exited with code: null and signal: SIGKILL'
+    )
+    expect(recover).toHaveBeenCalledTimes(1)
+    worker.shutdownNow()
+  })
+
+  it('gives up on a call after maxRetriesPerCall kills', async () => {
+    const recover = jest.fn(() => Promise.resolve())
+    const { worker } = createWorker({ recover })
+    let calls = 0
+    latestPoolInstance!.dispatch = () => {
+      calls++
+      return killed()
+    }
+
+    const error = (await worker.compute().catch((err: Error) => err)) as Error
+    expect(error.message).toBe(
+      'Test worker exited with code: null and signal: SIGKILL. It was killed from outside the build, possibly for running out of memory, and kept getting killed after retrying.'
+    )
+    expect(calls).toBe(3)
+    expect(recover).toHaveBeenCalledTimes(3)
+    worker.shutdownNow()
+  })
+
+  it('shares the recovery budget between workers and gives up once it is used up', async () => {
+    const { Worker } = require('./worker') as typeof import('./worker')
+    const budget = { remaining: 2 }
+    const onRecover = jest.fn()
+    const createSharedWorker = () => {
+      const worker = new Worker(__filename, {
+        ...noopOptions,
+        exposedMethods: ['compute'],
+        workerKillRecovery: {
+          isRecoverable: () => true,
+          recover: () => Promise.resolve(),
+          onRecover,
+          maxRetriesPerCall: 3,
+          budget,
+        },
+      }) as WorkerWithExposedMethods
+      const pool = latestPoolInstance!
+      let calls = 0
+      // Every other dispatch is killed: each call survives one kill.
+      pool.dispatch = () =>
+        ++calls % 2 === 1 ? killed(pool) : Promise.resolve('ok')
+      return worker
+    }
+
+    const first = createSharedWorker()
+    const firstPool = latestPoolInstance!
+    const second = createSharedWorker()
+    const secondPool = latestPoolInstance!
+    // A third worker that shut down no longer shares the budget.
+    createSharedWorker().shutdownNow()
+    const shutDownPool = latestPoolInstance!
+    latestPoolInstance = secondPool
+    await expect(first.compute()).resolves.toBe('ok')
+    await expect(second.compute()).resolves.toBe('ok')
+    expect(budget.remaining).toBe(0)
+
+    await expect(second.compute()).rejects.toThrow(
+      'possibly for running out of memory'
+    )
+    // One warning per recovered kill, naming what the worker was doing.
+    expect(onRecover.mock.calls).toEqual([[['compute']], [['compute']]])
+    await expect(second.recoverFromWorkerKill()).resolves.toBe(false)
+
+    // Out of recoveries: queued calls fail in every pool sharing the budget,
+    // not only the one whose worker was killed, and new ones aren't started.
+    expect(secondPool.rejectedQueues).toHaveLength(1)
+    expect(firstPool.rejectedQueues).toHaveLength(1)
+    expect(shutDownPool.rejectedQueues).toHaveLength(0)
+    let dispatched = false
+    latestPoolInstance!.dispatch = () => {
+      dispatched = true
+      return Promise.resolve('ok')
+    }
+    await expect(second.compute()).rejects.toThrow(
+      'kept getting killed after retrying'
+    )
+    expect(dispatched).toBe(false)
+    expect(budget).toEqual({ remaining: 0, exhausted: true })
+    // The other worker sharing the budget doesn't start more work either.
+    await expect(first.compute()).rejects.toThrow(
+      'kept getting killed after retrying'
+    )
+    first.shutdownNow()
+    second.shutdownNow()
+  })
+
+  it('fails a running call that finishes after the budget ran out', async () => {
+    const { worker } = createWorker({ budget: { remaining: 0 } })
+    let finish: (value: unknown) => void = () => {}
+    latestPoolInstance!.dispatch = () =>
+      new Promise((resolve) => (finish = resolve))
+
+    const running = worker.stateful()
+    await new Promise((resolve) => setImmediate(resolve))
+    // An idle worker is killed with no budget left.
+    latestPoolInstance!.options.onExternalKill({
+      code: null,
+      signal: 'SIGKILL',
+      methods: [],
+    })
+    finish('ok')
+    await expect(running).rejects.toThrow('kept getting killed after retrying')
+    worker.shutdownNow()
+  })
+
+  it('does not start work that cannot be replayed once the budget is used up', async () => {
+    const { worker } = createWorker({
+      budget: { remaining: 0, exhausted: true },
+    })
+    let dispatched = false
+    latestPoolInstance!.dispatch = () => {
+      dispatched = true
+      return Promise.resolve('ok')
+    }
+    const error = (await worker.stateful().catch((err: Error) => err)) as Error
+    expect(error).toBeInstanceOf(WorkerExitErrorMock)
+    expect(error.message).toContain('kept getting killed after retrying')
+    expect(dispatched).toBe(false)
+    await expect(worker.recoverFromWorkerKill()).resolves.toBe(false)
+    worker.shutdownNow()
+  })
+
+  it('recovers from a kill while the worker was booting or idle', async () => {
+    const onRecover = jest.fn()
+    const { worker, recover, release } = createWorker({ onRecover })
+    const recovery = latestPoolInstance!.options.onExternalKill({
+      code: null,
+      signal: 'SIGKILL',
+      methods: [],
+    })
+    expect(recovery).toBeInstanceOf(Promise)
+    expect(recover).toHaveBeenCalledTimes(1)
+    expect(onRecover).toHaveBeenCalledWith([])
+    release()
+    await recovery
+    worker.shutdownNow()
+  })
+
+  it('fails the retried call when the recovery fails', async () => {
+    const { worker } = createWorker({
+      recover: () => Promise.reject(new Error('recovery failed')),
+    })
+    let calls = 0
+    latestPoolInstance!.dispatch = () => {
+      calls++
+      return killed()
+    }
+
+    await expect(worker.compute()).rejects.toThrow('recovery failed')
+    expect(calls).toBe(1)
+    worker.shutdownNow()
+  })
+
+  it('does not recover without workerKillRecovery', async () => {
+    const { Worker } = require('./worker') as typeof import('./worker')
+    const worker = new Worker(__filename, {
+      ...noopOptions,
+      exposedMethods: ['compute'],
+    }) as WorkerWithExposedMethods
+    let calls = 0
+    latestPoolInstance!.dispatch = () => {
+      calls++
+      return Promise.reject(new WorkerExitErrorMock(null, 'SIGKILL'))
+    }
+
+    expect(latestPoolOptions.onExternalKill).toBeUndefined()
+    await expect(worker.compute()).rejects.toThrow(
+      'Worker exited with code: null and signal: SIGKILL'
+    )
+    expect(calls).toBe(1)
+    await expect(worker.recoverFromWorkerKill()).resolves.toBe(false)
+    worker.shutdownNow()
   })
 })
 

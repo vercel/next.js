@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http'
 import type { DevToolsConfig } from '../dev-overlay/shared'
 
 import { existsSync } from 'fs'
-import { readFile, writeFile, mkdir } from 'fs/promises'
+import { readFile, writeFile, mkdir, rename, unlink } from 'fs/promises'
 import { dirname, join } from 'path'
 
 import { middlewareResponse } from './middleware-response'
@@ -11,6 +11,54 @@ import { deepMerge } from '../shared/deepmerge'
 
 const DEVTOOLS_CONFIG_FILENAME = 'next-devtools-config.json'
 const DEVTOOLS_CONFIG_MIDDLEWARE_ENDPOINT = '/__nextjs_devtools_config'
+
+const configQueues = new Map<string, Promise<void>>()
+let tempFileCounter = 0
+
+function enqueueConfigTask<T>(
+  configPath: string,
+  task: () => Promise<T>
+): Promise<T> {
+  const previous = configQueues.get(configPath) ?? Promise.resolve()
+  const result = previous.then(task, task)
+  const settled = result.then(
+    () => undefined,
+    () => undefined
+  )
+  configQueues.set(configPath, settled)
+  void settled.finally(() => {
+    if (configQueues.get(configPath) === settled) {
+      configQueues.delete(configPath)
+    }
+  })
+  return result
+}
+
+async function writeConfigAtomically(
+  configPath: string,
+  data: string
+): Promise<void> {
+  await mkdir(dirname(configPath), { recursive: true })
+  const tempPath = `${configPath}.${process.pid}.${++tempFileCounter}.tmp`
+  try {
+    await writeFile(tempPath, data)
+    await rename(tempPath, configPath)
+  } catch (error) {
+    await unlink(tempPath).catch(() => {})
+    throw error
+  }
+}
+
+async function readDevToolsConfigUnlocked(
+  configPath: string
+): Promise<DevToolsConfig> {
+  if (!existsSync(configPath)) {
+    await writeConfigAtomically(configPath, JSON.stringify({}))
+    return {}
+  }
+
+  return JSON.parse(await readFile(configPath, 'utf8'))
+}
 
 export function devToolsConfigMiddleware({
   distDir,
@@ -36,8 +84,6 @@ export function devToolsConfigMiddleware({
       return middlewareResponse.methodNotAllowed(res)
     }
 
-    const currentConfig = await getDevToolsConfig(distDir)
-
     const chunks: Buffer[] = []
     for await (const chunk of req) {
       chunks.push(Buffer.from(chunk))
@@ -60,10 +106,17 @@ export function devToolsConfigMiddleware({
       return middlewareResponse.badRequest(res)
     }
 
-    const newConfig = deepMerge(currentConfig, validation.data)
-    await writeFile(configPath, JSON.stringify(newConfig, null, 2))
-
-    sendUpdateSignal(newConfig)
+    // Serialize read-modify-write so concurrent POSTs cannot clobber each other
+    // or observe a mid-write truncated JSON file.
+    await enqueueConfigTask(configPath, async () => {
+      const currentConfig = await readDevToolsConfigUnlocked(configPath)
+      const newConfig = deepMerge(currentConfig, validation.data)
+      await writeConfigAtomically(
+        configPath,
+        JSON.stringify(newConfig, null, 2)
+      )
+      sendUpdateSignal(newConfig)
+    })
 
     return middlewareResponse.noContent(res)
   }
@@ -74,11 +127,7 @@ export async function getDevToolsConfig(
 ): Promise<DevToolsConfig> {
   const configPath = join(distDir, 'cache', DEVTOOLS_CONFIG_FILENAME)
 
-  if (!existsSync(configPath)) {
-    await mkdir(dirname(configPath), { recursive: true })
-    await writeFile(configPath, JSON.stringify({}))
-    return {}
-  }
-
-  return JSON.parse(await readFile(configPath, 'utf8'))
+  return enqueueConfigTask(configPath, () =>
+    readDevToolsConfigUnlocked(configPath)
+  )
 }

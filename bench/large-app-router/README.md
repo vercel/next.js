@@ -44,7 +44,7 @@ Always measure with a release (optimized) native binary. Debug or dev-profile bu
   export NEXT_TEST_NATIVE_DIR=/tmp/next-swc/package
   ```
 
-- To measure local Rust changes, build a release binary with `pnpm build-all` (or `pnpm --filter=@next/swc build-native-release`). Then unset `NEXT_TEST_NATIVE_DIR` so the locally built `packages/next-swc/native/*.node` is used.
+- To measure local Rust changes, follow the [native release build instructions](../../packages/next-swc/README.md#native-release-builds). Use the Docker builder on Linux GNU or set up pinned LLVM on macOS arm64 before running the release task. Then unset `NEXT_TEST_NATIVE_DIR` so the locally built `packages/next-swc/native/*.node` is used.
 
 ## Generate
 
@@ -121,8 +121,8 @@ Every build runs with `TURBO_ENGINE_IGNORE_DIRTY=1`. Without it, a binary built 
 Pass one `--variant` per native binary. The first variant is the baseline: the summary shows each metric's delta against it. The variants' builds are interleaved, and the order rotates every round (`base, head`, then `head, base`, …), so slow drifts in host load are spread evenly. All variants use the same `packages/next/dist`, so only compare commits whose JS is compatible, or that differ only in Rust.
 
 ```bash
-# One release binary per commit, e.g. from `pnpm --filter=@next/swc build-native-release`
-# at each commit, copied out of packages/next-swc/native/.
+# Build one release binary per commit using the setup above (or that revision's
+# release command if it predates the LLVM requirement). Keep each binary separately.
 mkdir -p /tmp/swc-base /tmp/swc-head
 cp packages/next-swc/native/*.node /tmp/swc-head/   # after building at the head commit
 
