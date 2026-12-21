@@ -33,8 +33,9 @@ use crate::{
     },
 };
 
-/// A global CSS module. Notably not a `.module.css` module, which is [`EcmascriptCssModule`]
-/// instead.
+/// A CSS stylesheet module. Its [`CssModuleType`] decides whether it is global CSS, already-scoped
+/// CSS ([`CssModuleType::Isolated`]), or the stylesheet of a `.module.css` module (whose exports
+/// are provided by the [`EcmascriptCssModule`] facade).
 ///
 /// [`EcmascriptCssModule`]: crate::EcmascriptCssModule
 #[turbo_tasks::value]
@@ -193,7 +194,7 @@ impl StyleModule for CssModule {
     fn style_type(&self) -> Vc<StyleType> {
         match self.ty {
             CssModuleType::Default => StyleType::GlobalStyle.cell(),
-            CssModuleType::Module => StyleType::IsolatedStyle.cell(),
+            CssModuleType::Module | CssModuleType::Isolated => StyleType::IsolatedStyle.cell(),
         }
     }
 }
