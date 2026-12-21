@@ -324,9 +324,6 @@ function InnerScrollHandler(props: ScrollHandlerProps) {
       )
 
       if (!didHandleScroll) {
-        // The Fragment has no client rects yet: its content is behind a
-        // fallback without host nodes or is not hydrated yet. Run this
-        // effect again once the content lays out.
         const fragment = instance as FragmentInstance
         const observer = new ResizeObserver(retryScroll)
         fragment.observeUsing(observer)
