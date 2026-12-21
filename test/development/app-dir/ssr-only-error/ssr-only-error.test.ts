@@ -33,8 +33,9 @@ describe('ssr-only-error', () => {
     await waitForNoRedbox(browser)
     expect(await hasErrorToast(browser)).toBe(false)
 
-    const text = await browser.elementByCss('body').text()
-    expect(text).toBe('404\nThis page could not be found.')
+    expect(await browser.elementByCss('main[role="alert"] h1').text()).toBe(
+      'This page was not found.'
+    )
 
     // Assert there's only one console.error from browser itself
     const errorLogs = (await browser.log()).filter(

@@ -4,6 +4,8 @@ import { expectDirectives, gate, retry } from 'next-test-utils'
 import type { Page } from 'playwright'
 import { createRouterAct } from 'router-act'
 
+const genericErrorPageHeading = 'This page couldn’t load'
+
 describe('on-demand-prerender-error-boundary', () => {
   const { next } = nextTestSetup({
     files: __dirname,
@@ -68,9 +70,7 @@ describe('on-demand-prerender-error-boundary', () => {
             const body = await browser.elementByCss('body').text()
             expect(body).not.toContain(message)
             if (usesGenericErrorPage) {
-              expect(body).toContain(
-                'A server error occurred. Reload to try again.'
-              )
+              expect(body).toContain(genericErrorPageHeading)
             } else {
               expect(await browser.elementById('content').text()).toBe(
                 'Recovered during resume'
@@ -139,7 +139,7 @@ describe('on-demand-prerender-error-boundary', () => {
               if (status === 500) {
                 expect(await browser.elementByCss('body').text()).toContain(
                   usesGenericErrorPage
-                    ? 'A server error occurred. Reload to try again.'
+                    ? genericErrorPageHeading
                     : 'Partial prerender error boundary'
                 )
               } else {
@@ -241,7 +241,7 @@ describe('on-demand-prerender-error-boundary', () => {
           await retry(async () => {
             expect(await browser.elementByCss('body').text()).toContain(
               usesGenericErrorPage
-                ? 'A server error occurred. Reload to try again.'
+                ? genericErrorPageHeading
                 : 'Partial prerender error boundary'
             )
             if (!usesGenericErrorPage) {
@@ -287,9 +287,7 @@ describe('on-demand-prerender-error-boundary', () => {
 
             await retry(async () => {
               expect(await browser.elementByCss('body').text()).toContain(
-                usesGenericErrorPage
-                  ? 'A server error occurred. Reload to try again.'
-                  : expectedText
+                usesGenericErrorPage ? genericErrorPageHeading : expectedText
               )
               if (!usesGenericErrorPage) {
                 expect(
@@ -334,7 +332,7 @@ describe('on-demand-prerender-error-boundary', () => {
       const expectedText = (await gate(
         (conditions) => conditions.deploy && !conditions.adapter
       ))
-        ? 'A server error occurred. Reload to try again.'
+        ? genericErrorPageHeading
         : 'Custom error boundary'
       expect(await browser.elementByCss('body').text()).toContain(expectedText)
     } finally {
@@ -478,7 +476,7 @@ describe('on-demand-prerender-error-boundary', () => {
         // page.
         (conditions) => conditions.deploy && !conditions.adapter
       ))
-        ? 'A server error occurred. Reload to try again.'
+        ? genericErrorPageHeading
         : expected
 
       await retry(async () => {
@@ -521,7 +519,7 @@ describe('on-demand-prerender-error-boundary', () => {
         const expectedText = (await gate(
           (conditions) => conditions.deploy && !conditions.adapter
         ))
-          ? 'A server error occurred. Reload to try again.'
+          ? genericErrorPageHeading
           : 'Custom error boundary'
 
         await retry(async () => {
@@ -555,7 +553,7 @@ describe('on-demand-prerender-error-boundary', () => {
           const expectedText = (await gate(
             (conditions) => conditions.deploy && !conditions.adapter
           ))
-            ? 'A server error occurred. Reload to try again.'
+            ? genericErrorPageHeading
             : 'Custom error boundary'
           await retry(async () => {
             expect(await browser.elementByCss('body').text()).toContain(
@@ -588,7 +586,7 @@ describe('on-demand-prerender-error-boundary', () => {
       )
 
       const expectedText = usesGenericErrorPage
-        ? 'A server error occurred. Reload to try again.'
+        ? genericErrorPageHeading
         : 'Recovered in browser'
 
       await retry(async () => {
@@ -610,7 +608,7 @@ describe('on-demand-prerender-error-boundary', () => {
         (conditions) => conditions.deploy && !conditions.adapter
       )
       const expectedText = usesGenericErrorPage
-        ? 'A server error occurred. Reload to try again.'
+        ? genericErrorPageHeading
         : 'Custom error boundary'
 
       for (const request of order) {
