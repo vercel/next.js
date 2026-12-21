@@ -16,6 +16,7 @@ import type { FetchMetrics } from '../server/base-http'
 import type { RouteMetadata } from './routes/types'
 import type { RenderResumeDataCache } from '../server/resume-data-cache/resume-data-cache'
 import type { StaticWorker } from '../build'
+import type { WorkerKillBudget } from '../lib/worker'
 import type { Bundler } from '../lib/bundler'
 import type { StaticGenerationPhase } from './static-generation-profile'
 
@@ -125,6 +126,13 @@ export type WorkerRenderOpts<
 
 export interface ExportAppOptions {
   staticWorker?: StaticWorker
+  /**
+   * For workers this creates (without `staticWorker`): settles once Turbopack
+   * has released its memory, and how many worker kills may still be recovered
+   * from (see `createStaticWorker`).
+   */
+  pendingShutdown?: Promise<unknown>
+  workerKillBudget?: WorkerKillBudget
   outdir: string
   enabledDirectories: NextEnabledDirectories
   silent?: boolean

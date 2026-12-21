@@ -16,7 +16,8 @@ describe(`app-dir-hmr`, () => {
       const componentPath = 'app/hmr-reconnect/page.js'
       const originalComponent = await next.readFile(componentPath)
       let forwardHmrTraffic = true
-      let droppedHmrMessages = 0
+      let deliveredVersion: string | undefined
+      let droppedVersion: string | undefined
       let reconnectHmr = () => {}
       const subscriptionHashes: Array<string | undefined> = []
 
@@ -30,11 +31,15 @@ describe(`app-dir-hmr`, () => {
               const serverSocket = clientSocket.connectToServer()
               function connectServerSocket() {
                 serverSocket.onMessage((message) => {
-                  if (forwardHmrTraffic) {
-                    clientSocket.send(message)
-                  } else {
-                    droppedHmrMessages++
+                  if (typeof message === 'string') {
+                    const update = JSON.parse(message)
+                    if (update.type === 'turbopack-message') {
+                      if (forwardHmrTraffic)
+                        deliveredVersion = update.hmrVersion
+                      else droppedVersion = update.hmrVersion
+                    }
                   }
+                  if (forwardHmrTraffic) clientSocket.send(message)
                 })
               }
               connectServerSocket()
@@ -64,23 +69,26 @@ describe(`app-dir-hmr`, () => {
         })
         await browser.eval(`window.__hmrTestDocument = true`)
 
+        const clientVersion = deliveredVersion
+        expect(clientVersion).toBeDefined()
         forwardHmrTraffic = false
         await next.patchFile(
           componentPath,
           originalComponent.replace('Initial', 'Second edit')
         )
-        await retry(async () => {
-          expect(droppedHmrMessages).toBeGreaterThan(0)
+        // Dropping a 'building' frame doesn't mean the server has advanced.
+        await retry(() => {
+          expect(droppedVersion).toBeDefined()
+          expect(droppedVersion).not.toBe(clientVersion)
         })
         expect(await getHmrValue(browser)).not.toBe('Second edit')
         expect(await browser.eval(`window.__hmrTestDocument`)).toBe(true)
 
+        subscriptionHashes.length = 0
         forwardHmrTraffic = true
         reconnectHmr()
-        await retry(async () => {
-          expect(subscriptionHashes.some((hash) => hash !== undefined)).toBe(
-            true
-          )
+        await retry(() => {
+          expect(subscriptionHashes).toContain(clientVersion)
         })
         await retry(async () => {
           expect(await getHmrValue(browser)).toBe('Second edit')

@@ -1,4 +1,7 @@
-import { setupAppActionTest } from '../app-action-test-setup'
+import {
+  registerExternalRedirectTest,
+  setupAppActionTest,
+} from '../app-action-test-setup'
 import { retry } from 'next-test-utils'
 import type { Request, Response } from 'playwright'
 
@@ -107,17 +110,7 @@ describe('app-dir action handling', () => {
       }
     )
 
-    it('should handle calls to redirect() with external URLs', async () => {
-      const browser = await next.browser('/client/redirects')
-
-      await browser.elementByCss('#redirect-external').click()
-
-      await retry(async () => {
-        expect(await browser.url()).toBe(
-          'https://next-data-api-endpoint.vercel.app/api/random?page'
-        )
-      })
-    })
+    registerExternalRedirectTest(next)
 
     it('should handle redirects to routes that provide an invalid RSC response', async () => {
       let mpaTriggered = false

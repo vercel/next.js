@@ -1,5 +1,17 @@
 import * as Log from '../build/output/log'
 
+export const WEBPACK_DEPRECATION_URL =
+  'https://nextjs.org/blog/deprecating-webpack-support-as-nextjs-moves-to-turbopack'
+
+export function warnWebpackDeprecated(
+  flag: '--webpack' | '--custom-webpack' | 'webpack' = '--webpack'
+) {
+  const label = flag === 'webpack' ? 'The `webpack` option' : `\`${flag}\``
+  Log.warnOnce(
+    `${label} is deprecated and webpack support will be removed in Next.js 17. Please migrate to Turbopack. Learn more: ${WEBPACK_DEPRECATION_URL}`
+  )
+}
+
 /// Utilties for configuring the bundler to use.
 export enum Bundler {
   Turbopack,
@@ -121,7 +133,15 @@ export function parseBundlerArgs(options: {
     return Bundler.Turbopack
   }
   // Otherwise it is one of rspack or webpack. At this point there must be exactly one key in the map.
-  return bundlerFlags.keys().next().value!
+  const bundler = bundlerFlags.keys().next().value!
+  if (bundler === Bundler.Webpack) {
+    if (options.webpack) {
+      warnWebpackDeprecated('--webpack')
+    } else if (options.customWebpack) {
+      warnWebpackDeprecated('--custom-webpack')
+    }
+  }
+  return bundler
 }
 
 type BundlerFlag =

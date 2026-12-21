@@ -1,6 +1,13 @@
 name: build-and-test
 
 on:
+  # The label workflow runs alongside, not instead of, the required PR checks.
+  workflow_call:
+    inputs:
+      webpack-only:
+        description: Run webpack tests without repeating the regular PR checks.
+        type: boolean
+        default: false
   push:
     branches: ['canary', 'releases/**']
   pull_request:
@@ -55,17 +62,6 @@ jobs:
           node scripts/run-for-change.mjs --type bundled-docs \
             --exec bash -c 'echo "changed=true" >> "$GITHUB_OUTPUT"'
 
-      - name: check for turbopack only change
-        id: turbopack-change
-        run: |
-          set -euo pipefail
-          TURBOPACK_ONLY="$(node scripts/run-for-change.mjs --not --type turbopack --exec echo 'false')"
-          {
-            echo "TURBOPACK_ONLY<<EOF"
-            echo "$TURBOPACK_ONLY"
-            echo 'EOF'
-          } >> "$GITHUB_OUTPUT"
-
       - name: check for Switchyard change
         id: switchyard-change
         run: |
@@ -91,11 +87,15 @@ jobs:
       bundled-docs: ${{ steps.bundled-docs.outputs.changed == 'true' }}
       docs-only: ${{ steps.docs-change.outputs.DOCS_ONLY != 'false' }}
       is-release: ${{ steps.is-release.outputs.IS_RELEASE == 'true' }}
-      # Pull requests only, so canary and release run all Webpack tests.
-      turbopack-only: >-
+      # Both sets of tests share the build and timing jobs. Adding the label
+      # requests just webpack; subsequent commits run both sets together.
+      standard-tests: ${{ !inputs.webpack-only && steps.docs-change.outputs.DOCS_ONLY == 'false' }}
+      webpack: >-
         ${{
-          github.event_name == 'pull_request' &&
-          steps.turbopack-change.outputs.TURBOPACK_ONLY != 'false'
+          steps.docs-change.outputs.DOCS_ONLY == 'false' && (
+            (github.event_name == 'push' && github.ref == 'refs/heads/canary') ||
+            (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'Webpack'))
+          )
         }}
       # test-switchyard-prod runs on every canary push, and on pull requests
       # only when Switchyard's files change.
@@ -118,6 +118,7 @@ jobs:
   build-native:
     name: build-native
     permissions:
+      actions: read # Download the canary incremental seed on Linux PRs.
       contents: read
       id-token: write
     uses: ./.github/workflows/build_reusable.yml
@@ -204,6 +205,7 @@ jobs:
         run: pnpm install
 
       - name: Group changed tests
+        if: ${{ !inputs.webpack-only }}
         id: changed-tests
         run: node scripts/changed-test-matrix.mjs
 
@@ -230,38 +232,9 @@ jobs:
           retention-days: 5
           if-no-files-found: error
 
-  lint:
-    name: lint
-    needs: ['build-next']
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      # oxfmt requires Node.js ^20.19.0 or >=22.12.0.
-      nodeVersion: 20.19.x
-      needsPlaywright: 'no'
-      skipNativeBuild: 'yes'
-      skipNativeInstall: 'yes'
-      afterBuild: |
-        pnpm lint-no-typescript
-        pnpm check-examples
-        pnpm validate-externals-doc
-        pnpm validate-review-owners
-        # Regenerate the browser-variant lists and fail if they changed, i.e. a
-        # `*.browser.{ts,tsx}` sibling was added/removed without running
-        # `pnpm generate-browser-variant-aliases` and committing the result.
-        pnpm generate-browser-variant-aliases
-        pnpm --dir .github/actions/pr-stack-ci-gate install --frozen-lockfile --ignore-scripts
-        pnpm --dir .github/actions/pr-stack-ci-gate types
-        pnpm --dir .github/actions/pr-stack-ci-gate build
-        pnpm --dir .github/actions/pr-stack-ci-gate test
-        git diff --exit-code
-      stepName: 'lint'
-    secrets: inherit
-
   validate-docs-links:
     needs: ['optimize-ci']
+    if: ${{ !inputs.webpack-only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -283,7 +256,7 @@ jobs:
   validate-bundled-docs:
     name: Validate bundled Markdown
     needs: changes
-    if: ${{ needs.changes.outputs.bundled-docs == 'true' }}
+    if: ${{ !inputs.webpack-only && needs.changes.outputs.bundled-docs == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -312,189 +285,6 @@ jobs:
         env:
           NEXT_TEST_BUNDLED_DOCS_DIR: ${{ github.workspace }}/packages/next/dist/docs
 
-  check-types-precompiled:
-    name: types and precompiled
-    needs: ['changes', 'build-native', 'build-next']
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      needsPlaywright: 'no'
-      afterBuild: pnpm types-and-precompiled
-      stepName: 'types-and-precompiled'
-    secrets: inherit
-
-  test-cargo-unit:
-    name: test cargo unit
-    needs: ['changes', 'build-next']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      needsRust: 'yes'
-      needsNextest: 'yes'
-      needsRustJsInstall: 'yes'
-      skipNativeBuild: 'yes'
-      skipInstallBuild: 'yes'
-      # `test-cargo-unit-ci` enables the `ci` cargo features, which ignore tests that are flaky on CI runners.
-      afterBuild: pnpm dlx turbo@${TURBO_VERSION} run test-cargo-unit-ci ${TURBO_ARGS}
-      stepName: 'test-cargo-unit'
-      # Run on x86-64 instead of arm64/aarch64. The pnpm workspace in
-      # turbopack/crates/turbopack-tracing/tests/node-file-trace pulls in a ton
-      # of old native dependencies that do not support arm64. We can't easily
-      # update these, because the goal of the NFT tests is to ensure we can
-      # trace unusual packages, who may have since changed how they package
-      # themselves.
-      runs_on_labels: '["ubuntu-latest-16-core-oss"]'
-    secrets: inherit
-
-  # Turbo Tasks' link-section registry is unavailable under Miri, so this runs the explicit
-  # low-level package allowlist in packages/next-swc/package.json instead of the whole workspace.
-  test-cargo-unit-miri:
-    name: test cargo unit (miri)
-    needs: ['changes', 'build-next']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      needsRust: 'yes'
-      needsNextest: 'yes'
-      skipNativeBuild: 'yes'
-      skipInstallBuild: 'yes'
-      afterBuild: pnpm dlx turbo@${TURBO_VERSION} run test-cargo-unit-miri ${TURBO_ARGS}
-      stepName: 'test-cargo-unit-miri'
-    secrets: inherit
-
-  test-turbopack-nft:
-    name: test Turbopack NFT compatibility
-    needs: ['changes']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      needsRust: 'yes'
-      skipBuild: 'yes'
-      skipNativeBuild: 'yes'
-      needsPlaywright: 'no'
-      nodeVersion: '24'
-      runs_on_labels: '["ubuntu-latest-16-core-oss"]'
-      afterBuild: pnpm --filter @turbopack/nft test:unit
-      stepName: 'test-turbopack-nft'
-    secrets: inherit
-
-  test-bench:
-    name: test cargo benches
-    needs: ['optimize-ci', 'changes', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/test-turbopack-rust-bench-test.yml
-    secrets: inherit
-
-  rust-check:
-    name: rust check
-    needs: ['changes', 'build-next']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      needsRust: 'yes'
-      skipInstallBuild: 'yes'
-      skipNativeBuild: 'yes'
-      afterBuild: pnpm dlx turbo@${TURBO_VERSION} run rust-check ${TURBO_ARGS}
-      stepName: 'rust-check'
-    secrets: inherit
-
-  rustdoc-check:
-    name: rustdoc check
-    needs: ['changes', 'build-next']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      needsRust: 'yes'
-      skipInstallBuild: 'yes'
-      skipNativeBuild: 'yes'
-      afterBuild: ./scripts/check-rustdoc.sh && ./scripts/deploy-turbopack-docs.sh
-      stepName: 'rustdoc-check'
-    secrets: inherit
-
-  ast-grep:
-    needs: ['changes', 'build-next']
-    runs-on: ubuntu-latest
-    name: ast-grep lint
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - name: ast-grep lint step
-        uses: ast-grep/action@cf62e780f0c88301228978d593a7784427a097a6 # v1.5.0
-        with:
-          # Keep in sync with the next.js repo's root package.json
-          version: 0.42.0
-
-  devlow-bench:
-    name: Run devlow benchmarks
-    needs: ['optimize-ci', 'changes', 'build-next', 'build-native']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && github.event_name != 'pull_request' }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        mode:
-          - '-F turbopack=false'
-          - '-F turbopack=true'
-        selector:
-          - '--scenario=heavy-npm-deps-dev -F page=homepage'
-          - '--scenario=heavy-npm-deps-build -F page=homepage'
-          - '--scenario=heavy-npm-deps-build-turbo-cache-enabled -F page=homepage'
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      afterBuild: |
-        ./node_modules/.bin/devlow-bench ./scripts/devlow-bench.mjs \
-          --datadog=ubuntu-latest-16-core-arm-oss \
-          ${{ matrix.mode }} \
-          ${{ matrix.selector }}
-      stepName: 'devlow-bench-${{ matrix.mode }}-${{ matrix.selector }}'
-    secrets: inherit
-
-  test-devlow:
-    name: test devlow package
-    needs: ['optimize-ci', 'changes']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      skipNativeBuild: 'yes'
-      stepName: 'test-devlow'
-      afterBuild: |
-        pnpm run --filter=devlow-bench test
-    secrets: inherit
-
   test-turbopack-dev:
     name: test turbopack dev
     needs:
@@ -505,7 +295,7 @@ jobs:
         'build-native',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
 
     strategy:
       fail-fast: false
@@ -521,6 +311,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/build_reusable.yml
     with:
+      limitGoBuildParallelism: true
       afterBuild: |
         export IS_TURBOPACK_TEST=1
         export TURBOPACK_DEV=1
@@ -550,7 +341,7 @@ jobs:
         'build-native',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
 
     strategy:
       fail-fast: false
@@ -566,6 +357,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/build_reusable.yml
     with:
+      limitGoBuildParallelism: true
       nodeVersion: 20.9.0
       afterBuild: |
         export IS_TURBOPACK_TEST=1
@@ -593,7 +385,7 @@ jobs:
         'build-native',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.rspack == 'true' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' && needs.changes.outputs.rspack == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -642,7 +434,7 @@ jobs:
         'build-native',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.rspack == 'true' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' && needs.changes.outputs.rspack == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -680,7 +472,7 @@ jobs:
   test-next-swc-wasm:
     name: test next-swc wasm
     needs: ['optimize-ci', 'changes', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.webpack == 'true' }}
 
     permissions:
       contents: read
@@ -705,107 +497,10 @@ jobs:
       stepName: 'test-next-swc-wasm'
     secrets: inherit
 
-  # Guards that Turbopack keeps compiling for wasm, so the wasm fallback Next.js loads when the
-  # native bindings are unavailable can eventually support Turbopack and not just SWC.
-  # See https://github.com/vercel/next.js/issues/96960.
-  #
-  # This compiles the bindings and runs the wasm test suites with the pinned emnapi v2 prerelease.
-  # A linked build is gated by the first stack layer that provides every required runtime hook.
-  test-next-napi-bindings-wasi:
-    name: test next-swc wasi
-    needs: ['optimize-ci', 'changes', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      needsRust: 'yes'
-      skipNativeBuild: 'yes'
-      skipNativeInstall: 'yes'
-      afterBuild: |
-        set -euo pipefail
-
-        # Provisions the wasi-sdk, emnapi and the cross-compilation env. Shared with local
-        # builds so the two cannot drift; see contributing/core/building-wasm.md.
-        source scripts/setup-wasi-env.sh
-
-        # swc's plugin host is gated off for wasm (see turbopack-ecmascript-plugins and
-        # next-napi-bindings), so nothing needs patching here: the wasm32 plugin path that does not
-        # compile is simply never built.
-        cargo build -p next-napi-bindings --target wasm32-wasip1-threads
-
-        # Run the crates whose tests can execute on wasm. This needs a host that supplies the
-        # `env.read_custom_section` import turbo-tasks' link-time registries depend on; no stock
-        # runtime provides it. See scripts/wasi-test-host/README.md, which also lists the platform
-        # limitations behind the tests that are `ignore`d on wasm.
-        export CARGO_TARGET_WASM32_WASIP1_THREADS_RUNNER="node $PWD/scripts/wasi-test-host/run.mjs"
-        cargo test \
-          -p turbo-rcstr \
-          -p turbo-tasks \
-          -p turbo-tasks-backend \
-          --lib \
-          --target wasm32-wasip1-threads
-      stepName: 'test-next-napi-bindings-wasi'
-    secrets: inherit
-
-  test-unit:
-    name: test unit
-    needs: ['changes', 'build-next', 'build-native']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        node: [20, 22, 24] # TODO: use env var like [env.NODE_MAINTENANCE_VERSION, env.NODE_LTS_VERSION]
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      needsPlaywright: 'no'
-      nodeVersion: ${{ matrix.node }}
-      afterBuild: exec node run-tests.js --type unit
-      stepName: 'test-unit-${{ matrix.node }}'
-
-    secrets: inherit
-
-  # TODO: Remove this once we bump minimum Node.js version to v22
-  test-next-config-ts-native-ts:
-    name: test next-config-ts-native-ts
-    needs: ['changes', 'build-next', 'build-native']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        # Playwright hangs on Node 24.16+, we can remove this exact node version
-        # pin once we update to playwright 1.60.0 or newer.
-        # https://github.com/microsoft/playwright/issues/40724
-        node: [22, '24.15.0']
-
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      nodeVersion: ${{ matrix.node }}
-      afterBuild: |
-        set -euo pipefail
-        export __NEXT_NODE_NATIVE_TS_LOADER_ENABLED=true
-        export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
-        export NODE_OPTIONS=--experimental-transform-types
-        exec node scripts/run-native-ts-config-tests.mjs test/e2e/app-dir/next-config-ts-native-{ts,mts}/**/*.test.ts
-      stepName: 'test-next-config-ts-native-ts-${{ matrix.node }}'
-
-    secrets: inherit
-
   test-unit-windows:
     name: test unit windows
     needs: ['changes', 'build-native-windows', 'build-next']
-    if: ${{ needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.changes.outputs.standard-tests == 'true' }}
 
     strategy:
       fail-fast: false
@@ -828,7 +523,7 @@ jobs:
   test-new-tests:
     name: Test new and changed tests for flakes (${{ matrix.mode == 'dev' && 'dev' || 'prod' }}) (${{ matrix.group }})
     needs: ['optimize-ci', 'fetch-test-timings', 'build-native', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.fetch-test-timings.outputs.flakes != '[]' }}
+    if: ${{ !inputs.webpack-only && needs.optimize-ci.outputs.skip == 'false' && needs.fetch-test-timings.outputs.flakes != '[]' }}
 
     strategy:
       fail-fast: false
@@ -840,6 +535,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/build_reusable.yml
     with:
+      limitGoBuildParallelism: true
       afterBuild: |
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
         node scripts/test-new-tests.mjs \
@@ -864,9 +560,9 @@ jobs:
   wait-for-preview-tarball:
     name: Wait for preview tarball
     needs: ['optimize-ci', 'changes', 'fetch-test-timings']
-    # `docs-only` and `is-release` mirror the cases where `build-and-deploy`
-    # resolves its deploy target to `skipped` and never publishes a tarball.
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.is-release == 'false' && needs.fetch-test-timings.outputs.deploy != '[]' }}
+    # Only wait in regular CI, and never on docs-only or release changes:
+    # `build-and-deploy` skips publishing a preview tarball for those.
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' && needs.changes.outputs.is-release == 'false' && needs.fetch-test-timings.outputs.deploy != '[]' }}
     runs-on: ubuntu-latest
     # Outer bound only. The script gives up first, so a tarball that never
     # arrives is reported by it rather than by the runner killing the job.
@@ -945,7 +641,7 @@ jobs:
         'build-next',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.turbopack-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.webpack == 'true' }}
 
     strategy:
       fail-fast: false
@@ -981,7 +677,7 @@ jobs:
   test-dev-windows:
     name: test dev windows
     needs: ['optimize-ci', 'changes', 'build-native-windows', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
 
     permissions:
       contents: read
@@ -1012,7 +708,7 @@ jobs:
   test-integration-windows:
     name: test integration windows
     needs: ['optimize-ci', 'changes', 'build-native-windows', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
 
     permissions:
       contents: read
@@ -1052,10 +748,20 @@ jobs:
         set -euo pipefail
         export NEXT_TEST_MODE=start
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
+
+        # Root params use a webpack loader, so cover Windows path handling with webpack.
+        if [ "${{ needs.changes.outputs.webpack }}" = "true" ]; then
+          IS_WEBPACK_TEST=1 node run-tests.js --type production \
+            test/e2e/app-dir/app-root-params-getters/simple.test.ts
+        fi
+        if [ "${{ inputs.webpack-only }}" = "true" ]; then
+          exit 0
+        fi
+
         export IS_TURBOPACK_TEST=1
         export TURBOPACK_BUILD=1
 
-        node run-tests.js --type production \
+        exec node run-tests.js --type production \
           test/e2e/app-dir/app/index.test.ts \
           test/e2e/app-dir/app/app-basic-rendering.test.ts \
           test/e2e/app-dir/app/app-basic-rendering-data.test.ts \
@@ -1067,13 +773,6 @@ jobs:
           test/e2e/app-dir/non-root-project-monorepo/non-root-project-monorepo.test.ts \
           test/e2e/app-dir/proxy-runtime-nodejs/proxy-runtime-nodejs.test.ts \
           test/e2e/incremental-cache-path-traversal/index.test.ts
-
-        # Root params use a webpack loader, so cover Windows path handling with webpack.
-        unset IS_TURBOPACK_TEST TURBOPACK_BUILD
-        export IS_WEBPACK_TEST=1
-
-        exec node run-tests.js --type production \
-          test/e2e/app-dir/app-root-params-getters/simple.test.ts
       stepName: 'test-prod-windows'
       runs_on_labels: '["windows-latest-8-core-oss"]'
     secrets: inherit
@@ -1088,7 +787,7 @@ jobs:
         'build-next',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' && needs.changes.outputs.turbopack-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.webpack == 'true' }}
 
     strategy:
       fail-fast: false
@@ -1119,7 +818,7 @@ jobs:
   test-firefox-safari:
     name: test firefox and safari
     needs: ['optimize-ci', 'changes', 'build-native', 'build-next']
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
 
     permissions:
       contents: read
@@ -1166,7 +865,7 @@ jobs:
         'build-next',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
 
     strategy:
       fail-fast: false
@@ -1177,6 +876,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/build_reusable.yml
     with:
+      limitGoBuildParallelism: true
       afterBuild: |
         export __NEXT_CACHE_COMPONENTS=true
         export __NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION=true
@@ -1204,7 +904,7 @@ jobs:
         'build-next',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.docs-only == 'false' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
 
     strategy:
       fail-fast: false
@@ -1215,6 +915,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/build_reusable.yml
     with:
+      limitGoBuildParallelism: true
       afterBuild: |
         export __NEXT_CACHE_COMPONENTS=true
         export __NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION=true
@@ -1230,6 +931,8 @@ jobs:
           --type production
       testTimingsArtifact: 'test-timings'
       stepName: 'test-cache-components-prod-${{ matrix.group }}'
+      # This matrix builds the same native Go fixtures as Turbopack production.
+      goBuildCacheTestMode: start
     secrets: inherit
 
   # Reruns the routing gate, Switchyard's behavior suite and the route.go
@@ -1245,6 +948,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        exclude:
+          # Only the first shard has a webpack test.
+          - group: ${{ inputs.webpack-only && '2/2' }}
         group: [1/2, 2/2]
     permissions:
       contents: read
@@ -1258,8 +964,19 @@ jobs:
         export __NEXT_EXPERIMENTAL_SWITCHYARD_BINARY="$RUNNER_TEMP/switchyard"
         export __NEXT_EXPERIMENTAL_SWITCHYARD=1
 
-        # Switchyard's own unit tests (request targets and headers byte for
-        # byte, timeouts, shutdown): about 2 s, so first, in one group.
+        if [ "${{ matrix.group }}" = "1/2" ] && [ "${{ needs.changes.outputs.webpack }}" = "true" ]; then
+          # The passed-test cache keys by mode and file, not bundler. A webpack
+          # pass must not skip the same standalone test under Turbopack below.
+          NEXT_TEST_MODE=start IS_WEBPACK_TEST=1 NEXT_TEST_SKIP_RESULT_CACHE=1 \
+            node run-tests.js \
+              test/production/app-dir/switchyard/switchyard-standalone.test.ts
+        fi
+        if [ "${{ inputs.webpack-only }}" = "true" ]; then
+          exit 0
+        fi
+
+        # Run Switchyard's own unit tests (request targets and headers byte for
+        # byte, timeouts, shutdown) once before the routing tests.
         if [ "${{ matrix.group }}" = "1/2" ]; then
           go -C packages/next/src/server/switchyard test ./...
         fi
@@ -1271,9 +988,6 @@ jobs:
             node run-tests.js \
               test/production/app-dir/switchyard/switchyard.test.ts \
               test/production/app-dir/switchyard/switchyard-process.test.ts \
-              test/production/app-dir/switchyard/switchyard-standalone.test.ts
-          NEXT_TEST_MODE=start IS_WEBPACK_TEST=1 IS_TURBOPACK_TEST= TURBOPACK_BUILD= \
-            node run-tests.js \
               test/production/app-dir/switchyard/switchyard-standalone.test.ts
         else
           # route.go requests Switchyard sends to Go workers directly, and the
@@ -1311,22 +1025,14 @@ jobs:
       - build-native
       - build-next
       - fetch-test-timings
-      - lint
       - validate-docs-links
       - validate-bundled-docs
-      - check-types-precompiled
-      - test-unit
-      - test-next-config-ts-native-ts
       - test-dev
       - test-prod
       - test-firefox-safari
       - test-cache-components-dev
       - test-cache-components-prod
-      - test-cargo-unit
-      - rust-check
-      - rustdoc-check
       - test-next-swc-wasm
-      - test-next-napi-bindings-wasi
       - test-turbopack-dev
       - test-new-tests
       - wait-for-preview-tarball

@@ -16,7 +16,7 @@ use next_core::{
     next_edge::route_regex::get_named_middleware_regex,
     next_manifests::{
         BuildManifest, ClientBuildManifest, EdgeFunctionDefinition, MiddlewaresManifestV2,
-        PagesManifest, ProxyMatcher, Regions,
+        PagesManifest, ProxyMatcher, Regions, manifest_to_string,
     },
     next_pages::{PagesEntryKind, create_page_ssr_entry_module},
     next_server::{
@@ -1380,8 +1380,11 @@ impl PageEndpoint {
                 "server/pages{manifest_path_prefix}/pages-manifest.json",
             ))?,
             AssetContent::file(
-                FileContent::Content(File::from(serde_json::to_string_pretty(&pages_manifest)?))
-                    .cell(),
+                FileContent::Content(File::from(manifest_to_string(
+                    &pages_manifest,
+                    *self.pages_project.project().next_mode().await?,
+                )?))
+                .cell(),
             ),
         ));
         Ok(asset)
@@ -1410,6 +1413,7 @@ impl PageEndpoint {
                 "server/pages{loadable_path_prefix}/react-loadable-manifest",
             ))?,
             runtime,
+            *self.pages_project.project().next_mode().await?,
         ))
     }
 
@@ -1467,6 +1471,7 @@ impl PageEndpoint {
             root_main_files_per_page: Default::default(),
             pages_chunk_group_bootstrap_params,
             chunk_loading_global,
+            mode: *self.pages_project.project().next_mode().await?,
         };
         Ok(Vc::upcast(build_manifest.cell()))
     }
@@ -1499,6 +1504,7 @@ impl PageEndpoint {
             ))?,
             client_relative_path,
             pages,
+            mode: *self.pages_project.project().next_mode().await?,
         };
 
         Ok(Vc::upcast(client_build_manifest.cell()))
@@ -1575,6 +1581,7 @@ impl PageEndpoint {
                     pathname: this.pathname.clone(),
                     client_assets,
                     app_dir: false,
+                    mode: *this.pages_project.project().next_mode().await?,
                 }
                 .resolved_cell(),
             );
@@ -1760,8 +1767,9 @@ impl PageEndpoint {
                             "server/pages{manifest_path_prefix}/middleware-manifest.json",
                         ))?,
                         AssetContent::file(
-                            FileContent::Content(File::from(serde_json::to_string_pretty(
+                            FileContent::Content(File::from(manifest_to_string(
                                 &middleware_manifest_v2,
+                                *this.pages_project.project().next_mode().await?,
                             )?))
                             .cell(),
                         ),

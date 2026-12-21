@@ -2,8 +2,8 @@
   "$schema": "https://turborepo.org/schema.json",
   "extends": ["//"],
   "tasks": {
-    // Fingerprint all Rust inputs into a single stamp file so other tasks
-    // only need inputs: [stamp file] instead of repeating the full glob list.
+    // Fingerprint Rust and Docker build inputs into a single stamp file shared
+    // by Turbo build tasks and the CI native binary cache.
     "rust-fingerprint": {
       "inputs": [
         "../../.cargo/**",
@@ -14,6 +14,8 @@
         "../../**/Cargo.toml",
         "../../Cargo.lock",
         "../../rust-toolchain.toml",
+        "$TURBO_ROOT$/scripts/native-builder.Dockerfile",
+        "$TURBO_ROOT$/scripts/docker-native-build.sh",
       ],
       "outputs": ["../../target/.rust-fingerprint"],
       "cache": false,
@@ -109,6 +111,27 @@
         "../../turbopack/crates/*/tests/**",
         "!../../turbopack/crates/turbopack-tests/tests/execution/**/output/*",
       ],
+    },
+    "ci:build-native": {
+      "inputs": [
+        "../../.cargo/**",
+        "../../crates/**",
+        "../../turbopack/crates/**",
+        "!../../crates/*/tests/**",
+        "!../../turbopack/crates/*/tests/**",
+        "../../**/Cargo.toml",
+        "../../Cargo.lock",
+        "../../rust-toolchain.toml",
+        "../../scripts/vercel-ci/run-rust.sh",
+      ],
+      "outputs": ["native/*.node", "native/index.d.ts"],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API",
+      ],
+      "tags": ["ci:cpus:16"],
     },
   },
 }

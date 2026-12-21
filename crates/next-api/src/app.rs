@@ -13,10 +13,12 @@ use next_core::{
         get_entrypoints,
     },
     get_edge_resolve_options_context, get_next_package,
+    mode::NextMode,
     next_app::{
         AppEntry, AppPage, AppPath, get_app_client_references_chunks,
-        get_app_client_shared_chunk_group, get_app_page_entry, get_app_route_entry,
-        get_client_references_chunks_for_hmr, metadata::route::get_app_metadata_route_entry,
+        get_app_client_references_rsc_chunks, get_app_client_shared_chunk_group,
+        get_app_page_entry, get_app_route_entry, get_client_references_chunks_for_hmr,
+        metadata::route::get_app_metadata_route_entry,
     },
     next_client::{
         ClientContextType, get_client_module_options_context, get_client_resolve_options_context,
@@ -32,6 +34,7 @@ use next_core::{
     next_manifests::{
         AppPathsManifest, BuildManifest, EdgeFunctionDefinition, MiddlewaresManifestV2,
         PagesManifest, ProxyMatcher, Regions, client_reference_manifest::ClientReferenceManifest,
+        manifest_to_string,
     },
     next_server::{
         ServerContextType, get_server_module_options_context, get_server_resolve_options_context,
@@ -59,8 +62,9 @@ use turbopack::{
 use turbopack_core::{
     asset::{AssetContent, no_hash_salt},
     chunk::{
-        ChunkGroupResult, ChunkingContext, ChunkingContextExt, EvaluatableAsset, EvaluatableAssets,
-        HmrChunkListSource, availability_info::AvailabilityInfo,
+        ChunkGroupResult, ChunkingContext, ChunkingContextExt, EntryChunkGroupResult,
+        EvaluatableAsset, EvaluatableAssets, HmrChunkListSource,
+        availability_info::AvailabilityInfo,
     },
     file_source::FileSource,
     ident::{AssetIdent, Layer},
@@ -184,7 +188,7 @@ impl AppProject {
         let conf = self.project.next_config();
         get_entrypoints(
             self.app_dir.clone(),
-            conf.page_extensions(),
+            conf.page_extensions_in_config_order(),
             conf.is_global_not_found_enabled(),
             conf.explicit_parallel_route_children(),
             conf.strict_route_matching(),
@@ -360,17 +364,24 @@ impl AppProject {
 
     #[turbo_tasks::function]
     pub fn ecmascript_client_reference_transition(self: Vc<Self>) -> Vc<Box<dyn Transition>> {
+        // Flight payloads can be decoded by a consumer that has only loaded the RSC entry chunks:
+        // the dev validation worker, or a `use cache` hit in a process that never ran the
+        // dynamic import that loads a proxy. So the proxies get their own RSC chunk group. See
+        // `get_app_client_references_rsc_chunks`.
         Vc::upcast(NextEcmascriptClientReferenceTransition::new(
             Vc::upcast(self.client_transition()),
             Vc::upcast(self.ssr_transition()),
+            true,
         ))
     }
 
     #[turbo_tasks::function]
     pub fn edge_ecmascript_client_reference_transition(self: Vc<Self>) -> Vc<Box<dyn Transition>> {
+        // The edge runtime can't load chunks, so there is no RSC chunk group for the proxies.
         Vc::upcast(NextEcmascriptClientReferenceTransition::new(
             Vc::upcast(self.client_transition()),
             Vc::upcast(self.edge_ssr_transition()),
+            false,
         ))
     }
 
@@ -3059,8 +3070,9 @@ impl Endpoint for GoEndpoint {
                 VirtualOutputAsset::new(
                     node_root.join("server/middleware/middleware-manifest.json")?,
                     AssetContent::file(
-                        FileContent::Content(File::from(serde_json::to_string_pretty(
+                        FileContent::Content(File::from(manifest_to_string(
                             &middleware_manifest,
+                            *project.next_mode().await?,
                         )?))
                         .cell(),
                     ),
@@ -3069,7 +3081,15 @@ impl Endpoint for GoEndpoint {
                 .await?,
             ));
         } else {
-            assets.push(create_app_paths_manifest(node_root, &original_name, entry.into()).await?);
+            assets.push(
+                create_app_paths_manifest(
+                    node_root,
+                    &original_name,
+                    entry.into(),
+                    *project.next_mode().await?,
+                )
+                .await?,
+            );
         }
         // Validate again before these assets are offered to the output writer.
         ensure!(
@@ -3565,6 +3585,7 @@ impl AppEndpoint {
                     })
                     .unwrap_or_default(),
                 chunk_loading_global,
+                mode: *project.next_mode().await?,
             };
             server_assets.insert(ResolvedVc::upcast(build_manifest.resolved_cell()));
         }
@@ -3625,6 +3646,54 @@ impl AppEndpoint {
         let expanded_app_entry_chunks = app_entry_chunks.expand_all_assets();
         let all_app_entry_chunks = app_entry_chunks.all_assets().await?;
         server_assets.extend(all_app_entry_chunks.iter().copied());
+
+        // The RSC chunks of the client reference proxies, for consumers of Flight payloads that
+        // haven't loaded the proxies (e.g. the dev validation worker, or a `use cache` hit in a
+        // process that never ran the dynamic import that loads a proxy). See
+        // `get_app_client_references_rsc_chunks`.
+        let client_references_rsc_chunks = if is_app_page && runtime == NextRuntime::NodeJs {
+            let mut rsc_entry_availability_info = self
+                .node_app_entry_chunk_group(
+                    *client_references,
+                    *server_action_manifest_loader,
+                    server_path.clone(),
+                    process_client_assets,
+                    *module_graphs.full,
+                )
+                .await?
+                .availability_info;
+            // The page server component is not chunked as a separate group of the chain, but
+            // as part of the RSC entry chunk group, which continues into its shared chunk group.
+            // That shared group is available as well.
+            if let Some(&page) = client_references.await?.server_component_entries.last() {
+                let page_group = ChunkGroupKey::Shared(ResolvedVc::upcast(page));
+                let page_is_shared_group = module_graphs
+                    .full
+                    .chunk_group_info()
+                    .get_chunk_groups_for_module(Vc::upcast(*page))
+                    .await?
+                    .iter()
+                    .any(|group| group.kind.key().as_ref() == Some(&page_group));
+                if page_is_shared_group {
+                    rsc_entry_availability_info = rsc_entry_availability_info
+                        .with_chunk_group(module_graphs.full, page_group)
+                        .await?;
+                }
+            }
+            let rsc_chunks = get_app_client_references_rsc_chunks(
+                app_entry.rsc_entry.ident(),
+                *client_references,
+                *module_graphs.full,
+                project.runtime_chunking_context(process_client_assets, NextRuntime::NodeJs),
+                rsc_entry_availability_info,
+            )
+            .to_resolved()
+            .await?;
+            server_assets.extend(rsc_chunks.all_assets().await?.iter().copied());
+            Some(rsc_chunks)
+        } else {
+            None
+        };
         let app_entry_chunk_group_ref = app_entry_chunks.await?;
         let app_entry_chunks = app_entry_chunk_group_ref.assets;
         let app_entry_chunks_ref = app_entry_chunks.await?;
@@ -3697,6 +3766,7 @@ impl AppEndpoint {
                     entry_name: app_entry.original_name.clone(),
                     client_references,
                     client_references_chunks,
+                    client_references_rsc_chunks,
                     hmr_chunk_list: page_hmr_chunk_list,
                     client_chunking_context,
                     ssr_chunking_context,
@@ -3724,6 +3794,7 @@ impl AppEndpoint {
                     pathname: app_entry.original_name.clone(),
                     client_assets,
                     app_dir: true,
+                    mode: *project.next_mode().await?,
                 }
                 .resolved_cell(),
             );
@@ -3807,6 +3878,7 @@ impl AppEndpoint {
                             app_entry.original_name
                         ))?,
                         NextRuntime::Edge,
+                        *project.next_mode().await?,
                     )
                     .await?;
 
@@ -3860,8 +3932,9 @@ impl AppEndpoint {
                                 "server/app{manifest_path_prefix}/middleware-manifest.json",
                             ))?,
                             AssetContent::file(
-                                FileContent::Content(File::from(serde_json::to_string_pretty(
+                                FileContent::Content(File::from(manifest_to_string(
                                     &middleware_manifest_v2,
+                                    *project.next_mode().await?,
                                 )?))
                                 .cell(),
                             ),
@@ -3877,6 +3950,7 @@ impl AppEndpoint {
                         node_root.clone(),
                         &app_entry.original_name,
                         entry_file,
+                        *project.next_mode().await?,
                     )
                     .await?;
                     server_assets.insert(app_paths_manifest_output);
@@ -3906,6 +3980,7 @@ impl AppEndpoint {
                                 "RSC chunk path should be within app paths manifest directory",
                             )?
                             .into(),
+                        *project.next_mode().await?,
                     )
                     .await?;
                     server_assets.insert(app_paths_manifest_output);
@@ -3932,6 +4007,7 @@ impl AppEndpoint {
                             app_entry.original_name
                         ))?,
                         NextRuntime::NodeJs,
+                        *project.next_mode().await?,
                     )
                     .await?;
 
@@ -4033,170 +4109,187 @@ impl AppEndpoint {
                     .concatenate(chunk_group2_assets)
             }
             NextRuntime::NodeJs => {
+                let entry_chunk_group = self
+                    .node_app_entry_chunk_group(
+                        client_references,
+                        *server_action_manifest_loader,
+                        server_path,
+                        process_client_assets,
+                        module_graph,
+                    )
+                    .await?;
+                OutputAssetsWithReferenced {
+                    assets: ResolvedVc::cell(vec![entry_chunk_group.asset]),
+                    referenced_assets: ResolvedVc::cell(vec![]),
+                    references: ResolvedVc::cell(vec![]),
+                }
+                .cell()
+            }
+        })
+    }
+
+    /// The Node.js RSC entry chunk group of the endpoint, chunked after the server utilities, the
+    /// layout segments and the server action manifest loader. Its availability info is the
+    /// availability of the RSC entry chunk group.
+    #[turbo_tasks::function]
+    async fn node_app_entry_chunk_group(
+        self: Vc<Self>,
+        client_references: Vc<ClientReferenceGraphResult>,
+        server_action_manifest_loader: ResolvedVc<Box<dyn EvaluatableAsset>>,
+        server_path: FileSystemPath,
+        process_client_assets: bool,
+        module_graph: Vc<ModuleGraph>,
+    ) -> Result<Vc<EntryChunkGroupResult>> {
+        let this = self.await?;
+        let project = this.app_project.project();
+        let app_entry = self.app_endpoint_entry().await?;
+
+        let chunking_context =
+            project.runtime_chunking_context(process_client_assets, NextRuntime::NodeJs);
+
+        async {
+            let mut current_chunk_group = ChunkGroupResult::empty_resolved();
+
+            let entry_chunk_group = ChunkGroupKey::Entry(vec![app_entry.rsc_entry]);
+
+            let client_references = client_references.await?;
+
+            // A manual shared chunk for the server utilities, created for development
+            // only.
+            //
+            // In development every endpoint gets its own module graph (see
+            // `per_page_module_graph`), so without this the layout segments would share
+            // very little across pages.
+            //
+            // It must not be created in production. The group is the merged child of
+            // *this* endpoint's entry chunk group, and that parent is part of a merged
+            // group's identity, so the group -- and hence the availability info it seeds
+            // into the layout segment chain below -- would differ for every endpoint.
+            // That makes each shared layout segment re-chunk once per descendant
+            // endpoint. In production a single whole-app module graph already shares
+            // these modules, so they are chunked as part of the entry instead.
+            if *project.per_page_module_graph().await? {
+                let chunk_group_info = module_graph.chunk_group_info();
+                let span = tracing::trace_span!("server utils");
                 async {
-                    let mut current_chunk_group = ChunkGroupResult::empty_resolved();
+                    let has_server_utils = !client_references.server_utils.is_empty();
 
-                    let entry_chunk_group = ChunkGroupKey::Entry(vec![app_entry.rsc_entry]);
+                    // The server utilities of this entry are merged into a single group:
+                    // the one merged child of the entry chunk group carrying the server
+                    // utility merge tag.
+                    let derived_group = if !has_server_utils {
+                        None
+                    } else {
+                        let entry_index = chunk_group_info
+                            .get_index_of(entry_chunk_group.clone())
+                            .await?;
+                        let merged = chunk_group_info
+                            .get_shared_merged_chunk_group(
+                                entry_index,
+                                NEXT_SERVER_UTILITY_MERGE_TAG.clone(),
+                            )
+                            .await?;
+                        merged.as_ref().and_then(|group| group.kind.key())
+                    };
 
-                    let client_references = client_references.await?;
+                    ensure!(
+                        !has_server_utils || derived_group.is_some(),
+                        "could not find a graph-derived shared merged group for server utilities"
+                    );
 
-                    // A manual shared chunk for the server utilities, created for development
-                    // only.
-                    //
-                    // In development every endpoint gets its own module graph (see
-                    // `per_page_module_graph`), so without this the layout segments would share
-                    // very little across pages.
-                    //
-                    // It must not be created in production. The group is the merged child of
-                    // *this* endpoint's entry chunk group, and that parent is part of a merged
-                    // group's identity, so the group -- and hence the availability info it seeds
-                    // into the layout segment chain below -- would differ for every endpoint.
-                    // That makes each shared layout segment re-chunk once per descendant
-                    // endpoint. In production a single whole-app module graph already shares
-                    // these modules, so they are chunked as part of the entry instead.
-                    if *project.per_page_module_graph().await? {
-                        let chunk_group_info = module_graph.chunk_group_info();
-                        let span = tracing::trace_span!("server utils");
-                        async {
-                            let has_server_utils = !client_references.server_utils.is_empty();
-
-                            // The server utilities of this entry are merged into a single group:
-                            // the one merged child of the entry chunk group carrying the server
-                            // utility merge tag.
-                            let derived_group = if !has_server_utils {
-                                None
-                            } else {
-                                let entry_index = chunk_group_info
-                                    .get_index_of(entry_chunk_group.clone())
-                                    .await?;
-                                let merged = chunk_group_info
-                                    .get_shared_merged_chunk_group(
-                                        entry_index,
-                                        NEXT_SERVER_UTILITY_MERGE_TAG.clone(),
-                                    )
-                                    .await?;
-                                merged.as_ref().and_then(|group| group.kind.key())
-                            };
-
-                            ensure!(
-                                !has_server_utils || derived_group.is_some(),
-                                "could not find a graph-derived shared merged group for server \
-                                 utilities"
-                            );
-
-                            let mut combined_chunk_group = ChunkGroupResult::empty_resolved();
-                            if let Some(group) = derived_group {
-                                combined_chunk_group = chunking_context
-                                    .chunk_group(
-                                        AssetIdent::from_path(
-                                            this.app_project
-                                                .project()
-                                                .project_path()
-                                                .owned()
-                                                .await?,
-                                        )
-                                        .with_modifier(rcstr!("server-utils"))
-                                        .into_vc(),
-                                        smallvec![group],
-                                        module_graph,
-                                        AvailabilityInfo::root(),
-                                    )
-                                    .to_resolved()
-                                    .await?;
-                            }
-
-                            current_chunk_group = combined_chunk_group;
-
-                            anyhow::Ok(())
-                        }
-                        .instrument(span)
-                        .await?;
-                    }
-                    for server_component in client_references
-                        .server_component_entries
-                        .iter()
-                        .copied()
-                        .take(
-                            client_references
-                                .server_component_entries
-                                .len()
-                                .saturating_sub(1),
-                        )
-                    {
-                        let span = tracing::trace_span!(
-                            "layout segment",
-                            name = display(server_component.ident().to_string().await?)
-                        );
-                        async {
-                            let chunk_group = chunking_context.chunk_group(
-                                server_component.ident(),
-                                smallvec![ChunkGroupKey::Shared(ResolvedVc::upcast(
-                                    server_component
-                                ))],
+                    let mut combined_chunk_group = ChunkGroupResult::empty_resolved();
+                    if let Some(group) = derived_group {
+                        combined_chunk_group = chunking_context
+                            .chunk_group(
+                                AssetIdent::from_path(
+                                    this.app_project.project().project_path().owned().await?,
+                                )
+                                .with_modifier(rcstr!("server-utils"))
+                                .into_vc(),
+                                smallvec![group],
                                 module_graph,
-                                current_chunk_group.await?.availability_info,
-                            );
-
-                            current_chunk_group = current_chunk_group
-                                .concatenate(chunk_group)
-                                .to_resolved()
-                                .await?;
-
-                            anyhow::Ok(())
-                        }
-                        .instrument(span)
-                        .await?;
-                    }
-
-                    {
-                        let chunk_group = chunking_context.chunk_group(
-                            server_action_manifest_loader.ident(),
-                            smallvec![ChunkGroupKey::Shared(ResolvedVc::upcast(
-                                server_action_manifest_loader,
-                            ))],
-                            module_graph,
-                            current_chunk_group.await?.availability_info,
-                        );
-
-                        current_chunk_group = current_chunk_group
-                            .concatenate(chunk_group)
+                                AvailabilityInfo::root(),
+                            )
                             .to_resolved()
                             .await?;
                     }
 
-                    let current_referenced_assets = current_chunk_group.referenced_assets();
-                    let chunk_group = current_chunk_group.await?;
-                    let current_availability_info = chunk_group.availability_info;
-                    let current_chunks = chunk_group.assets;
+                    current_chunk_group = combined_chunk_group;
 
-                    anyhow::Ok(
-                        OutputAssetsWithReferenced {
-                            assets: ResolvedVc::cell(vec![
-                                chunking_context
-                                    .entry_chunk_group_asset(
-                                        server_path.join(&format!(
-                                            "app{original_name}.js",
-                                            original_name = app_entry.original_name
-                                        ))?,
-                                        entry_chunk_group,
-                                        module_graph,
-                                        *current_chunks,
-                                        current_referenced_assets,
-                                        current_availability_info,
-                                    )
-                                    .to_resolved()
-                                    .await?,
-                            ]),
-                            referenced_assets: ResolvedVc::cell(vec![]),
-                            references: ResolvedVc::cell(vec![]),
-                        }
-                        .cell(),
-                    )
+                    anyhow::Ok(())
                 }
-                .instrument(tracing::trace_span!("server node entrypoint"))
-                .await?
+                .instrument(span)
+                .await?;
             }
-        })
+            for server_component in client_references
+                .server_component_entries
+                .iter()
+                .copied()
+                .take(
+                    client_references
+                        .server_component_entries
+                        .len()
+                        .saturating_sub(1),
+                )
+            {
+                let span = tracing::trace_span!(
+                    "layout segment",
+                    name = display(server_component.ident().to_string().await?)
+                );
+                async {
+                    let chunk_group = chunking_context.chunk_group(
+                        server_component.ident(),
+                        smallvec![ChunkGroupKey::Shared(ResolvedVc::upcast(server_component))],
+                        module_graph,
+                        current_chunk_group.await?.availability_info,
+                    );
+
+                    current_chunk_group = current_chunk_group
+                        .concatenate(chunk_group)
+                        .to_resolved()
+                        .await?;
+
+                    anyhow::Ok(())
+                }
+                .instrument(span)
+                .await?;
+            }
+
+            {
+                let chunk_group = chunking_context.chunk_group(
+                    server_action_manifest_loader.ident(),
+                    smallvec![ChunkGroupKey::Shared(ResolvedVc::upcast(
+                        server_action_manifest_loader,
+                    ))],
+                    module_graph,
+                    current_chunk_group.await?.availability_info,
+                );
+
+                current_chunk_group = current_chunk_group
+                    .concatenate(chunk_group)
+                    .to_resolved()
+                    .await?;
+            }
+
+            let current_referenced_assets = current_chunk_group.referenced_assets();
+            let chunk_group = current_chunk_group.await?;
+            let current_availability_info = chunk_group.availability_info;
+            let current_chunks = chunk_group.assets;
+
+            anyhow::Ok(chunking_context.entry_chunk_group(
+                server_path.join(&format!(
+                    "app{original_name}.js",
+                    original_name = app_entry.original_name
+                ))?,
+                entry_chunk_group,
+                module_graph,
+                *current_chunks,
+                current_referenced_assets,
+                current_availability_info,
+            ))
+        }
+        .instrument(tracing::trace_span!("server node entrypoint"))
+        .await
     }
 
     #[turbo_tasks::function]
@@ -4242,6 +4335,7 @@ async fn create_app_paths_manifest(
     node_root: FileSystemPath,
     original_name: &str,
     filename: RcStr,
+    mode: NextMode,
 ) -> Result<ResolvedVc<Box<dyn OutputAsset>>> {
     let manifest_path_prefix = original_name;
     let path = node_root.join(&format!(
@@ -4257,10 +4351,8 @@ async fn create_app_paths_manifest(
         VirtualOutputAsset::new(
             path,
             AssetContent::file(
-                FileContent::Content(File::from(serde_json::to_string_pretty(
-                    &app_paths_manifest,
-                )?))
-                .cell(),
+                FileContent::Content(File::from(manifest_to_string(&app_paths_manifest, mode)?))
+                    .cell(),
             ),
         )
         .to_resolved()

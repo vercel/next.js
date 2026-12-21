@@ -275,6 +275,6 @@ impl ModuleHotReferenceCodeGen {
 
 impl From<ModuleHotReferenceCodeGen> for CodeGen {
     fn from(val: ModuleHotReferenceCodeGen) -> Self {
-        CodeGen::ModuleHotReferenceCodeGen(val)
+        CodeGen::ModuleHotReferenceCodeGen(Box::new(val))
     }
 }

@@ -236,8 +236,7 @@ async function resolveMetadataItemsImpl(
       .join('/'),
   })
 
-  for (const key in parallelRoutes) {
-    const childTree = parallelRoutes[key]
+  for (const [, childTree] of parallelRoutes) {
     await resolveMetadataItemsImpl(
       metadataItems,
       childTree,
@@ -251,7 +250,7 @@ async function resolveMetadataItemsImpl(
     )
   }
 
-  if (Object.keys(parallelRoutes).length === 0 && errorConvention) {
+  if (parallelRoutes.length === 0 && errorConvention) {
     // If there are no parallel routes, place error metadata as the last item.
     // e.g. layout -> layout -> not-found
     metadataItems.push(errorMetadataItem)
@@ -354,8 +353,7 @@ async function resolveViewportItemsImpl(
       .join('/'),
   })
 
-  for (const key in parallelRoutes) {
-    const childTree = parallelRoutes[key]
+  for (const [, childTree] of parallelRoutes) {
     await resolveViewportItemsImpl(
       viewportItems,
       childTree,
@@ -369,7 +367,7 @@ async function resolveViewportItemsImpl(
     )
   }
 
-  if (Object.keys(parallelRoutes).length === 0 && errorConvention) {
+  if (parallelRoutes.length === 0 && errorConvention) {
     // If there are no parallel routes, place error metadata as the last item.
     // e.g. layout -> layout -> not-found
     viewportItems.push(errorViewportItemRef.current)

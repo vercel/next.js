@@ -31,15 +31,16 @@ describe('app dir - navigation', () => {
         val: number | string,
         expectedScroll: number
       ) => {
-        await browser.elementByCss(`#link-to-${val.toString()}`).click()
+        const link = await browser.elementByCss(`#link-to-${val.toString()}`)
+        const target = new URL(await link.getAttribute('href'), next.url)
+        await link.click()
 
-        await retry(
-          () =>
-            expect(browser.eval('window.pageYOffset')).resolves.toEqual(
-              expectedScroll
-            ),
-          10_000
-        )
+        // Both #top and #non-existent expect zero scroll. Don't start the
+        // next navigation until the current hash has actually committed.
+        await retry(async () => {
+          expect(new URL(await browser.url()).hash).toBe(target.hash)
+          expect(await browser.eval('window.pageYOffset')).toBe(expectedScroll)
+        }, 10_000)
       }
 
       if (isNextStart || isNextDeploy) {
