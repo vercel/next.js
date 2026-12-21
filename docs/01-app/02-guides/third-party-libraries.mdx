@@ -197,6 +197,12 @@ docs](https://developers.google.com/tag-platform/tag-manager/datalayer).
 
 \*`gtmId` can be omitted when `gtmScriptUrl` is provided to support [Google tag gateway for advertisers](https://developers.google.com/tag-platform/tag-manager/gateway/setup-guide?setup=manual).
 
+Use a Google Tag Manager container ID (`GTM-...`) with `gtmId`.
+If you're setting up Google Analytics directly using a measurement ID (`G-...`),
+use the [Google Analytics component](#google-analytics), which loads `gtag.js`.
+See [Google's installation guide](https://support.google.com/tagmanager/answer/17231523)
+for details on using `gtag('config')`.
+
 ### Google Analytics
 
 The `GoogleAnalytics` component can be used to include [Google Analytics
