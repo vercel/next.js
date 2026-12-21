@@ -32,6 +32,23 @@ function withInitialCookie(headers: Headers, cookie: string | null): Headers {
   return view as Headers
 }
 
+function initializeNextUrl(
+  internals: NextRequest[typeof INTERNALS],
+  nextConfig?: RequestInit['nextConfig'],
+  host?: string | null
+) {
+  const nextUrl = new NextURL(internals.url, {
+    headers: host ? { host } : undefined,
+    nextConfig,
+  })
+  // Snapshot the string before exposing the mutable NextURL to callers.
+  if (internals.normalizeUrl) {
+    internals.url = nextUrl.toString()
+  }
+  internals.nextUrl = nextUrl
+  return nextUrl
+}
+
 /**
  * This class extends the [Web `Request` API](https://developer.mozilla.org/docs/Web/API/Request) with additional convenience methods.
  *
@@ -44,15 +61,9 @@ export class NextRequest extends Request {
     cookies: RequestCookies | undefined
     /** The `cookie` header the request had when it was constructed. */
     cookie: string | null
-    /** Initialized lazily on first access unless URL normalization is skipped. */
-    url: string | undefined
-    /** The validated URL string passed to the constructor. */
-    rawUrl: string
-    /** The `host` header the request had when it was constructed. */
-    host: string | null
-    /** Next.js config passed to the constructor for NextURL analysis. */
-    nextConfig: RequestInit['nextConfig']
-    /** Created when `nextUrl` (or normalized `url`) is first read. */
+    /** The original URL until NextURL normalizes it, if enabled. */
+    url: string
+    normalizeUrl: boolean
     nextUrl: NextURL | undefined
   }
 
@@ -78,11 +89,16 @@ export class NextRequest extends Request {
     this[INTERNALS] = {
       cookies: undefined,
       cookie: this.headers.get('cookie'),
-      rawUrl: url,
-      host: this.headers.get('host'),
-      nextConfig: init.nextConfig,
+      url,
+      normalizeUrl: !process.env.__NEXT_NO_MIDDLEWARE_URL_NORMALIZE,
       nextUrl: undefined,
-      url: process.env.__NEXT_NO_MIDDLEWARE_URL_NORMALIZE ? url : undefined,
+    }
+
+    // Analyze mutable config before it can change. Only domain locale
+    // detection needs the original Host header.
+    const nextConfig = init.nextConfig
+    if (nextConfig) {
+      initializeNextUrl(this[INTERNALS], nextConfig, this.headers.get('host'))
     }
   }
 
@@ -125,19 +141,7 @@ export class NextRequest extends Request {
 
   public get nextUrl() {
     const internals = this[INTERNALS]
-    let nextUrl = internals.nextUrl
-    if (nextUrl === undefined) {
-      // NextURL only reads `headers.host` via `getHostname`; avoid converting
-      // the full Headers map via `toNodeOutgoingHttpHeaders`.
-      nextUrl = internals.nextUrl = new NextURL(internals.rawUrl, {
-        headers: internals.host ? { host: internals.host } : undefined,
-        nextConfig: internals.nextConfig,
-      })
-      if (internals.url === undefined) {
-        internals.url = nextUrl.toString()
-      }
-    }
-    return nextUrl
+    return internals.nextUrl ?? initializeNextUrl(internals)
   }
 
   /**
@@ -160,12 +164,10 @@ export class NextRequest extends Request {
 
   public get url() {
     const internals = this[INTERNALS]
-    let url = internals.url
-    if (url === undefined) {
-      url = this.nextUrl.toString()
-      internals.url = url
+    if (internals.nextUrl === undefined && internals.normalizeUrl) {
+      initializeNextUrl(internals)
     }
-    return url
+    return internals.url
   }
 }
 

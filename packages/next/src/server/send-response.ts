@@ -1,10 +1,8 @@
 import type { BaseNextRequest, BaseNextResponse } from './base-http'
 import { isNodeNextResponse } from './base-http/helpers'
 
-import { NextNodeServerSpan } from './lib/trace/constants'
-import { getTracer } from './lib/trace/tracer'
 import { streamToNodeResponse } from './pipe-readable'
-import { splitCookiesString } from './web/utils'
+import { NEXT_RESPONSE_BUFFERED_BODY, splitCookiesString } from './web/utils'
 
 // The body may have been transparently decoded (e.g. fetch decompresses a
 // gzip body but preserves the original headers), in which case forwarding
@@ -29,7 +27,9 @@ const HEADERS_WITH_MULTIPLE_VALUES_ALLOWED = new Set([
   'vary',
 ])
 
-const RESPONSE_RAW_BODY = Symbol.for('next.response.rawBody')
+// Node encodes the status line and headers differently when coalescing them
+// with binary data. Keep the existing flush behavior for non-ASCII ByteStrings.
+const NON_ASCII = /[\x80-\xff]/
 
 const noop = () => {}
 
@@ -43,7 +43,7 @@ const noop = () => {}
 export async function sendResponse(
   req: BaseNextRequest,
   res: BaseNextResponse,
-  response: Response,
+  response: Response & { [NEXT_RESPONSE_BUFFERED_BODY]?: Response['body'] },
   waitUntil?: Promise<unknown>
 ): Promise<void> {
   if (
@@ -54,7 +54,10 @@ export async function sendResponse(
   ) {
     // Copy over the response status.
     res.statusCode = response.status
-    res.statusMessage = response.statusText
+    const statusText = response.statusText
+    res.statusMessage = statusText
+    let bufferedBody = response[NEXT_RESPONSE_BUFFERED_BODY]
+    if (bufferedBody && NON_ASCII.test(statusText)) bufferedBody = undefined
 
     // Copy over the response headers.
     response.headers?.forEach((value, name) => {
@@ -68,6 +71,18 @@ export async function sendResponse(
       if (FORBIDDEN_HEADERS.has(lowerName)) {
         return
       }
+
+      // Node rejects Trailer on responses that cannot use chunked encoding.
+      if (
+        lowerName === 'trailer' &&
+        (req.method === 'HEAD' ||
+          res.statusCode === 204 ||
+          res.statusCode === 304)
+      ) {
+        return
+      }
+
+      if (bufferedBody && NON_ASCII.test(value)) bufferedBody = undefined
 
       // The append handling is special cased for `set-cookie`.
       if (lowerName === 'set-cookie') {
@@ -87,110 +102,26 @@ export async function sendResponse(
       }
     })
 
-    /**
-     * The response can't be directly piped to the underlying response. The
-     * following is duplicated from the edge runtime handler.
-     *
-     * See packages/next/server/next-server.ts
-     */
-
     const { originalResponse } = res
-
-    // Fast path for unconsumed buffered string bodies (e.g. NextResponse.json /
-    // new NextResponse(str)): flush headers + body in a single `res.end(body)`
-    // without materializing a ReadableStream.
-    const rawBody = (response as Response & { [RESPONSE_RAW_BODY]?: string })[
-      RESPONSE_RAW_BODY
-    ]
-    if (rawBody !== undefined && !response.bodyUsed) {
-      if (req.method === 'HEAD') {
-        originalResponse.end()
-        return
-      }
-      if (
-        originalResponse.errored ||
-        originalResponse.destroyed ||
-        originalResponse.writableFinished
-      ) {
-        return
-      }
-      if (rawBody.length > 0) {
-        getTracer().trace(
-          NextNodeServerSpan.startResponse,
-          { spanName: 'start response' },
-          () => undefined
-        )
-      }
-      if (waitUntil) {
-        // Write the buffered body before awaiting waitUntil so headers and
-        // body commit immediately, and a rejecting waitUntil leaves the
-        // response intact for callers to end cleanly.
-        if (rawBody.length > 0) {
-          originalResponse.write(rawBody)
-          // Flush partial compressed output when compression middleware wraps res.
-          if (
-            'flush' in originalResponse &&
-            typeof originalResponse.flush === 'function'
-          ) {
-            originalResponse.flush()
-          }
-        } else {
-          originalResponse.flushHeaders()
-        }
-        if (
-          originalResponse.errored ||
-          originalResponse.destroyed ||
-          originalResponse.writableFinished
-        ) {
-          return
-        }
-        await waitUntil
-        if (
-          originalResponse.errored ||
-          originalResponse.destroyed ||
-          originalResponse.writableFinished
-        ) {
-          return
-        }
-      }
-      let settled = false
-      let cleanup = noop
-      const finished = new Promise<void>((resolve) => {
-        const onDone = () => {
-          if (settled) return
-          settled = true
-          originalResponse.off('finish', onDone)
-          originalResponse.off('close', onDone)
-          resolve()
-        }
-        cleanup = onDone
-        originalResponse.once('finish', onDone)
-        originalResponse.once('close', onDone)
-      })
-      if (waitUntil) {
-        originalResponse.end()
-      } else {
-        originalResponse.end(rawBody)
-      }
-      if (!originalResponse.writableFinished && !originalResponse.destroyed) {
-        await finished
-      } else {
-        cleanup()
-      }
-      return
-    }
-
-    // A response body must not be sent for HEAD requests. See https://httpwg.org/specs/rfc9110.html#HEAD
-    if (response.body && req.method !== 'HEAD') {
-      await streamToNodeResponse(response.body, originalResponse, waitUntil)
-    } else {
-      if (response.body) {
-        // Cancel the unconsumed body without delaying or failing the HEAD response.
+    const body = response.body
+    if (!body || req.method === 'HEAD') {
+      // Cancel the unconsumed body without delaying or failing the HEAD response.
+      if (body) {
         try {
-          response.body.cancel().catch(noop)
+          body.cancel().catch(noop)
         } catch {}
       }
       originalResponse.end()
+      return
     }
+
+    // Only look ahead on the original finite Fetch stream. A clone, a custom
+    // body getter or an arbitrary ReadableStream must be able to stream immediately.
+    await streamToNodeResponse(
+      body,
+      originalResponse,
+      waitUntil,
+      body === bufferedBody
+    )
   }
 }

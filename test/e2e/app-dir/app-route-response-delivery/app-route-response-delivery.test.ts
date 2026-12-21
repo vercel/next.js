@@ -21,6 +21,7 @@ describe('app-route-response-delivery', () => {
   it('preserves inherited status, statusText, and headers when NextResponse.json receives a Response as init', async () => {
     const res = await next.fetch('/api/json-from-response')
     expect(res.status).toBe(422)
+    // The deployment proxy can replace the HTTP/1.1 reason phrase.
     if (!isNextDeploy) {
       expect(res.statusText).toBe('Unprocessable Entity')
     }
@@ -44,6 +45,21 @@ describe('app-route-response-delivery', () => {
     expect(res.status).toBe(200)
     expect(res.headers.get('x-had-stream')).toBe('true')
     expect(await res.json()).toEqual({ fallback: 'streamed' })
+  })
+
+  it('sends the public body of a subclass and supports frozen responses', async () => {
+    const override = await next.fetch('/api/body-accessed?mode=override')
+    expect(override.status).toBe(200)
+    expect(await override.text()).toBe('formatted')
+    const frozen = await next.fetch('/api/body-accessed?mode=frozen')
+    expect(frozen.status).toBe(200)
+    expect(await frozen.text()).toBe('bytes')
+  })
+
+  it('reads a JSON status getter only once', async () => {
+    const res = await next.fetch('/api/json-from-response?getter=1')
+    expect(res.status).toBe(422)
+    expect(await res.json()).toEqual({ error: 'invalid_payload' })
   })
 
   it('streams multi-chunk ReadableStream responses with Set-Cookie headers', async () => {

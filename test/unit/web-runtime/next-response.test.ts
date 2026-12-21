@@ -84,3 +84,33 @@ it('preserves inherited status, statusText, and headers when a Response is passe
   expect(response.headers.get('content-type')).toBe('application/json')
   expect(await response.json()).toEqual({ error: 'invalid' })
 })
+
+it('converts only Fetch init fields once, before serializing the body', () => {
+  let reads = 0
+  const init = {
+    get status() {
+      return ++reads === 1 ? 422 : 200
+    },
+    get unrelated() {
+      throw new Error('not a ResponseInit member')
+    },
+    url: '/relative',
+  }
+  const response = NextResponse.json({}, init)
+  expect(response.status).toBe(422)
+  expect(reads).toBe(1)
+
+  const mutable = { status: 409, headers: { 'x-test': 'before' } }
+  const result = NextResponse.json(
+    {
+      toJSON() {
+        mutable.status = 200
+        mutable.headers['x-test'] = 'after'
+        return {}
+      },
+    },
+    mutable
+  )
+  expect(result.status).toBe(409)
+  expect(result.headers.get('x-test')).toBe('before')
+})

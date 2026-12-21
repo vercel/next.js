@@ -205,6 +205,7 @@ it('cancels the producer and releases listeners when a response write fails', as
   const response = Object.assign(new EventEmitter(), {
     req: { method: 'GET' },
     statusCode: 200,
+    flushHeaders: jest.fn(),
     write() {
       throw failure
     },
@@ -365,39 +366,60 @@ describe('streamToNodeResponse lifecycle', () => {
     expect(readable.locked).toBe(false)
   })
 
-  it('does not await waitUntilForEnd after the client disconnects mid-stream', async () => {
-    let resolveWaitUntil!: () => void
-    const waitUntil = new Promise<void>((resolve) => {
-      resolveWaitUntil = resolve
-    })
-    const readable = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode('first'))
-      },
-    })
-    const completed = serve(readable, 200, waitUntil)
-    const url = await listen(server)
-    await new Promise<void>((resolve, reject) => {
-      http
-        .get(url, (res) => {
-          res.once('data', () => {
-            res.destroy()
-            resolve()
+  it.each([false, true])(
+    'does not wait for background work on disconnect (producer closed: %s)',
+    async (producerClosed) => {
+      let resolveWaitUntil!: () => void
+      const waitUntil = new Promise<void>((resolve) => {
+        resolveWaitUntil = resolve
+      })
+      const readable = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('first'))
+          if (producerClosed) controller.close()
+        },
+      })
+      const completed = serve(readable, 200, waitUntil)
+      const url = await listen(server)
+      await new Promise<void>((resolve, reject) => {
+        http
+          .get(url, (res) => {
+            res.once('data', () => {
+              res.destroy()
+              resolve()
+            })
+            res.on('error', () => {})
           })
-          res.on('error', () => {})
-        })
-        .on('error', reject)
+          .on('error', reject)
+      })
+
+      // Must settle immediately without waiting for waitUntil to resolve.
+      const outcome = await Promise.race([
+        completed.then(() => 'settled'),
+        new Promise<string>((resolve) =>
+          setTimeout(() => resolve('hung'), 500)
+        ),
+      ])
+      resolveWaitUntil()
+
+      expect(outcome).toBe('settled')
+      expect(readable.locked).toBe(false)
+    }
+  )
+
+  it('ends a live response when background work reports an abort', async () => {
+    const aborted = new Error('aborted')
+    aborted.name = 'AbortError'
+    const stream = new Response('complete').body!
+    let rejectWork!: (error: Error) => void
+    const work = new Promise<void>((_, reject) => {
+      rejectWork = reject
     })
-
-    // Must settle immediately without waiting for waitUntil to resolve.
-    const outcome = await Promise.race([
-      completed.then(() => 'settled'),
-      new Promise<string>((resolve) => setTimeout(() => resolve('hung'), 500)),
-    ])
-    resolveWaitUntil()
-
-    expect(outcome).toBe('settled')
-    expect(readable.locked).toBe(false)
+    const completed = serve(stream, 200, work)
+    const response = await fetch(await listen(server))
+    rejectWork(aborted)
+    expect(await response.text()).toBe('complete')
+    expect(await completed).toBeUndefined()
   })
 
   it('terminates a streamed response when the producer errors', async () => {
