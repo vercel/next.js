@@ -112,8 +112,7 @@
     "ci:test-unit:node22": "bash scripts/vercel-ci/run-test.sh unit 22",
     "ci:test-unit:node24": "bash scripts/vercel-ci/run-test.sh unit 24",
     "ci:test-next-config-ts-native-ts:node22": "bash scripts/vercel-ci/run-test.sh next-config-ts-native-ts 22",
-    "ci:test-next-config-ts-native-ts:node24": "bash scripts/vercel-ci/run-test.sh next-config-ts-native-ts 24",
-    "ci:validate-bundled-docs": "bash scripts/vercel-ci/validate-bundled-docs.sh"
+    "ci:test-next-config-ts-native-ts:node24": "bash scripts/vercel-ci/run-test.sh next-config-ts-native-ts 24"
   },
   "peerDependencies": {
     "@next/mcp": "workspace:*",

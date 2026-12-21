@@ -167,21 +167,6 @@
         "@next/swc#ci:build-native"
       ],
       "tags": ["ci", "ci:cpus:16"]
-    },
-    "//#ci:validate-bundled-docs": {
-      "dependsOn": ["next#build:docs"],
-      "env": ["NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE"],
-      "inputs": [
-        "docs/**",
-        "errors/**",
-        "packages/next/taskfile*",
-        "packages/next/package.json",
-        "packages/next/turbo.json",
-        "test/unit/bundled-docs-*",
-        "package.json",
-        "scripts/vercel-ci/validate-bundled-docs.sh"
-      ],
-      "tags": ["ci", "ci:cpus:4"]
     }
   },
   "ui": "tui"
