@@ -110,6 +110,15 @@ function configureLto(target, env, cargoArgs, hostVersion) {
   if (target === 'aarch64-apple-darwin') {
     env.MACOSX_DEPLOYMENT_TARGET ||= '11.0'
     flags.push(`-mmacosx-version-min=${env.MACOSX_DEPLOYMENT_TARGET}`)
+    // Upstream Clang, unlike Apple's xcrun shim, does not locate the macOS SDK
+    // on its own, so C dependencies fail to find system headers such as
+    // <assert.h>. Clang's Darwin driver uses SDKROOT as its sysroot.
+    env.SDKROOT ||= execFileSync(
+      'xcrun',
+      ['--sdk', 'macosx', '--show-sdk-path'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }
+    ).trim()
+    accessSync(env.SDKROOT, constants.R_OK)
   }
   for (const key of [cflags, cxxflags]) {
     env[key] = [
