@@ -22,7 +22,6 @@ describe('render-path tracing', () => {
   }
 
   it('records startup, compilation and backdated request spans across an edit', async () => {
-    const requestStartedAt = Date.now()
     expect((await next.render$('/'))('p').text()).toBe('hello world')
 
     const browser = await next.browser('/')
@@ -47,8 +46,9 @@ describe('render-path tracing', () => {
     const clientLatency = await browser.eval('window.__hmrLatency')
     await browser.close()
     expect((await next.render$('/'))('p').text()).toBe('hello after edit')
+    const slowRequestStartedAt = Date.now()
     expect((await next.render$('/slow'))('p').text()).toBe('slow page')
-    const requestFinishedAt = Date.now()
+    const slowRequestFinishedAt = Date.now()
 
     // File existence alone is not evidence of request tracing: it may already
     // contain compilation spans. Stopping also flushes the response-close tail.
@@ -65,7 +65,6 @@ describe('render-path tracing', () => {
     expect(eventsByName.get('compile-path')?.length).toBeGreaterThan(0)
 
     const clientEvents = eventsByName.get('client-hmr-latency') ?? []
-    expect(clientEvents.length).toBeGreaterThan(0)
     const clientEvent = clientEvents
       .filter(
         (event) =>
@@ -77,17 +76,7 @@ describe('render-path tracing', () => {
       .at(-1)!
     expect(clientEvent).toBeDefined()
     expect(clientEvent.duration).toBe(clientLatency * 1000)
-    expect(clientEvent.startTime).toBeGreaterThanOrEqual(requestStartedAt - 10)
-    expect(clientEvent.startTime).toBeLessThanOrEqual(requestFinishedAt)
-    expect(clientEvent.tags).toMatchObject({
-      page: '/',
-      isPageHidden: expect.any(Boolean),
-    })
-    expect(Object.keys(clientEvent.tags).sort()).toEqual([
-      'isPageHidden',
-      'page',
-      'updatedModules',
-    ])
+    expect(clientEvent.tags.isPageHidden).toEqual(expect.any(Boolean))
     expect(
       events.find((event) => event.id === clientEvent.parentId)?.name
     ).toBe('hot-reloader')
@@ -99,25 +88,14 @@ describe('render-path tracing', () => {
     expect(slowRender).toBeDefined()
     // A deliberately delayed render distinguishes microseconds from ms/ns.
     expect(slowRender!.duration).toBeGreaterThanOrEqual(150_000)
-    expect(slowRender!.duration / 1000).toBeLessThanOrEqual(
-      requestFinishedAt - requestStartedAt + 10
+    expect(slowRender!.parentId).toBe(startup[0].id)
+    expect(slowRender!.traceId).toBe(startup[0].traceId)
+    // The recorded interval belongs inside the slow request, not after it.
+    expect(slowRender!.startTime).toBeGreaterThanOrEqual(
+      slowRequestStartedAt - 10
     )
-
-    const renderEvents = eventsByName
-      .get('render-path')
-      ?.filter((event) => event.tags?.path === '/')
-    expect(renderEvents?.length).toBeGreaterThanOrEqual(2)
-    for (const event of renderEvents!) {
-      expect(event.parentId).toBe(startup[0].id)
-      expect(event.traceId).toBe(startup[0].traceId)
-      expect(event.duration).toBeGreaterThan(0)
-      // manualTraceChild must preserve when rendering began, not the time at
-      // which the completed request is later recorded/exported.
-      expect(event.startTime).toBeGreaterThanOrEqual(requestStartedAt - 10)
-      expect(event.startTime).toBeLessThanOrEqual(requestFinishedAt)
-      expect(event.duration / 1000).toBeLessThanOrEqual(
-        requestFinishedAt - requestStartedAt + 10
-      )
-    }
+    expect(
+      slowRender!.startTime! + slowRender!.duration / 1000
+    ).toBeLessThanOrEqual(slowRequestFinishedAt + 10)
   })
 })

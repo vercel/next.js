@@ -494,14 +494,16 @@ describe('local span recording', () => {
       context.setGlobalContextManager(new TestContextManager())
       const parent = sdkSpan()
       const delegate = sdkSpan('1123456789abcdef')
-      const startSpan = jest.fn(() => delegate)
-      const startActiveSpan = jest.fn((...args: unknown[]) => {
+      const startSpan = () => {
+        throw new Error('The SDK must activate this span')
+      }
+      const startActiveSpan = (...args: unknown[]) => {
         const fn = args.at(-1) as (span: Span) => unknown
         expect(trace.getSpan(context.active())).toBe(parent)
         return context.with(trace.setSpan(context.active(), delegate), () =>
           fn(delegate)
         )
-      })
+      }
       trace.setGlobalTracerProvider({
         getTracer: () => ({ startSpan, startActiveSpan }),
       })
@@ -515,8 +517,6 @@ describe('local span recording', () => {
         expect(trace.getSpan(context.active())).toBe(parent)
       })
 
-      expect(startActiveSpan).toHaveBeenCalledTimes(1)
-      expect(startSpan).not.toHaveBeenCalled()
       expect(getSpanRecords()).toEqual(
         recordLocally
           ? [

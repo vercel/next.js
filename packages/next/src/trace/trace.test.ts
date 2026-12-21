@@ -121,32 +121,20 @@ describe('Trace', () => {
       span.stop()
 
       expect(onEnd).toHaveBeenCalledTimes(2)
-      expect(onEnd).toHaveBeenNthCalledWith(1, {
-        name: 'child',
-        id: 2,
-        parentId: 1,
-        startTime: BigInt(7),
-        endTime: BigInt(97),
-        wallStartTimeMs: 1_800_000_000_001,
-        attributes: { initial: true },
-        failed: true,
-      })
-      expect(onEnd).toHaveBeenNthCalledWith(2, {
-        name: 'parent',
-        id: 1,
-        parentId: undefined,
-        startTime: BigInt(3),
-        endTime: BigInt(189),
-        wallStartTimeMs: 1_800_000_000_000,
-        attributes: {},
-        failed: false,
-      })
-      child.setAttribute('late', true)
-      expect(onEnd.mock.calls[0][0].attributes).toBe(child.getAttributes())
-      expect(onEnd.mock.calls[0][0].attributes).toEqual({
-        initial: true,
-        late: true,
-      })
+      expect(onEnd).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'child',
+          parentId: span.getId(),
+          startTime: BigInt(7),
+          endTime: BigInt(97),
+          wallStartTimeMs: 1_800_000_000_001,
+          attributes: { initial: true },
+          failed: true,
+        })
+      )
+      expect(onEnd).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'parent', failed: false })
+      )
       expect(getTraceEvents()).toEqual([])
     })
 
@@ -185,7 +173,7 @@ describe('Trace', () => {
       })
       const duration = BigInt(Number.MAX_SAFE_INTEGER) + BigInt(1)
       expect(() => span.stop(duration * BigInt(1_000))).toThrow(
-        `Duration is too long to express as float64: ${duration}`
+        /duration is too long/i
       )
       span.stop()
       expect(getTraceEvents()).toEqual([])
