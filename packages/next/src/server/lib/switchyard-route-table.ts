@@ -175,8 +175,29 @@ function ineligibleReason(
   if (input.redirects.some((redirect) => !redirect.internal)) {
     return 'redirects'
   }
+  // Next.js's config accepts a basePath such as "/a//b" or "/a/./b", but Node
+  // redirects or rewrites every path under it, so such an app gets no direct
+  // routes. Each segment must be one that Switchyard accepts in a request
+  // path: not empty, "." or "..", and only letters, digits, "-", ".", "_"
+  // and "~".
+  if (
+    input.basePath &&
+    input.basePath
+      .slice(1)
+      .split('/')
+      .some(
+        (segment) =>
+          segment === '.' || segment === '..' || !PLAIN_SEGMENT.test(segment)
+      )
+  ) {
+    return `unsupported basePath ${input.basePath}`
+  }
   return undefined
 }
+
+// A path segment whose raw, decoded, and re-encoded forms are the same text;
+// the same set as `plain` in Switchyard's routing/decide.go.
+const PLAIN_SEGMENT = /^[A-Za-z0-9\-._~]+$/
 
 /**
  * Turns a route's page path into a segment list, or undefined when a segment
