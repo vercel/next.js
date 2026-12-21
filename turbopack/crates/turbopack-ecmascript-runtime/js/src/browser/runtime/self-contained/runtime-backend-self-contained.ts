@@ -28,9 +28,9 @@ let BACKEND: RuntimeBackend
     // Furthermore, modules must be instantiated synchronously, hence we don't
     // use promises here.
     registerChunk(chunk, params) {
-      // Entry-only registrations (`chunk == null`) are inlined into the HTML and only produced
-      // for the browser/DOM runtime; the edge ("none") runtime never receives them (its chunks
-      // self-register via `registerChunk`).
+      // Bootstraps without a source chunk (`chunk == null`) only exist for the
+      // browser/DOM runtime; the edge ("none") runtime never receives them (its
+      // chunks self-register via `registerChunk`).
       if (chunk == null) {
         throw new Error('inline entry registration is not supported')
       }
@@ -43,21 +43,22 @@ let BACKEND: RuntimeBackend
         return
       }
 
-      if (params.otherChunks.length === 0) {
+      const [otherChunks, runtimeModuleIds] = params
+      if (otherChunks.length === 0) {
         // The current chunk does not depend on any other chunks, it can be
         // instantiated immediately.
-        instantiateRuntimeModules(params.runtimeModuleIds, chunkPath)
+        instantiateRuntimeModules(runtimeModuleIds, chunkPath)
       } else {
         // The current chunk depends on other chunks, so we need to wait for
         // those chunks to be registered before instantiating the runtime
         // modules.
         registerChunkRunner(
           chunkPath,
-          params.otherChunks.filter((chunk) =>
+          otherChunks.filter((chunk) =>
             // The none runtime can only handle JS chunks, so we only wait for these
             isJs(getChunkPath(chunk))
           ),
-          params.runtimeModuleIds
+          runtimeModuleIds
         )
       }
     },

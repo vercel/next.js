@@ -49,9 +49,22 @@ declare function instantiateModule(
   sourceData: SourceData
 ): Module
 
-type RuntimeParams = {
-  otherChunks: ChunkData[]
-  runtimeModuleIds: ModuleId[]
+/**
+ * A chunk group's bootstrap: the chunks to wait for, then the runtime modules to
+ * instantiate, in order. A tuple rather than an object to keep it compact where
+ * it's inlined (evaluate chunks, the `data-turbopack-bootstrap` attribute).
+ */
+type RuntimeParams = [otherChunks: ChunkData[], runtimeModuleIds: ModuleId[]]
+
+/**
+ * Whether a value pushed onto the chunk-loading global is a bare `RuntimeParams`
+ * tuple rather than a `ChunkRegistration`, which starts with the chunk path or
+ * script (never an array).
+ */
+function isRuntimeParams(
+  registration: ChunkRegistration | RuntimeParams
+): registration is RuntimeParams {
+  return Array.isArray(registration[0])
 }
 
 type ChunkRegistrationChunk =
@@ -72,9 +85,10 @@ type ChunkList = {
 
 interface RuntimeBackend {
   /**
-   * Registers a chunk. `chunk` is `undefined` for an inlined entry-only registration
-   * (no source chunk): the params' other chunks are loaded and its runtime modules run
-   * with no self chunk identity.
+   * Registers a chunk. `chunk` is `undefined` for a bootstrap without a source
+   * chunk (a bare params tuple pushed by a host, or read from the runtime
+   * script's `data-turbopack-bootstrap` attribute): the params' other chunks are
+   * loaded and its runtime modules run with no self chunk identity.
    */
   registerChunk: (
     chunk: ChunkPath | ChunkScript | undefined,
@@ -167,8 +181,8 @@ function loadChunk(
 }
 browserContextPrototype.l = loadChunk
 
-// `chunkPath` is the source chunk; it is `undefined` for entry-only registrations,
-// which have no self chunk.
+// `chunkPath` is the source chunk; it is `undefined` for a bootstrap without a
+// source chunk, which has no self chunk.
 function loadInitialChunk(
   chunkPath: ChunkPath | undefined,
   chunkData: ChunkData

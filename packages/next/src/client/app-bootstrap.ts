@@ -14,8 +14,8 @@ if (process.env.__NEXT_DEV_SERVER) {
 } else {
   // Only the dev server needs the asset prefix. In production,
   // `document.currentScript` isn't reliable: the Turbopack shared runtime can
-  // run this module from the inline chunk-group bootstrap script, e.g. when a
-  // resumed response emits that bootstrap after the runtime has loaded.
+  // run this module after its chunks load, when the current script is another
+  // chunk or none at all.
 }
 
 const version = process.env.__NEXT_VERSION
