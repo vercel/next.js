@@ -3,7 +3,7 @@ import { connection, NextResponse } from 'next/server'
 
 export async function GET() {
   await connection()
-  revalidateTag('response-delivery-tag', 'max')
+  revalidateTag('app-route-response-delivery:buffered', 'max')
   return NextResponse.json({
     revalidated: true,
     // Large enough to trigger default compression middleware threshold.
