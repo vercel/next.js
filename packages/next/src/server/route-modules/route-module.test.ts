@@ -116,6 +116,7 @@ describe('RouteModule.prepare optimizations', () => {
   const tempDirs: string[] = []
 
   afterEach(() => {
+    jest.restoreAllMocks()
     for (const dir of tempDirs.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true })
     }
@@ -125,8 +126,8 @@ describe('RouteModule.prepare optimizations', () => {
     const srcPage = '/api/items/[id]/route'
     const { projectDir, distDir } = createFixtureProject(srcPage)
     tempDirs.push(projectDir)
+    jest.spyOn(process, 'cwd').mockReturnValue(projectDir)
 
-    const relativeProjectDir = path.relative(process.cwd(), projectDir)
     const routeModule = new TestRouteModule({
       definition: {
         kind: RouteKind.APP_ROUTE,
@@ -137,7 +138,7 @@ describe('RouteModule.prepare optimizations', () => {
       },
       userland: {},
       distDir,
-      relativeProjectDir,
+      relativeProjectDir: '',
     })
 
     // Note: fixture deliberately omits build-manifest.json and
@@ -175,8 +176,8 @@ describe('RouteModule.prepare optimizations', () => {
     const srcPage = '/api/draft/route'
     const { projectDir, distDir } = createFixtureProject(srcPage)
     tempDirs.push(projectDir)
+    jest.spyOn(process, 'cwd').mockReturnValue(projectDir)
 
-    const relativeProjectDir = path.relative(process.cwd(), projectDir)
     const routeModule = new TestRouteModule({
       definition: {
         kind: RouteKind.APP_ROUTE,
@@ -187,7 +188,7 @@ describe('RouteModule.prepare optimizations', () => {
       },
       userland: {},
       distDir,
-      relativeProjectDir,
+      relativeProjectDir: '',
     })
 
     const { req, res } = createMockReqRes('/api/draft', {
