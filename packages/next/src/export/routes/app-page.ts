@@ -235,9 +235,6 @@ export async function exportAppPage(
       status = statusCode
     }
 
-    // The hashes of the inline scripts travel with the prerendered document, so
-    // the response can be served under a policy without `'unsafe-inline'`. A
-    // postponed shell is completed at request time and streams, so it stays out.
     const inlineScriptHashesConfig = renderOpts.experimental.inlineScriptHashes
     const inlineScriptHashes =
       inlineScriptHashesConfig && !postponed

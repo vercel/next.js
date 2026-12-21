@@ -829,15 +829,6 @@ export interface ExperimentalConfig {
     algorithm?: SubresourceIntegrityAlgorithm
   }
 
-  /**
-   * Adds the hashes of the inline scripts of a cacheable response to the
-   * directive that governs script elements of its `Content-Security-Policy`, so
-   * the response can be served under a policy without `'unsafe-inline'`.
-   *
-   * Cacheable responses are buffered instead of streamed, since the hashes are
-   * only known once the document is complete. Dynamic responses keep streaming
-   * and still need a nonce.
-   */
   inlineScriptHashes?: {
     algorithm?: SubresourceIntegrityAlgorithm
   }

@@ -8,12 +8,6 @@ const SRC_ATTRIBUTE_REGEX = /\ssrc[\s=]/i
 const UNSAFE_INLINE_SOURCE = `'unsafe-inline'`
 const DEFAULT_ALGORITHM: SubresourceIntegrityAlgorithm = 'sha256'
 
-/**
- * Collects the CSP hash sources of every inline script of a document.
- *
- * @param html the rendered document
- * @param algorithm the digest algorithm to use
- */
 export function collectInlineScriptHashes(
   html: string,
   algorithm: SubresourceIntegrityAlgorithm = DEFAULT_ALGORITHM
@@ -23,8 +17,6 @@ export function collectInlineScriptHashes(
   for (const match of html.matchAll(INLINE_SCRIPT_REGEX)) {
     const { attributes = '', body = '' } = match.groups ?? {}
 
-    // Scripts with a src are external resources, which the policy admits by
-    // their URL rather than by the content of the element.
     if (SRC_ATTRIBUTE_REGEX.test(attributes) || !body) {
       continue
     }
@@ -37,17 +29,6 @@ export function collectInlineScriptHashes(
   return Array.from(hashes)
 }
 
-/**
- * Adds hash sources to the directive that governs script elements of every
- * policy in a `Content-Security-Policy` header value.
- *
- * A policy that already carries `'unsafe-inline'` is left alone: adding a hash
- * source makes browsers ignore `'unsafe-inline'`, which would block the inline
- * scripts the policy admits today.
- *
- * @param cspHeaderValue the header value, which may carry several policies
- * @param hashes the hash sources to add
- */
 export function withInlineScriptHashes(
   cspHeaderValue: string,
   hashes: string[]
@@ -56,7 +37,6 @@ export function withInlineScriptHashes(
     return cspHeaderValue
   }
 
-  // A header carries one policy per ',', each enforced on its own.
   return cspHeaderValue
     .split(',')
     .map((policy) => addHashesToPolicy(policy, hashes))
@@ -66,8 +46,6 @@ export function withInlineScriptHashes(
 function addHashesToPolicy(policy: string, hashes: string[]): string {
   const directives = policy.split(';')
 
-  // Script elements are governed by 'script-src-elem' where it is present, and
-  // fall back to 'script-src' and then 'default-src'.
   const index =
     findDirective(directives, 'script-src-elem') ??
     findDirective(directives, 'script-src') ??

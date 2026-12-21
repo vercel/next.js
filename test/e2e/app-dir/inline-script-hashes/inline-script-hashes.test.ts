@@ -34,9 +34,6 @@ describe('inline script hashes', () => {
 
   if (skipped) return
 
-  // The hashes are known once the document is complete, which only happens for
-  // a response that is cached; the development server serves every request from
-  // a fresh render and streams it.
   if (isNextDev) {
     it('leaves the policy alone in development', async () => {
       const res = await next.fetch('/')

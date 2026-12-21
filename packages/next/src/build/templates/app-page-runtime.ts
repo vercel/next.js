@@ -1046,8 +1046,6 @@ export function createAppPageEntrypoint({
           ),
         }
         const dev: DevRenderContext | undefined = createDevRenderContext(req)
-        // A render that answers the request itself streams to the client: a
-        // dynamic response, or the resume of a postponed shell.
         const respondsDynamically =
           renderOperation === 'render' &&
           (typeof postponed === 'string' || supportsDynamicResponseForRender)
@@ -1299,11 +1297,6 @@ export function createAppPageEntrypoint({
           throw err
         }
 
-        // The hashes of the inline scripts are only known once the document is
-        // complete, so a response that carries them is buffered rather than
-        // streamed. Only a cached response is: it is served again from the
-        // cache with the headers it was stored with, while a dynamic one keeps
-        // streaming and is admitted by a nonce instead.
         const inlineScriptHashesConfig =
           nextConfig.experimental.inlineScriptHashes
         const isCached =
@@ -2489,8 +2482,6 @@ export function createAppPageEntrypoint({
           return null
         }
 
-        // The hashes admit the inline scripts of the body being served, so they
-        // are added to the policy of every response carrying it, cached or not.
         if (cachedData.inlineScriptHashes) {
           for (const name of [
             'content-security-policy',
