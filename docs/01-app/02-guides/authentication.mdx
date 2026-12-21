@@ -1179,7 +1179,7 @@ export const verifySession = cache(async () => {
 })
 ```
 
-For [database sessions](#database-sessions), the cookie only holds the session ID. Look the session up in the database, so that a revoked session is no longer valid:
+For [database sessions](#database-sessions), the cookie only holds the session ID. Look the session up in the database, so that a revoked or expired session is no longer valid:
 
 ```tsx filename="app/lib/dal.ts" switcher
 export const getSession = cache(async () => {
@@ -1190,9 +1190,12 @@ export const getSession = cache(async () => {
     return null
   }
 
-  // Check that the session still exists in the database
+  // Check that the session exists in the database and has not expired
   const data = await db.query.sessions.findMany({
-    where: eq(sessions.id, payload.sessionId),
+    where: and(
+      eq(sessions.id, payload.sessionId),
+      gt(sessions.expiresAt, new Date())
+    ),
     columns: {
       userId: true,
     },
@@ -1217,9 +1220,12 @@ export const getSession = cache(async () => {
     return null
   }
 
-  // Check that the session still exists in the database
+  // Check that the session exists in the database and has not expired
   const data = await db.query.sessions.findMany({
-    where: eq(sessions.id, payload.sessionId),
+    where: and(
+      eq(sessions.id, payload.sessionId),
+      gt(sessions.expiresAt, new Date())
+    ),
     columns: {
       userId: true,
     },
@@ -1331,7 +1337,7 @@ export const getUser = cache(async () => {
 
 > **Tip**:
 >
-> - A DAL can be used to protect data fetched at request time. However, for static routes that share data between users, data will be fetched at build time and not at request time. Use [Proxy](#optimistic-checks-with-proxy-optional) to protect static routes.
+> - A DAL can be used to protect data fetched at request time. However, for static routes that share data between users, data will be fetched at build time and not at request time. Use [Proxy](#optimistic-checks-with-proxy-optional) to protect static routes. Proxy only reads the cookie, so a revoked database session keeps access to a static route until the cookie expires. Content that must respect revocation needs a session check at request time.
 > - You may wish to consolidate related data requests in a JavaScript class that runs `verifySession()` before any methods.
 
 ### Using Data Transfer Objects (DTO)
@@ -1423,7 +1429,11 @@ export default async function Dashboard() {
     return <AdminDashboard />
   }
 
-  return <UserDashboard />
+  if (user?.role === 'user') {
+    return <UserDashboard />
+  }
+
+  return <p>You do not have access to this page.</p>
 }
 ```
 
@@ -1437,11 +1447,15 @@ export default async function Dashboard() {
     return <AdminDashboard />
   }
 
-  return <UserDashboard />
+  if (user?.role === 'user') {
+    return <UserDashboard />
+  }
+
+  return <p>You do not have access to this page.</p>
 }
 ```
 
-In the example, the `getUser()` function from our DAL redirects signed-out users to `/login`, and returns the role of signed-in users. This pattern ensures that each user interacts only with components appropriate to their role.
+In the example, the `getUser()` function from our DAL redirects signed-out users to `/login`, and returns the role of signed-in users. A signed-in user without a known role sees a message instead of a redirect to `/login`, because the login page would send them back to the dashboard. This pattern ensures that each user interacts only with components appropriate to their role.
 
 ### Layouts and auth checks
 
@@ -1597,7 +1611,7 @@ Treat [Route Handlers](/docs/app/api-reference/file-conventions/route) with the 
 For example:
 
 ```ts filename="app/api/route.ts" switcher
-import { getSession, getUser } from '@/app/lib/dal'
+import { getSession } from '@/app/lib/dal'
 
 export async function GET() {
   // User authentication and role verification
@@ -1610,9 +1624,14 @@ export async function GET() {
   }
 
   // Check if the user has the 'admin' role
-  const user = await getUser()
+  const data = await db.query.users.findMany({
+    where: eq(users.id, session.userId),
+    columns: {
+      role: true,
+    },
+  })
 
-  if (user?.role !== 'admin') {
+  if (data[0]?.role !== 'admin') {
     // User is authenticated but does not have the right permissions
     return new Response(null, { status: 403 })
   }
@@ -1622,7 +1641,7 @@ export async function GET() {
 ```
 
 ```js filename="app/api/route.js" switcher
-import { getSession, getUser } from '@/app/lib/dal'
+import { getSession } from '@/app/lib/dal'
 
 export async function GET() {
   // User authentication and role verification
@@ -1635,9 +1654,14 @@ export async function GET() {
   }
 
   // Check if the user has the 'admin' role
-  const user = await getUser()
+  const data = await db.query.users.findMany({
+    where: eq(users.id, session.userId),
+    columns: {
+      role: true,
+    },
+  })
 
-  if (user?.role !== 'admin') {
+  if (data[0]?.role !== 'admin') {
     // User is authenticated but does not have the right permissions
     return new Response(null, { status: 403 })
   }
@@ -1646,7 +1670,7 @@ export async function GET() {
 }
 ```
 
-The example above demonstrates a Route Handler with a two-tier security check. It first checks for an active session, and then verifies if the logged-in user is an 'admin'. The handler reads the session with `getSession()`, because `verifySession()` would redirect the request to `/login` instead of returning a `401` response.
+The example above demonstrates a Route Handler with a two-tier security check. It first checks for an active session, and then verifies if the logged-in user is an 'admin'. The handler reads the session with `getSession()`, because `verifySession()` would redirect the request to `/login` instead of returning a `401` response. It looks up the role with the user ID from that session, because `getUser()` also calls `verifySession()`.
 
 </AppOnly>
 
