@@ -225,6 +225,11 @@ export async function fetchServerResponse(
     }
 
     const responseUrl = urlToUrlWithoutFlightMarker(new URL(res.url))
+    // Fetch omits the fragment from Response.url. Preserve it for both
+    // redirected Flight responses and full-page navigations.
+    if (url.hash && !responseUrl.hash) {
+      responseUrl.hash = url.hash
+    }
     const canonicalUrl = res.redirected ? responseUrl : originalUrl
 
     const contentType = res.headers.get('content-type') || ''
@@ -243,11 +248,6 @@ export async function fetchServerResponse(
     // If fetch returns something different than flight response handle it like a mpa navigation
     // If the fetch was not 200, we also handle it like a mpa navigation
     if (!isFlightResponse || !res.ok || !res.body) {
-      // in case the original URL came with a hash, preserve it before redirecting to the new URL
-      if (url.hash) {
-        responseUrl.hash = url.hash
-      }
-
       return doMpaNavigation(responseUrl.toString())
     }
 

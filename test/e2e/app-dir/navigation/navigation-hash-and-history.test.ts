@@ -160,6 +160,22 @@ describe('app dir - navigation', () => {
   describe('relative hashes and queries', () => {
     const pathname = '/nested-relative-query-and-hash'
 
+    it.each([
+      ['static-redirect', '/hash#hash-6'],
+      ['dynamic-redirect', '/nested-navigation/books#all-books'],
+      ['dynamic-direct', '/nested-navigation/books#all-books'],
+    ])(
+      'should preserve the fragment of a relative link (%s)',
+      async (id, target) => {
+        const browser = await next.browser(pathname)
+        await browser.elementByCss('#' + id).click()
+
+        await retry(() =>
+          expect(browser.url()).resolves.toEqual(next.url + target)
+        )
+      }
+    )
+
     it('should work with a hash-only href', async () => {
       const browser = await next.browser(pathname)
       await browser.elementByCss('#link-to-h1-hash-only').click()
