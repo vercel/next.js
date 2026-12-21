@@ -364,7 +364,6 @@ export class AppRouteRouteModule extends RouteModule<
 
     // Get the dynamic property from the userland module.
     this._dynamic = userland.dynamic
-    this._userlandLoaded = true
     if (this.nextConfigOutput === 'export') {
       if (this._dynamic === 'force-dynamic') {
         throw new Error(
@@ -378,6 +377,10 @@ export class AppRouteRouteModule extends RouteModule<
         this._dynamic = 'error'
       }
     }
+
+    // Only mark loaded once all validation has succeeded so a failed
+    // output:export check stays rejected on subsequent requests.
+    this._userlandLoaded = true
 
     // We only warn in development after here, so return if we're not in
     // development.
@@ -569,7 +572,7 @@ export class AppRouteRouteModule extends RouteModule<
     const cacheComponentsEnabled = !!context.renderOpts.cacheComponents
 
     // Patch the global fetch.
-    if (!(globalThis as Record<symbol, unknown>)[NEXT_PATCH_SYMBOL]) {
+    if ((globalThis as Record<symbol, unknown>)[NEXT_PATCH_SYMBOL] !== true) {
       patchFetch(this._patchFetchOptions)
     }
 
@@ -924,7 +927,7 @@ export class AppRouteRouteModule extends RouteModule<
     context: AppRouteRouteHandlerContext
   ): Promise<Response> {
     // Patch the global fetch.
-    if (!(globalThis as Record<symbol, unknown>)[NEXT_PATCH_SYMBOL]) {
+    if ((globalThis as Record<symbol, unknown>)[NEXT_PATCH_SYMBOL] !== true) {
       patchFetch(this._patchFetchOptions)
     }
 

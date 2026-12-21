@@ -487,11 +487,6 @@ async function handleRequest(
         throw cacheEntry.error
       }
 
-      // we don't create a cacheEntry for ISR
-      if (!isIsr) {
-        return
-      }
-
       if (cacheEntry?.value?.kind !== CachedRouteKind.APP_ROUTE) {
         throw new Error(
           `Invariant: app-route received invalid cache entry ${cacheEntry?.value?.kind}`

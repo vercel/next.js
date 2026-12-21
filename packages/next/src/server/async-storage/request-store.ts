@@ -274,10 +274,6 @@ export function createRequestStore(inputs: RequestStoreInputs): RequestStore {
     draftMode?: DraftModeProvider
   } = {}
 
-  const hasMiddlewareSetCookie =
-    'x-middleware-set-cookie' in headers &&
-    typeof headers['x-middleware-set-cookie'] === 'string'
-
   const store: RequestStore = {
     type: 'request',
     phase,
@@ -358,7 +354,7 @@ export function createRequestStore(inputs: RequestStoreInputs): RequestStore {
 
   requestStoreMutableCookiesState.set(store, {
     cache,
-    hasMiddlewareSetCookie,
+    headers,
   })
 
   return store
@@ -368,7 +364,7 @@ const requestStoreMutableCookiesState = new WeakMap<
   RequestStore,
   {
     cache: { mutableCookies?: ResponseCookies }
-    hasMiddlewareSetCookie: boolean
+    headers: Headers | IncomingHttpHeaders
   }
 >()
 
@@ -389,7 +385,11 @@ export function getAccessedMutableCookies(
   if (state.cache.mutableCookies) {
     return state.cache.mutableCookies
   }
-  if (state.hasMiddlewareSetCookie) {
+  if (
+    'x-middleware-set-cookie' in state.headers &&
+    typeof state.headers['x-middleware-set-cookie'] === 'string' &&
+    state.headers['x-middleware-set-cookie'].length > 0
+  ) {
     return store.mutableCookies
   }
   return undefined
