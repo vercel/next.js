@@ -1,0 +1,388 @@
+---
+title: How to review changes written by AI coding agents
+nav_title: Reviewing Agent Changes
+description: Learn how to review AI-generated code in a Next.js app with Cache Components by checking cache lifetimes, the static shell, and link prefetching before reading the diff line by line.
+related:
+  title: Next Steps
+  description: Learn more about the tools used in this guide.
+  links:
+    - app/guides/ai-agents
+    - app/guides/instant-navigation
+    - app/guides/optimizing-the-static-shell
+    - app/guides/optimizing-prefetching
+    - app/guides/testing/playwright
+---
+
+With [Cache Components](/docs/app/getting-started/caching), `next build` fails when a route reads uncached data outside of `<Suspense>`. A change that builds has resolved every such read, by caching it, by moving it behind a boundary, or by opting the route out. This guide shows how to review which of those the change picked, using the build output and a browser, before you read the diff line by line.
+
+The examples come from a product catalog with a list at `/products` and a page for each product at `/products/[id]`. They assume [`cacheComponents`](/docs/app/api-reference/config/next-config-js/cacheComponents) and [`partialPrefetching`](/docs/app/api-reference/config/next-config-js/partialPrefetching) are enabled.
+
+## Read the route table
+
+Run `next build` and compare the route table with the one from your main branch:
+
+```txt filename="Terminal"
+Route (app)           Revalidate  Expire
+┌ ○ /
+├ ○ /products                15m      1y
+└   /products/[id]
+  └ ◐ /products/[id]
+
+○  (Static)             prerendered as static content
+◐  (Partial Prerender)  prerendered as static HTML with dynamic server-streamed content
+```
+
+The `Revalidate` and `Expire` columns report the shortest lifetime across the caches a route contains. In this change, nobody chose 15 minutes. The cached function has no [`cacheLife`](/docs/app/api-reference/functions/cacheLife) call, so the `default` profile applies:
+
+```ts filename="lib/data.ts" switcher
+import { cacheTag } from 'next/cache'
+import { listProducts } from './db'
+
+export async function getProducts() {
+  'use cache'
+  cacheTag('products')
+  return listProducts()
+}
+```
+
+```js filename="lib/data.js" switcher
+import { cacheTag } from 'next/cache'
+import { listProducts } from './db'
+
+export async function getProducts() {
+  'use cache'
+  cacheTag('products')
+  return listProducts()
+}
+```
+
+For each `use cache` in the diff, check two things:
+
+- **The lifetime is a decision.** Look for a `cacheLife` call with a profile that matches how often the data changes.
+- **Every write refreshes it.** Look for the `cacheTag`, then find the Server Functions that change the same data and confirm they call [`updateTag`](/docs/app/api-reference/functions/updateTag) or [`revalidateTag`](/docs/app/api-reference/functions/revalidateTag) with that tag.
+
+```ts filename="lib/data.ts" highlight={1,6} switcher
+import { cacheLife, cacheTag } from 'next/cache'
+import { listProducts } from './db'
+
+export async function getProducts() {
+  'use cache'
+  cacheLife('hours')
+  cacheTag('products')
+  return listProducts()
+}
+```
+
+```js filename="lib/data.js" highlight={1,6} switcher
+import { cacheLife, cacheTag } from 'next/cache'
+import { listProducts } from './db'
+
+export async function getProducts() {
+  'use cache'
+  cacheLife('hours')
+  cacheTag('products')
+  return listProducts()
+}
+```
+
+## Check what the shell contains
+
+The `◐` symbol tells you a route has a static shell. It does not tell you what is in the shell. In this change, the product page reads `params` inside one boundary that wraps the whole product:
+
+```tsx filename="app/products/[id]/page.tsx" switcher
+export default function ProductPage({ params }: PageProps<'/products/[id]'>) {
+  return (
+    <>
+      <Link href="/products">All products</Link>
+      <Suspense fallback={<p>Loading product…</p>}>
+        <ProductDetails params={params} />
+      </Suspense>
+    </>
+  )
+}
+```
+
+```jsx filename="app/products/[id]/page.js" switcher
+export default function ProductPage({ params }) {
+  return (
+    <>
+      <Link href="/products">All products</Link>
+      <Suspense fallback={<p>Loading product…</p>}>
+        <ProductDetails params={params} />
+      </Suspense>
+    </>
+  )
+}
+```
+
+The build passes, and the shell for every product is a link and the text "Loading product…". To see the shell of a route, open it with **Pause on navigations** in the [Navigation Inspector](/docs/app/guides/instant-navigation#visualize-loading-states-with-the-nextjs-devtools), or load it with JavaScript disabled.
+
+Look at two things in each new or changed boundary:
+
+- **How much sits behind the fallback.** A boundary around the whole page leaves an empty shell. [Optimizing the static shell](/docs/app/guides/optimizing-the-static-shell) covers how to move content out of it.
+- **What the fallback shows.** In the same change, the list page used the unfiltered product list as the fallback for the filtered list. A visit to `/products?category=tea` showed all nine products, then three. A fallback is a placeholder for content, so check that it does not show data that the resolved content replaces.
+
+## Check what each link prefetches
+
+With Partial Prefetching, a `<Link>` prefetches the destination's [App Shell](/docs/app/glossary#app-shell), and every link to the same route shares it. A link with `prefetch={true}` also sends its own request for that URL's cached content.
+
+Search the diff for `prefetch`. In this change, each product in the list links to its page with `prefetch={true}`:
+
+```tsx filename="app/products/catalog.tsx" switcher
+<Link href={`/products/${product.id}`} prefetch={true}>
+  {product.name}
+</Link>
+```
+
+```jsx filename="app/products/catalog.js" switcher
+<Link href={`/products/${product.id}`} prefetch={true}>
+  {product.name}
+</Link>
+```
+
+The list page sends one prefetch request per product as the links enter the viewport. The prop is there because the product page's shell is empty, so each link sends its own request to make the navigation instant. Decide whether the navigation is worth a request per link before accepting the change. See [Optimizing prefetching](/docs/app/guides/optimizing-prefetching) for when per-link prefetching fits.
+
+Search for [`instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) too. The export opts a page or layout out of instant navigation validation, so Next.js no longer reports what blocks navigations into it.
+
+## Write each finding down once
+
+Add a rule to `AGENTS.md` for each problem you find, outside the blocks that Next.js manages. State what the code should do, in terms an agent can check against its own change:
+
+```md filename="AGENTS.md"
+## Caching
+
+- Every `use cache` function calls `cacheLife` and `cacheTag`. In your report, list each tag and the Server Function that updates it.
+
+## Loading states
+
+- A `<Suspense>` fallback is a placeholder with the same layout as the content. It does not render data.
+- In your report, list each new `<Suspense>` boundary and what stays outside of it.
+
+## Links
+
+- Do not add `prefetch={true}` or `instant = false` without saying why in your report.
+```
+
+## Turn a rule into a lint error
+
+An agent can skip a rule in `AGENTS.md`. A lint rule fails the check the agent runs before it reports. With [ESLint](/docs/app/api-reference/config/eslint), the built-in `no-restricted-syntax` rule can express the findings above without a plugin:
+
+```js filename="eslint.config.mjs"
+import { defineConfig } from 'eslint/config'
+import nextVitals from 'eslint-config-next/core-web-vitals'
+
+const eslintConfig = defineConfig([
+  ...nextVitals,
+  {
+    files: ['**/*.ts', '**/*.tsx'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            ":function:has(ExpressionStatement[directive='use cache']):not(:has(CallExpression[callee.name='cacheLife']))",
+          message: 'Call cacheLife() in every "use cache" function.',
+        },
+        {
+          selector:
+            "JSXAttribute[name.name='prefetch']:matches([value=null], [value.expression.value=true])",
+          message:
+            'Per-link prefetching needs a reason. Disable this rule on the line and say why.',
+        },
+        {
+          selector:
+            "ExportNamedDeclaration VariableDeclarator[id.name='instant'][init.value=false]",
+          message:
+            'Opting out of instant validation needs a reason. Disable this rule on the line and say why.',
+        },
+      ],
+    },
+  },
+])
+
+export default eslintConfig
+```
+
+The first rule reports a cached function with no lifetime. The other two allow the pattern with a disable comment, so each exception carries its reason and a search for the rule name lists them all.
+
+The same three rules work in other linters. Each linter has its own comment for allowing one line, and each comment takes a reason.
+
+<details>
+<summary>Biome</summary>
+
+[Biome](https://biomejs.dev/linter/plugins/) runs custom rules from GritQL plugin files. Add one file per rule and list them in `biome.json`:
+
+```json filename="biome.json"
+{
+  "plugins": [
+    "./lint/require-cache-life.grit",
+    "./lint/no-unexplained-prefetch.grit",
+    "./lint/no-unexplained-instant-false.grit"
+  ]
+}
+```
+
+```txt filename="lint/require-cache-life.grit"
+engine biome(1.0)
+language js(typescript, jsx)
+
+or {
+  JsFunctionDeclaration(),
+  JsFunctionExpression(),
+  JsArrowFunctionExpression()
+} as $fn where {
+  $fn <: contains JsDirective() as $directive where {
+    $directive <: r"['\"]use cache['\"];?"
+  },
+  not $fn <: contains `cacheLife($...)`,
+  register_diagnostic(
+    span = $directive,
+    message = "Call cacheLife() in every 'use cache' function."
+  )
+}
+```
+
+```txt filename="lint/no-unexplained-prefetch.grit"
+engine biome(1.0)
+language js(typescript, jsx)
+
+JsxAttribute() as $attr where {
+  $attr <: r"prefetch(?:=\{\s*true\s*\})?",
+  register_diagnostic(
+    span = $attr,
+    message = "Per-link prefetching needs a reason. Suppress this rule on the line and say why."
+  )
+}
+```
+
+```txt filename="lint/no-unexplained-instant-false.grit"
+`export const instant = false` as $decl where {
+  register_diagnostic(
+    span = $decl,
+    message = "Opting out of instant validation needs a reason. Suppress this rule on the line and say why."
+  )
+}
+```
+
+To allow one line, add `// biome-ignore lint/plugin/no-unexplained-prefetch: <reason>` above it.
+
+</details>
+
+<details>
+<summary>Oxlint</summary>
+
+[Oxlint](https://oxc.rs/docs/guide/usage/linter/js-plugins) loads rules written for the ESLint API through `jsPlugins`, which is in alpha. The plugin reuses the selectors from the ESLint configuration:
+
+```js filename="lint/review-rules.js"
+const restrict = (selector, message) => ({
+  create(context) {
+    return {
+      [selector](node) {
+        context.report({ node, message })
+      },
+    }
+  },
+})
+
+const plugin = {
+  meta: { name: 'review' },
+  rules: {
+    'require-cache-life': restrict(
+      ":function:has(ExpressionStatement[directive='use cache']):not(:has(CallExpression[callee.name='cacheLife']))",
+      'Call cacheLife() in every "use cache" function.'
+    ),
+    'no-unexplained-prefetch': restrict(
+      "JSXAttribute[name.name='prefetch']:matches([value=null], [value.expression.value=true])",
+      'Per-link prefetching needs a reason. Disable this rule on the line and say why.'
+    ),
+    'no-unexplained-instant-false': restrict(
+      "ExportNamedDeclaration VariableDeclarator[id.name='instant'][init.value=false]",
+      'Opting out of instant validation needs a reason. Disable this rule on the line and say why.'
+    ),
+  },
+}
+
+export default plugin
+```
+
+```json filename=".oxlintrc.json"
+{
+  "jsPlugins": ["./lint/review-rules.js"],
+  "rules": {
+    "review/require-cache-life": "error",
+    "review/no-unexplained-prefetch": "error",
+    "review/no-unexplained-instant-false": "error"
+  }
+}
+```
+
+To allow one line, add `// oxlint-disable-next-line review/no-unexplained-prefetch -- <reason>` above it.
+
+</details>
+
+## Declare what must stay static
+
+To make `next build` enforce how a route renders, export [`ensureStatic`](/docs/app/api-reference/file-conventions/route-segment-config/ensureStatic) from a page or layout whose output should not depend on the request:
+
+```tsx filename="app/cart/page.tsx" switcher
+export const ensureStatic = 'navigation'
+```
+
+```jsx filename="app/cart/page.js" switcher
+export const ensureStatic = 'navigation'
+```
+
+Without the export, a later change that reads cookies behind a `<Suspense>` boundary builds, and the route moves from `○` to `◐` in the route table. With the export, the same change fails the build:
+
+```txt filename="Terminal"
+Error: Route "/cart": Next.js encountered uncached or runtime data on a route that must be fully static.
+This route is configured to be fully static, but some data requires rendering at request time.
+```
+
+A change that removes or loosens an `ensureStatic` export is worth reading first, for the same reason as a new `instant = false`. See [Keeping pages static](/docs/app/guides/keeping-pages-static) for the levels and when to use each.
+
+## Add a test for the shell
+
+Validation confirms that a shell exists, and a test can assert on what the shell contains. Use [`instant()`](/docs/app/guides/testing/playwright#testing-instant-navigations) from `@next/playwright` to assert on the UI that is available before dynamic content streams in. The helper is experimental.
+
+Write the test for the UI you expect, on the route the change touched. This test expects the product name to be in the shell of the product page:
+
+```ts filename="e2e/product.test.ts"
+import { test, expect } from '@playwright/test'
+import { instant } from '@next/playwright'
+
+test('the product name is in the shell', async ({ page, baseURL }) => {
+  await instant(
+    page,
+    async () => {
+      await page.goto('/products/p1')
+      await expect(
+        page.getByRole('heading', { name: 'House Espresso' })
+      ).toBeVisible()
+    },
+    { baseURL }
+  )
+})
+```
+
+The test fails for the change in this guide, because the heading is behind the "Loading product…" fallback. A client navigation can be tested the same way, by clicking a link inside the callback:
+
+```ts filename="e2e/products.test.ts"
+import { test, expect } from '@playwright/test'
+import { instant } from '@next/playwright'
+
+test('the product list is visible when the navigation starts', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await instant(page, async () => {
+    await page.getByRole('link', { name: 'Browse products' }).click()
+    await page.waitForURL((url) => url.pathname === '/products')
+    await expect(
+      page.getByRole('link', { name: 'Decaf Colombia' })
+    ).toBeVisible()
+  })
+})
+```
+
+When a later change edits one of these tests, review that edit before the rest of the diff.
