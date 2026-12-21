@@ -7,7 +7,8 @@
 #   docker build -t next-swc-builder:latest -f scripts/native-builder.Dockerfile .
 #
 # The image includes:
-#   - Ubuntu 20.04 (glibc 2.31 — broad compatibility baseline)
+#   - Ubuntu 20.04 (glibc 2.31 — broad compatibility baseline; the max glibc
+#     version GNU addons may need is enforced by scripts/check-native-glibc.sh)
 #   - Clang/LLD for all compilation and linking via --target
 #   - GNU cross-sysroots via crossbuild-essential (Ubuntu multiarch)
 #   - musl sysroots from GHCR-hosted rust-musl-cross images
