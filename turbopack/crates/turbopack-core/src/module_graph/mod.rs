@@ -4708,6 +4708,121 @@ pub mod tests {
         .unwrap();
     }
 
+    /// A module that is an entry of several entry chunk groups, together with a different module
+    /// per group, and of a group of its own (listed last):
+    ///
+    /// ```text
+    /// entry [main, app]     entry [main, page]     entry [main]
+    /// main -> lib           app -> app_lib         page -> page_lib
+    /// ```
+    #[turbo_tasks::function(operation, root)]
+    async fn shared_entry_test_graph() -> Result<Vc<ChunkGroupInfoTestGraph>> {
+        let fs = VirtualFileSystem::new_with_name(rcstr!("test"));
+        let root = fs.root().await?;
+        let repo = TestRepo::new(
+            &root,
+            [
+                ("main.js", vec!["lib.js"]),
+                ("app.js", vec!["app_lib.js"]),
+                ("page.js", vec!["page_lib.js"]),
+            ],
+        );
+        let module = |name: &str| {
+            Vc::upcast::<Box<dyn Module>>(MockModule::new(root.join(name).unwrap(), repo))
+                .to_resolved()
+        };
+        let main = module("main.js").await?;
+        let entry = |modules| ChunkGroupEntry::Entry {
+            modules,
+            heuristics: EntryHeuristics::default(),
+        };
+        let entries = vec![
+            entry(vec![main, module("app.js").await?]),
+            entry(vec![main, module("page.js").await?]),
+            entry(vec![main]),
+        ];
+        let graph = SingleModuleGraph::new_with_entries(
+            GraphEntries::resolved_cell(GraphEntries::new(entries, vec![])),
+            ModuleGraphOptions::default(),
+        );
+        let module_to_name = graph
+            .connect()
+            .await?
+            .modules
+            .keys()
+            .map(async |m| Ok((*m, m.ident().await?.path.path.clone())))
+            .try_join()
+            .await?
+            .into_iter()
+            .collect();
+        let chunk_group_info = ModuleGraph::from_graphs(vec![graph], None)
+            .connect()
+            .chunk_group_info()
+            .await?;
+        Ok(ChunkGroupInfoTestGraph {
+            chunk_group_info,
+            module_to_name,
+        }
+        .cell())
+    }
+
+    /// A module shared as an entry by several entry chunk groups is part of all of them, and so is
+    /// everything it imports.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_chunk_group_info_shared_entry_module() {
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        tt.run_once(async move {
+            let setup = shared_entry_test_graph().read_strongly_consistent().await?;
+            let names = &setup.module_to_name;
+            let info = setup.chunk_group_info.clone();
+            let chunk_groups = info.chunk_groups.await?;
+            let describe = |index: u32| match chunk_group_at(&chunk_groups, index as usize) {
+                Ok(ChunkGroup::Entry(modules)) => format!(
+                    "entry {}",
+                    modules
+                        .iter()
+                        .map(|m| names[m].to_string())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                other => panic!("unexpected chunk group {other:?}"),
+            };
+            let mut membership = info
+                .module_chunk_groups
+                .await?
+                .iter()
+                .map(|(module, groups)| {
+                    let mut groups = groups.iter().map(describe).collect::<Vec<_>>();
+                    groups.sort();
+                    (names[module].to_string(), groups)
+                })
+                .collect::<Vec<_>>();
+            membership.sort();
+
+            let app = "entry main.js,app.js".to_string();
+            let page = "entry main.js,page.js".to_string();
+            let main = "entry main.js".to_string();
+            let all = vec![main.clone(), app.clone(), page.clone()];
+            assert_eq!(
+                membership,
+                vec![
+                    ("app.js".to_string(), vec![app.clone()]),
+                    ("app_lib.js".to_string(), vec![app]),
+                    ("lib.js".to_string(), all.clone()),
+                    ("main.js".to_string(), all),
+                    ("page.js".to_string(), vec![page.clone()]),
+                    ("page_lib.js".to_string(), vec![page]),
+                ]
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
     // ---- merge-tagged self-references ----
 
     /// A module with a merge-tagged isolated self-reference, reached from the entry and from an
