@@ -826,7 +826,8 @@ impl ModuleReference for EsmAssetReference {
                     ReferenceType::Loader,
                     loader_request,
                     origin_ref.resolve_options(),
-                );
+                )
+                .await?;
                 let loader_fs_path = if let Some(source) = resolved.await?.first_source() {
                     source.ident().await?.path.clone()
                 } else {

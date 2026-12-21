@@ -203,7 +203,8 @@ impl ModuleReference for WebpackRuntimeAssetReference {
             ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined),
             *self.request,
             options,
-        );
+        )
+        .await?;
 
         Ok(resolved
             .await?
