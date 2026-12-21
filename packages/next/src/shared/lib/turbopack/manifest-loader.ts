@@ -228,6 +228,16 @@ export class TurbopackManifestLoader {
     this.sriEnabled = sriEnabled
   }
 
+  /**
+   * Serializes a merged manifest: formatted in dev, where it's easier to read
+   * when debugging, and compact for builds to keep the build output small.
+   */
+  private stringifyManifest(manifest: unknown): string {
+    return this.dev
+      ? JSON.stringify(manifest, null, 2)
+      : JSON.stringify(manifest)
+  }
+
   delete(key: EntryKey) {
     this.actionManifests.delete(key)
     this.appPathsManifests.delete(key)
@@ -318,7 +328,7 @@ export class TurbopackManifestLoader {
       'server',
       `${SERVER_REFERENCE_MANIFEST}.js`
     )
-    const json = JSON.stringify(actionManifest, null, 2)
+    const json = this.stringifyManifest(actionManifest)
     this.pendingCacheDeletes.push(actionManifestJsonPath)
     this.pendingCacheDeletes.push(actionManifestJsPath)
     writeFileAtomic(actionManifestJsonPath, json)
@@ -355,7 +365,7 @@ export class TurbopackManifestLoader {
     this.pendingCacheDeletes.push(appPathsManifestPath)
     writeFileAtomic(
       appPathsManifestPath,
-      JSON.stringify(appPathsManifest, null, 2)
+      this.stringifyManifest(appPathsManifest)
     )
   }
 
@@ -376,7 +386,7 @@ export class TurbopackManifestLoader {
     )
     this.pendingCacheDeletes.push(pathJson)
     this.pendingCacheDeletes.push(pathJs)
-    writeFileAtomic(pathJson, JSON.stringify(sriManifest, null, 2))
+    writeFileAtomic(pathJson, this.stringifyManifest(sriManifest))
     writeFileAtomic(
       pathJs,
       `self.__SUBRESOURCE_INTEGRITY_MANIFEST=${JSON.stringify(
@@ -533,7 +543,7 @@ export class TurbopackManifestLoader {
 
     this.pendingCacheDeletes.push(buildManifestPath)
     this.pendingCacheDeletes.push(middlewareBuildManifestPath)
-    writeFileAtomic(buildManifestPath, JSON.stringify(buildManifest, null, 2))
+    writeFileAtomic(buildManifestPath, this.stringifyManifest(buildManifest))
     writeFileAtomic(
       middlewareBuildManifestPath,
       createEdgeRuntimeManifest(buildManifest)
@@ -554,7 +564,7 @@ export class TurbopackManifestLoader {
     this.pendingCacheDeletes.push(fallbackBuildManifestPath)
     writeFileAtomic(
       fallbackBuildManifestPath,
-      JSON.stringify(fallbackBuildManifest, null, 2)
+      this.stringifyManifest(fallbackBuildManifest)
     )
   }
 
@@ -628,7 +638,7 @@ export class TurbopackManifestLoader {
     // enabled).
     const hasBootstrapParams = Object.keys(pageBootstrapParams).length > 0
     const clientBuildManifestJs =
-      `self.__BUILD_MANIFEST = ${JSON.stringify(clientBuildManifest, null, 2)};` +
+      `self.__BUILD_MANIFEST = ${this.stringifyManifest(clientBuildManifest)};` +
       (hasBootstrapParams
         ? `self.__TURBOPACK_PAGE_BOOTSTRAP = ${JSON.stringify(pageBootstrapParams)};` +
           (chunkLoadingGlobal
@@ -688,7 +698,7 @@ export class TurbopackManifestLoader {
       return
     }
     const fontManifest = this.mergeFontManifests(this.fontManifests.values())
-    const json = JSON.stringify(fontManifest, null, 2)
+    const json = this.stringifyManifest(fontManifest)
 
     const fontManifestJsonPath = join(
       this.distDir,
@@ -848,17 +858,15 @@ export class TurbopackManifestLoader {
     this.pendingCacheDeletes.push(middlewareManifestPath)
     writeFileAtomic(
       middlewareManifestPath,
-      JSON.stringify(middlewareManifest, null, 2)
+      this.stringifyManifest(middlewareManifest)
     )
 
     // Client middleware manifest This is only used in dev though, packages/next/src/build/index.ts
     // writes the manifest again for builds.
     const matchers = middlewareManifest?.middleware['/']?.matchers || []
 
-    const clientMiddlewareManifestJs = `self.__MIDDLEWARE_MATCHERS = ${JSON.stringify(
-      matchers,
-      null,
-      2
+    const clientMiddlewareManifestJs = `self.__MIDDLEWARE_MATCHERS = ${this.stringifyManifest(
+      matchers
     )};self.__MIDDLEWARE_MATCHERS_CB && self.__MIDDLEWARE_MATCHERS_CB()`
 
     this.pendingCacheDeletes.push(clientMiddlewareManifestPath)
@@ -902,7 +910,7 @@ export class TurbopackManifestLoader {
     const pagesManifest = this.mergePagesManifests(this.pagesManifests.values())
     const pagesManifestPath = join(this.distDir, 'server', PAGES_MANIFEST)
     this.pendingCacheDeletes.push(pagesManifestPath)
-    writeFileAtomic(pagesManifestPath, JSON.stringify(pagesManifest, null, 2))
+    writeFileAtomic(pagesManifestPath, this.stringifyManifest(pagesManifest))
   }
 
   writeManifests({

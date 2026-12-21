@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 3, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/imports/constant-bindings-no-destructuring-ie/input/index.js"],"sourcesContent":["// Internet Explorer doesn't support destructuring, so the bindings captured from one namespace are\n// declared as separate property reads instead of a shared `var { ... } = ns`.\nimport { first, second } from './module.js'\n\nconsole.log(first, second)\n"],"names":["console","log"],"mappings":"AAAA,mGAAmG;AACnG,8EAA8E;AAC9E;;;AAEAA,QAAQC,GAAG"}},
+    {"offset": {"line": 13, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/imports/constant-bindings-no-destructuring-ie/input/module.js"],"sourcesContent":["export const first = 'first'\nexport const second = 'second'\n"],"names":["first","second"],"mappings":"AAAO,IAAMA,QAAQ;AACd,IAAMC,SAAS"}}]
+}
