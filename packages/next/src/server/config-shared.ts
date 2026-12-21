@@ -1577,9 +1577,16 @@ export interface ExperimentalConfig {
   staticGenerationMaxConcurrency?: number
 
   /**
-   * The number of pages per worker used to size the static generation pool. Defaults to 25.
+   * The minimum number of pages to be chunked into each export worker.
    */
   staticGenerationMinPagesPerWorker?: number
+
+  /**
+   * Opt into the adaptive static generation scheduler. Pages start rendering
+   * as soon as a render slot frees up instead of in fixed groups of
+   * `staticGenerationMaxConcurrency`.
+   */
+  staticGenerationAdaptive?: boolean
 
   /**
    * Allows previously fetched data to be re-used when editing server components.

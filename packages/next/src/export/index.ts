@@ -713,7 +713,7 @@ async function exportAppImpl(
     .toString(36)
     .slice(2)}`
 
-  const exportPhase = async (
+  const exportPagesInBatches = async (
     worker: StaticWorker,
     exportPaths: ExportPathEntry[],
     phase: StaticGenerationPhase,
@@ -742,13 +742,18 @@ async function exportAppImpl(
       }
     }
 
-    // Fetch deduplication is process-local. Limit the number of workers for
-    // small phases so more pages share the same incremental cache.
-    const minPagesPerWorker =
+    // Batch filtered pages into smaller batches, and call the export worker on
+    // each batch. We've set a default minimum of 25 pages per batch to ensure
+    // that even setups with only a few static pages can leverage a shared
+    // incremental cache, however this value can be configured.
+    const minPageCountPerBatch =
       nextConfig.experimental.staticGenerationMinPagesPerWorker ?? 25
+
+    // Calculate the number of workers needed to ensure each batch has at least
+    // minPageCountPerBatch pages.
     const numWorkers = Math.min(
       options.numWorkers,
-      Math.ceil(exportPaths.length / minPagesPerWorker)
+      Math.ceil(exportPaths.length / minPageCountPerBatch)
     )
 
     const workerInput = {
@@ -759,84 +764,131 @@ async function exportAppImpl(
         : nextConfig.deploymentId,
       pagesDataDir,
       renderOpts,
-      buildExport: options.buildExport,
-      debugOutput: options.debugOutput,
+      options,
       dir,
       distDir,
       outDir: options.buildExport ? join(distDir, 'server', 'pages') : outDir,
       nextConfig,
+      cacheHandler: nextConfig.cacheHandler,
+      cacheMaxMemorySize: nextConfig.cacheMaxMemorySize,
+      fetchCache: true,
+      fetchCacheKeyPrefix: nextConfig.experimental.fetchCacheKeyPrefix,
       profileStaticGeneration,
     }
 
-    // Analysis and earlier export phases can leave memory in workers this
-    // phase doesn't use. Probe existing workers, including those still booting.
-    const samples = await worker.probeExistingWorkers<AdaptiveWorkerMemory>(
-      'getStaticWorkerMemoryUsage',
-      250
-    )
-    // A container limit can be larger than the machine's memory.
-    const machineMemoryLimit = Math.min(
-      getConstrainedMemory() ?? Infinity,
-      os.totalmem()
-    )
-    const idleSamples = [...samples].filter(([slot]) => slot >= numWorkers)
-    // Reserve one share of memory for each worker without a sample.
-    // An active slot replaces this estimate when it reports actual usage.
-    const estimatedWorkerMemory =
-      machineMemoryLimit / Math.max(1, numWorkers + idleSamples.length)
-    const workerMemory = new Map(
-      [...samples].map(([slot, sample]) => [
-        slot,
-        sample ?? { reserved: estimatedWorkerMemory },
-      ])
-    )
-    const idleMemory = { allocated: 0, rss: 0, reserved: 0 }
-    for (const [, sample] of idleSamples) {
-      if (sample) {
-        idleMemory.allocated += sample.allocated
-        idleMemory.rss += sample.rss
-      } else {
-        idleMemory.reserved += estimatedWorkerMemory
-      }
-    }
-    return runAdaptiveStaticGeneration({
-      exportPaths,
-      phase,
-      sessionId,
-      session: workerInput,
-      renderResumeDataCachesByPage,
-      getPageKey: getExportPathPageKey,
-      numSlots: numWorkers,
-      chunkSize: getStaticGenerationChunkSize(exportPaths.length, numWorkers),
-      maxConcurrency: nextConfig.experimental.staticGenerationMaxConcurrency,
-      machineMemoryLimit,
-      memory: nextConfig.experimental.workerThreads
-        ? {
-            mode: 'threads',
-            initialWorkers: workerMemory,
-            getRss: () => process.memoryUsage.rss(),
-            getIdleAllocated: () => idleMemory.allocated,
-            idleReservedMemory: idleMemory.reserved,
-            getParentAllocated: () => {
-              const heap = v8.getHeapStatistics()
-              return heap.used_heap_size + heap.external_memory
-            },
+    const exportBatch = async (batch: ExportPathEntry[]) => {
+      // Only send the seeds this batch needs. Sending the whole map to
+      // every worker can exceed the maximum IPC message size.
+      let batchRenderResumeDataCaches: Record<string, string> | undefined
+      if (renderResumeDataCachesByPage) {
+        batchRenderResumeDataCaches = {}
+        for (const exportPath of batch) {
+          const pageKey = getExportPathPageKey(exportPath)
+          if (Object.hasOwn(renderResumeDataCachesByPage, pageKey)) {
+            batchRenderResumeDataCaches[pageKey] =
+              renderResumeDataCachesByPage[pageKey]
           }
-        : {
-            mode: 'processes',
-            initialWorkers: workerMemory,
-            getRss: () => process.memoryUsage.rss(),
-            getIdleAllocated: () => idleMemory.allocated,
-            getIdleRss: () => idleMemory.rss,
-            idleReservedMemory: idleMemory.reserved,
-          },
-      callStep: async (_slot, input) => {
-        const result = await worker.exportPagesAdaptive(input)
-        recordPageTraces(result.results)
-        return result
-      },
-      log: (message) => Log.warn(message),
-    })
+        }
+      }
+
+      const results = await worker.exportPages({
+        ...workerInput,
+        exportPaths: batch,
+        renderResumeDataCachesByPage: batchRenderResumeDataCaches,
+        phase,
+      })
+      recordPageTraces(results)
+      return results
+    }
+
+    if (nextConfig.experimental.staticGenerationAdaptive) {
+      // Adaptive scheduling: each worker claims a route and pulls chunks of
+      // it, helps other routes from their end once every route is owned, and
+      // picks its own concurrency from its event loop utilization and memory
+      // headroom. See `export/adaptive/orchestrator.ts`.
+      // Analysis and earlier export phases can leave memory in workers this
+      // phase doesn't use. Probe existing workers, including those still booting.
+      const samples = await worker.probeExistingWorkers<AdaptiveWorkerMemory>(
+        'getStaticWorkerMemoryUsage',
+        250
+      )
+      // A container limit can be larger than the machine's memory.
+      const machineMemoryLimit = Math.min(
+        getConstrainedMemory() ?? Infinity,
+        os.totalmem()
+      )
+      const idleSamples = [...samples].filter(([slot]) => slot >= numWorkers)
+      // Reserve one share of memory for each worker without a sample.
+      // An active slot replaces this estimate when it reports actual usage.
+      const estimatedWorkerMemory =
+        machineMemoryLimit / Math.max(1, numWorkers + idleSamples.length)
+      const workerMemory = new Map(
+        [...samples].map(([slot, sample]) => [
+          slot,
+          sample ?? { reserved: estimatedWorkerMemory },
+        ])
+      )
+      const idleMemory = { allocated: 0, rss: 0, reserved: 0 }
+      for (const [, sample] of idleSamples) {
+        if (sample) {
+          idleMemory.allocated += sample.allocated
+          idleMemory.rss += sample.rss
+        } else {
+          idleMemory.reserved += estimatedWorkerMemory
+        }
+      }
+      return runAdaptiveStaticGeneration({
+        exportPaths,
+        phase,
+        sessionId,
+        session: workerInput,
+        renderResumeDataCachesByPage,
+        getPageKey: getExportPathPageKey,
+        // Fetch deduplication is process-local, so more workers than the
+        // page-count limit allows would duplicate requests.
+        numSlots: numWorkers,
+        chunkSize: getStaticGenerationChunkSize(exportPaths.length, numWorkers),
+        maxConcurrency: nextConfig.experimental.staticGenerationMaxConcurrency,
+        machineMemoryLimit,
+        memory: nextConfig.experimental.workerThreads
+          ? {
+              mode: 'threads',
+              initialWorkers: workerMemory,
+              getRss: () => process.memoryUsage.rss(),
+              getIdleAllocated: () => idleMemory.allocated,
+              idleReservedMemory: idleMemory.reserved,
+              getParentAllocated: () => {
+                const heap = v8.getHeapStatistics()
+                return heap.used_heap_size + heap.external_memory
+              },
+            }
+          : {
+              mode: 'processes',
+              initialWorkers: workerMemory,
+              getRss: () => process.memoryUsage.rss(),
+              getIdleAllocated: () => idleMemory.allocated,
+              getIdleRss: () => idleMemory.rss,
+              idleReservedMemory: idleMemory.reserved,
+            },
+        callStep: async (_slot, input) => {
+          const result = await worker.exportPagesAdaptive(input)
+          recordPageTraces(result.results)
+          return result
+        },
+        log: (message) => Log.warn(message),
+      })
+    }
+
+    // Calculate the page count per batch based on the number of workers.
+    const pageCountPerBatch = Math.ceil(exportPaths.length / numWorkers)
+
+    const batches = Array.from({ length: numWorkers }, (_, i) =>
+      exportPaths.slice(i * pageCountPerBatch, (i + 1) * pageCountPerBatch)
+    )
+
+    return (
+      await Promise.all(batches.map((batch) => exportBatch(batch)))
+    ).flat()
   }
 
   let initialPhaseExportPaths: ExportPathEntry[] = []
@@ -912,7 +964,11 @@ async function exportAppImpl(
       })
     }
 
-    results = await exportPhase(worker, initialPhaseExportPaths, 'initial')
+    results = await exportPagesInBatches(
+      worker,
+      initialPhaseExportPaths,
+      'initial'
+    )
 
     if (finalPhaseExportPaths.length > 0) {
       const renderResumeDataCachesByPage = buildRDCCacheByPage(
@@ -920,7 +976,7 @@ async function exportAppImpl(
         finalPhaseExportPaths
       )
 
-      const finalPhaseResults = await exportPhase(
+      const finalPhaseResults = await exportPagesInBatches(
         worker,
         finalPhaseExportPaths,
         'final',

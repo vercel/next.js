@@ -451,7 +451,8 @@ export function runAdaptiveStaticGeneration(
       slot.sessionReady = false
 
       if (!(err instanceof WorkerExitError)) {
-        // Only worker crashes are eligible for rescheduling.
+        // An unexpected error from the page export itself fails the build,
+        // like it does without the adaptive scheduler.
         fail(err)
         return
       }
