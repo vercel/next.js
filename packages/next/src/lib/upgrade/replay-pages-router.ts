@@ -32,6 +32,9 @@ type Freshness = {
 }
 
 type Plan = {
+  exceptions?: Record<string, 'retained' | 'endpoint'>
+  sameRouter?: string[][]
+  notFoundPath?: string
   freshness?: Freshness
   paths: Record<string, string[]>
   previewPaths?: string[]
@@ -181,6 +184,15 @@ function probesFor(
     }
     add('/', '/__next_upgrade_unknown_locale__', { negative: true })
   }
+  // Never invent a URL for an application's catch-all or custom 404.
+  if (plan.notFoundPath !== undefined) {
+    localPath(plan.notFoundPath)
+    probes.push({ route: '/404', path: plan.notFoundPath, negative: true })
+  } else if (inventory.special?.some(({ route }) => route === '/404')) {
+    throw new Error(
+      'Set notFoundPath to a reviewed missing URL for the custom 404.'
+    )
+  }
   if (plan.freshness !== undefined) {
     const { settleMs, targets } = plan.freshness
     if (
@@ -323,16 +335,32 @@ async function observe(
   const slashRedirect =
     target?.split('?')[0] ===
     (sourcePath.endsWith('/') ? sourcePath.slice(0, -1) : sourcePath + '/')
+  const errorPage =
+    response.status === 404 && type === 'text/html'
+      ? serverDocument(body).querySelector('body')
+      : null
+  // Both a branded 404 and its generic replacement have text. Compare the
+  // original recovery UI without storing its content or link destinations.
+  const notFoundUI =
+    probe.route === '/404' && errorPage
+      ? fingerprint(
+          JSON.stringify([
+            errorPage.textContent.trim().replace(/\s+/g, ' '),
+            errorPage
+              .querySelectorAll('a[href]')
+              .map((link) => link.getAttribute('href')),
+          ])
+        )
+      : null
   // Login redirects can contain private query parameters. Compare their
   // destinations without recording them or the generated locale cookie.
   return {
     status: response.status,
     has404Text:
       response.status === 404 && type === 'text/html'
-        ? Number(
-            !!serverDocument(body).querySelector('body')?.textContent.trim()
-          )
+        ? Number(!!errorPage?.textContent.trim())
         : null,
+    notFoundUI,
     slashRedirect: Number(slashRedirect),
     poweredBy: Number(response.headers.has('x-powered-by')),
     deployment: html?.match(/\sdata-dpl-id=["']([^"']+)["']/i)?.[1] ?? null,
@@ -733,27 +761,66 @@ function emptyDynamicShells(manifest: PrerenderManifest) {
   return shells
 }
 
+// Read once: ownership checks and the baseline fingerprint must use the same plan.
+export function readRequestPlan(inventory: PagesRouterInventory): Plan {
+  const plan: Plan = JSON.parse(
+    readFileSync(join(__dirname, 'requests.json'), 'utf8')
+  )
+  const options = [
+    'paths',
+    'previewPaths',
+    'browser',
+    'freshness',
+    'exceptions',
+    'sameRouter',
+    'notFoundPath',
+  ]
+  if (Object.keys(plan).some((key) => !options.includes(key))) {
+    throw new Error(`Unknown request plan option. Use ${options.join(', ')}.`)
+  }
+  const routes = new Set(inventory.pages.map(({ route }) => route))
+  const { exceptions = {}, sameRouter = [] } = plan
+  if (
+    !exceptions ||
+    typeof exceptions !== 'object' ||
+    Array.isArray(exceptions) ||
+    Object.entries(exceptions).some(
+      ([route, outcome]) =>
+        !routes.has(route) || (outcome !== 'retained' && outcome !== 'endpoint')
+    )
+  )
+    throw new Error(
+      'Plan exceptions must map original route patterns to retained or endpoint.'
+    )
+  if (
+    !Array.isArray(sameRouter) ||
+    sameRouter.some(
+      (group) =>
+        !Array.isArray(group) ||
+        group.length < 2 ||
+        new Set(group).size !== group.length ||
+        group.some(
+          (route) => !routes.has(route) || exceptions[route] === 'endpoint'
+        )
+    )
+  ) {
+    throw new Error(
+      'Each sameRouter group needs at least two distinct original UI route patterns.'
+    )
+  }
+  return plan
+}
+
 export async function replayPagesRouter(
   inventory: PagesRouterInventory,
   distDir: string,
   port: string,
-  baseline: boolean
+  baseline: boolean,
+  plan: Plan
 ) {
   if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)
     throw new Error('Provide a local server port.')
   const origin = `http://127.0.0.1:${Number(port)}`
-  const plan: Plan = JSON.parse(
-    readFileSync(join(__dirname, 'requests.json'), 'utf8')
-  )
-  if (
-    Object.keys(plan).some(
-      (key) => !['paths', 'previewPaths', 'browser', 'freshness'].includes(key)
-    )
-  ) {
-    throw new Error(
-      'Unknown request plan option. Use paths, browser, previewPaths and freshness.'
-    )
-  }
   const probes = probesFor(inventory, plan, distDir, baseline)
   const file = join(__dirname, 'baseline.json')
   if (baseline && existsSync(file))
@@ -868,6 +935,11 @@ export async function replayPagesRouter(
   for (const [index, probe] of probes.entries()) {
     for (const visit of ['first', 'repeat']) {
       const { deployment, ...row } = await observe(origin, basePath, probe)
+      if (baseline && probe.route === '/404' && !row.notFoundUI) {
+        throw new Error(
+          'notFoundPath must directly return an HTML 404 on both visits.'
+        )
+      }
       // With deploymentId, separate releases can have identical BUILD_ID and
       // _buildManifest.js. Check the serving HTML against *this* build, not
       // the original release, and do not persist the deployment identifier.

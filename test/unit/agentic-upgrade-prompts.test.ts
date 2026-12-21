@@ -2182,6 +2182,8 @@ describe('agentic upgrade prompts', () => {
           '/café hall': ['/caf%C3%A9%20hall'],
         },
         browser: [],
+        exceptions: {},
+        sameRouter: [],
       })
       expect(
         JSON.parse(files['/tmp/next-upgrade-test/upgrade/progress.json'])
@@ -2208,6 +2210,10 @@ describe('agentic upgrade prompts', () => {
       expect(prompt).not.toContain('/recital')
       expect(prompt).toContain('confirm scope')
       expect(prompt).toContain('one reviewable change')
+      expect(prompt).toContain('sameRouter')
+      expect(prompt).toContain('exceptions')
+      expect(prompt).toContain('leave the group on Pages')
+      expect(prompt).toContain('continue with independent groups')
       expect(prompt).toContain('move the existing code')
       expect(prompt).toContain('App Router with cacheComponents: true')
       expect(prompt).toContain('Direct repair and verification')

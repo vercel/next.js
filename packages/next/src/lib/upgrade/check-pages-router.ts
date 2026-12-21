@@ -2,7 +2,7 @@
 // versions cannot change the verifier midway through a migration.
 import { existsSync, readFileSync } from 'fs'
 import { join } from 'path'
-import { replayPagesRouter } from './replay-pages-router'
+import { readRequestPlan, replayPagesRouter } from './replay-pages-router'
 import type { Rewrite } from '../load-custom-routes'
 import type { PagesRouterInventory } from './pages-router'
 
@@ -174,35 +174,66 @@ async function main() {
       'Capture the baseline from the original production build, before moving routes or changing Cache Components.'
     )
   }
-  const replay = await replayPagesRouter(inventory, distDir, port, baseline)
-  const stale = baseline
-    ? []
-    : inventory.pages
-        .filter(({ route }) => progress[route]?.buildId !== replay.buildId)
-        .map(({ route }) => route)
+  const plan = readRequestPlan(inventory)
+  const replay = await replayPagesRouter(
+    inventory,
+    distDir,
+    port,
+    baseline,
+    plan
+  )
+  if (baseline) {
+    console.log(JSON.stringify({ mode, ...replay }, null, 2))
+    return
+  }
+
+  // Progress describes the result, not permission to reduce the original scope.
+  const retained = new Set(result.retained)
+  const endpoints = new Set(result.endpoints)
+  const stale: string[] = []
+  const scopeChanges: string[] = []
+  for (const { route } of inventory.pages) {
+    if (progress[route]?.buildId !== replay.buildId) stale.push(route)
+    const expected = plan.exceptions?.[route]
+    const actual = retained.has(route)
+      ? 'retained'
+      : endpoints.has(route)
+        ? 'endpoint'
+        : undefined
+    if (expected !== actual) scopeChanges.push(route)
+  }
+  const app = new Set([
+    ...result.moved,
+    ...result.localized,
+    ...result.rewritten,
+  ])
+  const splitGroups = (plan.sameRouter ?? []).filter(
+    (group) =>
+      group.some((route) => retained.has(route)) &&
+      group.some((route) => app.has(route))
+  )
   console.log(
     JSON.stringify(
-      { mode, ...(!baseline && { ...result, stale }), ...replay },
+      { mode, ...result, stale, scopeChanges, splitGroups, ...replay },
       null,
       2
     )
   )
   if (
-    !baseline &&
-    (stale.length ||
-      replay.changes.length ||
-      replay.newEmptyShells.length ||
-      replay.configChanges.length ||
-      !result.cacheComponents ||
-      result.basePathChanged ||
-      result.missing.length ||
-      result.missingApi.length ||
-      result.missingApp.length ||
-      result.conflicts.length ||
-      result.unverified.length ||
-      (!result.moved.length &&
-        !result.rewritten.length &&
-        !result.localized.length))
+    scopeChanges.length ||
+    splitGroups.length ||
+    stale.length ||
+    replay.changes.length ||
+    replay.newEmptyShells.length ||
+    replay.configChanges.length ||
+    !result.cacheComponents ||
+    result.basePathChanged ||
+    result.missing.length ||
+    result.missingApi.length ||
+    result.missingApp.length ||
+    result.conflicts.length ||
+    result.unverified.length ||
+    !app.size
   )
     process.exitCode = 1
 }

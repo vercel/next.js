@@ -571,7 +571,11 @@ export async function spawnNextUpgrade(
           )
           await writeFile(
             join(guideDirectory, 'requests.json'),
-            JSON.stringify({ paths, browser: [] }, null, 2)
+            JSON.stringify(
+              { paths, exceptions: {}, sameRouter: [], browser: [] },
+              null,
+              2
+            )
           )
           const progress = Object.fromEntries(
             pages.map(({ route }) => [
@@ -722,7 +726,8 @@ export async function spawnNextUpgrade(
       const pagesPrompt = result.pagesRouter
         ? `First follow ${JSON.stringify(pagesGuidePath)} to migrate Pages Router UI to the App Router with cacheComponents: true (routes to review: ${result.pagesRouter.pages.length}). Unless the user already requested migration, confirm scope before moving routes.
 Once approved, make one reviewable change: move the existing code and adapt only the router, data and cache boundaries. Unless the user requested stages, use the Direct repair and verification steps below, not a separate strategy prompt or delivery workflow.
-Review requests.json, including freshness targets when an isolated update fixture is available. Run check-pages-router.cjs --baseline PORT on the original local production build before editing routes. Keep routes.json and baseline.json unchanged. Run --verify PORT on the rebuilt app and record results in progress.json.
+Before moving files, record approved exceptions and sameRouter groups in requests.json. Keep both ends of client transitions that must preserve the document or state together. Include freshness targets when an isolated update fixture is available. Run check-pages-router.cjs --baseline PORT on the original local production build. Keep routes.json, requests.json and baseline.json unchanged after capture.
+Fix local mapping errors. If preserving behavior would require a workaround or a policy decision, leave the group on Pages, mark it blocked and continue with independent groups. Rebuild and run --verify PORT on the final patch. Record results in progress.json.
 `
         : ''
       const cacheStatus = preparedFutureDefaults.some(
@@ -739,7 +744,7 @@ Review requests.json, including freshness targets when an isolated update fixtur
         )
         .join('\n')
       const completion = result.pagesRouter
-        ? 'Review the diff against the original files. Remove unrelated edits, unnecessary wrappers and temporary opt-outs. Do not add private imports, runtime workarounds, client-only metadata, document-wide fallbacks or validation opt-outs to pass verification. Report unresolved differences as blockers, not success.'
+        ? 'Review the diff against the original files. Remove unrelated edits, unnecessary wrappers and temporary opt-outs. Do not add Proxy, header rules, private imports, browser effects or validation opt-outs to pass verification. Report unresolved differences as blockers, not success.'
         : 'Complete each adoption. Temporary opt-outs and TODO markers are intermediate work only; do not stop until they are removed and the adoption is fully verified.'
       const futureDefaultsPrompt =
         upgradeType === 'experimental-future'

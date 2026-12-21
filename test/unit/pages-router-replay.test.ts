@@ -51,6 +51,17 @@ describe('Pages Router production replay', () => {
       )
       return
     }
+    if (req.url === '/lost') {
+      res.statusCode = 404
+      res.setHeader('Content-Type', 'text/html')
+      const title =
+        regression === 'generic' ? 'Not found' : 'Back to the stacks'
+      const href = regression === 'link' ? '/wrong' : '/recovery'
+      res.end(
+        `<html><head><title>${title}</title></head><body><main><h1>${title}</h1><a href="${href}">Home</a></main></body></html>`
+      )
+      return
+    }
     if (req.url === '/book/unlisted' && regression !== 'opened') {
       res.statusCode = 404
     }
@@ -267,6 +278,156 @@ describe('Pages Router production replay', () => {
       code: 1,
       output: expect.stringContaining('"unverified": ['),
     })
+  })
+
+  async function setUpPair() {
+    const inventory = JSON.parse(
+      await readFile(join(directory, 'routes.json'), 'utf8')
+    )
+    await save('routes.json', {
+      ...inventory,
+      i18n: null,
+      pages: [...inventory.pages, { route: '/list', file: 'pages/list.js' }],
+    })
+    await save('server/pages-manifest.json', {
+      '/': 'pages/index.js',
+      '/list': 'pages/list.js',
+    })
+    return { paths: { '/': ['/'], '/list': ['/list'] }, browser: [] }
+  }
+
+  async function buildPair(
+    outcome: 'retained' | 'endpoint' | 'migrated' | 'blocked'
+  ) {
+    await build('new', true)
+    if (outcome === 'retained' || outcome === 'blocked') {
+      await save('server/pages-manifest.json', { '/list': 'pages/list.js' })
+    } else {
+      await save('app-path-routes-manifest.json', {
+        '/page': '/',
+        [outcome === 'endpoint' ? '/list/route' : '/list/page']: '/list',
+      })
+    }
+    const home = { outcome: 'migrated', buildId: 'new', evidence: 'home' }
+    await save('progress.json', { '/': home, '/list': { ...home, outcome } })
+  }
+
+  it.each(['retained', 'endpoint'] as const)(
+    'cannot reclassify requested UI as %s after capturing a baseline',
+    async (outcome) => {
+      const plan = await setUpPair()
+      await save('requests.json', plan)
+      expect((await run('--baseline', port)).code).toBe(0)
+      await buildPair(outcome)
+      const result = await run('--verify', port)
+      expect(result.code).toBe(1)
+      expect(JSON.parse(result.output)).toMatchObject({
+        changes: [],
+        scopeChanges: ['/list'],
+      })
+      await save('requests.json', { ...plan, exceptions: { '/list': outcome } })
+      expect(await run('--verify', port)).toMatchObject({
+        code: 1,
+        output: expect.stringContaining('does not match'),
+      })
+    }
+  )
+
+  it.each(['retained', 'endpoint'] as const)(
+    'honors a predeclared %s exception but not an unplanned move',
+    async (outcome) => {
+      const plan = await setUpPair()
+      await save('requests.json', { ...plan, exceptions: { '/list': outcome } })
+      expect((await run('--baseline', port)).code).toBe(0)
+      await buildPair(outcome)
+      expect((await run('--verify', port)).code).toBe(0)
+      await buildPair('migrated')
+      const result = await run('--verify', port)
+      expect(result.code).toBe(1)
+      expect(JSON.parse(result.output).scopeChanges).toEqual(['/list'])
+    }
+  )
+
+  it('detects a split journey even when direct responses and planned ownership match', async () => {
+    const plan = await setUpPair()
+    const sameRouter = [['/', '/list']]
+    await save('requests.json', {
+      ...plan,
+      sameRouter,
+      exceptions: { '/list': 'retained' },
+    })
+    expect((await run('--baseline', port)).code).toBe(0)
+    await buildPair('retained')
+    const result = await run('--verify', port)
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.output)).toMatchObject({
+      changes: [],
+      scopeChanges: [],
+      splitGroups: sameRouter,
+    })
+  })
+
+  it('validates the scope and keeps a connected group together', async () => {
+    const plan = await setUpPair()
+    for (const invalid of [
+      { exceptions: [] },
+      { exceptions: null },
+      { exceptions: { '/other': 'retained' } },
+      { exceptions: { '/list': 'blocked' } },
+      { sameRouter: '/' },
+      { sameRouter: [['/']] },
+      { sameRouter: [['/', '/']] },
+      { sameRouter: [['/', '/other']] },
+      { sameRouter: [['/', '/list']], exceptions: { '/': 'endpoint' } },
+    ]) {
+      await save('requests.json', { ...plan, ...invalid })
+      expect((await run('--baseline', port)).code).toBe(1)
+    }
+    await save('requests.json', { ...plan, sameRouter: [['/', '/list']] })
+    expect((await run('--baseline', port)).code).toBe(0)
+    await buildPair('blocked')
+    const result = await run('--verify', port)
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.output)).toMatchObject({
+      changes: [],
+      unverified: ['/list'],
+      splitGroups: [['/', '/list']],
+    })
+    await buildPair('migrated')
+    expect((await run('--verify', port)).code).toBe(0)
+  })
+
+  it('requires a reviewed 404 for custom Pages errors and detects lost text or recovery links', async () => {
+    const inv = JSON.parse(
+      await readFile(join(directory, 'routes.json'), 'utf8')
+    )
+    await save('routes.json', {
+      ...inv,
+      special: [{ route: '/404', file: 'pages/404.js' }],
+    })
+    const plan = { paths: { '/': ['/'] }, browser: [] }
+    for (const notFoundPath of [undefined, '//example.org', '/']) {
+      await save('requests.json', { ...plan, notFoundPath })
+      expect((await run('--baseline', port)).code).toBe(1)
+    }
+    await save('requests.json', { ...plan, notFoundPath: '/lost' })
+    expect((await run('--baseline', port)).code).toBe(0)
+    const saved = await readFile(join(directory, 'baseline.json'), 'utf8')
+    expect(saved).not.toContain('Back to the stacks')
+    expect(saved).not.toContain('/recovery')
+    await build('new', true)
+    expect((await run('--verify', port)).code).toBe(0)
+    for (const failure of ['generic', 'link']) {
+      regression = failure
+      const result = await run('--verify', port)
+      expect(result.code).toBe(1)
+      expect(JSON.parse(result.output).changes).toEqual(
+        ['first', 'repeat'].map((visit) => ({
+          sample: expect.stringContaining('/lost ' + visit),
+          fields: ['notFoundUI'],
+        }))
+      )
+    }
   })
 
   it('flags new empty dynamic shells, not existing shells or blocking static paths', async () => {
