@@ -78,6 +78,7 @@ import {
 } from '../lib/router-utils/router-server-context'
 import { decodePathParams } from '../lib/router-utils/decode-path-params'
 import { removeTrailingSlash } from '../../shared/lib/router/utils/remove-trailing-slash'
+import { encodeNonAsciiPathname } from '../../shared/lib/router/utils/non-ascii-pathname'
 import { isInterceptionRouteRewrite } from '../../lib/is-interception-route-rewrite'
 import { getTracer, SpanKind, type Span } from '../lib/trace/tracer'
 import { BaseServerSpan, RouteModuleSpan } from '../lib/trace/constants'
@@ -1261,7 +1262,11 @@ export abstract class RouteModule<
     ) {
       res.setHeader(
         'x-nextjs-matched-path',
-        removeTrailingSlash(`${locale ? `/${locale}` : ''}${normalizedSrcPage}`)
+        encodeNonAsciiPathname(
+          removeTrailingSlash(
+            `${locale ? `/${locale}` : ''}${normalizedSrcPage}`
+          )
+        )
       )
     }
     const encodedResolvedPathname = resolvedPathname

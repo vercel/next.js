@@ -67,11 +67,65 @@ function encodeToFilesystemAndURLSafeString(value: string) {
   }
   // If there are any unsafe characters, base64url-encode the entire value.
   // We also add a ! prefix so it doesn't collide with the simple case.
-  const base64url = btoa(value)
+  if (isLatin1(value)) {
+    return '!' + toBase64url(value)
+  }
+  // `btoa` only accepts Latin-1 characters, so values with other characters
+  // (e.g. a route segment like `тест`) are base64url-encoded as UTF-8 instead.
+  // These use a !! prefix so they can't collide with the Latin-1 encoding of
+  // the same bytes, as base64url never contains a !.
+  if (isWellFormedUTF16(value)) {
+    const bytes = new TextEncoder().encode(value)
+    let binary = ''
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i])
+    }
+    return '!!' + toBase64url(binary)
+  }
+  // UTF-8 can't represent unpaired surrogates (`TextEncoder` would replace them
+  // with U+FFFD, making distinct values collide), so encode the UTF-16 code
+  // units instead, under a separate !!! prefix.
+  let binary = ''
+  for (let i = 0; i < value.length; i++) {
+    const codeUnit = value.charCodeAt(i)
+    binary += String.fromCharCode(codeUnit >> 8, codeUnit & 0xff)
+  }
+  return '!!!' + toBase64url(binary)
+}
+
+// `btoa` can only encode Latin-1 characters.
+function isLatin1(value: string) {
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) > 0xff) {
+      return false
+    }
+  }
+  return true
+}
+
+function isWellFormedUTF16(value: string) {
+  for (let i = 0; i < value.length; i++) {
+    const codeUnit = value.charCodeAt(i)
+    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i++
+        continue
+      }
+      return false
+    }
+    if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
+      return false
+    }
+  }
+  return true
+}
+
+function toBase64url(latin1: string) {
+  return btoa(latin1)
     .replace(/\+/g, '-') // Replace '+' with '-'
     .replace(/\//g, '_') // Replace '/' with '_'
     .replace(/=+$/, '') // Remove trailing '='
-  return '!' + base64url
 }
 
 export function convertSegmentPathToStaticExportFilename(

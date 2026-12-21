@@ -14,6 +14,7 @@ import {
 } from './destination'
 import { normalizeNextDataUrl, denormalizeNextDataUrl } from './next-data'
 import { detectLocale, detectDomainLocale, normalizeLocalePath } from './i18n'
+import { decodeNonAsciiPathname } from './non-ascii-pathname'
 
 function getHeaderValueCaseInsensitive(
   headers: Record<string, string>,
@@ -217,7 +218,11 @@ function processRoutes(
 }
 
 /**
- * Checks if the current pathname matches any of the provided pathnames
+ * Checks if the current pathname matches any of the provided pathnames.
+ *
+ * Pathnames are decoded (e.g. `/тест`), while request pathnames have
+ * non-ASCII characters percent-encoded, so these are decoded when the raw
+ * pathname doesn't match. An exact match of the raw pathname takes precedence.
  */
 function matchesPathname(
   pathname: string,
@@ -226,6 +231,15 @@ function matchesPathname(
   for (const candidate of pathnames) {
     if (pathname === candidate) {
       return candidate
+    }
+  }
+
+  const unicodePathname = decodeNonAsciiPathname(pathname)
+  if (unicodePathname !== pathname) {
+    for (const candidate of pathnames) {
+      if (unicodePathname === candidate) {
+        return candidate
+      }
     }
   }
   return undefined
@@ -338,7 +352,11 @@ function withResolvedInvocationTarget({
 }
 
 /**
- * Matches dynamic routes and extracts route parameters
+ * Matches dynamic routes and extracts route parameters.
+ *
+ * Routes with non-ASCII characters in their static segments (e.g.
+ * `/тест/[slug]`) only match after the percent-encoded non-ASCII characters
+ * of the pathname are decoded.
  */
 function matchDynamicRoute(
   pathname: string,
@@ -350,7 +368,14 @@ function matchDynamicRoute(
   regexMatches?: RegExpMatchArray
 } {
   const regex = new RegExp(route.sourceRegex, caseSensitive ? '' : 'i')
-  const match = pathname.match(regex)
+  let match = pathname.match(regex)
+
+  if (!match) {
+    const unicodePathname = decodeNonAsciiPathname(pathname)
+    if (unicodePathname !== pathname) {
+      match = unicodePathname.match(regex)
+    }
+  }
 
   if (!match) {
     return { matched: false }

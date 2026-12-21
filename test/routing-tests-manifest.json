@@ -18,6 +18,7 @@
       "test/e2e/app-dir/graceful-shutdown-next-after/next-start/index.test.ts",
       "test/e2e/app-dir/i18n-hybrid/i18n-hybrid.test.ts",
       "test/e2e/app-dir/interception-segments-two-levels-above/interception-segments-two-levels-above.test.ts",
+      "test/e2e/app-dir/non-ascii-routes/non-ascii-routes.test.ts",
       "test/e2e/app-dir/pages-to-app-routing/pages-to-app-routing.test.ts",
       "test/e2e/app-dir/parallel-routes-and-interception/parallel-routes-and-interception.test.ts",
       "test/e2e/app-dir/parallel-routes-catchall-default/parallel-routes-catchall-default.test.ts",
