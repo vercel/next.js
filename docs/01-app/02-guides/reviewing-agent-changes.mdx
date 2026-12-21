@@ -7,19 +7,38 @@ related:
   description: Learn more about the tools used in this guide.
   links:
     - app/guides/ai-agents
+    - app/guides/building
     - app/guides/instant-navigation
     - app/guides/optimizing-the-static-shell
     - app/guides/optimizing-prefetching
+    - app/guides/adopting-partial-prefetching
+    - app/guides/keeping-pages-static
+    - app/guides/data-security
     - app/guides/testing/playwright
+    - app/api-reference/file-conventions/route-segment-config/ensureStatic
+    - app/api-reference/file-conventions/route-segment-config/prefetch
 ---
 
 With [Cache Components](/docs/app/getting-started/caching), `next build` fails when a route reads uncached data outside of `<Suspense>`. A change that builds has resolved every such read, by caching it, by moving it behind a boundary, or by opting the route out. This guide shows how to review which of those the change picked, using the build output and a browser, before you read the diff line by line.
 
 The examples come from a product catalog with a list at `/products` and a page for each product at `/products/[id]`. They assume [`cacheComponents`](/docs/app/api-reference/config/next-config-js/cacheComponents) and [`partialPrefetching`](/docs/app/api-reference/config/next-config-js/partialPrefetching) are enabled.
 
+## Start from the checks you already run
+
+The checks in this guide come after the ones a project already has. Confirm that each of these ran on the change:
+
+- **Type checking.** `next build` checks TypeScript unless [`typescript.ignoreBuildErrors`](/docs/app/api-reference/config/next-config-js/typescript) is set. To check types without a build, run `next typegen && tsc --noEmit`. The generated [`PageProps` and `LayoutProps`](/docs/app/api-reference/config/typescript#route-aware-type-helpers) helpers type `params` and `searchParams` for each route, and [`typedRoutes`](/docs/app/api-reference/config/next-config-js/typedRoutes) reports a link to a route that does not exist.
+- **Linting.** `next build` does not run a linter, so lint runs as its own step.
+- **Input validation.** Server Functions and Route Handlers receive input from the client. Check that the change [validates that input](/docs/app/guides/data-security#validating-client-input).
+- **Tests.** Run the unit and end-to-end tests the project has.
+
+Where each check runs is a project decision. Some teams run type checking and linting in CI and skip them in the deployment build, since both see the same code and dependencies. For a review, what matters is that each check ran on the change you are reading.
+
+A change can pass all of them and still have the problems in the rest of this guide.
+
 ## Read the route table
 
-Run `next build` and compare the route table with the one from your main branch:
+Run `next build` and compare the [route table](/docs/app/guides/building#reading-the-build-output) with the one from your main branch:
 
 ```txt filename="Terminal"
 Route (app)           Revalidate  Expire
@@ -142,30 +161,43 @@ Search the diff for `prefetch`. In this change, each product in the list links t
 
 The list page sends one prefetch request per product as the links enter the viewport. The prop is there because the product page's shell is empty, so each link sends its own request to make the navigation instant. Decide whether the navigation is worth a request per link before accepting the change. See [Optimizing prefetching](/docs/app/guides/optimizing-prefetching) for when per-link prefetching fits.
 
+A link inside a package you installed is not in the diff, and a lint rule on your source does not see it. The destination can limit what any link prefetches. A page or layout that exports [`prefetch = 'force-disabled'`](/docs/app/api-reference/file-conventions/route-segment-config/prefetch#force-disabled) has its segment data left out of prefetches, for every link that points to it.
+
 Search for [`instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) too. The export opts a page or layout out of instant navigation validation, so Next.js no longer reports what blocks navigations into it.
 
 ## Write each finding down once
 
-Add a rule to `AGENTS.md` for each problem you find, outside the blocks that Next.js manages. State what the code should do, in terms an agent can check against its own change:
+Keep one Markdown file for each problem you find, in a folder in the project, and point `AGENTS.md` at the folder:
 
 ```md filename="AGENTS.md"
-## Caching
+## Review rules
 
-- Every `use cache` function calls `cacheLife` and `cacheTag`. In your report, list each tag and the Server Function that updates it.
-
-## Loading states
-
-- A `<Suspense>` fallback is a placeholder with the same layout as the content. It does not render data.
-- In your report, list each new `<Suspense>` boundary and what stays outside of it.
-
-## Links
-
-- Do not add `prefetch={true}` or `instant = false` without saying why in your report.
+Before you finish a change, read every file in `review/` and check the change against each one. In your report, list each file and how the change meets it.
 ```
+
+Each file says what to look for, why it matters, and what to do, in terms an agent can check against its own change:
+
+```md filename="review/cache-lifetimes.md"
+# Cached data has a chosen lifetime and a way to refresh
+
+## What to look for
+
+A function or component with `use cache` that does not call `cacheLife`, or that has no `cacheTag`.
+
+## Why it matters
+
+Without `cacheLife`, the `default` profile applies and the route table shows a lifetime nobody chose. Without a tag, a write cannot refresh the cached data.
+
+## What to do
+
+Call `cacheLife` with a profile that matches how often the data changes, and call `cacheTag`. In your report, list each tag and the Server Function that updates it.
+```
+
+A folder keeps `AGENTS.md` short as the list grows, and gives each problem room for an example.
 
 ## Turn a rule into a lint error
 
-An agent can skip a rule in `AGENTS.md`. A lint rule fails the check the agent runs before it reports. With [ESLint](/docs/app/api-reference/config/eslint), the built-in `no-restricted-syntax` rule can express the findings above without a plugin:
+An agent can overlook a written rule. A lint rule fails the check the agent runs before it reports. With [ESLint](/docs/app/api-reference/config/eslint), the built-in `no-restricted-syntax` rule can express the findings above without a plugin:
 
 ```js filename="eslint.config.mjs"
 import { defineConfig } from 'eslint/config'
