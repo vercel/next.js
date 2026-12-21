@@ -206,6 +206,7 @@ import {
   createDynamicValidationState,
   trackAllowedDynamicAccess,
   throwIfDisallowedDynamic,
+  trackClientBailoutOutsideSuspense,
   throwIfDynamicHoleCannotRenderInBrowser,
   PreludeState,
   logDisallowedDynamicError,
@@ -10073,6 +10074,8 @@ async function prerenderToStream(
       const dynamicHoleKind = DynamicHoleKind.RuntimeOrDynamic
 
       let dynamicValidation = createDynamicValidationState()
+      const clientBailoutErrors: Error[] | null =
+        isBuildTimePrerendering && !resultIsPartial ? [] : null
 
       const finalClientOnHeaders = createOnHeadersCallback(appendHeader)
 
@@ -10114,6 +10117,15 @@ async function prerenderToStream(
                       // eslint-disable-next-line @next/internal/no-as-any
                       (errorInfo as any).componentStack
                     if (typeof componentStack === 'string') {
+                      if (clientBailoutErrors !== null) {
+                        trackClientBailoutOutsideSuspense(
+                          workStore,
+                          err,
+                          componentStack,
+                          clientDynamicTracking,
+                          clientBailoutErrors
+                        )
+                      }
                       if (ensureStaticLevel === EnsureStaticLevel.Navigation) {
                         trackDynamicAccessInStaticRoute(
                           err,
@@ -10300,16 +10312,14 @@ async function prerenderToStream(
           renderResumeDataCache: createRenderResumeDataCache(resumeDataCache),
         }
       } else if (postponed != null) {
-        // Holes outside of Suspense can't be deferred to the browser, so the
-        // resume below would fail the build without naming the cause. This
-        // only matters when an empty shell is allowed, otherwise we've already
-        // thrown above. Static route validation also records holes inside
-        // Suspense in `dynamicErrors`, so this check doesn't apply to it.
-        if (
-          isBuildTimePrerendering &&
-          ensureStaticLevel !== EnsureStaticLevel.Navigation
-        ) {
-          throwIfDynamicHoleCannotRenderInBrowser(workStore, dynamicValidation)
+        // If the root shell is still empty, a client hole outside Suspense
+        // cannot be deferred to the browser by aborting the resume below.
+        // Report its original component stack before React loses that context.
+        if (preludeIsEmpty && clientBailoutErrors !== null) {
+          throwIfDynamicHoleCannotRenderInBrowser(
+            workStore,
+            clientBailoutErrors
+          )
         }
 
         // We postponed but nothing dynamic was used. We resume the render now and immediately abort it

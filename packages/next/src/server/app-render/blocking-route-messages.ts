@@ -94,6 +94,13 @@ export function createDynamicOrRuntimeBodyError(route: string): Error {
   )
 }
 
+export function createClientBailoutOutsideSuspenseError(route: string): Error {
+  return new Error(
+    `Route "${route}": A Client Component suspended during prerendering outside of \`<Suspense>\`.\n\n` +
+      `Next.js cannot defer this component to the browser without a fallback. Wrap the component in \`<Suspense fallback={...}>\`.`
+  )
+}
+
 export function createLinkMetadataError(route: string): Error {
   return new Error(
     `Route "${route}": Next.js encountered URL data in \`generateMetadata()\`.\n\n` +

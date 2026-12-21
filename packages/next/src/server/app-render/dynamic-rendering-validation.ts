@@ -4,7 +4,6 @@ import { StaticGenBailoutError } from '../../client/components/static-generation
 import {
   getClientHookDynamicErrorMessage,
   isClientHookDynamicError,
-  type ClientHookDynamicError,
 } from '../dynamic-rendering-utils'
 import {
   METADATA_BOUNDARY_NAME,
@@ -20,6 +19,7 @@ import {
   createPrefetchBodyErrorInNavigation,
   createDynamicBodyErrorInNavigation,
   createDynamicOrRuntimeBodyError,
+  createClientBailoutOutsideSuspenseError,
   createRuntimeMetadataError,
   createDynamicMetadataError,
   createRuntimeViewportError,
@@ -920,65 +920,58 @@ export function throwIfDisallowedDynamic(
 }
 
 /**
- * When the static shell is allowed to be empty (`instant = false`, or a
- * build-time fallback shell), `throwIfDisallowedDynamic` doesn't report
- * dynamic holes outside of Suspense. If the server prerender was complete, the
- * HTML is finished by resuming the postponed client holes and aborting them so
- * that they render in the browser. A hole without a Suspense boundary above it
- * can't be deferred to the browser, so React would fail that resume with a
- * generic "client rendering was requested outside a Suspense boundary" error
- * that doesn't name the cause. Report the holes that were tracked during the
- * client prerender instead.
- *
- * Must only be called with state from `trackAllowedDynamicAccess`, where
- * `dynamicErrors` only contains holes without a Suspense boundary above them.
+ * Record client-only holes that cannot be deferred to the browser. Keep this
+ * separate from static shell validation: it can allow an empty shell or track
+ * holes that aren't in the page body, but neither changes whether React can
+ * defer an unfinished component without a Suspense boundary.
  */
-export function throwIfDynamicHoleCannotRenderInBrowser(
+export function trackClientBailoutOutsideSuspense(
   workStore: WorkStore,
-  dynamicValidation: DynamicValidationState
+  dynamicReason: unknown,
+  componentStack: string,
+  clientDynamic: DynamicTrackingState,
+  errors: Error[]
 ): void {
-  const dynamicErrors = dynamicValidation.dynamicErrors
-  if (dynamicErrors.length === 0) {
+  if (
+    hasSuspenseRegex.test(componentStack) ||
+    hasOutletRegex.test(componentStack) ||
+    hasMetadataRegex.test(componentStack) ||
+    hasViewportRegex.test(componentStack)
+  ) {
     return
   }
 
-  for (const error of dynamicErrors) {
-    logDisallowedDynamicError(
-      workStore,
-      isClientHookDynamicError(error)
-        ? createClientHookErrorWithoutBlockingFix(workStore.route, error)
-        : error
-    )
+  const syncError = getPendingClientSyncDynamicError(clientDynamic)
+  if (syncError) {
+    errors.push(syncError)
+    return
+  }
+
+  const error = isClientHookDynamicError(dynamicReason)
+    ? new Error(
+        getClientHookDynamicErrorMessage(
+          workStore.route,
+          dynamicReason.expression,
+          false
+        )
+      )
+    : createClientBailoutOutsideSuspenseError(workStore.route)
+  errors.push(addErrorContext(error, componentStack, null))
+}
+
+export function throwIfDynamicHoleCannotRenderInBrowser(
+  workStore: WorkStore,
+  errors: Error[]
+): void {
+  if (errors.length === 0) {
+    return
+  }
+
+  for (const error of errors) {
+    logDisallowedDynamicError(workStore, error)
   }
 
   throw new StaticGenBailoutError()
-}
-
-/**
- * The default client hook error suggests `instant = false` as a fix. That
- * doesn't help when the shell is already allowed to be empty, so only suggest
- * a Suspense boundary.
- */
-function createClientHookErrorWithoutBlockingFix(
-  route: string,
-  clientHookError: ClientHookDynamicError
-): Error {
-  const error = new Error(
-    getClientHookDynamicErrorMessage(route, clientHookError.expression, false)
-  )
-
-  // Keep the component stack that `addErrorContext` attached to the original.
-  const originalHeader = clientHookError.name + ': ' + clientHookError.message
-  const originalStack = clientHookError.stack
-  if (originalStack?.startsWith(originalHeader)) {
-    error.stack =
-      error.name +
-      ': ' +
-      error.message +
-      originalStack.slice(originalHeader.length)
-  }
-
-  return error
 }
 
 export function throwIfDisallowedDynamicInStaticRoute(
