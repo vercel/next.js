@@ -67,11 +67,15 @@ if [[ -z "${LLVM_ARCHIVE_PATH:-}" ]]; then
   curl --retry 3 --fail --location "${DOWNLOAD_URL}" --output "${ARCHIVE_PATH}"
 fi
 
+# Both GNU and macOS sha256sum support digest mode, but not the same options.
 if command -v sha256sum >/dev/null 2>&1; then
-  echo "${ARCHIVE_SHA256}  ${ARCHIVE_PATH}" | sha256sum --check --status
+  actual_sha=$(sha256sum < "${ARCHIVE_PATH}")
 else
-  actual_sha=$(shasum -a 256 "${ARCHIVE_PATH}" | awk '{print $1}')
-  [[ "${actual_sha}" == "${ARCHIVE_SHA256}" ]]
+  actual_sha=$(shasum -a 256 < "${ARCHIVE_PATH}")
+fi
+if [[ "${actual_sha%% *}" != "${ARCHIVE_SHA256}" ]]; then
+  echo "SHA-256 mismatch for ${ARCHIVE_NAME}" >&2
+  exit 1
 fi
 
 mkdir -p "${DESTINATION}"
