@@ -83,6 +83,15 @@ rustflags = [
   "-Clink-self-contained=+linker",
 ]
 
+# Linux GNU: enable ICF (Identical Code Folding), matching macOS. All Linux GNU
+# targets link with rust-lld (see above), which supports `--icf=all`. The
+# published Linux binaries already link with `--icf=all` via
+# `scripts/docker-native-build.sh`; this makes local and non-Docker CI builds
+# match them. Musl targets are not included: outside of the Docker build they
+# don't link with lld by default, and GNU ld doesn't support `--icf`.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))']
+rustflags = ["-Clink-arg=-Wl,--icf=all"]
+
 # Musl targets: disable static CRT linking. We produce dynamic .node shared
 # libraries (N-API addons), not static binaries.
 [target.'cfg(all(target_os = "linux", target_env = "musl"))']
