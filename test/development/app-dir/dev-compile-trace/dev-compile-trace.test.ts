@@ -12,20 +12,27 @@ describe.each([true, false])('dev compile trace with logging %s', (logging) => {
     },
   })
 
-  it('records a cold compilation once, including with logging disabled', async () => {
+  it('writes one cold compile span while the server is running', async () => {
     const outputStart = next.cliOutput.length
     expect(await next.render('/')).toContain('hello world')
-    expect(await next.render('/')).toContain('hello world')
-    await next.stop('SIGTERM')
+    expect(await next.render('/?kind=warm')).toContain('hello world')
 
     await retry(async () => {
-      const compileSpans = parseTraceEvents(
-        join(next.testDir, '.next/dev/trace')
-      ).filter((span) => span.name === 'compile-path')
+      const events = parseTraceEvents(join(next.testDir, '.next/dev/trace'))
+      const compileSpans = events.filter((span) => span.name === 'compile-path')
+      expect(events).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: 'handle-request',
+            tags: expect.objectContaining({ url: '/?kind=warm' }),
+          }),
+        ])
+      )
       expect(compileSpans).toHaveLength(1)
       expect(compileSpans[0].tags.trigger).toMatch(/^\/(?:page)?$/)
       expect(compileSpans[0].duration).toBeGreaterThan(0)
-    })
+    }, 5000)
+    await next.stop('SIGTERM')
 
     const output = next.cliOutput.slice(outputStart)
     if (logging) {
