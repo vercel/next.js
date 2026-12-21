@@ -133,6 +133,9 @@ function getDynamicChunks(
 
 // Builds one inline <script> seeding the runtime queue with the shared (`/_app`) and
 // current route's bootstrap params, before the shared runtime chunk drains it.
+// It must render before the chunk <script>s. When those are in <head>, it also
+// renders before the stylesheet links: an inline script after a pending
+// stylesheet blocks the HTML parser until that stylesheet has loaded.
 function getInlineBootstrapScript(context: HtmlProps, props: OriginProps) {
   const { buildManifest, __NEXT_DATA__, crossOrigin } = context
   // Only Turbopack production builds populate these; nothing to inline otherwise.
@@ -180,7 +183,7 @@ function getScripts(
     file.endsWith('.js')
   )
 
-  const scripts = [...normalScripts, ...lowPriorityScripts].map((file) => {
+  return [...normalScripts, ...lowPriorityScripts].map((file) => {
     // static/immutable/chunks/51e975e7b637a580.js should use the immutable id, while
     // static/Yj152X97rfGgF7NPcJEZs/_ssgManifest.js should use the deployment id
     const query = file.startsWith('static/immutable/chunks')
@@ -197,10 +200,6 @@ function getScripts(
       />
     )
   })
-
-  // Emit the bootstrap before the chunk <script>s so the queue exists first.
-  const bootstrapScript = getInlineBootstrapScript(context, props)
-  return bootstrapScript ? [bootstrapScript, ...scripts] : scripts
 }
 
 function getPreNextWorkerScripts(context: HtmlProps, props: OriginProps) {
@@ -736,6 +735,9 @@ export class Head extends React.Component<HeadProps> {
         {nextFontLinkTags.preload}
 
         {this.getBeforeInteractiveInlineScripts()}
+        {!disableOptimizedLoading &&
+          !disableRuntimeJS &&
+          getInlineBootstrapScript(this.context, this.props)}
         {!optimizeCss && this.getCssLinks(files)}
         {!optimizeCss && <noscript data-n-css={this.props.nonce ?? ''} />}
 
@@ -848,7 +850,10 @@ export class NextScript extends React.Component<OriginProps> {
   }
 
   getScripts(files: DocumentFiles) {
-    return getScripts(this.context, this.props, files)
+    const scripts = getScripts(this.context, this.props, files)
+    // Legacy NextScript renders the bootstrap with the chunk scripts.
+    const bootstrapScript = getInlineBootstrapScript(this.context, this.props)
+    return bootstrapScript ? [bootstrapScript, ...scripts] : scripts
   }
 
   getPolyfillScripts() {
