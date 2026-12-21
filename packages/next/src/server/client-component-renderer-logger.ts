@@ -103,11 +103,33 @@ export class ClientComponentLoadTracker {
   }
 }
 
+type AppLoader = AppPageModule['__next_app__']
+type ChunkId = Parameters<AppLoader['loadChunk']>[0]
+
+// Scope the telemetry cache to the app entry, not to a global chunk ID or
+// promise. Turbopack can return the same fulfilled promise for different chunks.
+const loadedChunkIds = new WeakMap<AppLoader, Set<ChunkId>>()
+
 export function wrapClientComponentLoader(
   ComponentMod: AppPageModule
-): AppPageModule['__next_app__'] {
+): AppLoader {
   if (!('performance' in globalThis)) {
     return ComponentMod.__next_app__
+  }
+
+  const loader = ComponentMod.__next_app__
+  let loaded: Set<ChunkId> | undefined
+  if (
+    process.env.NODE_ENV === 'production' &&
+    process.env.NEXT_RUNTIME === 'nodejs' &&
+    process.env.TURBOPACK
+  ) {
+    // Production Node.js chunks stay loaded; dev can invalidate its cache.
+    loaded = loadedChunkIds.get(loader)
+    if (loaded === undefined) {
+      loaded = new Set()
+      loadedChunkIds.set(loader, loaded)
+    }
   }
 
   return {
@@ -139,17 +161,21 @@ export function wrapClientComponentLoader(
       }
       return result
     },
-    loadChunk: (...args) => {
+    loadChunk: (id) => {
+      if (loaded?.has(id)) {
+        return loader.loadChunk(id)
+      }
+
       const tracker = workAsyncStorage.getStore()?.clientComponentLoadTracker
       if (tracker === undefined || tracker.isSealed()) {
-        return ComponentMod.__next_app__.loadChunk(...args)
+        return loader.loadChunk(id)
       }
 
       const startTime = performance.now()
       tracker.beginChunk(startTime)
-      let result: ReturnType<AppPageModule['__next_app__']['loadChunk']>
+      let result: ReturnType<AppLoader['loadChunk']>
       try {
-        result = ComponentMod.__next_app__.loadChunk(...args)
+        result = loader.loadChunk(id)
       } catch (error) {
         tracker.finishChunk(startTime, performance.now())
         throw error
@@ -159,7 +185,15 @@ export function wrapClientComponentLoader(
       const onSettled = () => {
         tracker.finishChunk(startTime, performance.now())
       }
-      result.then(onSettled, onSettled)
+      result.then(
+        loaded === undefined
+          ? onSettled
+          : () => {
+              loaded.add(id)
+              onSettled()
+            },
+        onSettled
+      )
       return result
     },
   }

@@ -223,6 +223,49 @@ describe('client component renderer logger', () => {
       })
     }))
 
+  it('skips timing fulfilled Turbopack chunks by entry and ID, not by promise', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: 'production',
+      NEXT_RUNTIME: 'nodejs',
+      TURBOPACK: '1',
+    })
+    const now = jest.spyOn(performance, 'now')
+    let resolveChunk!: () => void
+    const chunk = new Promise<void>((resolve) => {
+      resolveChunk = resolve
+    })
+    const loadChunk = jest.fn(() => chunk)
+    const entry = createComponentModule(() => undefined, loadChunk)
+    const loader = wrapClientComponentLoader(entry)
+
+    await runWithTrackedWorkStore(async () => {
+      expect(loader.loadChunk('a.js')).toBe(chunk)
+      expect(loader.loadChunk('a.js')).toBe(chunk)
+      expect(now).toHaveBeenCalledTimes(2)
+      resolveChunk()
+      await chunk
+      expect(now).toHaveBeenCalledTimes(4)
+    })
+
+    now.mockClear()
+    await runWithTrackedWorkStore(async () => {
+      const nextRender = wrapClientComponentLoader(entry)
+      expect(nextRender.loadChunk('a.js')).toBe(chunk)
+      expect(loadChunk).toHaveBeenCalledTimes(3)
+      expect(now).not.toHaveBeenCalled()
+      expect(getClientComponentLoaderMetrics()).toBeUndefined()
+
+      expect(nextRender.loadChunk('b.js')).toBe(chunk)
+      const otherEntry = wrapClientComponentLoader(
+        createComponentModule(() => undefined, loadChunk)
+      )
+      expect(otherEntry.loadChunk('a.js')).toBe(chunk)
+      await chunk
+      expect(now).toHaveBeenCalledTimes(4)
+    })
+  })
+
   it('attributes a pending chunk to its render while another render runs', async () => {
     jest
       .spyOn(performance, 'now')
