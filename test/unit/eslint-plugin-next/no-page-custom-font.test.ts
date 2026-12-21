@@ -1,5 +1,7 @@
-import { RuleTester } from 'eslint'
+import { Linter, RuleTester } from 'eslint'
 import { rules } from '@next/eslint-plugin-next'
+import fs from 'fs'
+import os from 'os'
 import path from 'path'
 
 const NextESLintRule = rules['no-page-custom-font']
@@ -191,6 +193,39 @@ const tests = {
       filename: path.join(subProjectDir, 'app/layout.tsx'),
       settings: { next: { rootDir: subProjectDir } },
     },
+    {
+      code: layoutWithGoogleFont,
+      filename: path.join(subProjectDir, 'src/app/layout.tsx'),
+      settings: { next: { rootDir: subProjectDir } },
+    },
+    {
+      code: layoutWithGoogleFont,
+      filename: path.join(subProjectDir, 'app/pages/layout.tsx'),
+      settings: { next: { rootDir: subProjectDir } },
+    },
+    {
+      code: layoutWithGoogleFont,
+      filename: path.join(subProjectDir, 'app/layout.tsx'),
+      settings: {
+        next: {
+          rootDir: [path.join(__dirname, 'without-pages-dir'), subProjectDir],
+        },
+      },
+    },
+    {
+      code: layoutWithGoogleFont,
+      filename: path.join(subProjectDir, 'app/layout.tsx'),
+      settings: {
+        next: { rootDir: path.join(__dirname, 'with-app-*') },
+      },
+    },
+    {
+      code: layoutWithGoogleFont,
+      filename: path.join(subProjectDir, 'app/layout.tsx'),
+      settings: {
+        next: { rootDir: path.relative(process.cwd(), subProjectDir) },
+      },
+    },
   ],
 
   invalid: [
@@ -286,4 +321,186 @@ describe('no-page-custom-font', () => {
       },
     },
   }).run('eslint', NextESLintRule, tests)
+
+  function createFlatConfig(nextSettings: Record<string, unknown> = {}) {
+    return [
+      {
+        files: ['**/*.{js,jsx,ts,tsx}'],
+        languageOptions: {
+          ecmaVersion: 2018 as const,
+          sourceType: 'module' as const,
+          parserOptions: {
+            ecmaFeatures: {
+              modules: true,
+              jsx: true,
+            },
+          },
+        },
+        plugins: {
+          '@next/next': {
+            rules: {
+              'no-page-custom-font': NextESLintRule,
+            },
+          },
+        },
+        rules: {
+          '@next/next/no-page-custom-font': 'warn' as const,
+        },
+        settings: {
+          next: nextSettings,
+        },
+      },
+    ]
+  }
+
+  it('resolves relative settings.next.rootDir against context.cwd', () => {
+    const linter = new Linter({ cwd: __dirname })
+
+    for (const rootDir of ['with-app-dir', 'with-app-*', ['with-app-dir']]) {
+      const config = createFlatConfig({ rootDir })
+
+      expect(
+        linter.verify(layoutWithGoogleFont, config, {
+          filename: path.join(subProjectDir, 'app/layout.tsx'),
+        })
+      ).toEqual([])
+
+      expect(
+        linter.verify(layoutWithGoogleFont, config, {
+          filename: path.join(subProjectDir, 'app/pages/layout.tsx'),
+        })
+      ).toEqual([])
+
+      const pagesMessages = linter.verify(pageWithGoogleFont, config, {
+        filename: path.join(subProjectDir, 'pages/index.tsx'),
+      })
+      expect(pagesMessages).toHaveLength(1)
+      expect(pagesMessages[0].message).toBe(singlePageMessage)
+    }
+  })
+
+  it('handles symlinked cwd and filename paths', () => {
+    const tmpDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'no-page-custom-font-symlink-')
+    )
+    try {
+      const realRoot = path.join(tmpDir, 'real-root')
+      const linkRoot = path.join(tmpDir, 'link-root')
+      fs.mkdirSync(realRoot)
+      fs.symlinkSync(
+        realRoot,
+        linkRoot,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      )
+
+      const eslintrcConfig = {
+        rules: {
+          '@next/next/no-page-custom-font': 'warn' as const,
+        },
+        parserOptions: {
+          ecmaVersion: 2018 as const,
+          sourceType: 'module' as const,
+          ecmaFeatures: {
+            modules: true,
+            jsx: true,
+          },
+        },
+      }
+
+      // Symlinked cwd with realpath filename.
+      const linkLinter = new Linter({ cwd: linkRoot, configType: 'eslintrc' })
+      linkLinter.defineRule('@next/next/no-page-custom-font', NextESLintRule)
+      expect(
+        linkLinter.verify(layoutWithGoogleFont, eslintrcConfig, {
+          filename: path.join(realRoot, 'app/layout.tsx'),
+        })
+      ).toEqual([])
+      const linkPagesMessages = linkLinter.verify(
+        pageWithGoogleFont,
+        eslintrcConfig,
+        {
+          filename: path.join(realRoot, 'pages/index.tsx'),
+        }
+      )
+      expect(linkPagesMessages).toHaveLength(1)
+      expect(linkPagesMessages[0].message).toBe(singlePageMessage)
+
+      // Realpath cwd with symlinked filename.
+      const realLinter = new Linter({ cwd: realRoot, configType: 'eslintrc' })
+      realLinter.defineRule('@next/next/no-page-custom-font', NextESLintRule)
+      expect(
+        realLinter.verify(layoutWithGoogleFont, eslintrcConfig, {
+          filename: path.join(linkRoot, 'app/layout.tsx'),
+        })
+      ).toEqual([])
+      const realPagesMessages = realLinter.verify(
+        pageWithGoogleFont,
+        eslintrcConfig,
+        {
+          filename: path.join(linkRoot, 'pages/index.tsx'),
+        }
+      )
+      expect(realPagesMessages).toHaveLength(1)
+      expect(realPagesMessages[0].message).toBe(singlePageMessage)
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('defers rootDir resolution until a Google Fonts link is encountered', () => {
+    let rootDirReads = 0
+    const nextSettings: Record<string, unknown> = {}
+    Object.defineProperty(nextSettings, 'rootDir', {
+      enumerable: true,
+      get() {
+        rootDirReads++
+        return subProjectDir
+      },
+    })
+
+    const linter = new Linter({ cwd: __dirname })
+    const config = createFlatConfig(nextSettings)
+
+    // Files without Google Fonts <link> elements should not inspect rootDir.
+    expect(
+      linter.verify(
+        `export default function Page() {
+          return <link rel="icon" href="/favicon.ico" />
+        }`,
+        config,
+        { filename: path.join(subProjectDir, 'app/layout.tsx') }
+      )
+    ).toEqual([])
+    expect(rootDirReads).toBe(0)
+
+    // Multiple Google Fonts links in the same file resolve rootDir only once.
+    const twoFontsLayout = `
+      export default function RootLayout({ children }) {
+        return (
+          <html lang="en">
+            <head>
+              <link href="https://fonts.googleapis.com/css2?family=Inter" rel="stylesheet" />
+              <link href="https://fonts.googleapis.com/css2?family=Roboto" rel="stylesheet" />
+            </head>
+            <body>{children}</body>
+          </html>
+        )
+      }
+    `
+    expect(
+      linter.verify(layoutWithGoogleFont, config, {
+        filename: path.join(subProjectDir, 'app/layout.tsx'),
+      })
+    ).toEqual([])
+    const readsForOneFont = rootDirReads
+    expect(readsForOneFont).toBeGreaterThan(0)
+
+    rootDirReads = 0
+    expect(
+      linter.verify(twoFontsLayout, config, {
+        filename: path.join(subProjectDir, 'app/layout.tsx'),
+      })
+    ).toEqual([])
+    expect(rootDirReads).toBe(readsForOneFont)
+  })
 })
