@@ -45,6 +45,21 @@ func startDirectWithTimeout(t *testing.T, worker http.HandlerFunc, requestTimeou
 	t.Helper()
 	fx := &directFixture{node: make(chan *http.Request, 16), worker: make(chan *http.Request, 16)}
 	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if early, ok := r.URL.Query()["early"]; ok {
+			// Refuses an upload before reading it, as Node can: 403, with the
+			// query's value as its body.
+			fx.node <- r.Clone(r.Context())
+			http.NewResponseController(w).EnableFullDuplex()
+			if early[0] != "" {
+				w.Header().Set("Content-Length", strconv.Itoa(len(early[0])))
+			}
+			w.WriteHeader(http.StatusForbidden)
+			if early[0] != "" {
+				io.WriteString(w, early[0])
+				w.(http.Flusher).Flush()
+			}
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
 		r = r.Clone(r.Context())
 		r.Body = io.NopCloser(strings.NewReader(string(body)))
@@ -107,6 +122,20 @@ func (fx *directFixture) raw(t *testing.T, head string) string {
 	return string(out)
 }
 
+// rawWithBody is raw for a request with a body.
+func (fx *directFixture) rawWithBody(t *testing.T, head, body string) string {
+	t.Helper()
+	conn, err := net.Dial("tcp", fx.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	fmt.Fprintf(conn, "%s\r\nHost: example.com\r\nConnection: close\r\n\r\n%s", head, body)
+	out, _ := io.ReadAll(bufio.NewReader(conn))
+	return string(out)
+}
+
 func TestDirectRequestReachesTheWorkerAsNodeWouldSendIt(t *testing.T) {
 	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "go") })
 	res := fx.raw(t, "GET /api/users/42?sort=asc HTTP/1.1\r\nX-Matched-Path: /x\r\nX-Next-Internal-Go-Token: forged\r\nX-Custom: kept")
@@ -165,6 +194,15 @@ func TestAWorkerThatCannotBeReachedHandsTheRequestToNode(t *testing.T) {
 		{"GET /api/echo HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n", ""},
 		{"POST /api/echo HTTP/1.1\r\nHost: example.com\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody", "body"},
 	} {
+		// The request goes to the dead worker first, then to Node.
+		req, err := http.ReadRequest(bufio.NewReader(strings.NewReader(c.request)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.RequestURI = "/api/echo"
+		if fx.switchyard.state.Load().choose(req) == nil {
+			t.Fatalf("%q doesn't take the direct path", c.request)
+		}
 		conn, err := net.Dial("tcp", fx.addr)
 		if err != nil {
 			t.Fatal(err)
@@ -704,6 +742,165 @@ func TestDirectCompressionVary(t *testing.T) {
 	res = fx.raw(t, "GET /api/echo?case=no-transform HTTP/1.1\r\nAccept-Encoding: gzip")
 	if strings.Contains(res, "Content-Encoding") || strings.Contains(res, gzhttp.HeaderNoCompression) {
 		t.Fatalf("ignored no-transform in repeated Cache-Control: %q", res)
+	}
+}
+
+// The compressor holds a response's status until its body's first write or
+// its own end. An answer without a body must still reach a gzip client with
+// its status while the upload goes on.
+func TestADirectEarlyAnswerWithoutABodyKeepsItsStatus(t *testing.T) {
+	for _, accept := range []string{"", "Accept-Encoding: gzip\r\n"} {
+		fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+			http.NewResponseController(w).EnableFullDuplex()
+			w.WriteHeader(http.StatusForbidden)
+		})
+		conn, err := net.Dial("tcp", fx.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		io.WriteString(conn, "POST /api/echo HTTP/1.1\r\nHost: example.com\r\n"+accept+"Content-Length: 1000\r\n\r\na")
+		res, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+		if err != nil {
+			t.Fatalf("%q: no answer: %v", accept, err)
+		}
+		if res.StatusCode != http.StatusForbidden {
+			t.Errorf("%q: status %d, want 403", accept, res.StatusCode)
+		}
+	}
+}
+
+// A request handed to Node is answered on the server's own writer, as on
+// Node's path, whether or not the client accepts gzip.
+func TestNodeAnswersAHandedBackUploadAsOnItsOwnPath(t *testing.T) {
+	start := func(t *testing.T) *directFixture {
+		fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {})
+		ln, _ := net.Listen("tcp", "127.0.0.1:0")
+		dead := ln.Addr().String()
+		ln.Close()
+		fx.announce(dead, "/api/echo/route")
+		return fx
+	}
+	for _, accept := range []string{"", "Accept-Encoding: gzip\r\n"} {
+		t.Run("early answer without a body "+accept, func(t *testing.T) {
+			fx := start(t)
+			conn, err := net.Dial("tcp", fx.addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			io.WriteString(conn, "POST /api/echo?early= HTTP/1.1\r\nHost: example.com\r\n"+accept+"Content-Length: 1000\r\n\r\na")
+			conn.SetDeadline(time.Now().Add(time.Second))
+			res, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+			if err != nil {
+				t.Fatalf("no answer while the upload goes on: %v", err)
+			}
+			if res.StatusCode != http.StatusForbidden {
+				t.Errorf("status %d, want 403", res.StatusCode)
+			}
+		})
+	}
+	t.Run("a body that breaks after the answer closes the connection", func(t *testing.T) {
+		fx := start(t)
+		conn, err := net.Dial("tcp", fx.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(4 * time.Second))
+		io.WriteString(conn, "POST /api/echo?early=no HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n")
+		reader := bufio.NewReader(conn)
+		res, err := http.ReadResponse(reader, &http.Request{Method: http.MethodPost})
+		if err != nil {
+			t.Fatalf("no answer: %v", err)
+		}
+		io.Copy(io.Discard, res.Body)
+		// "zz" isn't a chunk length, so nothing after it may be read as a
+		// request.
+		io.WriteString(conn, "zz\r\nGET /api/echo HTTP/1.1\r\nHost: example.com\r\n\r\n")
+		conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, err := http.ReadResponse(reader, nil); err == nil {
+			t.Errorf("the bytes after a broken chunk were answered as a request")
+		}
+	})
+}
+
+func TestUploadsGoDirectly(t *testing.T) {
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		fmt.Fprintf(w, "%s %s", r.Method, body)
+	})
+	for _, c := range []struct{ head, body, want string }{
+		{"POST /api/echo HTTP/1.1\r\nContent-Length: 5", "hello", "POST hello"},
+		{"POST /api/echo HTTP/1.1\r\nTransfer-Encoding: chunked", "5\r\nhello\r\n0\r\n\r\n", "POST hello"},
+		{"PUT /api/echo HTTP/1.1\r\nContent-Length: 5", "hello", "PUT hello"},
+		{"PATCH /api/echo HTTP/1.1\r\nContent-Length: 5", "hello", "PATCH hello"},
+	} {
+		if res := fx.rawWithBody(t, c.head, c.body); !strings.HasSuffix(res, c.want) {
+			t.Errorf("%q: answered %q, want the worker's %q", c.head, res, c.want)
+		}
+	}
+}
+
+// Go's server moves a chunked request's Trailer header out of its headers;
+// such a request still goes to Node, as one with a length does.
+func TestUploadsThatDeclareATrailerGoToNode(t *testing.T) {
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "go") })
+	for _, c := range []struct{ head, body string }{
+		{"POST /api/echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\nTrailer: X-Checksum", "5\r\nhello\r\n0\r\nX-Checksum: abc\r\n\r\n"},
+		{"POST /api/echo HTTP/1.1\r\nContent-Length: 5\r\nTrailer: X-Checksum", "hello"},
+	} {
+		if res := fx.rawWithBody(t, c.head, c.body); !strings.HasSuffix(res, "node") {
+			t.Errorf("%q: %q", c.head, res)
+		}
+	}
+}
+
+// Go's server closes the connection after a handler that didn't read a long
+// upload, and says so. Node's worker proxy drops that Connection header and
+// reads the rest of the upload, so the client keeps its connection.
+func TestAWorkerThatClosesItsConnectionDoesNotCutTheUpload(t *testing.T) {
+	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "2")
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, "no")
+	})
+	conn, err := net.Dial("tcp", fx.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	const size = 400 << 10
+	io.WriteString(conn, "POST /api/echo HTTP/1.1\r\nHost: example.com\r\nContent-Length: "+strconv.Itoa(size)+"\r\n\r\n")
+	reader := bufio.NewReader(conn)
+	done := make(chan error, 1)
+	go func() {
+		chunk := strings.Repeat("x", 16<<10)
+		for sent := 0; sent < size; sent += len(chunk) {
+			if _, err := io.WriteString(conn, chunk); err != nil {
+				done <- err
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		done <- nil
+	}()
+	res, err := http.ReadResponse(reader, &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatalf("no answer: %v", err)
+	}
+	io.Copy(io.Discard, res.Body)
+	if res.StatusCode != http.StatusForbidden || res.Close {
+		t.Errorf("got %d with Close=%v, want 403 keeping the connection", res.StatusCode, res.Close)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("upload cut off after the answer: %v", err)
+	}
+	io.WriteString(conn, "GET /api/echo HTTP/1.1\r\nHost: example.com\r\n\r\n")
+	if _, err := http.ReadResponse(reader, nil); err != nil {
+		t.Errorf("connection not kept after the answer: %v", err)
 	}
 }
 

@@ -19,6 +19,9 @@ type Request struct {
 	Header map[string][]string
 	// Body length: 0 for none, -1 when unknown (chunked).
 	ContentLength int64
+	// The trailer fields a chunked request declared. Go's server moves the
+	// Trailer header out of Header into http.Request.Trailer.
+	Trailer map[string][]string
 }
 
 // Decision is Decide's answer.
@@ -102,6 +105,9 @@ func (t *Table) checkRequest(r Request) string {
 				return "Connection names a header"
 			}
 		}
+	}
+	if len(r.Trailer) > 0 {
+		return "header Trailer"
 	}
 	for _, names := range [][]string{headersNodeHandles, t.nodeHeaders} {
 		for _, name := range names {
