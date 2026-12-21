@@ -1,3 +1,5 @@
+import { UNRENDERED_SEGMENT_EXPLANATION } from '../../../../shared/lib/instant-messages'
+
 export type CardColor = 'blue' | 'purple' | 'red' | 'amber' | 'teal' | 'gray'
 
 export type FixCardGroup =
@@ -222,10 +224,10 @@ const dynamicCards: FixCard[] = [
 
 const unrenderedSegmentCards: FixCard[] = [
   {
-    id: 'render-the-dropped-segment',
-    title: 'Render the dropped segment',
+    id: 'render-the-segment',
+    title: 'Render the segment',
     group: 'render',
-    link: 'https://nextjs.org/docs/messages/instant-unrendered-segment#render-the-dropped-segment',
+    link: 'https://nextjs.org/docs/messages/instant-unrendered-segment#render-the-segment',
     snippets: [
       {
         text: 'function Layout({ children }) {',
@@ -477,9 +479,8 @@ const syncMathCards: FixCard[] = [
     group: 'dynamic',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-random#generate-on-every-request',
     snippets: [
-      { text: 'await connection()', highlight: true },
-      { text: 'const id = Math.random()' },
-      { text: 'return <Item id={id} />' },
+      { text: 'await io()', highlight: true },
+      { text: 'return Math.random()' },
     ],
     copyable: true,
   },
@@ -489,9 +490,8 @@ const syncMathCards: FixCard[] = [
     group: 'cache',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-random#cache-the-random-value',
     snippets: [
-      { text: 'function RandomId() {' },
-      { text: '  "use cache"', highlight: true },
-      { text: '  return String(Math.random())' },
+      { text: '"use cache"', highlight: true },
+      { text: 'return Math.random()' },
     ],
     copyable: true,
   },
@@ -501,9 +501,9 @@ const syncMathCards: FixCard[] = [
     group: 'client',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-random#render-on-the-client',
     snippets: [
-      { text: '"use client"', highlight: true },
-      { text: '// runs in the browser' },
-      { text: 'const id = Math.random()' },
+      { text: '<Suspense fallback={initials}>', highlight: true },
+      { text: '  <Avatar />' },
+      { text: '</Suspense>' },
     ],
     copyable: true,
   },
@@ -516,9 +516,8 @@ const syncDateCards: FixCard[] = [
     group: 'dynamic',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-current-time#generate-on-every-request',
     snippets: [
-      { text: 'await connection()', highlight: true },
-      { text: 'const t = Date.now()' },
-      { text: 'return <Banner time={t} />' },
+      { text: 'await io()', highlight: true },
+      { text: 'return Date.now()' },
     ],
     copyable: true,
   },
@@ -528,9 +527,8 @@ const syncDateCards: FixCard[] = [
     group: 'cache',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-current-time#cache-the-timestamp',
     snippets: [
-      { text: 'function Timestamp() {' },
-      { text: '  "use cache"', highlight: true },
-      { text: '  return <time>{Date.now()}</time>' },
+      { text: '"use cache"', highlight: true },
+      { text: 'return Date.now()' },
     ],
     copyable: true,
   },
@@ -540,9 +538,9 @@ const syncDateCards: FixCard[] = [
     group: 'client',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-current-time#render-on-the-client',
     snippets: [
-      { text: '"use client"', highlight: true },
-      { text: '// runs in the browser' },
-      { text: 'const t = Date.now()' },
+      { text: '<Suspense fallback="…">', highlight: true },
+      { text: '  <TimeDisplay />' },
+      { text: '</Suspense>' },
     ],
     copyable: true,
   },
@@ -552,9 +550,9 @@ const syncDateCards: FixCard[] = [
     group: 'measure',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-current-time#for-telemetry-use-a-timing-api',
     snippets: [
-      { text: 'const start = performance.now()', highlight: true },
+      { text: 'const t = performance.now()', highlight: true },
       { text: 'doWork()' },
-      { text: 'const ms = performance.now() - start' },
+      { text: 'return performance.now() - t' },
     ],
     copyable: true,
   },
@@ -567,7 +565,7 @@ const syncCryptoCards: FixCard[] = [
     group: 'dynamic',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-crypto#generate-on-every-request',
     snippets: [
-      { text: 'await connection()', highlight: true },
+      { text: 'await io()', highlight: true },
       { text: 'const id = crypto.randomUUID()' },
       { text: 'return <Token id={id} />' },
     ],
@@ -579,9 +577,9 @@ const syncCryptoCards: FixCard[] = [
     group: 'cache',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-crypto#cache-the-generated-value',
     snippets: [
-      { text: 'function TokenId() {' },
-      { text: '  "use cache"', highlight: true },
-      { text: '  return crypto.randomUUID()' },
+      { text: '"use cache"', highlight: true },
+      { text: 'const key = crypto.randomUUID()' },
+      { text: 'return db.query(key)' },
     ],
     copyable: true,
   },
@@ -591,9 +589,9 @@ const syncCryptoCards: FixCard[] = [
     group: 'client',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-crypto#render-on-the-client',
     snippets: [
-      { text: '"use client"', highlight: true },
-      { text: '// runs in the browser' },
-      { text: 'const id = crypto.randomUUID()' },
+      { text: '<Suspense fallback="…">', highlight: true },
+      { text: '  <CorrelationId />' },
+      { text: '</Suspense>' },
     ],
     copyable: true,
   },
@@ -619,8 +617,8 @@ const syncClientDateCards: FixCard[] = [
     link: 'https://nextjs.org/docs/messages/blocking-prerender-current-time-client#move-into-effect-or-event-handler',
     snippets: [
       { text: '<button onClick={() => {', highlight: true },
-      { text: '  setT(Date.now())' },
-      { text: '}} />' },
+      { text: '  setTaken(Date.now())' },
+      { text: '}}>Snapshot</button>' },
     ],
     copyable: true,
   },
@@ -630,9 +628,9 @@ const syncClientDateCards: FixCard[] = [
     group: 'measure',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-current-time-client#for-telemetry-use-a-timing-api',
     snippets: [
-      { text: 'const start = performance.now()', highlight: true },
+      { text: 'const t = performance.now()', highlight: true },
       { text: 'doWork()' },
-      { text: 'const ms = performance.now() - start' },
+      { text: 'return performance.now() - t' },
     ],
     copyable: true,
   },
@@ -658,8 +656,8 @@ const syncClientMathCards: FixCard[] = [
     link: 'https://nextjs.org/docs/messages/blocking-prerender-random-client#move-into-effect-or-event-handler',
     snippets: [
       { text: '<button onClick={() => {', highlight: true },
-      { text: '  setId(Math.random())' },
-      { text: '}} />' },
+      { text: '  setSeed(Math.random())' },
+      { text: '}}>Shuffle</button>' },
     ],
     copyable: true,
   },
@@ -686,7 +684,7 @@ const syncClientCryptoCards: FixCard[] = [
     snippets: [
       { text: '<button onClick={() => {', highlight: true },
       { text: '  setId(crypto.randomUUID())' },
-      { text: '}} />' },
+      { text: '}}>Start a draft</button>' },
     ],
     copyable: true,
   },
@@ -1008,8 +1006,7 @@ export const EXPLANATIONS: Record<GuidanceKind, string> = {
   'sync-io': '',
   'sync-io-client':
     'This value would be evaluated during the prerender and fixed at build time, instead of recomputed on each visit.',
-  'unrendered-segment':
-    'This segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.',
+  'unrendered-segment': UNRENDERED_SEGMENT_EXPLANATION,
   'link-prefetch-partial':
     'This will lead to slower, more expensive prefetches.',
 }

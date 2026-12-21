@@ -195,14 +195,17 @@ export type FindComponentsResult<
   query: NextParsedUrlQuery
 }
 
-export type MiddlewareRoutingItem = {
+export type MiddlewareRoutingConfig = {
   page: string
-  match: MiddlewareRouteMatch
   matchers?: ProxyMatcher[]
 } & (
   | { runtime: 'nodejs' | 'edge'; nativeEntry?: never }
   | { runtime: 'go'; nativeEntry: string }
 )
+
+export type MiddlewareRoutingItem = MiddlewareRoutingConfig & {
+  match: MiddlewareRouteMatch
+}
 
 export type RouteHandler<
   ServerRequest extends BaseNextRequest = BaseNextRequest,
@@ -305,9 +308,8 @@ type BaseRenderOpts = RenderOpts & {
  */
 export interface BaseRequestHandler<
   ServerRequest extends BaseNextRequest | IncomingMessage = BaseNextRequest,
-  ServerResponse extends
-    | BaseNextResponse
-    | HTTPServerResponse = BaseNextResponse,
+  ServerResponse extends BaseNextResponse | HTTPServerResponse =
+    BaseNextResponse,
 > {
   (
     req: ServerRequest,
@@ -646,8 +648,6 @@ export default abstract class Server<
         durableUseCacheEntries: Boolean(
           this.nextConfig.experimental.durableUseCacheEntries
         ),
-        cachedNavigations:
-          this.nextConfig.experimental.cachedNavigations ?? false,
         maxPostponedStateSizeBytes: parseMaxPostponedStateSize(
           this.nextConfig.experimental.maxPostponedStateSize
         ),
@@ -753,13 +753,14 @@ export default abstract class Server<
 
   private handleNextDataRequest: RouteHandler<ServerRequest, ServerResponse> =
     async (req, res, parsedUrl) => {
-      const middleware = await this.getMiddleware()
       const params = matchNextDataPathname(parsedUrl.pathname)
 
       // ignore for non-next data URLs
       if (!params || !params.path) {
         return false
       }
+
+      const middleware = await this.getMiddleware()
 
       if (params.path[0] !== this.buildId) {
         // Ignore if its a middleware request when we aren't on edge.
@@ -1974,8 +1975,8 @@ export default abstract class Server<
       }
     }
 
-    return getSortedRoutes(pathnames).flatMap(
-      (pathname) => references.get(pathname)!
+    return getSortedRoutes(pathnames).flatMap((pathname) =>
+      references.get(pathname)!
     )
   }
 

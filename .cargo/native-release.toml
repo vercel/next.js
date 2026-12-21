@@ -1,0 +1,9 @@
+# Opt in via the @next/swc release task. Keep plain Cargo builds unchanged.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-Clinker-plugin-lto"]
+
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-Clinker-plugin-lto"]
+
+[target.aarch64-apple-darwin]
+rustflags = ["-Clinker-plugin-lto"]

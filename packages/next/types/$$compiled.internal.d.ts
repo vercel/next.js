@@ -1,4 +1,4 @@
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 declare module 'next/package.json'
 declare module 'next/dist/compiled/postcss-value-parser'
 declare module 'next/dist/compiled/icss-utils'
@@ -495,10 +495,6 @@ declare module 'next/dist/compiled/@mswjs/interceptors/ClientRequest' {
   export * from '@mswjs/interceptors/ClientRequest'
 }
 
-declare module 'next/dist/compiled/jest-worker' {
-  export * from 'jest-worker'
-}
-
 // TODO: Use tsconfig#paths instead
 declare module 'next/dist/compiled/next-devtools'
 
@@ -913,7 +909,7 @@ declare namespace NodeJS {
 }
 
 declare module 'next/dist/compiled/watchpack' {
-  import { EventEmitter } from 'events'
+  import type { EventEmitter } from 'events'
 
   class Watchpack extends EventEmitter {
     constructor(options?: any)
@@ -973,7 +969,7 @@ declare module 'next/dist/compiled/webpack-sources3' {
 }
 
 declare module 'next/dist/compiled/webpack/webpack' {
-  import { type Compilation, Module } from 'webpack'
+  import type { Compilation, Module } from 'webpack'
 
   export function init(): void
   export let BasicEvaluatedExpression: any

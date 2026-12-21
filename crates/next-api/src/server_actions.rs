@@ -9,7 +9,7 @@ use next_core::{
     next_client_reference::{CssClientReferenceModule, EcmascriptClientReferenceModule},
     next_manifests::{
         ActionLayer, ActionManifestEntryDurability, ActionManifestModuleId,
-        ActionManifestWorkerEntry, ServerReferenceManifest,
+        ActionManifestWorkerEntry, ServerReferenceManifest, manifest_to_string,
     },
     root_param_getters_path,
     util::NextRuntime,
@@ -41,6 +41,7 @@ use turbopack_core::{
         ChunkingContext, EmitOptions, EntryChunkGroupResult, EvaluatableAsset, HmrChunkListSource,
         ModuleId, SourceMapSourceType, UnusedReferences, UrlBehavior, WorkerConfigurationOptions,
         availability_info::AvailabilityInfo, chunk_id_strategy::ModuleIdStrategy,
+        worker_type::WorkerType,
     },
     context::AssetContext,
     environment::{ChunkLoading, Environment},
@@ -271,7 +272,7 @@ impl Asset for ServerActionManifestAsset {
         // But they don't actually read the env vars for the imports that are used. Their code is
         // versioned anyway via the Next.js version in the cache key.
         //
-        // `module.compiled.js -> app-page-turbo.runtime.prod.js` is imported by the following
+        // `module.compiled.js -> app-page.runtime.prod.js` is imported by the following
         // modules. But none of them have values whose runtime value depends on the runtime env
         // vars.
         // - react
@@ -316,17 +317,20 @@ impl Asset for ServerActionManifestAsset {
                     && extract_type_from_server_reference_id(hash_id)
                         == ServerReferenceType::UseCache
                 {
-                    Some(
-                        compute_subtree_content_hash(
-                            *self.module_graph,
-                            **module,
-                            *chunking_context_for_content_hash,
-                            hash_salt,
-                            modules_to_ignore
-                                .expect("cache metadata collection requires module exclusions"),
-                        )
-                        .await?,
+                    let data = compute_subtree_content_hash(
+                        *self.module_graph,
+                        **module,
+                        *chunking_context_for_content_hash,
+                        hash_salt,
+                        modules_to_ignore
+                            .expect("cache metadata collection requires module exclusions"),
                     )
+                    .await?;
+                    // A non-statically analyzable `process.env` access in the subgraph could read
+                    // any env var, so the list of runtime env vars would be incomplete. Don't emit
+                    // durability metadata in that case: the runtime then falls back to cache keys
+                    // that aren't reused across deployments.
+                    (!data.has_dynamic_env_access).then_some(data)
                 } else {
                     None
                 };
@@ -406,7 +410,11 @@ impl Asset for ServerActionManifestAsset {
         }
 
         Ok(AssetContent::file(
-            FileContent::Content(File::from(serde_json::to_string_pretty(&manifest)?)).cell(),
+            FileContent::Content(File::from(manifest_to_string(
+                &manifest,
+                *self.project.next_mode().await?,
+            )?))
+            .cell(),
         ))
     }
 }
@@ -457,6 +465,10 @@ struct ModulesInformation {
     /// The merged and deduplicated list of runtime env vars used only checked for set/falsy/truthy
     /// in the subgraph.
     pub runtime_env_vars_existence: Vec<RcStr>,
+    /// Whether any module in the subgraph has a non-statically analyzable `process.env` access
+    /// (see [`EnvVarInfo::runtime_all`]), which means that the env var lists above are
+    /// incomplete.
+    pub has_dynamic_env_access: bool,
 }
 
 #[turbo_tasks::function]
@@ -607,9 +619,18 @@ async fn compute_subtree_content_hash(
                 data.iter()
                     .map(async |(m, data)| {
                         Ok(format!(
-                            "  '{}': {}{}{}",
+                            "  '{}': {}{}{}{}",
                             m.ident().await?.path.to_string_ref().await?,
                             data.path_code_hash,
+                            if data.env_var_info.as_ref().is_some_and(|e| e.runtime_all) {
+                                if data.ignore_runtime_all {
+                                    " with ignored dynamic env access"
+                                } else {
+                                    " with dynamic env access"
+                                }
+                            } else {
+                                ""
+                            },
                             if data
                                 .env_var_info
                                 .as_ref()
@@ -644,10 +665,14 @@ async fn compute_subtree_content_hash(
 
         let mut hashes = Vec::with_capacity(data.len());
         let mut runtime_env_vars = FxIndexMap::default();
+        let mut has_dynamic_env_access = false;
 
-        for (_m, data) in &data {
+        for (_, data) in &data {
             hashes.push(&data.path_code_hash);
             if let Some(env) = &data.env_var_info {
+                if !data.ignore_runtime_all && env.runtime_all && !has_dynamic_env_access {
+                    has_dynamic_env_access = true;
+                }
                 for (name, mode) in &env.runtime {
                     match mode {
                         EnvVarAccessMode::Read => {
@@ -690,6 +715,7 @@ async fn compute_subtree_content_hash(
                 durability_key,
                 runtime_env_vars_read: runtime_read,
                 runtime_env_vars_existence: runtime_existence,
+                has_dynamic_env_access,
             }
             .cell(),
         )
@@ -714,6 +740,7 @@ async fn compute_subtree_content_hash(
 struct ModuleInformation {
     pub path_code_hash: RcStr,
     pub env_var_info: Option<ReadRef<EnvVarInfo>>,
+    pub ignore_runtime_all: bool,
 }
 
 #[turbo_tasks::function]
@@ -730,17 +757,20 @@ async fn module_hash(
 
     if cfg!(debug_assertions)
         && (ident_str
-            .contains("next/dist/compiled/next-server/app-page-turbo-experimental.runtime.dev.js")
-            || ident_str.contains(
-                "next/dist/compiled/next-server/app-page-turbo-experimental.runtime.prod.js",
-            )
-            || ident_str.contains("next/dist/compiled/next-server/app-page-turbo.runtime.dev.js")
-            || ident_str.contains("next/dist/compiled/next-server/app-page-turbo.runtime.prod.js"))
+            .contains("next/dist/compiled/next-server/app-page-experimental.runtime.dev.js")
+            || ident_str
+                .contains("next/dist/compiled/next-server/app-page-experimental.runtime.prod.js")
+            || ident_str.contains("next/dist/compiled/next-server/app-page.runtime.dev.js")
+            || ident_str.contains("next/dist/compiled/next-server/app-page.runtime.prod.js"))
     {
         // This isn't exactly a fatal error, but it makes cross-deployment caching completely
         // ineffective.
         bail!("use cache subtree shouldn't contain {}", ident_str);
     }
+
+    // For the use-cache wrapper modules, we don't want to consider dynamic env access.
+    let ignore_runtime_all = ident_str.contains("next/dist/server/use-cache/use-cache-wrapper.js")
+        || ident_str.contains("next/dist/esm/server/use-cache/use-cache-wrapper.js");
 
     let env_var_info =
         if let Some(module) = ResolvedVc::try_downcast::<Box<dyn EcmascriptAnalyzable>>(m) {
@@ -793,6 +823,7 @@ async fn module_hash(
     Ok(ModuleInformation {
         path_code_hash,
         env_var_info,
+        ignore_runtime_all,
     }
     .cell())
 }
@@ -1361,6 +1392,27 @@ impl ChunkingContext for UseCacheContentHashChunkingContext {
         module: Vc<Box<dyn ChunkableModule>>,
     ) -> Vc<AssetIdent> {
         self.inner.async_loader_chunk_item_ident(module)
+    }
+
+    #[turbo_tasks::function]
+    async fn worker_loader_chunk_item(
+        self: Vc<Self>,
+        _module: ResolvedVc<Box<dyn ChunkableModule>>,
+        _worker_type: WorkerType,
+        _module_graph: ResolvedVc<ModuleGraph>,
+        _availability_info: AvailabilityInfo,
+    ) -> Result<Vc<Box<dyn ChunkItem>>> {
+        bail!("worker_loader_chunk_item should not be called in UseCacheContentHashChunkingContext")
+    }
+
+    #[turbo_tasks::function]
+    fn worker_loader_chunk_item_ident(
+        &self,
+        module: Vc<Box<dyn ChunkableModule>>,
+        worker_type: WorkerType,
+    ) -> Vc<AssetIdent> {
+        self.inner
+            .worker_loader_chunk_item_ident(module, worker_type)
     }
 
     #[turbo_tasks::function]

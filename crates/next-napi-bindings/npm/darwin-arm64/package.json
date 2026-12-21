@@ -14,7 +14,8 @@
   ],
   "main": "next-swc.darwin-arm64.node",
   "files": [
-    "next-swc.darwin-arm64.node"
+    "next-swc.darwin-arm64.node",
+    "switchyard-darwin-arm64"
   ],
   "license": "MIT",
   "engines": {

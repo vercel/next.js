@@ -80,6 +80,8 @@ fn bundle_operation(
 }
 
 impl TaskInput for GoBuild {
+    const MAY_NEED_RESOLVE: bool = false;
+
     fn is_transient(&self) -> bool {
         true
     }

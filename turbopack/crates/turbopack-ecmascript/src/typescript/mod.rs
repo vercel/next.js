@@ -134,16 +134,17 @@ impl Module for TsConfigModuleAsset {
                 let mut all_types = Vec::new();
                 let mut current = self.source.ident().await?.path.parent();
                 loop {
+                    // DETERMINISM: Sort each directory's names while preserving ancestor order.
                     if let DirectoryContent::Entries(entries) =
                         &*current.join("node_modules/@types")?.read_dir().await?
                     {
-                        all_types.extend(entries.iter().filter_map(|(name, _)| {
-                            if name.starts_with('.') {
-                                None
-                            } else {
-                                Some((self.source, name.clone()))
-                            }
-                        }));
+                        let mut names = entries
+                            .keys()
+                            .filter(|name| !name.starts_with('.'))
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        names.sort_unstable();
+                        all_types.extend(names.into_iter().map(|name| (self.source, name)));
                     }
                     let parent = current.parent();
                     if parent == current {
@@ -199,7 +200,7 @@ impl CompilerReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for CompilerReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         cjs_resolve(
             *self.origin,
@@ -234,7 +235,7 @@ impl TsExtendsReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for TsExtendsReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         Ok(*ModuleResolveResult::module(ResolvedVc::upcast(
             RawModule::new(*self.config).to_resolved().await?,
@@ -269,7 +270,7 @@ impl TsNodeRequireReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for TsNodeRequireReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         cjs_resolve(
             *self.origin,
@@ -308,7 +309,7 @@ impl TsConfigTypesReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for TsConfigTypesReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         type_resolve(*self.origin, *self.request)
     }

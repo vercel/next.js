@@ -1,6 +1,6 @@
 import { RouteKind } from 'next/dist/server/route-kind'
 import { nextTestSetup } from 'e2e-utils'
-import { check, waitFor, retry } from 'next-test-utils'
+import { check, waitFor, retry, fetchViaRawHttp } from 'next-test-utils'
 import { Readable } from 'stream'
 
 import {
@@ -574,6 +574,14 @@ describe('app-custom-routes', () => {
   })
 
   describe('error conditions', () => {
+    it('responds with 405 for TRACE before constructing a Fetch request', async () => {
+      // fetch() itself forbids TRACE, so send it through Node's HTTP client.
+      const res = await fetchViaRawHttp(next.url, basePath + '/status/405', {
+        method: 'TRACE',
+      })
+      expect(res.status).toBe(405)
+    })
+
     if (!isNextDeploy) {
       it('responds with 400 (Bad Request) when the requested method is not a valid HTTP method', async () => {
         const res = await next.fetch(basePath + '/status/405', {

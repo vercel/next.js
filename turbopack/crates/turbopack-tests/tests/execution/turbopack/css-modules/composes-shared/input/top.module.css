@@ -1,0 +1,49 @@
+/* Every class composes every branch, which all share the same composed classes. */
+.t0 {
+  composes: b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 from './branches.module.css';
+}
+.t1 {
+  composes: b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 from './branches.module.css';
+}
+.t2 {
+  composes: b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 from './branches.module.css';
+}
+.t3 {
+  composes: b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 from './branches.module.css';
+}
+.t4 {
+  composes: b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 from './branches.module.css';
+}
+.t5 {
+  composes: b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 from './branches.module.css';
+}
+.t6 {
+  composes: b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 from './branches.module.css';
+}
+.t7 {
+  composes: b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 from './branches.module.css';
+}
+.t8 {
+  composes: b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 from './branches.module.css';
+}
+.t9 {
+  composes: b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 from './branches.module.css';
+}
+.t10 {
+  composes: b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 from './branches.module.css';
+}
+.t11 {
+  composes: b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 from './branches.module.css';
+}
+.t12 {
+  composes: b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 from './branches.module.css';
+}
+.t13 {
+  composes: b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 from './branches.module.css';
+}
+.t14 {
+  composes: b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 from './branches.module.css';
+}
+.t15 {
+  composes: b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 from './branches.module.css';
+}

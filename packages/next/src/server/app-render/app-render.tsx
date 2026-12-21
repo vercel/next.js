@@ -1,4 +1,5 @@
 import type { ComponentType, ErrorInfo, JSX, ReactNode } from 'react'
+import { recordServerRuntimeError } from '../mcp/tools/next-instance-error-state'
 import type { PartialTransportData } from '../../shared/lib/rsc-transport'
 import type { RenderOpts, PreloadCallbacks } from './types'
 import type {
@@ -84,7 +85,10 @@ import {
 } from './turbopack-bootstrap-script'
 import { stripInternalQueries } from '../internal-utils'
 import { getRenderedSearch } from '../../shared/lib/router/utils/querystring'
-import { NEXT_ROUTER_STALE_TIME_HEADER } from '../../client/components/app-router-headers'
+import {
+  NEXT_PRELUDE_METADATA_HEADER,
+  NEXT_ROUTER_STALE_TIME_HEADER,
+} from '../../client/components/app-router-headers'
 import { AppStage } from '../../client/components/segment-cache/types'
 import { createMetadataContext } from '../../lib/metadata/metadata-context'
 import {
@@ -127,10 +131,10 @@ import {
   traceLocalSpan,
 } from '../lib/trace/local-span-recorder'
 import {
-  importRequestInsightSpans,
   isRequestInsightsEnabled,
   startRequestInsight,
 } from '../lib/trace/request-insights'
+import { importRequestInsightSpans } from '../lib/trace/import-request-insight-spans'
 import { FlightRenderResult } from './flight-render-result'
 import {
   createReactServerErrorHandler,
@@ -244,6 +248,7 @@ import {
 import {
   ReactServerPrerenderResult,
   createReactServerPrerenderResult,
+  createDrainingNodeStream,
   ReactServerResult,
   ReplayableNodeStream,
   createReactServerPrerenderResultFromRender,
@@ -493,8 +498,8 @@ async function getDynamicStaleTime(tree: LoaderTree): Promise<number | null> {
   }
 
   const childPromises: Promise<number | null>[] = []
-  for (const parallelRouteKey in parallelRoutes) {
-    childPromises.push(getDynamicStaleTime(parallelRoutes[parallelRouteKey]))
+  for (const [, parallelRoute] of parallelRoutes) {
+    childPromises.push(getDynamicStaleTime(parallelRoute))
   }
   const childResults = await Promise.all(childPromises)
   for (const childResult of childResults) {
@@ -520,9 +525,7 @@ function createNotFoundLoaderTree(loaderTree: LoaderTree): LoaderTree {
 
   return [
     '',
-    {
-      children: [PAGE_SEGMENT_KEY, {}, notFoundTreeComponents, null],
-    },
+    [['children', [PAGE_SEGMENT_KEY, [], notFoundTreeComponents, null]]],
     // Always include global-error so that getGlobalErrorStyles can access it.
     // When global-not-found is present, use full components. Otherwise, keep
     // the root layout to render a complete HTML document.
@@ -1090,15 +1093,13 @@ async function generateStagedDynamicFlightRenderResultNode(
         { onError, filterStackFrame }
       ) as Readable
 
-      const replayable = new ReplayableNodeStream(sourceStream)
-      const dynamicStream = replayable.createReplayStream()
-      const shellStream = replayable.createReplayStream()
-
-      void countShellBytes(shellStream, stageController).then(
-        (shellByteLength) => stageByteLengthsDeferred.resolve([shellByteLength])
+      tapShellStaticBytes(
+        sourceStream,
+        stageController,
+        stageByteLengthsDeferred
       )
 
-      return dynamicStream
+      return createDrainingNodeStream(sourceStream)
     },
     // Fold `PrefetchStatic_prefetchApi` into `PrefetchStatic` - no discrimination needed here
     () => stageController.advanceStage(RenderStage.PrefetchStatic),
@@ -2473,7 +2474,7 @@ type PreparedAppPageRender = {
 
 type GenerateRequestId = (requestUrl: string) => string | Promise<string>
 
-const generateRenderRequestId: GenerateRequestId = () => {
+const generateRenderRequestId = (): string => {
   if (process.env.NEXT_RUNTIME === 'edge') {
     return crypto.randomUUID()
   } else {
@@ -3871,7 +3872,7 @@ async function renderToStream(
           reactDebugStream = debugChannelClientStream.createReplayStream()
 
           setReactDebugChannel(
-            { readable: debugChannelClientStream.createReplayStream() },
+            { readable: debugChannelClientStream.consume() },
             htmlRequestId,
             requestId
           )
@@ -3982,13 +3983,13 @@ async function renderToStream(
 
         const runRenderTasks =
           immediateTracker === null
-            ? runInSequentialTasks<Readable>
+            ? runInSequentialTasks<ReactServerResult>
             : (runWithNativeImmediateTracking.bind(
                 null,
                 immediateTracker,
-                runInSequentialTasks<Readable>
-              ) as typeof runInSequentialTasks<Readable>)
-        const flightStream = await runRenderTasks(
+                runInSequentialTasks<ReactServerResult>
+              ) as typeof runInSequentialTasks<ReactServerResult>)
+        reactServerResult = await runRenderTasks(
           () => {
             stageController.advanceStage(RenderStage.ShellStatic)
 
@@ -4004,16 +4005,13 @@ async function renderToStream(
               }
             ) as Readable
 
-            const replayable = new ReplayableNodeStream(stream)
-            const dynamicStream = replayable.createReplayStream()
-            const shellStream = replayable.createReplayStream()
-
-            void countShellBytes(shellStream, stageController).then(
-              (shellByteLength) =>
-                stageByteLengthsDeferred.resolve([shellByteLength])
+            tapShellStaticBytes(
+              stream,
+              stageController,
+              stageByteLengthsDeferred
             )
 
-            return dynamicStream
+            return new ReactServerResult(stream)
           },
           // Fold `PrefetchStatic_prefetchApi` into `PrefetchStatic` - no discrimination needed here
           () => stageController.advanceStage(RenderStage.PrefetchStatic),
@@ -4028,8 +4026,6 @@ async function renderToStream(
         )
 
         void startRuntimePrefetchRender?.()
-
-        reactServerResult = new ReactServerResult(flightStream)
       } else {
         // MARK: nodeStreams RSC
         if (process.env.__NEXT_USE_NODE_STREAMS) {
@@ -4134,7 +4130,7 @@ async function renderToStream(
             // in the static prelude.
             const inlinedDataStream = withTurbopackBootstrap(
               createNodeInlinedDataStream(
-                reactServerResult.tee(),
+                reactServerResult.consume(),
                 nonce,
                 formState,
                 externalBrowserRuntime
@@ -4285,7 +4281,7 @@ async function renderToStream(
             // in the static prelude.
             const inlinedDataStream = withTurbopackBootstrap(
               createWebInlinedDataStream(
-                reactServerResult.tee(),
+                reactServerResult.consume(),
                 nonce,
                 formState,
                 externalBrowserRuntime
@@ -4979,6 +4975,17 @@ function runDevValidationInBackground(
                     }
                   }
 
+                  // The worker printed these; the MCP `get_errors` tool reads
+                  // them from the main process. Their stack is already
+                  // formatted like the terminal output, code frame included.
+                  for (const found of workerResult.errors ?? []) {
+                    recordServerRuntimeError(
+                      Object.assign(new Error(found.message), found),
+                      ctx.workStore.route,
+                      found.stack ?? null
+                    )
+                  }
+
                   const chunks = workerResult.chunks
                   if (!chunks) {
                     return
@@ -5123,12 +5130,15 @@ async function runInstantInsightsWithTracing<T>(
   }
 
   const identity = {
-    requestId: getRequestInsightsIdentity()?.requestId ?? ctx.requestId,
-    kind: 'instant-insights' as const,
+    requestId: generateRenderRequestId(),
     htmlRequestId: ctx.htmlRequestId,
     url: ctx.url.href,
   }
-  startRequestInsight(identity)
+  startRequestInsight({
+    requestId: identity.requestId,
+    parentRequestId: getRequestInsightsIdentity()?.requestId ?? ctx.requestId,
+    route: ctx.pagePath,
+  })
   return runWithRequestInsightsIdentity(identity, () =>
     traceLocalSpan(
       {
@@ -5526,11 +5536,7 @@ function shouldUseCachedNavigations(
   renderOpts: RenderOpts,
   requestStore: RequestStore
 ): boolean {
-  return (
-    renderOpts.cacheComponents &&
-    renderOpts.experimental.cachedNavigations === true &&
-    !requestStore.draftMode.isEnabled
-  )
+  return renderOpts.cacheComponents && !requestStore.draftMode.isEnabled
 }
 
 async function getPrefetchingModeForPage(
@@ -5873,7 +5879,7 @@ async function streamStagedRenderInDev({
       streamReady.resolve({
         stream: replayable.createReplayStream(),
         accumulatedChunksPromise: accumulateStreamChunks(
-          replayable.createReplayStream(),
+          replayable.consume(),
           stageController,
           // Abort accumulation as soon as the signal aborts instead of waiting
           // for the stream to close.
@@ -6296,7 +6302,7 @@ async function stagedRenderWithCachesInDev({
         debugChannel.clientSide.readable
       )
       debugChannel.clientSide.readable = debugChannelReplay.createReplayStream()
-      validationDebugChannel = debugChannelReplay.createReplayStream()
+      validationDebugChannel = debugChannelReplay.consume()
     }
 
     // The stage controller starts in the `Before` stage, where sync IO doesn't
@@ -6352,20 +6358,30 @@ async function stagedRenderWithCachesInDev({
           return
         }
 
-        runDevValidationInBackground(
-          prefetchMode,
-          navigationKind,
-          result,
-          requestStore,
-          validationDebugChannel,
-          ctx,
-          fallbackRouteParams,
-          prerenderResumeDataCache,
-          getDevRenderDidError,
-          createRequestStore,
-          getPayload,
-          onError,
-          validationGeneration
+        // Validation runs after the response ends, when the request's
+        // `after()` queue may already be running. Give validation its own
+        // context and exclude its fetches from the request's metrics.
+        const validationWorkStore: WorkStore = {
+          ...ctx.workStore,
+          afterContext: createNoopAfterContext(),
+          shouldTrackFetchMetrics: false,
+        }
+        workAsyncStorage.run(validationWorkStore, () =>
+          runDevValidationInBackground(
+            prefetchMode,
+            navigationKind,
+            result,
+            requestStore,
+            validationDebugChannel,
+            { ...ctx, workStore: validationWorkStore },
+            fallbackRouteParams,
+            prerenderResumeDataCache,
+            getDevRenderDidError,
+            createRequestStore,
+            getPayload,
+            onError,
+            validationGeneration
+          )
         )
       },
       () => {
@@ -6498,24 +6514,56 @@ function collectStageChunk(
   }
 }
 
-async function countShellBytes(
+/**
+ * Counts UTF-8 bytes emitted during `RenderStage.ShellStatic` directly on the
+ * source Flight stream, detaching its listeners as soon as the controller
+ * advances past `ShellStatic` (or the stream ends/closes) and resolving
+ * `stageByteLengthsDeferred` with `[shellByteLength]`.
+ *
+ * Callers must attach a consumer (e.g. `ReactServerResult` or
+ * `createDrainingNodeStream`) synchronously after calling this so the stream
+ * stays flowing once this tap detaches its `'data'` listener.
+ */
+function tapShellStaticBytes(
   stream: Readable,
-  stageController: StagedRenderingController
-): Promise<number> {
-  const byteLengths = createStageByteLengths()
+  stageController: StagedRenderingController,
+  stageByteLengthsDeferred: PromiseWithResolvers<Array<number>>
+): void {
+  let shellByteLength = 0
+  let active = true
 
-  // Abort the signal whenever we advance to the stage after the shell.
-  const abortController = new AbortController()
-  const endStage = getNextStage(RenderStage.ShellStatic)
-  stageController.onStage(endStage, abortController.abort.bind(abortController))
+  const cleanup = () => {
+    stream.off('data', onData)
+    stream.off('end', finish)
+    stream.off('error', abort)
+    stream.off('close', abort)
+  }
 
-  await countStageBytesUntilAbortNode(
-    byteLengths,
-    stream,
-    stageController,
-    abortController.signal
-  )
-  return byteLengths[RenderStage.ShellStatic]
+  const onData = (chunk: string | Uint8Array) => {
+    if (active && stageController.currentStage === RenderStage.ShellStatic) {
+      shellByteLength +=
+        typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.byteLength
+    }
+  }
+
+  const finish = () => {
+    if (!active) return
+    active = false
+    cleanup()
+    stageByteLengthsDeferred.resolve([shellByteLength])
+  }
+
+  const abort = () => {
+    if (!active) return
+    active = false
+    cleanup()
+  }
+
+  stream.on('data', onData)
+  stream.once('end', finish)
+  stream.once('error', abort)
+  stream.once('close', abort)
+  stageController.onStage(getNextStage(RenderStage.ShellStatic), finish)
 }
 
 type StageByteLengths = Record<AdvanceableRenderStage, number>
@@ -6526,38 +6574,6 @@ function createStageByteLengths(): StageByteLengths {
     result[stage] = 0
   }
   return result as StageByteLengths
-}
-
-async function countStageBytesUntilAbortNode(
-  byteLengths: StageByteLengths,
-  stream: Readable,
-  stageController: StagedRenderingController,
-  abortSignal: AbortSignal
-): Promise<void> {
-  let cancelled = false
-  abortSignal.addEventListener(
-    'abort',
-    () => {
-      cancelled = true
-      stream.destroy()
-    },
-    { once: true }
-  )
-
-  try {
-    for await (const value of stream) {
-      if (cancelled) break
-      increaseChunkByteLengths(
-        byteLengths,
-        stageController.currentStage,
-        typeof value === 'string' ? Buffer.byteLength(value) : value.byteLength
-      )
-    }
-  } catch (err) {
-    if (!cancelled) {
-      throw err
-    }
-  }
 }
 
 function increaseChunkByteLengths(
@@ -6666,6 +6682,11 @@ async function logMessagesAndSendErrorsToBrowser(
     // stack make sense to be "replayed" in the browser.
     if (message instanceof Error) {
       errors.push(message)
+      if (process.env.__NEXT_DEV_SERVER) {
+        // Validation runs after the response, outside of the request's error
+        // handling: expose its findings to the MCP `get_errors` tool too.
+        recordServerRuntimeError(message, ctx.workStore.route)
+      }
     }
   }
 
@@ -6852,25 +6873,30 @@ export function toValidationRenderContext(
 }
 
 /**
- * Rebuilds the `WorkStore` the worker's dev validation runs under from the
- * transported snapshot, carrying only the fields the validation passes read.
- * `after()` callbacks are routed into a throwaway `AfterContext` whose hooks
- * no-op, because the validation render must not repeat those side effects, and
- * `after()` can't affect the rendered output.
+ * Validation only needs the rendered output. Since `onClose` never fires,
+ * `after()` callbacks never run, so validation can't repeat their side effects.
  */
-function buildDevValidationWorkStore(
-  message: DevValidationWorkerMessage
-): WorkStore {
+function createNoopAfterContext(): WorkStore['afterContext'] {
   const { AfterContext } =
     require('../after/after-context') as typeof import('../after/after-context')
 
-  const noopAfterContext = new AfterContext({
+  return new AfterContext({
     waitUntil(promise) {
       promise.catch(() => {})
     },
     onClose() {},
     onTaskError() {},
   })
+}
+
+/**
+ * Rebuilds the `WorkStore` the worker's dev validation runs under from the
+ * transported snapshot, carrying only the fields the validation passes read.
+ */
+function buildDevValidationWorkStore(
+  message: DevValidationWorkerMessage
+): WorkStore {
+  const noopAfterContext = createNoopAfterContext()
 
   return {
     page: message.page,
@@ -8056,7 +8082,8 @@ async function validateInstantConfigs(
                       instantValidationState,
                       err,
                       componentStack,
-                      ctx.reactBrowserBailout
+                      ctx.reactBrowserBailout,
+                      'browser-bailout'
                     )
                   }
                 }
@@ -8103,7 +8130,8 @@ async function validateInstantConfigs(
                       instantValidationState,
                       errorForDisplay,
                       componentStack,
-                      ctx.reactBrowserBailout
+                      ctx.reactBrowserBailout,
+                      'error'
                     )
                   }
                 }
@@ -9088,8 +9116,6 @@ async function prerenderToStream(
     cacheComponents,
   } = renderOpts
 
-  const { cachedNavigations } = renderOpts.experimental
-
   const renderFlightStream = process.env.__NEXT_USE_NODE_STREAMS
     ? renderToNodeFlightStream
     : renderToWebFlightStream
@@ -9773,11 +9799,8 @@ async function prerenderToStream(
         }
       )
 
-      let staleTimeIterable: StaleTimeIterable | undefined
-      if (cachedNavigations) {
-        staleTimeIterable = new StaleTimeIterable()
-        finalServerPayload.s = staleTimeIterable
-      }
+      const staleTimeIterable = new StaleTimeIterable()
+      finalServerPayload.s = staleTimeIterable
 
       // Embed the runtime data access tracking in the payload so
       // collectSegmentData can replay it per stage. Only needed when the
@@ -9813,13 +9836,11 @@ async function prerenderToStream(
         isFallbackUpgradeable: renderOpts.isFallbackUpgradeable === true,
       })
 
-      if (staleTimeIterable !== undefined) {
-        trackStaleTime(
-          finalServerPrerenderStore,
-          staleTimeIterable,
-          selectStaleTime
-        )
-      }
+      trackStaleTime(
+        finalServerPrerenderStore,
+        staleTimeIterable,
+        selectStaleTime
+      )
 
       const streamState = createStreamPendingState()
       // On-demand failures need the chunks emitted when React aborts to
@@ -9953,9 +9974,7 @@ async function prerenderToStream(
           // into the stream. The timing here is important: both were
           // included in the Flight payload, but they can only be serialized
           // at the very end, after all the components have finished.
-          if (staleTimeIterable !== undefined) {
-            staleTimeIterable.close()
-          }
+          staleTimeIterable.close()
           finishPrerenderDataTracking(prerenderDataTracking)
           finishAccumulatingVaryParams(varyParamsAccumulator)
 
@@ -9992,18 +10011,14 @@ async function prerenderToStream(
       reactServerRenderChunks = collectedChunks.allChunks
 
       metadata.flightData = Buffer.concat(
-        cachedNavigations
-          ? prependIsPartialByteToChunks(
-              reactServerResult.asChunks(),
-              resultIsPartial
-            )
-          : reactServerResult.asChunks()
+        prependIsPartialByteToChunks(
+          reactServerResult.asChunks(),
+          resultIsPartial
+        )
       )
 
       // collectSegmentData needs the raw flight data without the marker byte.
-      const flightData = cachedNavigations
-        ? metadata.flightData.subarray(1)
-        : metadata.flightData
+      const flightData = metadata.flightData.subarray(1)
 
       if (process.env.NEXT_PRIVATE_DEBUG_RUNTIME_DATA) {
         const {
@@ -10175,6 +10190,11 @@ async function prerenderToStream(
           serverDynamicTracking,
           allowEmptyStaticShell
         )
+      }
+
+      if (dynamicValidation.hasDynamicMetadata && !preludeIsEmpty) {
+        metadata.headers ??= {}
+        metadata.headers[NEXT_PRELUDE_METADATA_HEADER] = '0'
       }
 
       const getServerInsertedHTML = makeGetServerInsertedHTML({
@@ -10525,7 +10545,7 @@ async function prerenderToStream(
       )
       reactServerPrerenderResultIsDynamic = false
       metadata.flightData = Buffer.concat(
-        cachedNavigations
+        cacheComponents
           ? prependIsPartialByteToChunks(reactServerRenderChunks, false)
           : reactServerRenderChunks
       )
@@ -10811,6 +10831,11 @@ async function prerenderToStream(
           )
           throw new StaticGenBailoutError()
         }
+
+        // The recovery payload omits metadata and viewport from its HTML head.
+        // Bots that require a complete head must bypass this cached shell.
+        metadata.headers ??= {}
+        metadata.headers[NEXT_PRELUDE_METADATA_HEADER] = '0'
 
         const getServerInsertedHTML = makeGetServerInsertedHTML({
           polyfills,
@@ -11434,7 +11459,7 @@ function isBypassingCachesInDev(
 
 function WarnForBypassCachesInDev({ route }: { route: string }) {
   warnOnce(
-    `Route ${route} is rendering with server caches disabled. For this navigation, Component Metadata in React DevTools will not accurately reflect what is statically prerenderable and runtime prefetchable. See more info here: https://nextjs.org/docs/messages/cache-bypass-in-dev`
+    `Route ${route} is rendering with server caches disabled. Next.js skips Instant Navigation validation for this request, so you won't see its errors or insights. Component Metadata in React DevTools cannot reliably show which parts of the route Next.js can prerender or prefetch at runtime. Learn more: https://nextjs.org/docs/messages/cache-bypass-in-dev`
   )
   return null
 }

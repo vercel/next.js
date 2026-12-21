@@ -12,7 +12,7 @@ Primary tools:
 Always rebuild `next` before benchmark runs when framework source changed.
 
 ```bash
-pnpm --filter=next build
+pnpm build --filter=next
 ```
 
 ## 2. E2E benchmark (real production server)
@@ -178,7 +178,7 @@ Example workflow:
 ```bash
 # 1. Checkout baseline, build, run 3 times
 git checkout canary
-pnpm --filter=next build
+pnpm build --filter=next
 for i in 1 2 3; do
   pnpm bench:render-pipeline --scenario=e2e --stream-mode=node --build=false \
     --routes=/ --serial-requests=500 --load-requests=5000 --load-concurrency=80 \
@@ -188,7 +188,7 @@ done
 
 # 2. Checkout candidate, build, run 3 times
 git checkout <branch>
-pnpm --filter=next build
+pnpm build --filter=next
 for i in 1 2 3; do
   pnpm bench:render-pipeline --scenario=e2e --stream-mode=node --build=false \
     --routes=/ --serial-requests=500 --load-requests=5000 --load-concurrency=80 \
@@ -205,7 +205,7 @@ done
 
 Use these rules to keep measurements trustworthy:
 
-- Build first (`pnpm --filter=next build`) after framework source changes.
+- Build first (`pnpm build --filter=next`) after framework source changes.
 - Compare runs with identical route sets and request knobs.
 - Repeat suspicious runs at least once (especially if one route regresses while others improve).
 - Use dedicated artifact directories per run.
@@ -215,7 +215,7 @@ Use these rules to keep measurements trustworthy:
 ## 10. Suggested iteration loop
 
 1. Change one thing.
-2. Build (`pnpm --filter=next build`).
+2. Build (`pnpm build --filter=next`).
 3. Run `--scenario=e2e` for production-realistic numbers.
 4. Run `--scenario=minimal-server` to isolate render-path-only impact (skip this if your change is in routing/middleware, not the render pipeline).
 5. Run focused stress routes with CPU profile (`--capture-cpu=true`).

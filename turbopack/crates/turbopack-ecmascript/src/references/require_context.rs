@@ -64,6 +64,7 @@ impl DirList {
         // Sorted by the relative path.
         let mut list = BTreeMap::new();
 
+        // DETERMINISM: Entries enter a BTreeMap
         let dir_content = dir.read_dir().await?;
         let entries = match &*dir_content {
             DirectoryContent::Entries(entries) => Some(entries),
@@ -325,7 +326,7 @@ impl RequireContextAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for RequireContextAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(self: Vc<Self>) -> Result<Vc<ModuleResolveResult>> {
         Ok(*ModuleResolveResult::module(
             self.module().to_resolved().await?,

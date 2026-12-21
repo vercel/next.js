@@ -31,7 +31,7 @@ let ReactServerDOMTurbopackClient, ReactServerDOMWebpackClient
 if (process.env.TURBOPACK) {
   ReactServerDOMTurbopackClient =
     // @ts-expect-error -- TODO: Add types
-    // eslint-disable-next-line import/no-extraneous-dependencies
+    // oxlint-disable-next-line import-js/no-extraneous-dependencies
     require('react-server-dom-turbopack/client') as typeof import('react-server-dom-turbopack/client')
   if (process.env.NODE_ENV === 'development') {
     ReactServerDOMWebpackClient = getAltProxyForBindingsDEV(
@@ -41,7 +41,7 @@ if (process.env.TURBOPACK) {
   }
 } else {
   ReactServerDOMWebpackClient =
-    // eslint-disable-next-line import/no-extraneous-dependencies
+    // oxlint-disable-next-line import-js/no-extraneous-dependencies
     require('react-server-dom-webpack/client') as typeof import('react-server-dom-webpack/client')
   if (process.env.NODE_ENV === 'development') {
     ReactServerDOMTurbopackClient = getAltProxyForBindingsDEV(

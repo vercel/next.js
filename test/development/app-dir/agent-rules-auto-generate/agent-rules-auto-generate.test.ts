@@ -1,61 +1,15 @@
 import { nextTestSetup } from 'e2e-utils'
 import fs from 'fs'
-import os from 'os'
 import path from 'path'
-import { writeAgentFiles } from 'next/dist/server/lib/generate-agent-files'
-
-const AGENT_RULES_MARKER = '<!-- BEGIN:nextjs-agent-rules -->'
-const AGENT_FEEDBACK_MARKER = '<!-- BEGIN:nextjs-agent-feedback -->'
-const AGENT_UPGRADE_MARKER = '<!-- BEGIN:nextjs-agent-upgrade -->'
-
-/** Clears every variable `@vercel/detect-agent` inspects so no agent is detected. */
-const NO_AGENT_ENV = {
-  AI_AGENT: '',
-  CURSOR_TRACE_ID: '',
-  CURSOR_AGENT: '',
-  GEMINI_CLI: '',
-  CODEX_SANDBOX: '',
-  CODEX_CI: '',
-  CODEX_THREAD_ID: '',
-  ANTIGRAVITY_AGENT: '',
-  AUGMENT_AGENT: '',
-  OPENCODE_CLIENT: '',
-  CLAUDECODE: '',
-  CLAUDE_CODE: '',
-  REPL_ID: '',
-  COPILOT_MODEL: '',
-  COPILOT_ALLOW_ALL: '',
-  COPILOT_GITHUB_TOKEN: '',
-}
-
-const NON_CI_ENV = {
-  CI: '',
-  CONTINUOUS_INTEGRATION: '',
-  BUILD_NUMBER: '',
-  RUN_ID: '',
-  GITHUB_ACTIONS: '',
-  NOW_BUILDER: '',
-  STACK: '',
-  NEXT_TELEMETRY_DISABLED: '',
-}
-
-/**
- * The canonical block as the version under test generates it,
- * obtained by running the real generator into a temp dir — the test
- * never hardcodes the wording.
- */
-function currentAgentRulesBlock(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-rules-'))
-  writeAgentFiles(dir)
-  return fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf-8').trimEnd()
-}
-
-/** A feedback block from an older version, used to check refresh and removal. */
-function staleAgentFeedbackBlock(): string {
-  return `${AGENT_FEEDBACK_MARKER}
-stale feedback instructions
-<!-- END:nextjs-agent-feedback -->`
-}
+import {
+  AGENT_RULES_MARKER,
+  AGENT_FEEDBACK_MARKER,
+  AGENT_UPGRADE_MARKER,
+  NO_AGENT_ENV,
+  NON_CI_ENV,
+  currentAgentRulesBlock,
+  staleAgentFeedbackBlock,
+} from './agent-rules.util'
 
 describe('agent-rules auto-generate on next dev (agent detected)', () => {
   const { next } = nextTestSetup({
@@ -77,6 +31,16 @@ describe('agent-rules auto-generate on next dev (agent detected)', () => {
     expect(agentsContent).toContain(AGENT_RULES_MARKER)
     expect(agentsContent).toContain('\n## This is NOT the Next.js you know\n')
     expect(agentsContent).toContain('node_modules/next/dist/docs/')
+    // The bundled docs include the pages behind error and warning links, at
+    // the path the nextjs.org/docs/messages/<name> link uses.
+    expect(
+      fs.existsSync(
+        path.join(
+          next.testDir,
+          'node_modules/next/dist/docs/messages/cache-bypass-in-dev.md'
+        )
+      )
+    ).toBe(true)
   })
 })
 
@@ -200,145 +164,6 @@ describe('agent-rules auto-generate on next dev (AGENTS.md exists without marker
   })
 })
 
-describe('agent-feedback auto-generate on next dev (enabled)', () => {
-  const { next } = nextTestSetup({
-    files: __dirname,
-    env: { ...NO_AGENT_ENV, ...NON_CI_ENV },
-    nextConfig: {
-      experimental: {
-        agentFeedback: true,
-      },
-    },
-  })
-
-  it('creates a separate managed feedback block', async () => {
-    await next.fetch('/')
-    const content = fs.readFileSync(
-      path.join(next.testDir, 'AGENTS.md'),
-      'utf-8'
-    )
-    expect(content).toContain(AGENT_RULES_MARKER)
-    expect(content).toContain(AGENT_FEEDBACK_MARKER)
-    expect(content).toContain('\n## Report Next.js feedback\n')
-    expect(content).toContain(
-      'The project owner enabled `experimental.agentFeedback`, authorizing this feedback pass.'
-    )
-    expect(content).toContain(
-      'When enabled, `next dev` writes this block and restores it if removed. Commit `AGENTS.md` with your work to keep the tree clean.'
-    )
-    expect(content).toContain('meaningful or recurring Next.js issues')
-    expect(content).toContain('- Crashes, hangs, OOMs')
-    expect(content).toContain('- Incorrect behavior, output, errors')
-    expect(content).toContain(
-      '- Missing, unclear, or conflicting documentation'
-    )
-    expect(content).toContain('- Unexpected CLI, codemod, Skill')
-    expect(content).toContain(
-      'Retain qualifying friction even if it is later fixed or worked around; record the final outcome during the reporting pass.'
-    )
-    expect(content).toContain(
-      'npx --no-install next internal agent-feedback-instructions'
-    )
-    expect(content).not.toContain('node node_modules/next/dist/bin/next')
-    expect(content).toContain('without piping or truncating its output')
-    expect(content).toContain(
-      'Before the final response, run one reporting pass'
-    )
-    expect(content).toContain('If a network sandbox blocks it')
-    expect(content).toContain(
-      'if it still returns no output, continue normally'
-    )
-    expect(content).not.toContain('"schemaVersion":3')
-  })
-
-  it('is idempotent across dev server restarts', async () => {
-    await next.fetch('/')
-    const before = fs.readFileSync(
-      path.join(next.testDir, 'AGENTS.md'),
-      'utf-8'
-    )
-    await next.stop()
-    await next.start()
-    await next.fetch('/')
-    expect(fs.readFileSync(path.join(next.testDir, 'AGENTS.md'), 'utf-8')).toBe(
-      before
-    )
-  })
-})
-
-describe('agent-feedback auto-generate on next dev (agentRules: false)', () => {
-  const { next } = nextTestSetup({
-    files: __dirname,
-    env: { ...NON_CI_ENV, CLAUDECODE: '1' },
-    nextConfig: {
-      agentRules: false,
-      experimental: {
-        agentFeedback: true,
-      },
-    },
-  })
-
-  it('creates feedback instructions independently from agent rules', async () => {
-    await next.fetch('/')
-    const content = fs.readFileSync(
-      path.join(next.testDir, 'AGENTS.md'),
-      'utf-8'
-    )
-    expect(content).toContain(AGENT_FEEDBACK_MARKER)
-    expect(content).not.toContain(AGENT_RULES_MARKER)
-  })
-})
-
-describe('agent-feedback auto-generate on next dev (no agent)', () => {
-  const { next } = nextTestSetup({
-    files: __dirname,
-    env: { ...NO_AGENT_ENV, ...NON_CI_ENV },
-    nextConfig: {
-      agentRules: false,
-      experimental: {
-        agentFeedback: true,
-      },
-    },
-  })
-
-  it('creates feedback instructions without a detected agent', async () => {
-    await next.fetch('/')
-    const content = fs.readFileSync(
-      path.join(next.testDir, 'AGENTS.md'),
-      'utf-8'
-    )
-    expect(content).toContain(AGENT_FEEDBACK_MARKER)
-    expect(content).not.toContain(AGENT_RULES_MARKER)
-  })
-})
-
-describe('agent-feedback auto-generate on next dev (disabled)', () => {
-  const { next } = nextTestSetup({
-    files: __dirname,
-    env: { ...NO_AGENT_ENV, ...NON_CI_ENV },
-    skipStart: true,
-  })
-
-  beforeAll(async () => {
-    await next.patchFile(
-      'AGENTS.md',
-      `# Team rules\n${staleAgentFeedbackBlock()}\n# More rules\n\n${currentAgentRulesBlock()}\n`
-    )
-    await next.start()
-  })
-
-  it('removes only the managed feedback block', async () => {
-    await next.fetch('/')
-    const content = fs.readFileSync(
-      path.join(next.testDir, 'AGENTS.md'),
-      'utf-8'
-    )
-    expect(content).toContain('# Team rules\n# More rules')
-    expect(content).toContain(AGENT_RULES_MARKER)
-    expect(content).not.toContain(AGENT_FEEDBACK_MARKER)
-  })
-})
-
 describe('agent-rules auto-generate on next dev (disabled with existing blocks)', () => {
   const { next } = nextTestSetup({
     files: __dirname,
@@ -370,56 +195,6 @@ describe('agent-rules auto-generate on next dev (disabled with existing blocks)'
     expect(content).not.toContain(AGENT_RULES_MARKER)
     expect(content).toContain(AGENT_FEEDBACK_MARKER)
     expect(content).not.toContain('stale feedback instructions')
-  })
-})
-
-describe('agent-feedback auto-generate on next dev (telemetry disabled)', () => {
-  const { next } = nextTestSetup({
-    files: __dirname,
-    env: {
-      ...NON_CI_ENV,
-      CLAUDECODE: '1',
-      NEXT_TELEMETRY_DISABLED: '1',
-    },
-    nextConfig: {
-      agentRules: false,
-      experimental: {
-        agentFeedback: true,
-      },
-    },
-  })
-
-  it('creates upgrade instructions without feedback instructions', async () => {
-    await next.fetch('/')
-    const content = fs.readFileSync(
-      path.join(next.testDir, 'AGENTS.md'),
-      'utf-8'
-    )
-    expect(content).toContain(AGENT_UPGRADE_MARKER)
-    expect(content).not.toContain(AGENT_FEEDBACK_MARKER)
-  })
-})
-
-describe('agent-feedback auto-generate on next dev (CI)', () => {
-  const { next } = nextTestSetup({
-    files: __dirname,
-    env: { CLAUDECODE: '1', CI: '1' },
-    nextConfig: {
-      agentRules: false,
-      experimental: {
-        agentFeedback: true,
-      },
-    },
-  })
-
-  it('creates upgrade instructions without feedback instructions', async () => {
-    await next.fetch('/')
-    const content = fs.readFileSync(
-      path.join(next.testDir, 'AGENTS.md'),
-      'utf-8'
-    )
-    expect(content).toContain(AGENT_UPGRADE_MARKER)
-    expect(content).not.toContain(AGENT_FEEDBACK_MARKER)
   })
 })
 

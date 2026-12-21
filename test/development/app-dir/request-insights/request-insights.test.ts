@@ -6,11 +6,11 @@ import {
   toggleDevToolsIndicatorPopover,
   waitForNoRedbox,
 } from 'next-test-utils'
-import { MAX_LIVE_COMPLETED_REQUEST_INSIGHTS } from 'next/dist/shared/lib/request-insights'
 
 type RequestInsight = {
   requestId: string
-  kind?: 'request' | 'instant-insights'
+  parentRequestId?: string
+  kind: 'request' | 'instant-insights'
   source:
     | 'page'
     | 'app-route'
@@ -18,13 +18,13 @@ type RequestInsight = {
     | 'image'
     | 'asset'
     | 'proxy'
-    | 'instant-insights'
     | 'unknown'
   proxyStatus?: 'matched' | 'bypassed'
   htmlRequestId: string
   route: string
   url?: string
   startTime: number
+  durationMs?: number
   completedAt?: number
   status: 'ok'
   spans: Array<{
@@ -32,14 +32,27 @@ type RequestInsight = {
     traceId?: string
     spanId?: string
     parentSpanId?: string
+    startTime?: number
     durationMs?: number
     status?: 'ok' | 'error'
     attributes?: Record<string, string | number | boolean>
+    events?: Array<{
+      name: string
+      attributes?: Record<string, string | number | boolean>
+    }>
+    links?: Array<{
+      traceId: string
+      spanId: string
+      attributes?: Record<string, string | number | boolean>
+    }>
   }>
   fetches: Array<{
+    parentSpanId?: string
+    startTime?: number
     durationMs: number
     statusCode: number
     cacheStatus: string
+    cacheReason?: string
     method: string
     url: string
   }>
@@ -49,10 +62,10 @@ describe('request insights', () => {
   const { next, isTurbopack } = nextTestSetup({
     files: __dirname,
   })
-
   function createRequest(index: number, fetchCount = 0): RequestInsight {
     return {
       requestId: `request-${index}`,
+      kind: 'request',
       source: 'page',
       htmlRequestId: `page-${index}`,
       route: `/route-${index}`,
@@ -112,7 +125,7 @@ describe('request insights', () => {
     shouldResetRequestInsightsConfig = false
   })
 
-  async function runWithResponse(body: unknown, args: string[] = []) {
+  async function runWithResponse(body: unknown, args: string[]) {
     const requestedPaths: string[] = []
     const server = createServer((req, res) => {
       requestedPaths.push(req.url ?? '')
@@ -128,9 +141,9 @@ describe('request insights', () => {
       const address = server.address() as AddressInfo
       const result = await next.runCommand([
         'experimental-request-insights',
+        ...args,
         '--url',
         `http://127.0.0.1:${address.port}`,
-        ...args,
       ])
       return { result, requestedPaths }
     } finally {
@@ -141,7 +154,21 @@ describe('request insights', () => {
   }
 
   it('discovers the running dev server from the project lockfile', async () => {
-    const result = await next.runCommand(['experimental-request-insights'])
+    // A stale default lock from an earlier run must not shadow `build/dev/lock`.
+    await next.patchFile(
+      '.next/dev/lock',
+      JSON.stringify({
+        pid: process.pid,
+        port: 1,
+        hostname: 'localhost',
+        appUrl: 'http://localhost:1',
+        startedAt: 0,
+      })
+    )
+    const result = await next.runCommand([
+      'experimental-request-insights',
+      'list',
+    ])
 
     if (result.code !== 0) {
       throw new Error(result.cliOutput)
@@ -149,6 +176,14 @@ describe('request insights', () => {
     expect(result.cliOutput).toMatch(
       /No request insights captured yet|retained requests \(newest first\)/
     )
+
+    const json = await next.runCommand([
+      'experimental-request-insights',
+      'list',
+      '--json',
+    ])
+    expect(json.code).toBe(0)
+    expect(JSON.parse(json.cliOutput)).toHaveProperty('requests')
   })
 
   it('keeps outer server and app render spans on the same request', async () => {
@@ -187,74 +222,104 @@ describe('request insights', () => {
     })
   })
 
-  it('loads completed requests from session history and fetches details lazily', async () => {
-    const response = await next.fetch('/api/proxied-page?history-endpoint=1')
-    expect(response.status).toBe(200)
+  it.each([
+    ['/catalog/available', 200, 'Rewritten legacy page', '/legacy/[slug]'],
+    [
+      '/catalog/missing',
+      404,
+      'Request Insights fallback page',
+      '/legacy/[slug]',
+    ],
+    [
+      '/unmatched-insight',
+      404,
+      'Request Insights fallback page',
+      '/_not-found',
+    ],
+    [
+      '/route-retry/accepted',
+      200,
+      'Specific App Router match',
+      '/route-retry/[slug]',
+    ],
+    [
+      '/route-retry/declined',
+      200,
+      'Retried Pages Router match',
+      '/route-retry/[...rest]',
+    ],
+  ])('records the request route for %s', async (url, status, marker, route) => {
+    const response = await next.fetch(url)
+    expect(response.status).toBe(status)
+    expect(await response.text()).toContain(marker)
 
     await retry(async () => {
-      const historyResponse = await next.fetch(
-        '/_next/development/request-insights?view=history&limit=1&showInternal=1'
+      const snapshot = (await next
+        .fetch('/_next/development/request-insights')
+        .then((response) => response.json())) as { requests: RequestInsight[] }
+      const requests = snapshot.requests.filter(
+        (request) => request.kind === 'request' && request.url === url
       )
-      expect(historyResponse.headers.get('cache-control')).toBe(
-        'private, no-store'
-      )
-      const history = (await historyResponse.json()) as {
-        requests: Array<{
-          requestId: string
-          kind?: 'request' | 'instant-insights'
-          completedAt?: number
-          spanCount: number
-        }>
-        nextCursor?: string
-        sessionId: string
+      expect(requests).toHaveLength(1)
+      expect(requests[0]).toMatchObject({
+        route,
+        completedAt: expect.any(Number),
+      })
+      if (status === 404) {
+        expect(requests[0].spans).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              attributes: expect.objectContaining({
+                'next.route': '/_not-found',
+              }),
+            }),
+          ])
+        )
       }
-      expect(history.sessionId).toEqual(expect.any(String))
-      expect(history.requests).toHaveLength(1)
-      expect(history.requests[0]).toEqual(
-        expect.objectContaining({
-          completedAt: expect.any(Number),
-          spanCount: expect.any(Number),
-        })
-      )
-
-      const summary = history.requests[0]
-      const detailResponse = await next.fetch(
-        `/_next/development/request-insights?view=detail&requestId=${encodeURIComponent(summary.requestId)}&kind=${summary.kind ?? 'request'}`
-      )
-      expect(detailResponse.status).toBe(200)
-      const detail = (await detailResponse.json()) as {
-        request: RequestInsight
-      }
-      expect(detail.request.requestId).toBe(summary.requestId)
-      expect(detail.request.spans.length).toBe(summary.spanCount)
     })
   })
 
-  it('returns a conflict for a history cursor from an old session', async () => {
-    const cursor = Buffer.from(
-      JSON.stringify({
-        sessionId: 'old-session',
-        generation: 0,
-        beforeSequence: 1,
-      })
-    ).toString('base64url')
-    const response = await next.fetch(
-      `/_next/development/request-insights?view=history&cursor=${cursor}`
+  it('keeps the rendered route when the proxy records spans', async () => {
+    const existingRequestIds = new Set(
+      (
+        (await next
+          .fetch('/_next/development/request-insights')
+          .then((response) => response.json())) as {
+          requests: RequestInsight[]
+        }
+      ).requests.map((request) => request.requestId)
     )
-    expect(response.status).toBe(409)
-  })
 
-  it('rejects history overlap lookups larger than the completed live window', async () => {
-    const params = new URLSearchParams({ view: 'history' })
-    for (let index = 0; index <= MAX_LIVE_COMPLETED_REQUEST_INSIGHTS; index++) {
-      params.append('liveRequestKey', `request:${index}`)
-    }
-    const response = await next.fetch(
-      `/_next/development/request-insights?${params}`
+    expect((await next.fetch('/api/proxied-route?proxy-fetch=1')).status).toBe(
+      200
     )
-    expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({
-      error: 'Too many live Request Insights keys',
+    expect((await next.fetch('/proxied?proxy-fetch=1')).status).toBe(200)
+
+    await retry(async () => {
+      const snapshot = (await next
+        .fetch('/_next/development/request-insights')
+        .then((response) => response.json())) as {
+        requests: RequestInsight[]
+      }
+      for (const [pathname, route] of [
+        ['/api/proxied-route', '/api/proxied-route'],
+        ['/proxied', '/proxied'],
+      ]) {
+        const request = snapshot.requests.find(
+          (candidate) =>
+            !existingRequestIds.has(candidate.requestId) &&
+            candidate.kind !== 'instant-insights' &&
+            candidate.url?.split('?')[0] === pathname
+        )
+        expect(request?.route).toBe(route)
+        expect(
+          request?.spans.find(
+            (span) =>
+              span.attributes?.['next.span_type'] ===
+                'BaseServer.handleRequest' && span.name !== 'GET'
+          )?.name
+        ).toBe(`GET ${route}`)
+      }
     })
   })
 
@@ -494,8 +559,8 @@ describe('request insights', () => {
       )
       const request = routeInsights.find(
         (item) =>
-          (item.kind === undefined || item.kind === 'request') &&
-          item.requestId === instantInsights?.requestId
+          item.kind === 'request' &&
+          item.requestId === instantInsights?.parentRequestId
       )
 
       expect(instantInsights).toEqual(
@@ -506,6 +571,7 @@ describe('request insights', () => {
         })
       )
       expect(instantInsights?.htmlRequestId).toBe(request?.htmlRequestId)
+      expect(instantInsights?.parentRequestId).toBe(request?.requestId)
       const rootSpans = instantInsights?.spans.filter(
         (span) =>
           span.attributes?.['next.span_type'] === 'AppRender.instantInsights' &&
@@ -1190,6 +1256,25 @@ describe('request insights', () => {
       expect(details.text).not.toContain('Q2_SECRET_SENTINEL')
     })
 
+    const snapshot = (await next
+      .fetch('/_next/development/request-insights')
+      .then((response) => response.json())) as { requests: RequestInsight[] }
+    const request = snapshot.requests.find(
+      (candidate) =>
+        candidate.url === '/products/blue?query=redacted' &&
+        candidate.kind !== 'instant-insights'
+    )
+    expect(request?.fetches.length).toBeGreaterThan(0)
+    const fetchSpans = request!.spans.filter(
+      (span) => span.attributes?.['next.span_type'] === 'AppRender.fetch'
+    )
+    expect(fetchSpans.length).toBeGreaterThan(0)
+    expect(
+      fetchSpans.every((fetchSpan) =>
+        request!.spans.some((span) => span.spanId === fetchSpan.parentSpanId)
+      )
+    ).toBe(true)
+
     const requestHeader = await browser.eval(() => {
       const root = document.querySelector('nextjs-portal')?.shadowRoot
       const copyButton = root?.querySelector<HTMLButtonElement>(
@@ -1730,17 +1815,6 @@ describe('request insights', () => {
           })
         )
         expect(matchingRequests[0].completedAt).toBeUndefined()
-
-        const detailResponse = await next.fetch(
-          `/_next/development/request-insights?view=detail&requestId=${encodeURIComponent(matchingRequests[0].requestId)}&kind=request`
-        )
-        expect(detailResponse.status).toBe(200)
-
-        const detail = (await detailResponse.json()) as {
-          request: RequestInsight
-        }
-        expect(detail.request.requestId).toBe(matchingRequests[0].requestId)
-        expect(detail.request.completedAt).toBeUndefined()
       }, 30_000)
     } finally {
       await retry(async () => {
@@ -1847,7 +1921,7 @@ describe('request insights', () => {
           { ...createRequest(3, 7), kind: 'instant-insights' },
         ],
       },
-      ['--limit', '1']
+      ['list', '--limit', '1']
     )
 
     expect(result.code).toBe(0)
@@ -1864,11 +1938,242 @@ describe('request insights', () => {
     expect(result.stdout).not.toContain('https://example.com/fetch-5')
   })
 
+  it('inspects one request by ID or prefix', async () => {
+    const request = {
+      ...createRequest(1),
+      requestId: 'request-12345678',
+      durationMs: 3500,
+      spans: [
+        {
+          name: 'slow metadata fetch',
+          startTime: 101,
+          durationMs: 3400,
+          spanId: 'span-2',
+          parentSpanId: 'span-1',
+        },
+      ],
+      fetches: [
+        {
+          startTime: 101,
+          durationMs: 3400,
+          statusCode: 200,
+          cacheStatus: 'skip',
+          cacheReason: 'cache: no-store',
+          method: 'GET',
+          url: 'https://example.com/metadata',
+        },
+      ],
+    } satisfies RequestInsight
+
+    const { result } = await runWithResponse({ requests: [request] }, [
+      'get',
+      'request-',
+    ])
+
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain('request request-12345678')
+    expect(result.stdout).toContain('+100 ms 3.40 s slow metadata fetch')
+    expect(result.stdout).toContain('span span-2 parent span-1')
+    expect(result.stdout).toContain(
+      '+100 ms 3.40 s 200 skip (cache: no-store) GET https://example.com/metadata'
+    )
+
+    const json = await runWithResponse(
+      { requests: [createRequest(1), request] },
+      ['get', 'request-12345678', '--json']
+    )
+    expect(JSON.parse(json.result.stdout)).toEqual({
+      request,
+      instantInsights: [],
+    })
+  })
+
+  it('lists bounded summaries matching a route template or URL pathname', async () => {
+    const templateMatch = {
+      ...createRequest(1),
+      route: '/products/[slug]',
+      url: '/products/red?query=redacted',
+    }
+    const urlMatch = {
+      ...createRequest(2),
+      route: '/rewritten/[slug]',
+      url: '/products/blue?query=redacted',
+    }
+
+    const legacy = await runWithResponse({ requests: [templateMatch] }, [
+      '--json',
+    ])
+    expect(legacy.result.code).toBe(0)
+    expect(JSON.parse(legacy.result.stdout)).toEqual({
+      requests: [templateMatch],
+    })
+
+    // Also matches the template, so `--limit 1` has to drop it.
+    const olderTemplateMatch = {
+      ...createRequest(4),
+      route: '/products/[slug]',
+      url: '/products/green?query=redacted',
+    }
+
+    const byTemplate = await runWithResponse(
+      {
+        requests: [
+          olderTemplateMatch,
+          templateMatch,
+          urlMatch,
+          createRequest(3),
+        ],
+      },
+      ['list', '--route', '/products/[slug]', '--limit', '1', '--json']
+    )
+    const templateRequests = JSON.parse(byTemplate.result.stdout).requests
+    expect(templateRequests).toEqual([
+      expect.objectContaining({ requestId: templateMatch.requestId }),
+    ])
+
+    const byUrl = await runWithResponse(
+      { requests: [templateMatch, urlMatch, createRequest(3)] },
+      ['list', '--route', '/products/blue', '--json']
+    )
+    expect(JSON.parse(byUrl.result.stdout).requests).toEqual([
+      expect.objectContaining({
+        requestId: urlMatch.requestId,
+        url: '/products/blue?query=redacted',
+      }),
+    ])
+  })
+
+  it.each([
+    {
+      id: 'missing',
+      message: 'No retained request matches "missing".',
+    },
+    {
+      id: 'request-',
+      message: 'Request ID prefix "request-" is ambiguous (2 matches).',
+    },
+  ])('rejects an unavailable request ID: $id', async ({ id, message }) => {
+    const { result } = await runWithResponse(
+      { requests: [createRequest(1), createRequest(2)] },
+      ['get', id]
+    )
+
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain(message)
+  })
+
+  it('returns a request with its Instant Insights validation renders', async () => {
+    const request = createRequest(1)
+    const instantInsights = {
+      ...createRequest(2),
+      requestId: 'validation-1',
+      parentRequestId: request.requestId,
+      kind: 'instant-insights',
+      route: '/instant',
+    } satisfies RequestInsight
+    const body = { requests: [request, instantInsights] }
+
+    const byParent = await runWithResponse(body, [
+      'get',
+      request.requestId,
+      '--json',
+    ])
+    expect(byParent.result.code).toBe(0)
+    expect(JSON.parse(byParent.result.stdout)).toEqual({
+      request,
+      instantInsights: [instantInsights],
+    })
+
+    const text = await runWithResponse(body, ['get', request.requestId])
+    expect(text.result.stdout).toContain('Instant Insights validation:')
+    expect(text.result.stdout).toContain(`request ${instantInsights.requestId}`)
+
+    const byId = await runWithResponse(body, [
+      'get',
+      instantInsights.requestId,
+      '--json',
+    ])
+    expect(JSON.parse(byId.result.stdout)).toEqual({
+      request: instantInsights,
+      instantInsights: [],
+    })
+
+    const listed = await runWithResponse(body, ['list', '--json'])
+    expect(JSON.parse(listed.result.stdout).requests).toContainEqual(
+      expect.objectContaining({
+        requestId: instantInsights.requestId,
+        parentRequestId: request.requestId,
+      })
+    )
+
+    // The page request completes, and is evicted, before its validation render.
+    const evicted = await runWithResponse({ requests: [instantInsights] }, [
+      'get',
+      request.requestId,
+      '--json',
+    ])
+    expect(evicted.result.code).toBe(0)
+    expect(JSON.parse(evicted.result.stdout)).toEqual({
+      request: null,
+      instantInsights: [instantInsights],
+    })
+
+    const evictedText = await runWithResponse({ requests: [instantInsights] }, [
+      'get',
+      request.requestId,
+    ])
+    expect(evictedText.result.stdout).toContain(
+      `Request ${request.requestId} is no longer retained.`
+    )
+  })
+
+  it('prints overlapping validation renders and ambiguity candidates by their own IDs', async () => {
+    const first = {
+      ...createRequest(1),
+      requestId: 'TDKQ5iNL-first',
+      startTime: 100,
+      durationMs: 50,
+    }
+    const second = {
+      ...createRequest(2),
+      requestId: 'TDKQ5iNL-second',
+      parentRequestId: first.requestId,
+      kind: 'instant-insights' as const,
+      startTime: 125,
+      durationMs: 50,
+    }
+    const inspected = await runWithResponse({ requests: [first, second] }, [
+      'get',
+      first.requestId,
+    ])
+    expect(inspected.result.stdout).toContain(
+      `25 ms instant-insights ${second.requestId}`
+    )
+
+    const ambiguous = await runWithResponse({ requests: [first, second] }, [
+      'get',
+      'TDKQ5iNL',
+    ])
+    expect(ambiguous.result.code).toBe(1)
+    expect(ambiguous.result.stderr).toContain(first.requestId)
+    expect(ambiguous.result.stderr).toContain(second.requestId)
+
+    const retained = { ...createRequest(3), requestId: 'TDKQ5iNL-third' }
+    const withEvicted = await runWithResponse(
+      { requests: [{ ...second, requestId: 'validation' }, retained] },
+      ['get', 'TDKQ5iNL']
+    )
+    expect(withEvicted.result.code).toBe(1)
+    expect(withEvicted.result.stderr).toContain(retained.requestId)
+    expect(withEvicted.result.stderr).toContain(`${first.requestId} (evicted)`)
+  })
+
   it.each(['localhost:3000', 'https://[', 'ftp://localhost:3000'])(
     'rejects invalid dev server URL %s',
     async (url) => {
       const result = await next.runCommand([
         'experimental-request-insights',
+        'list',
         '--url',
         url,
       ])
@@ -1881,8 +2186,8 @@ describe('request insights', () => {
   )
 
   it.each([
-    { body: { requests: null }, args: ['--json'] },
-    { body: { requests: [{ fetches: null }] }, args: [] },
+    { body: { requests: null }, args: ['list', '--json'] },
+    { body: { requests: [{ fetches: null }] }, args: ['list'] },
   ])('rejects malformed responses', async ({ body, args }) => {
     const { result } = await runWithResponse(body, args)
 

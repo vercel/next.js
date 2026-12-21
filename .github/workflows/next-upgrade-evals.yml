@@ -25,7 +25,8 @@ jobs:
     name: Run upgrade evals
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # A missing npm release can add up to 30 minutes of waiting for the build.
+    timeout-minutes: 90
     permissions:
       contents: read
       id-token: write
@@ -42,11 +43,23 @@ jobs:
           package-manager-cache: false
 
       - name: Setup pnpm
+        run: corepack enable
+
+      # The candidate checkout may predate the local store-path action.
+      - name: Get pnpm store directory
         id: store
         run: |
           set -euo pipefail
-          corepack enable
-          echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+          store_path="$(pnpm store path)"
+          if [[ -z "$store_path" ]]; then
+            echo '::error::pnpm store path returned an empty path' >&2
+            exit 1
+          fi
+          if [[ "$store_path" == *$'\n'* || "$store_path" == *$'\r'* ]]; then
+            echo '::error::pnpm store path returned more than one line' >&2
+            exit 1
+          fi
+          printf 'STORE_PATH=%s\n' "$store_path" >> "$GITHUB_OUTPUT"
 
       # Use the same exact-lockfile store as the existing build workflow.
       - name: Cache pnpm store
@@ -54,7 +67,7 @@ jobs:
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         timeout-minutes: 5
         with:
-          path: ${{ steps.store.outputs.path }}
+          path: ${{ steps.store.outputs.STORE_PATH }}
           key: pnpm-store-root-v1-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Install dependencies
@@ -67,7 +80,7 @@ jobs:
         uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         timeout-minutes: 5
         with:
-          path: ${{ steps.store.outputs.path }}
+          path: ${{ steps.store.outputs.STORE_PATH }}
           key: pnpm-store-root-v1-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Set up Turborepo remote cache
@@ -76,14 +89,20 @@ jobs:
         with:
           team: ${{ vars.TURBO_TEAM }}
 
-      # Only the package dependency closure is needed. Published SWC bindings
-      # installed by pnpm execute in Linux Sandboxes; no Rust build is required.
+      # Pack the candidate CLI, codemod and @next/env from the same checkout.
       - name: Build eval packages
         id: setup
         run: |
           set -euo pipefail
           pnpm exec turbo run build --filter=next... --filter=@next/codemod... --env-mode=loose --remote-cache-timeout=60
           echo "key=$(node evals/next-upgrade/run.js --cache-key)" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare Linux compiler for upgrade fixtures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT_TEST_PREVIEW_BUILDS_BASE_URL: ${{ vars.PREVIEW_BUILDS_BASE_URL }}
+          PREVIEW_BUILDS_ACCESS: ${{ vars.PREVIEW_BUILDS_ACCESS }}
+        run: node evals/next-upgrade/prepare-ci-binding.mjs
 
       # Cache only a small manifest of credential-free, one-day remote snapshots.
       # Daily keys avoid repeatedly restoring IDs after their remote TTL expires.

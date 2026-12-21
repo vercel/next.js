@@ -5,6 +5,7 @@
             "calledA1",
         ),
         member: None,
+        namespace_access: None,
         ast_path: [
             Program(
                 Module,
@@ -54,6 +55,7 @@
             ),
         ],
         span: 191..199,
+        usage: Escapes,
     },
     Call {
         func: Member(
@@ -177,6 +179,7 @@
             "unreachableA3",
         ),
         member: None,
+        namespace_access: None,
         ast_path: [
             Program(
                 Module,
@@ -226,6 +229,7 @@
             ),
         ],
         span: 286..299,
+        usage: Escapes,
     },
     Call {
         func: Member(
@@ -300,6 +304,7 @@
             "unreachableB1",
         ),
         member: None,
+        namespace_access: None,
         ast_path: [
             Program(
                 Module,
@@ -363,6 +368,7 @@
             ),
         ],
         span: 350..363,
+        usage: Escapes,
     },
     Call {
         func: Member(
@@ -500,6 +506,7 @@
             "calledB1",
         ),
         member: None,
+        namespace_access: None,
         ast_path: [
             Program(
                 Module,
@@ -549,6 +556,7 @@
             ),
         ],
         span: 403..411,
+        usage: Escapes,
     },
     Call {
         func: Member(
@@ -623,6 +631,7 @@
             "calledC1",
         ),
         member: None,
+        namespace_access: None,
         ast_path: [
             Program(
                 Module,
@@ -686,6 +695,7 @@
             ),
         ],
         span: 484..492,
+        usage: Escapes,
     },
     Call {
         func: Member(
@@ -823,6 +833,7 @@
             "calledC2",
         ),
         member: None,
+        namespace_access: None,
         ast_path: [
             Program(
                 Module,
@@ -872,6 +883,7 @@
             ),
         ],
         span: 532..540,
+        usage: Escapes,
     },
     Call {
         func: Member(

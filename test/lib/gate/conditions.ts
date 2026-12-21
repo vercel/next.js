@@ -26,7 +26,7 @@
  * (set by the `--experimental` shard in `scripts/run-jest.sh`) is only applied
  * when the fixture has not set `cacheComponents` itself, and resolution implies
  * flags a fixture never mentions — `cacheComponents: true` alone turns on
- * `experimental.ppr` and `experimental.cachedNavigations`.
+ * `experimental.ppr`.
  *
  * ## Adding a condition
  *
@@ -45,6 +45,10 @@
 
 import type { ResolvedNextConfig } from './resolved-config'
 import { getGateTestContext } from './test-context'
+import {
+  SWITCHYARD_BINARY_ENV,
+  SWITCHYARD_ENV,
+} from 'next/dist/server/lib/switchyard-env'
 
 export type ConditionValue = unknown
 
@@ -107,6 +111,13 @@ export const conditions: Record<string, Condition> = {
     () =>
       getGateTestContext().mode === 'deploy' &&
       process.env.NEXT_TEST_DEPLOY_TARGET_VERCEL === '1'
+  ),
+  onMiss: staticCondition(
+    'the platform honors per-output onMiss scheduling ' +
+      '(`NEXT_TEST_VERCEL_ON_MISS_ENABLED=1`); combine with vercel and adapter',
+    () =>
+      getGateTestContext().mode === 'deploy' &&
+      process.env.NEXT_TEST_VERCEL_ON_MISS_ENABLED === '1'
   ),
 
   // Semantic aliases for `!dev`. A gate is a claim about *why* a suite cannot
@@ -183,6 +194,14 @@ export const conditions: Record<string, Condition> = {
     'the test run uses the Turbopack production build (`TURBOPACK_BUILD`)',
     () => Boolean(process.env.TURBOPACK_BUILD)
   ),
+  switchyardBinary: staticCondition(
+    'a switchyard build is available through `__NEXT_EXPERIMENTAL_SWITCHYARD_BINARY` (the test-switchyard-prod CI job builds one)',
+    () => Boolean(process.env[SWITCHYARD_BINARY_ENV])
+  ),
+  switchyard: staticCondition(
+    '`next start` runs behind the experimental Switchyard (`__NEXT_EXPERIMENTAL_SWITCHYARD=1`)',
+    () => process.env[SWITCHYARD_ENV] === '1'
+  ),
 
   // Always false, so `// @gate FIXME` marks a test as a known failure without
   // inventing a condition for it. Mirrors the same convention in React's
@@ -205,13 +224,13 @@ export const conditions: Record<string, Condition> = {
     'Partial Prefetching is enabled globally for the fixture (does not check `export const prefetch = "partial"`)',
     (config) => config.partialPrefetching
   ),
+  sequentialTaskScheduling: lazyCondition(
+    'the sequential task scheduler selected for the fixture',
+    (config) => config.experimental?.sequentialTaskScheduling
+  ),
   ppr: lazyCondition(
     'partial prerendering is enabled (implied by `cacheComponents`)',
     (config) => config.experimental?.ppr
-  ),
-  cachedNavigations: lazyCondition(
-    'client navigations are cached (implied by `cacheComponents`)',
-    (config) => config.experimental?.cachedNavigations
   ),
   optimisticRouting: lazyCondition(
     'optimistic routing is enabled',
@@ -249,6 +268,13 @@ export const conditions: Record<string, Condition> = {
   trailingSlash: lazyCondition(
     'URLs are normalized to a trailing slash',
     (config) => config.trailingSlash
+  ),
+  turbopackWorkerThreads: lazyCondition(
+    'Turbopack runs webpack loaders in worker threads; false when the ' +
+      'fixture uses child processes, e.g. when `auto` falls back on an ' +
+      'affected Node.js version',
+    (config) =>
+      config.experimental?.turbopackPluginRuntimeStrategy === 'workerThreads'
   ),
 }
 

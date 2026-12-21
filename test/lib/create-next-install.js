@@ -119,6 +119,109 @@ async function installDependencies(cwd, tmpDir) {
 }
 
 /**
+ * Check the actual install inputs after the fixture and its overrides have
+ * been written. In particular, a fixture can change pnpm's linker without
+ * declaring any extra dependencies.
+ * @param {string} starterDir
+ * @param {string} installDir
+ * @param {Map<string, string>} pkgPaths
+ */
+async function matchesStarter(starterDir, installDir, pkgPaths) {
+  const files = await fs.readdir(installDir)
+  if (
+    files.some(
+      (file) =>
+        file === 'node_modules' ||
+        file === 'pnpm-lock.yaml' ||
+        file === '.npmrc' ||
+        file.startsWith('.pnpmfile.')
+    )
+  ) {
+    return false
+  }
+
+  try {
+    for (const file of ['package.json', 'pnpm-workspace.yaml']) {
+      const [starter, fixture] = await Promise.all([
+        fs.readFile(path.join(starterDir, file), 'utf8'),
+        fs.readFile(path.join(installDir, file), 'utf8'),
+      ])
+      if (starter !== fixture) return false
+    }
+
+    // Storm moves the starter after installing it. Check pnpm's relative
+    // paths from the destination, where the copied lockfile will be read.
+    const tarballs = await readLocalTarballs(starterDir)
+    if (!tarballs.some(({ name }) => name === 'next')) return false
+    for (const { name, tarball } of tarballs) {
+      if (path.resolve(installDir, tarball) !== pkgPaths.get(name)) return false
+    }
+    for (const file of [
+      '.modules.yaml',
+      '.pnpm/lock.yaml',
+      'next/package.json',
+    ]) {
+      const stat = await fs.stat(path.join(starterDir, 'node_modules', file))
+      if (!stat.isFile()) return false
+    }
+    return true
+  } catch (err) {
+    // The shared install may have been removed or only partially populated.
+    if (
+      err.code === 'ENOENT' ||
+      err.code === 'ENOTDIR' ||
+      err instanceof yaml.YAMLException
+    ) {
+      return false
+    }
+    throw err
+  }
+}
+
+/**
+ * Keep pnpm's relative symlinks inside the new fixture. On Linux, use
+ * hard links for package files just like pnpm does, but give each fixture
+ * its own lockfile and package manager configuration.
+ * @param {string} starterDir
+ * @param {string} installDir
+ */
+async function copyStarter(starterDir, installDir) {
+  const source = path.join(starterDir, 'node_modules')
+  const dest = path.join(installDir, 'node_modules')
+  await fs.copyFile(
+    path.join(starterDir, 'pnpm-lock.yaml'),
+    path.join(installDir, 'pnpm-lock.yaml')
+  )
+  if (
+    process.platform === 'linux' &&
+    (await fs.stat(source)).dev === (await fs.stat(installDir)).dev
+  ) {
+    try {
+      await execa('cp', ['-al', source, dest])
+      // Only package contents under .pnpm/<package>/ are shared. Replace
+      // metadata and all .bin directories, including shims inside packages,
+      // without writing through the hard links we just created.
+      const metadata = ['-type', 'f', '!', '-path', './.pnpm/*/*']
+      const shims = ['-name', '.bin', '-prune']
+      // Turbopack checks ctime on Go inputs during compilation. Even a
+      // read-only SDK changes ctime when another fixture links or unlinks it.
+      const goSdk = ['-path', './.pnpm/*/node_modules/next/go', '-prune']
+      const mutable = ['(', ...shims, '-o', ...goSdk, '-o', ...metadata, ')']
+      const copy = ['cp', '-a', '--remove-destination', '--parents', '-t', dest]
+      await execa('find', ['.', ...mutable, '-exec', ...copy, '{}', '+'], {
+        cwd: source,
+      })
+      return
+    } catch {
+      // A bind mount or protected hardlinks can prevent linking even on the
+      // same device. Discard any partial links before copying over them.
+      await fs.remove(dest)
+    }
+  }
+  await execa('cp', ['-RP', source, dest])
+}
+
+/**
  * Finds `fileName` in the dirs from `installDir` up to `isolationRoot`
  * (inclusive), or null if absent.
  *
@@ -228,6 +331,37 @@ async function applyWorkspaceOverrides(installDir, isolationRoot, overrides) {
 }
 
 /**
+ * @param {string} installDir
+ * @returns {Promise<Array<{name: string, tarball: string}>>}
+ */
+async function readLocalTarballs(installDir) {
+  // pnpm 11+ prepends a separate YAML document that locks pnpm itself.
+  const lockfileDocuments = /** @type {Record<string, any>[]} */ (
+    yaml.loadAll(
+      await fs.readFile(path.join(installDir, 'pnpm-lock.yaml'), 'utf8')
+    )
+  )
+  const tarballs = []
+  for (const [key, pkg] of lockfileDocuments.flatMap((lockfile) =>
+    Object.entries(lockfile?.packages || {})
+  )) {
+    const tarball = pkg?.resolution?.tarball
+    const separator = key.indexOf('@file:')
+    if (
+      separator !== -1 &&
+      typeof tarball === 'string' &&
+      tarball.startsWith('file:')
+    ) {
+      tarballs.push({
+        name: key.slice(0, separator),
+        tarball: tarball.slice('file:'.length),
+      })
+    }
+  }
+  return tarballs
+}
+
+/**
  * pnpm's hoisted linker does not expose the `@pkg+name@file` virtual-store
  * path used by the default linker. Verify the exact local tarball through the
  * lockfile instead.
@@ -242,30 +376,10 @@ async function lockfileResolvesLocalTarball(
   packageName,
   expectedTarballPath
 ) {
-  // pnpm 11+ prepends a separate YAML document that locks pnpm itself.
-  const lockfileDocuments = /** @type {Record<string, any>[]} */ (
-    yaml.loadAll(
-      await fs.readFile(path.join(installDir, 'pnpm-lock.yaml'), 'utf8')
-    )
-  )
   const expectedRealpath = await fs.realpath(expectedTarballPath)
-
-  for (const [key, pkg] of lockfileDocuments.flatMap((lockfile) =>
-    Object.entries(lockfile?.packages || {})
-  )) {
-    const tarball = pkg?.resolution?.tarball
-    if (
-      !key.startsWith(`${packageName}@file:`) ||
-      typeof tarball !== 'string' ||
-      !tarball.startsWith('file:')
-    ) {
-      continue
-    }
-
-    const resolvedTarball = path.resolve(
-      installDir,
-      tarball.slice('file:'.length)
-    )
+  for (const { name, tarball } of await readLocalTarballs(installDir)) {
+    if (name !== packageName) continue
+    const resolvedTarball = path.resolve(installDir, tarball)
     if ((await fs.realpath(resolvedTarball)) === expectedRealpath) {
       return true
     }
@@ -325,6 +439,7 @@ async function packPackages(parentSpan) {
  * @param { ((ctx: { dependencies: { [key: string]: string } }) => string) | string | null} [param0.installCommand]
  * @param {object} [param0.packageJson]
  * @param {string} [param0.subDir]
+ * @param {string} [param0.starterDir]
  * @param {(span: import('@next/telemetry').Span, installDir: string) => Promise<void>} [param0.beforeInstall]
  * @returns {Promise<{installDir: string, pkgPaths: Map<string, string>}>}
  */
@@ -335,6 +450,7 @@ async function createNextInstall({
   installCommand = null,
   packageJson = {},
   subDir = '',
+  starterDir,
   beforeInstall,
 }) {
   const tmpDir = await fs.realpath(process.env.NEXT_TEST_DIR || os.tmpdir())
@@ -508,9 +624,25 @@ async function createNextInstall({
           .traceChild('run custom install')
           .traceAsyncFn(() => runCustomInstall(installString, installDir))
       } else {
-        await rootSpan
-          .traceChild('run generic install command', combinedDependencies)
-          .traceAsyncFn(() => installDependencies(installDir, tmpDir))
+        if (
+          starterDir &&
+          // Repacking can replace the tarballs without changing their paths.
+          pkgPathsEnv &&
+          // Windows junctions point back to the original installation.
+          process.platform !== 'win32' &&
+          !subDir &&
+          !resolutions &&
+          Object.keys(packageJson).length === 0 &&
+          (await matchesStarter(starterDir, installDir, pkgPaths))
+        ) {
+          await rootSpan
+            .traceChild('copy starter')
+            .traceAsyncFn(() => copyStarter(starterDir, installDir))
+        } else {
+          await rootSpan
+            .traceChild('run generic install command', combinedDependencies)
+            .traceAsyncFn(() => installDependencies(installDir, tmpDir))
+        }
 
         // `@next/env` is a dependency of `next`, so it only resolves to the
         // local tarball if the overrides were applied. Every generic isolated

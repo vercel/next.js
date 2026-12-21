@@ -51,8 +51,8 @@ When you start your development server, `next-devtools-mcp` discovers and connec
 
 Through `nextjs_call`, agents can use the tools the Next.js development server exposes at `/_next/mcp`:
 
-- **`get_errors`**: Get the current error state, including Next.js global errors such as `next.config` validation, browser runtime errors, and build errors with source-mapped stack traces.
-- **`get_logs`**: Get the path to the development log file, which contains browser console logs and server output.
+- **`get_errors`**: Get build errors for routes compiled so far, up to 20 server errors with their routes since the last code change or server restart, and warnings from loading `next.config`. Includes dev overlay errors for pages open in a browser. To check compilation issues across the app with Turbopack, use `get_compilation_issues`.
+- **`get_logs`**: Get the path to the [development log file](#development-log-file), which contains browser console logs and server output.
 - **`get_page_metadata`**: Get runtime metadata about what contributes to the current page render. Requires the page to be open in a browser.
 - **`get_project_metadata`**: Get the project path and dev server URL.
 - **`get_routes`**: Get all routes that will become entry points by scanning the filesystem. Returns routes grouped by router type (`appRouter`, `pagesRouter`). Dynamic segments appear as `[param]` or `[...slug]` patterns.
@@ -62,6 +62,21 @@ Through `nextjs_call`, agents can use the tools the Next.js development server e
 - **`get_request_insights`**: Get recent App Router request timelines, server fetches, and cache behavior captured by the local span recorder. Requires `experimental.requestInsights`.
 
 With the compilation tools, agents can check whether code compiles from the running dev server instead of running `next build` while they are still editing.
+
+### Development log file
+
+While the MCP endpoint is enabled (the default), the development server writes browser console logs and server output to `.next/dev/logs/next-development.log`. No file is written when `experimental.mcpServer` is set to `false`.
+
+The file uses the JSON Lines format: each line is a JSON object with these fields:
+
+- **`timestamp`** records the estimated time of the log entry in ISO 8601 UTC. It combines the server's startup time with elapsed time from a monotonic clock. It does not reflect later system clock adjustments and can lag after resume on systems where the monotonic clock pauses during suspend.
+- **`source`**: Either `"Server"` or `"Browser"`.
+- **`level`**: The log level, for example `"LOG"`, `"WARN"`, or `"ERROR"`.
+- **`message`**: The logged message.
+
+```txt filename=".next/dev/logs/next-development.log"
+{"timestamp":"2026-12-18T14:06:35.822Z","source":"Browser","level":"WARN","message":"Missing prop: title"}
+```
 
 ## Development workflow
 
@@ -85,7 +100,7 @@ bun dev
 
 2. Your coding agent connects to the running Next.js instance through `next-devtools-mcp`.
 
-3. Open the pages you're working on in the browser. Tools such as `get_errors` and `get_page_metadata` read from active browser sessions.
+3. Open the pages you're working on in the browser. `get_page_metadata` and the dev overlay errors in `get_errors` need an open page.
 
 4. Ask your agent about the running app, as in the examples below.
 

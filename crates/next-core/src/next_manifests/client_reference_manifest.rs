@@ -205,6 +205,17 @@ pub struct ClientReferenceManifest {
     pub entry_name: RcStr,
     pub client_references: ResolvedVc<ClientReferenceGraphResult>,
     pub client_references_chunks: ResolvedVc<ClientReferencesChunks>,
+    /// The RSC chunks of the route's client reference proxy modules (see
+    /// `get_app_client_references_rsc_chunks`). When present, they are listed as the `chunks` of
+    /// every entry of `rscModuleMapping`, so that a server consumer of a Flight payload can load
+    /// any proxy module, even one that isn't in the RSC entry chunks.
+    pub client_references_rsc_chunks: Option<ResolvedVc<OutputAssetsWithReferenced>>,
+    /// In development, the page's HMR chunk list register chunk(s). They are appended to the
+    /// chunks of every client component (`clientModules[].chunks`), so when a client-side
+    /// navigation loads the page's client components, it also loads the chunk list and
+    /// subscribes to updates for them. A full page load gets them from `rootMainFilesTree` in the
+    /// build manifest instead.
+    pub hmr_chunk_list: Option<ResolvedVc<OutputAssets>>,
     pub client_chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
     pub ssr_chunking_context: Option<ResolvedVc<Box<dyn ChunkingContext>>>,
     pub async_module_info: ResolvedVc<AsyncModulesInfo>,
@@ -261,6 +272,8 @@ async fn build_manifest(
         entry_name,
         client_references,
         client_references_chunks,
+        client_references_rsc_chunks,
+        hmr_chunk_list,
         client_chunking_context,
         ssr_chunking_context,
         async_module_info,
@@ -370,6 +383,51 @@ async fn build_manifest(
 
         let mut client_reference_chunk_paths: FxHashSet<RcStr> = FxHashSet::default();
 
+        // Not added to `client_reference_chunk_paths`, as they are not chunks of any client
+        // reference module.
+        let hmr_chunk_list_urls = if let Some(hmr_chunk_list) = hmr_chunk_list {
+            hmr_chunk_list
+                .await?
+                .iter()
+                .map(async |chunk| {
+                    let chunk_path = chunk.path().await?;
+                    let Some(path) = client_relative_path.get_path_to(&chunk_path) else {
+                        return Ok(None);
+                    };
+                    if !path.ends_with(".js") {
+                        return Ok(None);
+                    }
+                    let mut url =
+                        String::with_capacity(prefix_path.len() + path.len() + suffix_path.len());
+                    write!(url, "{prefix_path}{}{suffix_path}", encode_uri_path(path))?;
+                    Ok(Some(RcStr::from(url)))
+                })
+                .try_flat_join()
+                .await?
+        } else {
+            Vec::new()
+        };
+
+        // The chunks a server consumer of Flight needs to load to require any client reference
+        // proxy module of the route. See `client_references_rsc_chunks`.
+        let rsc_chunk_paths = if let Some(rsc_chunks) = client_references_rsc_chunks {
+            let rsc_chunks_ref = rsc_chunks.await?;
+            let primary = rsc_chunks_ref.assets.await?;
+            references.extend(primary.iter().copied());
+            references.extend(rsc_chunks.referenced_assets().await?.iter().copied());
+            cached_chunk_paths(&mut ssr_chunk_path_cache, primary.iter().copied())
+                .await?
+                .filter_map(|(_, chunk_path)| {
+                    node_root_ref
+                        .get_path_to(&chunk_path)
+                        .filter(|path| path.ends_with(".js"))
+                        .map(RcStr::from)
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+
         for (client_reference_module, client_reference_module_ref) in client_references_ecmascript {
             let app_client_reference_ty =
                 ClientReferenceType::EcmascriptClientReference(client_reference_module);
@@ -411,7 +469,7 @@ async fn build_manifest(
                     client_reference_chunk_paths.insert(RcStr::from(path.as_str()));
                 }
 
-                let chunk_paths = js_chunks
+                let mut chunk_paths = js_chunks
                     .into_iter()
                     .map(async |(chunk, path)| {
                         // Size for the common case where nothing needs escaping, so this is the
@@ -440,6 +498,7 @@ async fn build_manifest(
                     })
                     .try_join()
                     .await?;
+                chunk_paths.extend(hmr_chunk_list_urls.iter().cloned().map(ClientChunk::Path));
 
                 let is_async = async_modules.contains(&ResolvedVc::upcast(client_module));
 
@@ -519,7 +578,7 @@ async fn build_manifest(
                     rcstr!("*"),
                     ManifestNodeEntry {
                         id: rsc_chunk_item_id.into(),
-                        chunks: chunk_tables.chunk_paths([]),
+                        chunks: chunk_tables.chunk_paths(rsc_chunk_paths.iter().cloned()),
                         r#async: rsc_is_async,
                     },
                 );

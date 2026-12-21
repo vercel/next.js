@@ -1,0 +1,467 @@
+/* eslint-env jest */
+/**
+ * @jest-environment node
+ */
+import type { AddressInfo } from 'node:net'
+import http from 'node:http'
+import zlib from 'node:zlib'
+import setupCompression from 'next/dist/compiled/compression'
+
+import { NodeNextRequest, NodeNextResponse } from './base-http/node'
+import { createRequestResponseMocks } from './lib/mock-request'
+import { releaseCompressionStream } from './lib/release-compression-stream'
+import { NextNodeServerSpan } from './lib/trace/constants'
+import { getTracer } from './lib/trace/tracer'
+import { sendResponse } from './send-response'
+import { NextResponse } from './web/spec-extension/response'
+
+async function listen(server: http.Server): Promise<string> {
+  await new Promise<void>((resolve) => server.listen(0, resolve))
+  const { port } = server.address() as AddressInfo
+  return `http://127.0.0.1:${port}`
+}
+
+function createCompressedServer(
+  listener: http.RequestListener,
+  threshold?: number
+) {
+  const compress = setupCompression({ threshold })
+  return http.createServer((req, res) => {
+    // @ts-expect-error not express req/res
+    compress(req, res, () => {})
+    res.once('close', () => {
+      if (!res.writableFinished) releaseCompressionStream(res)
+    })
+    listener(req, res)
+  })
+}
+
+describe('sendResponse', () => {
+  let server: http.Server | undefined
+
+  afterEach(async () => {
+    if (server) {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server!.close(() => resolve()))
+      server = undefined
+    }
+  })
+
+  it('sets the byte length before compression commits uncompressed headers', async () => {
+    const payload = { message: 'こんにちは' }
+    server = createCompressedServer(async (req, res) => {
+      res.setHeader('x-quota', 42)
+      res.setHeader('x-tags', ['one', 'two'])
+      const response = NextResponse.json(payload, {
+        status: 201,
+        headers: { 'x-custom': 'value' },
+      })
+      await sendResponse(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        response
+      )
+    })
+
+    const res = await fetch(await listen(server), {
+      headers: { 'accept-encoding': 'identity' },
+    })
+    const expectedText = JSON.stringify(payload)
+    expect(res.status).toBe(201)
+    expect(res.headers.get('content-type')).toBe('application/json')
+    expect(res.headers.get('x-custom')).toBe('value')
+    expect(res.headers.get('content-length')).toBe(
+      String(Buffer.byteLength(expectedText))
+    )
+    expect(res.headers.get('transfer-encoding')).toBeNull()
+    expect(await res.text()).toBe(expectedText)
+  })
+
+  it.each(['GET', 'HEAD'])(
+    'settles clone cancellation and consumes the original on %s',
+    async (method) => {
+      const { req, res } = createRequestResponseMocks({ url: '/clone', method })
+      const response = NextResponse.json({ ok: true })
+      const clone = response.clone()
+      const cancelled = clone.body!.cancel()
+      await sendResponse(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        response
+      )
+      expect(response.bodyUsed).toBe(true)
+      await cancelled
+      expect(Buffer.concat(res.buffers).toString()).toBe(
+        method === 'GET' ? '{"ok":true}' : ''
+      )
+      await expect(response.text()).rejects.toThrow()
+    }
+  )
+
+  it('honors a replacement body without reading the getter twice', async () => {
+    const { req, res } = createRequestResponseMocks({ url: '/', method: 'GET' })
+    const response = new NextResponse('source')
+    const get = jest.fn(() => new Response('replacement').body)
+    Object.defineProperty(response, 'body', { get })
+    await sendResponse(
+      new NodeNextRequest(req),
+      new NodeNextResponse(res),
+      response
+    )
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(Buffer.concat(res.buffers).toString()).toBe('replacement')
+  })
+
+  it.each(['status text', 'Fetch header', 'Node header', 'Node header array'])(
+    'keeps non-ASCII bytes consistent with streaming for %s',
+    async (source) => {
+      server = http.createServer(async (req, res) => {
+        const disposition = 'attachment; filename="café.txt"'
+        const init: ResponseInit = {}
+        if (source === 'status text') init.statusText = 'Prêt'
+        if (source === 'Fetch header')
+          init.headers = { 'content-disposition': disposition }
+        if (source === 'Node header')
+          res.setHeader('Content-Disposition', disposition)
+        if (source === 'Node header array')
+          res.setHeader('X-Tags', ['one', 'café'])
+        const response =
+          req.url === '/stream'
+            ? new Response('file', init)
+            : new NextResponse('file', init)
+        await sendResponse(
+          new NodeNextRequest(req),
+          new NodeNextResponse(res),
+          response
+        )
+      })
+      const url = await listen(server)
+      const streamed = await fetch(`${url}/stream`)
+      const buffered = await fetch(`${url}/buffered`)
+      expect(buffered.statusText).toEqual(streamed.statusText)
+      for (const name of ['content-disposition', 'x-tags']) {
+        expect(buffered.headers.get(name)).toEqual(streamed.headers.get(name))
+      }
+      expect(await buffered.text()).toBe(await streamed.text())
+    }
+  )
+
+  it.each([
+    { method: 'HEAD', status: 200 },
+    { method: 'GET', status: 204 },
+    { method: 'GET', status: 304 },
+    { method: 'GET', status: 200 },
+  ])('handles Trailer for $method $status', async ({ method, status }) => {
+    server = http.createServer(async (req, res) => {
+      const response = new NextResponse(status === 200 ? 'body' : null, {
+        status,
+        headers: { trailer: 'X-Finished' },
+      })
+      await sendResponse(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        response
+      )
+    })
+    const res = await fetch(await listen(server), { method })
+    const hasBody = status === 200 && method === 'GET'
+    expect(res.status).toBe(status)
+    expect(res.headers.get('trailer')).toBe(hasBody ? 'X-Finished' : null)
+    expect(await res.text()).toBe(hasBody ? 'body' : '')
+  })
+
+  it('handles HEAD requests on buffered NextResponse without sending a body', async () => {
+    server = http.createServer(async (req, res) => {
+      const response = NextResponse.json({ hello: 'world' })
+      await sendResponse(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        response
+      )
+    })
+
+    const url = await listen(server)
+    const res = await fetch(url, { method: 'HEAD' })
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('application/json')
+    expect(await res.text()).toBe('')
+  })
+
+  it('streams ReadableStream responses via streamToNodeResponse and respects waitUntil', async () => {
+    let waitUntilResolved = false
+
+    server = http.createServer(async (req, res) => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('hello '))
+          controller.enqueue(new TextEncoder().encode('world'))
+          controller.close()
+        },
+      })
+      const waitUntil = new Promise<void>((resolve) => {
+        setTimeout(() => {
+          waitUntilResolved = true
+          resolve()
+        }, 20)
+      })
+
+      await sendResponse(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        new Response(stream, {
+          headers: {
+            'content-type': 'text/plain',
+            'x-middleware-set-cookie': 'internal=1',
+            'set-cookie': 'a=1; Path=/, b=2; Path=/',
+          },
+        }),
+        waitUntil
+      )
+    })
+
+    const url = await listen(server)
+    const res = await fetch(url)
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('hello world')
+    expect(waitUntilResolved).toBe(true)
+    expect(res.headers.get('x-middleware-set-cookie')).toBeNull()
+    expect(res.headers.getSetCookie()).toEqual(['a=1; Path=/', 'b=2; Path=/'])
+  })
+
+  it('respects waitUntil on buffered NextResponse', async () => {
+    let waitUntilResolved = false
+
+    server = http.createServer(async (req, res) => {
+      const waitUntil = new Promise<void>((resolve) => {
+        setTimeout(() => {
+          waitUntilResolved = true
+          resolve()
+        }, 20)
+      })
+      await sendResponse(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        NextResponse.json({ done: true }),
+        waitUntil
+      )
+    })
+
+    const url = await listen(server)
+    const res = await fetch(url)
+
+    expect(await res.json()).toEqual({ done: true })
+    expect(waitUntilResolved).toBe(true)
+  })
+
+  it('consumes a previously exposed body without replaying it', async () => {
+    server = http.createServer(async (req, res) => {
+      const response = NextResponse.json({ streamed: true })
+      const reader = response.body!.getReader()
+      await reader.read()
+      reader.releaseLock()
+      await sendResponse(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        response
+      )
+    })
+
+    const url = await listen(server)
+    const res = await fetch(url)
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('')
+  })
+
+  it('works with MockedResponse (whose req getter throws) for both streamed and buffered responses', async () => {
+    // Streamed plain Response (e.g. image optimizer fetching local route handler)
+    const mocked1 = createRequestResponseMocks({ url: '/image', method: 'GET' })
+    await sendResponse(
+      new NodeNextRequest(mocked1.req),
+      new NodeNextResponse(mocked1.res),
+      new Response('<svg></svg>', {
+        status: 200,
+        headers: { 'content-type': 'image/svg+xml' },
+      })
+    )
+    expect(mocked1.res.statusCode).toBe(200)
+    expect(mocked1.res.getHeader('content-type')).toBe('image/svg+xml')
+    expect(Buffer.concat(mocked1.res.buffers).toString()).toBe('<svg></svg>')
+
+    // Buffered NextResponse.json
+    const mocked2 = createRequestResponseMocks({ url: '/json', method: 'GET' })
+    await sendResponse(
+      new NodeNextRequest(mocked2.req),
+      new NodeNextResponse(mocked2.res),
+      NextResponse.json({ ok: true })
+    )
+    expect(mocked2.res.statusCode).toBe(200)
+    expect(Buffer.concat(mocked2.res.buffers).toString()).toBe('{"ok":true}')
+  })
+
+  it('leaves a committed response intact when waitUntil rejects so callers can end it cleanly', async () => {
+    let rejectWaitUntil!: (err: Error) => void
+    let serverError: unknown
+
+    server = http.createServer(async (req, res) => {
+      const waitUntil = new Promise<void>((_resolve, reject) => {
+        rejectWaitUntil = reject
+      })
+      try {
+        await sendResponse(
+          new NodeNextRequest(req),
+          new NodeNextResponse(res),
+          new Response('committed'),
+          waitUntil
+        )
+      } catch (err) {
+        serverError = err
+        if (res.headersSent && !res.writableEnded && !res.destroyed) {
+          res.end()
+        }
+      }
+    })
+
+    const url = await listen(server)
+    const res = await fetch(url)
+    expect(res.status).toBe(200)
+
+    rejectWaitUntil(new Error('revalidation failed'))
+    await expect(res.text()).resolves.toBe('committed')
+    expect(serverError).toBeInstanceOf(Error)
+  })
+
+  it('commits headers before a compressed producer fails on the next pull', async () => {
+    let first = true
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (first) {
+          first = false
+          controller.enqueue(new TextEncoder().encode('first'))
+        } else {
+          controller.error(new Error('producer failed'))
+        }
+      },
+    })
+    let failure: unknown
+    server = createCompressedServer(async (req, res) => {
+      try {
+        await sendResponse(
+          new NodeNextRequest(req),
+          new NodeNextResponse(res),
+          new Response(stream, {
+            status: 202,
+            headers: { 'content-type': 'text/plain' },
+          })
+        )
+      } catch (error) {
+        failure = error
+      }
+    })
+    const url = await listen(server)
+    const response = await new Promise<http.IncomingMessage>(
+      (resolve, reject) => {
+        http
+          .get(url, { headers: { 'accept-encoding': 'gzip' } }, (res) => {
+            res.on('error', () => {})
+            res.on('close', () => resolve(res))
+            res.resume()
+          })
+          .on('error', reject)
+      }
+    )
+    expect(response.statusCode).toBe(202)
+    expect(response.headers['content-encoding']).toBe('gzip')
+    expect(response.complete).toBe(false)
+    expect(failure).toMatchObject({ message: 'failed to pipe response' })
+  })
+
+  it('flushes compressed buffered body before waitUntil completes', async () => {
+    let resolveWaitUntil!: () => void
+    const payload = JSON.stringify({ hello: 'compressed world' })
+
+    server = createCompressedServer(async (req, res) => {
+      const waitUntil = new Promise<void>((resolve) => {
+        resolveWaitUntil = resolve
+      })
+      await sendResponse(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        new NextResponse(payload, {
+          headers: { 'content-type': 'application/json' },
+        }),
+        waitUntil
+      )
+    }, 0)
+
+    const url = await listen(server)
+    const receivedBeforeWaitUntil = await new Promise<string>(
+      (resolve, reject) => {
+        const req = http.get(
+          url,
+          { headers: { 'accept-encoding': 'gzip' } },
+          (res) => {
+            expect(res.headers['content-encoding']).toBe('gzip')
+            const gunzip = zlib.createGunzip()
+            let text = ''
+            gunzip.on('data', (chunk: Buffer) => {
+              text += chunk.toString()
+              if (text === payload) {
+                resolveWaitUntil()
+              }
+            })
+            gunzip.on('end', () => resolve(text))
+            gunzip.on('error', reject)
+            res.pipe(gunzip)
+          }
+        )
+        req.on('error', reject)
+      }
+    )
+
+    expect(receivedBeforeWaitUntil).toBe(payload)
+  })
+
+  it('emits NextNodeServer.startResponse span for non-empty buffered responses', async () => {
+    const traceSpy = jest.spyOn(getTracer(), 'trace')
+    try {
+      const mockedNonEmpty = createRequestResponseMocks({
+        url: '/json',
+        method: 'GET',
+      })
+      await sendResponse(
+        new NodeNextRequest(mockedNonEmpty.req),
+        new NodeNextResponse(mockedNonEmpty.res),
+        NextResponse.json({ ok: true })
+      )
+
+      expect(traceSpy).toHaveBeenCalledWith(
+        NextNodeServerSpan.startResponse,
+        { spanName: 'start response' },
+        expect.any(Function)
+      )
+
+      traceSpy.mockClear()
+
+      const mockedEmpty = createRequestResponseMocks({
+        url: '/empty',
+        method: 'GET',
+      })
+      await sendResponse(
+        new NodeNextRequest(mockedEmpty.req),
+        new NodeNextResponse(mockedEmpty.res),
+        new NextResponse('')
+      )
+
+      expect(traceSpy).not.toHaveBeenCalledWith(
+        NextNodeServerSpan.startResponse,
+        expect.anything(),
+        expect.anything()
+      )
+    } finally {
+      traceSpy.mockRestore()
+    }
+  })
+})
