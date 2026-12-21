@@ -37,6 +37,7 @@ import { NextNodeServerSpan } from '../lib/trace/constants'
 import { StaticGenBailoutError } from '../../client/components/static-generation-bailout'
 import type { Params } from '../request/params'
 import {
+  getStagedRenderingController,
   workUnitAsyncStorage,
   type WorkUnitStore,
 } from './work-unit-async-storage.external'
@@ -58,6 +59,7 @@ import {
   getConventionPathByType,
   isNextjsBuiltinFilePath,
 } from './segment-explorer-path'
+import { waitForRootFlushed } from './wait-for-root-flushed'
 
 type CreateComponentTreeProps = {
   loaderTree: LoaderTree
@@ -1312,6 +1314,24 @@ function createTransportNode(
       children: rsc,
     })
   }
+
+  const workUnitStore = workUnitAsyncStorage.getStore()
+  if (!workUnitStore) {
+    throw new InvariantError('Missing workUnitStore in createTransportNode')
+  }
+  const stageController = getStagedRenderingController(workUnitStore)
+  if (stageController !== null) {
+    // NOTE: we have to use an inline component instead of passing `rsc` as a prop.
+    // Otherwise, --debug-prerender will try to serialize the props for debugging
+    // and potentially trigger the proxies on `params`/`searchParams` in an unexpected stage
+    const originalRsc = rsc
+    const DelayNodeUntilRootFlushed = async () => {
+      await waitForRootFlushed()
+      return originalRsc
+    }
+    rsc = createElement(DelayNodeUntilRootFlushed)
+  }
+
   const node: PartialTransportNode = {
     s: segment,
   }

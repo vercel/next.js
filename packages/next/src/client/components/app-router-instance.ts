@@ -38,10 +38,10 @@ export type AppRouterActionQueue = {
   last: ActionQueueNode | null
 }
 
-export type GlobalErrorState = [
-  GlobalError: GlobalErrorComponent,
-  styles: React.ReactNode,
-]
+export type GlobalErrorData = {
+  c: GlobalErrorComponent
+  s: React.ReactNode
+}
 
 export type ActionQueueNode = {
   payload: ReducerActions

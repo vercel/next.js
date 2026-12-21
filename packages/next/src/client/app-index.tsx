@@ -379,7 +379,7 @@ function ServerRoot({
   const router = (
     <AppRouter
       actionQueue={actionQueue}
-      globalErrorState={initialRSCPayload.G}
+      globalErrorPromise={initialRSCPayload.G}
       webSocket={webSocket}
       staticIndicatorState={staticIndicatorState}
     />
