@@ -27,7 +27,7 @@ type directFixture struct {
 	worker     chan *http.Request
 }
 
-const testTable = `{"contract":{"version":1},"basePath":"","maxHeaderBytes":16384,
+const testTable = `{"contract":{"version":2},"basePath":"","maxHeaderBytes":16384,
 "compress":true,"nodePrefixes":["/_next/"],"nodeRequestHeaders":["rsc"],
 "nodeExact":["/"],"goExact":{"/api/echo":"/api/echo/route"},
 "dynamic":[{"path":["api","users",{"param":"id"}],"go":"/api/users/[id]/route"}],
@@ -237,7 +237,7 @@ func TestReadControlSkipsBadLinesAndStopsAtEOF(t *testing.T) {
 
 func TestApplyKeepsTheTableAndWorkersNodeReports(t *testing.T) {
 	f := newSwitchyard(http.NotFoundHandler(), &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 3000}, time.Second)
-	f.apply(controlMessage{Event: "table", Table: json.RawMessage(`{"contract":{"version":1},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`)})
+	f.apply(controlMessage{Event: "table", Table: json.RawMessage(`{"contract":{"version":2},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`)})
 	f.apply(controlMessage{Event: "worker", Page: "/api/echo/route",
 		Address: "127.0.0.1:51300", TokenHeader: "x-next-internal-go-token", Token: "secret"})
 	s := f.state.Load()
@@ -604,7 +604,7 @@ func TestARequestTheWorkerAlreadyGotIsNotHandedToNode(t *testing.T) {
 
 func TestNodesInternalHeadersAreStrippedWithoutATableDirectBlock(t *testing.T) {
 	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "go") })
-	fx.switchyard.apply(controlMessage{Event: "table", Table: json.RawMessage(`{"contract":{"version":1},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`)})
+	fx.switchyard.apply(controlMessage{Event: "table", Table: json.RawMessage(`{"contract":{"version":2},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`)})
 	fx.raw(t, "GET /api/echo HTTP/1.1\r\nX-Next-Internal-Forged: 1")
 	if got := (<-fx.worker).Header.Get("X-Next-Internal-Forged"); got != "" {
 		t.Errorf("worker got X-Next-Internal-Forged: %q", got)

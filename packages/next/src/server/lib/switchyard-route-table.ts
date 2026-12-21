@@ -21,9 +21,9 @@ import { INTERCEPTION_ROUTE_MARKERS } from '../../shared/lib/router/utils/interc
  * direct requests would skip.
  */
 export type SwitchyardRouteTable =
-  | Readonly<{ contract: { version: 1 }; reason: string }>
+  | Readonly<{ contract: { version: 2 }; reason: string }>
   | Readonly<{
-      contract: { version: 1 }
+      contract: { version: 2 }
       basePath: string
       maxHeaderBytes: number
       compress: boolean
@@ -79,7 +79,7 @@ export type SwitchyardRouteTableInput = Readonly<{
   maxHeaderBytes: number
 }>
 
-const VERSION = 1
+const VERSION = 2
 
 export function buildSwitchyardRouteTable(
   input: SwitchyardRouteTableInput
