@@ -224,11 +224,15 @@ it('cancels the producer and releases listeners when a response write fails', as
 describe('streamToNodeResponse lifecycle', () => {
   let server: http.Server
 
-  function serve(readable: ReadableStream<Uint8Array>, statusCode = 200) {
+  function serve(
+    readable: ReadableStream<Uint8Array>,
+    statusCode = 200,
+    waitUntilForEnd?: Promise<unknown>
+  ) {
     return new Promise<unknown>((resolve) => {
       server = http.createServer((_req, res) => {
         res.statusCode = statusCode
-        void streamToNodeResponse(readable, res).then(
+        void streamToNodeResponse(readable, res, waitUntilForEnd).then(
           () => resolve(undefined),
           resolve
         )
@@ -358,6 +362,41 @@ describe('streamToNodeResponse lifecycle', () => {
 
     expect(await cancelled).toMatchObject({ name: 'ResponseAborted' })
     expect(await completed).toBeUndefined()
+    expect(readable.locked).toBe(false)
+  })
+
+  it('does not await waitUntilForEnd after the client disconnects mid-stream', async () => {
+    let resolveWaitUntil!: () => void
+    const waitUntil = new Promise<void>((resolve) => {
+      resolveWaitUntil = resolve
+    })
+    const readable = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('first'))
+      },
+    })
+    const completed = serve(readable, 200, waitUntil)
+    const url = await listen(server)
+    await new Promise<void>((resolve, reject) => {
+      http
+        .get(url, (res) => {
+          res.once('data', () => {
+            res.destroy()
+            resolve()
+          })
+          res.on('error', () => {})
+        })
+        .on('error', reject)
+    })
+
+    // Must settle immediately without waiting for waitUntil to resolve.
+    const outcome = await Promise.race([
+      completed.then(() => 'settled'),
+      new Promise<string>((resolve) => setTimeout(() => resolve('hung'), 500)),
+    ])
+    resolveWaitUntil()
+
+    expect(outcome).toBe('settled')
     expect(readable.locked).toBe(false)
   })
 

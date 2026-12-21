@@ -208,7 +208,9 @@ export async function streamToNodeResponse(
     reader.releaseLock()
   }
 
-  if (!streamCompleted) return
+  if (!streamCompleted || closed || res.writableFinished || res.destroyed) {
+    return
+  }
 
   // Await pending waitUntil work after the body has been written, without
   // destroying the already-committed response if waitUntilForEnd rejects.

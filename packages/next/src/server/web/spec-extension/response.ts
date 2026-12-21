@@ -136,10 +136,21 @@ export class NextResponse<Body = unknown> extends Response {
     if (!headers.has('content-type')) {
       headers.set('content-type', 'application/json')
     }
-    return new NextResponse(serialized, {
+    // Preserve inherited getters (e.g. when a Response instance is passed as
+    // init) alongside own ResponseInit properties, matching Fetch dictionary
+    // conversion semantics.
+    const nextInit: ResponseInit = {
       ...init,
       headers,
-    })
+      ...(init?.status !== undefined ? { status: init.status } : undefined),
+      ...(init?.statusText !== undefined
+        ? { statusText: init.statusText }
+        : undefined),
+      ...(init?.nextConfig !== undefined
+        ? { nextConfig: init.nextConfig }
+        : undefined),
+    }
+    return new NextResponse(serialized, nextInit)
   }
 
   static redirect(url: string | NextURL | URL, init?: number | ResponseInit) {

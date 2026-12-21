@@ -137,6 +137,13 @@ export async function sendResponse(
         } else {
           originalResponse.flushHeaders()
         }
+        if (
+          originalResponse.errored ||
+          originalResponse.destroyed ||
+          originalResponse.writableFinished
+        ) {
+          return
+        }
         await waitUntil
         if (
           originalResponse.errored ||

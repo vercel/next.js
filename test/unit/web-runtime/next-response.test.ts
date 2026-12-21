@@ -69,3 +69,18 @@ it('preserves custom content-type and rejects non-serializable values in NextRes
 
   expect(() => NextResponse.json(undefined)).toThrow(TypeError)
 })
+
+it('preserves inherited status, statusText, and headers when a Response is passed as init to NextResponse.json', async () => {
+  const upstream = new Response(null, {
+    status: 422,
+    statusText: 'Unprocessable Entity',
+    headers: { 'x-upstream': 'true' },
+  })
+  const response = NextResponse.json({ error: 'invalid' }, upstream)
+
+  expect(response.status).toBe(422)
+  expect(response.statusText).toBe('Unprocessable Entity')
+  expect(response.headers.get('x-upstream')).toBe('true')
+  expect(response.headers.get('content-type')).toBe('application/json')
+  expect(await response.json()).toEqual({ error: 'invalid' })
+})
