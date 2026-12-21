@@ -43,7 +43,10 @@ let BACKEND: RuntimeBackend
         return
       }
 
-      const [otherChunks, runtimeModuleIds] = params
+      // Indexed access instead of destructuring, which needs array helpers
+      // when compiled for legacy targets.
+      const otherChunks = params[0]
+      const runtimeModuleIds = params[1]
       if (otherChunks.length === 0) {
         // The current chunk does not depend on any other chunks, it can be
         // instantiated immediately.

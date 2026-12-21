@@ -2432,7 +2432,10 @@ let BACKEND;
             if (params == null) {
                 return;
             }
-            const [otherChunks, runtimeModuleIds] = params;
+            // Indexed access instead of destructuring, which needs array helpers
+            // when compiled for legacy targets.
+            const otherChunks = params[0];
+            const runtimeModuleIds = params[1];
             for (const otherChunkData of otherChunks){
                 const otherChunkPath = getChunkPath(otherChunkData);
                 const otherChunkUrl = getChunkRelativeUrl(otherChunkPath);
