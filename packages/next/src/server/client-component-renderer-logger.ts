@@ -121,8 +121,7 @@ export function wrapClientComponentLoader(
   let loaded: Set<ChunkId> | undefined
   if (
     process.env.NODE_ENV === 'production' &&
-    process.env.NEXT_RUNTIME === 'nodejs' &&
-    process.env.TURBOPACK
+    process.env.NEXT_RUNTIME === 'nodejs'
   ) {
     // Production Node.js chunks stay loaded; dev can invalidate its cache.
     loaded = loadedChunkIds.get(loader)

@@ -223,13 +223,13 @@ describe('client component renderer logger', () => {
       })
     }))
 
-  it('skips timing fulfilled Turbopack chunks by entry and ID, not by promise', async () => {
+  it('skips timing fulfilled production Node.js chunks by entry and ID, not by promise', async () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
       NODE_ENV: 'production',
       NEXT_RUNTIME: 'nodejs',
-      TURBOPACK: '1',
     })
+    delete process.env.TURBOPACK
     const now = jest.spyOn(performance, 'now')
     let resolveChunk!: () => void
     const chunk = new Promise<void>((resolve) => {
