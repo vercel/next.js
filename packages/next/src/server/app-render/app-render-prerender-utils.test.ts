@@ -1,5 +1,9 @@
-import { PassThrough } from 'node:stream'
-import { ReplayableNodeStream } from './app-render-prerender-utils'
+import { PassThrough, Transform } from 'node:stream'
+import {
+  createDrainingNodeStream,
+  ReactServerResult,
+  ReplayableNodeStream,
+} from './app-render-prerender-utils'
 
 function collectBytes(
   stream: import('node:stream').Readable
@@ -235,6 +239,8 @@ describe('ReplayableNodeStream', () => {
 
       const replay = replayable.createReplayStream()
 
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       const subscribers = (replayable as any)._subscribers as Set<unknown>
       expect(subscribers.size).toBe(1)
 
@@ -255,6 +261,8 @@ describe('ReplayableNodeStream', () => {
 
       replayable.createReplayStream()
 
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       const subscribers = (replayable as any)._subscribers as Set<unknown>
       expect(subscribers.size).toBe(0)
     })
@@ -269,6 +277,8 @@ describe('ReplayableNodeStream', () => {
       const replay = replayable.createReplayStream()
       replay.on('error', () => {})
 
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       const subscribers = (replayable as any)._subscribers as Set<unknown>
       expect(subscribers.size).toBe(0)
     })
@@ -350,15 +360,23 @@ describe('ReplayableNodeStream', () => {
 
       const replay = replayable.createReplayStream()
 
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       expect((replayable as any)._chunks).not.toBeNull()
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       expect((replayable as any)._subscribers.size).toBe(1)
 
       replayable.dispose()
 
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       expect((replayable as any)._chunks).toBeNull()
       // Subscribers must NOT be cleared: the replay stream's onEnd subscriber
       // needs to remain active so the stream receives push(null) when the
       // source ends, otherwise the consumer never sees EOF.
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       expect((replayable as any)._subscribers.size).toBe(1)
 
       replay.destroy()
@@ -388,5 +406,240 @@ describe('ReplayableNodeStream', () => {
         [3, 4],
       ])
     })
+
+    it('clears buffered chunks when source errors', async () => {
+      const source = new PassThrough()
+      const replayable = new ReplayableNodeStream(source)
+
+      source.write(new Uint8Array([1, 2, 3]))
+      const testError = new Error('stream error')
+      source.destroy(testError)
+      await tick()
+
+      // eslint-disable-next-line @next/internal/no-as-any -- inspecting private buffer field in unit test
+      expect((replayable as any)._chunks).toEqual([])
+
+      const replay = replayable.createReplayStream()
+      const errorPromise = new Promise<Error>((resolve) => {
+        replay.on('error', resolve)
+      })
+      expect(await errorPromise).toBe(testError)
+    })
+  })
+
+  describe('consume', () => {
+    it('replays buffered and live chunks, disposes buffer, and avoids slicing', async () => {
+      const source = new PassThrough()
+      const replayable = new ReplayableNodeStream(source)
+
+      source.write(new Uint8Array([1, 2]))
+      source.write(new Uint8Array([3, 4]))
+
+      // eslint-disable-next-line @next/internal/no-as-any -- inspecting private buffer array in unit test
+      const chunksRef = (replayable as any)._chunks as Array<Uint8Array>
+      const sliceSpy = jest.spyOn(chunksRef, 'slice')
+
+      const replay = replayable.consume()
+
+      expect(sliceSpy).not.toHaveBeenCalled()
+      // eslint-disable-next-line @next/internal/no-as-any -- inspecting private buffer field in unit test
+      expect((replayable as any)._chunks).toBeNull()
+      expect(() => replayable.createReplayStream()).toThrow(
+        /Cannot create a replay stream after the ReplayableNodeStream has been disposed/
+      )
+
+      // Live chunks emitted before the consumer starts reading must preserve order.
+      source.write(new Uint8Array([5, 6]))
+      source.end()
+
+      const collected = await collectBytes(replay)
+      expect(collected).toEqual([
+        [1, 2],
+        [3, 4],
+        [5, 6],
+      ])
+    })
+
+    it('preserves chunk order when live chunks arrive before read() on a non-disposed replay', async () => {
+      const source = new PassThrough()
+      const replayable = new ReplayableNodeStream(source)
+
+      source.write(new Uint8Array([1]))
+      source.write(new Uint8Array([2]))
+
+      const replay1 = replayable.createReplayStream()
+      const replay2 = replayable.consume()
+
+      // Emit live data and end before either consumer starts reading.
+      source.write(new Uint8Array([3]))
+      source.end()
+
+      const [collected1, collected2] = await Promise.all([
+        collectBytes(replay1),
+        collectBytes(replay2),
+      ])
+
+      expect(collected1).toEqual([[1], [2], [3]])
+      expect(collected2).toEqual([[1], [2], [3]])
+    })
+
+    it('disposes when called after source already errored', async () => {
+      const source = new PassThrough()
+      const replayable = new ReplayableNodeStream(source)
+
+      const testError = new Error('errored before consume')
+      source.destroy(testError)
+      await tick()
+
+      const replay = replayable.consume()
+      // eslint-disable-next-line @next/internal/no-as-any -- inspecting private buffer field in unit test
+      expect((replayable as any)._chunks).toBeNull()
+
+      const errorPromise = new Promise<Error>((resolve) => {
+        replay.on('error', resolve)
+      })
+      expect(await errorPromise).toBe(testError)
+    })
+  })
+})
+
+describe('ReactServerResult', () => {
+  const prevUseNodeStreams = process.env.__NEXT_USE_NODE_STREAMS
+
+  beforeEach(() => {
+    process.env.__NEXT_USE_NODE_STREAMS = '1'
+  })
+
+  afterEach(() => {
+    if (prevUseNodeStreams === undefined) {
+      delete process.env.__NEXT_USE_NODE_STREAMS
+    } else {
+      process.env.__NEXT_USE_NODE_STREAMS = prevUseNodeStreams
+    }
+  })
+
+  it('tees and consumes Node streams while disposing internal replay buffer without slicing on consume', async () => {
+    const source = new PassThrough()
+    const result = new ReactServerResult(source)
+
+    source.write(new Uint8Array([1, 2]))
+
+    const teed = result.tee() as import('node:stream').Readable
+
+    // eslint-disable-next-line @next/internal/no-as-any -- inspecting private replayable buffer in unit test
+    const chunksRef = (result as any)._replayable._chunks as Array<Uint8Array>
+    const sliceSpy = jest.spyOn(chunksRef, 'slice')
+
+    const consumed = result.consume() as import('node:stream').Readable
+
+    expect(sliceSpy).not.toHaveBeenCalled()
+    expect(() => result.tee()).toThrow(
+      /Cannot tee a ReactServerResult that has already been consumed/
+    )
+    expect(() => result.consume()).toThrow(
+      /Cannot consume a ReactServerResult that has already been consumed/
+    )
+
+    source.write(new Uint8Array([3, 4]))
+    source.end()
+
+    const [c1, c2] = await Promise.all([
+      collectBytes(teed),
+      collectBytes(consumed),
+    ])
+
+    expect(c1).toEqual([
+      [1, 2],
+      [3, 4],
+    ])
+    expect(c2).toEqual([
+      [1, 2],
+      [3, 4],
+    ])
+  })
+})
+
+describe('createDrainingNodeStream', () => {
+  it('drains >32 objectMode Transform chunks without backpressure before consumer reads', async () => {
+    const transform = new Transform({
+      objectMode: true,
+      transform(chunk: string | Uint8Array, _enc, cb) {
+        cb(null, chunk)
+      },
+    })
+
+    const drained = createDrainingNodeStream(transform)
+
+    let sawBackpressure = false
+    const expected: string[] = []
+    for (let i = 0; i < 64; i++) {
+      const value = `chunk-${i}`
+      expected.push(value)
+      if (!transform.write(value)) {
+        sawBackpressure = true
+      }
+    }
+    transform.end()
+
+    expect(sawBackpressure).toBe(false)
+
+    const received: string[] = []
+    for await (const chunk of drained) {
+      received.push(chunk as string)
+    }
+    expect(received).toEqual(expected)
+  })
+
+  it('defers source error until consumer reads when no error listener is attached yet', async () => {
+    const source = new PassThrough()
+    const drained = createDrainingNodeStream(source)
+
+    const testError = new Error('early failure')
+    source.destroy(testError)
+    // Wait a tick with no error listener attached — should not crash process.
+    await tick()
+
+    const errorPromise = new Promise<Error>((resolve) => {
+      drained.on('error', resolve)
+    })
+    drained.resume()
+
+    expect(await errorPromise).toBe(testError)
+  })
+
+  it('rejects an active reader when the source closes without ending', async () => {
+    const source = new PassThrough()
+    const drained = createDrainingNodeStream(source)
+    const result = collectBytes(drained)
+    source.write(new Uint8Array([1]))
+    source.destroy()
+
+    await expect(result).rejects.toMatchObject({
+      code: 'ERR_STREAM_PREMATURE_CLOSE',
+    })
+  })
+
+  it('defers premature close until a reader attaches', async () => {
+    const source = new PassThrough()
+    const drained = createDrainingNodeStream(source)
+    source.destroy()
+    await tick()
+
+    await expect(collectBytes(drained)).rejects.toMatchObject({
+      code: 'ERR_STREAM_PREMATURE_CLOSE',
+    })
+  })
+
+  it('destroys source when output stream is destroyed early', async () => {
+    const source = new PassThrough()
+    const drained = createDrainingNodeStream(source)
+
+    const sourceClosed = new Promise<void>((resolve) => {
+      source.on('close', resolve)
+    })
+    drained.destroy()
+    await sourceClosed
+
+    expect(source.destroyed).toBe(true)
   })
 })

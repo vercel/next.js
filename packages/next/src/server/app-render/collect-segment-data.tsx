@@ -11,11 +11,11 @@ import {
 import type { VaryParamsIterable } from '../../shared/lib/segment-cache/vary-params-decoding'
 import type { ManifestNode } from '../../build/webpack/plugins/flight-manifest-plugin'
 
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import { createFromReadableStream } from 'react-server-dom-webpack/client'
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import { prerender } from 'react-server-dom-webpack/static'
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import { renderToReadableStream } from 'react-server-dom-webpack/server'
 
 import {
@@ -330,8 +330,12 @@ export async function collectSegmentData(
   const treeBuffer = await streamToBuffer(treeStream)
   resultMap.set('/_tree' as SegmentRequestKey, treeBuffer)
 
-  // Also output the entire full page data response
-  resultMap.set('/_full' as SegmentRequestKey, fullPageDataBuffer)
+  // Fully static fallback shells and the Instant Navigation Testing API read
+  // this payload. Keep it for every Cache Components prerender because a
+  // fallback's request can be rewritten to another page.
+  if (isCacheComponentsEnabled) {
+    resultMap.set('/_full' as SegmentRequestKey, fullPageDataBuffer)
+  }
 
   // Await the segment tasks in parallel and write the segment prefetches to
   // the result map.

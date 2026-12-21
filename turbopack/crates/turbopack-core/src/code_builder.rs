@@ -11,7 +11,7 @@ use anyhow::Result;
 use bincode::{Decode, Encode};
 use tracing::instrument;
 use turbo_rcstr::RcStr;
-use turbo_tasks::{NonLocalValue, ResolvedVc, Vc};
+use turbo_tasks::{FixintU128, NonLocalValue, ResolvedVc, Vc};
 use turbo_tasks_fs::{
     File, FileContent,
     rope::{Rope, RopeBuilder},
@@ -157,6 +157,20 @@ impl Code {
                 .then(|| self.generate_source_map_ref(None, SourceMapType::Shallow))
                 .transpose()?,
         ))
+    }
+
+    /// The structured source maps of this code's sections, of every source map type. A map
+    /// composed from this code's maps (e.g. after minifying the code) can share their
+    /// `sourcesContent`, see [`StructuredSourceMap::share_sources_content_from`].
+    pub fn structured_section_maps(&self) -> impl Iterator<Item = &StructuredSourceMap> + Clone {
+        self.mappings
+            .mappings
+            .iter()
+            .flat_map(|(_, maps)| maps.iter())
+            .filter_map(|map| match map {
+                SectionMap::Structured(map) => Some(&**map),
+                SectionMap::Raw(_) => None,
+            })
     }
 
     // Whether this code should have a debug id generated for it
@@ -432,7 +446,7 @@ pub struct OptionDebugId(Option<RcStr>);
 impl Code {
     /// Returns the hash of the source code of this Code.
     #[turbo_tasks::function]
-    pub fn source_code_hash(&self) -> Vc<u128> {
+    pub fn source_code_hash(&self) -> Vc<FixintU128> {
         let code = self;
         let hash = hash_xxh3_hash128(code.source_code());
         Vc::cell(hash)

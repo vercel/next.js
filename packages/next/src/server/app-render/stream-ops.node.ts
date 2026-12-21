@@ -828,7 +828,7 @@ export async function continueDynamicPrerender(
 
 export async function continueStaticFallbackPrerender(
   prerenderStream: AnyStream,
-  opts: import('./stream-ops.web').ContinueStaticPrerenderOptions
+  opts: import('./stream-ops.web').ContinueStaticFallbackPrerenderOptions<AnyStream>
 ): Promise<AnyStream> {
   const webResult = await webContinueStaticFallbackPrerender(
     nodeReadableToWebReadableStream(prerenderStream),
@@ -1200,9 +1200,9 @@ export const getClientPrerender: typeof import('react-dom/static').prerender =
 // Node counterpart of the web `teeStream`. Like the web version it assumes the
 // stream type matching its build — here a Node `Readable` — and fans out
 // through `ReplayableNodeStream`. Need three or more consumers from one source?
-// Use `ReplayableNodeStream` directly (N `createReplayStream()` calls) to avoid
-// nesting tees.
+// Use `ReplayableNodeStream` directly (N-1 `createReplayStream()` calls + final
+// `consume()`) to avoid nesting tees.
 export function teeStream(stream: AnyStream): [AnyStream, AnyStream] {
   const replayable = new ReplayableNodeStream(stream as Readable)
-  return [replayable.createReplayStream(), replayable.createReplayStream()]
+  return [replayable.createReplayStream(), replayable.consume()]
 }

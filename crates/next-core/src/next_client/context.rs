@@ -15,10 +15,10 @@ use turbopack_browser::{
 use turbopack_core::{
     chunk::{
         AssetSuffix, ChunkLoadRetry, ChunkingConfig, ChunkingContext, ContentHashing, CrossOrigin,
-        MangleType, MinifyType, SourceMapSourceType, UnusedReferences, UrlBehavior,
-        chunk_id_strategy::ModuleIdStrategy,
+        SourceMapSourceType, UnusedReferences, UrlBehavior, chunk_id_strategy::ModuleIdStrategy,
     },
     compile_time_info::{CompileTimeDefines, CompileTimeInfo, FreeVarReference, FreeVarReferences},
+    emitted_output::EmittedFilesLocation,
     environment::{BrowserEnvironment, Environment, ExecutionEnvironment},
     free_var_references,
     issue::IssueSeverity,
@@ -48,7 +48,9 @@ use crate::{
         runtime_entry::{RuntimeEntries, RuntimeEntry},
         transforms::get_next_client_transforms_rules,
     },
-    next_config::NextConfig,
+    next_config::{
+        CLIENT_CHUNKING_CONFIG_OPTION_NAMES, NextConfig, warn_on_adjusted_chunking_config,
+    },
     next_import_map::{
         get_next_client_fallback_import_map, get_next_client_import_map,
         get_next_client_resolved_map,
@@ -67,7 +69,7 @@ use crate::{
     util::{
         OptionEnvMap, defines, foreign_code_context_condition,
         free_var_references_with_vercel_system_env_warnings, internal_assets_conditions,
-        module_styles_rule_condition, worker_forwarded_globals,
+        minify_emit_options, module_styles_rule_condition, worker_forwarded_globals,
     },
 };
 
@@ -233,6 +235,7 @@ pub async fn get_client_module_options_context(
     next_config: Vc<NextConfig>,
     encryption_key: ResolvedVc<RcStr>,
     source_map_generation_options: Vc<SourceMapGenerationOptions>,
+    emitted_files_location: ResolvedVc<EmittedFilesLocation>,
 ) -> Result<Vc<ModuleOptionsContext>> {
     let next_mode = mode.await?;
     let resolve_options_context = get_client_resolve_options_context(
@@ -276,12 +279,22 @@ pub async fn get_client_module_options_context(
     // implicitly does by default.
     let mut foreign_conditions = loader_conditions.clone();
     foreign_conditions.insert(WebpackLoaderBuiltinCondition::Foreign);
-    let foreign_enable_webpack_loaders =
-        *webpack_loader_options(project_path.clone(), next_config, foreign_conditions).await?;
+    let foreign_enable_webpack_loaders = *webpack_loader_options(
+        project_path.clone(),
+        next_config,
+        foreign_conditions,
+        *emitted_files_location,
+    )
+    .await?;
 
     // Now creates a webpack rules that applies to all code.
-    let enable_webpack_loaders =
-        *webpack_loader_options(project_path.clone(), next_config, loader_conditions).await?;
+    let enable_webpack_loaders = *webpack_loader_options(
+        project_path.clone(),
+        next_config,
+        loader_conditions,
+        *emitted_files_location,
+    )
+    .await?;
 
     let module_fragments_enabled_for_user_code = *next_config
         .module_fragments_enabled_for_user_code(next_mode.is_development())
@@ -327,6 +340,7 @@ pub async fn get_client_module_options_context(
                 .await?,
         ),
         config_location: postcss_config_location,
+        emitted_files_location: Some(emitted_files_location),
         ..Default::default()
     };
     let postcss_foreign_transform_options = PostCssTransformOptions {
@@ -497,9 +511,9 @@ pub struct ClientChunkingContextOptions {
     pub source_map_generation_options: Vc<SourceMapGenerationOptions>,
     pub no_mangling: Vc<bool>,
     pub scope_hoisting: Vc<bool>,
-    pub minify_before_chunking: Vc<bool>,
     pub nested_async_chunking: Vc<bool>,
     pub shared_runtime: Vc<bool>,
+    pub external_browser_runtime: Vc<bool>,
     pub per_page_module_graph: Vc<bool>,
     pub lazy_dynamic_imports: Vc<bool>,
     pub debug_ids: Vc<bool>,
@@ -516,6 +530,9 @@ pub struct ClientChunkingContextOptions {
     pub chunking_min_chunk_size: Option<usize>,
     pub chunking_max_chunk_count_per_group: Option<usize>,
     pub chunking_max_merge_chunk_size: Option<usize>,
+    /// Best-effort maximum JS chunk size override; `None` uses the scaled default, `0` disables
+    /// the limit.
+    pub chunking_max_chunk_size: Option<usize>,
     pub chunking_min_component_chunk_size: Option<usize>,
     pub generate_component_chunks: Vc<bool>,
 }
@@ -549,9 +566,9 @@ pub async fn get_client_chunking_context(
         source_map_generation_options,
         no_mangling,
         scope_hoisting,
-        minify_before_chunking,
         nested_async_chunking,
         shared_runtime,
+        external_browser_runtime,
         per_page_module_graph,
         lazy_dynamic_imports,
         debug_ids,
@@ -568,6 +585,7 @@ pub async fn get_client_chunking_context(
         chunking_min_chunk_size,
         chunking_max_chunk_count_per_group,
         chunking_max_merge_chunk_size,
+        chunking_max_chunk_size,
         chunking_min_component_chunk_size,
         generate_component_chunks,
     } = options;
@@ -577,7 +595,7 @@ pub async fn get_client_chunking_context(
     let service_worker_scope_base_path = service_worker_scope_base_path.owned().await?;
     let cross_origin_loading = *cross_origin.await?;
     let mut builder = BrowserChunkingContext::builder(
-        root_path,
+        root_path.clone(),
         client_root.clone(),
         client_root_to_root_path,
         client_root.clone(),
@@ -593,15 +611,9 @@ pub async fn get_client_chunking_context(
     .chunk_base_path(Some(asset_prefix.clone()))
     .service_worker_scope_base_path(service_worker_scope_base_path)
     .asset_suffix(AssetSuffix::Inferred.resolved_cell())
-    .minify_type(if *minify.await? {
-        MinifyType::Minify {
-            mangle: (!*no_mangling.await?).then_some(MangleType::OptimalSize),
-        }
-    } else {
-        MinifyType::NoMinify
-    })
     .emitted_source_map_type(*emitted_source_map_type.await?)
     .source_map_generation_options(*source_map_generation_options.await?)
+    .emit_options(minify_emit_options(minify, no_mangling, false).await?)
     .asset_base_path(Some(asset_prefix))
     .current_chunk_method(CurrentChunkMethod::DocumentCurrentScript)
     .cross_origin(cross_origin_loading)
@@ -636,22 +648,31 @@ pub async fn get_client_chunking_context(
             // A manifest chunk keeps a lazily compiled import's URL stable across activation.
             .manifest_chunks(*lazy_dynamic_imports.await?);
     } else {
+        // The sizes are of chunk items minified one by one before chunking, which are a few times
+        // smaller than their unminified code: about 40% of what the defaults were tuned for.
+        let ecmascript_chunking_config = ChunkingConfig {
+            min_chunk_size: chunking_min_chunk_size.unwrap_or(20_000),
+            max_chunk_count_per_group: chunking_max_chunk_count_per_group.unwrap_or(40),
+            max_merge_chunk_size: chunking_max_merge_chunk_size.unwrap_or(80_000),
+            max_chunk_size: chunking_max_chunk_size.unwrap_or(400_000),
+            first_page_load_priority: chunking_first_page_load_priority,
+            priority_boost_percent: chunking_priority_boost_percent,
+            request_cost: Some(chunking_request_cost.unwrap_or(80_000)),
+            // Generate component chunks alongside the merged chunk so that the browser
+            // runtime can fetch an already-cached one instead of the whole merged chunk.
+            generate_component_chunks: *generate_component_chunks.await?,
+            min_component_chunk_size: chunking_min_component_chunk_size.unwrap_or(8_000),
+            ..Default::default()
+        };
+        warn_on_adjusted_chunking_config(
+            &ecmascript_chunking_config,
+            &CLIENT_CHUNKING_CONFIG_OPTION_NAMES,
+            root_path.clone(),
+        );
         builder = builder
             .chunking_config(
                 Vc::<EcmascriptChunkType>::default().to_resolved().await?,
-                ChunkingConfig {
-                    min_chunk_size: chunking_min_chunk_size.unwrap_or(50_000),
-                    max_chunk_count_per_group: chunking_max_chunk_count_per_group.unwrap_or(40),
-                    max_merge_chunk_size: chunking_max_merge_chunk_size.unwrap_or(200_000),
-                    first_page_load_priority: chunking_first_page_load_priority,
-                    priority_boost_percent: chunking_priority_boost_percent,
-                    request_cost: chunking_request_cost,
-                    // Generate component chunks alongside the merged chunk so that the browser
-                    // runtime can fetch an already-cached one instead of the whole merged chunk.
-                    generate_component_chunks: *generate_component_chunks.await?,
-                    min_component_chunk_size: chunking_min_component_chunk_size.unwrap_or(20_000),
-                    ..Default::default()
-                },
+                ecmascript_chunking_config,
             )
             .chunking_config(
                 Vc::<CssChunkType>::default().to_resolved().await?,
@@ -663,8 +684,10 @@ pub async fn get_client_chunking_context(
             )
             .chunk_content_hashing(ContentHashing::Direct { length: 13 })
             .module_merging(*scope_hoisting.await?)
-            .minify_before_chunking(*minify_before_chunking.await?)
-            .shared_runtime(*shared_runtime.await?);
+            .shared_runtime(*shared_runtime.await?)
+            .bootstrap_metadata_attribute(
+                (*external_browser_runtime.await?).then(|| rcstr!("data-next-turbopack")),
+            );
     }
 
     Ok(Vc::upcast(builder.build()))
@@ -715,13 +738,7 @@ pub async fn get_service_worker_chunking_context(
     )
     .current_chunk_method(CurrentChunkMethod::StringLiteral)
     .asset_suffix(AssetSuffix::None.resolved_cell())
-    .minify_type(if *minify.await? {
-        MinifyType::Minify {
-            mangle: (!*no_mangling.await?).then_some(MangleType::OptimalSize),
-        }
-    } else {
-        MinifyType::NoMinify
-    })
+    .emit_options(minify_emit_options(minify, no_mangling, false).await?)
     .emitted_source_map_type(*emitted_source_map_type.await?)
     .source_map_generation_options(*source_map_generation_options.await?)
     .hash_salt(hash_salt)

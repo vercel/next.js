@@ -298,7 +298,7 @@ function createRenderSearchParams(
     )
   }
 
-  // No staged rendering = no cacheComponents, or cacheComponents prod without cachedNavigations
+  // No staged rendering = no cacheComponents, or cacheComponents prod in draft mode
 
   if (workStore.forceStatic) {
     // When using forceStatic we override all other logic and always just return an empty

@@ -1,7 +1,6 @@
 use std::{io::Write, iter::once};
 
 use anyhow::{Result, bail};
-use async_trait::async_trait;
 use indoc::writedoc;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, ValueToString, Vc};
@@ -35,7 +34,7 @@ use turbopack_ecmascript::{
     utils::StringifyJs,
 };
 
-use crate::next_client_reference::{CLIENT_MERGE_TAG, SSR_MERGE_TAG};
+use crate::next_client_reference::{CLIENT_MERGE_TAG, RSC_MERGE_TAG, SSR_MERGE_TAG};
 
 /// A [`EcmascriptClientReferenceModule`] is used in RSC to represent
 /// a client or SSR asset.
@@ -45,6 +44,11 @@ pub struct EcmascriptClientReferenceModule {
     server_asset_context: ResolvedVc<Box<dyn AssetContext>>,
     pub client_module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
     pub ssr_module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
+    /// When true, the module references itself with an isolated `RSC_MERGE_TAG` edge, which puts
+    /// the proxy module into a separate RSC chunk group. That chunk group can be loaded to
+    /// require the proxy without the chunks of the server components that import it (e.g. when
+    /// a Flight payload is decoded in another thread).
+    rsc_chunk_group: bool,
 }
 
 #[turbo_tasks::value_impl]
@@ -57,18 +61,21 @@ impl EcmascriptClientReferenceModule {
     /// * `server_asset_context` - The context of the server module.
     /// * `client_module` - The client module.
     /// * `ssr_module` - The SSR module.
+    /// * `rsc_chunk_group` - Whether to place the proxy module into a separate RSC chunk group.
     #[turbo_tasks::function]
     pub fn new(
         server_ident: ResolvedVc<AssetIdent>,
         server_asset_context: ResolvedVc<Box<dyn AssetContext>>,
         client_module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
         ssr_module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
+        rsc_chunk_group: bool,
     ) -> Vc<EcmascriptClientReferenceModule> {
         EcmascriptClientReferenceModule {
             server_ident,
             server_asset_context,
             client_module,
             ssr_module,
+            rsc_chunk_group,
         }
         .cell()
     }
@@ -208,14 +215,15 @@ impl Module for EcmascriptClientReferenceModule {
     }
 
     #[turbo_tasks::function]
-    async fn references(self: Vc<Self>) -> Result<Vc<ModuleReferences>> {
+    async fn references(self: ResolvedVc<Self>) -> Result<Vc<ModuleReferences>> {
         let EcmascriptClientReferenceModule {
             client_module,
             ssr_module,
+            rsc_chunk_group,
             ..
         } = &*self.await?;
 
-        let references: Vec<_> = self
+        let mut references: Vec<_> = self
             .proxy_module()
             .references()
             .await?
@@ -225,7 +233,7 @@ impl Module for EcmascriptClientReferenceModule {
                 EcmascriptClientReference::new(
                     *ResolvedVc::upcast(*client_module),
                     ChunkGroupType::Evaluated,
-                    Some(CLIENT_MERGE_TAG),
+                    Some(CLIENT_MERGE_TAG.clone()),
                     rcstr!("ecmascript client reference to client"),
                 )
                 .to_resolved()
@@ -235,13 +243,28 @@ impl Module for EcmascriptClientReferenceModule {
                 EcmascriptClientReference::new(
                     *ResolvedVc::upcast(*ssr_module),
                     ChunkGroupType::Entry,
-                    Some(SSR_MERGE_TAG),
+                    Some(SSR_MERGE_TAG.clone()),
                     rcstr!("ecmascript client reference to ssr"),
                 )
                 .to_resolved()
                 .await?,
             )))
             .collect();
+
+        if *rsc_chunk_group {
+            // A self-reference: the proxy module becomes the entry of an isolated chunk group
+            // (merged per parent chunk group), next to the client and SSR ones.
+            references.push(ResolvedVc::upcast(
+                EcmascriptClientReference::new(
+                    *ResolvedVc::upcast(self),
+                    ChunkGroupType::Entry,
+                    Some(RSC_MERGE_TAG.clone()),
+                    rcstr!("ecmascript client reference to rsc proxy"),
+                )
+                .to_resolved()
+                .await?,
+            ));
+        }
 
         Ok(Vc::cell(references))
     }
@@ -319,10 +342,12 @@ impl ChunkItem for EcmascriptClientReferenceProxyChunkItem {
         self.inner_module.ident()
     }
 
+    #[turbo_tasks::plain_function]
     fn chunking_context(&self) -> Vc<Box<dyn ChunkingContext>> {
         *self.chunking_context
     }
 
+    #[turbo_tasks::plain_function]
     fn ty(&self) -> Vc<Box<dyn ChunkType>> {
         Vc::upcast(Vc::<EcmascriptChunkType>::default())
     }
@@ -333,9 +358,9 @@ impl ChunkItem for EcmascriptClientReferenceProxyChunkItem {
     }
 }
 
-#[async_trait]
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkItem for EcmascriptClientReferenceProxyChunkItem {
+    #[turbo_tasks::plain_function]
     async fn content_with_async_module_info(
         &self,
         async_module_info: Option<Vc<AsyncModuleInfo>>,
@@ -399,6 +424,7 @@ impl ModuleReference for EcmascriptClientReference {
                 // React Flight resolves the target module with the original export name.
                 namespace_object_may_escape: true,
             },
+            required: false,
         }
     }
 }

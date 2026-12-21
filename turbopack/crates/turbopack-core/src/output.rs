@@ -2,7 +2,7 @@ use anyhow::Result;
 use either::Either;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    FxIndexSet, ResolvedVc, ValueToString, Vc,
+    FxIndexSet, OrderedAutoSet, ResolvedVc, ValueToString, Vc,
     graph::{AdjacencyMap, GraphTraversal},
 };
 use turbo_tasks_fs::FileSystemPath;
@@ -111,9 +111,7 @@ pub struct ExpandedOutputAssets(Vec<ResolvedVc<Box<dyn OutputAsset>>>);
 
 /// A set of [OutputAsset]s
 #[turbo_tasks::value(transparent)]
-pub struct OutputAssetsSet(
-    #[bincode(with = "turbo_bincode::indexset")] FxIndexSet<ResolvedVc<Box<dyn OutputAsset>>>,
-);
+pub struct OutputAssetsSet(OrderedAutoSet<ResolvedVc<Box<dyn OutputAsset>>>);
 
 #[turbo_tasks::value(shared)]
 #[derive(Clone)]
@@ -153,6 +151,16 @@ impl OutputAssetsWithReferenced {
 
 #[turbo_tasks::value_impl]
 impl OutputAssetsWithReferenced {
+    #[turbo_tasks::function]
+    pub fn empty() -> Vc<Self> {
+        OutputAssetsWithReferenced {
+            assets: OutputAssets::empty_resolved(),
+            referenced_assets: OutputAssets::empty_resolved(),
+            references: OutputAssetsReferences::empty_resolved(),
+        }
+        .cell()
+    }
+
     #[turbo_tasks::function]
     pub fn from_assets(assets: ResolvedVc<OutputAssets>) -> Vc<Self> {
         OutputAssetsWithReferenced {
@@ -239,7 +247,7 @@ impl OutputAssetsWithReferenced {
 }
 
 /// Computes the list of all chunk children of a given chunk.
-async fn get_referenced_assets(
+pub async fn get_referenced_assets(
     inner_output_assets: bool,
     input: ExpandOutputAssetsInput,
 ) -> Result<impl Iterator<Item = ExpandOutputAssetsInput>> {

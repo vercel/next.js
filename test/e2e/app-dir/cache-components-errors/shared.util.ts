@@ -17,7 +17,8 @@ export interface CacheComponentsErrorsContext {
 // Each entry owns its gated describe because pragmas are only transformed in
 // test files. Snapshots can be updated with the sibling update-snapshots.sh script.
 export function runCacheComponentsErrorsTests(
-  registerTests: (ctx: CacheComponentsErrorsContext) => void
+  registerTests: (ctx: CacheComponentsErrorsContext) => void,
+  prerenderVariant?: 'debug' | 'standard'
 ) {
   const { next, isTurbopack, isNextStart, isRspack } = nextTestSetup({
     files: __dirname + '/fixtures/default',
@@ -35,7 +36,10 @@ export function runCacheComponentsErrorsTests(
   if (isNextDev) {
     testCases.push({ isDebugPrerender: false, name: 'Dev' })
   } else {
-    const prerenderMode = process.env.NEXT_TEST_DEBUG_PRERENDER
+    const prerenderMode =
+      prerenderVariant === undefined
+        ? process.env.NEXT_TEST_DEBUG_PRERENDER
+        : String(prerenderVariant === 'debug')
     // The snapshots can't be created for both modes at the same time because of
     // an issue in the typescript plugin for prettier. Defining
     // NEXT_TEST_DEBUG_PRERENDER allows us to run them sequentially, when we

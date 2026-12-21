@@ -1,14 +1,18 @@
 //! Type definitions for the Next.js manifest formats.
 
+mod chunk_tables;
 pub mod client_reference_manifest;
 mod encode_uri_component;
+pub mod route_bundle_stats;
 
 use anyhow::{Context, Result};
 use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use turbo_rcstr::RcStr;
-use turbo_tasks::{FxIndexMap, ReadRef, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, Vc};
+use turbo_tasks::{
+    FxIndexMap, OrderedAutoMap, ReadRef, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, Vc,
+};
 use turbo_tasks_fs::{File, FileContent, FileSystemPath};
 use turbopack_core::{
     asset::{Asset, AssetContent},
@@ -16,7 +20,18 @@ use turbopack_core::{
     output::{OutputAsset, OutputAssets, OutputAssetsReference, OutputAssetsWithReferenced},
 };
 
-use crate::next_config::RouteHas;
+use crate::{mode::NextMode, next_config::RouteHas};
+
+/// Serializes a manifest that is written to the output directory. It's formatted in development,
+/// where it's easier to read when debugging, and compact for production builds to keep the build
+/// output small.
+pub fn manifest_to_string<T: Serialize + ?Sized>(manifest: &T, mode: NextMode) -> Result<String> {
+    Ok(if mode.is_development() {
+        serde_json::to_string_pretty(manifest)?
+    } else {
+        serde_json::to_string(manifest)?
+    })
+}
 
 #[derive(Serialize, Default, Debug)]
 pub struct PagesManifest {
@@ -35,20 +50,19 @@ pub struct BuildManifest {
     /// `experimental.externalBrowserRuntime` is enabled. `None` otherwise.
     pub external_browser_runtime_file: Option<ResolvedVc<Box<dyn OutputAsset>>>,
     pub root_main_files: Vec<ResolvedVc<Box<dyn OutputAsset>>>,
-    #[bincode(with = "turbo_bincode::indexmap")]
-    pub pages: FxIndexMap<RcStr, ResolvedVc<OutputAssets>>,
+    pub pages: OrderedAutoMap<RcStr, ResolvedVc<OutputAssets>>,
     /// Per-page extra files that supplement `root_main_files` for App Router
     /// pages. Serialized as `rootMainFilesTree[page] = [...root_main_files,
     /// ...per_page_files]` so that `required-scripts.tsx` can load the correct
     /// page-specific scripts without polluting the shared `rootMainFiles`.
-    #[bincode(with = "turbo_bincode::indexmap")]
-    pub root_main_files_per_page: FxIndexMap<RcStr, Vec<ResolvedVc<Box<dyn OutputAsset>>>>,
+    pub root_main_files_per_page: OrderedAutoMap<RcStr, Vec<ResolvedVc<Box<dyn OutputAsset>>>>,
     /// Per-page inline chunk group bootstrap params, as JSON. Empty when the
     /// bootstrap is emitted as a per-route chunk instead (e.g. dev).
-    #[bincode(with = "turbo_bincode::indexmap")]
-    pub pages_chunk_group_bootstrap_params: FxIndexMap<RcStr, RcJsonRawValue>,
+    pub pages_chunk_group_bootstrap_params: OrderedAutoMap<RcStr, RcJsonRawValue>,
     /// The `globalThis[...]` chunk-loading global the runtime drains.
     pub chunk_loading_global: RcStr,
+    /// Determines how the manifest is serialized (see [`manifest_to_string`]).
+    pub mode: NextMode,
 }
 
 #[turbo_tasks::value_impl]
@@ -237,7 +251,7 @@ impl Asset for BuildManifest {
         };
 
         Ok(AssetContent::file(
-            FileContent::Content(File::from(serde_json::to_string_pretty(&manifest)?)).cell(),
+            FileContent::Content(File::from(manifest_to_string(&manifest, self.mode)?)).cell(),
         ))
     }
 }
@@ -248,8 +262,9 @@ pub struct ClientBuildManifest {
     pub output_path: FileSystemPath,
     pub client_relative_path: FileSystemPath,
 
-    #[bincode(with = "turbo_bincode::indexmap")]
-    pub pages: FxIndexMap<RcStr, ResolvedVc<Box<dyn OutputAsset>>>,
+    pub pages: OrderedAutoMap<RcStr, ResolvedVc<Box<dyn OutputAsset>>>,
+    /// Determines how the manifest is serialized (see [`manifest_to_string`]).
+    pub mode: NextMode,
 }
 
 #[turbo_tasks::value_impl]
@@ -295,7 +310,7 @@ impl Asset for ClientBuildManifest {
             .collect();
 
         Ok(AssetContent::file(
-            FileContent::Content(File::from(serde_json::to_string_pretty(&manifest)?)).cell(),
+            FileContent::Content(File::from(manifest_to_string(&manifest, self.mode)?)).cell(),
         ))
     }
 }
@@ -460,6 +475,14 @@ pub struct ActionManifestEntry<'a> {
 
     pub filename: &'a str,
 
+    /// Durability metadata for `"use cache"` functions, keyed by a hash of the
+    /// metadata itself (code hash and runtime env vars). Workers reference an
+    /// item by that key, because most workers share the same value (but not all
+    /// of them, e.g. when the chunking context differs). Equal keys have equal
+    /// metadata, so merging manifests needs no deduplication.
+    #[serde(skip_serializing_if = "FxIndexMap::is_empty")]
+    pub durability: FxIndexMap<&'a str, ActionManifestEntryDurability<'a>>,
+
     /// Source location line number (1-indexed), if available
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,
@@ -475,8 +498,9 @@ pub struct ActionManifestWorkerEntry<'a> {
     pub module_id: ActionManifestModuleId<'a>,
     #[serde(rename = "async")]
     pub is_async: bool,
+    /// The key into the entry's `durability` map.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub durability: Option<ActionManifestWorkerEntryDurability<'a>>,
+    pub durability: Option<&'a str>,
     /// The sorted root param dependencies collected from the cache module's
     /// graph. An empty list means that collection found no root params. The
     /// build omits this field when it does not collect dependencies for the
@@ -487,7 +511,7 @@ pub struct ActionManifestWorkerEntry<'a> {
 
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct ActionManifestWorkerEntryDurability<'a> {
+pub struct ActionManifestEntryDurability<'a> {
     pub code_hash: &'a str,
     pub runtime_env_vars_read: &'a [RcStr],
     pub runtime_env_vars_existence: &'a [RcStr],

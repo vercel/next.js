@@ -1,5 +1,5 @@
 /* eslint-disable jest/no-standalone-expect */
-/* eslint-disable jest/no-identical-title */
+/* oxlint-disable jest-js/no-identical-title */
 import cheerio from 'cheerio'
 import {
   isNextDev,

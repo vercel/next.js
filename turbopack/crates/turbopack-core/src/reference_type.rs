@@ -2,8 +2,9 @@ use std::fmt::Display;
 
 use anyhow::Result;
 use bincode::{Decode, Encode};
+use turbo_frozenmap::FrozenMap;
 use turbo_rcstr::RcStr;
-use turbo_tasks::{FxIndexMap, ResolvedVc, Vc};
+use turbo_tasks::{ResolvedVc, Vc};
 
 use crate::{loader::ResolvedWebpackLoaderItem, module::Module, resolve::ModulePart};
 
@@ -11,16 +12,16 @@ use crate::{loader::ResolvedWebpackLoaderItem, module::Module, resolve::ModulePa
 /// per-module aliases of some requests to already created module assets.
 ///
 /// Name is usually in UPPER_CASE to make it clear that this is an inner asset.
+///
+/// Sorted by name, so the order a module folds them into its ident in only depends on the names.
 #[turbo_tasks::value(transparent)]
-pub struct InnerAssets(
-    #[bincode(with = "turbo_bincode::indexmap")] FxIndexMap<RcStr, ResolvedVc<Box<dyn Module>>>,
-);
+pub struct InnerAssets(FrozenMap<RcStr, ResolvedVc<Box<dyn Module>>>);
 
 #[turbo_tasks::value_impl]
 impl InnerAssets {
     #[turbo_tasks::function]
     pub fn empty() -> Vc<Self> {
-        Vc::cell(FxIndexMap::default())
+        Vc::cell(Default::default())
     }
 }
 
@@ -45,6 +46,19 @@ pub enum ImportWithType {
     Bytes,
 }
 
+/// The `turbopackLoader`, `turbopackAs` and `turbopackModuleType` attributes of an import.
+///
+/// The inline loader (if any) runs first, then the source is renamed according to `rename_as`,
+/// then `module_type` (if any) is applied directly, overriding the module rules that would
+/// otherwise match the source.
+#[turbo_tasks::task_input]
+#[derive(PartialEq, Eq, Debug, Clone, Hash, Encode, Decode)]
+pub struct TurbopackUseAttributes {
+    pub loader: Option<ResolvedWebpackLoaderItem>,
+    pub rename_as: Option<RcStr>,
+    pub module_type: Option<RcStr>,
+}
+
 #[turbo_tasks::task_input]
 #[derive(PartialEq, Eq, Debug, Default, Clone, Hash, Encode, Decode)]
 pub enum EcmaScriptModulesReferenceSubType {
@@ -54,12 +68,12 @@ pub enum EcmaScriptModulesReferenceSubType {
     /// transitive dependencies are compiled and executed in a loader context.
     ImportModule,
     ImportWithType(RcStr),
-    /// Import with `turbopackLoader` attribute specifying an inline loader.
-    ImportWithTurbopackUse {
-        loader: ResolvedWebpackLoaderItem,
-        rename_as: Option<RcStr>,
-        module_type: Option<RcStr>,
-    },
+    /// Import with `turbopackLoader`, `turbopackAs` and/or `turbopackModuleType` attributes, see
+    /// [`TurbopackUseAttributes`].
+    ///
+    /// Boxed because the attributes are large and this variant is rare: inline, they would make
+    /// every `ReferenceType` (an argument of the resolve and process tasks) 104 bytes.
+    ImportWithTurbopackUse(Box<TurbopackUseAttributes>),
     DynamicImport,
     LazyDynamicImport,
     Emit,
@@ -277,7 +291,7 @@ impl Display for ReferenceType {
             ReferenceType::CommonJs(_) => "commonjs",
             ReferenceType::EcmaScriptModules(sub) => match sub {
                 EcmaScriptModulesReferenceSubType::ImportPart(_) => "EcmaScript Modules (part)",
-                EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse { .. } => {
+                EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse(_) => {
                     "EcmaScript Modules (turbopackUse)"
                 }
                 _ => "EcmaScript Modules",
@@ -423,5 +437,11 @@ mod tests {
                 EcmaScriptModulesReferenceSubType::LazyDynamicImport
             ))
         );
+    }
+
+    #[test]
+    fn reference_type_stays_small() {
+        // An argument of the resolve and process tasks, which are among the most numerous tasks.
+        assert!(size_of::<ReferenceType>() <= 24);
     }
 }

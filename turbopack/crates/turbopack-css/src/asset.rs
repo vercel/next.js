@@ -3,13 +3,15 @@ use turbo_rcstr::rcstr;
 use turbo_tasks::{ResolvedVc, TryJoinIterExt, Vc, turbofmt};
 use turbo_tasks_fs::{FileContent, FileSystemPath};
 use turbopack_core::{
-    chunk::{ChunkItem, ChunkType, ChunkableModule, ChunkingContext, MinifyType},
+    chunk::{ChunkItem, ChunkType, ChunkableModule, ChunkingContext},
     context::AssetContext,
     environment::Environment,
     ident::AssetIdent,
     module::{Module, ModuleSideEffects, StyleModule, StyleType},
     module_graph::ModuleGraph,
-    output::{OutputAssetsReference, OutputAssetsWithReferenced},
+    output::{
+        OutputAssets, OutputAssetsReference, OutputAssetsReferences, OutputAssetsWithReferenced,
+    },
     reference::{ModuleReference, ModuleReferences},
     reference_type::ImportContext,
     resolve::origin::ResolveOrigin,
@@ -21,6 +23,7 @@ use crate::{
     CssModuleType, LightningCssFeatureFlags,
     chunk::{CssChunkItem, CssChunkItemContent, CssChunkPlaceable, CssChunkType, CssImport},
     code_gen::CodeGenerateable,
+    emit_options::CssEmitOptions,
     process::{
         CssWithPlaceholderResult, FinalCssResult, ParseCss, ParseCssResult, ProcessCss,
         finalize_css, parse_css, process_css_with_placeholder,
@@ -119,7 +122,7 @@ impl ProcessCss for CssModule {
     async fn finalize_css(
         self: Vc<Self>,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
-        minify_type: MinifyType,
+        minify: bool,
     ) -> Result<Vc<FinalCssResult>> {
         let process_result = self.get_css_with_placeholder();
 
@@ -135,7 +138,7 @@ impl ProcessCss for CssModule {
         Ok(finalize_css(
             process_result,
             chunking_context,
-            minify_type,
+            minify,
             origin_source_map,
             this.source_map_generation_options,
             this.environment.as_deref().copied(),
@@ -247,9 +250,18 @@ impl OutputAssetsReference for CssModuleChunkItem {
                 }
             }
         }
-        Ok(OutputAssetsWithReferenced::from_assets(Vc::cell(
-            references,
-        )))
+        let source_references = match ResolvedVc::try_sidecast::<Box<dyn OutputAssetsReference>>(
+            self.module.await?.source,
+        ) {
+            Some(reference) => ResolvedVc::cell(vec![reference]),
+            None => OutputAssetsReferences::empty_resolved(),
+        };
+        Ok(OutputAssetsWithReferenced {
+            assets: ResolvedVc::cell(references),
+            referenced_assets: OutputAssets::empty_resolved(),
+            references: source_references,
+        }
+        .cell())
     }
 }
 
@@ -260,10 +272,12 @@ impl ChunkItem for CssModuleChunkItem {
         self.module.ident()
     }
 
+    #[turbo_tasks::plain_function]
     fn chunking_context(&self) -> Vc<Box<dyn ChunkingContext>> {
         *self.chunking_context
     }
 
+    #[turbo_tasks::plain_function]
     fn ty(&self) -> Vc<Box<dyn ChunkType>> {
         Vc::upcast(Vc::<CssChunkType>::default())
     }
@@ -344,9 +358,10 @@ impl CssChunkItem for CssModuleChunkItem {
             }
         }
 
+        let css_emit = CssEmitOptions::get_or_default(*chunking_context).await?;
         let result = self
             .module
-            .finalize_css(*chunking_context, *chunking_context.minify_type().await?)
+            .finalize_css(*chunking_context, css_emit.minify)
             .await?;
 
         if let FinalCssResult::Ok {

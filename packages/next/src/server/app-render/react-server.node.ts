@@ -1,8 +1,9 @@
 // This file should be opted into the react-server layer
 
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 export {
   createTemporaryReferenceSet,
+  renderToPipeableStream,
   decodeReply,
   decodeReplyFromBusboy,
   decodeAction,

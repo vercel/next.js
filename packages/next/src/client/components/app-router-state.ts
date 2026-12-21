@@ -35,6 +35,7 @@ import {
   type NormalizedSearch,
 } from './segment-cache/cache-key'
 import type { CacheMap } from './segment-cache/cache-map'
+import type { NavigationLockPrefetch } from './segment-cache/navigation-testing-lock'
 import { schedulePrefetchTask } from './segment-cache/scheduler'
 import { PrefetchPriority, AppStage } from './segment-cache/types'
 import { getLinkForCurrentNavigation } from './links'
@@ -862,47 +863,46 @@ export function completeSoftNavigation(
   let forceScroll: boolean
   if (scrollBehavior === ScrollBehavior.NoScroll) {
     // The user explicitly opted out of scrolling (e.g. scroll={false}
-    // on a Link or router.push).
+    // on a Link or router.push), or this is a refresh.
     //
-    // If this navigation created new scroll targets (scrollRef !== null),
-    // neutralize them. If it didn't, any prior scroll targets carried
-    // forward on reused cache nodes remain active.
-    if (scrollRef !== null) {
-      scrollRef.current = false
+    // If this navigation created new scroll targets (scrollRef !== null)
+    // or changed the hash, neutralize them and invalidate any prior
+    // pending scroll/hash. Otherwise (e.g. a refresh), any prior scroll
+    // targets carried forward on reused cache nodes remain active.
+    if (scrollRef !== null || onlyHashChange) {
+      invalidateScrollRef(scrollRef)
+      invalidateScrollRef(oldState.scrollRef.scrollRef)
+      activeScrollRef = null
+    } else {
+      activeScrollRef = oldState.scrollRef.scrollRef
     }
-    activeScrollRef = oldState.scrollRef.scrollRef
     forceScroll = false
   } else if (onlyHashChange) {
     // Hash-only navigations should scroll regardless of per-node state.
     // Create a fresh ref so the first segment to scroll consumes it.
     //
     // Invalidate any scroll ref from a prior navigation that hasn't
-    // been consumed yet.
-    const oldScrollRef = oldState.scrollRef.scrollRef
-    if (oldScrollRef !== null) {
-      oldScrollRef.current = false
+    // been consumed yet, as well as any per-node refs accumulated during
+    // this navigation's tree construction.
+    invalidateScrollRef(oldState.scrollRef.scrollRef)
+    invalidateScrollRef(scrollRef)
+    activeScrollRef = {
+      current: true,
+      hashFragment: decodeHashFragment(url.hash),
     }
-    // Also invalidate any per-node refs that were accumulated during
-    // this navigation's tree construction — the hash-only ref
-    // supersedes them.
-    if (scrollRef !== null) {
-      scrollRef.current = false
-    }
-    activeScrollRef = { current: true }
     forceScroll = true
   } else {
-    // Default case. Use the accumulated scrollRef (may be null if no
-    // new segments were created). The handler checks per-node refs, so
-    // unchanged parallel route slots won't scroll.
-    activeScrollRef = scrollRef
-
-    // If this navigation created new scroll targets, invalidate any
-    // pending scroll from a previous navigation.
+    // Default case. If this navigation created new scroll targets,
+    // use the accumulated scrollRef and invalidate any pending scroll
+    // (and pending hash) from a previous navigation. Otherwise (e.g. a
+    // revalidating server action on the same route), leave any prior
+    // pending scroll and hash intact.
     if (scrollRef !== null) {
-      const oldScrollRef = oldState.scrollRef.scrollRef
-      if (oldScrollRef !== null) {
-        oldScrollRef.current = false
-      }
+      invalidateScrollRef(oldState.scrollRef.scrollRef)
+      scrollRef.hashFragment = decodeHashFragment(url.hash)
+      activeScrollRef = scrollRef
+    } else {
+      activeScrollRef = oldState.scrollRef.scrollRef
     }
     forceScroll = false
   }
@@ -919,16 +919,6 @@ export function completeSoftNavigation(
       scrollRef: activeScrollRef,
       forceScroll,
       onlyHashChange,
-      hashFragment:
-        // Remove leading # and decode hash to make non-latin hashes work.
-        //
-        // Empty hash should trigger default behavior of scrolling layout into
-        // view. #top is handled in layout-router.
-        //
-        // Refer to `ScrollHandler` for details on how this is used.
-        scrollBehavior !== ScrollBehavior.NoScroll && url.hash !== ''
-          ? decodeURIComponent(url.hash.slice(1))
-          : oldState.scrollRef.hashFragment,
     },
     root: createRootRouteTree(navigation.tree.node, navigation.head.node),
     tree,
@@ -937,6 +927,30 @@ export function completeSoftNavigation(
     debugInfo: collectedDebugInfo,
   }
   return newState
+}
+
+function invalidateScrollRef(scrollRef: ScrollRef | null): void {
+  if (scrollRef !== null) {
+    scrollRef.current = false
+    scrollRef.hashFragment = null
+  }
+}
+
+/**
+ * Remove leading `#` and decode hash to make non-latin hashes work.
+ *
+ * Empty hash triggers the default behavior of scrolling the layout into view.
+ * `#top` is handled in layout-router. Falls back to the raw hash if percent-
+ * decoding fails (e.g. `#100%`).
+ */
+function decodeHashFragment(hash: string): string | null {
+  if (hash === '') return null
+  const raw = hash.slice(1)
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
 }
 
 export function completeTraverseNavigation(
@@ -1001,9 +1015,16 @@ async function ensurePrefetchThenNavigate(
   // resolves when the task completes — after every segment response the task
   // cares about has settled — so the navigation below reads present data
   // rather than a still-in-flight entry.
-  const { beginNavigationLockPrefetch } =
-    require('./segment-cache/navigation-testing-lock') as typeof import('./segment-cache/navigation-testing-lock')
-  const navigationLockPrefetch = beginNavigationLockPrefetch()
+  //
+  // The testing API check lets the bundler drop the `require` where the
+  // flag is false at build time. Without the testing API, nothing calls
+  // this function.
+  let navigationLockPrefetch: NavigationLockPrefetch | null = null
+  if (process.env.__NEXT_EXPOSE_TESTING_API) {
+    const { beginNavigationLockPrefetch } =
+      require('./segment-cache/navigation-testing-lock') as typeof import('./segment-cache/navigation-testing-lock')
+    navigationLockPrefetch = beginNavigationLockPrefetch()
+  }
   const prefetchTask = schedulePrefetchTask(
     cacheKey,
     currentRoot,
@@ -1040,10 +1061,12 @@ async function ensurePrefetchThenNavigate(
   // Only transition to captured-SPA once the navigation is known to be an SPA.
   // If the result is an MPA navigation, leave the cookie pending and let the new
   // document load transition it to captured-MPA.
-  if (!result.pushRef.mpaNavigation) {
-    const { updateCapturedSPAToTree } =
-      require('./segment-cache/navigation-testing-lock') as typeof import('./segment-cache/navigation-testing-lock')
-    updateCapturedSPAToTree(currentFlightRouterState, result.tree)
+  if (process.env.__NEXT_EXPOSE_TESTING_API) {
+    if (!result.pushRef.mpaNavigation) {
+      const { updateCapturedSPAToTree } =
+        require('./segment-cache/navigation-testing-lock') as typeof import('./segment-cache/navigation-testing-lock')
+      updateCapturedSPAToTree(currentFlightRouterState, result.tree)
+    }
   }
 
   return result

@@ -5,6 +5,7 @@ use std::{
     ptr::{DynMetadata, Pointee},
 };
 
+use anyhow::{Result, bail};
 pub use async_trait::async_trait;
 pub use bincode;
 use rustc_hash::FxHashMap;
@@ -16,8 +17,8 @@ pub use tracing;
 #[cfg(debug_assertions)]
 use crate::debug::ValueDebugFormatString;
 use crate::{
-    InputResolution, NonLocalValue, RawVc, TaskInput, TaskPersistence, TraitType, ValueType,
-    ValueTypeId,
+    InputResolution, NonLocalValue, RawVc, TaskInput, TaskPersistence, TraitMethod, TraitType,
+    ValueType, ValueTypeId, registry,
 };
 pub use crate::{
     dyn_task_inputs::DynTaskInputs,
@@ -25,8 +26,8 @@ pub use crate::{
     global_name_for_trait_method_impl, global_name_for_type,
     manager::{find_cell_by_id, find_cell_by_type, spawn_detached_for_testing},
     native_function::{
-        ArgMeta, NativeFunction, VTABLE_DEFAULT, downcast_args_owned, downcast_args_ref,
-        downcast_stack_args_owned,
+        ArgMeta, FilteredArgsCallback, NativeFunction, ResolvedArgsCallback, VTABLE_DEFAULT,
+        downcast_args_owned, downcast_args_ref, downcast_stack_args_owned,
     },
     register_function, register_trait, register_value,
     registry::RegistryDef,
@@ -69,6 +70,75 @@ pub fn get_persistence_from_inputs_and_this(
     } else {
         TaskPersistence::Persistent
     }
+}
+
+/// Calls a `#[turbo_tasks::plain_function]` trait method on `this`: looks up the implementation
+/// for the value type `this` resolves to, then runs it like [`call_plain_function`]. The receiver
+/// is always passed on, since it has to be resolved for the lookup anyway.
+pub async fn trait_call_plain_function<I>(
+    trait_method: &'static TraitMethod,
+    this: RawVc,
+    inputs: I,
+) -> Result<RawVc>
+where
+    I: TaskInput + DynTaskInputs,
+{
+    let this = this.resolve().await?;
+    let Some((_, cell_id)) = this.as_task_cell() else {
+        bail!("Trait method receiver must be a cell");
+    };
+    let value_type = registry::get_value_type(cell_id.type_id());
+    let Some(native_fn) = value_type.get_trait_method(trait_method) else {
+        bail!(
+            "{value_type} doesn't implement the trait for {trait_method:?}, the compiler should \
+             have flagged this",
+        );
+    };
+    if let Some(filter_resolve_and_execute) = native_fn.arg_meta.filter_resolve_and_execute {
+        // The implementation doesn't use all of the trait's arguments.
+        return filter_resolve_and_execute(native_fn, Some(this), &inputs).await;
+    }
+    execute_plain_function(native_fn, Some(this), inputs).await
+}
+
+/// Runs the body of a `#[turbo_tasks::plain_function]` function inside the current task,
+/// instead of in a task of its own. Its reads become dependencies of the current task, and the
+/// cells it creates belong to it. Arguments are resolved first, as for a task call, so the body
+/// can rely on `ResolvedVc` arguments being resolved.
+///
+/// `this` is `None` when the method body doesn't use `self`, matching how its [`NativeFunction`]
+/// was built. That also skips resolving a receiver nothing reads.
+pub async fn call_plain_function<I>(
+    native_fn: &'static NativeFunction,
+    this: Option<RawVc>,
+    inputs: I,
+) -> Result<RawVc>
+where
+    I: TaskInput + DynTaskInputs,
+{
+    let this = match this {
+        Some(this) => Some(this.resolve().await?),
+        None => None,
+    };
+    execute_plain_function(native_fn, this, inputs).await
+}
+
+/// The shared tail of [`call_plain_function`] and [`trait_call_plain_function`], which have already
+/// resolved `this`.
+async fn execute_plain_function<I>(
+    native_fn: &'static NativeFunction,
+    resolved_this: Option<RawVc>,
+    inputs: I,
+) -> Result<RawVc>
+where
+    I: TaskInput + DynTaskInputs,
+{
+    let inputs = if inputs.is_resolved() {
+        inputs
+    } else {
+        inputs.resolve_input().await?
+    };
+    native_fn.execute(resolved_this, &inputs).await
 }
 
 pub fn assert_argument_is_non_local_value<Argument: NonLocalValue>() {}
