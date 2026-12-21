@@ -1,7 +1,7 @@
 import crypto from 'crypto'
 import cheerio from 'cheerio'
 import { nextTestSetup } from 'e2e-utils'
-import { gate, retry } from 'next-test-utils'
+import { retry } from 'next-test-utils'
 
 // The prerender cache-key contract these tests encode is implemented
 // by Next.js itself (self-hosted serving and the built-in Vercel adapter).
@@ -56,8 +56,9 @@ type NextInstance = ReturnType<typeof nextTestSetup>['next']
 // a repeated UUID must come from saved prerender data. This verifies sharing
 // in both self-hosted and deployed runs without mistaking the foreground
 // dynamic response's cache status for the background prerender's status.
-// Deployment headers must be MISS for onMiss empty-shell responses and HIT
-// otherwise, even when both responses reuse the same prerender data.
+// On Vercel deployments, PPR_BLOCKING_CACHE_MISS changes empty-shell cache
+// hits from HIT to MISS. This flag is independent of onMiss, so the saved
+// marker verifies resume-data reuse regardless of the reported cache status.
 //
 // These tests encode the DESIRED behavior for all modes and infra. They
 // were written against two bugs that land fixed alongside them: the
@@ -400,8 +401,9 @@ function readBadges(body: string): Record<string, string> {
 // Which one a request gets derives from whether the matched entry has a
 // servable fallback (see matchedEntryHasFallback) and whether the request's
 // cache key — the URL minus the params excluded from the key — has been
-// seen before. Under onMiss, an empty-shell response can remain a MISS even
-// while requests reuse cached resume data. Its UUID proves that reuse.
+// seen before. On Vercel deployments, PPR_BLOCKING_CACHE_MISS can report MISS
+// even when an empty-shell response reuses cached resume data. Its UUID proves
+// that reuse.
 //
 // Whether the entry a URL at a given prerender depth matches has a servable
 // fallback file. Two things remove the fallback: an empty-shell tree whose
@@ -589,11 +591,11 @@ describe('cache-components-prerender-matrix', () => {
     const basePathname = urlFor(route, base)
 
     await primeToSteadyState(basePathname, base.id, region)
-    const expectedCacheStatus =
-      region === 'nothing' &&
-      (await gate((c) => c.vercel && c.adapter && c.onMiss))
-        ? 'MISS'
-        : 'HIT'
+    // On Vercel deployments, PPR_BLOCKING_CACHE_MISS changes empty-shell hits
+    // from HIT to MISS. Its rollout is independent of onMiss, so accept either
+    // status and verify the saved resume data using the prerender marker.
+    const expectedCacheStatuses =
+      region === 'nothing' ? ['HIT', 'MISS'] : ['HIT']
 
     await retry(async () => {
       // Captured back-to-back within the attempt so entry revalidation
@@ -601,8 +603,8 @@ describe('cache-components-prerender-matrix', () => {
       // stable cached HTML or resume data, not merely fresh dynamic badges.
       const primed = await fetchDocument(basePathname)
       if (isNextDeploy) {
-        expect(primed.response.headers.get('x-vercel-cache')).toBe(
-          expectedCacheStatus
+        expect(expectedCacheStatuses).toContain(
+          primed.response.headers.get('x-vercel-cache')
         )
       }
 
@@ -611,13 +613,13 @@ describe('cache-components-prerender-matrix', () => {
       // would otherwise prime the very entry it is probing. The mutated
       // param is excluded from the cache key, so the mutated URL must reuse
       // the primed prerender immediately. Its first response must carry the
-      // same marker, even when onMiss serves dynamic HTML with a MISS header.
+      // same marker, even when the proxy reports an empty-shell hit as MISS.
       const mutated = { ...base, [mutate]: uniqueValue(mutate) }
       const mutatedPathname = urlFor(route, mutated)
       const first = await fetchDocument(mutatedPathname)
       if (isNextDeploy) {
-        expect(first.response.headers.get('x-vercel-cache')).toBe(
-          expectedCacheStatus
+        expect(expectedCacheStatuses).toContain(
+          first.response.headers.get('x-vercel-cache')
         )
       }
 

@@ -1,4 +1,5 @@
 import cheerio from 'cheerio'
+import { randomUUID } from 'crypto'
 import path from 'path'
 import { nextTestSetup } from 'e2e-utils'
 import { gate, retry } from 'next-test-utils'
@@ -457,11 +458,12 @@ describe('cached navigations', () => {
   })
 
   it('caches a fully static on-demand param for repeated navigations', async () => {
-    const route = '/fully-static-params/t4'
+    const top = randomUUID()
+    const route = `/fully-static-params/${top}`
     const onMiss = await gate((c) => c.vercel && c.adapter && c.onMiss)
     const startDate = Date.now()
     let page: Playwright.Page
-    const browser = await next.browser('/fallback-params-hub/t4/start', {
+    const browser = await next.browser(`/fallback-params-hub/${top}/start`, {
       async beforePageLoad(p: Playwright.Page) {
         page = p
         await page.clock.install()
@@ -479,10 +481,22 @@ describe('cached navigations', () => {
       },
       { includes: 'Top:' }
     )
-    expect(await browser.elementById('top').text()).toBe('Top: t4')
+    expect(await browser.elementById('top').text()).toBe(`Top: ${top}`)
+
+    if (onMiss) {
+      // The cold navigation starts a background prerender. A revisit can
+      // still render dynamically until that prerender is cached. Wait for
+      // it on the server before testing that a revisit fills the client cache.
+      await retry(async () => {
+        const response = await next.fetch(route)
+        await response.text()
+        expect(response.status).toBe(200)
+        expect(response.headers.get('x-vercel-cache')).toBe('HIT')
+      })
+    }
 
     for (const [index, step] of ['a', 'b'].entries()) {
-      const hub = `/fallback-params-hub/t4/${step}`
+      const hub = `/fallback-params-hub/${top}/${step}`
       await act(
         async () => {
           await browser
@@ -507,7 +521,7 @@ describe('cached navigations', () => {
         // Blocking miss handling marks the first response static. Dynamic
         // miss handling fills the client cache on the first revisit instead.
         await act(navigate, 'no-requests')
-        expect(await browser.elementById('top').text()).toBe('Top: t4')
+        expect(await browser.elementById('top').text()).toBe(`Top: ${top}`)
         continue
       }
 
@@ -517,10 +531,10 @@ describe('cached navigations', () => {
         // The first revisit fetches the completed prerender. The page remains
         // pending until that response reaches the client.
         expect(await browser.elementByCss('main').text()).not.toContain(
-          'Top: t4'
+          `Top: ${top}`
         )
       })
-      expect(await browser.elementById('top').text()).toBe('Top: t4')
+      expect(await browser.elementById('top').text()).toBe(`Top: ${top}`)
     }
   })
 
