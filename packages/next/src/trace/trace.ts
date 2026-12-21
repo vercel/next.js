@@ -1,14 +1,14 @@
-import {
-  Span,
-  type FileTrace,
-  type FileTraceStart,
-} from '../shared/lib/trace-span'
+import { Span, type SpanHooks, type SpanTiming } from '../shared/lib/trace-span'
 import { reporter } from './report'
 import type { SpanId, TraceEvent, TraceState } from './types'
 
 // File spans must be created through trace() to attach the file sink.
 export type { Span }
 
+const NANOSECONDS_PER_MICROSECOND = BigInt(1_000)
+const traceSpanThresholdMs = parseInt(
+  process.env.NEXT_TRACE_SPAN_THRESHOLD_MS ?? '-1'
+)
 const NUM_OF_MILLISEC_IN_NANOSEC = BigInt('1000000')
 
 let count = 0
@@ -16,14 +16,42 @@ let defaultParentSpanId: SpanId | undefined
 let shouldSaveTraceEvents: boolean | undefined
 let savedTraceEvents: TraceEvent[] = []
 
-const fileTrace: FileTrace = {
+const fileTraceHooks: SpanHooks = {
   nextId: () => ++count,
   monotonicNow: () => process.hrtime.bigint(),
   wallNow: () => Date.now(),
-  thresholdMs: parseInt(process.env.NEXT_TRACE_SPAN_THRESHOLD_MS ?? '-1'),
-  report(event) {
-    reporter.report(event)
-    if (shouldSaveTraceEvents) savedTraceEvents.push(event)
+  onEnd({
+    name,
+    id,
+    parentId,
+    startTime,
+    endTime,
+    wallStartTimeMs,
+    attributes,
+    failed,
+  }) {
+    // Saved events share the span's live tags, even after stop().
+    if (failed) attributes.failed = true
+
+    // File timestamps and durations are monotonic microseconds. The separate
+    // wall-clock timestamp lets readers reconstruct actual time.
+    const duration = (endTime - startTime) / NANOSECONDS_PER_MICROSECOND
+    if (duration > Number.MAX_SAFE_INTEGER) {
+      throw new Error(`Duration is too long to express as float64: ${duration}`)
+    }
+    if (duration > traceSpanThresholdMs * 1_000) {
+      const event: TraceEvent = {
+        name,
+        id,
+        parentId,
+        timestamp: Number(startTime / NANOSECONDS_PER_MICROSECOND),
+        duration: Number(duration),
+        startTime: wallStartTimeMs,
+        tags: attributes,
+      }
+      reporter.report(event)
+      if (shouldSaveTraceEvents) savedTraceEvents.push(event)
+    }
   },
 }
 
@@ -36,13 +64,13 @@ export const trace = (
   name: string,
   parentId?: SpanId,
   attrs?: Record<string, unknown>,
-  timing?: FileTraceStart
+  timing?: SpanTiming
 ) =>
   new Span({
     name,
     parentId: parentId ?? defaultParentSpanId,
     attrs,
-    fileTrace,
+    hooks: fileTraceHooks,
     ...timing,
   })
 

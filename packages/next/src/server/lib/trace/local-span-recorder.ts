@@ -27,7 +27,7 @@ import { normalizeSpanStoreAttributes } from './span-attributes'
 import { api } from './otel-api'
 import {
   runSpanAsync,
-  Span as FileTraceSpan,
+  Span as RecordingSpan,
 } from '../../../shared/lib/trace-span'
 import { getOrCreateGlobalAsyncLocalStorage } from '../../app-render/async-local-storage'
 import { getTimestamp, hrTimeToMilliseconds } from './utils'
@@ -287,7 +287,7 @@ class LocalRecordingSpan implements Span {
   private deliver: ReturnType<typeof captureRequestSpanRecorder> | undefined
   private readonly startTime: number
   private status: SpanStatus | undefined
-  private recording: FileTraceSpan<AttributeValue | undefined> | undefined
+  private recording: RecordingSpan<AttributeValue | undefined> | undefined
   private recordedError: SpanStoreRecord['error']
 
   constructor({
@@ -317,7 +317,7 @@ class LocalRecordingSpan implements Span {
       spanId: delegateContext?.spanId ?? spanId ?? ++lastLocalSpanId,
     }
     this.name = name
-    this.recording = new FileTraceSpan({ name, attrs: attributes })
+    this.recording = new RecordingSpan({ name, attrs: attributes })
     this.events = []
     this.delegateSpan = delegateSpan
     this.openTelemetrySpan = delegateSpan ?? publicParentSpan

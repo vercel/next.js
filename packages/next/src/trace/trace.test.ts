@@ -6,6 +6,7 @@ import {
   PHASE_DEVELOPMENT_SERVER,
   PHASE_PRODUCTION_BUILD,
 } from '../shared/lib/constants'
+import { Span as RecordingSpan } from '../shared/lib/trace-span'
 import { createJsonReporter } from './report/to-json'
 import type { Reporter } from './report/types'
 import type { TraceEvent } from './types'
@@ -91,6 +92,105 @@ describe('Trace', () => {
   })
 
   describe('Tracer', () => {
+    it('delivers raw completion data once to a non-file consumer', () => {
+      let id = 0
+      const onEnd = jest.fn()
+      const span = new RecordingSpan({
+        name: 'parent',
+        hooks: {
+          nextId: () => ++id,
+          monotonicNow: jest
+            .fn(() => BigInt(97))
+            .mockReturnValueOnce(BigInt(7)),
+          wallNow: () => 1_800_000_000_001,
+          onEnd,
+        },
+        startTime: BigInt(3),
+        wallStartTimeMs: 1_800_000_000_000,
+      })
+      const child = span.traceChild('child', { initial: true })
+      const error = new Error('child failed')
+
+      expect(() =>
+        child.traceFn(() => {
+          throw error
+        })
+      ).toThrow(error)
+      child.stop()
+      span.stop(BigInt(189))
+      span.stop()
+
+      expect(onEnd).toHaveBeenCalledTimes(2)
+      expect(onEnd).toHaveBeenNthCalledWith(1, {
+        name: 'child',
+        id: 2,
+        parentId: 1,
+        startTime: BigInt(7),
+        endTime: BigInt(97),
+        wallStartTimeMs: 1_800_000_000_001,
+        attributes: { initial: true },
+        failed: true,
+      })
+      expect(onEnd).toHaveBeenNthCalledWith(2, {
+        name: 'parent',
+        id: 1,
+        parentId: undefined,
+        startTime: BigInt(3),
+        endTime: BigInt(189),
+        wallStartTimeMs: 1_800_000_000_000,
+        attributes: {},
+        failed: false,
+      })
+      child.setAttribute('late', true)
+      expect(onEnd.mock.calls[0][0].attributes).toBe(child.getAttributes())
+      expect(onEnd.mock.calls[0][0].attributes).toEqual({
+        initial: true,
+        late: true,
+      })
+      expect(getTraceEvents()).toEqual([])
+    })
+
+    it('compares the truncated duration to the file threshold strictly', async () => {
+      const key = 'NEXT_TRACE_SPAN_THRESHOLD_MS'
+      const previous = process.env[key]
+      try {
+        process.env[key] = '1'
+        await jest.isolateModulesAsync(async () => {
+          const isolated = await import('./trace')
+          isolated.initializeTraceState({
+            lastId: 0,
+            shouldSaveTraceEvents: true,
+          })
+          const timing = { startTime: BigInt(0), wallStartTimeMs: 0 }
+          isolated
+            .trace('at threshold', undefined, undefined, timing)
+            .stop(BigInt(1_000_999))
+          isolated
+            .trace('over threshold', undefined, undefined, timing)
+            .stop(BigInt(1_001_000))
+          expect(isolated.getTraceEvents()).toMatchObject([
+            { name: 'over threshold', id: 2, duration: 1_001 },
+          ])
+        })
+      } finally {
+        if (previous === undefined) delete process.env[key]
+        else process.env[key] = previous
+      }
+    })
+
+    it('rejects durations too large for the file format without reporting', () => {
+      const span = trace('too long', undefined, undefined, {
+        startTime: BigInt(0),
+        wallStartTimeMs: 0,
+      })
+      const duration = BigInt(Number.MAX_SAFE_INTEGER) + BigInt(1)
+      expect(() => span.stop(duration * BigInt(1_000))).toThrow(
+        `Duration is too long to express as float64: ${duration}`
+      )
+      span.stop()
+      expect(getTraceEvents()).toEqual([])
+    })
+
     it('keeps explicit monotonic timing separate from the wall clock', () => {
       const span = trace('monotonic', undefined, undefined, {
         startTime: BigInt(123_456_789),

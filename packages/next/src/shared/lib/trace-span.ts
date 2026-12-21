@@ -1,31 +1,39 @@
-import type { SpanId, TraceEvent } from '../../trace/types'
-
-const NANOSECONDS_PER_MICROSECOND = BigInt(1_000)
 const NANOSECONDS_PER_MILLISECOND = BigInt(1_000_000)
-
-export type FileTrace = {
-  nextId(): SpanId
-  monotonicNow(): bigint
-  wallNow(): number
-  thresholdMs: number
-  report(event: TraceEvent): void
-}
 
 type Attributes<Attribute = unknown> = Record<string, Attribute>
 
-export type FileTraceStart = {
+type CompletedSpan = {
+  name: string
+  id: number
+  parentId?: number
+  startTime: bigint
+  endTime: bigint
+  wallStartTimeMs: number
+  // The live attributes, not a snapshot. A consumer can copy them if needed.
+  attributes: Attributes
+  failed: boolean
+}
+
+export type SpanHooks = {
+  nextId(): number
+  monotonicNow(): bigint
+  wallNow(): number
+  onEnd(span: CompletedSpan): void
+}
+
+export type SpanTiming = {
   // Monotonic nanoseconds, paired with an independent wall-clock timestamp.
   startTime?: bigint
   wallStartTimeMs?: number
 }
 
-/** The file-trace span, also used without a file sink by Request Insights. */
+/** Tracks a span's lifecycle and optionally delivers its completed timing. */
 export class Span<Attribute = unknown> {
   readonly name: string
-  private readonly file?: {
-    trace: FileTrace
-    id: SpanId
-    parentId?: SpanId
+  private readonly timing?: {
+    hooks: SpanHooks
+    id: number
+    parentId?: number
     startTime: bigint
     wallStartTimeMs: number
   }
@@ -36,25 +44,25 @@ export class Span<Attribute = unknown> {
   constructor({
     name,
     attrs,
-    fileTrace,
+    hooks,
     parentId,
     startTime,
     wallStartTimeMs,
   }: {
     name: string
     attrs?: Attributes<Attribute>
-    fileTrace?: FileTrace
-    parentId?: SpanId
-  } & FileTraceStart) {
+    hooks?: SpanHooks
+    parentId?: number
+  } & SpanTiming) {
     this.name = name
     this.attributes = { ...attrs }
-    if (fileTrace) {
-      this.file = {
-        trace: fileTrace,
-        id: fileTrace.nextId(),
+    if (hooks) {
+      this.timing = {
+        hooks,
+        id: hooks.nextId(),
         parentId,
-        startTime: startTime ?? fileTrace.monotonicNow(),
-        wallStartTimeMs: wallStartTimeMs ?? fileTrace.wallNow(),
+        startTime: startTime ?? hooks.monotonicNow(),
+        wallStartTimeMs: wallStartTimeMs ?? hooks.wallNow(),
       }
     }
   }
@@ -66,37 +74,24 @@ export class Span<Attribute = unknown> {
   stop(stopTime?: bigint): void {
     if (this.stopped) return
     this.stopped = true
-    if (!this.file) return
+    if (!this.timing) return
 
-    const { trace, id, parentId, startTime, wallStartTimeMs } = this.file
-    // Saved trace events keep a live reference to the tags after stop().
-    const tags: Attributes = this.attributes
-    if (this.failed) tags.failed = true
-
-    // The on-disk timestamp and duration are monotonic microseconds. The
-    // independent wall-clock timestamp lets readers reconstruct actual time.
-    const end = stopTime ?? trace.monotonicNow()
-    const duration = (end - startTime) / NANOSECONDS_PER_MICROSECOND
-    if (duration > Number.MAX_SAFE_INTEGER) {
-      throw new Error(`Duration is too long to express as float64: ${duration}`)
-    }
-
-    if (duration > trace.thresholdMs * 1000) {
-      trace.report({
-        name: this.name,
-        id,
-        parentId,
-        timestamp: Number(startTime / NANOSECONDS_PER_MICROSECOND),
-        duration: Number(duration),
-        startTime: wallStartTimeMs,
-        tags,
-      })
-    }
+    const { hooks, id, parentId, startTime, wallStartTimeMs } = this.timing
+    hooks.onEnd({
+      name: this.name,
+      id,
+      parentId,
+      startTime,
+      endTime: stopTime ?? hooks.monotonicNow(),
+      wallStartTimeMs,
+      attributes: this.attributes,
+      failed: this.failed,
+    })
   }
 
   traceChild(name: string, attrs?: Attributes): Span {
-    const { trace: fileTrace, id: parentId } = this.getFile()
-    return new Span({ name, parentId, attrs, fileTrace })
+    const { hooks, id: parentId } = this.getTiming()
+    return new Span({ name, parentId, attrs, hooks })
   }
 
   // The caller supplies epoch nanoseconds; translate to monotonic time once
@@ -107,15 +102,15 @@ export class Span<Attribute = unknown> {
     stopTime?: bigint,
     attrs?: Attributes
   ): void {
-    const { trace: fileTrace, id: parentId } = this.getFile()
+    const { hooks, id: parentId } = this.getTiming()
     const correction =
-      fileTrace.monotonicNow() -
-      BigInt(fileTrace.wallNow()) * NANOSECONDS_PER_MILLISECOND
+      hooks.monotonicNow() -
+      BigInt(hooks.wallNow()) * NANOSECONDS_PER_MILLISECOND
     const span = new Span({
       name,
       parentId,
       attrs,
-      fileTrace,
+      hooks,
       startTime: startTime === undefined ? undefined : startTime + correction,
       wallStartTimeMs:
         startTime === undefined
@@ -125,15 +120,15 @@ export class Span<Attribute = unknown> {
     span.stop(stopTime === undefined ? undefined : stopTime + correction)
   }
 
-  private getFile() {
-    if (!this.file) {
-      throw new Error('This span does not report file trace events')
+  private getTiming() {
+    if (!this.timing) {
+      throw new Error('This span has no tracing hooks')
     }
-    return this.file
+    return this.timing
   }
 
-  getId(): SpanId {
-    return this.getFile().id
+  getId(): number {
+    return this.getTiming().id
   }
 
   getAttributes(): Readonly<Attributes<Attribute>> {
