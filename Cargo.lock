@@ -9353,6 +9353,7 @@ dependencies = [
  "bincode",
  "bitfield",
  "codspeed-criterion-compat",
+ "crc32fast",
  "crossbeam-utils",
  "dashmap 7.0.0-rc2",
  "either",
@@ -9364,7 +9365,9 @@ dependencies = [
  "jiff",
  "lz4_flex",
  "parking_lot",
+ "quick_cache",
  "rand 0.10.1",
+ "rayon",
  "regex",
  "ringmap",
  "rstest",
@@ -9385,6 +9388,7 @@ dependencies = [
  "turbo-tasks-hash",
  "turbo-tasks-malloc",
  "turbo-tasks-testing",
+ "zstd",
 ]
 
 [[package]]

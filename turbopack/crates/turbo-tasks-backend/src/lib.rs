@@ -9,7 +9,10 @@
 //! Create a backend with [`TurboTasksBackend::new`], passing [`BackendOptions`] and a
 //! [`TurboBackingStorage`]:
 //!
-//! - [`turbo_backing_storage`]: On-disk storage using `turbo-persistence`.
+//! - [`turbo_backing_storage`]: On-disk storage using `turbo-persistence` (or
+//!   [`segmented_backing_storage`] when `TURBO_PERSISTENCE_SEGMENTED=1`).
+//! - [`segmented_backing_storage`]: On-disk storage using
+//!   [`database::segmented::SegmentedDatabase`].
 //! - [`noop_backing_storage`]: In-memory only, no persistence (e.g. for tests).
 //!
 //! # Architecture
@@ -61,6 +64,14 @@ pub struct BackingStorageOptions {
     pub skip_compaction: bool,
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn use_segmented_persistence() -> bool {
+    let truthy = |v: &str| matches!(v, "1" | "true" | "TRUE" | "yes" | "YES");
+    std::env::var("TURBO_PERSISTENCE_SEGMENTED").is_ok_and(|v| truthy(&v))
+        || std::env::var("TURBO_PERSISTENCE_ENGINE")
+            .is_ok_and(|v| v.eq_ignore_ascii_case("segmented"))
+}
+
 /// Creates a `BackingStorage` to be passed to [`TurboTasksBackend::new`].
 ///
 /// Information about the state of the on-disk cache is returned using [`StartupCacheState`].
@@ -72,11 +83,30 @@ pub fn turbo_backing_storage(
     version_info: &GitVersionInfo,
     options: BackingStorageOptions,
 ) -> Result<(TurboBackingStorage, StartupCacheState)> {
+    #[cfg(not(target_family = "wasm"))]
+    if use_segmented_persistence() {
+        return segmented_backing_storage(base_path, version_info, options);
+    }
     TurboBackingStorage::open_versioned_on_disk(
         base_path.to_owned(),
         version_info,
         options.is_ci,
         |path| TurboKeyValueDatabase::new(path, options),
+    )
+}
+
+/// Creates an on-disk `BackingStorage` backed by [`database::segmented::SegmentedDatabase`].
+#[cfg(not(target_family = "wasm"))]
+pub fn segmented_backing_storage(
+    base_path: &Path,
+    version_info: &GitVersionInfo,
+    options: BackingStorageOptions,
+) -> Result<(TurboBackingStorage, StartupCacheState)> {
+    TurboBackingStorage::open_versioned_on_disk(
+        base_path.to_owned(),
+        version_info,
+        options.is_ci,
+        |path| crate::database::segmented::SegmentedDatabase::new(path, options),
     )
 }
 
@@ -99,6 +129,19 @@ pub fn compact_database(
     is_ci: bool,
 ) -> Result<()> {
     let versioned_path = handle_db_versioning(base_path, version_info, is_ci)?;
+    #[cfg(not(target_family = "wasm"))]
+    if use_segmented_persistence() || versioned_path.join("manifest").exists() {
+        let db = crate::database::segmented::SegmentedDatabase::new(
+            versioned_path,
+            BackingStorageOptions {
+                is_ci,
+                is_short_session: true,
+                skip_compaction: false,
+            },
+        )?;
+        db.force_compact()?;
+        return Ok(());
+    }
     // The parallel scheduler uses `tokio::task::block_in_place` internally, which
     // requires a multi-threaded Tokio runtime. Create one only if there is no
     // active runtime (e.g. when called from a standalone CLI context).

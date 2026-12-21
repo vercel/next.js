@@ -14,7 +14,7 @@ workspace = true
 
 [features]
 default = []
-print_cache_item_size_with_compressed = ["print_cache_item_size", "dep:lz4_flex"]
+print_cache_item_size_with_compressed = ["print_cache_item_size"]
 print_cache_item_size = []
 no_fast_stale = []
 aggregation_update_no_batch = []
@@ -48,7 +48,7 @@ fs-err = { workspace = true }
 hashbrown = { workspace = true }
 indexmap = { workspace = true }
 jiff = "0.2.10"
-lz4_flex = { workspace = true, optional = true }
+lz4_flex = { workspace = true }
 parking_lot = { workspace = true }
 ringmap = { workspace = true, features = ["serde"] }
 rustc-hash = { workspace = true }
@@ -65,7 +65,11 @@ turbo-tasks-malloc = { workspace = true, default-features = false }
 thread_local = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+crc32fast = { workspace = true }
+quick_cache = { workspace = true }
+rayon = { workspace = true }
 turbo-persistence = { workspace = true }
+zstd = { workspace = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 turbo-persistence = { workspace = true, default-features = false }
