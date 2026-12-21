@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/textproto"
-	"strings"
 )
 
 // Version is the route table format this package reads.
@@ -91,20 +90,6 @@ func Load(data []byte) (*Table, error) {
 	}
 	if raw.Reason != "" {
 		return &Table{reason: raw.Reason}, nil
-	}
-	if raw.BasePath != "" && (!strings.HasPrefix(raw.BasePath, "/") || strings.HasSuffix(raw.BasePath, "/")) {
-		return nil, fmt.Errorf("route table: invalid basePath %q", raw.BasePath)
-	}
-	// Next.js's config accepts a basePath such as "/a//b" or "/a/./b", but
-	// Node redirects or rewrites every path under it, so such an app gets no
-	// direct routes. Its segments must pass the same check as a request
-	// path's.
-	if raw.BasePath != "" {
-		for _, s := range strings.Split(raw.BasePath[1:], "/") {
-			if s == "" || s == "." || s == ".." || !plain(s) {
-				return &Table{reason: "basePath segments"}, nil
-			}
-		}
 	}
 	if raw.MaxHeaderBytes <= 0 {
 		return nil, fmt.Errorf("route table: maxHeaderBytes must be positive")
