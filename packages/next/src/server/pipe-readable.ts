@@ -123,6 +123,15 @@ function createWriterFromResponse(
   })
 }
 
+function getResponseMethod(res: ServerResponse): string | undefined {
+  // MockedResponse defines `req` on its prototype as a throwing getter
+  // ("Method not implemented."), whereas Node's ServerResponse sets `req` as
+  // an own property.
+  return Object.prototype.hasOwnProperty.call(res, 'req')
+    ? res.req?.method
+    : undefined
+}
+
 export async function streamToNodeResponse(
   readable: ReadableStream<Uint8Array>,
   res: ServerResponse,
@@ -152,12 +161,13 @@ export async function streamToNodeResponse(
   res.on('drain', onDrain)
   res.once('close', onClose)
 
+  let streamCompleted = false
   try {
     let chunk = await reader.read()
     if (!chunk.done && !closed) {
       // Node ignores body writes for these responses, so flush headers explicitly.
       if (
-        res.req?.method === 'HEAD' ||
+        getResponseMethod(res) === 'HEAD' ||
         res.statusCode < 200 ||
         res.statusCode === 204 ||
         res.statusCode === 304
@@ -183,24 +193,7 @@ export async function streamToNodeResponse(
       chunk = await reader.read()
     }
 
-    if (waitUntilForEnd) {
-      await waitUntilForEnd
-    }
-
-    if (closed || res.writableFinished) return
-
-    const finished = new Promise<void>((resolve) => {
-      const onDone = () => {
-        res.off('finish', onDone)
-        res.off('close', onDone)
-        resolve()
-      }
-      res.once('finish', onDone)
-      res.once('close', onDone)
-    })
-    // `compression` wraps res.end(), so don't pass a callback.
-    res.end()
-    await finished
+    streamCompleted = true
   } catch (err) {
     // Let bytes that were already produced reach the client first.
     res.socket?.uncork()
@@ -214,6 +207,34 @@ export async function streamToNodeResponse(
     res.off('close', onClose)
     reader.releaseLock()
   }
+
+  if (!streamCompleted) return
+
+  // Await pending waitUntil work after the body has been written, without
+  // destroying the already-committed response if waitUntilForEnd rejects.
+  if (waitUntilForEnd) {
+    try {
+      await waitUntilForEnd
+    } catch (err) {
+      if (isAbortError(err)) return
+      throw new Error('failed to pipe response', { cause: err })
+    }
+  }
+
+  if (closed || res.writableFinished || res.destroyed) return
+
+  const finished = new Promise<void>((resolve) => {
+    const onDone = () => {
+      res.off('finish', onDone)
+      res.off('close', onDone)
+      resolve()
+    }
+    res.once('finish', onDone)
+    res.once('close', onDone)
+  })
+  // `compression` wraps res.end(), so don't pass a callback.
+  res.end()
+  await finished
 }
 
 export async function pipeToNodeResponse(

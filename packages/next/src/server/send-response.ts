@@ -105,15 +105,30 @@ export async function sendResponse(
         originalResponse.end()
         return
       }
-      if (waitUntil) {
-        await waitUntil
-      }
       if (
         originalResponse.errored ||
         originalResponse.destroyed ||
         originalResponse.writableFinished
       ) {
         return
+      }
+      if (waitUntil) {
+        // Write the buffered body before awaiting waitUntil so headers and
+        // body commit immediately, and a rejecting waitUntil leaves the
+        // response intact for callers to end cleanly.
+        if (rawBody.length > 0) {
+          originalResponse.write(rawBody)
+        } else {
+          originalResponse.flushHeaders()
+        }
+        await waitUntil
+        if (
+          originalResponse.errored ||
+          originalResponse.destroyed ||
+          originalResponse.writableFinished
+        ) {
+          return
+        }
       }
       let settled = false
       let cleanup = noop
@@ -129,7 +144,11 @@ export async function sendResponse(
         originalResponse.once('finish', onDone)
         originalResponse.once('close', onDone)
       })
-      originalResponse.end(rawBody)
+      if (waitUntil) {
+        originalResponse.end()
+      } else {
+        originalResponse.end(rawBody)
+      }
       if (!originalResponse.writableFinished && !originalResponse.destroyed) {
         await finished
       } else {

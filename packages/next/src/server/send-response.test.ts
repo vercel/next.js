@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net'
 import http from 'node:http'
 
 import { NodeNextRequest, NodeNextResponse } from './base-http/node'
+import { createRequestResponseMocks } from './lib/mock-request'
 import { sendResponse } from './send-response'
 import { NextResponse } from './web/spec-extension/response'
 
@@ -170,5 +171,63 @@ describe('sendResponse', () => {
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ streamed: true })
+  })
+
+  it('works with MockedResponse (whose req getter throws) for both streamed and buffered responses', async () => {
+    // Streamed plain Response (e.g. image optimizer fetching local route handler)
+    const mocked1 = createRequestResponseMocks({ url: '/image', method: 'GET' })
+    await sendResponse(
+      new NodeNextRequest(mocked1.req),
+      new NodeNextResponse(mocked1.res),
+      new Response('<svg></svg>', {
+        status: 200,
+        headers: { 'content-type': 'image/svg+xml' },
+      })
+    )
+    expect(mocked1.res.statusCode).toBe(200)
+    expect(mocked1.res.getHeader('content-type')).toBe('image/svg+xml')
+    expect(Buffer.concat(mocked1.res.buffers).toString()).toBe('<svg></svg>')
+
+    // Buffered NextResponse.json
+    const mocked2 = createRequestResponseMocks({ url: '/json', method: 'GET' })
+    await sendResponse(
+      new NodeNextRequest(mocked2.req),
+      new NodeNextResponse(mocked2.res),
+      NextResponse.json({ ok: true })
+    )
+    expect(mocked2.res.statusCode).toBe(200)
+    expect(Buffer.concat(mocked2.res.buffers).toString()).toBe('{"ok":true}')
+  })
+
+  it('leaves a committed response intact when waitUntil rejects so callers can end it cleanly', async () => {
+    let rejectWaitUntil!: (err: Error) => void
+    let serverError: unknown
+
+    server = http.createServer(async (req, res) => {
+      const waitUntil = new Promise<void>((_resolve, reject) => {
+        rejectWaitUntil = reject
+      })
+      try {
+        await sendResponse(
+          new NodeNextRequest(req),
+          new NodeNextResponse(res),
+          new Response('committed'),
+          waitUntil
+        )
+      } catch (err) {
+        serverError = err
+        if (res.headersSent && !res.writableEnded && !res.destroyed) {
+          res.end()
+        }
+      }
+    })
+
+    const url = await listen(server)
+    const res = await fetch(url)
+    expect(res.status).toBe(200)
+
+    rejectWaitUntil(new Error('revalidation failed'))
+    await expect(res.text()).resolves.toBe('committed')
+    expect(serverError).toBeInstanceOf(Error)
   })
 })
