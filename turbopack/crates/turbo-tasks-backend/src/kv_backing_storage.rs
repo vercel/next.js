@@ -1,12 +1,11 @@
 //! The backing storage used by [`TurboTasksBackend`](crate::TurboTasksBackend).
 //!
-//! [`TurboBackingStorage`] wraps a [`TurboKeyValueDatabase`] and provides the persistence
-//! operations the backend needs: writing snapshots, looking up persisted tasks by their task type,
-//! and restoring task data from the [`KeySpace`]s. It also handles versioned on-disk directories
-//! and invalidation of the cache (e.g. via a panic hook).
+//! [`TurboBackingStorage`] wraps any [`PersistenceDatabase`] implementation (such as
+//! `TurboKeyValueDatabase` or `SegmentedDatabase`) and handles versioned on-disk directories,
+//! cache invalidation (including via a panic hook), unreadable-cache diagnostics, and task-type
+//! hashing.
 
 use std::{
-    borrow::Borrow,
     env,
     fmt::Display,
     path::{Path, PathBuf},
@@ -15,75 +14,26 @@ use std::{
 
 use anyhow::{Context, Result};
 use smallvec::SmallVec;
-use turbo_bincode::{new_turbo_bincode_decoder, turbo_bincode_decode, turbo_bincode_encode};
 use turbo_persistence::{CacheFileUnreadable, CommitStats};
 use turbo_tasks::{
     DynTaskInputs, PersistentCacheUnreadablePanic, RawVc, TaskId,
     macro_helpers::NativeFunction,
     panic_hooks::{PanicHookGuard, register_panic_hook},
-    parallel,
 };
 
 use crate::{
     GitVersionInfo,
     backend::{SpecificTaskDataCategory, TtlCounter, storage_schema::TaskStorage},
-    backing_storage::{SnapshotItem, SnapshotMeta, compute_task_type_hash_from_components},
+    backing_storage::{
+        PersistenceDatabase, SnapshotItem, SnapshotMeta, SnapshotShard,
+        compute_task_type_hash_from_components,
+    },
     database::{
         db_invalidation::{StartupCacheState, check_db_invalidation_and_cleanup, invalidate_db},
         db_versioning::{handle_db_versioning, remove_db_version_dir},
-        key_value_database::KeySpace,
-        turbo::{TurboKeyValueDatabase, TurboWriteBatch},
-        write_batch::WriteBuffer,
     },
     db_invalidation::invalidation_reasons,
 };
-
-/// The fixed keys in the [`KeySpace::Infra`] keyspace.
-#[derive(Clone, Copy)]
-#[repr(u8)]
-enum InfraKey {
-    NextFreeTaskId = 0,
-    GcRoots = 1,
-}
-
-impl InfraKey {
-    fn key(self) -> ByteKey {
-        ByteKey::new(self as u8)
-    }
-}
-
-struct ByteKey([u8; 1]);
-
-impl ByteKey {
-    fn new(value: u8) -> Self {
-        Self([value])
-    }
-}
-
-impl AsRef<[u8]> for ByteKey {
-    fn as_ref(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-struct IntKey([u8; 4]);
-
-impl IntKey {
-    fn new(value: u32) -> Self {
-        Self(value.to_le_bytes())
-    }
-}
-
-impl AsRef<[u8]> for IntKey {
-    fn as_ref(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-fn as_u32(bytes: impl Borrow<[u8]>) -> Result<u32> {
-    let n = u32::from_le_bytes(bytes.borrow().try_into()?);
-    Ok(n)
-}
 
 // We want to invalidate the cache on panic for most users, but this is a band-aid to underlying
 // problems in turbo-tasks.
@@ -136,7 +86,7 @@ fn unreadable_cache_message(
 }
 
 struct TurboBackingStorageInner {
-    database: TurboKeyValueDatabase,
+    database: Box<dyn PersistenceDatabase>,
     /// Used when calling [`TurboBackingStorage::invalidate`]. Can be `None` in the
     /// memory-only/no-op storage case.
     base_path: Option<PathBuf>,
@@ -148,10 +98,11 @@ struct TurboBackingStorageInner {
 }
 
 /// The higher-level backing storage passed to [`TurboTasksBackend::new`], used by
-/// [`crate::turbo_backing_storage`] and [`crate::noop_backing_storage`].
+/// [`crate::turbo_backing_storage`], [`crate::segmented_backing_storage`], and
+/// [`crate::noop_backing_storage`].
 ///
-/// Wraps a low-level `TurboKeyValueDatabase` and adapts it into the persistence operations the
-/// backend needs (snapshots, task-candidate lookups, etc.).
+/// Wraps any [`PersistenceDatabase`] implementation and adapts it into the persistence operations
+/// the backend needs (snapshots, task-candidate lookups, versioning, and invalidation).
 ///
 /// [`TurboTasksBackend::new`]: crate::TurboTasksBackend::new
 pub struct TurboBackingStorage {
@@ -160,10 +111,10 @@ pub struct TurboBackingStorage {
 }
 
 impl TurboBackingStorage {
-    pub(crate) fn new_in_memory(database: TurboKeyValueDatabase) -> Self {
+    pub(crate) fn new_in_memory<D: PersistenceDatabase + 'static>(database: D) -> Self {
         Self {
             inner: Arc::new(TurboBackingStorageInner {
-                database,
+                database: Box::new(database),
                 base_path: None,
                 invalidated: Mutex::new(false),
                 _panic_hook_guard: None,
@@ -190,11 +141,11 @@ impl TurboBackingStorage {
     /// Along with returning a [`TurboBackingStorage`], this returns a
     /// [`StartupCacheState`], which can be used by the application for logging information to the
     /// user or telemetry about the cache.
-    pub(crate) fn open_versioned_on_disk(
+    pub(crate) fn open_versioned_on_disk<D: PersistenceDatabase + 'static>(
         base_path: PathBuf,
         version_info: &GitVersionInfo,
         is_ci: bool,
-        database: impl Fn(PathBuf) -> Result<TurboKeyValueDatabase>,
+        database: impl Fn(PathBuf) -> Result<D>,
     ) -> Result<(Self, StartupCacheState)> {
         Self::open_versioned_on_disk_with(
             base_path,
@@ -208,19 +159,19 @@ impl TurboBackingStorage {
     /// [`Self::open_versioned_on_disk`], with `invalidate_on_failure` in place of
     /// [`should_invalidate_on_panic`]: whether to register the panic hook and to replace a
     /// database that can't be opened.
-    fn open_versioned_on_disk_with(
+    fn open_versioned_on_disk_with<D: PersistenceDatabase + 'static>(
         base_path: PathBuf,
         version_info: &GitVersionInfo,
         is_ci: bool,
         invalidate_on_failure: bool,
-        database: impl Fn(PathBuf) -> Result<TurboKeyValueDatabase>,
+        database: impl Fn(PathBuf) -> Result<D>,
     ) -> Result<(Self, StartupCacheState)> {
         let mut startup_cache_state = check_db_invalidation_and_cleanup(&base_path)
             .context("Failed to check database invalidation and cleanup")?;
         let versioned_path = handle_db_versioning(&base_path, version_info, is_ci)
             .context("Failed to handle database versioning")?;
-        let database = match database(versioned_path.clone()) {
-            Ok(database) => database,
+        let database: Box<dyn PersistenceDatabase> = match database(versioned_path.clone()) {
+            Ok(database) => Box::new(database),
             Err(open_error) if invalidate_on_failure => {
                 // The cache is only an optimization, so rather than failing, pay for a cold start.
                 // The failed open doesn't hold on to the directory, so it can be removed.
@@ -235,7 +186,7 @@ impl TurboBackingStorage {
                 startup_cache_state = StartupCacheState::Invalidated {
                     reason_code: Some(invalidation_reasons::UNREADABLE.to_string()),
                 };
-                database
+                Box::new(database)
             }
             Err(open_error) => return Err(open_error.context("Failed to open database")),
         };
@@ -291,14 +242,6 @@ impl TurboBackingStorageInner {
         }
         Ok(())
     }
-
-    /// Used to read the next free task ID from the database.
-    fn get_infra_u32(&self, key: InfraKey) -> Result<Option<u32>> {
-        self.database
-            .get(KeySpace::Infra, key.key().as_ref())?
-            .map(as_u32)
-            .transpose()
-    }
 }
 
 impl TurboBackingStorage {
@@ -334,24 +277,18 @@ impl TurboBackingStorage {
     }
 
     pub(crate) fn next_free_task_id(&self) -> Result<TaskId> {
-        Ok(self
-            .inner
-            .get_infra_u32(InfraKey::NextFreeTaskId)
-            .context("Unable to read next free task id from database")?
-            .map_or(Ok(TaskId::MIN), TaskId::try_from)?)
+        self.inner
+            .database
+            .next_free_task_id()
+            .context("Unable to read next free task id from database")
     }
 
-    /// Reads the persisted GC roots set (see [`InfraKey::GcRoots`]). Empty on a fresh database.
+    /// Reads the persisted GC roots set. Empty on a fresh database.
     pub(crate) fn roots(&self) -> Result<Vec<(TaskId, TtlCounter)>> {
-        fn get(database: &TurboKeyValueDatabase) -> Result<Vec<(TaskId, TtlCounter)>> {
-            let Some(roots) = database.get(KeySpace::Infra, InfraKey::GcRoots.key().as_ref())?
-            else {
-                return Ok(Vec::new());
-            };
-            let roots = turbo_bincode_decode(roots.borrow())?;
-            Ok(roots)
-        }
-        get(&self.inner.database).context("Unable to read GC roots from database")
+        self.inner
+            .database
+            .roots()
+            .context("Unable to read GC roots from database")
     }
 
     pub(crate) fn save_snapshot<I>(
@@ -363,112 +300,9 @@ impl TurboBackingStorage {
         I: IntoIterator<Item = SnapshotItem> + Send + Sync,
     {
         let _span = tracing::info_span!("save snapshot").entered();
-        let batch = self.inner.database.write_batch()?;
-
-        {
-            let span = tracing::trace_span!("update task data");
-            let mut snapshot_meta =
-                parallel::map_collect_owned::<_, _, Result<Vec<_>>>(snapshots, |shard: I| {
-                    let _span = span.clone().entered();
-                    let mut max_new_task_id = 0;
-                    let mut data_items = 0;
-                    let mut meta_items = 0;
-                    let mut task_cache_items = 0;
-                    for item in shard {
-                        match item {
-                            SnapshotItem::Put {
-                                task_id,
-                                meta,
-                                data,
-                                task_type_hash,
-                                ..
-                            } => {
-                                let key = IntKey::new(*task_id);
-                                let key = key.as_ref();
-                                if let Some(meta) = meta {
-                                    batch.put(
-                                        KeySpace::TaskMeta,
-                                        WriteBuffer::Borrowed(key),
-                                        WriteBuffer::Owned(meta),
-                                    )?;
-                                    meta_items += 1;
-                                }
-                                if let Some(data) = data {
-                                    batch.put(
-                                        KeySpace::TaskData,
-                                        WriteBuffer::Borrowed(key),
-                                        WriteBuffer::Owned(data),
-                                    )?;
-                                    data_items += 1;
-                                }
-                                // Register the task type only for new tasks.
-                                if let Some(task_type_hash) = task_type_hash {
-                                    batch.put(
-                                        KeySpace::TaskCache,
-                                        WriteBuffer::Borrowed(&task_type_hash),
-                                        WriteBuffer::Borrowed(key),
-                                    )?;
-                                    task_cache_items += 1;
-                                    max_new_task_id = max_new_task_id.max(*task_id);
-                                }
-                            }
-                            SnapshotItem::Delete {
-                                task_id,
-                                task_type_hash,
-                            } => {
-                                let key = IntKey::new(*task_id);
-                                let key = key.as_ref();
-                                batch.delete(KeySpace::TaskMeta, WriteBuffer::Borrowed(key))?;
-                                batch.delete(KeySpace::TaskData, WriteBuffer::Borrowed(key))?;
-                                // TaskCache is MultiValue, delete just this id from the bucket.
-                                batch.delete_value(
-                                    KeySpace::TaskCache,
-                                    WriteBuffer::Borrowed(&task_type_hash[..]),
-                                    WriteBuffer::Borrowed(key),
-                                )?;
-                            }
-                        }
-                    }
-                    Ok(SnapshotMeta {
-                        data_items,
-                        meta_items,
-                        task_cache_items,
-                        // The on-disk byte totals aren't known until the batch is committed
-                        // below; they're filled in from `CommitStats` after `batch.commit()`.
-                        bytes_written: 0,
-                        bytes_deleted: 0,
-                        max_next_task_id: max_new_task_id,
-                    })
-                })?
-                .into_iter()
-                .reduce(|t1, t2| t1.merge(t2))
-                .unwrap_or_default();
-
-            let span = tracing::trace_span!("flush task data");
-            parallel::try_for_each(
-                &[KeySpace::TaskMeta, KeySpace::TaskData, KeySpace::TaskCache],
-                |&key_space| {
-                    let _span = span.clone().entered();
-                    // Safety: `map_collect_owned` has returned, so no concurrent `put` or `delete`
-                    // on these key spaces are in-flight.
-                    unsafe { batch.flush(key_space) }
-                },
-            )?;
-
-            let mut next_task_id = get_next_free_task_id(&batch)?;
-            next_task_id = next_task_id.max(snapshot_meta.max_next_task_id + 1);
-
-            save_infra(&batch, next_task_id, roots)?;
-            {
-                let _span = tracing::trace_span!("commit").entered();
-                // Byte totals are the physical on-disk bytes (post-compression, including .sst /
-                // .blob / .meta files) produced and removed by the commit.
-                let stats = batch.commit().context("Unable to commit snapshot")?;
-                snapshot_meta.bytes_written = stats.bytes_written;
-                snapshot_meta.bytes_deleted = stats.bytes_deleted;
-            }
-            Ok(snapshot_meta)
-        }
+        let shards: Vec<SnapshotShard<'_>> =
+            snapshots.into_iter().map(SnapshotShard::new).collect();
+        self.inner.database.save_snapshot(roots, shards)
     }
 
     pub(crate) fn lookup_task_candidates(
@@ -477,27 +311,18 @@ impl TurboBackingStorage {
         this: Option<RawVc>,
         arg: &dyn DynTaskInputs,
     ) -> Result<SmallVec<[TaskId; 1]>> {
-        let inner = &*self.inner;
-        if inner.database.is_empty() {
+        if self.inner.database.is_empty() {
             // Checking if the database is empty is a performance optimization
             // to avoid computing the hash.
             return Ok(SmallVec::new());
         }
         let hash = compute_task_type_hash_from_components(native_fn, this, arg);
-        let buffers = inner
+        self.inner
             .database
-            .get_multiple(KeySpace::TaskCache, &hash)
+            .lookup_hash_candidates(hash)
             .with_context(|| {
                 format!("Looking up task id for {native_fn:?}(this={this:?}) from database failed")
-            })?;
-
-        let mut task_ids = SmallVec::with_capacity(buffers.len());
-        for bytes in buffers {
-            let bytes = Borrow::<[u8]>::borrow(&bytes).try_into()?;
-            let id = TaskId::try_from(u32::from_le_bytes(bytes)).unwrap();
-            task_ids.push(id);
-        }
-        Ok(task_ids)
+            })
     }
 
     /// Reads the stored `category` for `task_id`.
@@ -510,22 +335,10 @@ impl TurboBackingStorage {
         task_id: TaskId,
         category: SpecificTaskDataCategory,
     ) -> Result<Option<TaskStorage>> {
-        let inner = &*self.inner;
-        let Some(bytes) = inner
+        self.inner
             .database
-            .get(category.key_space(), IntKey::new(*task_id).as_ref())
-            .with_context(|| {
-                format!("Looking up task storage for {task_id} from database failed")
-            })?
-        else {
-            return Ok(None);
-        };
-        let mut storage = TaskStorage::default();
-        let mut decoder = new_turbo_bincode_decoder(bytes.borrow());
-        storage
-            .decode(category, &mut decoder)
-            .with_context(|| format!("Failed to decode {category:?}"))?;
-        Ok(Some(storage))
+            .lookup_data(task_id, category)
+            .with_context(|| format!("Looking up task storage for {task_id} from database failed"))
     }
 
     /// Looks up and decodes the `category` of many tasks. Calls `on_result` with the index of the
@@ -541,22 +354,9 @@ impl TurboBackingStorage {
         category: SpecificTaskDataCategory,
         on_result: impl Fn(usize, Option<TaskStorage>) -> Result<()> + Sync,
     ) -> Result<()> {
-        let inner = &*self.inner;
-        let int_keys: Vec<_> = task_ids.iter().map(|&id| IntKey::new(*id)).collect();
-        let keys = int_keys.iter().map(|k| k.as_ref()).collect::<Vec<_>>();
-        inner
+        self.inner
             .database
-            .batch_get(category.key_space(), &keys, |index, opt_bytes| {
-                let Some(bytes) = opt_bytes else {
-                    return on_result(index, None);
-                };
-                let mut storage = TaskStorage::new();
-                let mut decoder = new_turbo_bincode_decoder(bytes.borrow());
-                storage
-                    .decode(category, &mut decoder)
-                    .map_err(|e| anyhow::anyhow!("Failed to decode {category:?}: {e:?}"))?;
-                on_result(index, Some(storage))
-            })
+            .batch_lookup_data(task_ids, category, &on_result)
             .with_context(|| {
                 format!(
                     "Looking up typed data for {} tasks from database failed",
@@ -578,43 +378,6 @@ impl TurboBackingStorage {
     }
 }
 
-fn get_next_free_task_id(batch: &TurboWriteBatch<'_>) -> Result<u32, anyhow::Error> {
-    Ok(
-        match batch.get(KeySpace::Infra, InfraKey::NextFreeTaskId.key().as_ref())? {
-            Some(bytes) => u32::from_le_bytes(Borrow::<[u8]>::borrow(&bytes).try_into()?),
-            None => 1,
-        },
-    )
-}
-
-fn save_infra(
-    batch: &TurboWriteBatch<'_>,
-    next_task_id: u32,
-    roots: Option<Vec<(TaskId, TtlCounter)>>,
-) -> Result<(), anyhow::Error> {
-    batch
-        .put(
-            KeySpace::Infra,
-            WriteBuffer::Borrowed(InfraKey::NextFreeTaskId.key().as_ref()),
-            WriteBuffer::Borrowed(&next_task_id.to_le_bytes()),
-        )
-        .context("Unable to write next free task id")?;
-    if let Some(roots) = roots {
-        let _span = tracing::trace_span!("update roots", roots = roots.len()).entered();
-        let roots = turbo_bincode_encode(&roots).context("Unable to serialize GC roots")?;
-        batch
-            .put(
-                KeySpace::Infra,
-                WriteBuffer::Borrowed(InfraKey::GcRoots.key().as_ref()),
-                WriteBuffer::Owned(roots.into_boxed_slice()),
-            )
-            .context("Unable to write GC roots")?;
-    }
-    // Safety: save_infra is called after all concurrent writes to Infra are done.
-    unsafe { batch.flush(KeySpace::Infra)? };
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::{borrow::Borrow, path::Path};
@@ -624,9 +387,17 @@ mod tests {
     use super::*;
     use crate::{
         BackingStorageOptions,
-        database::{turbo::TurboKeyValueDatabase, write_batch::WriteBuffer},
+        database::{
+            key_value_database::KeySpace, turbo::TurboKeyValueDatabase, write_batch::WriteBuffer,
+        },
         utils::test_temp_dir::test_temp_dir,
     };
+
+    fn as_turbo(db: &dyn PersistenceDatabase) -> &TurboKeyValueDatabase {
+        db.as_any()
+            .downcast_ref::<TurboKeyValueDatabase>()
+            .expect("expected TurboKeyValueDatabase")
+    }
 
     /// Options used by these tests. `is_short_session` disables background compaction, which
     /// requires a turbo-tasks context that these tests don't set up.
@@ -758,17 +529,17 @@ mod tests {
             SpecificTaskDataCategory::Data,
         ] {
             for &task_id in &stored_ids {
-                let key = IntKey::new(*task_id);
+                let key = (*task_id).to_le_bytes();
                 let value = encoded_task_storage(*task_id * 10, category);
                 batch.put(
                     category.key_space(),
-                    WriteBuffer::Borrowed(key.as_ref()),
+                    WriteBuffer::Borrowed(&key),
                     WriteBuffer::Borrowed(&value),
                 )?;
             }
             batch.put(
                 category.key_space(),
-                WriteBuffer::Borrowed(IntKey::new(MALFORMED_ID).as_ref()),
+                WriteBuffer::Borrowed(&MALFORMED_ID.to_le_bytes()),
                 WriteBuffer::Borrowed(&[0xff; 3]),
             )?;
         }
@@ -990,7 +761,7 @@ mod tests {
             }]],
         )?;
 
-        let db = &storage.inner.database;
+        let db = as_turbo(storage.inner.database.as_ref());
         assert!(
             db.get(KeySpace::TaskMeta, &deleted_key)?.is_none(),
             "TaskMeta should be tombstoned"
@@ -1156,7 +927,7 @@ mod tests {
         );
 
         // The new database starts out empty and is writable.
-        let db = &storage.inner.database;
+        let db = as_turbo(storage.inner.database.as_ref());
         assert_eq!(task_cache_ids(db, 1)?, vec![]);
         write_task_cache_entry(db, 2, TaskId::try_from(2u32).unwrap())?;
         assert_eq!(
@@ -1184,7 +955,7 @@ mod tests {
             !matches!(state, StartupCacheState::Invalidated { .. }),
             "a replaced database must not be replaced again"
         );
-        let db = &storage.inner.database;
+        let db = as_turbo(storage.inner.database.as_ref());
         assert_eq!(
             task_cache_ids(db, 2)?,
             vec![TaskId::try_from(2u32).unwrap()]
@@ -1207,7 +978,7 @@ mod tests {
             &TEST_VERSION,
             false,
             true,
-            |path| {
+            |path| -> Result<TurboKeyValueDatabase> {
                 attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 fs_err::create_dir_all(&path)?;
                 // Occupy the path the database directory is moved to before it's deleted with a
@@ -1241,7 +1012,7 @@ mod tests {
             &TEST_VERSION,
             false,
             true,
-            |path| {
+            |path| -> Result<TurboKeyValueDatabase> {
                 fs_err::create_dir_all(&path)?;
                 let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                 anyhow::bail!("injected open failure {attempt}")

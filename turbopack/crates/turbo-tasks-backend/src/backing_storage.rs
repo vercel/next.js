@@ -1,11 +1,88 @@
 use std::cmp::max;
 
+use anyhow::Result;
+use smallvec::SmallVec;
+use turbo_persistence::CommitStats;
 use turbo_tasks::{
     DynTaskInputs, RawVc, TaskId, cached_task_type::CachedTaskType, macro_helpers::NativeFunction,
 };
 use turbo_tasks_hash::Xxh3Hash64Hasher;
 
+use crate::backend::{SpecificTaskDataCategory, TtlCounter, storage_schema::TaskStorage};
+
 pub type TaskTypeHash = [u8; 8];
+
+/// Type-erased snapshot shard passed to [`PersistenceDatabase::save_snapshot`].
+///
+/// Wraps `IntoIterator` lazily rather than calling `.into_iter()` eagerly on the caller's thread,
+/// because `SnapshotShard::into_iter()` acquires a thread-local scratch buffer that must be taken
+/// and dropped on the worker thread iterating that shard.
+pub struct SnapshotShard<'a>(
+    Box<dyn FnOnce() -> Box<dyn Iterator<Item = SnapshotItem> + 'a> + Send + Sync + 'a>,
+);
+
+impl<'a> SnapshotShard<'a> {
+    pub fn new<I>(shard: I) -> Self
+    where
+        I: IntoIterator<Item = SnapshotItem> + Send + Sync + 'a,
+    {
+        Self(Box::new(move || Box::new(shard.into_iter())))
+    }
+}
+
+impl<'a> IntoIterator for SnapshotShard<'a> {
+    type Item = SnapshotItem;
+    type IntoIter = Box<dyn Iterator<Item = SnapshotItem> + 'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        (self.0)()
+    }
+}
+
+/// Object-safe storage engine interface wrapped by [`crate::TurboBackingStorage`].
+///
+/// Storage engines (such as `TurboKeyValueDatabase` and `SegmentedDatabase`) implement this trait
+/// so engines can be swapped without changing `TurboTasksBackend` or versioned directory,
+/// invalidation, and panic-hook plumbing.
+pub trait PersistenceDatabase: Send + Sync {
+    fn is_empty(&self) -> bool;
+
+    fn next_free_task_id(&self) -> Result<TaskId>;
+
+    fn roots(&self) -> Result<Vec<(TaskId, TtlCounter)>>;
+
+    fn save_snapshot(
+        &self,
+        roots: Option<Vec<(TaskId, TtlCounter)>>,
+        snapshots: Vec<SnapshotShard<'_>>,
+    ) -> Result<SnapshotMeta>;
+
+    fn lookup_hash_candidates(&self, hash: TaskTypeHash) -> Result<SmallVec<[TaskId; 1]>>;
+
+    fn lookup_data(
+        &self,
+        task_id: TaskId,
+        category: SpecificTaskDataCategory,
+    ) -> Result<Option<TaskStorage>>;
+
+    fn batch_lookup_data(
+        &self,
+        task_ids: &[TaskId],
+        category: SpecificTaskDataCategory,
+        on_result: &(dyn Fn(usize, Option<TaskStorage>) -> Result<()> + Sync),
+    ) -> Result<()>;
+
+    fn compact(&self) -> Result<Option<CommitStats>>;
+
+    fn shutdown(&self);
+
+    fn prevent_writes(&self);
+
+    fn has_unrecoverable_write_error(&self) -> bool;
+
+    #[cfg(test)]
+    fn as_any(&self) -> &dyn std::any::Any;
+}
 
 /// A single item yielded by the snapshot iterator during persistence: either a put (persist a
 /// modified task's meta/data + optionally register a new task's type) or a delete (tombstone a
