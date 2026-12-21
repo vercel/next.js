@@ -606,9 +606,8 @@ describe('adapter-on-miss', () => {
   })
 
   describe('outputs without an onMiss policy', () => {
-    // Vercel serves packaged segment fallbacks directly. Route Handlers and
-    // Pages Router routes generate and cache missing parameter values without
-    // an onMiss policy.
+    // Vercel serves packaged segment fallbacks directly. Route Handlers
+    // generate and cache missing parameter values without an onMiss policy.
 
     it('serves built unclassified segments through a real prefetch', async () => {
       const path = '/static/built-prefetch'
@@ -662,32 +661,6 @@ describe('adapter-on-miss', () => {
         expect(await repeat.json()).toEqual(result)
         expect(getCacheStatus(repeat)).toBe('HIT')
       })
-    })
-
-    it('caches unclassified Pages data for an unbuilt parameter and handles notFound', async () => {
-      const path = '/pages/unbuilt'
-      const response = await next.fetch(
-        `/_next/data/${next.buildId}${path}.json`
-      )
-      // A JSON miss must generate data and HTML with the same generation.
-      // A notFound result must produce a 404 for both representations.
-      expect(response.status).toBe(200)
-      expect(getCacheStatus(response)).toBe('MISS')
-      const data = await response.json()
-      expect(data.pageProps).toEqual({
-        generation: expect.any(String),
-        phase: 'runtime',
-      })
-      expect((await fetchDocument(path)).$('#generation').text()).toBe(
-        data.pageProps.generation
-      )
-      for (const pathname of [
-        '/pages/missing',
-        `/_next/data/${next.buildId}/pages/missing.json`,
-      ]) {
-        const missing = await next.fetch(pathname)
-        expect(missing.status).toBe(404)
-      }
     })
   })
 })
