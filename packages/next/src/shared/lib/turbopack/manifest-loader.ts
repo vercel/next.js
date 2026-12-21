@@ -817,14 +817,22 @@ export class TurbopackManifestLoader {
     return manifest
   }
 
-  private writeMiddlewareManifest(): {
-    clientMiddlewareManifestPath: string
+  /**
+   * @param hasMiddleware Whether the app has a middleware (proxy) entrypoint.
+   *   Production builds without one don't write the client middleware manifest:
+   *   the Pages Router client inlines empty matchers instead.
+   */
+  private writeMiddlewareManifest(hasMiddleware: boolean): {
+    clientMiddlewareManifestPath: string | undefined
   } {
-    let clientMiddlewareManifestPath = posix.join(
-      CLIENT_STATIC_FILES_PATH,
-      this.buildId,
-      TURBOPACK_CLIENT_MIDDLEWARE_MANIFEST
-    )
+    const clientMiddlewareManifestPath =
+      this.dev || hasMiddleware
+        ? posix.join(
+            CLIENT_STATIC_FILES_PATH,
+            this.buildId,
+            TURBOPACK_CLIENT_MIDDLEWARE_MANIFEST
+          )
+        : undefined
 
     if (this.dev && !this.middlewareManifests.takeChanged()) {
       return {
@@ -861,8 +869,12 @@ export class TurbopackManifestLoader {
       this.stringifyManifest(middlewareManifest)
     )
 
-    // Client middleware manifest This is only used in dev though, packages/next/src/build/index.ts
-    // writes the manifest again for builds.
+    if (!clientMiddlewareManifestPath) {
+      return { clientMiddlewareManifestPath }
+    }
+
+    // Client middleware manifest. For builds with a Node.js middleware (proxy),
+    // packages/next/src/build/index.ts writes the manifest again with its matchers.
     const matchers = middlewareManifest?.middleware['/']?.matchers || []
 
     const clientMiddlewareManifestJs = `self.__MIDDLEWARE_MATCHERS = ${this.stringifyManifest(
@@ -929,8 +941,14 @@ export class TurbopackManifestLoader {
       devRewrites,
       productionRewrites
     )
-    const { clientMiddlewareManifestPath } = this.writeMiddlewareManifest()
-    this.writeBuildManifest([...lowPriorityFiles, clientMiddlewareManifestPath])
+    const { clientMiddlewareManifestPath } = this.writeMiddlewareManifest(
+      !!entrypoints.global.middleware
+    )
+    this.writeBuildManifest(
+      clientMiddlewareManifestPath
+        ? [...lowPriorityFiles, clientMiddlewareManifestPath]
+        : lowPriorityFiles
+    )
     this.writeInterceptionRouteRewriteManifest(devRewrites, productionRewrites)
     this.writeNextFontManifest()
     this.writePagesManifest()

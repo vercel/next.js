@@ -1653,6 +1653,40 @@ impl Project {
         ))
     }
 
+    /// Client compile-time info for the Pages Router client.
+    ///
+    /// In production builds without a middleware (proxy) file, the Pages Router client inlines
+    /// empty middleware matchers (like webpack does), so it doesn't need to load
+    /// `_clientMiddlewareManifest.js`. Otherwise, this is the same as
+    /// [`Project::client_compile_time_info`] and the client loads the matchers from that manifest.
+    #[turbo_tasks::function]
+    pub(super) async fn pages_client_compile_time_info(
+        self: Vc<Self>,
+    ) -> Result<Vc<CompileTimeInfo>> {
+        let this = self.await?;
+        if this.mode.await?.is_development()
+            || matches!(
+                &*self.find_middleware().await?,
+                FindContextFileResult::Found(..)
+            )
+        {
+            return Ok(self.client_compile_time_info());
+        }
+
+        let mut define_env = this.define_env.client().owned().await?;
+        define_env.insert(
+            rcstr!("process.env.__NEXT_MIDDLEWARE_MATCHERS"),
+            Some(rcstr!("[]")),
+        );
+        Ok(get_client_compile_time_info(
+            this.browserslist_query.clone(),
+            Vc::cell(define_env),
+            this.next_config.report_system_env_inlining(),
+            false,
+            import_meta_env_base_url(this.next_config).await?,
+        ))
+    }
+
     #[turbo_tasks::function]
     pub async fn get_all_endpoint_groups(
         self: Vc<Self>,

@@ -405,7 +405,7 @@ impl PagesProject {
     pub(super) fn client_module_context(self: Vc<Self>) -> Vc<ModuleAssetContext> {
         ModuleAssetContext::new(
             self.client_transitions(),
-            self.project().client_compile_time_info(),
+            self.project().pages_client_compile_time_info(),
             self.client_module_options_context(),
             self.client_resolve_options_context(),
             Layer::new_with_user_friendly_name(rcstr!("client"), rcstr!("Browser")),
