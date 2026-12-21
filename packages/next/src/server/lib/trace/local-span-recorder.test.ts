@@ -27,6 +27,8 @@ import {
   type WorkStore,
 } from '../../app-render/work-async-storage.external'
 import { filterInvalidDevRequestIdHeaders } from '../dev-request-id'
+import { reporter as fileTraceReporter } from '../../../trace/report'
+import { trace as fileTrace } from '../../../trace/trace'
 
 const originalDevServer = process.env.__NEXT_DEV_SERVER
 const spanRecords: SpanStoreRecord[] = []
@@ -83,6 +85,30 @@ describe('local recording span', () => {
         },
       }),
     ])
+  })
+
+  it('does not report local-only spans or allocate file trace IDs for them', () => {
+    const report = jest
+      .spyOn(fileTraceReporter, 'report')
+      .mockImplementation(() => {})
+    try {
+      const first = fileTrace('file before')
+      first.stop()
+      const local = createLocalSpan({ name: 'local only' })
+      local.end()
+      local.end()
+      const second = fileTrace('file after')
+      second.stop()
+
+      expect(second.getId()).toBe(first.getId() + 1)
+      expect(report.mock.calls.map(([event]) => event.name)).toEqual([
+        'file before',
+        'file after',
+      ])
+      expect(spanRecords.map((record) => record.name)).toEqual(['local only'])
+    } finally {
+      report.mockRestore()
+    }
   })
 
   it('derives the span category from Next.js attributes', () => {

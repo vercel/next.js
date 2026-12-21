@@ -1,12 +1,14 @@
 import {
-  runSpan,
-  runSpanAsync,
-  SpanRecording,
-} from '../shared/lib/span-recording'
+  Span,
+  type FileTrace,
+  type FileTraceStart,
+} from '../shared/lib/trace-span'
 import { reporter } from './report'
 import type { SpanId, TraceEvent, TraceState } from './types'
 
-const NUM_OF_MICROSEC_IN_NANOSEC = BigInt('1000')
+// File spans must be created through trace() to attach the file sink.
+export type { Span }
+
 const NUM_OF_MILLISEC_IN_NANOSEC = BigInt('1000000')
 
 let count = 0
@@ -14,12 +16,15 @@ let defaultParentSpanId: SpanId | undefined
 let shouldSaveTraceEvents: boolean | undefined
 let savedTraceEvents: TraceEvent[] = []
 
-const RECORD_SPAN_THRESHOLD_MS = parseInt(
-  process.env.NEXT_TRACE_SPAN_THRESHOLD_MS ?? '-1'
-)
-
-interface Attributes {
-  [key: string]: unknown
+const fileTrace: FileTrace = {
+  nextId: () => ++count,
+  monotonicNow: () => process.hrtime.bigint(),
+  wallNow: () => Date.now(),
+  thresholdMs: parseInt(process.env.NEXT_TRACE_SPAN_THRESHOLD_MS ?? '-1'),
+  report(event) {
+    reporter.report(event)
+    if (shouldSaveTraceEvents) savedTraceEvents.push(event)
+  },
 }
 
 export enum SpanStatus {
@@ -27,119 +32,19 @@ export enum SpanStatus {
   Stopped = 'stopped',
 }
 
-export class Span {
-  readonly name: string
-  private readonly id: SpanId
-  private readonly parentId?: SpanId
-  private readonly startTime: bigint
-  private readonly wallStartTimeMs: number
-  private readonly recording: SpanRecording<unknown, true>
-
-  constructor({
+export const trace = (
+  name: string,
+  parentId?: SpanId,
+  attrs?: Record<string, unknown>,
+  timing?: FileTraceStart
+) =>
+  new Span({
     name,
-    parentId,
+    parentId: parentId ?? defaultParentSpanId,
     attrs,
-    startTime,
-    wallStartTimeMs,
-  }: {
-    name: string
-    parentId?: SpanId
-    attrs?: Attributes
-    // Monotonic nanoseconds, paired with an independent wall-clock timestamp.
-    startTime?: bigint
-    wallStartTimeMs?: number
-  }) {
-    this.name = name
-    this.id = ++count
-    this.parentId = parentId ?? defaultParentSpanId
-    // Saved trace events keep a live reference to the tags after stop().
-    this.recording = new SpanRecording(attrs, true)
-    this.startTime = startTime ?? process.hrtime.bigint()
-    this.wallStartTimeMs = wallStartTimeMs ?? Date.now()
-  }
-
-  stop(stopTime?: bigint): void {
-    if (!this.recording.finish()) return
-    if (this.recording.error) this.recording.setAttribute('failed', true)
-
-    // The on-disk timestamp and duration are monotonic microseconds. The
-    // independent wall-clock timestamp lets readers reconstruct actual time.
-    const end = stopTime ?? process.hrtime.bigint()
-    const duration = (end - this.startTime) / NUM_OF_MICROSEC_IN_NANOSEC
-    if (duration > Number.MAX_SAFE_INTEGER) {
-      throw new Error(`Duration is too long to express as float64: ${duration}`)
-    }
-
-    if (duration > RECORD_SPAN_THRESHOLD_MS * 1000) {
-      const event: TraceEvent = {
-        name: this.name,
-        id: this.id,
-        parentId: this.parentId,
-        timestamp: Number(this.startTime / NUM_OF_MICROSEC_IN_NANOSEC),
-        duration: Number(duration),
-        startTime: this.wallStartTimeMs,
-        tags: this.recording.attributes,
-      }
-      reporter.report(event)
-      if (shouldSaveTraceEvents) savedTraceEvents.push(event)
-    }
-  }
-
-  traceChild(name: string, attrs?: Attributes): Span {
-    return new Span({ name, parentId: this.id, attrs })
-  }
-
-  // The caller supplies epoch nanoseconds; translate to monotonic time once
-  // for both endpoints, preserving the original wall-clock start separately.
-  manualTraceChild(
-    name: string,
-    startTime?: bigint,
-    stopTime?: bigint,
-    attrs?: Attributes
-  ): void {
-    const correction =
-      process.hrtime.bigint() - BigInt(Date.now()) * NUM_OF_MILLISEC_IN_NANOSEC
-    const span = new Span({
-      name,
-      parentId: this.id,
-      attrs,
-      startTime: startTime === undefined ? undefined : startTime + correction,
-      wallStartTimeMs:
-        startTime === undefined
-          ? undefined
-          : Number(startTime / NUM_OF_MILLISEC_IN_NANOSEC),
-    })
-    span.stop(stopTime === undefined ? undefined : stopTime + correction)
-  }
-
-  getId(): SpanId {
-    return this.id
-  }
-
-  setAttribute(key: string, value: unknown): this {
-    this.recording.setAttribute(key, value)
-    return this
-  }
-
-  traceFn<T>(fn: (span: Span) => T): T {
-    return runSpan(
-      () => fn(this),
-      () => this.recording.recordError(true),
-      () => this.stop()
-    )
-  }
-
-  traceAsyncFn<T>(fn: (span: Span) => T | Promise<T>): Promise<T> {
-    return runSpanAsync(
-      () => fn(this),
-      () => this.recording.recordError(true),
-      () => this.stop()
-    )
-  }
-}
-
-export const trace = (name: string, parentId?: SpanId, attrs?: Attributes) =>
-  new Span({ name, parentId, attrs })
+    fileTrace,
+    ...timing,
+  })
 
 export const flushAllTraces = () => reporter.flushAll()
 

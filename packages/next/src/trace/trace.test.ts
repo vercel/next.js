@@ -18,7 +18,7 @@ import {
   getTraceEvents,
   initializeTraceState,
   recordTraceEvents,
-  Span,
+  type Span,
   trace,
 } from './trace'
 
@@ -92,8 +92,7 @@ describe('Trace', () => {
 
   describe('Tracer', () => {
     it('keeps explicit monotonic timing separate from the wall clock', () => {
-      const span = new Span({
-        name: 'monotonic',
+      const span = trace('monotonic', undefined, undefined, {
         startTime: BigInt(123_456_789),
         wallStartTimeMs: 1_800_000_000_000,
       })
