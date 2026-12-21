@@ -1,5 +1,4 @@
 import { Suspense } from 'react'
-import { PrerenderDelay } from '../../../prerender-delay'
 import { PrerenderMarker } from '../../../prerender-marker'
 
 export const ensureStatic = 'navigation'
@@ -14,9 +13,6 @@ async function Content({ params }: { params: Promise<{ slug: string }> }) {
     <>
       <p id="slug">{slug}</p>
       <PrerenderMarker
-        path={'/ensure-static-navigation/nonempty-fallback/' + slug}
-      />
-      <PrerenderDelay
         path={'/ensure-static-navigation/nonempty-fallback/' + slug}
       />
     </>

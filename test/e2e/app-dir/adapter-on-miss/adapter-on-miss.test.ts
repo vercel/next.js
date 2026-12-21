@@ -341,6 +341,7 @@ describe('adapter-on-miss', () => {
   describe('ensureStatic = "navigation"', () => {
     // These parameters are omitted from generateStaticParams.
     // `ensureStatic = "navigation"` requires complete server output.
+    // The first response must already use the prerender that later requests reuse.
 
     // It doesn't matter whether the fallback is empty or not -- the new param
     // should be prerendered blockingly either way.
@@ -360,19 +361,18 @@ describe('adapter-on-miss', () => {
         path: '/ensure-static-navigation/nonempty-fallback/unbuilt-html',
       },
     ])('blockingly prerenders HTML with $description', async ({ path }) => {
-      let isFirstRequest = true
-      await waitForPrerenderToSettle(async () => {
-        const caller = `document-${uuid()}`
-        const document = await fetchDocument(path, { caller })
-        if (isFirstRequest) {
-          expect(getCacheStatus(document.response)).toBe('MISS')
-          isFirstRequest = false
-        }
-        expect(document.$('#slug').text()).toBe('unbuilt-html')
-        // A complete prerender must not contain the generic Suspense fallback.
-        expect(document.$('#params-fallback')).toHaveLength(0)
-        return document.$('#prerender-id').text()
-      })
+      const firstDocument = await fetchDocument(path)
+      expect(getCacheStatus(firstDocument.response)).toBe('MISS')
+      expect(firstDocument.$('#slug').text()).toBe('unbuilt-html')
+      // A complete prerender must not contain the generic Suspense fallback.
+      expect(firstDocument.$('#params-fallback')).toHaveLength(0)
+      const marker = firstDocument.$('#prerender-id').text()
+      expect(marker).toMatch(uuidPattern)
+
+      const secondDocument = await fetchDocument(path)
+      expect(secondDocument.$('#slug').text()).toBe('unbuilt-html')
+      expect(secondDocument.$('#params-fallback')).toHaveLength(0)
+      expect(secondDocument.$('#prerender-id').text()).toBe(marker)
     })
 
     // It doesn't matter whether the fallback is empty or not -- the new param
@@ -393,24 +393,37 @@ describe('adapter-on-miss', () => {
         path: '/ensure-static-navigation/nonempty-fallback/unbuilt-navigation',
       },
     ])('blockingly prerenders RSC with $description', async ({ path }) => {
-      let isFirstRequest = true
-      await waitForPrerenderToSettle(async () => {
-        const caller = `navigation-${uuid()}`
-        await using browser = await createBrowser(path, { caller })
-        await browser.act(
-          () => browser.page.locator(`a[href="${path}"]`).click(),
-          { includes: 'prerender-id' }
-        )
-        if (isFirstRequest) {
-          expect(getCacheStatus(findNavigationResponse(browser))).toBe('MISS')
-          isFirstRequest = false
-        }
-        expect(await browser.page.locator('#slug').innerText()).toBe(
-          'unbuilt-navigation'
-        )
-        expect(await browser.page.locator('#params-fallback').count()).toBe(0)
-        return await browser.page.locator('#prerender-id').innerText()
-      })
+      await using firstBrowser = await createBrowser(path)
+      await firstBrowser.act(
+        () => firstBrowser.page.locator(`a[href="${path}"]`).click(),
+        { includes: 'prerender-id' }
+      )
+      expect(getCacheStatus(findNavigationResponse(firstBrowser))).toBe('MISS')
+      expect(await firstBrowser.page.locator('#slug').innerText()).toBe(
+        'unbuilt-navigation'
+      )
+      expect(await firstBrowser.page.locator('#params-fallback').count()).toBe(
+        0
+      )
+      const marker = await firstBrowser.page
+        .locator('#prerender-id')
+        .innerText()
+      expect(marker).toMatch(uuidPattern)
+
+      await using secondBrowser = await createBrowser(path)
+      await secondBrowser.act(
+        () => secondBrowser.page.locator(`a[href="${path}"]`).click(),
+        { includes: 'prerender-id' }
+      )
+      expect(await secondBrowser.page.locator('#slug').innerText()).toBe(
+        'unbuilt-navigation'
+      )
+      expect(await secondBrowser.page.locator('#params-fallback').count()).toBe(
+        0
+      )
+      expect(
+        await secondBrowser.page.locator('#prerender-id').innerText()
+      ).toBe(marker)
     })
   })
 
@@ -422,40 +435,56 @@ describe('adapter-on-miss', () => {
     // compute: 'blocking', response: 'empty' -> onMiss: 'sync'
     it('blockingly prerenders HTML on a miss caused by an unbuilt parameter', async () => {
       const path = '/blocking/unbuilt-html'
-      let isFirstRequest = true
-      await waitForPrerenderToSettle(async () => {
-        const caller = `document-${uuid()}`
-        const document = await fetchDocument(path, { caller })
-        if (isFirstRequest) {
-          expect(getCacheStatus(document.response)).toBe('MISS')
-          isFirstRequest = false
-        }
-        expect(document.$('#caller').text()).toBe(`Caller: ${caller}`)
-        return document.$('#prerender-id').text()
-      })
+      const firstCaller = `document-${uuid()}`
+      const firstDocument = await fetchDocument(path, { caller: firstCaller })
+      expect(getCacheStatus(firstDocument.response)).toBe('MISS')
+      expect(firstDocument.$('#caller').text()).toBe(`Caller: ${firstCaller}`)
+      const marker = firstDocument.$('#prerender-id').text()
+      expect(marker).toMatch(uuidPattern)
+
+      // Blocking must give the first caller the same prerender as later callers.
+      const secondCaller = `document-${uuid()}`
+      const secondDocument = await fetchDocument(path, { caller: secondCaller })
+      expect(secondDocument.$('#caller').text()).toBe(`Caller: ${secondCaller}`)
+      expect(secondDocument.$('#prerender-id').text()).toBe(marker)
     })
 
     // RSC matcher for unbuilt slugs: /blocking/[slug].rsc
     // compute: 'blocking', response: 'empty' -> onMiss: 'sync'
     it('blockingly prerenders RSC on a miss caused by an unbuilt parameter', async () => {
       const path = '/blocking/unbuilt-navigation'
-      let isFirstRequest = true
-      await waitForPrerenderToSettle(async () => {
-        const caller = `navigation-${uuid()}`
-        await using browser = await createBrowser(path, { caller })
-        await browser.act(
-          () => browser.page.locator(`a[href="${path}"]`).click(),
-          { includes: `Caller: ${caller}` }
-        )
-        if (isFirstRequest) {
-          expect(getCacheStatus(findNavigationResponse(browser))).toBe('MISS')
-          isFirstRequest = false
-        }
-        expect(await browser.page.locator('#caller').innerText()).toBe(
-          `Caller: ${caller}`
-        )
-        return await browser.page.locator('#prerender-id').innerText()
+      const firstCaller = `navigation-${uuid()}`
+      await using firstBrowser = await createBrowser(path, {
+        caller: firstCaller,
       })
+      await firstBrowser.act(
+        () => firstBrowser.page.locator(`a[href="${path}"]`).click(),
+        { includes: `Caller: ${firstCaller}` }
+      )
+      expect(getCacheStatus(findNavigationResponse(firstBrowser))).toBe('MISS')
+      expect(await firstBrowser.page.locator('#caller').innerText()).toBe(
+        `Caller: ${firstCaller}`
+      )
+      const marker = await firstBrowser.page
+        .locator('#prerender-id')
+        .innerText()
+      expect(marker).toMatch(uuidPattern)
+
+      // Resuming the shared prerender must still render each caller's own cookie.
+      const secondCaller = `navigation-${uuid()}`
+      await using secondBrowser = await createBrowser(path, {
+        caller: secondCaller,
+      })
+      await secondBrowser.act(
+        () => secondBrowser.page.locator(`a[href="${path}"]`).click(),
+        { includes: `Caller: ${secondCaller}` }
+      )
+      expect(await secondBrowser.page.locator('#caller').innerText()).toBe(
+        `Caller: ${secondCaller}`
+      )
+      expect(
+        await secondBrowser.page.locator('#prerender-id').innerText()
+      ).toBe(marker)
     })
   })
 

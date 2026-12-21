@@ -1,4 +1,3 @@
-import { PrerenderDelay } from '../../../prerender-delay'
 import { PrerenderMarker } from '../../../prerender-marker'
 
 export const ensureStatic = 'navigation'
@@ -17,9 +16,6 @@ export default async function Page({
     <>
       <p id="slug">{slug}</p>
       <PrerenderMarker
-        path={'/ensure-static-navigation/empty-fallback/' + slug}
-      />
-      <PrerenderDelay
         path={'/ensure-static-navigation/empty-fallback/' + slug}
       />
     </>
