@@ -1,5 +1,8 @@
 use anyhow::Result;
-use next_core::next_manifests::NextFontManifest;
+use next_core::{
+    mode::NextMode,
+    next_manifests::{NextFontManifest, manifest_to_string},
+};
 use turbo_rcstr::RcStr;
 use turbo_tasks::{ResolvedVc, Vc, turbofmt};
 use turbo_tasks_fs::{File, FileContent, FileSystemPath};
@@ -21,6 +24,8 @@ pub struct FontManifest {
     pub pathname: RcStr,
     pub client_assets: ResolvedVc<OutputAssets>,
     pub app_dir: bool,
+    /// Determines how the manifest is serialized (see [`manifest_to_string`]).
+    pub mode: NextMode,
 }
 
 #[turbo_tasks::value_impl]
@@ -52,6 +57,7 @@ impl Asset for FontManifest {
             pathname,
             client_assets,
             app_dir,
+            mode,
             ..
         } = self;
         let all_client_output_assets = all_assets_from_entries(**client_assets).await?;
@@ -93,10 +99,8 @@ impl Asset for FontManifest {
         };
 
         Ok(AssetContent::file(
-            FileContent::Content(File::from(serde_json::to_string_pretty(
-                &next_font_manifest,
-            )?))
-            .cell(),
+            FileContent::Content(File::from(manifest_to_string(&next_font_manifest, *mode)?))
+                .cell(),
         ))
     }
 }
