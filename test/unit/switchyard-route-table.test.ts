@@ -100,7 +100,7 @@ describe('switchyard-route-table', () => {
     it("splits Node's routes into Node's and route.go's, in Node's order", () => {
       const table = buildSwitchyardRouteTable(input())
       expect(table).toMatchObject({
-        contract: { version: 1 },
+        contract: { version: 2 },
         nodeExact: ['/', '/api/users/new', '/favicon.ico', '/legacy'],
         goExact: { '/api/health': '/api/health/route' },
         dynamic: [
@@ -137,7 +137,7 @@ describe('switchyard-route-table', () => {
       ['unsupported basePath /docs/é', { basePath: '/docs/é' }],
     ])('gives no direct routes because of %s', (reason, overrides) => {
       expect(buildSwitchyardRouteTable(input(overrides))).toEqual({
-        contract: { version: 1 },
+        contract: { version: 2 },
         reason,
       })
     })
@@ -223,7 +223,7 @@ describe('switchyard-route-table', () => {
         { regexp: '^/.*$', originalSource: '/:path*' },
       ])
       expect(collect({ getMiddlewareMatchers: () => matcher })).toEqual({
-        contract: { version: 1 },
+        contract: { version: 2 },
         reason: 'proxy',
       })
     })
@@ -235,7 +235,7 @@ describe('switchyard-route-table', () => {
         ''
       )
       expect(collect()).toEqual({
-        contract: { version: 1 },
+        contract: { version: 2 },
         reason: 'instrumentation',
       })
     })
@@ -243,7 +243,7 @@ describe('switchyard-route-table', () => {
     it('reads NEXT_PRIVATE_TEST_HEADERS', () => {
       process.env.NEXT_PRIVATE_TEST_HEADERS = '1'
       expect(collect()).toEqual({
-        contract: { version: 1 },
+        contract: { version: 2 },
         reason: 'NEXT_PRIVATE_TEST_HEADERS',
       })
     })
