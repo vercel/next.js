@@ -119,11 +119,8 @@ export function wrapClientComponentLoader(
 
   const loader = ComponentMod.__next_app__
   let loaded: Set<ChunkId> | undefined
-  if (
-    process.env.NODE_ENV === 'production' &&
-    process.env.NEXT_RUNTIME === 'nodejs'
-  ) {
-    // Production Node.js chunks stay loaded; dev can invalidate its cache.
+  if (process.env.NODE_ENV === 'production') {
+    // Production chunks stay loaded; dev can invalidate its cache.
     loaded = loadedChunkIds.get(loader)
     if (loaded === undefined) {
       loaded = new Set()
