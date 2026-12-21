@@ -16,8 +16,10 @@ import (
 	"net/textproto"
 )
 
-// Version is the route table format this package reads.
-const Version = 1
+// Version is the route table format this package reads. Version 2 added
+// basePath: a reader of version 1 would ignore it and answer requests outside
+// the base path, so it refuses these tables and leaves every request to Node.
+const Version = 2
 
 // Table is a loaded route table. It is never changed after Load, so one
 // Table can serve concurrent calls to Decide.
