@@ -50,6 +50,11 @@ describe('switchyard-route-table', () => {
   })
 
   describe('buildSwitchyardRouteTable', () => {
+    // The two rules a deploymentId adds (load-custom-routes.ts).
+    const deploymentRules = [
+      { source: '/:path*', has: [{ type: 'header', key: 'RSC' }] },
+      { source: '/_next/data/(.*)' },
+    ]
     const goPages: Record<string, string> = {
       '/api/health': '/api/health/route',
       '/api/users/[id]': '/api/users/[id]/route',
@@ -135,6 +140,16 @@ describe('switchyard-route-table', () => {
       ['unsupported basePath /a/../b', { basePath: '/a/../b' }],
       ['unsupported basePath /a%2Fb', { basePath: '/a%2Fb' }],
       ['unsupported basePath /docs/é', { basePath: '/docs/é' }],
+      // Node adds a deploymentId's header under these through its
+      // /_next/data/(.*) rule, which doesn't carry the basePath.
+      [
+        'unsupported basePath /_next/data/shop',
+        { basePath: '/_next/data/shop', onMatchHeaders: deploymentRules },
+      ],
+      [
+        'unsupported basePath /_NEXT',
+        { basePath: '/_NEXT', onMatchHeaders: deploymentRules },
+      ],
     ])('gives no direct routes because of %s', (reason, overrides) => {
       expect(buildSwitchyardRouteTable(input(overrides))).toEqual({
         contract: { version: 2 },
@@ -144,12 +159,7 @@ describe('switchyard-route-table', () => {
 
     it('sends requests with a header a header rule reads to Node', () => {
       const table = buildSwitchyardRouteTable(
-        input({
-          onMatchHeaders: [
-            { source: '/:path*', has: [{ type: 'header', key: 'RSC' }] },
-            { source: '/_next/data/(.*)' },
-          ],
-        })
+        input({ onMatchHeaders: deploymentRules })
       )
       expect(table).toMatchObject({ nodeRequestHeaders: ['rsc'] })
     })
