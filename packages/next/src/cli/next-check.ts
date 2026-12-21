@@ -341,10 +341,14 @@ async function checkRoutes(
     }).then(
       async (response) => {
         // Read the whole stream: errors after the shell are part of the route.
-        const complete = await response.arrayBuffer().then(
-          () => true,
-          () => false
-        )
+        // Its bytes are not kept: a download or a long stream is not held in
+        // memory.
+        const complete = await (async () => {
+          const reader = response.body?.getReader()
+          if (!reader) return true
+          while (!(await reader.read()).done);
+          return true
+        })().catch(() => false)
         const location =
           response.status >= 300 && response.status < 400
             ? response.headers.get('location')
@@ -743,6 +747,31 @@ async function checkRoutes(
         if (absent) {
           result.errors = result.errors.filter((error) => error !== absent)
         }
+      }
+    }
+  }
+
+  // The Pages Router records no route for a render. A path that is no route
+  // of its own and that a rewrite sends to a Pages Router route was served
+  // by that route.
+  for (const result of results) {
+    if (
+      !result ||
+      result.servedBy !== undefined ||
+      result.skipped !== undefined ||
+      result.redirect !== undefined ||
+      result.status === null
+    )
+      continue
+    const asked = unlocalized(result.path ?? result.route)
+    if (routeServing(pathnameOf(asked), appRoutes) !== undefined) continue
+    for (const rewrite of app.rewrites) {
+      const sentTo = rewrittenTo(rewrite, asked, devServerUrl.host)
+      const route =
+        sentTo === undefined ? undefined : routeServing(sentTo, appRoutes)
+      if (route !== undefined && pagesRoutes.has(route)) {
+        result.servedBy = route
+        break
       }
     }
   }

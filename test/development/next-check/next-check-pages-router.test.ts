@@ -105,6 +105,22 @@ describe('next check with the Pages Router', () => {
     ])
   })
 
+  it('names the route a rewritten path was served by, and counts it as checked', async () => {
+    const result = await next.runCommand([
+      'check',
+      'route',
+      '/alias/1',
+      '--no-browser',
+      '--json',
+    ])
+
+    const json = JSON.parse(result.stdout)
+    expect(json.routes).toMatchObject([
+      { route: '/alias/1', status: 200, servedBy: '/item/[id]' },
+    ])
+    expect(json.notChecked).not.toContain('/item/[id]')
+  })
+
   it('does not take a rewrite whose condition a check does not meet', async () => {
     const result = await next.runCommand([
       'check',

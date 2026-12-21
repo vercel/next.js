@@ -28,7 +28,10 @@ describe('agent build reminder', () => {
   })
 
   it('says nothing when no agent runs the build', async () => {
-    const { cliOutput } = await next.build({ env: NO_AGENT_ENV })
+    // Not CI, where the line is never printed: only the agent decides.
+    const { cliOutput } = await next.build({
+      env: { ...NO_AGENT_ENV, CI: '', GITHUB_ACTIONS: '' },
+    })
     expect(cliOutput).not.toContain('A build is not needed to test each change')
   })
 })
