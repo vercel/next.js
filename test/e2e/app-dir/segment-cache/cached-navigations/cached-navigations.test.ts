@@ -1,7 +1,7 @@
 import cheerio from 'cheerio'
 import path from 'path'
 import { nextTestSetup } from 'e2e-utils'
-import { retry } from 'next-test-utils'
+import { gate, retry } from 'next-test-utils'
 import type * as Playwright from 'playwright'
 import { createRouterAct } from 'router-act'
 
@@ -364,6 +364,19 @@ describe('cached navigations', () => {
   it('caches params from an initial HTML on-demand prerender for repeated navigations', async () => {
     const top = 't3'
     const route = `/required-fallback-params/${top}/b1`
+    if (await gate((c) => c.vercel && c.adapter && c.onMiss)) {
+      // The first request renders dynamically while the shell is prerendered
+      // in the background. Hydrate from that shell to test the browser's
+      // initial prerendered document and the cache it populates.
+      await retry(async () => {
+        const response = await next.fetch(route)
+        expect(response.status).toBe(200)
+        const [shell] = (await response.text()).split(
+          '<!-- PPR_BOUNDARY_SENTINEL -->'
+        )
+        expect(cheerio.load(shell)('#top').text()).toBe(`Top: ${top}`)
+      })
+    }
     const startDate = Date.now()
     let page: Playwright.Page
     let initialDocument: Promise<Playwright.Response>
@@ -445,6 +458,7 @@ describe('cached navigations', () => {
 
   it('caches a fully static on-demand param for repeated navigations', async () => {
     const route = '/fully-static-params/t4'
+    const onMiss = await gate((c) => c.vercel && c.adapter && c.onMiss)
     const startDate = Date.now()
     let page: Playwright.Page
     const browser = await next.browser('/fallback-params-hub/t4/start', {
@@ -489,9 +503,9 @@ describe('cached navigations', () => {
           .click()
         await browser.elementByCss(`a[href="${route}"]`).click()
       }
-      if (isNextDeploy || index > 0) {
-        // The platform marks the first response static. next start does so on
-        // the first revisit, once the background prerender is cached.
+      if ((isNextDeploy && !onMiss) || index > 0) {
+        // Blocking miss handling marks the first response static. Dynamic
+        // miss handling fills the client cache on the first revisit instead.
         await act(navigate, 'no-requests')
         expect(await browser.elementById('top').text()).toBe('Top: t4')
         continue
@@ -512,7 +526,10 @@ describe('cached navigations', () => {
 
   it('does not cache synchronous IO after a novel param resolves', async () => {
     const route = '/partial-fully-static-params/time'
-    if (isNextDeploy) {
+    if (
+      isNextDeploy &&
+      !(await gate((c) => c.vercel && c.adapter && c.onMiss))
+    ) {
       // The platform must prerender this cold route before it can resume it.
       // The prerender rejects the uncached timestamp instead of serving a
       // cacheable result.
@@ -574,7 +591,10 @@ describe('cached navigations', () => {
 
   it('finishes a full prefetch after synchronous IO interrupts its shell', async () => {
     const route = '/fully-static-params/time'
-    if (isNextDeploy) {
+    if (
+      isNextDeploy &&
+      !(await gate((c) => c.vercel && c.adapter && c.onMiss))
+    ) {
       const response = await next.fetch(route)
       expect(response.status).toBe(500)
       return
