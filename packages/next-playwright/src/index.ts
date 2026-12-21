@@ -157,8 +157,13 @@ async function releaseInstantCookie(
         value: cookie.value,
         domain: cookie.domain,
         path: cookie.path,
-        // A past expiry (Unix epoch seconds) deletes the cookie.
-        expires: 1,
+        // An expiry of exactly 0 deletes the cookie. It must be 0, not just any
+        // past timestamp: Playwright's WebKit reports a cookie re-added with
+        // another past expiry (e.g. 1) as `changed` rather than `deleted` in
+        // the CookieStore change event, so navigation-testing-lock.ts never
+        // sees the deletion and the lock is never released. Playwright's own
+        // filtered `clearCookies` deletes with `expires: 0` too.
+        expires: 0,
       }))
     )
   }
