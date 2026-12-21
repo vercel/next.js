@@ -94,6 +94,23 @@ describe('per-route-prerender-manifest', () => {
     )
   })
 
+  it('writes the per-route prerender manifests as compact JSON', async () => {
+    const manifests = walk(path.join(serverDir(), 'manifests')).filter((file) =>
+      ROUTE_PRERENDER_MANIFEST.test(path.basename(file))
+    )
+    expect(manifests.length).toBeGreaterThan(0)
+    for (const file of manifests) {
+      const content = fs.readFileSync(file, 'utf8')
+      expect({ file, content }).toEqual({
+        file,
+        content: JSON.stringify(JSON.parse(content)),
+      })
+    }
+    // The global manifest, which is read by builders and adapters, stays
+    // formatted.
+    expect(await next.readFile('.next/prerender-manifest.json')).toContain('\n')
+  })
+
   it('lists the prerender manifest of each route in its file trace', async () => {
     const pagesManifest: Record<string, string> = await next.readJSON(
       '.next/server/pages-manifest.json'
