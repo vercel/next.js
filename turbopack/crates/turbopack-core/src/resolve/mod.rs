@@ -36,7 +36,7 @@ use crate::{
     raw_module::RawModule,
     reference_type::ReferenceType,
     resolve::{
-        error::{handle_resolve_error, resolve_error_severity},
+        error::{handle_resolve_result, resolve_error_severity},
         node::{node_cjs_resolve_options, node_esm_resolve_options},
         options::{
             ConditionValue, ImportMapResult, ResolveInPackage, ResolveIntoPackage, ResolveModules,
@@ -1848,33 +1848,37 @@ pub async fn url_resolve(
         resolve_options,
     )
     .await?;
+    // A failure of the fallback resolve is reported by `handle_resolve_result` below, so it isn't
+    // propagated with `?`.
     let result =
         if rel_result.await?.is_unresolvable() && rel_request.to_resolved().await? != request {
-            let result = resolve(
+            match resolve(
                 origin_path_parent,
                 reference_type.clone(),
                 *request,
                 resolve_options,
             )
-            .await?;
-            if resolve_options.await?.collect_affecting_sources {
-                result.with_affecting_sources(
-                    rel_result
-                        .await?
-                        .get_affecting_sources()
-                        .map(|src| *src)
-                        .collect(),
-                )
-            } else {
-                result
+            .await
+            {
+                Ok(result) if resolve_options.await?.collect_affecting_sources => Ok(result
+                    .with_affecting_sources(
+                        rel_result
+                            .await?
+                            .get_affecting_sources()
+                            .map(|src| *src)
+                            .collect(),
+                    )),
+                result => result,
             }
         } else {
-            rel_result
+            Ok(rel_result)
         };
-    let result = origin_ref
-        .asset_context()
-        .process_resolve_result(result, reference_type.clone());
-    handle_resolve_error(
+    let result = result.map(|result| {
+        origin_ref
+            .asset_context()
+            .process_resolve_result(result, reference_type.clone())
+    });
+    handle_resolve_result(
         result,
         reference_type,
         origin_path,

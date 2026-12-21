@@ -14,7 +14,7 @@ use turbopack_core::{
     reference_type::{ReferenceType, TypeScriptReferenceSubType},
     resolve::{
         AliasPattern, ModuleResolveResult, RequestKey, ResolveErrorMode,
-        error::handle_resolve_error,
+        error::handle_resolve_result,
         node::node_cjs_resolve_options,
         options::{
             ConditionValue, ImportMap, ImportMapping, ResolveIntoPackage, ResolveModules,
@@ -432,7 +432,7 @@ pub async fn type_resolve(
         )
         .await?;
         if !result1.await?.is_unresolvable() {
-            result1
+            Ok(result1)
         } else {
             resolve(
                 context_path,
@@ -440,7 +440,7 @@ pub async fn type_resolve(
                 types_request,
                 options,
             )
-            .await?
+            .await
         }
     } else {
         resolve(
@@ -449,14 +449,18 @@ pub async fn type_resolve(
             request,
             options,
         )
-        .await?
+        .await
     };
-    let result = as_typings_result(
-        origin_ref
-            .asset_context()
-            .process_resolve_result(result, ty.clone()),
-    );
-    handle_resolve_error(
+    // A failed resolve is reported by `handle_resolve_result` below, so it isn't propagated with
+    // `?` above.
+    let result = result.map(|result| {
+        as_typings_result(
+            origin_ref
+                .asset_context()
+                .process_resolve_result(result, ty.clone()),
+        )
+    });
+    handle_resolve_result(
         result,
         ty,
         origin_ref.origin_path(),
