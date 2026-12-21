@@ -161,7 +161,7 @@ Search the diff for `prefetch`. In this change, each product in the list links t
 
 The list page sends one prefetch request per product as the links enter the viewport. The prop is there because the product page's shell is empty, so each link sends its own request to make the navigation instant. Decide whether the navigation is worth a request per link before accepting the change. See [Optimizing prefetching](/docs/app/guides/optimizing-prefetching) for when per-link prefetching fits.
 
-A link inside a package you installed is not in the diff, and a lint rule on your source does not see it. The destination can limit what any link prefetches. A page or layout that exports [`prefetch = 'force-disabled'`](/docs/app/api-reference/file-conventions/route-segment-config/prefetch#force-disabled) has its segment data left out of prefetches, for every link that points to it.
+A link with `prefetch={true}` inside a package you installed is not in the diff, and a lint rule on your source does not see it. The destination can limit what any link prefetches. A page or layout that exports [`prefetch = 'force-disabled'`](/docs/app/api-reference/file-conventions/route-segment-config/prefetch#force-disabled) has its segment data left out of prefetches, for every link that points to it.
 
 Search for [`instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) too. The export opts a page or layout out of instant navigation validation, so Next.js no longer reports what blocks navigations into it.
 
