@@ -342,9 +342,8 @@ impl ModuleOptions {
         // CSS that its producer has already scoped (e.g. with unique, hashed class names). It is
         // not renamed like a CSS Module, but it is chunked like one. Only the exact content type
         // opts in.
-        let isolated_css_condition = RuleCondition::ContentTypeGlob(
-            Glob::new(rcstr!("text/css+isolated"), GlobOptions::default()).await?,
-        );
+        let isolated_css_condition =
+            RuleCondition::ContentTypeEquals("text/css+isolated".to_string());
 
         // For React Client References, the CSS Module "facade" module lives in the parent (server)
         // module context, but the facade's references should be transitioned to the client (and
