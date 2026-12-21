@@ -30,14 +30,11 @@ set_env() {
 
 set_env CARGO_INCREMENTAL 0
 
-# Install the pinned vercel/sccache fork release directly from GitHub Releases
+# Download the pinned vercel/sccache fork release directly from GitHub Releases
 # with SHA-256 verification and retries. Avoids `cargo binstall --git`, which
-# performs an unretried 20s shallow git clone (`git-upload-pack`) on every job
-# just to read Cargo.toml and can fall back to upstream mozilla/sccache via
-# QuickInstall (which lacks the vercel_artifacts backend).
+# performs an unretried shallow git clone (`git-upload-pack`) on every job and
+# can fall back to upstream mozilla/sccache (missing vercel_artifacts).
 SCCACHE_VERSION="v1.0.20260416"
-SCCACHE_EXPECTED_VERSION="sccache 1.0.20260416-vercel"
-
 case "$(uname -s):$(uname -m)" in
   Linux:x86_64)
     SCCACHE_TARGET="x86_64-unknown-linux-musl"
@@ -47,14 +44,6 @@ case "$(uname -s):$(uname -m)" in
     SCCACHE_TARGET="aarch64-unknown-linux-musl"
     SCCACHE_SHA256="93ffe6f25352e19088d333b311969ed18abdc4c2ce77d29dd694fb9ebc7a3d01"
     ;;
-  Darwin:x86_64)
-    SCCACHE_TARGET="x86_64-apple-darwin"
-    SCCACHE_SHA256="d84528bc6b7c33f40af86a54c0d8842741e52149a1eb8b21c7a28ee58350dbb3"
-    ;;
-  Darwin:arm64|Darwin:aarch64)
-    SCCACHE_TARGET="aarch64-apple-darwin"
-    SCCACHE_SHA256="f4745b78f21c1e8a4b4aaffb7071f78633609b3a72685a1cf78930c66417e59c"
-    ;;
   *)
     echo "::warning::Unsupported platform for sccache: $(uname -s):$(uname -m); continuing without sccache"
     exit 0
@@ -62,48 +51,26 @@ case "$(uname -s):$(uname -m)" in
 esac
 
 CARGO_BIN_DIR="${CARGO_HOME:-$HOME/.cargo}/bin"
-SCCACHE_BIN="${CARGO_BIN_DIR}/sccache"
 mkdir -p "$CARGO_BIN_DIR"
 export PATH="${CARGO_BIN_DIR}:${PATH}"
-if [ -n "${GITHUB_PATH:-}" ]; then
-  echo "$CARGO_BIN_DIR" >> "$GITHUB_PATH"
+
+SCCACHE_URL="https://github.com/vercel/sccache/releases/download/${SCCACHE_VERSION}/sccache-${SCCACHE_TARGET}.tar.gz"
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+archive="${tmp_dir}/sccache.tar.gz"
+
+if ! curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 60 -o "$archive" "$SCCACHE_URL"; then
+  echo "::warning::Failed to download ${SCCACHE_URL}; continuing without sccache"
+  exit 0
 fi
 
-sha256_file() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
-  else
-    shasum -a 256 "$1" | awk '{print $1}'
-  fi
-}
-
-if [ ! -x "$SCCACHE_BIN" ] || [ "$("$SCCACHE_BIN" --version 2>/dev/null || true)" != "$SCCACHE_EXPECTED_VERSION" ]; then
-  SCCACHE_URL="https://github.com/vercel/sccache/releases/download/${SCCACHE_VERSION}/sccache-${SCCACHE_TARGET}.tar.gz"
-  tmp_dir="$(mktemp -d)"
-  trap 'rm -rf "$tmp_dir"' EXIT
-  archive="${tmp_dir}/sccache.tar.gz"
-
-  curl_args=(-fsSL --retry 5 --retry-delay 2 --retry-connrefused --connect-timeout 15 --max-time 60)
-  if curl --help all 2>/dev/null | grep -q -- '--retry-all-errors'; then
-    curl_args+=(--retry-all-errors)
-  fi
-
-  if ! curl "${curl_args[@]}" -o "$archive" "$SCCACHE_URL"; then
-    echo "::warning::Failed to download ${SCCACHE_URL}; continuing without sccache"
-    exit 0
-  fi
-
-  actual_sha256="$(sha256_file "$archive")"
-  if [ "$actual_sha256" != "$SCCACHE_SHA256" ]; then
-    echo "::error::Checksum mismatch for ${SCCACHE_URL}: expected ${SCCACHE_SHA256}, got ${actual_sha256}"
-    exit 1
-  fi
-
-  tar -xzf "$archive" -C "$tmp_dir" sccache
-  chmod +x "${tmp_dir}/sccache"
-  mv -f "${tmp_dir}/sccache" "$SCCACHE_BIN"
+if ! echo "${SCCACHE_SHA256}  ${archive}" | sha256sum --check --status; then
+  echo "::error::Checksum mismatch for ${SCCACHE_URL}: expected ${SCCACHE_SHA256}, got $(sha256sum "$archive" | awk '{print $1}')"
+  exit 1
 fi
 
+tar -xzf "$archive" -C "$tmp_dir" sccache
+install -m 755 "${tmp_dir}/sccache" "${CARGO_BIN_DIR}/sccache"
 sccache --version
 
 # Enable per-job (e.g. via build_reusable.yml) or uncomment to enable globally.
