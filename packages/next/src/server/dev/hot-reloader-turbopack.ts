@@ -563,9 +563,9 @@ export async function createHotReloaderTurbopack(
   }
 
   const building = new Set<object>()
-  let compileTrackingClosed = false
+  let isShuttingDown = false
   opts.onDevServerCleanup?.(async () => {
-    compileTrackingClosed = true
+    isShuttingDown = true
     building.clear()
     stopCompileSpan()
     setBundlerFindSourceMapImplementation(() => undefined)
@@ -905,7 +905,7 @@ export async function createHotReloaderTurbopack(
   }
 
   const startBuilding: StartBuilding = (id, requestUrl, forceRebuild) => {
-    if (compileTrackingClosed || (!forceRebuild && readyIds.has(id))) {
+    if (isShuttingDown || (!forceRebuild && readyIds.has(id))) {
       return () => {}
     }
     const isFirst = building.size === 0
