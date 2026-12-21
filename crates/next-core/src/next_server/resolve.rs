@@ -15,6 +15,7 @@ use turbopack_core::{
         ExternalTraced, ExternalType, FindContextFileResult, ResolveResult, ResolveResultItem,
         ResolveResultOption, find_context_file,
         node::{node_cjs_resolve_options, node_esm_resolve_options},
+        options::{ResolveIntoPackage, ResolveOptions},
         package_json,
         parse::Request,
         pattern::Pattern,
@@ -237,8 +238,9 @@ impl BeforeResolvePlugin for ExternalSymlinkedPackagesResolvePlugin {
 
         // Resolve the request like it would be resolved without this plugin, so import map entries
         // (e.g. aliases to `false` or to another file) are respected. Use the same `import` /
-        // `require` conditions as Node.js will use for the external. Only externalize the request
-        // when it resolves to a single file, and Node.js resolves it to the same file.
+        // `require` conditions and main fields as Node.js will use for the external. Only
+        // externalize the request when it resolves to a single file, and Node.js resolves it to
+        // the same file.
         let options = resolve_options(lookup_path.clone(), *self.resolve_options_context);
         let is_esm = self.import_externals
             && ReferenceTypeCondition::EcmaScriptModules(None).includes(&reference_type);
@@ -247,6 +249,7 @@ impl BeforeResolvePlugin for ExternalSymlinkedPackagesResolvePlugin {
         } else {
             apply_cjs_specific_options(options)
         };
+        let options = apply_node_main_fields(options);
         let result = resolve(
             lookup_path.clone(),
             reference_type.clone(),
@@ -273,6 +276,18 @@ impl BeforeResolvePlugin for ExternalSymlinkedPackagesResolvePlugin {
         )
         .await
     }
+}
+
+/// Only uses the `main` field of packages without `exports`, like Node.js does. Otherwise, a
+/// package with a `module` field would resolve to a different file than at runtime.
+#[turbo_tasks::function]
+async fn apply_node_main_fields(options: Vc<ResolveOptions>) -> Result<Vc<ResolveOptions>> {
+    let mut options: ResolveOptions = options.owned().await?;
+    options.into_package.retain(|item| match item {
+        ResolveIntoPackage::MainField { field } => field == "main",
+        ResolveIntoPackage::ExportsField { .. } => true,
+    });
+    Ok(options.cell())
 }
 
 /// Looks up `node_modules/<package>` the same way Node.js does, starting at `lookup_path`. Returns

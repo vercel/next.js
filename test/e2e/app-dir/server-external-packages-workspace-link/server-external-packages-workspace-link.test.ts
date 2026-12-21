@@ -32,7 +32,15 @@ function setup(serverExternalPackagesMonorepo: boolean | undefined) {
 
         /** @type {import('next').NextConfig} */
         module.exports = {
-          serverExternalPackages: ['my-wasm-pkg', 'my-dual-pkg', 'my-blocked-pkg'],
+          serverExternalPackages: [
+            'my-wasm-pkg',
+            'my-dual-pkg',
+            'my-blocked-pkg',
+            '@my-scope/my-scoped-pkg',
+            'my-module-pkg',
+          ],
+          // Applies \`serverExternalPackages\` to the Pages Router too.
+          bundlePagesRouterDependencies: true,
           // Aliases must be respected even for external workspace packages.
           turbopack: {
             resolveAlias: {
@@ -98,19 +106,41 @@ describe('server-external-packages-workspace-link', () => {
       expect(await res.json()).toEqual({ blocked: 'object', stub: true })
     })
 
+    it('should not bundle a subpath of a scoped workspace package', async () => {
+      const res = await next.fetch('/api/scoped')
+      expect(res.status).toBe(200)
+      const { subFile } = await res.json()
+      expect(subFile).not.toMatch(/^\/ROOT\//)
+      expect(subFile).toMatch(/packages[/\\]my-scoped-pkg[/\\]sub\.js$/)
+    })
+
+    it('should load the main field of a workspace package with a module field', async () => {
+      // Node.js only uses `main`, so `module` is only loaded when bundled.
+      const res = await next.fetch('/api/scoped')
+      expect(res.status).toBe(200)
+      const { entry } = await res.json()
+      expect(entry).toBe('main')
+    })
+
+    it('should not bundle a workspace package in the Pages Router with bundlePagesRouterDependencies', async () => {
+      const res = await next.fetch('/api/pages-scoped')
+      expect(res.status).toBe(200)
+      const { scopedFile } = await res.json()
+      expect(scopedFile).not.toMatch(/^\/ROOT\//)
+      expect(scopedFile).toMatch(/packages[/\\]my-scoped-pkg[/\\]index\.js$/)
+    })
+
     if (isNextStart) {
+      async function readTracedFiles(route: string) {
+        const dir = `apps/web/.next/server/${route}`
+        const { files } = JSON.parse(await next.readFile(`${dir}.js.nft.json`))
+        return (files as string[]).map((file) =>
+          path.posix.normalize(path.posix.join(path.posix.dirname(dir), file))
+        )
+      }
+
       it('should trace the files of the external workspace package', async () => {
-        const { files } = JSON.parse(
-          await next.readFile(
-            'apps/web/.next/server/app/api/x/route.js.nft.json'
-          )
-        )
-        const tracedFiles = (files as string[]).map((file) =>
-          path.posix.normalize(
-            path.posix.join('apps/web/.next/server/app/api/x', file)
-          )
-        )
-        expect(tracedFiles).toEqual(
+        expect(await readTracedFiles('app/api/x/route')).toEqual(
           expect.arrayContaining([
             'packages/my-wasm-pkg/package.json',
             'packages/my-wasm-pkg/node/index.js',
@@ -118,6 +148,20 @@ describe('server-external-packages-workspace-link', () => {
             'packages/my-wasm-dep/index.js',
             'packages/my-dual-pkg/index.mjs',
             'packages/my-dual-pkg/package.json',
+          ])
+        )
+        expect(await readTracedFiles('app/api/scoped/route')).toEqual(
+          expect.arrayContaining([
+            'packages/my-scoped-pkg/package.json',
+            'packages/my-scoped-pkg/sub.js',
+            'packages/my-module-pkg/package.json',
+            'packages/my-module-pkg/main.js',
+          ])
+        )
+        expect(await readTracedFiles('pages/api/pages-scoped')).toEqual(
+          expect.arrayContaining([
+            'packages/my-scoped-pkg/package.json',
+            'packages/my-scoped-pkg/index.js',
           ])
         )
       })

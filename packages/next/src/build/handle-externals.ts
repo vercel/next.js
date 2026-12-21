@@ -379,11 +379,14 @@ export function makeExternalHandler({
         if (packageDir !== null && res.startsWith(packageDir + path.sep)) {
           // Externals are resolved without aliases. Make sure the request
           // resolves to the same file with the regular resolver, so aliases
-          // (e.g. to `false` or to another file) are respected.
+          // (e.g. to `false` or to another file) are respected. Only use the
+          // `main` field like Node.js does, otherwise a package with a
+          // `module` field would resolve to a different file.
           let regularRes: string | null = null
           try {
             ;[regularRes] = await getResolve({
               dependencyType: isEsmRequested ? 'esm' : 'commonjs',
+              mainFields: ['main'],
             })(context, request)
           } catch {
             regularRes = null
