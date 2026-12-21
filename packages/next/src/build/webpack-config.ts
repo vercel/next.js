@@ -148,9 +148,12 @@ const nodePathList = (process.env.NODE_PATH || '')
   .split(process.platform === 'win32' ? ';' : ':')
   .filter((p) => !!p)
 
+export const watchIgnoreRegex =
+  /(?:^|[\\/])(?:\.git|\.next|node_modules)(?:[\\/]|$)/
+
 const baseWatchOptions: webpack.Configuration['watchOptions'] = Object.freeze({
   aggregateTimeout: 5,
-  ignored: /(?:^|[\\/])(?:\.git|\.next|node_modules)(?:[\\/]|$)/,
+  ignored: watchIgnoreRegex,
 })
 
 function isModuleCSS(module: { type: string }) {
