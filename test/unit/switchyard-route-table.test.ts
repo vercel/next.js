@@ -130,6 +130,11 @@ describe('switchyard-route-table', () => {
         { dynamicRoutes: [{ page: '/feed/(.)[id]' }] },
       ],
       ['no route.go routes', { appRoute: () => undefined }],
+      ['unsupported basePath /a//b', { basePath: '/a//b' }],
+      ['unsupported basePath /a/./b', { basePath: '/a/./b' }],
+      ['unsupported basePath /a/../b', { basePath: '/a/../b' }],
+      ['unsupported basePath /a%2Fb', { basePath: '/a%2Fb' }],
+      ['unsupported basePath /docs/é', { basePath: '/docs/é' }],
     ])('gives no direct routes because of %s', (reason, overrides) => {
       expect(buildSwitchyardRouteTable(input(overrides))).toEqual({
         contract: { version: 1 },
