@@ -931,9 +931,9 @@ export async function createHotReloaderTurbopack(
         true
       )
     }
-    return function finishBuilding(success = true) {
+    return function finishBuilding(succeeded) {
       if (!building.delete(build)) return
-      if (success) readyIds.add(id)
+      if (succeeded) readyIds.add(id)
       if (building.size === 0) {
         stopCompileSpan()
         teardownTraceSubscriber()
@@ -2461,6 +2461,7 @@ export async function createHotReloaderTurbopack(
 
           if (page === '/_error') {
             const finishBuilding = startBuilding(pathname, requestUrl, false)
+            let succeeded = false
             try {
               await handlePagesErrorRoute({
                 currentEntryIssues,
@@ -2479,9 +2480,9 @@ export async function createHotReloaderTurbopack(
                   },
                 },
               })
-              finishBuilding()
+              succeeded = true
             } finally {
-              finishBuilding(false)
+              finishBuilding(succeeded)
             }
             return
           }
@@ -2528,6 +2529,7 @@ export async function createHotReloaderTurbopack(
           // coarser reading of `route.type`.
           let shouldPullServerHmr = false
           let serverHmrEntryPaths: string[] = []
+          let succeeded = false
           try {
             await handleRouteType({
               dev,
@@ -2573,9 +2575,9 @@ export async function createHotReloaderTurbopack(
             if (shouldPullServerHmr && serverHmrEntryPaths.length > 0) {
               await serverHmr?.apply(serverHmrEntryPaths)
             }
-            finishBuilding()
+            succeeded = true
           } finally {
-            finishBuilding(false)
+            finishBuilding(succeeded)
             // Remove non-deferred entry from building set
             if (hasDeferredEntriesConfig) {
               nonDeferredBuildingEntries.delete(routeDef.page)
