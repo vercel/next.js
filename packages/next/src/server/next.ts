@@ -483,7 +483,8 @@ class NextCustomServer implements NextWrapperServer {
       process.env.__NEXT_DEV_SERVER = '1'
     }
 
-    const { getRequestHandlers } = await import('./lib/start-server.mjs')
+    const { getRequestHandlers } =
+      require('./lib/start-server') as typeof import('./lib/start-server')
 
     let onDevServerCleanup: AsyncCallbackSet['add'] | undefined
     if (this.options.dev) {
