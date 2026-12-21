@@ -85,7 +85,7 @@ pub async fn module_value_to_constants_module<'a>(
 
     // We are reusing the exact resolve options from EsmAssetReference here, which is good and gives
     // us side-effect-free barrel file resolving for free.
-    let resolved = import_reference.resolve_reference().await?;
+    let resolved = import_reference.resolve_reference().await?.await?;
     let Some(module) = resolved.first_module().await? else {
         // failed to resolve, issue was already emitted by resolve_reference
         return Ok(None);
