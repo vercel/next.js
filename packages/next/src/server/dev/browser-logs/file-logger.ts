@@ -13,7 +13,7 @@ export class FileLogger {
   private logFilePath: string = ''
   private isInitialized: boolean = false
   private logQueue: string[] = []
-  private flushTimer: NodeJS.Timeout | null = null
+  private flushImmediate: NodeJS.Immediate | null = null
   private mcpServerEnabled: boolean = false
 
   public initialize(distDir: string, mcpServerEnabled: boolean): void {
@@ -59,13 +59,23 @@ export class FileLogger {
   }
 
   private scheduleFlush(): void {
-    // A steady stream of messages must not postpone the first queued warning.
-    if (this.flushTimer) return
+    // A steady stream of messages must not postpone the first queued entry.
+    if (this.flushImmediate) return
 
-    // Delay the log flush to ensure more logs can be batched together asynchronously
-    this.flushTimer = setTimeout(() => {
-      this.flush()
-    }, 100)
+    // Flush in the next check phase so the file keeps pace with the terminal.
+    // Entries logged before the flush runs are still written in one batch.
+    const flushImmediate = setImmediate(() => {
+      try {
+        this.flush()
+      } finally {
+        // Clear afterwards so logs from a failed flush (such as its error
+        // message) don't schedule another attempt.
+        if (this.flushImmediate === flushImmediate) {
+          this.flushImmediate = null
+        }
+      }
+    })
+    this.flushImmediate = flushImmediate
   }
 
   public getLogQueue(): string[] {
@@ -84,7 +94,6 @@ export class FileLogger {
     // Only flush to disk if mcpServer is enabled
     if (!this.mcpServerEnabled) {
       this.logQueue.length = 0 // Clear the queue without GC overhead
-      this.flushTimer = null
       return
     }
 
@@ -101,8 +110,6 @@ export class FileLogger {
       this.logQueue.length = 0 // Clear the queue without GC overhead
     } catch (error) {
       console.error('Failed to flush logs to file:', error)
-    } finally {
-      this.flushTimer = null
     }
   }
 
@@ -139,9 +146,9 @@ export class FileLogger {
 
   // Force flush all queued logs immediately
   forceFlush(): void {
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer)
-      this.flushTimer = null
+    if (this.flushImmediate) {
+      clearImmediate(this.flushImmediate)
+      this.flushImmediate = null
     }
     this.flush()
   }
