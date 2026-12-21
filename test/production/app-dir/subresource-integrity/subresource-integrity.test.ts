@@ -201,7 +201,12 @@ describe('Subresource Integrity', () => {
         })
 
         const bodyScripts = $('body script[src]')
-        expect(bodyScripts.length).toBeGreaterThan(0)
+        // With the Turbopack shared runtime, every root script (including the
+        // runtime carrying `data-turbopack-bootstrap`) is hoisted into the
+        // head, so the body may have none.
+        if ($('script[data-turbopack-bootstrap]').length === 0) {
+          expect(bodyScripts.length).toBeGreaterThan(0)
+        }
         bodyScripts.each((i, el) => {
           collectFile(el)
         })
