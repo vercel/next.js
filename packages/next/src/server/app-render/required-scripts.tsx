@@ -1,26 +1,12 @@
 import { encodeURIPath } from '../../shared/lib/encode-uri-path'
 import {
   getTurbopackBootstrapData,
-  TURBOPACK_BOOTSTRAP_ATTRIBUTE,
   type BuildManifest,
 } from '../get-page-files'
+import type { TurbopackBootstrapScript } from '../stream-utils/turbopack-bootstrap-attribute'
 
 import ReactDOM from 'react-dom'
 import type { BootstrapScriptDescriptor } from 'react-dom/server'
-
-/**
- * Props for the Turbopack runtime's `<script async>`. The caller renders it
- * instead of preinitializing it, because a rendered script can carry the
- * bootstrap data attribute. React hoists it to the same place as the
- * preinitialized scripts.
- */
-export type TurbopackRuntimeScriptProps = {
-  src: string
-  integrity: string | undefined
-  nonce: string | undefined
-  crossOrigin: undefined | '' | 'anonymous' | 'use-credentials'
-  [TURBOPACK_BOOTSTRAP_ATTRIBUTE]: string
-}
 
 export function getRequiredScripts(
   buildManifest: BuildManifest,
@@ -30,7 +16,11 @@ export function getRequiredScripts(
   qs: string,
   nonce: string | undefined,
   pagePath: string
-): [() => TurbopackRuntimeScriptProps | null, BootstrapScriptDescriptor[]] {
+): [
+  preinitScripts: () => void,
+  bootstrapScripts: BootstrapScriptDescriptor[],
+  turbopackBootstrap: TurbopackBootstrapScript | undefined,
+] {
   const files = (
     buildManifest.rootMainFilesTree?.[pagePath] || buildManifest.rootMainFiles
   ).map(encodeURIPath)
@@ -40,9 +30,9 @@ export function getRequiredScripts(
     )
   }
 
-  // With the shared runtime, Turbopack always emits the runtime chunk as the
-  // last asset of the entry chunk group, so it's the last root main file. Only
-  // Turbopack production builds with the shared runtime have bootstrap params.
+  // Only Turbopack production builds with the shared runtime have bootstrap
+  // params. Turbopack then emits the runtime chunk as the last asset of the
+  // entry chunk group, so it's the last root main file.
   const turbopackBootstrapData = process.env.__NEXT_DEV_SERVER
     ? undefined
     : getTurbopackBootstrapData(buildManifest, [pagePath])
@@ -52,22 +42,31 @@ export function getRequiredScripts(
     integrity: SRIManifest?.[file],
   }))
 
-  // With the Turbopack bootstrap as data, every root main file is
-  // preinitialized or rendered and there are no `bootstrapScripts`: React can't
-  // attach data attributes to bootstrap scripts, and the file that starts the
-  // app is the runtime, which is last, not the first file.
-  const bootstrapScripts: BootstrapScriptDescriptor[] = []
-  if (turbopackBootstrapData === undefined) {
-    const { src, integrity } = scripts.shift()!
-    bootstrapScripts.push(
-      SRIManifest ? { src, integrity, crossOrigin } : { src, crossOrigin }
-    )
-  }
-
-  // The runtime is rendered by the caller with its bootstrap data. Every other
-  // file is preinitialized.
-  const turbopackRuntime =
-    turbopackBootstrapData !== undefined ? scripts.pop()! : undefined
+  // The bootstrap script is the file that starts the app. React writes it right
+  // after the completed shell, and preloads it in the head. With the Turbopack
+  // bootstrap data, that's the runtime, and the stream is rewritten to add the
+  // data to its tag (see `TurbopackBootstrapScript`).
+  const bootstrapScript =
+    turbopackBootstrapData !== undefined ? scripts.pop()! : scripts.shift()!
+  const bootstrapScripts: BootstrapScriptDescriptor[] = [
+    SRIManifest
+      ? {
+          src: bootstrapScript.src,
+          integrity: bootstrapScript.integrity,
+          crossOrigin,
+        }
+      : { src: bootstrapScript.src, crossOrigin },
+  ]
+  const turbopackBootstrap: TurbopackBootstrapScript | undefined =
+    turbopackBootstrapData !== undefined
+      ? {
+          src: bootstrapScript.src,
+          integrity: SRIManifest ? bootstrapScript.integrity : undefined,
+          crossOrigin,
+          nonce,
+          bootstrapData: turbopackBootstrapData,
+        }
+      : undefined
 
   const preinitScripts = () => {
     for (let i = 0; i < scripts.length; i++) {
@@ -78,17 +77,7 @@ export function getRequiredScripts(
         crossOrigin,
       })
     }
-    return turbopackRuntime !== undefined &&
-      turbopackBootstrapData !== undefined
-      ? {
-          src: turbopackRuntime.src,
-          integrity: turbopackRuntime.integrity,
-          nonce,
-          crossOrigin,
-          [TURBOPACK_BOOTSTRAP_ATTRIBUTE]: turbopackBootstrapData,
-        }
-      : null
   }
 
-  return [preinitScripts, bootstrapScripts]
+  return [preinitScripts, bootstrapScripts, turbopackBootstrap]
 }

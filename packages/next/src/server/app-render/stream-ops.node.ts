@@ -30,6 +30,10 @@ import {
   nodeToWebByteStream,
 } from '../stream-utils/node-web-streams-helper'
 import { indexOfUint8Array } from '../stream-utils/uint8array-helpers'
+import {
+  createTurbopackBootstrapAttributeRewriter,
+  type TurbopackBootstrapScript,
+} from '../stream-utils/turbopack-bootstrap-attribute'
 import { ENCODED_TAGS } from '../stream-utils/encoded-tags'
 import { createNodeBufferedTransformStream } from '../stream-utils/node-buffered-transform-stream'
 import { MISSING_ROOT_TAGS_ERROR } from '../../shared/lib/errors/constants'
@@ -394,6 +398,27 @@ function createDeferredSuffixTransform(suffix: string): Transform {
 }
 
 // ---------------------------------------------------------------------------
+// Turbopack bootstrap attribute – Node.js Transform that adds the bootstrap
+// data to the Turbopack runtime script React wrote as the bootstrap script.
+// ---------------------------------------------------------------------------
+
+function createTurbopackBootstrapAttributeTransform(
+  script: TurbopackBootstrapScript
+): Transform {
+  const rewriter = createTurbopackBootstrapAttributeRewriter(script)
+  return new Transform({
+    transform(chunk, _encoding, callback) {
+      for (const part of rewriter.push(chunk)) this.push(part)
+      callback()
+    },
+    flush(callback) {
+      for (const part of rewriter.flush()) this.push(part)
+      callback()
+    },
+  })
+}
+
+// ---------------------------------------------------------------------------
 // Move suffix – Node.js Transform that strips </body></html> from its
 // original position and re-appends it at the very end of the stream, so any
 // content injected after the suffix still appears before the closing tags.
@@ -724,6 +749,7 @@ export async function continueFizzStream(
     getServerInsertedHTML,
     getServerInsertedMetadata,
     validateRootLayout,
+    turbopackBootstrap,
   }: import('./stream-ops.web').ContinueFizzStreamOptions
 ): Promise<Readable> {
   // Suffix itself might contain close tags at the end, so we need to split it.
@@ -747,6 +773,14 @@ export async function continueFizzStream(
   webToReadable(renderStream).pipe(buffered)
 
   let source: Readable = buffered
+
+  // Add the bootstrap data to React's Turbopack runtime bootstrap script.
+  if (turbopackBootstrap) {
+    const bootstrapAttribute =
+      createTurbopackBootstrapAttributeTransform(turbopackBootstrap)
+    source.pipe(bootstrapAttribute)
+    source = bootstrapAttribute
+  }
 
   if (deploymentId) {
     const dplId = createHtmlDataDplIdTransform(deploymentId)
@@ -850,6 +884,7 @@ export async function continueDynamicHTMLResumeNode(
     getServerInsertedHTML,
     getServerInsertedMetadata,
     deploymentId,
+    turbopackBootstrap,
   }: import('./stream-ops.web').ContinueDynamicHTMLResumeOptions
 ): Promise<AnyStream> {
   await waitAtLeastOneReactRenderTask()
@@ -858,6 +893,15 @@ export async function continueDynamicHTMLResumeNode(
   webToReadable(renderStream).pipe(buffered)
 
   let source: Readable = buffered
+
+  // When the prelude had no shell, React writes the bootstrap script during
+  // the resume.
+  if (turbopackBootstrap) {
+    const bootstrapAttribute =
+      createTurbopackBootstrapAttributeTransform(turbopackBootstrap)
+    source.pipe(bootstrapAttribute)
+    source = bootstrapAttribute
+  }
 
   if (deploymentId) {
     const dplId = createHtmlDataDplIdTransform(deploymentId)

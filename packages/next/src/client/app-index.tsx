@@ -474,26 +474,18 @@ export async function hydrate(
     })
   )
 
-  // The server's `App` (server/app-render/app-render.tsx) renders the Turbopack
-  // runtime `<script>` slot as a sibling before this tree. Mirror that slot with
-  // `null` so the tree shape, and with it every `useId`, matches during
-  // hydration. The hoisted script itself isn't hydrated.
   const reactEl = (
     <StrictModeIfEnabled>
-      <>
-        {/* Turbopack runtime <script> slot */}
-        {null}
-        <HeadManagerContext.Provider value={{ appDir: true }}>
-          <Root>
-            <ServerRoot
-              initialRSCPayload={initialRSCPayload}
-              actionQueue={actionQueue}
-              webSocket={webSocket}
-              staticIndicatorState={staticIndicatorState}
-            />
-          </Root>
-        </HeadManagerContext.Provider>
-      </>
+      <HeadManagerContext.Provider value={{ appDir: true }}>
+        <Root>
+          <ServerRoot
+            initialRSCPayload={initialRSCPayload}
+            actionQueue={actionQueue}
+            webSocket={webSocket}
+            staticIndicatorState={staticIndicatorState}
+          />
+        </Root>
+      </HeadManagerContext.Provider>
     </StrictModeIfEnabled>
   )
 

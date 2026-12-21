@@ -24,6 +24,10 @@ import {
 import { computeCacheBustingSearchParam } from '../../shared/lib/router/utils/cache-busting-search-param'
 import type { AnyStream } from '../app-render/stream-ops'
 import { htmlEscapeAttributeString } from '../../shared/lib/htmlescape'
+import {
+  createTurbopackBootstrapAttributeTransformStream,
+  type TurbopackBootstrapScript,
+} from './turbopack-bootstrap-attribute'
 
 function voidCatch() {
   // this catcher is designed to be used with pipeTo where we expect the underlying
@@ -983,6 +987,19 @@ export type ContinueStreamOptions = {
    * Suffix to inject after the buffered data, but before the close tags.
    */
   suffix?: string | undefined
+  /**
+   * The Turbopack runtime that React writes as the bootstrap script, to add
+   * the bootstrap data to it.
+   */
+  turbopackBootstrap?: TurbopackBootstrapScript | undefined
+}
+
+function createTurbopackBootstrapAttributeTransform(
+  turbopackBootstrap: TurbopackBootstrapScript | undefined
+): TransformStream<Uint8Array, Uint8Array> | null {
+  return turbopackBootstrap
+    ? createTurbopackBootstrapAttributeTransformStream(turbopackBootstrap)
+    : null
 }
 
 export async function continueFizzStream(
@@ -995,6 +1012,7 @@ export async function continueFizzStream(
     getServerInsertedHTML,
     getServerInsertedMetadata,
     validateRootLayout,
+    turbopackBootstrap,
   }: ContinueStreamOptions
 ): Promise<ReadableStream<Uint8Array>> {
   // Suffix itself might contain close tags at the end, so we need to split it.
@@ -1012,6 +1030,9 @@ export async function continueFizzStream(
   return chainTransformers(renderStream, [
     // Buffer everything to avoid flushing too frequently
     createBufferedTransformStream(),
+
+    // Add the bootstrap data to React's Turbopack runtime bootstrap script
+    createTurbopackBootstrapAttributeTransform(turbopackBootstrap),
 
     // Insert data-dpl-id attribute on the html tag
     deploymentId ? createHtmlDataDplIdTransformStream(deploymentId) : null,
@@ -1046,6 +1067,7 @@ type ContinueDynamicPrerenderOptions = {
   getServerInsertedHTML: () => Promise<string>
   getServerInsertedMetadata: () => Promise<string>
   deploymentId: string | undefined
+  turbopackBootstrap?: TurbopackBootstrapScript | undefined
 }
 
 export async function continueDynamicPrerender(
@@ -1054,12 +1076,15 @@ export async function continueDynamicPrerender(
     getServerInsertedHTML,
     getServerInsertedMetadata,
     deploymentId,
+    turbopackBootstrap,
   }: ContinueDynamicPrerenderOptions
 ) {
   return chainTransformers(prerenderStream, [
     // Buffer everything to avoid flushing too frequently
     createBufferedTransformStream(),
     createStripDocumentClosingTagsTransform(),
+    // Add the bootstrap data to React's Turbopack runtime bootstrap script
+    createTurbopackBootstrapAttributeTransform(turbopackBootstrap),
     // Insert data-dpl-id attribute on the html tag
     deploymentId ? createHtmlDataDplIdTransformStream(deploymentId) : null,
     // Insert generated tags to head
@@ -1074,6 +1099,7 @@ type ContinueStaticPrerenderOptions<TStream = ReadableStream<Uint8Array>> = {
   getServerInsertedHTML: () => Promise<string>
   getServerInsertedMetadata: () => Promise<string>
   deploymentId: string | undefined
+  turbopackBootstrap?: TurbopackBootstrapScript | undefined
 }
 
 export async function continueStaticPrerender(
@@ -1083,11 +1109,14 @@ export async function continueStaticPrerender(
     getServerInsertedHTML,
     getServerInsertedMetadata,
     deploymentId,
+    turbopackBootstrap,
   }: ContinueStaticPrerenderOptions
 ) {
   return chainTransformers(prerenderStream, [
     // Buffer everything to avoid flushing too frequently
     createBufferedTransformStream(),
+    // Add the bootstrap data to React's Turbopack runtime bootstrap script
+    createTurbopackBootstrapAttributeTransform(turbopackBootstrap),
     // Add build id comment to start of the HTML document (in export mode)
     // Insert data-dpl-id attribute on the html tag
     deploymentId ? createHtmlDataDplIdTransformStream(deploymentId) : null,
@@ -1116,6 +1145,7 @@ export async function continueStaticFallbackPrerender(
     getServerInsertedMetadata,
     deploymentId,
     nonce,
+    turbopackBootstrap,
   }: ContinueStaticFallbackPrerenderOptions
 ) {
   // Same as `continueStaticPrerender`, but also inserts an additional script
@@ -1124,6 +1154,8 @@ export async function continueStaticFallbackPrerender(
   return chainTransformers(prerenderStream, [
     // Buffer everything to avoid flushing too frequently
     createBufferedTransformStream(),
+    // Add the bootstrap data to React's Turbopack runtime bootstrap script
+    createTurbopackBootstrapAttributeTransform(turbopackBootstrap),
     // Insert data-dpl-id attribute on the html tag
     deploymentId ? createHtmlDataDplIdTransformStream(deploymentId) : null,
     // Insert generated tags to head
@@ -1145,6 +1177,7 @@ type ContinueResumeOptions = {
   getServerInsertedMetadata: () => Promise<string>
   delayDataUntilFirstHtmlChunk: boolean
   deploymentId: string | undefined
+  turbopackBootstrap?: TurbopackBootstrapScript | undefined
 }
 
 export async function continueDynamicHTMLResume(
@@ -1155,11 +1188,15 @@ export async function continueDynamicHTMLResume(
     getServerInsertedHTML,
     getServerInsertedMetadata,
     deploymentId,
+    turbopackBootstrap,
   }: ContinueResumeOptions
 ) {
   return chainTransformers(renderStream, [
     // Buffer everything to avoid flushing too frequently
     createBufferedTransformStream(),
+    // When the prelude had no shell, React writes the bootstrap script during
+    // the resume
+    createTurbopackBootstrapAttributeTransform(turbopackBootstrap),
     // Insert data-dpl-id attribute on the html tag
     deploymentId ? createHtmlDataDplIdTransformStream(deploymentId) : null,
     // Insert generated tags to head
