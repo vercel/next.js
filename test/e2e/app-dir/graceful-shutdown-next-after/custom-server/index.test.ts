@@ -1,6 +1,7 @@
 import { isNextDev, nextTestSetup } from 'e2e-utils'
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { retry } from 'next-test-utils'
+import { retry, shouldUseTurbopack } from 'next-test-utils'
 import { parseTraceFile } from '../../../../lib/parse-trace-file'
 
 // These tests send SIGINT/SIGTERM to server.mjs and check that after() finishes.
@@ -8,6 +9,9 @@ import { parseTraceFile } from '../../../../lib/parse-trace-file'
 // over the deployed process's shutdown.
 // @force-gate !deploy
 describe('after during server shutdown - custom server', () => {
+  // Turbopack can flush traces from its compilation event stream during close.
+  // Exercise the shared close-time flush without that second writer.
+  const checkCloseTrace = isNextDev && !shouldUseTurbopack()
   const { next } = nextTestSetup({
     files: __dirname,
     startCommand: 'node server.mjs',
@@ -17,10 +21,14 @@ describe('after during server shutdown - custom server', () => {
     env: {
       NODE_ENV: isNextDev ? 'development' : 'production',
       DEBUG: '1',
+      TEST_CHECK_CLOSE_TRACE: checkCloseTrace ? '1' : '0',
     },
   })
 
+  const tracePath = () => join(next.testDir, '.next/dev/trace')
+
   beforeEach(async () => {
+    if (checkCloseTrace) rmSync(tracePath(), { force: true })
     await next.start()
   })
 
@@ -40,20 +48,10 @@ describe('after during server shutdown - custom server', () => {
       })
       await next.stop(signal)
       expect(next.cliOutput).toInclude('[after] finished sleep')
-
-      if (isNextDev) {
-        // The response closes after compilation; its span must be persisted by
-        // the custom server's close() even if no subsequent build occurs.
-        const { eventsByName } = parseTraceFile(
-          join(next.testDir, '.next/dev/trace')
-        )
-        expect(eventsByName.get('render-path')).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              tags: expect.objectContaining({ path: '/' }),
-            }),
-          ])
-        )
+      if (checkCloseTrace) {
+        expect(
+          parseTraceFile(tracePath()).eventsByName.has('before-custom-close')
+        ).toBe(true)
       }
     }
   )

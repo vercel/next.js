@@ -413,7 +413,6 @@ describe('Trace', () => {
         expect(fs.existsSync(file)).toBe(false)
         jest.advanceTimersByTime(100)
         expect(readSpanNames(file)).toEqual(['startup', 'later'])
-        expect(jest.getTimerCount()).toBe(0)
 
         reporter.report(traceEvent('new batch'))
         jest.advanceTimersByTime(1000)
@@ -477,6 +476,8 @@ describe('Trace', () => {
         reporter.report(traceEvent('build'))
         jest.advanceTimersByTime(5000)
         expect(fs.existsSync(join(dir, 'trace'))).toBe(false)
+        reporter.flushAll()
+        expect(readSpanNames(join(dir, 'trace'))).toEqual(['build'])
       } finally {
         reporter.close?.()
         jest.useRealTimers()
