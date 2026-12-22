@@ -29,6 +29,32 @@ describe('FastResponse', () => {
     expect(await res.json()).toEqual({ ok: true })
   })
 
+  it('evaluates non-enumerable ResponseInit getters only once in new Response and Response.json', () => {
+    let jsonReads = 0
+    const jsonInit = {}
+    Object.defineProperty(jsonInit, 'status', {
+      enumerable: false,
+      get() {
+        return ++jsonReads === 1 ? 201 : 202
+      },
+    })
+    const jsonRes = Response.json({ ok: true }, jsonInit)
+    expect(jsonRes.status).toBe(201)
+    expect(jsonReads).toBe(1)
+
+    let ctorReads = 0
+    const ctorInit = {}
+    Object.defineProperty(ctorInit, 'status', {
+      enumerable: false,
+      get() {
+        return ++ctorReads === 1 ? 201 : 202
+      },
+    })
+    const ctorRes = new Response('ok', ctorInit)
+    expect(ctorRes.status).toBe(201)
+    expect(ctorReads).toBe(1)
+  })
+
   it('tracks external ReadableStream consumption and locking in lazy Response state', async () => {
     // Locked but unread stream: bodyUsed is false, clone()/text() reject while locked,
     // and releasing the lock without reading keeps it consumable.

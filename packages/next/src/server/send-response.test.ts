@@ -700,4 +700,36 @@ describe('sendResponse', () => {
     await expect(sentResponse!.text()).rejects.toThrow(TypeError)
     expect(() => sentResponse!.clone()).toThrow(TypeError)
   })
+
+  it('observes waitUntil rejections before early returns on already-destroyed responses', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      let rejectWaitUntil!: (err: Error) => void
+      const waitUntil = new Promise<void>((_, reject) => {
+        rejectWaitUntil = reject
+      })
+
+      server = http.createServer(async (req, res) => {
+        res.destroy()
+        await sendResponse(
+          new NodeNextRequest(req),
+          new NodeNextResponse(res),
+          NextResponse.json({ ok: true }),
+          waitUntil
+        )
+      })
+      const baseUrl = await listen(server)
+      await fetch(`${baseUrl}/`).catch(() => {})
+
+      rejectWaitUntil(new Error('late background failure'))
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
 })
