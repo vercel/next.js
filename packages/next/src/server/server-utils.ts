@@ -55,6 +55,13 @@ function filterInternalQuery(
   }
 }
 
+const SIMPLE_CDN_PATHNAME_RE = /^\/[A-Za-z0-9\-._~:@!$&'()*+,;=[\]/]*$/
+// Characters emitted unescaped by `URLSearchParams.prototype.toString()`
+// (RFC 3986 / application/x-www-form-urlencoded safe set). Any kept query part
+// outside this set (e.g. `[id]`, spaces, `%`, `+`, or valueless `key` without `=`)
+// falls back to `parseReqUrl` + `formatUrl` so escaping matches identically.
+const SIMPLE_CDN_QUERY_PART_RE = /^[A-Za-z0-9\-_.*]+=[A-Za-z0-9\-_.*]*$/
+
 export function normalizeCdnUrl(
   req: BaseNextRequest | IncomingMessage,
   paramKeys: string[]
@@ -62,55 +69,67 @@ export function normalizeCdnUrl(
   const url = req.url
   if (!url) return url
   const qIdx = url.indexOf('?')
-  if (qIdx === -1) return
-
-  // Fast path for clean relative URLs with ASCII query strings (avoids
-  // node:url parse + formatUrl on every dynamic route `?nxtP...` strip).
-  if (
-    url.charCodeAt(0) === 47 /* '/' */ &&
-    !url.includes('#') &&
-    !url.includes('\\') &&
-    !url.includes('//')
-  ) {
-    const queryStr = url.slice(qIdx + 1)
-    if (!queryStr) {
-      req.url = url.slice(0, qIdx)
+  if (qIdx === -1) {
+    if (
+      SIMPLE_CDN_PATHNAME_RE.test(url) &&
+      !url.includes('//') &&
+      !url.includes('/.')
+    ) {
       return
     }
-    const parts = queryStr.split('&')
-    let kept: string[] | undefined
-    let modified = false
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i]
-      const eqIdx = part.indexOf('=')
-      const rawKey = eqIdx === -1 ? part : part.slice(0, eqIdx)
-      // Fall back to full parse if the key itself is percent-encoded.
-      if (rawKey.includes('%') || rawKey.includes('+')) {
-        kept = undefined
-        modified = false
-        break
+  } else {
+    const pathname = url.slice(0, qIdx)
+    // Fast path for clean relative URLs with unescaped ASCII query strings
+    // (avoids node:url parse + formatUrl on every dynamic route `?nxtP...` strip).
+    if (
+      SIMPLE_CDN_PATHNAME_RE.test(pathname) &&
+      !pathname.includes('//') &&
+      !pathname.includes('/.')
+    ) {
+      const queryStr = url.slice(qIdx + 1)
+      if (!queryStr) {
+        req.url = pathname
+        return
       }
-      const shouldDrop =
-        rawKey === 'nextInternalLocale' ||
-        (rawKey.length > NEXT_QUERY_PARAM_PREFIX.length &&
-          rawKey.startsWith(NEXT_QUERY_PARAM_PREFIX)) ||
-        (rawKey.length > NEXT_INTERCEPTION_MARKER_PREFIX.length &&
-          rawKey.startsWith(NEXT_INTERCEPTION_MARKER_PREFIX)) ||
-        (paramKeys.length > 0 && paramKeys.includes(rawKey))
-      if (shouldDrop) {
-        if (!modified) {
-          modified = true
-          kept = parts.slice(0, i)
+      const parts = queryStr.split('&')
+      let kept: string[] | undefined
+      let modified = false
+      let canUseFastPath = true
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i]
+        const eqIdx = part.indexOf('=')
+        const rawKey = eqIdx === -1 ? part : part.slice(0, eqIdx)
+        // Fall back to full parse if the key itself is percent-encoded.
+        if (rawKey.includes('%') || rawKey.includes('+')) {
+          canUseFastPath = false
+          break
         }
-      } else if (modified) {
-        kept!.push(part)
+        const shouldDrop =
+          rawKey === 'nextInternalLocale' ||
+          (rawKey.length > NEXT_QUERY_PARAM_PREFIX.length &&
+            rawKey.startsWith(NEXT_QUERY_PARAM_PREFIX)) ||
+          (rawKey.length > NEXT_INTERCEPTION_MARKER_PREFIX.length &&
+            rawKey.startsWith(NEXT_INTERCEPTION_MARKER_PREFIX)) ||
+          (paramKeys.length > 0 && paramKeys.includes(rawKey))
+        if (shouldDrop) {
+          if (!modified) {
+            modified = true
+            kept = parts.slice(0, i)
+          }
+        } else {
+          if (!SIMPLE_CDN_QUERY_PART_RE.test(part)) {
+            canUseFastPath = false
+            break
+          }
+          if (modified) {
+            kept!.push(part)
+          }
+        }
       }
-      if (i === parts.length - 1) {
+      if (canUseFastPath) {
         if (!modified) return
         req.url =
-          kept!.length === 0
-            ? url.slice(0, qIdx)
-            : `${url.slice(0, qIdx)}?${kept!.join('&')}`
+          kept!.length === 0 ? pathname : `${pathname}?${kept!.join('&')}`
         return
       }
     }

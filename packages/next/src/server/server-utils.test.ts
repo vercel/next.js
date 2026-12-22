@@ -1,3 +1,4 @@
+import type { IncomingMessage } from 'node:http'
 import { getServerUtils } from './server-utils'
 
 describe('getParamsFromRouteMatches', () => {
@@ -200,5 +201,55 @@ describe('normalizeDynamicRouteParams', () => {
       },
       hasValidParams: true,
     })
+  })
+})
+
+describe('normalizeCdnUrl', () => {
+  it('escapes bracket placeholders in query values so interpolateDynamicPath does not rewrite them', () => {
+    const utils = getServerUtils({
+      page: '/items/[id]',
+      basePath: '',
+      rewrites: {},
+      i18n: undefined,
+      pageIsDynamic: true,
+      caseSensitive: false,
+    })
+
+    const req1 = { url: '/items/123?search=[id]' } as IncomingMessage
+    utils.normalizeCdnUrl(req1, [])
+    expect(req1.url).toBe('/items/123?search=%5Bid%5D')
+    expect(utils.interpolateDynamicPath(req1.url!, { id: '123' })).toBe(
+      '/items/123?search=%5Bid%5D'
+    )
+
+    const req2 = {
+      url: '/items/123?nxtPid=123&search=[id]',
+    } as IncomingMessage
+    utils.normalizeCdnUrl(req2, [])
+    expect(req2.url).toBe('/items/123?search=%5Bid%5D')
+    expect(utils.interpolateDynamicPath(req2.url!, { id: '123' })).toBe(
+      '/items/123?search=%5Bid%5D'
+    )
+  })
+
+  it('strips internal CDN params on the fast path while preserving clean query params', () => {
+    const utils = getServerUtils({
+      page: '/items/[id]',
+      basePath: '',
+      rewrites: {},
+      i18n: undefined,
+      pageIsDynamic: true,
+      caseSensitive: false,
+    })
+
+    const req1 = { url: '/items/123?nxtPid=123' } as IncomingMessage
+    utils.normalizeCdnUrl(req1, [])
+    expect(req1.url).toBe('/items/123')
+
+    const req2 = {
+      url: '/items/123?foo=bar&nxtPid=123&baz=1',
+    } as IncomingMessage
+    utils.normalizeCdnUrl(req2, [])
+    expect(req2.url).toBe('/items/123?foo=bar&baz=1')
   })
 })
