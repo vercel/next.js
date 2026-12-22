@@ -34,11 +34,11 @@ export interface PreparedNavigation {
   /**
    * Commit the navigation, pushing a new history entry.
    */
-  push(options?: NavigateOptions): void
+  push(this: void, options?: NavigateOptions): void
   /**
    * Commit the navigation, replacing the current history entry.
    */
-  replace(options?: NavigateOptions): void
+  replace(this: void, options?: NavigateOptions): void
 }
 
 export interface PrefetchOptions {
@@ -50,40 +50,44 @@ export interface AppRouterInstance {
   /**
    * Navigate to the previous history entry.
    */
-  back(): void
+  back(this: void): void
   /**
    * Navigate to the next history entry.
    */
-  forward(): void
+  forward(this: void): void
   /**
    * Refresh the current page.
    */
-  refresh(): void
+  refresh(this: void): void
   /**
    * Refresh the current page. Use in development only.
    * @internal
    */
-  hmrRefresh(): void
+  hmrRefresh(this: void): void
   /**
    * Navigate to the provided href.
    * Pushes a new history entry.
    */
-  push(href: string, options?: NavigateOptions): void
+  push(this: void, href: string, options?: NavigateOptions): void
   /**
    * Navigate to the provided href.
    * Replaces the current history entry.
    */
-  replace(href: string, options?: NavigateOptions): void
+  replace(this: void, href: string, options?: NavigateOptions): void
   /**
    * Prefetch the provided href.
    */
-  prefetch(href: string, options?: PrefetchOptions): void
+  prefetch(this: void, href: string, options?: PrefetchOptions): void
   /**
    * Perform a gesture navigation using prefetched data.
    * Only available when experimental.gestureTransition is enabled.
    * @experimental
    */
-  experimental_gesturePush?(href: string, options?: NavigateOptions): void
+  experimental_gesturePush?(
+    this: void,
+    href: string,
+    options?: NavigateOptions
+  ): void
   /**
    * Start a navigation without committing it. The navigation's data is
    * requested immediately; calling `push` or `replace` on the result commits
@@ -100,7 +104,7 @@ export interface AppRouterInstance {
    * Only available when experimental.prepareNavigation is enabled.
    * @experimental
    */
-  experimental_prepare?(href: string): PreparedNavigation
+  experimental_prepare?(this: void, href: string): PreparedNavigation
   /**
    * An opaque string identifier scoped to the current route segment.
    *
