@@ -1431,8 +1431,8 @@ export default async function build(
   let deferWarningsToExit = false
   process.once('exit', () => flushTurbopackWarnings())
 
-  // With Turbopack, the previous build output is deleted in the background
-  // while compiling.
+  // With Turbopack, the previous build output is usually deleted in the
+  // background while compiling.
   let oldOutputDeletion: BackgroundDeletion | undefined
   let oldOutputDeleted: Promise<void> | undefined
   // Called only after the cleanup started (or in the final `finally`). Later
@@ -1701,12 +1701,21 @@ export default async function build(
           'lock',
           'trace',
         ])
-        // Only when nothing reads the distDir while compiling: Turbopack can't
-        // access `config.distDir`, but webpack traces files during compilation,
-        // which can include the distDir. With a custom export output, the
-        // build output is not in `config.distDir`.
+        // Only when nothing reads the distDir while compiling:
+        // - Turbopack can't access `config.distDir`, but webpack traces files
+        //   during compilation, which can include the distDir.
+        // - With a custom export output, the build output is not in
+        //   `config.distDir`.
+        // - Tools that scan the project for source files, like Tailwind CSS,
+        //   skip hidden directories (like `.next`), but not others.
+        const isHiddenDistDir = path
+          .relative(dir, distDir)
+          .split(path.sep)
+          .some((segment) => segment.startsWith('.') && segment !== '..')
         const deleteInBackground =
-          bundler === Bundler.Turbopack && !hasCustomExportOutput(config)
+          bundler === Bundler.Turbopack &&
+          !hasCustomExportOutput(config) &&
+          isHiddenDistDir
         await nextBuildSpan.traceChild('clean').traceAsyncFn(async () => {
           if (deleteInBackground) {
             oldOutputDeletion = await recursiveDeleteInBackground(
