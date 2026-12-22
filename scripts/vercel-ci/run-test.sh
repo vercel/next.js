@@ -39,12 +39,42 @@ ensure_go() {
   fi
 }
 
+# test/lib/next-modes/base.ts strips every PATH entry containing
+# `node_modules/.bin` before spawning `pnpm next`. If the host's `pnpm` lives
+# only under a `node_modules/.bin` path (as on Vercel CI's Ubuntu image),
+# expose it via a clean directory so isolated tests can still spawn `pnpm`.
+ensure_clean_pnpm_path() {
+  local pnpm_bin clean_path
+  pnpm_bin="$(command -v pnpm || true)"
+  [ -n "$pnpm_bin" ] || return 0
+  clean_path="$(node -e '
+    const path = require("path");
+    process.stdout.write(
+      (process.env.PATH || "")
+        .split(path.delimiter)
+        .filter((part) => !part.includes(path.join("node_modules", ".bin")))
+        .join(path.delimiter)
+    );
+  ')"
+  if ! PATH="$clean_path" command -v pnpm >/dev/null 2>&1; then
+    pnpm_bin="$(node -e 'process.stdout.write(require("path").resolve(process.argv[1]))' "$pnpm_bin")"
+    mkdir -p /tmp/vercel-ci-bin
+    cat > /tmp/vercel-ci-bin/pnpm <<EOF
+#!/usr/bin/env bash
+exec "$pnpm_bin" "\$@"
+EOF
+    chmod +x /tmp/vercel-ci-bin/pnpm
+    export PATH="/tmp/vercel-ci-bin:$PATH"
+  fi
+}
+
 case "$SUITE" in
   unit)
     case "$NODE_VER" in
       24)
         git config --global user.name "vercel-ci-bot" || true
         git config --global user.email "infra+ci@vercel.com" || true
+        ensure_clean_pnpm_path
         ensure_go
         exec node run-tests.js --type unit
         ;;
@@ -74,6 +104,7 @@ case "$SUITE" in
       24)
         git config --global user.name "vercel-ci-bot" || true
         git config --global user.email "infra+ci@vercel.com" || true
+        ensure_clean_pnpm_path
         shopt -s globstar nullglob
         exec node scripts/run-native-ts-config-tests.mjs test/e2e/app-dir/next-config-ts-native-{ts,mts}/**/*.test.ts
         ;;
