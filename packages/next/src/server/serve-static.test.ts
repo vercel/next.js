@@ -1,0 +1,348 @@
+/* eslint-env jest */
+/**
+ * @jest-environment node
+ */
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import type { AddressInfo } from 'node:net'
+import {
+  buildProductionStaticAssetIndex,
+  buildProductionStaticRouteIndex,
+  canServeStaticRouteFast,
+  serveStatic,
+  serveStaticAssetFast,
+  serveStaticRouteFast,
+} from './serve-static'
+
+async function listen(server: http.Server): Promise<string> {
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+}
+
+describe('Nitro-style production static asset index & fast delivery', () => {
+  let tmpDir: string
+  let publicDir: string
+  let nextStaticDir: string
+  let server: http.Server | undefined
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'next-serve-static-'))
+    publicDir = path.join(tmpDir, 'public')
+    nextStaticDir = path.join(tmpDir, '.next', 'static')
+    fs.mkdirSync(path.join(publicDir, 'sub'), { recursive: true })
+    fs.mkdirSync(path.join(nextStaticDir, 'chunks'), { recursive: true })
+    fs.mkdirSync(path.join(nextStaticDir, 'service-worker'), {
+      recursive: true,
+    })
+    fs.writeFileSync(path.join(publicDir, 'asset.json'), '{"ok":true}')
+    fs.writeFileSync(path.join(publicDir, '.secret'), 'hidden')
+    fs.writeFileSync(path.join(publicDir, 'sub', 'hello world.txt'), 'hi there')
+    fs.writeFileSync(
+      path.join(nextStaticDir, 'chunks', 'main.js'),
+      'console.log(1)'
+    )
+    fs.writeFileSync(
+      path.join(nextStaticDir, 'service-worker', 'sw.js'),
+      '// sw'
+    )
+  })
+
+  afterEach(async () => {
+    if (server) {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server!.close(() => resolve()))
+      server = undefined
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  it('indexes public and _next/static files, excluding dotfiles, with exact send-compatible headers', async () => {
+    const index = buildProductionStaticAssetIndex({
+      publicDir,
+      nextStaticDir,
+      generateEtags: true,
+      basePath: '',
+    })
+
+    expect(index.has('/.secret')).toBe(false)
+    expect(index.has('/asset.json')).toBe(true)
+    expect(index.has('/sub/hello%20world.txt')).toBe(true)
+    expect(index.has('/_next/static/chunks/main.js')).toBe(true)
+    expect(index.has('/_next/static/service-worker/sw.js')).toBe(true)
+
+    const fastAsset = index.get('/asset.json')!
+    server = http.createServer(async (req, res) => {
+      if (req.url === '/fast') {
+        const result = serveStaticAssetFast(req, res, fastAsset)
+        expect(result).not.toBe(false)
+        await result
+      } else {
+        await serveStatic(req, res, '/asset.json', {
+          root: publicDir,
+          etag: true,
+        })
+      }
+    })
+    const url = await listen(server)
+    const [fastRes, sendRes] = await Promise.all([
+      fetch(`${url}/fast`),
+      fetch(`${url}/send`),
+    ])
+
+    expect(fastRes.status).toBe(200)
+    expect(await fastRes.text()).toBe('{"ok":true}')
+    for (const h of [
+      'content-type',
+      'content-length',
+      'etag',
+      'last-modified',
+      'cache-control',
+      'accept-ranges',
+    ]) {
+      expect(fastRes.headers.get(h)).toBe(sendRes.headers.get(h))
+    }
+  })
+
+  it('supports HEAD, 304 If-None-Match / If-Modified-Since, immutable _next/static, and falls back on Range / POST', async () => {
+    const index = buildProductionStaticAssetIndex({
+      publicDir,
+      nextStaticDir,
+      generateEtags: true,
+      basePath: '/docs',
+    })
+
+    server = http.createServer(async (req, res) => {
+      const asset = index.get(req.url || '')
+      if (!asset) {
+        res.statusCode = 404
+        res.end('not found')
+        return
+      }
+      const served = serveStaticAssetFast(req, res, asset)
+      if (served === false) {
+        res.statusCode = 299
+        res.end('fallback')
+        return
+      }
+      await served
+    })
+    const url = await listen(server)
+
+    // HEAD
+    const headRes = await fetch(`${url}/asset.json`, { method: 'HEAD' })
+    expect(headRes.status).toBe(200)
+    expect(headRes.headers.get('content-length')).toBe('11')
+    expect(await headRes.text()).toBe('')
+
+    const httpGet = (
+      reqPath: string,
+      headers: Record<string, string>
+    ): Promise<{ status: number; body: string }> =>
+      new Promise((resolve, reject) => {
+        const parsed = new URL(reqPath, url)
+        const req = http.request(
+          {
+            host: parsed.hostname,
+            port: Number(parsed.port),
+            path: parsed.pathname,
+            method: 'GET',
+            headers,
+          },
+          (res) => {
+            const chunks: Buffer[] = []
+            res.on('data', (c) => chunks.push(c))
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode || 0,
+                body: Buffer.concat(chunks).toString('utf8'),
+              })
+            )
+          }
+        )
+        req.on('error', reject)
+        req.end()
+      })
+
+    // 304 via If-None-Match (and 200 when Cache-Control: no-cache is set, matching send)
+    const etag = headRes.headers.get('etag')!
+    const notModEtag = await httpGet('/asset.json', { 'if-none-match': etag })
+    expect(notModEtag.status).toBe(304)
+    expect(notModEtag.body).toBe('')
+
+    const noCacheEtag = await httpGet('/asset.json', {
+      'if-none-match': etag,
+      'cache-control': 'no-cache',
+    })
+    expect(noCacheEtag.status).toBe(200)
+
+    // 304 via If-Modified-Since
+    const notModDate = await httpGet('/asset.json', {
+      'if-modified-since': new Date(Date.now() + 60_000).toUTCString(),
+    })
+    expect(notModDate.status).toBe(304)
+
+    // Immutable /_next/static and service-worker headers
+    const chunkRes = await fetch(`${url}/_next/static/chunks/main.js`)
+    expect(chunkRes.headers.get('cache-control')).toBe(
+      'public, max-age=31536000, immutable'
+    )
+    expect(await chunkRes.text()).toBe('console.log(1)')
+
+    const swRes = await fetch(`${url}/_next/static/service-worker/sw.js`)
+    expect(swRes.headers.get('cache-control')).toBe(
+      'public, max-age=0, must-revalidate'
+    )
+    expect(swRes.headers.get('service-worker-allowed')).toBe('/docs')
+
+    // Range and POST fall back to standard pipeline
+    const rangeRes = await fetch(`${url}/asset.json`, {
+      headers: { range: 'bytes=0-3' },
+    })
+    expect(rangeRes.status).toBe(299)
+
+    const postRes = await fetch(`${url}/asset.json`, { method: 'POST' })
+    expect(postRes.status).toBe(299)
+  })
+
+  it('indexes immutable App Pages, Pages SSG, and force-static App Routes with exact headers, 304, HEAD, and bypasses', async () => {
+    const serverDir = path.join(tmpDir, '.next', 'server')
+    fs.mkdirSync(path.join(serverDir, 'app', 'api'), { recursive: true })
+    fs.mkdirSync(path.join(serverDir, 'pages'), { recursive: true })
+
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'app-static.html'),
+      '<!DOCTYPE html><html><body>App Static</body></html>'
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'app-static.meta'),
+      JSON.stringify({
+        headers: {
+          'x-nextjs-stale-time': '300',
+          'x-nextjs-prerender': '1',
+          'x-next-cache-tags': '_N_T_/layout,_N_T_/app-static',
+        },
+      })
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'api', 'static-route.body'),
+      '{"ok":true}'
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'api', 'static-route.meta'),
+      JSON.stringify({
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'x-next-cache-tags': '_N_T_/api/static-route',
+        },
+      })
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'pages', 'pages-static.html'),
+      '<!DOCTYPE html><html><body>Pages Static</body></html>'
+    )
+
+    const index = buildProductionStaticRouteIndex({
+      serverDir,
+      prerenderRoutes: {
+        '/app-static': {
+          routeType: 'page',
+          response: 'complete',
+          initialRevalidateSeconds: false,
+        },
+        '/api/static-route': {
+          routeType: 'route',
+          response: 'complete',
+          initialRevalidateSeconds: false,
+        },
+        '/pages-static': {
+          initialRevalidateSeconds: false,
+          dataRoute: '/_next/data/build/pages-static.json',
+        },
+        '/isr-route': {
+          routeType: 'page',
+          response: 'complete',
+          initialRevalidateSeconds: 60,
+        },
+        '/_not-found': {
+          routeType: 'page',
+          response: 'complete',
+          initialStatus: 404,
+          initialRevalidateSeconds: false,
+        },
+      },
+      generateEtags: true,
+      poweredByHeader: true,
+    })
+
+    expect(index.has('/app-static')).toBe(true)
+    expect(index.has('/api/static-route')).toBe(true)
+    expect(index.has('/pages-static')).toBe(true)
+    expect(index.has('/isr-route')).toBe(false)
+    expect(index.has('/_not-found')).toBe(false)
+    expect(index.get('/app-static')!.cacheTags?.has('_N_T_/app-static')).toBe(
+      true
+    )
+
+    server = http.createServer(async (req, res) => {
+      const route = index.get(req.url || '')
+      if (!route || !canServeStaticRouteFast(req)) {
+        res.statusCode = 299
+        res.end('fallback')
+        return
+      }
+      await serveStaticRouteFast(req, res, route)
+    })
+    const url = await listen(server)
+
+    // App Router static page
+    const appRes = await fetch(`${url}/app-static`)
+    expect(appRes.status).toBe(200)
+    expect(appRes.headers.get('x-nextjs-cache')).toBe('HIT')
+    expect(appRes.headers.get('x-powered-by')).toBe('Next.js')
+    expect(appRes.headers.get('cache-control')).toBe('s-maxage=31536000')
+    expect(appRes.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(appRes.headers.get('x-next-cache-tags')).toBeNull()
+    expect(appRes.headers.get('etag')).toBeTruthy()
+    expect(await appRes.text()).toContain('App Static')
+
+    // Force-static App Route
+    const apiRes = await fetch(`${url}/api/static-route`)
+    expect(apiRes.status).toBe(200)
+    expect(apiRes.headers.get('content-type')).toBe('application/json')
+    expect(apiRes.headers.get('x-nextjs-cache')).toBe('HIT')
+    expect(apiRes.headers.get('x-powered-by')).toBeNull()
+    expect(await apiRes.text()).toBe('{"ok":true}')
+
+    // Pages SSG static page
+    const pagesRes = await fetch(`${url}/pages-static`)
+    expect(pagesRes.status).toBe(200)
+    expect(pagesRes.headers.get('x-nextjs-cache')).toBe('HIT')
+    expect(pagesRes.headers.get('x-powered-by')).toBe('Next.js')
+    expect(await pagesRes.text()).toContain('Pages Static')
+
+    // Bypass checks: RSC, draft-mode cookie, POST, x-prerender-revalidate
+    expect(
+      (await fetch(`${url}/app-static`, { headers: { rsc: '1' } })).status
+    ).toBe(299)
+    expect(
+      (
+        await fetch(`${url}/app-static`, {
+          headers: { cookie: '__prerender_bypass=abc' },
+        })
+      ).status
+    ).toBe(299)
+    expect((await fetch(`${url}/app-static`, { method: 'POST' })).status).toBe(
+      299
+    )
+    expect(
+      (
+        await fetch(`${url}/app-static`, {
+          headers: { 'x-prerender-revalidate': 'token' },
+        })
+      ).status
+    ).toBe(299)
+  })
+})

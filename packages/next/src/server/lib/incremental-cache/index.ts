@@ -378,6 +378,12 @@ export class IncrementalCache implements IncrementalCacheType {
     tags: string | string[],
     durations?: { expire?: number }
   ): Promise<void> {
+    ;(
+      globalThis as Record<
+        symbol,
+        { onRevalidateTag?: (t: string | string[]) => void }
+      >
+    )[Symbol.for('next.staticRouteInvalidator')]?.onRevalidateTag?.(tags)
     return this.cacheHandler?.revalidateTag(tags, durations)
   }
 
@@ -812,6 +818,11 @@ export class IncrementalCache implements IncrementalCacheType {
   ): Promise<void> {
     if ('kind' in ctx && ctx.kind === IncrementalCacheKind.IMAGE) {
       throw new InvariantError('Images must use the image optimizer cache')
+    }
+    if (data?.kind !== CachedRouteKind.FETCH) {
+      ;(globalThis as Record<symbol, { onSet?: (p: string) => void }>)[
+        Symbol.for('next.staticRouteInvalidator')
+      ]?.onSet?.(pathname)
     }
     // Even if we otherwise disable caching for testMode or if no fetchCache is
     // configured we still always stash results in the resume data cache if one
