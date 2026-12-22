@@ -27,7 +27,6 @@ use anyhow::{Result, anyhow};
 use quick_cache::sync::GuardResult;
 use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap};
-use turbo_tasks::TaskId;
 
 use crate::{
     backend::{SpecificTaskDataCategory, storage_schema::TaskStorage},
@@ -467,6 +466,250 @@ impl SegmentUpdates {
     }
 }
 
+struct BuiltBlock {
+    block_idx: usize,
+    large_blobs: Vec<(usize, Vec<u8>, u32, u32)>,
+    small_block: BuiltSmallBlock,
+}
+
+enum BuiltSmallBlock {
+    Empty,
+    RawCompressed(Vec<u8>, u32, u32),
+    UncompressedWithLarge { buf: Vec<u8>, count: usize },
+}
+
+#[inline]
+fn push_large_blob_placeholder(
+    buf: &mut Vec<u8>,
+    lens: &mut Vec<u32>,
+    large_blobs: &mut Vec<(usize, Vec<u8>, u32, u32)>,
+    slot_idx: usize,
+    compressed: Vec<u8>,
+    len_raw: u32,
+    crc: u32,
+) {
+    large_blobs.push((slot_idx, compressed, len_raw, crc));
+    // Relative offset (first 8 bytes) is patched once blobs are streamed to the segment file.
+    buf.extend_from_slice(&[0u8; 8]);
+    buf.extend_from_slice(&len_raw.to_le_bytes());
+    buf.extend_from_slice(&crc.to_le_bytes());
+    lens.push(LARGE_PTR_SIZE as u32);
+}
+
+#[inline]
+fn record_packed_block(
+    bitmap: &mut [u64; BITMAP_WORDS],
+    packed_entries: &mut Vec<u8>,
+    present_blocks: &mut usize,
+    block_idx: usize,
+    rel_off: u64,
+    len_raw: u32,
+    crc: u32,
+) {
+    bitmap[block_idx >> 6] |= 1u64 << (block_idx & 63);
+    *present_blocks += 1;
+    packed_entries.extend_from_slice(&rel_off.to_le_bytes());
+    packed_entries.extend_from_slice(&len_raw.to_le_bytes());
+    packed_entries.extend_from_slice(&crc.to_le_bytes());
+}
+
+fn build_segment_block(
+    block_idx: usize,
+    num_slots: usize,
+    old_seg: Option<&SegmentFile>,
+    updates: &SegmentUpdates,
+    delta_reader: Option<&FileReader>,
+) -> Result<BuiltBlock> {
+    let first_local = block_idx * BLOCK_TASKS;
+    let count = (num_slots - first_local).min(BLOCK_TASKS);
+    let any_update = (0..count).any(|i| updates.contains_key(first_local + i));
+
+    // Fast path: untouched block in `old_seg` with no spilled large blobs -> copy raw compressed
+    // bytes via `pread` without decompressing.
+    let can_reuse_old_block = old_seg.is_some_and(|old| {
+        block_idx < old.num_blocks && (block_idx + 1 < old.num_blocks || old.num_slots == num_slots)
+    });
+    if !any_update && can_reuse_old_block {
+        let old = old_seg.unwrap();
+        let (old_rel_off, old_len_raw, old_crc) = old.block_meta(block_idx);
+        if (old_len_raw & BLOCK_LEN_MASK) == 0 {
+            return Ok(BuiltBlock {
+                block_idx,
+                large_blobs: Vec::new(),
+                small_block: BuiltSmallBlock::Empty,
+            });
+        }
+        if (old_len_raw & BLOCK_HAS_LARGE_FLAG) == 0 {
+            let raw = old.read_raw_blob_verified(old_rel_off, old_len_raw, old_crc)?;
+            return Ok(BuiltBlock {
+                block_idx,
+                large_blobs: Vec::new(),
+                small_block: BuiltSmallBlock::RawCompressed(raw, old_len_raw, old_crc),
+            });
+        }
+    }
+
+    let old_block = match old_seg {
+        Some(old) if block_idx < old.num_blocks => old.decompress_block_uncached(block_idx)?,
+        _ => None,
+    };
+
+    let header_bytes = 12 + (count + 1) * 4;
+    let mut buf = vec![0u8; header_bytes];
+    buf[0..4].copy_from_slice(&(count as u32).to_le_bytes());
+    let mut present_mask = 0u32;
+    let mut large_mask = 0u32;
+    let mut lens = Vec::with_capacity(count);
+    let mut large_blobs = Vec::new();
+
+    for i in 0..count {
+        let local_idx = first_local + i;
+        if let Some(upd) = updates.get(local_idx) {
+            match upd {
+                SegmentSlotUpdate::Absent => lens.push(0u32),
+                SegmentSlotUpdate::Payload(payload) => {
+                    present_mask |= 1u32 << i;
+                    match payload {
+                        PendingPayload::Small(bytes) => {
+                            buf.extend_from_slice(bytes);
+                            lens.push(bytes.len() as u32);
+                        }
+                        PendingPayload::Compressed {
+                            bytes,
+                            len_raw,
+                            is_large,
+                        } => {
+                            if *is_large {
+                                large_mask |= 1u32 << i;
+                                let c = crc32(bytes);
+                                push_large_blob_placeholder(
+                                    &mut buf,
+                                    &mut lens,
+                                    &mut large_blobs,
+                                    i,
+                                    bytes.to_vec(),
+                                    *len_raw,
+                                    c,
+                                );
+                            } else {
+                                let raw = if (*len_raw & BLOCK_LEN_MASK) == 0 {
+                                    Vec::new()
+                                } else {
+                                    decompress_blob(bytes, *len_raw)
+                                        .ok_or_else(|| anyhow!("failed to decode small blob"))?
+                                };
+                                buf.extend_from_slice(&raw);
+                                lens.push(raw.len() as u32);
+                            }
+                        }
+                    }
+                }
+                SegmentSlotUpdate::DeltaRaw { abs_off, len_raw } => {
+                    present_mask |= 1u32 << i;
+                    let len = (*len_raw & BLOCK_LEN_MASK) as usize;
+                    if len == 0 {
+                        lens.push(0u32);
+                    } else {
+                        let dr = delta_reader
+                            .ok_or_else(|| anyhow!("missing delta reader for DeltaRaw"))?;
+                        let raw_comp = dr.read_range(*abs_off, len)?;
+                        let raw_uncompressed =
+                            decompress_blob(&raw_comp, *len_raw).ok_or_else(|| {
+                                dr.unreadable(anyhow!(
+                                    "failed to decompress delta blob at {abs_off}"
+                                ))
+                            })?;
+                        if raw_uncompressed.len() > MAX_INLINE_VALUE_SIZE {
+                            large_mask |= 1u32 << i;
+                            let c = crc32(&raw_comp);
+                            push_large_blob_placeholder(
+                                &mut buf,
+                                &mut lens,
+                                &mut large_blobs,
+                                i,
+                                raw_comp,
+                                *len_raw,
+                                c,
+                            );
+                        } else {
+                            buf.extend_from_slice(&raw_uncompressed);
+                            lens.push(raw_uncompressed.len() as u32);
+                        }
+                    }
+                }
+            }
+        } else if let Some(ref ob) = old_block {
+            let old = old_seg.unwrap();
+            let slot_ref = match slot_from_block(ob, i) {
+                Ok(s) => s,
+                Err(e) => return Err(old.get_reader()?.unreadable(e)),
+            };
+            match slot_ref {
+                BlockSlotRef::Absent => lens.push(0u32),
+                BlockSlotRef::Inline(bytes) => {
+                    present_mask |= 1u32 << i;
+                    buf.extend_from_slice(bytes);
+                    lens.push(bytes.len() as u32);
+                }
+                BlockSlotRef::Large {
+                    rel_off,
+                    len_raw,
+                    expected_crc,
+                } => {
+                    present_mask |= 1u32 << i;
+                    large_mask |= 1u32 << i;
+                    let raw_comp = old.read_raw_blob_verified(rel_off, len_raw, expected_crc)?;
+                    push_large_blob_placeholder(
+                        &mut buf,
+                        &mut lens,
+                        &mut large_blobs,
+                        i,
+                        raw_comp,
+                        len_raw,
+                        expected_crc,
+                    );
+                }
+            }
+        } else {
+            lens.push(0u32);
+        }
+    }
+
+    if present_mask == 0 {
+        return Ok(BuiltBlock {
+            block_idx,
+            large_blobs: Vec::new(),
+            small_block: BuiltSmallBlock::Empty,
+        });
+    }
+
+    buf[4..8].copy_from_slice(&present_mask.to_le_bytes());
+    buf[8..12].copy_from_slice(&large_mask.to_le_bytes());
+    let mut cur = header_bytes as u32;
+    buf[12..16].copy_from_slice(&cur.to_le_bytes());
+    for (i, &l) in lens.iter().enumerate() {
+        cur = cur.saturating_add(l);
+        let off = 12 + (i + 1) * 4;
+        buf[off..off + 4].copy_from_slice(&cur.to_le_bytes());
+    }
+
+    if large_blobs.is_empty() {
+        let (comp, lr) = compress_zstd_blob(&buf);
+        let c = crc32(&comp);
+        Ok(BuiltBlock {
+            block_idx,
+            large_blobs,
+            small_block: BuiltSmallBlock::RawCompressed(comp, lr, c),
+        })
+    } else {
+        Ok(BuiltBlock {
+            block_idx,
+            large_blobs,
+            small_block: BuiltSmallBlock::UncompressedWithLarge { buf, count },
+        })
+    }
+}
+
 /// Writes a new segment file (`seg-{seg_id}-{new_gen}.{meta,data}`) directly in a single streaming
 /// pass with zero temp-file copies, copying untouched blocks and untouched `>4 KiB` large blobs
 /// raw via `pread` without decompressing.
@@ -504,218 +747,10 @@ pub(crate) fn write_segment(
         const BATCH_BLOCKS: usize = 32;
         for batch_start in (0..num_blocks).step_by(BATCH_BLOCKS) {
             let batch_end = (batch_start + BATCH_BLOCKS).min(num_blocks);
-
-            struct BuiltBlock {
-                block_idx: usize,
-                large_blobs: Vec<(usize, Vec<u8>, u32, u32)>,
-                small_block: BuiltSmallBlock,
-            }
-
-            enum BuiltSmallBlock {
-                Empty,
-                RawCompressed(Vec<u8>, u32, u32),
-                UncompressedWithLarge { buf: Vec<u8>, count: usize },
-            }
-
             let built: Result<Vec<BuiltBlock>> = (batch_start..batch_end)
                 .into_par_iter()
-                .map(|block_idx| -> Result<BuiltBlock> {
-                    let first_local = block_idx * BLOCK_TASKS;
-                    let count = (num_slots - first_local).min(BLOCK_TASKS);
-
-                    let mut any_update = false;
-                    for i in 0..count {
-                        if updates.contains_key(first_local + i) {
-                            any_update = true;
-                            break;
-                        }
-                    }
-
-                    // Fast path: untouched block in `old_seg` with no spilled large blobs -> copy
-                    // raw compressed bytes via `pread`!
-                    let can_reuse_old_block = old_seg.is_some_and(|old| {
-                        block_idx < old.num_blocks
-                            && (block_idx + 1 < old.num_blocks || old.num_slots == num_slots)
-                    });
-                    if !any_update && can_reuse_old_block {
-                        let old = old_seg.unwrap();
-                        let (old_rel_off, old_len_raw, old_crc) = old.block_meta(block_idx);
-                        if (old_len_raw & BLOCK_LEN_MASK) == 0 {
-                            return Ok(BuiltBlock {
-                                block_idx,
-                                large_blobs: Vec::new(),
-                                small_block: BuiltSmallBlock::Empty,
-                            });
-                        }
-                        if (old_len_raw & BLOCK_HAS_LARGE_FLAG) == 0 {
-                            let raw =
-                                old.read_raw_blob_verified(old_rel_off, old_len_raw, old_crc)?;
-                            return Ok(BuiltBlock {
-                                block_idx,
-                                large_blobs: Vec::new(),
-                                small_block: BuiltSmallBlock::RawCompressed(
-                                    raw,
-                                    old_len_raw,
-                                    old_crc,
-                                ),
-                            });
-                        }
-                    }
-
-                    let old_block = match old_seg {
-                        Some(old) if block_idx < old.num_blocks => {
-                            old.decompress_block_uncached(block_idx)?
-                        }
-                        _ => None,
-                    };
-
-                    let header_bytes = 12 + (count + 1) * 4;
-                    let mut buf = vec![0u8; header_bytes];
-                    buf[0..4].copy_from_slice(&(count as u32).to_le_bytes());
-                    let mut present_mask = 0u32;
-                    let mut large_mask = 0u32;
-                    let mut lens = Vec::with_capacity(count);
-                    let mut large_blobs: Vec<(usize, Vec<u8>, u32, u32)> = Vec::new();
-
-                    for i in 0..count {
-                        let local_idx = first_local + i;
-                        if let Some(upd) = updates.get(local_idx) {
-                            match upd {
-                                SegmentSlotUpdate::Absent => {
-                                    lens.push(0u32);
-                                }
-                                SegmentSlotUpdate::Payload(payload) => {
-                                    present_mask |= 1u32 << i;
-                                    match payload {
-                                        PendingPayload::Small(bytes) => {
-                                            buf.extend_from_slice(bytes);
-                                            lens.push(bytes.len() as u32);
-                                        }
-                                        PendingPayload::Compressed {
-                                            bytes,
-                                            len_raw,
-                                            is_large,
-                                        } => {
-                                            if *is_large {
-                                                large_mask |= 1u32 << i;
-                                                let c = crc32(bytes);
-                                                large_blobs.push((i, bytes.to_vec(), *len_raw, c));
-                                                buf.extend_from_slice(&[0u8; 8]);
-                                                buf.extend_from_slice(&len_raw.to_le_bytes());
-                                                buf.extend_from_slice(&c.to_le_bytes());
-                                                lens.push(LARGE_PTR_SIZE as u32);
-                                            } else {
-                                                let raw = if (*len_raw & BLOCK_LEN_MASK) == 0 {
-                                                    Vec::new()
-                                                } else {
-                                                    decompress_blob(bytes, *len_raw).ok_or_else(
-                                                        || anyhow!("failed to decode small blob"),
-                                                    )?
-                                                };
-                                                buf.extend_from_slice(&raw);
-                                                lens.push(raw.len() as u32);
-                                            }
-                                        }
-                                    }
-                                }
-                                SegmentSlotUpdate::DeltaRaw { abs_off, len_raw } => {
-                                    present_mask |= 1u32 << i;
-                                    let len = (*len_raw & BLOCK_LEN_MASK) as usize;
-                                    if len == 0 {
-                                        lens.push(0u32);
-                                    } else {
-                                        let dr = delta_reader.ok_or_else(|| {
-                                            anyhow!("missing delta reader for DeltaRaw")
-                                        })?;
-                                        let raw_comp = dr.read_range(*abs_off, len)?;
-                                        let raw_uncompressed = decompress_blob(&raw_comp, *len_raw)
-                                            .ok_or_else(|| {
-                                                dr.unreadable(anyhow!(
-                                                    "failed to decompress delta blob at {abs_off}"
-                                                ))
-                                            })?;
-                                        if raw_uncompressed.len() > MAX_INLINE_VALUE_SIZE {
-                                            large_mask |= 1u32 << i;
-                                            let c = crc32(&raw_comp);
-                                            large_blobs.push((i, raw_comp, *len_raw, c));
-                                            buf.extend_from_slice(&[0u8; 8]);
-                                            buf.extend_from_slice(&len_raw.to_le_bytes());
-                                            buf.extend_from_slice(&c.to_le_bytes());
-                                            lens.push(LARGE_PTR_SIZE as u32);
-                                        } else {
-                                            buf.extend_from_slice(&raw_uncompressed);
-                                            lens.push(raw_uncompressed.len() as u32);
-                                        }
-                                    }
-                                }
-                            }
-                        } else if let Some(ref ob) = old_block {
-                            let old = old_seg.unwrap();
-                            let slot_ref = match slot_from_block(ob, i) {
-                                Ok(s) => s,
-                                Err(e) => return Err(old.get_reader()?.unreadable(e)),
-                            };
-                            match slot_ref {
-                                BlockSlotRef::Absent => lens.push(0u32),
-                                BlockSlotRef::Inline(bytes) => {
-                                    present_mask |= 1u32 << i;
-                                    buf.extend_from_slice(bytes);
-                                    lens.push(bytes.len() as u32);
-                                }
-                                BlockSlotRef::Large {
-                                    rel_off,
-                                    len_raw,
-                                    expected_crc,
-                                } => {
-                                    present_mask |= 1u32 << i;
-                                    large_mask |= 1u32 << i;
-                                    let raw_comp =
-                                        old.read_raw_blob_verified(rel_off, len_raw, expected_crc)?;
-                                    large_blobs.push((i, raw_comp, len_raw, expected_crc));
-                                    buf.extend_from_slice(&[0u8; 8]);
-                                    buf.extend_from_slice(&len_raw.to_le_bytes());
-                                    buf.extend_from_slice(&expected_crc.to_le_bytes());
-                                    lens.push(LARGE_PTR_SIZE as u32);
-                                }
-                            }
-                        } else {
-                            lens.push(0u32);
-                        }
-                    }
-
-                    if present_mask == 0 {
-                        return Ok(BuiltBlock {
-                            block_idx,
-                            large_blobs: Vec::new(),
-                            small_block: BuiltSmallBlock::Empty,
-                        });
-                    }
-
-                    buf[4..8].copy_from_slice(&present_mask.to_le_bytes());
-                    buf[8..12].copy_from_slice(&large_mask.to_le_bytes());
-                    let mut cur = header_bytes as u32;
-                    buf[12..16].copy_from_slice(&cur.to_le_bytes());
-                    for (i, &l) in lens.iter().enumerate() {
-                        cur = cur.saturating_add(l);
-                        let off = 12 + (i + 1) * 4;
-                        buf[off..off + 4].copy_from_slice(&cur.to_le_bytes());
-                    }
-
-                    if large_blobs.is_empty() {
-                        let (comp, lr) = compress_zstd_blob(&buf);
-                        let c = crc32(&comp);
-                        Ok(BuiltBlock {
-                            block_idx,
-                            large_blobs,
-                            small_block: BuiltSmallBlock::RawCompressed(comp, lr, c),
-                        })
-                    } else {
-                        Ok(BuiltBlock {
-                            block_idx,
-                            large_blobs,
-                            small_block: BuiltSmallBlock::UncompressedWithLarge { buf, count },
-                        })
-                    }
+                .map(|block_idx| {
+                    build_segment_block(block_idx, num_slots, old_seg, updates, delta_reader)
                 })
                 .collect();
 
@@ -726,11 +761,15 @@ pub(crate) fn write_segment(
                         let rel_off = cur_rel_off;
                         w.write_all(&comp)?;
                         cur_rel_off += comp.len() as u64;
-                        bitmap[block.block_idx >> 6] |= 1u64 << (block.block_idx & 63);
-                        present_blocks += 1;
-                        packed_entries.extend_from_slice(&rel_off.to_le_bytes());
-                        packed_entries.extend_from_slice(&lr.to_le_bytes());
-                        packed_entries.extend_from_slice(&c.to_le_bytes());
+                        record_packed_block(
+                            &mut bitmap,
+                            &mut packed_entries,
+                            &mut present_blocks,
+                            block.block_idx,
+                            rel_off,
+                            lr,
+                            c,
+                        );
                     }
                     BuiltSmallBlock::UncompressedWithLarge { mut buf, count } => {
                         debug_assert_eq!(read_u32_le(&buf, 0) as usize, count);
@@ -748,11 +787,15 @@ pub(crate) fn write_segment(
                         let rel_off = cur_rel_off;
                         w.write_all(&comp)?;
                         cur_rel_off += comp.len() as u64;
-                        bitmap[block.block_idx >> 6] |= 1u64 << (block.block_idx & 63);
-                        present_blocks += 1;
-                        packed_entries.extend_from_slice(&rel_off.to_le_bytes());
-                        packed_entries.extend_from_slice(&lr.to_le_bytes());
-                        packed_entries.extend_from_slice(&c.to_le_bytes());
+                        record_packed_block(
+                            &mut bitmap,
+                            &mut packed_entries,
+                            &mut present_blocks,
+                            block.block_idx,
+                            rel_off,
+                            lr,
+                            c,
+                        );
                     }
                 }
             }
@@ -794,11 +837,4 @@ pub(crate) fn write_segment(
     fs::rename(&tmp_path, &final_path)?;
     let opened = SegmentFile::open(dir, seg_id, new_gen, kind)?;
     Ok(Some((opened, bytes_written)))
-}
-
-#[inline]
-#[allow(dead_code)]
-pub(crate) fn seg_to_task_id(seg_id: u32, local_idx: usize) -> Option<TaskId> {
-    let raw = (seg_id as usize) * SEGMENT_TASKS + local_idx + 1;
-    u32::try_from(raw).ok().and_then(TaskId::new)
 }

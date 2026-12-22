@@ -462,6 +462,170 @@ pub(crate) struct CarryDeltaEntry {
     pub(crate) data: Option<CarryBlob>,
 }
 
+impl CarryDeltaEntry {
+    pub(crate) fn from_delta_loc(task_id: TaskId, loc: DeltaTaskLoc) -> Self {
+        Self {
+            task_id,
+            flags: loc.flags,
+            task_hash: loc.task_hash,
+            meta: ((loc.flags & DFLAG_HAS_META) != 0).then_some(CarryBlob::OldDelta {
+                abs_off: loc.meta_abs_off,
+                len_raw: loc.meta_len_raw,
+            }),
+            data: ((loc.flags & DFLAG_HAS_DATA) != 0).then_some(CarryBlob::OldDelta {
+                abs_off: loc.data_abs_off,
+                len_raw: loc.data_len_raw,
+            }),
+        }
+    }
+
+    pub(crate) fn deleted(task_id: TaskId) -> Self {
+        Self {
+            task_id,
+            flags: DFLAG_DELETED,
+            task_hash: 0,
+            meta: None,
+            data: None,
+        }
+    }
+
+    /// Merges an incoming `Put` with any prior [`DeltaTaskLoc`] for `task_id` using the same
+    /// `DFLAG_DELETED`/`DFLAG_REPLACED`/`DFLAG_HAS_*` state machine as [`merge_delta_loc`].
+    pub(crate) fn from_merged_put(
+        task_id: TaskId,
+        prev: Option<DeltaTaskLoc>,
+        meta: Option<PendingPayload>,
+        data: Option<PendingPayload>,
+        task_type_hash: Option<u64>,
+    ) -> Self {
+        let (replaced, prev_live) = prev_delta_state(prev);
+        let mut flags = if replaced { DFLAG_REPLACED } else { 0 };
+        let c_meta = if let Some(m) = meta {
+            flags |= DFLAG_HAS_META;
+            let (b, lr) = payload_to_compressed(m);
+            Some(CarryBlob::Owned(b, lr))
+        } else if let Some(p) = prev_live
+            && (p.flags & DFLAG_HAS_META) != 0
+        {
+            flags |= DFLAG_HAS_META;
+            Some(CarryBlob::OldDelta {
+                abs_off: p.meta_abs_off,
+                len_raw: p.meta_len_raw,
+            })
+        } else {
+            None
+        };
+        let c_data = if let Some(d) = data {
+            flags |= DFLAG_HAS_DATA;
+            let (b, lr) = payload_to_compressed(d);
+            Some(CarryBlob::Owned(b, lr))
+        } else if let Some(p) = prev_live
+            && (p.flags & DFLAG_HAS_DATA) != 0
+        {
+            flags |= DFLAG_HAS_DATA;
+            Some(CarryBlob::OldDelta {
+                abs_off: p.data_abs_off,
+                len_raw: p.data_len_raw,
+            })
+        } else {
+            None
+        };
+        let task_hash = if let Some(h) = task_type_hash {
+            flags |= DFLAG_HAS_HASH;
+            h
+        } else if let Some(p) = prev_live
+            && (p.flags & DFLAG_HAS_HASH) != 0
+        {
+            flags |= DFLAG_HAS_HASH;
+            p.task_hash
+        } else {
+            0
+        };
+        Self {
+            task_id,
+            flags,
+            task_hash,
+            meta: c_meta,
+            data: c_data,
+        }
+    }
+}
+
+struct FramedRecordHeader {
+    payload_len: u32,
+    checksum: u64,
+    idx_len_raw: u32,
+    meta_blobs_len: u64,
+    idx_bytes: Vec<u8>,
+    trailer: u64,
+}
+
+fn frame_delta_batch(
+    batch: &PersistedDeltaIndexBatch,
+    meta_blobs_len: u64,
+    data_blobs_len: u64,
+) -> Result<FramedRecordHeader> {
+    let raw_idx = turbo_bincode_encode(batch)?;
+    let (idx_bytes, idx_len_raw) = compress_lz4_blob(&raw_idx);
+    let payload_len_u64 = 12 + idx_bytes.len() as u64 + meta_blobs_len + data_blobs_len + 8;
+    if payload_len_u64 > u32::MAX as u64 {
+        bail!("delta record exceeds u32 payload limit ({payload_len_u64} bytes)");
+    }
+    let payload_len = payload_len_u64 as u32;
+    let mut hasher = Xxh3Hash64Hasher::new();
+    hasher.write_bytes(&idx_len_raw.to_le_bytes());
+    hasher.write_bytes(&meta_blobs_len.to_le_bytes());
+    hasher.write_bytes(&idx_bytes);
+    let checksum = hasher.finish();
+    let trailer = checksum ^ DELTA_MAGIC;
+    Ok(FramedRecordHeader {
+        payload_len,
+        checksum,
+        idx_len_raw,
+        meta_blobs_len,
+        idx_bytes,
+        trailer,
+    })
+}
+
+fn write_framed_prefix<W: Write>(
+    w: &mut W,
+    payload_len: u32,
+    checksum: u64,
+    idx_len_raw: u32,
+    meta_blobs_len: u64,
+    idx_bytes: &[u8],
+) -> std::io::Result<()> {
+    w.write_all(&payload_len.to_le_bytes())?;
+    w.write_all(&checksum.to_le_bytes())?;
+    w.write_all(&idx_len_raw.to_le_bytes())?;
+    w.write_all(&meta_blobs_len.to_le_bytes())?;
+    w.write_all(idx_bytes)
+}
+
+fn write_carry_blob<W: Write>(
+    w: &mut W,
+    blob: &CarryBlob,
+    old_delta_reader: Option<&FileReader>,
+) -> Result<()> {
+    match blob {
+        CarryBlob::Owned(b, _) => {
+            if !b.is_empty() {
+                w.write_all(b)?;
+            }
+        }
+        CarryBlob::OldDelta { abs_off, len_raw } => {
+            let len = (*len_raw & BLOCK_LEN_MASK) as usize;
+            if len > 0 {
+                let dr = old_delta_reader.ok_or_else(|| anyhow!("missing old delta reader"))?;
+                let raw = dr.read_range(*abs_off, len)?;
+                w.write_all(&raw)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Writes carried-forward delta entries (from cold segments skipped during selective compaction)
 /// into a fresh `delta-{new_gen}.log`, streaming old-delta blobs raw via `pread` without
 /// decompressing or recompressing.
@@ -518,79 +682,39 @@ pub(crate) fn write_carried_delta(
         deleted_hashes: deleted_hashes.clone(),
         gc_roots: None,
     };
-    let raw_idx = turbo_bincode_encode(&batch)?;
-    let (idx_bytes, idx_len_raw) = compress_lz4_blob(&raw_idx);
-
-    let payload_len_u64 = 12 + idx_bytes.len() as u64 + meta_blobs_len + data_blobs_len + 8;
-    if payload_len_u64 > u32::MAX as u64 {
-        bail!("carried delta record exceeds u32 payload limit ({payload_len_u64} bytes)");
-    }
-    let payload_len = payload_len_u64 as u32;
-    let mut hasher = Xxh3Hash64Hasher::new();
-    hasher.write_bytes(&idx_len_raw.to_le_bytes());
-    hasher.write_bytes(&meta_blobs_len.to_le_bytes());
-    hasher.write_bytes(&idx_bytes);
-    let checksum = hasher.finish();
-    let trailer = checksum ^ DELTA_MAGIC;
+    let framed = frame_delta_batch(&batch, meta_blobs_len, data_blobs_len)?;
 
     let final_path = dir.join(delta_file_name(new_gen));
     let tmp_path = dir.join(format!("delta-{new_gen:08x}.log.tmp"));
-    let bytes_written = 12 + payload_len_u64;
+    let bytes_written = 12 + framed.payload_len as u64;
     {
         let mut f = BufWriter::with_capacity(512 * 1024, fs::File::create(&tmp_path)?);
-        f.write_all(&payload_len.to_le_bytes())?;
-        f.write_all(&checksum.to_le_bytes())?;
-        f.write_all(&idx_len_raw.to_le_bytes())?;
-        f.write_all(&meta_blobs_len.to_le_bytes())?;
-        f.write_all(&idx_bytes)?;
+        write_framed_prefix(
+            &mut f,
+            framed.payload_len,
+            framed.checksum,
+            framed.idx_len_raw,
+            framed.meta_blobs_len,
+            &framed.idx_bytes,
+        )?;
         for e in &entries {
             if let Some(ref m) = e.meta {
-                match m {
-                    CarryBlob::Owned(b, _) => {
-                        if !b.is_empty() {
-                            f.write_all(b)?;
-                        }
-                    }
-                    CarryBlob::OldDelta { abs_off, len_raw } => {
-                        let len = (*len_raw & BLOCK_LEN_MASK) as usize;
-                        if len > 0 {
-                            let dr = old_delta_reader
-                                .ok_or_else(|| anyhow!("missing old delta reader"))?;
-                            let raw = dr.read_range(*abs_off, len)?;
-                            f.write_all(&raw)?;
-                        }
-                    }
-                }
+                write_carry_blob(&mut f, m, old_delta_reader)?;
             }
         }
         for e in &entries {
             if let Some(ref d) = e.data {
-                match d {
-                    CarryBlob::Owned(b, _) => {
-                        if !b.is_empty() {
-                            f.write_all(b)?;
-                        }
-                    }
-                    CarryBlob::OldDelta { abs_off, len_raw } => {
-                        let len = (*len_raw & BLOCK_LEN_MASK) as usize;
-                        if len > 0 {
-                            let dr = old_delta_reader
-                                .ok_or_else(|| anyhow!("missing old delta reader"))?;
-                            let raw = dr.read_range(*abs_off, len)?;
-                            f.write_all(&raw)?;
-                        }
-                    }
-                }
+                write_carry_blob(&mut f, d, old_delta_reader)?;
             }
         }
-        f.write_all(&trailer.to_le_bytes())?;
+        f.write_all(&framed.trailer.to_le_bytes())?;
         f.flush()?;
         f.into_inner()?.sync_data()?;
     }
     fs::rename(&tmp_path, &final_path)?;
 
     let new_reader = Arc::new(FileReader::open(&final_path)?);
-    let meta_base_abs = 12 + 12 + idx_bytes.len() as u64;
+    let meta_base_abs = 12 + 12 + framed.idx_bytes.len() as u64;
     let data_base_abs = meta_base_abs + meta_blobs_len;
     let mut state = DeltaState::empty(new_gen);
     state.reader = Some(new_reader);
@@ -730,30 +854,17 @@ pub(crate) fn prepare_delta_append(
         deleted_hashes: deleted_hashes.clone(),
         gc_roots: roots_update,
     };
-    let raw_idx = turbo_bincode_encode(&batch)?;
-    let (idx_bytes, idx_len_raw) = compress_lz4_blob(&raw_idx);
-
-    let payload_len_u64 = 12 + idx_bytes.len() as u64 + meta_blobs_len + data_blobs_len + 8;
-    if payload_len_u64 > u32::MAX as u64 {
-        bail!("delta record exceeds u32 payload limit ({payload_len_u64} bytes)");
-    }
-    let payload_len = payload_len_u64 as u32;
-    let mut hasher = Xxh3Hash64Hasher::new();
-    hasher.write_bytes(&idx_len_raw.to_le_bytes());
-    hasher.write_bytes(&meta_blobs_len.to_le_bytes());
-    hasher.write_bytes(&idx_bytes);
-    let checksum = hasher.finish();
-    let trailer = checksum ^ DELTA_MAGIC;
+    let framed = frame_delta_batch(&batch, meta_blobs_len, data_blobs_len)?;
 
     Ok(PreparedDeltaAppend {
-        payload_len,
-        checksum,
-        idx_len_raw,
-        meta_blobs_len,
-        idx_bytes,
+        payload_len: framed.payload_len,
+        checksum: framed.checksum,
+        idx_len_raw: framed.idx_len_raw,
+        meta_blobs_len: framed.meta_blobs_len,
+        idx_bytes: framed.idx_bytes,
         mblobs,
         dblobs,
-        trailer,
+        trailer: framed.trailer,
         deleted_hashes,
         entries,
     })
@@ -777,11 +888,14 @@ pub(crate) fn write_delta_append(
     let bytes_written = 12 + prepared.payload_len as u64;
     let write_res: std::io::Result<()> = (|| {
         let mut f = BufWriter::with_capacity(512 * 1024, &mut file);
-        f.write_all(&prepared.payload_len.to_le_bytes())?;
-        f.write_all(&prepared.checksum.to_le_bytes())?;
-        f.write_all(&prepared.idx_len_raw.to_le_bytes())?;
-        f.write_all(&prepared.meta_blobs_len.to_le_bytes())?;
-        f.write_all(&prepared.idx_bytes)?;
+        write_framed_prefix(
+            &mut f,
+            prepared.payload_len,
+            prepared.checksum,
+            prepared.idx_len_raw,
+            prepared.meta_blobs_len,
+            &prepared.idx_bytes,
+        )?;
         for b in &prepared.mblobs {
             f.write_all(b)?;
         }
@@ -803,6 +917,16 @@ pub(crate) fn write_delta_append(
     Ok((start_off, bytes_written))
 }
 
+/// Classifies a previous delta entry for merge/compaction: returns `(replaced_base, live_prev)`
+/// where `replaced_base` is true if any older base-segment entry has been deleted/replaced, and
+/// `live_prev` is `Some(p)` only if `p` is not a tombstone.
+#[inline]
+pub(crate) fn prev_delta_state(prev: Option<DeltaTaskLoc>) -> (bool, Option<DeltaTaskLoc>) {
+    let replaced = prev.is_some_and(|p| (p.flags & (DFLAG_DELETED | DFLAG_REPLACED)) != 0);
+    let prev_live = prev.filter(|p| (p.flags & DFLAG_DELETED) == 0);
+    (replaced, prev_live)
+}
+
 fn merge_delta_loc(
     prev: Option<DeltaTaskLoc>,
     rec_flags: u8,
@@ -821,9 +945,7 @@ fn merge_delta_loc(
         };
     }
 
-    let prev_deleted_or_replaced =
-        prev.is_some_and(|p| (p.flags & (DFLAG_DELETED | DFLAG_REPLACED)) != 0);
-    let prev_live = prev.filter(|p| (p.flags & DFLAG_DELETED) == 0);
+    let (prev_deleted_or_replaced, prev_live) = prev_delta_state(prev);
 
     let mut flags = rec_flags & DFLAG_REPLACED;
     if prev_deleted_or_replaced {
