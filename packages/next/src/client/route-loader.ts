@@ -345,10 +345,10 @@ export function createRouteLoader(assetPrefix: string): RouteLoader {
           })
         }
 
-        // In Turbopack production, loading a route starts asynchronous chunk
-        // work after its loader script finishes. Delay the entrypoint timeout
-        // until that known work settles. The eagerly-created map identifies
-        // Turbopack without changing webpack production behavior.
+        // In Turbopack production, loading a route can start asynchronous
+        // JavaScript work after its loader script finishes. Delay the timeout
+        // until that known JavaScript work settles. Do not include CSS in this
+        // delay: stalled styles must still trigger the route timeout.
         const turbopackChunkPromises = self.__TURBOPACK_PAGE_CHUNK_PROMISES__
         let chunksLoaded: Promise<void> | undefined
         let chunksLoadedResolve: (() => void) | undefined
@@ -365,8 +365,8 @@ export function createRouteLoader(assetPrefix: string): RouteLoader {
                 ? Promise.resolve([])
                 : Promise.all(scripts.map(maybeExecuteScript)).then(
                     async (result) => {
-                      // The page stub synchronously records its chunk promise
-                      // before the script load event fires.
+                      // The page-loader stub synchronously records its
+                      // non-CSS chunk promise before its script load event.
                       const chunkPromise = turbopackChunkPromises?.get(route)
                       if (chunkPromise) {
                         turbopackChunkPromises?.delete(route)
