@@ -305,6 +305,7 @@ function isNotModified(req: IncomingMessage, asset: StaticAssetMeta): boolean {
   }
   const ifNoneMatch = headers['if-none-match']
   if (typeof ifNoneMatch === 'string') {
+    if (ifNoneMatch.trim() === '*') return true
     if (!asset.etag) return false
     return matchesIfNoneMatch(ifNoneMatch, asset.etag)
   }

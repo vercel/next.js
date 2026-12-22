@@ -783,4 +783,59 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     expect(index.has('/revalidated')).toBe(false)
     expect(index.has('/fresh')).toBe(true)
   })
+
+  it('honors wildcard If-None-Match: * on GET and HEAD even when generateEtags is false', async () => {
+    const index = buildProductionStaticAssetIndex({
+      publicDir,
+      nextStaticDir,
+      generateEtags: false,
+      basePath: '',
+    })
+    const fastAsset = index.get('/asset.json')!
+    expect(fastAsset.etag).toBeUndefined()
+
+    server = http.createServer(async (req, res) => {
+      const served = serveStaticAssetFast(req, res, fastAsset)
+      expect(served).not.toBe(false)
+      await served
+    })
+    const url = await listen(server)
+
+    const rawReq = (
+      method: string,
+      headers: Record<string, string>
+    ): Promise<{ status: number; body: string }> =>
+      new Promise((resolve, reject) => {
+        const parsed = new URL('/asset.json', url)
+        const req = http.request(
+          {
+            host: parsed.hostname,
+            port: Number(parsed.port),
+            path: parsed.pathname,
+            method,
+            headers,
+          },
+          (res) => {
+            const chunks: Buffer[] = []
+            res.on('data', (c) => chunks.push(c))
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode || 0,
+                body: Buffer.concat(chunks).toString('utf8'),
+              })
+            )
+          }
+        )
+        req.on('error', reject)
+        req.end()
+      })
+
+    const getWildcard = await rawReq('GET', { 'if-none-match': '*' })
+    expect(getWildcard.status).toBe(304)
+    expect(getWildcard.body).toBe('')
+
+    const headWildcard = await rawReq('HEAD', { 'if-none-match': '*' })
+    expect(headWildcard.status).toBe(304)
+    expect(headWildcard.body).toBe('')
+  })
 })

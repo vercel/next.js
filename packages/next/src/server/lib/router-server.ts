@@ -1700,7 +1700,7 @@ export async function initialize(opts: {
                 ? 'https'
                 : 'http'
             const initURL = trustHostHeader
-              ? `${proto}://${headers.host || 'localhost'}${rawUrl}`
+              ? `https://${headers.host || 'localhost'}${rawUrl}`
               : serverPort
                 ? `${proto === 'https' ? httpsOriginPrefix : httpOriginPrefix}${rawUrl}`
                 : rawUrl
