@@ -272,6 +272,18 @@ describe('Nitro-style production static asset index & fast delivery', () => {
           initialStatus: 404,
           initialRevalidateSeconds: false,
         },
+        '/404': {
+          routeType: 'page',
+          response: 'complete',
+          initialRevalidateSeconds: false,
+          dataRoute: '/_next/data/build/404.json',
+        },
+        '/500': {
+          routeType: 'page',
+          response: 'complete',
+          initialRevalidateSeconds: false,
+          dataRoute: '/_next/data/build/500.json',
+        },
       },
       generateEtags: true,
       poweredByHeader: true,
@@ -282,6 +294,8 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     expect(index.has('/pages-static')).toBe(true)
     expect(index.has('/isr-route')).toBe(false)
     expect(index.has('/_not-found')).toBe(false)
+    expect(index.has('/404')).toBe(false)
+    expect(index.has('/500')).toBe(false)
     expect(index.get('/app-static')!.cacheTags?.has('_N_T_/app-static')).toBe(
       true
     )

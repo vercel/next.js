@@ -483,7 +483,13 @@ export function buildProductionStaticRouteIndex(opts: {
     if (route.initialStatus !== undefined && route.initialStatus !== 200) {
       continue
     }
-    if (pathname.startsWith('/_')) continue
+    if (
+      pathname.startsWith('/_') ||
+      pathname === '/404' ||
+      pathname === '/500'
+    ) {
+      continue
+    }
 
     const relBase = pathname === '/' ? 'index' : pathname.slice(1)
     const isPagesSsg =
