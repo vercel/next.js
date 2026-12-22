@@ -9,6 +9,8 @@ import '../require-hook'
 
 import url from 'url'
 import path from 'path'
+import type { TLSSocket } from 'tls'
+import { formatHostname } from './format-hostname'
 import loadConfig, { type ConfiguredExperimentalFeature } from '../config'
 import { finalizeBundlerFromConfig, getBundlerFromEnv } from '../../lib/bundler'
 import {
@@ -103,6 +105,7 @@ import { getTracer } from './trace/tracer'
 import {
   APP_PATHS_MANIFEST,
   APP_PATH_ROUTES_MANIFEST,
+  MIDDLEWARE_MANIFEST,
   PRERENDER_MANIFEST,
   ROUTES_MANIFEST,
 } from '../../shared/lib/constants'
@@ -1172,6 +1175,7 @@ export async function initialize(opts: {
   if (
     !opts.dev &&
     !opts.minimalMode &&
+    config.useFileSystemPublicRoutes !== false &&
     !config.i18n &&
     !config.basePath &&
     !config.trailingSlash &&
@@ -1195,6 +1199,10 @@ export async function initialize(opts: {
       )
       const routesManifestPath = path.join(distDirPath, ROUTES_MANIFEST)
       const prerenderManifestPath = path.join(distDirPath, PRERENDER_MANIFEST)
+      const middlewareManifestPath = path.join(
+        serverDirPath,
+        MIDDLEWARE_MANIFEST
+      )
 
       if (fsSync.existsSync(routesManifestPath)) {
         const appPathsManifest = fsSync.existsSync(appPathsManifestPath)
@@ -1236,6 +1244,16 @@ export async function initialize(opts: {
           : {}
         const prerenderedRoutes = prerenderManifest.routes || {}
         const prerenderedDynamic = prerenderManifest.dynamicRoutes || {}
+        const middlewareManifest = fsSync.existsSync(middlewareManifestPath)
+          ? (JSON.parse(
+              fsSync.readFileSync(middlewareManifestPath, 'utf8')
+            ) as {
+              functions?: Record<string, unknown>
+            })
+          : {}
+        const edgeFunctions = new Set<string>(
+          Object.keys(middlewareManifest.functions || {})
+        )
 
         // Build Nitro-style pre-indexed static route table for immutable
         // build-time prerendered App Pages, Pages SSG, and force-static App Routes
@@ -1325,6 +1343,10 @@ export async function initialize(opts: {
           if (!pageKey.endsWith('/route') || !relFile.endsWith('.js')) continue
           const pathname = appRoutesManifest[pageKey]
           if (!pathname) continue
+          // Exclude Edge-runtime App Routes so they dispatch through runEdgeFunction.
+          if (edgeFunctions.has(pageKey) || edgeFunctions.has(pathname)) {
+            continue
+          }
           const filePath = path.join(serverDirPath, relFile)
           if (pathname.includes('[')) {
             if (!prerenderedDynamic[pathname]) {
@@ -1410,6 +1432,15 @@ export async function initialize(opts: {
         ) {
           const defaultHost =
             handlers.server.hostname || opts.hostname || 'localhost'
+          const formattedHost = formatHostname(opts.hostname || 'localhost')
+          const serverPort = opts.port
+          const serverPortStr = serverPort ? String(serverPort) : undefined
+          const httpOriginPrefix = serverPort
+            ? `http://${formattedHost}:${serverPort}`
+            : undefined
+          const httpsOriginPrefix = serverPort
+            ? `https://${formattedHost}:${serverPort}`
+            : undefined
           const trustHostHeader = Boolean(config.experimental.trustHostHeader)
           const allowTestHeaders = Boolean(
             process.env.NEXT_PRIVATE_TEST_HEADERS
@@ -1471,7 +1502,6 @@ export async function initialize(opts: {
             if (
               !rawUrl ||
               rawUrl.charCodeAt(0) !== 47 /* '/' */ ||
-              rawUrl.charCodeAt(1) === 47 ||
               rawUrl.includes('..') ||
               rawUrl.includes('\\') ||
               rawUrl.includes('#')
@@ -1483,6 +1513,7 @@ export async function initialize(opts: {
             const pathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx)
             if (
               pathname === '/index' ||
+              pathname.includes('//') ||
               (pathname.length > 1 &&
                 pathname.charCodeAt(pathname.length - 1) === 47) /* '/' */
             ) {
@@ -1621,22 +1652,39 @@ export async function initialize(opts: {
               })
             }
 
-            const proto = headers['x-forwarded-proto']?.includes('https')
-              ? 'https'
-              : 'http'
-            const host = trustHostHeader
-              ? headers.host || defaultHost
-              : defaultHost
+            const isSocketEncrypted = Boolean(
+              (req.socket as TLSSocket)?.encrypted
+            )
+            const xForwardedProto = headers['x-forwarded-proto']
+            const isHttps = xForwardedProto
+              ? xForwardedProto === 'https'
+              : isSocketEncrypted
+            headers['x-forwarded-host'] ??= headers.host ?? defaultHost
+            headers['x-forwarded-port'] ??=
+              serverPortStr ?? (isHttps ? '443' : '80')
+            headers['x-forwarded-proto'] ??= isHttps ? 'https' : 'http'
+            headers['x-forwarded-for'] ??= req.socket?.remoteAddress
+
+            const proto =
+              isSocketEncrypted ||
+              headers['x-forwarded-proto']?.includes('https')
+                ? 'https'
+                : 'http'
+            const initURL = trustHostHeader
+              ? `https://${headers.host || 'localhost'}${rawUrl}`
+              : serverPort
+                ? `${proto === 'https' ? httpsOriginPrefix : httpOriginPrefix}${rawUrl}`
+                : rawUrl
             const requestMeta: RequestMeta = matchedParams
               ? {
                   relativeProjectDir,
-                  initURL: `${proto}://${host}${rawUrl}`,
+                  initURL,
                   initProtocol: proto,
                   params: matchedParams,
                 }
               : {
                   relativeProjectDir,
-                  initURL: `${proto}://${host}${rawUrl}`,
+                  initURL,
                   initProtocol: proto,
                 }
 

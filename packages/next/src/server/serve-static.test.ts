@@ -235,6 +235,8 @@ describe('Nitro-style production static asset index & fast delivery', () => {
         status: 200,
         headers: {
           'content-type': 'application/json',
+          vary: 'Accept-Language',
+          'set-cookie': ['a=1; Path=/', 'b=2; Path=/'],
           'x-next-cache-tags': '_N_T_/api/static-route',
         },
       })
@@ -408,13 +410,39 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     expect(missEtagRes.status).toBe(200)
     expect(missEtagRes.body).toContain('App Static')
 
-    // Force-static App Route
+    // Force-static App Route (preserves custom Vary + multiple Set-Cookie headers)
     const apiRes = await fetch(`${url}/api/static-route`)
     expect(apiRes.status).toBe(200)
     expect(apiRes.headers.get('content-type')).toBe('application/json')
     expect(apiRes.headers.get('x-nextjs-cache')).toBe('HIT')
     expect(apiRes.headers.get('x-powered-by')).toBeNull()
+    expect(apiRes.headers.get('vary')).toContain('Accept-Language')
+    expect(apiRes.headers.get('vary')).toContain('rsc')
+    expect(apiRes.headers.getSetCookie()).toEqual([
+      'a=1; Path=/',
+      'b=2; Path=/',
+    ])
     expect(await apiRes.text()).toBe('{"ok":true}')
+
+    // Verify multiple Set-Cookie headers are also preserved on the compression path
+    const compServer = http.createServer(async (req, res) => {
+      await serveStaticRouteFast(req, res, index.get('/api/static-route')!, {
+        hasCompression: true,
+      })
+    })
+    try {
+      const compUrl = await listen(compServer)
+      const compRes = await fetch(compUrl)
+      expect(compRes.status).toBe(200)
+      expect(compRes.headers.getSetCookie()).toEqual([
+        'a=1; Path=/',
+        'b=2; Path=/',
+      ])
+      expect(compRes.headers.get('vary')).toContain('Accept-Language')
+    } finally {
+      compServer.closeAllConnections()
+      await new Promise<void>((resolve) => compServer.close(() => resolve()))
+    }
 
     // Pages SSG static page
     const pagesRes = await fetch(`${url}/pages-static`)

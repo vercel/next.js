@@ -583,6 +583,33 @@ export function buildProductionStaticRouteIndex(opts: {
       }
     }
 
+    const appendVary = (extra: string) => {
+      const idx200 = rawHeaders200.indexOf('vary')
+      if (idx200 === -1) {
+        addHeader('vary', extra, true)
+        return
+      }
+      const existing = rawHeaders200[idx200 + 1]
+      const existingTokens = new Set(
+        existing.split(',').map((t) => t.trim().toLowerCase())
+      )
+      const toAdd: string[] = []
+      for (const token of extra.split(',')) {
+        const trimmed = token.trim()
+        if (trimmed && !existingTokens.has(trimmed.toLowerCase())) {
+          existingTokens.add(trimmed.toLowerCase())
+          toAdd.push(trimmed)
+        }
+      }
+      if (toAdd.length === 0) return
+      const merged = `${existing}, ${toAdd.join(', ')}`
+      rawHeaders200[idx200 + 1] = merged
+      const idx304 = rawHeaders304.indexOf('vary')
+      if (idx304 !== -1) {
+        rawHeaders304[idx304 + 1] = merged
+      }
+    }
+
     if (includeAppVary) {
       const couldBeIntercepted =
         isAppPage &&
@@ -605,12 +632,18 @@ export function buildProductionStaticRouteIndex(opts: {
       for (const [key, val] of Object.entries(sourceHeaders)) {
         const lower = key.toLowerCase()
         if (INTERNAL_PRERENDER_META_HEADERS.has(lower)) continue
+        if (lower === 'vary') {
+          if (typeof val === 'string') {
+            appendVary(val)
+          } else if (Array.isArray(val)) {
+            for (let i = 0; i < val.length; i++) {
+              appendVary(val[i])
+            }
+          }
+          continue
+        }
         if (typeof val === 'string') {
-          addHeader(
-            lower,
-            val,
-            lower === 'cache-control' || lower === 'vary' || lower === 'etag'
-          )
+          addHeader(lower, val, lower === 'cache-control' || lower === 'etag')
         } else if (Array.isArray(val)) {
           for (let i = 0; i < val.length; i++) {
             rawHeaders200.push(lower, val[i])
@@ -690,13 +723,19 @@ function applyRawHeadersToRes(
   rawHeaders: string[],
   overrideContentLength?: number
 ): void {
+  const existingNames = res.getHeaderNames()
+  const preexisting =
+    existingNames.length > 0 ? new Set(existingNames) : undefined
   for (let i = 0; i < rawHeaders.length; i += 2) {
     const name = rawHeaders[i]
+    if (preexisting?.has(name)) continue
     const value =
       overrideContentLength !== undefined && name === 'content-length'
         ? String(overrideContentLength)
         : rawHeaders[i + 1]
-    if (!res.hasHeader(name)) {
+    if (res.hasHeader(name)) {
+      res.appendHeader(name, value)
+    } else {
       res.setHeader(name, value)
     }
   }
