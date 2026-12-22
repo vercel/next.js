@@ -474,6 +474,10 @@ declare module 'next/dist/server/ReactDOMServerPages' {
   export * from 'react-dom/server.edge'
 }
 
+declare module 'next/dist/compiled/@jridgewell/trace-mapping' {
+  export * from '@jridgewell/trace-mapping'
+}
+
 declare module 'next/dist/compiled/@napi-rs/triples' {
   export * from '@napi-rs/triples'
 }
@@ -728,10 +732,6 @@ declare module 'next/dist/compiled/send' {
 }
 declare module 'next/dist/compiled/source-map' {
   import m from 'source-map'
-  export = m
-}
-declare module 'next/dist/compiled/source-map08' {
-  import m from 'source-map08'
   export = m
 }
 declare module 'next/dist/compiled/string-hash' {
