@@ -204,10 +204,12 @@ async function removeFile(filePath: string): Promise<void> {
  * `SHARED_TYPE_FILES` that changed.
  *
  * Generation holds the types lock (`{typesDir}/lock`) so concurrent commands
- * take turns. Waiting for it is expected and silent at first. If locking is
- * unavailable (WASM bindings or a filesystem without lock support) or the wait
- * times out, generation runs unlocked: every writer writes identical content
- * atomically, so that is safe.
+ * take turns. Waiting for it is expected and silent at first. Writes are held
+ * only briefly, so a lock that is still held after `lockTimeoutMs` means
+ * another process is stuck, and generation throws. `next dev` waits without a
+ * limit instead. If locking is unavailable (WASM bindings, a filesystem
+ * without lock support, or an I/O error), generation runs unlocked: every
+ * writer writes identical content atomically, so that is safe.
  *
  * Must be called after the SWC bindings are loaded.
  */
@@ -216,11 +218,14 @@ export async function generateSharedTypes({
   config,
   appDir,
   pagesDir,
+  lockTimeoutMs = 30_000,
 }: {
   dir: string
   config: NextConfigComplete
   appDir: string | undefined
   pagesDir: string | undefined
+  /** How long to wait for the types lock. `Infinity` waits without a limit. */
+  lockTimeoutMs?: number
 }): Promise<void> {
   const typesDir = getSharedTypesDir(dir, config)
   await fs.mkdir(typesDir, { recursive: true })
@@ -233,6 +238,7 @@ export async function generateSharedTypes({
     {
       waitingMessage:
         'Waiting for another Next.js process to finish generating types...',
+      timeoutMs: lockTimeoutMs,
     }
   )
 

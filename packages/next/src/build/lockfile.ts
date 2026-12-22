@@ -283,8 +283,9 @@ export class Lockfile {
    * - Polls `tryAcquire` with async sleeps, so the event loop is not blocked.
    * - Logs `waitingMessage` once if the lock is still held after
    *   `warnAfterMs`.
-   * - Returns `undefined` (after a warning) once `timeoutMs` elapses, so the
-   *   caller can proceed without the lock.
+   * - Throws once `timeoutMs` elapses without acquiring the lock. A lock held
+   *   that long means another process is stuck. Pass `Infinity` to wait
+   *   without a limit (e.g. in a long-running dev server).
    * - Keeps waiting through transient I/O errors, like a held lock.
    * - Returns `undefined` on other I/O errors, and the dummy `Lockfile` from
    *   `tryAcquire` when filesystem locking is unsupported. Callers must be safe
@@ -327,10 +328,9 @@ export class Lockfile {
       }
       const elapsedMs = Date.now() - startMs
       if (elapsedMs >= timeoutMs) {
-        Log.warn(
-          `Timed out waiting for lockfile ${cyan(path)}, continuing without it.`
+        throw new Error(
+          `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for the lockfile at ${cyan(path)}. Another Next.js process using the same build directory appears to be stuck while holding it.`
         )
-        return undefined
       }
       if (!warned && elapsedMs >= warnAfterMs) {
         warned = true
