@@ -71,6 +71,10 @@ exports.errorWithFunctionOrSymbolCause = (kind, nested) => {
   const cause = nested ? new Error('middle boom', { cause: value }) : value
   throw Object.assign(new Error('outer boom', { cause }), { code: 'E_KEEP' })
 }
+exports.aggregateError = (asCause) => {
+  const aggregate = new AggregateError([new Error('one')], 'all failed')
+  throw asCause ? new Error('outer boom', { cause: aggregate }) : aggregate
+}
 exports.errorWithDeepCause = () => {
   let error = new Error('cause 10')
   for (let i = 9; i >= 0; i--) {
@@ -128,6 +132,7 @@ exports.strayThrow = () =>
         'errorWithOwnName',
         'errorWithNullishCause',
         'errorWithFunctionOrSymbolCause',
+        'aggregateError',
         'errorWithThrowingGetter',
         'errorWithThrowingCauseGetter',
         'strayThrow',
@@ -283,6 +288,21 @@ exports.strayThrow = () =>
     expect(Object.prototype.hasOwnProperty.call(nested.cause, 'cause')).toBe(
       false
     )
+  })
+
+  it('recreates an AggregateError with its message, also as a cause', async () => {
+    const worker = createWorker()
+    const error: any = await worker.aggregateError(false).catch((err) => err)
+    expect(error).toBeInstanceOf(AggregateError)
+    expect(error.message).toBe('all failed')
+    // Its `errors` aren't sent.
+    expect(error.errors).toEqual([])
+
+    const outer: any = await worker.aggregateError(true).catch((err) => err)
+    expect(outer.message).toBe('outer boom')
+    expect(outer.cause).toBeInstanceOf(AggregateError)
+    expect(outer.cause.message).toBe('all failed')
+    expect(outer.cause.errors).toEqual([])
   })
 
   it('recreates nested causes up to a fixed depth', async () => {
