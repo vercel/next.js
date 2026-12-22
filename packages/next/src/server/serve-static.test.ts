@@ -736,4 +736,51 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     expect(lmRes.status).toBe(200)
     expect(lmRes.body).toBe('{"ok":true}')
   })
+
+  it('excludes routes that already have a persisted route-cache override from the startup index', () => {
+    const serverDir = path.join(tmpDir, '.next-persisted', 'server')
+    fs.mkdirSync(path.join(serverDir, 'app'), { recursive: true })
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'revalidated.html'),
+      '<html>stale build</html>'
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'fresh.html'),
+      '<html>fresh build</html>'
+    )
+    // Simulate a persisted IncrementalCache override under server/route-cache/<kind>/<hash>/$/
+    const overrideDir = path.join(
+      serverDir,
+      'route-cache',
+      'APP_PAGE',
+      'deadbeef',
+      '$'
+    )
+    fs.mkdirSync(overrideDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(overrideDir, 'revalidated.html'),
+      '<html>regenerated</html>'
+    )
+
+    const index = buildProductionStaticRouteIndex({
+      serverDir,
+      prerenderRoutes: {
+        '/revalidated': {
+          routeType: 'page',
+          response: 'complete',
+          initialRevalidateSeconds: false,
+        },
+        '/fresh': {
+          routeType: 'page',
+          response: 'complete',
+          initialRevalidateSeconds: false,
+        },
+      },
+      generateEtags: true,
+      poweredByHeader: true,
+    })
+
+    expect(index.has('/revalidated')).toBe(false)
+    expect(index.has('/fresh')).toBe(true)
+  })
 })

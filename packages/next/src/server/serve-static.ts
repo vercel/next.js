@@ -7,6 +7,7 @@ import { normalizePathSep } from '../shared/lib/page-path/normalize-path-sep'
 import { generateETag } from './lib/etag'
 import { NEXT_CACHE_TAGS_HEADER } from '../lib/constants'
 import { isInterceptionRouteAppPath } from '../shared/lib/router/utils/interception-routes'
+import { ROUTE_CACHE_DIRECTORY } from './lib/route-cache-key'
 
 // TODO: Remove this once "send" has updated the "mime", or next.js use custom version of "mime"
 // Although "mime" has already add avif in version 2.4.7, "send" is still using mime@1.6.0
@@ -563,6 +564,62 @@ const INTERNAL_PRERENDER_META_HEADERS = new Set([
 ])
 
 /**
+ * Collects normalized pathnames that already have a persisted runtime override
+ * under `.next/server/route-cache/<kind>/<sourceHash>/$/...` so startup never
+ * indexes a stale build-time seed ahead of an on-demand regenerated response.
+ */
+function collectPersistedRouteCacheOverrides(serverDir: string): Set<string> {
+  const overrides = new Set<string>()
+  const routeCacheDir = path.join(serverDir, ROUTE_CACHE_DIRECTORY)
+  if (!fs.existsSync(routeCacheDir)) return overrides
+
+  const stack: Array<{ abs: string; rel: string; insideDollar: boolean }> = [
+    { abs: routeCacheDir, rel: '', insideDollar: false },
+  ]
+  while (stack.length > 0) {
+    const current = stack.pop()!
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(current.abs, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]
+      const abs = path.join(current.abs, entry.name)
+      if (entry.isDirectory()) {
+        if (current.insideDollar) {
+          stack.push({
+            abs,
+            rel: current.rel
+              ? `${current.rel}/${entry.name}`
+              : `/${entry.name}`,
+            insideDollar: true,
+          })
+        } else if (entry.name === '$') {
+          stack.push({ abs, rel: '', insideDollar: true })
+        } else {
+          stack.push({ abs, rel: '', insideDollar: false })
+        }
+        continue
+      }
+      if (!current.insideDollar || !entry.isFile()) continue
+      let baseName: string | undefined
+      if (entry.name.endsWith('.html')) {
+        baseName = entry.name.slice(0, -5)
+      } else if (entry.name.endsWith('.body')) {
+        baseName = entry.name.slice(0, -5)
+      }
+      if (baseName === undefined) continue
+      const full = current.rel ? `${current.rel}/${baseName}` : `/${baseName}`
+      const normalized = full === '/index' ? '/' : full
+      overrides.add(normalized)
+    }
+  }
+  return overrides
+}
+
+/**
  * Pre-indexes immutable build-time prerendered routes (App Router static pages,
  * Pages Router SSG pages, and force-static App Routes) from
  * `prerender-manifest.json` once at startup so clean GET/HEAD requests can be
@@ -587,6 +644,7 @@ export function buildProductionStaticRouteIndex(opts: {
   interceptionRoutePatterns?: readonly RegExp[]
 }): Map<string, StaticRouteMeta> {
   const index = new Map<string, StaticRouteMeta>()
+  const persistedOverrides = collectPersistedRouteCacheOverrides(opts.serverDir)
 
   for (const [pathname, route] of Object.entries(opts.prerenderRoutes)) {
     // Only index immutable build-time static routes (no timed ISR, no error pages).
@@ -599,6 +657,10 @@ export function buildProductionStaticRouteIndex(opts: {
       pathname === '/404' ||
       pathname === '/500'
     ) {
+      continue
+    }
+    // Skip any route that already has a persisted regenerated entry in route-cache.
+    if (persistedOverrides.has(pathname)) {
       continue
     }
 
@@ -645,18 +707,32 @@ export function buildProductionStaticRouteIndex(opts: {
 
     let metaHeaders: Record<string, string | string[]> | undefined
     let metaStatus: number | undefined
+    let hasPersistedMetaOverride = false
     try {
       if (fs.existsSync(metaPath)) {
         const parsedMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
           status?: number
           headers?: Record<string, string | string[]>
+          routeCache?: { key?: string }
         }
         metaStatus = parsedMeta.status
         metaHeaders = parsedMeta.headers
+        const routeCacheKey = parsedMeta.routeCache?.key
+        if (routeCacheKey) {
+          const overrideExt = isAppRoute ? '.body' : '.html'
+          const overrideFile = path.join(
+            opts.serverDir,
+            `${routeCacheKey}${overrideExt}`
+          )
+          if (fs.existsSync(overrideFile)) {
+            hasPersistedMetaOverride = true
+          }
+        }
       }
     } catch {
       continue
     }
+    if (hasPersistedMetaOverride) continue
     if (metaStatus !== undefined && metaStatus !== 200) continue
 
     // Extract cache tags for airtight runtime revalidateTag() invalidation.
