@@ -2242,11 +2242,13 @@ export default async function build(
           // the static workers later. The workers are still spawned on
           // demand, at the same time as before.
           //
-          // Not needed for `compile` mode, which doesn't use the static
-          // worker, or for worker threads, which aren't forked. Skipped with
+          // Not needed on Windows, which doesn't fork processes, for `compile`
+          // mode, which doesn't use the static worker, or for worker threads,
+          // which aren't forked. Skipped with
           // `memoryBasedWorkersCount` and `runAfterProductionCompile` to keep
           // their memory and environment behavior exactly as before.
           if (
+            process.platform !== 'win32' &&
             !isCompileMode &&
             !config.experimental.workerThreads &&
             !config.experimental.memoryBasedWorkersCount &&
