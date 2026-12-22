@@ -143,6 +143,33 @@ let isInstrumentationRegistered = false
 let installedProcessErrorHandlersOption: boolean | undefined
 let cachedNodeFs: typeof import('../lib/node-fs-methods').nodeFs | undefined
 
+// Matches query strings whose `parseReqUrl` + `formatUrl` round-trip is a no-op
+// (strictly non-empty unencoded `k=v` pairs with RFC 3986 unescaped characters).
+const CANONICAL_SIMPLE_QUERY_RE =
+  /^[A-Za-z0-9\-_.!~*'()]+=[A-Za-z0-9\-_.!~*'()]*(?:&[A-Za-z0-9\-_.!~*'()]+=[A-Za-z0-9\-_.!~*'()]*)*$/
+
+function isCanonicalSimpleQuery(
+  search: string,
+  query: ParsedUrlQuery
+): boolean {
+  if (search.length <= 1 || search.charCodeAt(0) !== 63 /* '?' */) {
+    return false
+  }
+  const qs = search.slice(1)
+  if (!CANONICAL_SIMPLE_QUERY_RE.test(qs)) {
+    return false
+  }
+  // Confirm JS object key iteration order (integer keys, duplicate keys)
+  // produces the exact same serialization as `querystring.stringify` in `formatUrl`.
+  let rebuilt = ''
+  for (const key in query) {
+    const val = query[key]
+    if (typeof val !== 'string') return false
+    rebuilt = rebuilt ? `${rebuilt}&${key}=${val}` : `${key}=${val}`
+  }
+  return rebuilt === qs
+}
+
 function decodeStaticResolvedPathname(normalized: string): string {
   let resolved = normalized === '/index' ? '/' : normalized
   try {
@@ -1181,16 +1208,19 @@ export abstract class RouteModule<
       let params: ParsedUrlQuery | undefined = meta?.params
       let resolvedPathname: string
 
-      // Fall back to full prepareImplBody when meta.query or CDN-injected
-      // routing query params (`nxtP...`, `nxtI...`, `nextInternalLocale`) are
-      // present so query-param precedence and URL normalization match full
-      // preparation whether or not the pathname already matches.
+      // Fall back to full prepareImplBody when meta.query, CDN-injected routing
+      // query params (`nxtP...`, `nxtI...`, `nextInternalLocale`), or any query
+      // string whose `normalizeCdnUrl` / `formatUrl` round-trip would alter
+      // `req.url` (e.g. `?flag` -> `?flag=`, bare `?`, duplicate/reordered keys,
+      // or characters percent-encoded by `querystring.stringify`) are present.
+      const search = simpleParsed.search || ''
       if (
         meta?.query ||
-        (hasInitialQuery &&
+        (search.length > 0 &&
           (rawUrl.includes('nxtP') ||
             rawUrl.includes('nxtI') ||
-            rawUrl.includes('nextInternalLocale')))
+            rawUrl.includes('nextInternalLocale') ||
+            !isCanonicalSimpleQuery(search, simpleParsed.query)))
       ) {
         return this.prepareImplBody(
           req,

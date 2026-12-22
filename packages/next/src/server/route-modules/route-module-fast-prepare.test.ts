@@ -161,6 +161,34 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     expect(result!.originalPathname).toBe('/api/ping')
   })
 
+  it('preserves query serialization parity with full preparation for valueless and non-canonical query strings', () => {
+    const mod = new TestAppRouteModule('/api/test', createMockManifests())
+
+    const flagReq = createReq('/api/test?flag')
+    const flagRes = mod.prepareAppRouteFast(flagReq, createRes(), {
+      srcPage: '/api/test/route',
+      multiZoneDraftMode: false,
+    })
+    expect(flagRes).toBeDefined()
+    expect(flagReq.url).toBe('/api/test?flag=')
+
+    const bareReq = createReq('/api/test?')
+    const bareRes = mod.prepareAppRouteFast(bareReq, createRes(), {
+      srcPage: '/api/test/route',
+      multiZoneDraftMode: false,
+    })
+    expect(bareRes).toBeDefined()
+    expect(bareReq.url).toBe('/api/test')
+
+    const canonicalReq = createReq('/api/test?a=1&b=two')
+    const canonicalRes = mod.prepareAppRouteFast(canonicalReq, createRes(), {
+      srcPage: '/api/test/route',
+      multiZoneDraftMode: false,
+    })
+    expect(canonicalRes).toBeDefined()
+    expect(canonicalReq.url).toBe('/api/test?a=1&b=two')
+  })
+
   it('flushes detached revalidateTag calls before response close on 204 buffered responses', async () => {
     const revalidatedTags: string[] = []
     let triggerLateRevalidate: (() => void) | undefined
