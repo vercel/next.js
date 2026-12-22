@@ -264,6 +264,11 @@ impl BeforeResolvePlugin for ExternalSymlinkedPackagesResolvePlugin {
             return Ok(ResolveResultOption::none());
         };
         let resolved_path = source.ident().await?.path.clone();
+        if !resolved_path.is_inside_ref(package_folder) {
+            // The request doesn't resolve to the symlinked package, e.g. because it's a
+            // self-reference of a package with the same name.
+            return Ok(ResolveResultOption::none());
+        }
 
         externalize(
             lookup_path,

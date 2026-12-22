@@ -11,11 +11,18 @@ import * as path from 'path'
 // It's symlinked into `apps/web/node_modules` and resolves to its real path
 // outside of node_modules. It loads CommonJS glue code through a computed path,
 // which only works when the package is external.
-function setup(serverExternalPackagesMonorepo: boolean | undefined) {
-  const experimental =
-    serverExternalPackagesMonorepo === undefined
-      ? ''
-      : `experimental: { serverExternalPackagesMonorepo: ${serverExternalPackagesMonorepo} },`
+function setup(
+  serverExternalPackagesMonorepo: boolean | undefined,
+  {
+    esmExternals,
+    overrideFiles,
+  }: { esmExternals?: boolean; overrideFiles?: Record<string, string> } = {}
+) {
+  // Options that are `undefined` are omitted.
+  const experimental = `experimental: ${JSON.stringify({
+    serverExternalPackagesMonorepo,
+    esmExternals,
+  })},`
   return nextTestSetup({
     files: {
       apps: new FileRef(path.resolve(__dirname, 'apps')),
@@ -27,6 +34,7 @@ function setup(serverExternalPackagesMonorepo: boolean | undefined) {
       `,
     },
     overrideFiles: {
+      ...overrideFiles,
       // A copy of the package.json in the build output. It's written here since
       // Jest doesn't allow multiple package.json files with the same name.
       'packages/my-dist-pkg/build/package.json': JSON.stringify(
@@ -45,6 +53,7 @@ function setup(serverExternalPackagesMonorepo: boolean | undefined) {
             'my-module-pkg',
             'my-aliased-pkg',
             'my-dist-pkg',
+            'my-self-pkg',
           ],
           // Applies \`serverExternalPackages\` to the Pages Router too.
           bundlePagesRouterDependencies: true,
@@ -53,6 +62,7 @@ function setup(serverExternalPackagesMonorepo: boolean | undefined) {
             resolveAlias: {
               'my-blocked-pkg': false,
               'my-blocked-pkg/redirected': './stub.js',
+              'my-blocked-pkg/virtual': './stub.js',
             },
           },
           webpack(config) {
@@ -60,6 +70,7 @@ function setup(serverExternalPackagesMonorepo: boolean | undefined) {
               ...config.resolve.alias,
               'my-blocked-pkg$': false,
               'my-blocked-pkg/redirected$': path.join(__dirname, 'stub.js'),
+              'my-blocked-pkg/virtual$': path.join(__dirname, 'stub.js'),
             }
             return config
           },
@@ -110,7 +121,14 @@ describe('server-external-packages-workspace-link', () => {
       // throwing files of the workspace package must not be loaded.
       const res = await next.fetch('/api/blocked')
       expect(res.status).toBe(200)
-      expect(await res.json()).toEqual({ blocked: 'object', stub: true })
+      expect(await res.json()).toEqual({
+        blocked: 'object',
+        stub: true,
+        virtualStub: true,
+      })
+      // `my-blocked-pkg/virtual` only exists as an alias, so Node.js can't
+      // resolve it. That's not a problem, since it's not external.
+      expect(next.cliOutput).not.toContain("can't be external")
     })
 
     it('should not bundle a subpath of a scoped workspace package', async () => {
@@ -144,6 +162,12 @@ describe('server-external-packages-workspace-link', () => {
       expect(distFile).toMatch(
         /packages[/\\]my-dist-pkg[/\\]build[/\\]main\.js$/
       )
+    })
+
+    it('should not externalize a self-reference that resolves outside of the symlink target', async () => {
+      const res = await next.fetch('/api/self-reference')
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ value: 'self' })
     })
 
     it('should not bundle a workspace package in the Pages Router with bundlePagesRouterDependencies', async () => {
@@ -202,6 +226,32 @@ describe('server-external-packages-workspace-link', () => {
         )
       })
     }
+  })
+
+  describe('experimental.serverExternalPackagesMonorepo: true with esmExternals: false', () => {
+    const { next } = setup(true, {
+      esmExternals: false,
+      overrideFiles: {
+        // `my-wasm-pkg` is ESM only, so it can't be loaded with `require()` in
+        // all supported Node.js versions.
+        'apps/web/app/api/x/route.js': `
+          import { format, dualUrl } from 'my-dual-pkg'
+
+          export async function GET() {
+            return Response.json({ format, dualUrl })
+          }
+        `,
+      },
+    })
+
+    it('should load the require export of an external workspace package', async () => {
+      const res = await next.fetch('/api/x')
+      expect(res.status).toBe(200)
+      const { format, dualUrl } = await res.json()
+      expect(format).toBe('cjs')
+      expect(dualUrl).not.toContain('/ROOT/')
+      expect(dualUrl).toMatch(/packages\/my-dual-pkg\/index\.cjs$/)
+    })
   })
 
   // The build is expected to fail. A deployment with a failing build can't be

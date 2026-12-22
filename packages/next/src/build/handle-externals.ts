@@ -381,11 +381,15 @@ export function makeExternalHandler({
           // resolves to the same file with the regular resolver, so aliases
           // (e.g. to `false` or to another file) are respected. Only use the
           // `main` field like Node.js does, otherwise a package with a
-          // `module` field would resolve to a different file.
+          // `module` field would resolve to a different file. Without
+          // `esmExternals`, externals are always loaded with `require()`.
           let regularRes: string | null = null
           try {
             ;[regularRes] = await getResolve({
-              dependencyType: isEsmRequested ? 'esm' : 'commonjs',
+              dependencyType:
+                isEsmRequested && config.experimental.esmExternals
+                  ? 'esm'
+                  : 'commonjs',
               mainFields: ['main'],
             })(context, request)
           } catch {

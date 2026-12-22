@@ -9,6 +9,7 @@
     "my-dist-pkg": "workspace:*",
     "my-dual-pkg": "workspace:*",
     "my-module-pkg": "workspace:*",
+    "my-self-alias": "workspace:my-self-pkg@*",
     "my-wasm-pkg": "workspace:*"
   },
   "scripts": {
