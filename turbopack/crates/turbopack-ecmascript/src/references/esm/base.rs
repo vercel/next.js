@@ -21,7 +21,7 @@ use turbo_tasks::{
 };
 use turbo_tasks_fs::FileSystemPath;
 use turbopack_core::{
-    chunk::{ChunkingContext, ChunkingType, ModuleChunkItemIdExt},
+    chunk::{ChunkingContext, ChunkingType, ModuleChunkItemIdExt, ModuleId},
     issue::{
         Issue, IssueExt, IssueSeverity, IssueSource, IssueStage, StyledString,
         analyze::AnalyzeIssue, code_gen::CodeGenerationIssue,
@@ -43,7 +43,7 @@ use turbopack_core::{
 use turbopack_resolve::ecmascript::esm_resolve;
 
 use crate::{
-    EcmascriptModuleAsset, EcmascriptParsable, ScopeHoistingContext,
+    EcmascriptAnalyzable, EcmascriptModuleAsset, EcmascriptParsable, ScopeHoistingContext,
     analyzer::imports::{ImportAnnotations, ImportedSymbol},
     chunk::{EcmascriptChunkPlaceable, EcmascriptExports},
     code_gen::{CodeGeneration, CodeGenerationHoistedStmt, HoistedStmtKey},
@@ -59,7 +59,10 @@ use crate::{
         },
         util::{SpecifiedChunkingType, throw_module_not_found_expr},
     },
-    runtime_functions::{TURBOPACK_EXTERNAL_IMPORT, TURBOPACK_EXTERNAL_REQUIRE, TURBOPACK_IMPORT},
+    runtime_functions::{
+        TURBOPACK_EVALUATE, TURBOPACK_EXTERNAL_IMPORT, TURBOPACK_EXTERNAL_REQUIRE,
+        TURBOPACK_IMPORT, TURBOPACK_LINK,
+    },
     utils::module_id_to_lit,
 };
 
@@ -1009,6 +1012,9 @@ impl EsmAssetReference {
         // References a compact re-export registration (`TURBOPACK_ESM_REEXPORT`) already imports
         // for itself. Emitting them here too would instantiate the module twice.
         subsumed_imports: &SubsumedImports,
+        // Whether imports of ES modules are split into a link and an evaluation, see
+        // `link_esm_imports` where this is decided for the importing module.
+        link_imports: bool,
     ) -> Result<CodeGeneration> {
         let this = &*self.await?;
 
@@ -1051,6 +1057,7 @@ impl EsmAssetReference {
                 | ReferencedAsset::NonPlaceable(_) => {}
                 _ => {
                     let mut result = vec![];
+                    let mut early_result = vec![];
 
                     let merged_index = if let ReferencedAsset::Some(asset) = &referenced_asset {
                         scope_hoisting_context.get_module_index(*asset)
@@ -1133,6 +1140,25 @@ impl EsmAssetReference {
                                         DUMMY_SP,
                                         ctxt.unwrap_or_default(),
                                     );
+                                    // A pure import is dropped when nothing uses its result, which
+                                    // is always the case for a separate evaluation.
+                                    if link_imports
+                                        && !this.is_pure_import
+                                        && let ImportSource::Module { asset, .. } = &import_source
+                                        && has_in_place_namespace(*asset).await?
+                                    {
+                                        let id = asset.chunk_item_id(chunking_context).await?;
+                                        // Same key as the `$turbopack_import` this replaces.
+                                        let (link, evaluate) = linked_import_stmts(
+                                            name,
+                                            &id,
+                                            format!("{} {:?}", id, ctxt).into(),
+                                            span,
+                                        );
+                                        early_result.push(link);
+                                        result.push(evaluate);
+                                        break 'import;
+                                    }
                                     let (key, mut call_expr): (HoistedStmtKey, _) =
                                         match import_source {
                                             ImportSource::Module { asset, .. } => {
@@ -1252,13 +1278,85 @@ impl EsmAssetReference {
                             }
                         }
                     }
-                    return Ok(CodeGeneration::hoisted_stmts(result));
+                    return Ok(CodeGeneration::new(
+                        vec![],
+                        result,
+                        early_result,
+                        vec![],
+                        vec![],
+                    ));
                 }
             }
         };
 
         Ok(CodeGeneration::empty())
     }
+}
+
+/// The statements of an import that is split into a link and an evaluation, see `link_esm_imports`.
+///
+/// The first one binds the namespace variable `name`. It has to be hoisted early, before any import
+/// of the module is evaluated. The second one evaluates the module and takes the place of the
+/// import. It assigns the variable again, since an import evaluated in between can remove the
+/// linked module from `require.cache`, which gives it a new namespace.
+///
+/// `key` identifies the import: a module imported several times is linked once, and evaluated once
+/// at its first import.
+pub(crate) fn linked_import_stmts(
+    name: Ident,
+    id: &ModuleId,
+    key: RcStr,
+    span: Span,
+) -> (CodeGenerationHoistedStmt, CodeGenerationHoistedStmt) {
+    let link = var_decl_with_span(
+        quote!(
+            "var $name = $turbopack_link($id);" as Stmt,
+            name = name.clone(),
+            turbopack_link: Expr = TURBOPACK_LINK.into(),
+            id: Expr = module_id_to_lit(id),
+        ),
+        span,
+    );
+    let evaluate = Stmt::Expr(ExprStmt {
+        span,
+        expr: Box::new(quote!(
+            "$name = $turbopack_evaluate($id)" as Expr,
+            name = name,
+            turbopack_evaluate: Expr = TURBOPACK_EVALUATE.into(),
+            id: Expr = module_id_to_lit(id),
+        )),
+    });
+    (
+        CodeGenerationHoistedStmt::new(
+            HoistedStmtKey::Deduplicated(format!("link {key}").into()),
+            link,
+        ),
+        CodeGenerationHoistedStmt::new(HoistedStmtKey::Deduplicated(key), evaluate),
+    )
+}
+
+/// Whether the namespace of `module` is the exports object its module record is created with, so it
+/// can be linked before the module is evaluated (see `TURBOPACK_LINK`).
+///
+/// Modules can declare ESM exports and still replace that object while they evaluate: wrappers with
+/// handwritten code take over the namespace of another module (`TURBOPACK_EXPORT_NAMESPACE`), and
+/// star re-exports that can't be analyzed statically turn it into a proxy (`TURBOPACK_DYNAMIC`). So
+/// this only accepts modules whose code comes from the regular code generation, which registers ESM
+/// exports on the existing object.
+pub(crate) async fn has_in_place_namespace(
+    module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
+) -> Result<bool> {
+    if ResolvedVc::try_sidecast::<Box<dyn EcmascriptAnalyzable>>(module).is_none() {
+        return Ok(false);
+    }
+    let EcmascriptExports::EsmExports(exports) = *module.get_exports().await? else {
+        return Ok(false);
+    };
+    Ok(exports
+        .expand_exports(ModuleExportUsageInfo::all())
+        .await?
+        .dynamic_exports
+        .is_empty())
 }
 
 fn var_decl_with_span(mut decl: Stmt, span: Span) -> Stmt {

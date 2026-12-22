@@ -37,11 +37,12 @@ use turbopack_core::{
     asset::AssetContent,
     chunk::{ChunkingConfig, ChunkingContextExt, availability_info::AvailabilityInfo},
     compile_time_defines,
-    compile_time_info::CompileTimeInfo,
+    compile_time_info::{CompileTimeInfo, FreeVarReference},
     condition::ContextCondition,
     context::AssetContext,
     environment::{BrowserEnvironment, Environment, ExecutionEnvironment, NodeJsEnvironment},
     file_source::FileSource,
+    free_var_references,
     ident::Layer,
     issue::{CollectibleIssuesExt, IssueFilter, IssueSeverity},
     module::Module,
@@ -514,6 +515,17 @@ async fn test_asset_context(
                 process.turbopack = true,
                 process.env.TURBOPACK = "1",
                 process.env.NODE_ENV = "production",
+            )
+            .resolved_cell(),
+        )
+        .free_var_references(
+            free_var_references!(
+                // Resolved relative to the module that uses it.
+                TURBOPACK_TEST_FREE_VARIABLE = FreeVarReference::EcmaScriptModule {
+                    request: rcstr!("./free-variable.js"),
+                    lookup_path: None,
+                    export: Some(rcstr!("value")),
+                },
             )
             .resolved_cell(),
         )

@@ -39,7 +39,8 @@ function instantiateModule(
     throw new Error(factoryNotAvailableMessage(id, sourceType, sourceData))
   }
 
-  const module: ModuleWithDirection = createModuleWithDirection(id)
+  const module: ModuleWithDirection =
+    takeReservedModule(moduleCache, id) ?? createModuleWithDirection(id)
   const exports = module.exports
   moduleCache.set(id, module)
 

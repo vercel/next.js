@@ -70,6 +70,8 @@ type EsmImport = (
   moduleId: ModuleId,
   allowExportDefault: boolean
 ) => EsmNamespaceObject | Promise<EsmNamespaceObject>
+type EsmLink = (moduleId: ModuleId) => EsmNamespaceObject
+type EsmEvaluate = (moduleId: ModuleId) => EsmNamespaceObject
 type InvokeAsyncLoader = (moduleId: ModuleId) => Promise<Exports>
 type ModuleFactoryFunction<
   M extends Module,
@@ -102,7 +104,8 @@ type LoadChunk = (chunkPath: ChunkPath) => Promise<any> | undefined
 type LoadChunkByUrl = (chunkUrl: ChunkUrl) => Promise<any> | undefined
 
 /**
- * The runtime's module cache.  Stores the memoized 'Module' object for each instantiated module.
+ * The runtime's module cache.  Stores the memoized 'Module' object for each instantiated module, and
+ * for modules that are only reserved so far (see `Module.reserved`).
  */
 type ModuleCache<M> = Map<ModuleId, M>
 // TODO properly type values here
@@ -151,6 +154,11 @@ interface Module {
     | EsmNamespaceObject
     | Promise<EsmNamespaceObject>
     | AsyncModulePromise<EsmNamespaceObject>
+  /**
+   * Whether the module was only linked (see `esmLink`) and its factory has not
+   * been called yet. Lookups must treat such a module as not instantiated.
+   */
+  reserved: boolean
 }
 
 interface ModuleWithDirection extends Module {
@@ -165,6 +173,8 @@ interface TurbopackBaseContext<M> {
   t: RuntimeRequire
   f: ModuleContextFactory
   i: EsmImport
+  I: EsmLink
+  E: EsmEvaluate
   A: InvokeAsyncLoader
   s: EsmExport
   S: EsmReexport

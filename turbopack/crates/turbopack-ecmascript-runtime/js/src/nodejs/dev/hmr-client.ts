@@ -125,9 +125,11 @@ function applyEcmascriptMergedUpdate(
 
   // Modules that appear in an "added" chunk but already exist in the cache
   // were moved to a renamed chunk. Treat them as modified so the dependency
-  // walk runs and they get re-instantiated with the new factory.
+  // walk runs and they get re-instantiated with the new factory. A module that
+  // is only reserved never ran, so it just gets the new factory.
   for (const [moduleId, entry] of added) {
-    if (entry != null && moduleCache.has(moduleId)) {
+    const module = moduleCache.get(moduleId)
+    if (entry != null && module && !module.reserved) {
       added.delete(moduleId)
       modified.set(moduleId, entry)
     }

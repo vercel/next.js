@@ -60,26 +60,42 @@ function defineProp(obj, name, options) {
 }
 /**
  * Returns the cached module for `id`, or `undefined` if it has not been
- * instantiated yet. Rethrows the error if the module's factory threw.
+ * instantiated yet, which includes modules that are only reserved by
+ * {@link esmLink}. Rethrows the error if the module's factory threw.
  */ function getCachedModule(moduleCache, id) {
     const module = moduleCache.get(id);
     if (module?.error) {
         throw module.error;
     }
+    return module?.reserved ? undefined : module;
+}
+/**
+ * Returns the module record reserved for `id` by {@link esmLink}, if any, and
+ * marks it as no longer reserved. Must be used instead of creating a new record
+ * when instantiating a module, so that the namespace other modules linked to
+ * stays the namespace of the module.
+ */ function takeReservedModule(moduleCache, id) {
+    const module = moduleCache.get(id);
+    if (!module?.reserved) return undefined;
+    module.reserved = false;
     return module;
 }
 function getOverwrittenModule(moduleCache, id) {
     let module = moduleCache.get(id);
     if (module === undefined) {
-        if (createModuleWithDirectionFlag) {
-            // set in development modes for hmr support
-            module = createModuleWithDirection(id);
-        } else {
-            module = createModuleObject(id);
-        }
+        module = createUninstantiatedModule(id);
         moduleCache.set(id, module);
+    } else if (module.reserved) {
+        // The module is evaluated as part of the merged module that is running.
+        module.reserved = false;
     }
     return module;
+}
+/**
+ * Creates a module record outside of the runtime's `instantiateModule`, with
+ * the shape the runtime uses.
+ */ function createUninstantiatedModule(id) {
+    return createModuleWithDirectionFlag ? createModuleWithDirection(id) : createModuleObject(id);
 }
 /**
  * Creates the module object. Only done here to ensure all module objects have the same shape.
@@ -88,7 +104,8 @@ function getOverwrittenModule(moduleCache, id) {
         exports: {},
         error: undefined,
         id,
-        namespaceObject: undefined
+        namespaceObject: undefined,
+        reserved: false
     };
 }
 function createModuleWithDirection(id) {
@@ -97,6 +114,7 @@ function createModuleWithDirection(id) {
         error: undefined,
         id,
         namespaceObject: undefined,
+        reserved: false,
         parents: [],
         children: []
     };
@@ -471,6 +489,45 @@ function esmImport(id) {
     return module.namespaceObject = interopEsm(raw, createNS(raw), raw && raw.__esModule);
 }
 contextPrototype.i = esmImport;
+/**
+ * Returns the namespace of an ESM module without evaluating it, the link phase
+ * of an import. Generated for imports from modules in an evaluation cycle: all
+ * of a module's imports are linked before any of them is evaluated with
+ * {@link esmEvaluate}, so a function of this module that runs while one of its
+ * imports is still evaluating reads the namespace instead of `undefined`.
+ *
+ * A module that has not been instantiated yet gets a reserved record in the
+ * module cache. Every other lookup treats it as missing and instantiates the
+ * module on demand, reusing the record (see {@link takeReservedModule}).
+ *
+ * Only generated for imports of ES modules whose namespace is the exports object
+ * of their record (see {@link esmExport}), never for modules that replace it.
+ * Until the module's factory runs, that object is empty.
+ */ function esmLink(id) {
+    // Not `getCachedModule`: an error of the module is rethrown when the import is
+    // evaluated, at its original position.
+    let module = this.c.get(id);
+    if (module === undefined) {
+        module = createUninstantiatedModule(id);
+        module.reserved = true;
+        this.c.set(id, module);
+    }
+    return module.namespaceObject ?? module.exports;
+}
+contextPrototype.I = esmLink;
+/**
+ * Evaluates a module linked with {@link esmLink}, the evaluation phase of an
+ * import, and returns its namespace. Does not run the factory again when the
+ * module is evaluating or has been evaluated, and rethrows its error when it
+ * failed.
+ *
+ * The namespace is the linked one, unless the module was removed from
+ * `require.cache` or replaced in it since it was linked.
+ */ function esmEvaluate(id) {
+    // Only generated for modules that are not async, so this is never a promise.
+    return esmImport.call(this, id);
+}
+contextPrototype.E = esmEvaluate;
 function asyncLoader(moduleId) {
     const loader = getOrInstantiateModuleFromParent(moduleId, this.m).exports;
     return loader(esmImport.bind(this));
@@ -963,8 +1020,7 @@ class UpdateApplyError extends Error {
 /**
  * Records parent-child relationship when a module imports another.
  * Should be called during module instantiation.
- */ // eslint-disable-next-line @typescript-eslint/no-unused-vars
-function trackModuleImport(parentModule, childModuleId, childModule) {
+ */ function trackModuleImport(parentModule, childModuleId, childModule) {
     // Record that parent imports child
     if (parentModule.children.indexOf(childModuleId) === -1) {
         parentModule.children.push(childModuleId);
@@ -974,6 +1030,15 @@ function trackModuleImport(parentModule, childModuleId, childModule) {
         childModule.parents.push(parentModule.id);
     }
 }
+/**
+ * {@link esmLink} that also records the parent-child relationship, like
+ * instantiating the module does.
+ */ function devEsmLink(id) {
+    const namespace = esmLink.call(this, id);
+    trackModuleImport(this.m, id, moduleCache.get(id));
+    return namespace;
+}
+contextPrototype.I = devEsmLink;
 function formatDependencyChain(dependencyChain) {
     return `Dependency chain: ${dependencyChain.join(' -> ')}`;
 }
@@ -1025,7 +1090,8 @@ function formatDependencyChain(dependencyChain) {
         const hotState = moduleHotState.get(module);
         if (// The module is not in the cache. Since this is a "modified" update,
         // it means that the module was never instantiated before.
-        !module || hotState.selfAccepted && !hotState.selfInvalidated) {
+        !module || // The same applies to a module that is only reserved.
+        module.reserved || hotState.selfAccepted && !hotState.selfInvalidated) {
             continue;
         }
         if (hotState.selfDeclined) {
@@ -1326,6 +1392,11 @@ function formatDependencyChain(dependencyChain) {
     const outdatedModuleParents = new Map();
     for (const moduleId of outdatedModules){
         const oldModule = moduleCache.get(moduleId);
+        // A reserved module never ran, so nothing of it is outdated. Keep its record,
+        // since modules that linked it hold its namespace.
+        if (oldModule?.reserved) {
+            continue;
+        }
         if (oldModule) {
             outdatedModuleParents.set(moduleId, oldModule.parents);
         }
@@ -1407,7 +1478,11 @@ function formatDependencyChain(dependencyChain) {
             throw new Error(`Unknown source type: ${sourceType}`);
     }
     // The module object becomes a HotModule once `hot` is assigned.
-    const module = createModuleWithDirection(moduleId);
+    const module = takeReservedModule(moduleCache, moduleId) ?? createModuleWithDirection(moduleId);
+    // Modules that linked a reserved module are already recorded as its parents.
+    for (const parentId of module.parents){
+        if (!parents.includes(parentId)) parents.push(parentId);
+    }
     module.parents = parents;
     module.hot = hot;
     moduleCache.set(moduleId, module);
@@ -1768,9 +1843,11 @@ function applyEcmascriptMergedUpdate(instruction) {
     );
     // Modules that appear in an "added" chunk but already exist in the cache
     // were moved to a renamed chunk. Treat them as modified so the dependency
-    // walk runs and they get re-instantiated with the new factory.
+    // walk runs and they get re-instantiated with the new factory. A module that
+    // is only reserved never ran, so it just gets the new factory.
     for (const [moduleId, entry] of added){
-        if (entry != null && moduleCache.has(moduleId)) {
+        const module = moduleCache.get(moduleId);
+        if (entry != null && module && !module.reserved) {
             added.delete(moduleId);
             modified.set(moduleId, entry);
         }
