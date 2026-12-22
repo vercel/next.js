@@ -75,6 +75,14 @@ exports.aggregateError = (asCause) => {
   const aggregate = new AggregateError([new Error('one')], 'all failed')
   throw asCause ? new Error('outer boom', { cause: aggregate }) : aggregate
 }
+exports.suppressedError = (asCause) => {
+  const suppressed = new SuppressedError(
+    new Error('primary'),
+    new Error('cleanup'),
+    'cleanup failure'
+  )
+  throw asCause ? new Error('outer boom', { cause: suppressed }) : suppressed
+}
 exports.errorWithDeepCause = () => {
   let error = new Error('cause 10')
   for (let i = 9; i >= 0; i--) {
@@ -133,6 +141,7 @@ exports.strayThrow = () =>
         'errorWithNullishCause',
         'errorWithFunctionOrSymbolCause',
         'aggregateError',
+        'suppressedError',
         'errorWithThrowingGetter',
         'errorWithThrowingCauseGetter',
         'strayThrow',
@@ -306,6 +315,32 @@ exports.strayThrow = () =>
     expect(error.cause).toBeInstanceOf(AggregateError)
     expect(error.cause.message).toBe('all failed')
     expect(error.cause.errors).toEqual([])
+  })
+
+  const hasSuppressedError =
+    typeof (globalThis as { SuppressedError?: unknown }).SuppressedError ===
+    'function'
+
+  ;(hasSuppressedError ? describe : describe.skip)('SuppressedError', () => {
+    it('recreates a SuppressedError with its message', async () => {
+      const worker = createWorker()
+      const error: any = await worker.suppressedError(false).catch((err) => err)
+      expect(error.name).toBe('SuppressedError')
+      expect(error.message).toBe('cleanup failure')
+      // Its `error` and `suppressed` aren't sent.
+      expect(error.error).toBeUndefined()
+      expect(error.suppressed).toBeUndefined()
+    })
+
+    it('recreates a SuppressedError cause with its message', async () => {
+      const worker = createWorker()
+      const error: any = await worker.suppressedError(true).catch((err) => err)
+      expect(error.message).toBe('outer boom')
+      expect(error.cause.name).toBe('SuppressedError')
+      expect(error.cause.message).toBe('cleanup failure')
+      expect(error.cause.error).toBeUndefined()
+      expect(error.cause.suppressed).toBeUndefined()
+    })
   })
 
   it('recreates nested causes up to a fixed depth', async () => {

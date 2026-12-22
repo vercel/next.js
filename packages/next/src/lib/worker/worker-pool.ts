@@ -26,12 +26,20 @@ import {
 /**
  * Create an error with the named global constructor (e.g. TypeError,
  * RangeError) when there is one, or a plain `Error`. AggregateError takes
- * `(errors, message)`; its `errors` aren't sent, so they're empty.
+ * `(errors, message)` and SuppressedError `(error, suppressed, message)`; the
+ * other arguments aren't sent, so they're empty.
  */
 function createError(name: string, message: string): Error {
   const ErrorConstructor = (globalThis as Record<string, unknown>)[name]
   if (name === 'AggregateError' && typeof ErrorConstructor === 'function') {
     return new (ErrorConstructor as AggregateErrorConstructor)([], message)
+  }
+  if (name === 'SuppressedError' && typeof ErrorConstructor === 'function') {
+    return new (ErrorConstructor as new (
+      error: unknown,
+      suppressed: unknown,
+      message: string
+    ) => Error)(undefined, undefined, message)
   }
   if (
     typeof ErrorConstructor === 'function' &&
