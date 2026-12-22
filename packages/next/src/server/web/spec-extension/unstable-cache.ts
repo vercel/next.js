@@ -35,7 +35,7 @@ async function cacheNewResult<T>(
   revalidate: number | false | undefined,
   fetchIdx: number,
   fetchUrl: string
-): Promise<unknown> {
+): Promise<void> {
   await incrementalCache.set(
     cacheKey,
     {
@@ -331,21 +331,21 @@ export function unstable_cache<T extends Callback>(
         )
 
         if (!workStore.isDraftMode) {
-          if (!workStore.pendingRevalidates) {
-            workStore.pendingRevalidates = {}
-          }
-
-          // We need to push the cache result promise to pending
-          // revalidates otherwise it won't be awaited and is just
-          // dangling
-          workStore.pendingRevalidates[invocationKey] = cacheNewResult(
-            result,
-            incrementalCache,
-            cacheKey,
-            tags,
-            revalidate,
-            fetchIdx,
-            fetchUrl
+          // We need to track the cache write otherwise it won't be awaited and is
+          // just dangling. It resolves without the result, so it must not go in
+          // `pendingRevalidates`: a later read of this entry that finds it stale
+          // would await the write as if it were the revalidated data.
+          workStore.pendingRevalidateWrites ??= []
+          workStore.pendingRevalidateWrites.push(
+            cacheNewResult(
+              result,
+              incrementalCache,
+              cacheKey,
+              tags,
+              revalidate,
+              fetchIdx,
+              fetchUrl
+            )
           )
         }
 
