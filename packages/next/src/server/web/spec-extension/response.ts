@@ -197,12 +197,17 @@ function materializeFastNative(fast: FastResponseState): Response {
   if (!fast.native) {
     const hadExistingHeaders = fast.headers !== undefined
     const headers = fast.headers ?? buildFastHeaders(fast)
-    const body = fast.bodyUsed ? null : (fast.rawBody ?? null)
+    const body = fast.bodyUsed ? '' : (fast.rawBody ?? null)
     const native = new NativeResponseCtor(body, {
       status: fast.status,
       statusText: fast.statusText,
       headers,
     })
+    if (fast.bodyUsed) {
+      // Drain the placeholder stream synchronously so native.bodyUsed stays
+      // true and post-delivery inspection matches a consumed native Response.
+      void native.arrayBuffer().catch(() => {})
+    }
     // Preserve header identity if a caller (or cookies proxy) already obtained
     // `fast.headers` before materialization; otherwise adopt `native.headers`.
     if (!hadExistingHeaders) {
@@ -588,7 +593,8 @@ Object.defineProperties(FastNextResponseProto, {
     enumerable: true,
     get(this: NextResponse) {
       const fast = this[INTERNALS].fast!
-      return fast.native ? fast.native.bodyUsed : fast.bodyUsed
+      if (fast.bodyUsed) return true
+      return fast.native ? fast.native.bodyUsed : false
     },
   },
 })
@@ -606,7 +612,13 @@ for (const method of [
     writable: true,
     enumerable: false,
     value(this: NextResponse, ...args: unknown[]) {
-      const native = materializeFastNative(this[INTERNALS].fast!)
+      const fast = this[INTERNALS].fast!
+      if (fast.bodyUsed) {
+        return Promise.reject(
+          new TypeError('Body is unusable: Body has already been read')
+        )
+      }
+      const native = materializeFastNative(fast)
       const fn = native[method] as (...fnArgs: unknown[]) => unknown
       return fn.apply(native, args)
     },
@@ -619,6 +631,9 @@ Object.defineProperty(FastNextResponseProto, 'clone', {
   enumerable: false,
   value(this: NextResponse) {
     const fast = this[INTERNALS].fast!
+    if (fast.bodyUsed) {
+      throw new TypeError('Response.clone: Body has already been consumed.')
+    }
     const native = materializeFastNative(fast)
     const cloned = native.clone()
     if (fast.headers && fast.headers !== native.headers) {

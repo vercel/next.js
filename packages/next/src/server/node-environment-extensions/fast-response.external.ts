@@ -240,13 +240,38 @@ if (
     return h
   }
 
+  function isUnderlyingStreamDisturbed(st: FastState): boolean {
+    return (
+      st.body instanceof ReadableStream && Boolean(isStreamDisturbed?.(st.body))
+    )
+  }
+
+  function isUnderlyingStreamUnusable(st: FastState): boolean {
+    return (
+      st.body instanceof ReadableStream &&
+      (st.body.locked || Boolean(isStreamDisturbed?.(st.body)))
+    )
+  }
+
   function materialize(st: FastState): Response {
     if (st.native) return st.native
     const hadExistingHeaders = st.headers !== undefined
     const headers = ensureHeaders(st)
-    // Never pass a locked/consumed body (e.g. a ReadableStream already read by
-    // sendResponse's fastSend path) to NativeResponse, which would throw.
-    const rawBody = st.used ? null : st.body
+    // Never pass a locked/disturbed/consumed body to NativeResponse, which
+    // would throw synchronously. When a non-null body was consumed, drain a
+    // placeholder body so the materialized native Response stays consumed.
+    const streamUnusable = isUnderlyingStreamUnusable(st)
+    const needsConsumedPlaceholder =
+      (st.used || streamUnusable) &&
+      st.body !== null &&
+      st.body !== undefined &&
+      !isNullBodyStatus(st.status)
+    const rawBody =
+      st.used || streamUnusable
+        ? needsConsumedPlaceholder
+          ? ''
+          : null
+        : st.body
     const native = new NativeResponse(
       rawBody === undefined ? null : (rawBody as BodyInit | null),
       {
@@ -255,6 +280,9 @@ if (
         headers,
       }
     )
+    if (needsConsumedPlaceholder) {
+      void native.arrayBuffer().catch(() => {})
+    }
     st.native = native
     st.body = undefined
     st.headersInit = undefined
@@ -379,20 +407,23 @@ if (
         if (isFastInit(init)) {
           const status = init.status ?? 200
           if (!isNullBodyStatus(status)) {
+            // Snapshot Fetch init fields before JSON.stringify invokes toJSON().
+            const statusText = init.statusText ?? ''
+            const headersInit = init.headers as
+              | Record<string, string>
+              | undefined
+            const copiedHeaders = headersInit ? { ...headersInit } : undefined
             const serialized = JSON.stringify(data)
             if (serialized === undefined) {
               throw new TypeError('The data is not JSON serializable')
             }
-            const headersInit = init.headers as
-              | Record<string, string>
-              | undefined
             const res = Object.create(FastResponse.prototype) as FastResponse
             res[FAST_STATE_KEY] = {
               body: serialized,
               status,
-              statusText: init.statusText ?? '',
+              statusText,
               defaultContentType: 'application/json',
-              headersInit: headersInit ? { ...headersInit } : undefined,
+              headersInit: copiedHeaders,
               headers: undefined,
               native: undefined,
               used: false,
@@ -432,7 +463,10 @@ if (
     get body(): ReadableStream<Uint8Array<ArrayBuffer>> | null {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeBodyGet.call(this)
-      if (st.used && st.body instanceof ReadableStream) {
+      if (
+        st.body instanceof ReadableStream &&
+        (st.used || isUnderlyingStreamUnusable(st))
+      ) {
         return st.body as ReadableStream<Uint8Array<ArrayBuffer>>
       }
       return materialize(st).body
@@ -442,7 +476,8 @@ if (
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeBodyUsedGet.call(this)
       if (st.used) return true
-      return st.native ? st.native.bodyUsed : false
+      if (st.native) return st.native.bodyUsed
+      return isUnderlyingStreamDisturbed(st)
     }
 
     get type(): ResponseType {
@@ -466,7 +501,7 @@ if (
     arrayBuffer(): Promise<ArrayBuffer> {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeProto.arrayBuffer.call(this)
-      if (st.used) {
+      if (st.used || isUnderlyingStreamUnusable(st)) {
         return Promise.reject(
           new TypeError('Body is unusable: Body has already been read')
         )
@@ -477,7 +512,7 @@ if (
     blob(): Promise<Blob> {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeProto.blob.call(this)
-      if (st.used) {
+      if (st.used || isUnderlyingStreamUnusable(st)) {
         return Promise.reject(
           new TypeError('Body is unusable: Body has already been read')
         )
@@ -488,7 +523,7 @@ if (
     bytes(): Promise<Uint8Array<ArrayBuffer>> {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeProto.bytes.call(this)
-      if (st.used) {
+      if (st.used || isUnderlyingStreamUnusable(st)) {
         return Promise.reject(
           new TypeError('Body is unusable: Body has already been read')
         )
@@ -499,7 +534,7 @@ if (
     formData(): Promise<FormData> {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeProto.formData.call(this)
-      if (st.used) {
+      if (st.used || isUnderlyingStreamUnusable(st)) {
         return Promise.reject(
           new TypeError('Body is unusable: Body has already been read')
         )
@@ -510,7 +545,7 @@ if (
     json(): Promise<any> {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeProto.json.call(this)
-      if (st.used) {
+      if (st.used || isUnderlyingStreamUnusable(st)) {
         return Promise.reject(
           new TypeError('Body is unusable: Body has already been read')
         )
@@ -521,7 +556,7 @@ if (
     text(): Promise<string> {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeProto.text.call(this)
-      if (st.used) {
+      if (st.used || isUnderlyingStreamUnusable(st)) {
         return Promise.reject(
           new TypeError('Body is unusable: Body has already been read')
         )
@@ -532,8 +567,8 @@ if (
     clone(): Response {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeProto.clone.call(this)
-      if (st.used) {
-        throw new TypeError('Response body is already used')
+      if (st.used || isUnderlyingStreamUnusable(st)) {
+        throw new TypeError('Response.clone: Body has already been consumed.')
       }
       const native = materialize(st)
       const cloned = native.clone()
@@ -549,6 +584,7 @@ if (
         !st ||
         st.native !== undefined ||
         st.used ||
+        isUnderlyingStreamUnusable(st) ||
         Object.prototype.hasOwnProperty.call(this, 'body')
       ) {
         return undefined

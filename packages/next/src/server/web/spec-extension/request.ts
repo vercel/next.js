@@ -220,7 +220,6 @@ function materializeLazyNodeRequest(
   return lazy.native
 }
 
-/** @internal */
 export function createLazyNodeNextRequest(
   req: IncomingMessage,
   body: ReadableStream | IncomingMessage | null,

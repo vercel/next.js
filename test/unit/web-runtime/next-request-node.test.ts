@@ -140,7 +140,7 @@ it('preserves lazy Node NextRequest headers identity, cookies sync, and util.ins
   const fakeReq = {
     method: 'GET',
     headers: { host: 'example.com', cookie: 'a=1', 'x-init': 'yes' },
-  } as IncomingMessage
+  } as unknown as IncomingMessage
   const req = createLazyNodeNextRequest(
     fakeReq,
     null,
