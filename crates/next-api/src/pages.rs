@@ -56,7 +56,7 @@ use turbopack_core::{
     json::RcJsonRawValue,
     module::Module,
     module_graph::{
-        GraphEntries, ModuleGraph, SingleModuleGraph, VisitedModules,
+        EntryAvailability, GraphEntries, ModuleGraph, SingleModuleGraph, VisitedModules,
         binding_usage_info::compute_binding_usage_info,
         chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
     },
@@ -2078,6 +2078,12 @@ impl Endpoint for PageEndpoint {
             ssr_chunk_module.app_module,
         ];
 
+        let client_entry = if this.ty == PageEndpointType::Html {
+            Some(client_entry_modules(self.client_evaluatable_assets()).await?)
+        } else {
+            None
+        };
+
         let modules = shared_entries
             .into_iter()
             .flatten()
@@ -2086,23 +2092,28 @@ impl Endpoint for PageEndpoint {
                 modules: vec![ssr_chunk_module.ssr_module],
                 heuristics: heuristics.clone(),
             }))
-            .chain(if this.ty == PageEndpointType::Html {
-                Some(ChunkGroupEntry::Entry {
-                    modules: self
-                        .client_evaluatable_assets()
-                        .await?
-                        .iter()
-                        .map(|m| ResolvedVc::upcast(*m))
-                        .collect(),
-                    heuristics,
-                })
-                .into_iter()
-            } else {
-                None.into_iter()
-            })
+            .chain(client_entry.clone().map(|modules| ChunkGroupEntry::Entry {
+                modules,
+                heuristics,
+            }))
             .collect::<Vec<_>>();
 
-        Ok(GraphEntries::from_chunk_groups(modules).cell())
+        let mut entries = GraphEntries::from_chunk_groups(modules);
+        // `client_chunk_group` always chunks a page with the chunk group of `/_app` available.
+        if let Some(entry) = client_entry
+            && this.pathname != "/_app"
+        {
+            entries = entries.with_entry_availability(EntryAvailability {
+                entry,
+                available: client_entry_modules(
+                    this.pages_project
+                        .app_page_endpoint()
+                        .client_evaluatable_assets(),
+                )
+                .await?,
+            });
+        }
+        Ok(entries.cell())
     }
 
     #[turbo_tasks::function]

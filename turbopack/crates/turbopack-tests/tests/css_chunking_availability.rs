@@ -46,7 +46,7 @@ use turbopack_core::{
     ident::{AssetIdent, Layer},
     module::Module,
     module_graph::{
-        GraphEntries, ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
+        EntryAvailability, GraphEntries, ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
         chunk_group_info::{ChunkGroup, ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
         style_groups::StyleGroupsAlgorithm,
     },
@@ -70,6 +70,9 @@ struct Case {
     async_roots: &'static [&'static str],
     /// `(chunk group, worker module)`: the web workers each chunk group starts.
     workers: &'static [(&'static str, &'static str)],
+    /// `(entry, available entry)`: entries that are always chunked with another entry available,
+    /// which is declared to the module graph. The available entry must not be seeded itself.
+    seeded_entries: &'static [(&'static str, &'static str)],
     /// The CSS files each chunk group imports, directly or through its modules. Written by hand,
     /// so that the checks don't depend on what chunking produces. Every chunk group must be
     /// listed.
@@ -240,8 +243,22 @@ async fn observe_operation(
         }
     }
 
+    let entry_module = |name: &str| {
+        case.entries
+            .iter()
+            .position(|entry| *entry == name)
+            .map(|index| entries[index])
+            .with_context(|| format!("{name} is not an entry"))
+    };
+    let mut graph_entries = GraphEntries::from_chunk_groups(chunk_group_entries);
+    for (entry, available) in case.seeded_entries {
+        graph_entries = graph_entries.with_entry_availability(EntryAvailability {
+            entry: vec![entry_module(entry)?],
+            available: vec![entry_module(available)?],
+        });
+    }
     let graph = SingleModuleGraph::new_with_entries(
-        GraphEntries::from_chunk_groups(chunk_group_entries).resolved_cell(),
+        graph_entries.resolved_cell(),
         ModuleGraphOptions::default(),
     );
     let module_graph = ModuleGraph::from_graphs(vec![graph], None)
@@ -306,12 +323,29 @@ async fn observe_operation(
     }
     let mut pending = Vec::new();
     for (name, &entry) in case.entries.iter().zip(&entries) {
+        let mut availability = AvailabilityInfo::root();
+        let mut loaded_before = Vec::new();
+        if let Some((_, available)) = case.seeded_entries.iter().find(|(e, _)| e == name) {
+            let key = ChunkGroupKey::Entry(vec![entry_module(available)?]);
+            let result = chunking_context
+                .chunk_group(
+                    ident(available)?,
+                    smallvec![key.clone()],
+                    *module_graph,
+                    AvailabilityInfo::root(),
+                )
+                .await?;
+            for (_, modules) in css_assets(&result.assets.await?).await? {
+                loaded_before.extend(modules);
+            }
+            availability = availability.with_chunk_group(module_graph, key).await?;
+        }
         pending.push(Pending {
             key: ChunkGroupKey::Entry(vec![entry]),
-            availability: AvailabilityInfo::root(),
+            availability,
             label: RcStr::from(*name),
             group: format!("entry {name}").into(),
-            loaded_before: Vec::new(),
+            loaded_before,
             path: Vec::new(),
         });
     }
@@ -457,6 +491,7 @@ static CASES: &[Case] = &[
         entries: &["entry.js"],
         async_roots: &[],
         workers: &[],
+        seeded_entries: &[],
         imported_css: &[
             ("entry entry.js", &["g1.css", "g2.css", "g3.css", "g4.css"]),
             ("async child.js", &["g3.css", "g2.css", "own.css"]),
@@ -476,6 +511,7 @@ static CASES: &[Case] = &[
         entries: &["a.js", "b.js"],
         async_roots: &[],
         workers: &[],
+        seeded_entries: &[],
         imported_css: &[
             ("entry a.js", &["s.css"]),
             ("entry b.js", &["b.css"]),
@@ -503,6 +539,7 @@ static CASES: &[Case] = &[
         entries: &["entry.js"],
         async_roots: &[],
         workers: &[],
+        seeded_entries: &[],
         imported_css: &[
             ("entry entry.js", &["g1.css", "g2.css"]),
             ("async mid.js", &["m.css"]),
@@ -529,6 +566,7 @@ static CASES: &[Case] = &[
         entries: &["entry.js"],
         async_roots: &[],
         workers: &[],
+        seeded_entries: &[],
         imported_css: &[
             ("entry entry.js", &["g1.css"]),
             ("async x.js", &["x.css", "g1.css"]),
@@ -549,6 +587,7 @@ static CASES: &[Case] = &[
         entries: &["entry.js", "entry2.js"],
         async_roots: &[],
         workers: &[],
+        seeded_entries: &[],
         imported_css: &[
             ("entry entry.js", &["g1.css"]),
             ("async child.js", &["g3.css", "g4.css"]),
@@ -573,6 +612,7 @@ static CASES: &[Case] = &[
         entries: &["entry.js"],
         async_roots: &[],
         workers: &[],
+        seeded_entries: &[],
         imported_css: &[
             // Chunking follows the shared reference inline.
             ("entry entry.js", &["g1.css", "l.css"]),
@@ -595,6 +635,7 @@ static CASES: &[Case] = &[
         entries: &["entry.js"],
         async_roots: &["lazy.js"],
         workers: &[],
+        seeded_entries: &[],
         imported_css: &[
             ("entry entry.js", &["g1.css", "g2.css"]),
             ("async lazy.js", &["g1.css", "t.css"]),
@@ -626,6 +667,7 @@ static CASES: &[Case] = &[
         entries: &["entry.js"],
         async_roots: &[],
         workers: &[("entry entry.js", "outer.js"), ("async mid.js", "inner.js")],
+        seeded_entries: &[],
         imported_css: &[
             ("entry entry.js", &[]),
             ("worker outer.js", &[]),
@@ -658,6 +700,7 @@ static CASES: &[Case] = &[
         entries: &["entry.js"],
         async_roots: &[],
         workers: &[],
+        seeded_entries: &[],
         imported_css: &[
             (
                 "entry entry.js",
@@ -673,6 +716,42 @@ static CASES: &[Case] = &[
                     "own.css",
                 ],
             ),
+        ],
+    },
+    // 9: two pages that are always loaded after `app.js`, and import some of its CSS again.
+    Case {
+        name: "seeded",
+        files: &[
+            (
+                "app.js",
+                "import './a1.css'\nimport './a2.css'\nimport './a3.css'\nimport './a4.css'\n",
+            ),
+            (
+                "page.js",
+                "import './a3.css'\nimport './a2.css'\nimport './p.css'\nimport('./child.js')\n",
+            ),
+            ("page2.js", "import './a2.css'\nimport './q.css'\n"),
+            (
+                "child.js",
+                "import './p.css'\nimport './a1.css'\nimport './c.css'\n",
+            ),
+            ("a1.css", ""),
+            ("a2.css", ""),
+            ("a3.css", ""),
+            ("a4.css", ""),
+            ("p.css", ""),
+            ("q.css", ""),
+            ("c.css", ""),
+        ],
+        entries: &["app.js", "page.js", "page2.js"],
+        async_roots: &[],
+        workers: &[],
+        seeded_entries: &[("page.js", "app.js"), ("page2.js", "app.js")],
+        imported_css: &[
+            ("entry app.js", &["a1.css", "a2.css", "a3.css", "a4.css"]),
+            ("entry page.js", &["a3.css", "a2.css", "p.css"]),
+            ("entry page2.js", &["a2.css", "q.css"]),
+            ("async child.js", &["p.css", "a1.css", "c.css"]),
         ],
     },
 ];
@@ -1029,6 +1108,29 @@ async fn css_modules_between_global_css() -> Result<()> {
                 "own.css",
             ],
         );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn css_of_an_always_available_entry_is_not_split() -> Result<()> {
+    for (graph_algorithm, nested) in VARIANTS {
+        let what = describe(graph_algorithm, nested);
+        let observed = observe("seeded", graph_algorithm, nested).await?;
+        observed.check_invariants(&what);
+        let app = observed.find("app.js");
+        assert_eq!(
+            app.own.len(),
+            1,
+            "{what}: the CSS of the available entry must be in one chunk:\n{app:#?}"
+        );
+        app.assert_order(&what, &["a1.css", "a2.css", "a3.css", "a4.css"]);
+        observed
+            .find("page.js")
+            .assert_order(&what, &["a2.css", "a3.css", "p.css"]);
+        observed
+            .find("page.js > child.js")
+            .assert_order(&what, &["a1.css", "p.css", "c.css"]);
     }
     Ok(())
 }

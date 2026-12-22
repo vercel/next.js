@@ -200,6 +200,17 @@ impl VisitedModules {
     }
 }
 
+/// Declares that an entry chunk group is always chunked with another entry chunk group available,
+/// see [`GraphEntries::with_entry_availability`].
+#[turbo_tasks::task_input]
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Encode, Decode)]
+pub struct EntryAvailability {
+    /// The modules of the [`ChunkGroupEntry::Entry`] that is chunked.
+    pub entry: Vec<ResolvedVc<Box<dyn Module>>>,
+    /// The modules of the [`ChunkGroupEntry::Entry`] that is available.
+    pub available: Vec<ResolvedVc<Box<dyn Module>>>,
+}
+
 #[turbo_tasks::value(shared, task_input)]
 #[derive(Debug, Clone, Hash, Default)]
 pub struct GraphEntries {
@@ -208,6 +219,8 @@ pub struct GraphEntries {
     /// Traced top-level modules, which are not referenced by chunk_groups but should still be
     /// considered as part of the graph.
     traced_modules: Vec<ResolvedVc<Box<dyn Module>>>,
+    /// Which entry chunk groups are always chunked with another one available.
+    entry_availability: Vec<EntryAvailability>,
 }
 
 #[turbo_tasks::value_impl]
@@ -226,24 +239,39 @@ impl GraphEntries {
         Self {
             chunk_groups,
             traced_modules,
+            entry_availability: vec![],
         }
     }
     pub fn from_chunk_groups(chunk_groups: Vec<ChunkGroupEntry>) -> Self {
         Self {
             chunk_groups,
             traced_modules: vec![],
+            entry_availability: vec![],
         }
     }
 
+    /// Declares that whenever the entry chunk group `entry` is chunked, exactly the entry chunk
+    /// group `available` is available, i.e. the caller always passes
+    /// `AvailabilityInfo::root().with_chunk_group(.., available)`. The module graph can't see this,
+    /// because no reference connects the two entries.
+    ///
+    /// Must only be declared when it holds for *every* time `entry` is chunked with a graph built
+    /// from these entries. CSS chunking relies on it to ignore the CSS `entry` never emits.
+    ///
+    /// It isn't transitive: what is available to `available` itself isn't implied.
+    pub fn with_entry_availability(mut self, availability: EntryAvailability) -> Self {
+        self.entry_availability.push(availability);
+        self
+    }
+
     pub fn concatenate(entries: impl IntoIterator<Item = GraphEntries>) -> Self {
-        let (chunk_groups, traced_modules): (Vec<_>, Vec<_>) = entries
-            .into_iter()
-            .map(|e| (e.chunk_groups, e.traced_modules))
-            .unzip();
-        Self {
-            chunk_groups: chunk_groups.into_iter().flatten().collect(),
-            traced_modules: traced_modules.into_iter().flatten().collect(),
+        let mut result = Self::default();
+        for entries in entries {
+            result.chunk_groups.extend(entries.chunk_groups);
+            result.traced_modules.extend(entries.traced_modules);
+            result.entry_availability.extend(entries.entry_availability);
         }
+        result
     }
 
     /// Returns both chunk group modules and traced modules.
@@ -1241,6 +1269,14 @@ impl ModuleGraphSnapshot {
         self.graphs
             .iter()
             .flat_map(|g| g.entries.chunk_groups.iter())
+    }
+
+    /// The declared availability of entry chunk groups of all graphs, see
+    /// [`GraphEntries::with_entry_availability`].
+    pub fn all_entry_availability(&self) -> impl Iterator<Item = &EntryAvailability> + '_ {
+        self.graphs
+            .iter()
+            .flat_map(|g| g.entries.entry_availability.iter())
     }
 
     /// The entry modules of all chunk groups of all graphs.
