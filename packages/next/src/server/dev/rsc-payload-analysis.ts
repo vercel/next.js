@@ -59,6 +59,8 @@ const NEWLINE_TAGS = new Set('IHENDJWRrXxC')
 const DEBUG_TAGS = new Set('DJWN')
 // Non-model rows whose content is JSON that can reference other rows.
 const REFERENCING_TAGS = new Set('IC')
+// Production sends errors as this marker, without any details.
+const PRODUCTION_ERROR = '$Z'
 // The resource hint codes of `H` rows (`ReactDOMSharedInternals.d` methods).
 const HINT_CODES = new Set('DCLmXSM')
 
@@ -368,8 +370,9 @@ function isElement(value: unknown): value is unknown[] {
 
 /**
  * Parses a model string that references another row. Debug-only references
- * (`$Y`) and non-reference strings (dates, bigints, symbols, ...) return
- * undefined. Matches the Flight client's `parseModelString`.
+ * (`$Y`), errors (`$Z`, whose details are debug-only) and non-reference strings
+ * (dates, bigints, symbols, ...) return undefined. Otherwise matches the Flight
+ * client's `parseModelString`.
  */
 function parseReference(value: string): Reference | undefined {
   if (value.length < 2 || value[0] !== '$') {
@@ -384,7 +387,7 @@ function parseReference(value: string): Reference | undefined {
     return /^[0-9a-f]+$/.test(id)
       ? { id: parseHex(id), path: null, traversable: marker === 'L' }
       : undefined
-  } else if ('hQWBKZiP'.includes(marker)) {
+  } else if ('hQWBKiP'.includes(marker)) {
     reference = value.slice(2)
   } else if (/[0-9a-f]/.test(marker)) {
     reference = value.slice(1)
@@ -423,8 +426,10 @@ class PayloadGraph {
   private readonly rowsById = new Map<number, Row[]>()
   /** Root nodes of model rows (several rows can share an id). */
   private readonly modelRoots = new Map<number, number[]>()
-  /** Root nodes of non-model rows that can reference other rows. */
-  private readonly taggedRoots = new Map<number, number[]>()
+  /** Root nodes of client reference rows. */
+  private readonly clientReferenceRoots = new Map<number, number[]>()
+  /** Root nodes of stream end rows, which can hold an iterator's return value. */
+  private readonly streamEndRoots = new Map<number, number[]>()
   /** Root nodes of hint rows, which apply to the whole page. */
   private readonly hintRoots: number[] = []
   private readonly rowContexts = new Map<number, number>()
@@ -459,8 +464,14 @@ class PayloadGraph {
         pushToGroup(this.modelRoots, row.id, this.addNode(row.value, true))
       } else if (row.tag === 'H') {
         this.hintRoots.push(this.addNode(row.value, false))
-      } else if (REFERENCING_TAGS.has(row.tag)) {
-        pushToGroup(this.taggedRoots, row.id, this.addNode(row.value, false))
+      } else if (row.tag === 'I') {
+        pushToGroup(
+          this.clientReferenceRoots,
+          row.id,
+          this.addNode(row.value, false)
+        )
+      } else if (row.tag === 'C') {
+        pushToGroup(this.streamEndRoots, row.id, this.addNode(row.value, false))
       }
     }
   }
@@ -471,7 +482,9 @@ class PayloadGraph {
       const reference = parseReference(value)
       this.nodes.push({
         kind: reference ? NodeKind.Reference : NodeKind.Value,
-        bytes: byteLengthOfJson(value),
+        bytes: byteLengthOfJson(
+          value.startsWith(PRODUCTION_ERROR) ? PRODUCTION_ERROR : value
+        ),
         counted,
         reference,
       })
@@ -552,9 +565,13 @@ class PayloadGraph {
       for (const root of this.modelRoots.get(id) ?? []) {
         reachNode(root, next)
       }
+      // An iterator's return value belongs to whoever receives the iterator.
+      for (const root of this.streamEndRoots.get(id) ?? []) {
+        reachNode(root, next)
+      }
       if (previous === UNSET) {
-        // Client references and stream rows are protocol data, not props.
-        for (const root of this.taggedRoots.get(id) ?? []) {
+        // Client references are protocol data, not props.
+        for (const root of this.clientReferenceRoots.get(id) ?? []) {
           reachNode(root, NOT_ATTRIBUTED)
         }
       }
@@ -634,7 +651,10 @@ class PayloadGraph {
       for (const root of this.modelRoots.get(id) ?? []) {
         retainNode(root)
       }
-      for (const root of this.taggedRoots.get(id) ?? []) {
+      for (const root of this.clientReferenceRoots.get(id) ?? []) {
+        retainNode(root)
+      }
+      for (const root of this.streamEndRoots.get(id) ?? []) {
         retainNode(root)
       }
     }
