@@ -117,37 +117,13 @@ export async function ProductDetails({ params }) {
 
 Learn more: [Streaming](/docs/app/guides/streaming).
 
-#### Cover a Suspense fallback
-
-Prefer a placeholder that does not read `params` or `searchParams`, so it can be shared across links. If the fallback needs the URL value, wrap the whole boundary in another `<Suspense>` with a URL-independent outer fallback:
-
-```jsx filename="app/search/page.js"
-import { Suspense } from 'react'
-import { Results } from './results'
-
-async function QueryFallback({ searchParams }) {
-  const { q } = await searchParams
-  return <p>Loading results for {q}…</p>
-}
-
-export default function Page({ searchParams }) {
-  return (
-    <Suspense fallback={<p>Loading results…</p>}>
-      <Suspense fallback={<QueryFallback searchParams={searchParams} />}>
-        <Results searchParams={searchParams} />
-      </Suspense>
-    </Suspense>
-  )
-}
-```
-
 ### Trade-off
 
 The shared parts of the route are prefetched, and the URL-dependent region streams in after navigation, so the user sees a fallback for that region. Design the fallback so it approximates the final layout. A generic spinner causes a layout shift when content arrives. See [minimizing layout shift](/docs/app/guides/streaming#cls-cumulative-layout-shift).
 
 ### Gotchas
 
-- A [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary (and [`loading.js`](/docs/app/api-reference/file-conventions/loading)) covers its children, not its own `fallback`. If a fallback reads `params` or `searchParams`, replace it with a URL-independent placeholder or [cover the fallback with another boundary](#cover-a-suspense-fallback).
+- If the `fallback` or [`loading.js`](/docs/app/api-reference/file-conventions/loading) depends on `params` or `searchParams`, Next.js can't reuse it across links. Use a message like "Loading results..." or [add a `<Suspense>` boundary inside the fallback](/docs/app/guides/streaming#when-a-fallback-suspends).
 - [`cookies()`](/docs/app/api-reference/functions/cookies) and [`headers()`](/docs/app/api-reference/functions/headers) don't trigger this error, even outside `<Suspense>`. They vary per session, not per link, so the App Shell stays reusable across links. The initial load's [static shell](/docs/app/glossary#static-shell) may still need them behind `<Suspense>`, and that requirement surfaces separately as [runtime data during prerendering](/docs/messages/blocking-prerender-runtime).
 - Making the route static with [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params) does not resolve this error. A static param is still specific to one URL, so it can't be part of a prefetch shared across links.
 - The `params` and `searchParams` props are promises. Passing the promise down without awaiting it keeps the rest of the route in the shared prefetch. Awaiting it above the boundary pulls the URL data back in.

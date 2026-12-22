@@ -137,6 +137,66 @@ Use `fallback={null}` when showing nothing is intentional. This can fit nonvisua
 
 For a boundary around the document body, an empty fallback means accepting a blank initial loading state. Use this only when the whole document must wait for request-time data, such as a [dynamic viewport](/docs/app/api-reference/functions/generate-viewport#with-cache-components), and that delay is acceptable. For content that can load independently, keep the surrounding shell visible and give the loading region its own fallback.
 
+### When a fallback suspends
+
+React shows the `fallback` of a [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary while its children load. If the fallback itself suspends, React looks for the next `<Suspense>` boundary higher in the tree. This also applies to [`loading.js`](/docs/app/api-reference/file-conventions/loading), which Next.js uses as the fallback for a route segment.
+
+Use a fallback that can render immediately, like a skeleton or a loading message. If part of the fallback needs data, wrap that part in its own `<Suspense>` boundary.
+
+For example, to show the search term while the results load, wrap the component that calls [`useSearchParams`](/docs/app/api-reference/functions/use-search-params) in `<Suspense>` inside `loading.js`.
+
+```tsx filename="app/search/loading.tsx" switcher
+'use client'
+
+import { Suspense } from 'react'
+import { useSearchParams } from 'next/navigation'
+
+export default function Loading() {
+  return (
+    <Suspense fallback={<p>Loading results...</p>}>
+      <SearchMessage />
+    </Suspense>
+  )
+}
+
+function SearchMessage() {
+  const query = useSearchParams().get('q')
+  return query ? (
+    <p>Loading results for {query}...</p>
+  ) : (
+    <p>Loading results...</p>
+  )
+}
+```
+
+```jsx filename="app/search/loading.js" switcher
+'use client'
+
+import { Suspense } from 'react'
+import { useSearchParams } from 'next/navigation'
+
+export default function Loading() {
+  return (
+    <Suspense fallback={<p>Loading results...</p>}>
+      <SearchMessage />
+    </Suspense>
+  )
+}
+
+function SearchMessage() {
+  const query = useSearchParams().get('q')
+  return query ? (
+    <p>Loading results for {query}...</p>
+  ) : (
+    <p>Loading results...</p>
+  )
+}
+```
+
+Next.js can prerender "Loading results..." even when the query is unknown. If the results are still loading when the query becomes available, React updates the message to include the search term.
+
+If the entire fallback needs data, you can also wrap the existing `<Suspense>` boundary in another one with a static fallback.
+
 ### Debug layout shifts
 
 Use the [Layout shifts track in Chrome Performance](https://developer.chrome.com/docs/devtools/performance/reference#layout-shifts) to see what moved and when. If you need to find the fallback in the React tree, [list the Suspense boundaries with `agent-browser`](/docs/app/guides/ai-agents/react-introspection#list-suspense-boundaries).

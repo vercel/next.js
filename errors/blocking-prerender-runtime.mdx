@@ -173,33 +173,6 @@ export default function Loading() {
 
 Learn more: [`loading.js` and instant loading states](/docs/app/api-reference/file-conventions/loading).
 
-#### Cover a Suspense fallback
-
-Prefer a placeholder that does not read request data (`cookies()`, `headers()`, `params`, or `searchParams`). A shared cache cannot supply per-request values. If the fallback needs request-specific UI, wrap the whole boundary in another `<Suspense>` with a request-independent outer fallback:
-
-```jsx filename="app/account/page.js"
-import { Suspense } from 'react'
-import { cookies } from 'next/headers'
-import { AccountDetails } from './account-details'
-
-async function AccountFallback() {
-  const theme = (await cookies()).get('theme')?.value
-  return (
-    <p className={theme === 'dark' ? 'dark' : undefined}>Loading account…</p>
-  )
-}
-
-export default function Page() {
-  return (
-    <Suspense fallback={<p>Loading account…</p>}>
-      <Suspense fallback={<AccountFallback />}>
-        <AccountDetails />
-      </Suspense>
-    </Suspense>
-  )
-}
-```
-
 ### Trade-off
 
 The shell ships immediately, but the user sees a loading state for the streamed region on every request. Design the fallback so it approximates the final layout. A generic spinner causes a layout shift when content arrives. See [minimizing layout shift](/docs/app/guides/streaming#cls-cumulative-layout-shift).
@@ -215,8 +188,8 @@ A useful rule: **push the boundary as low as possible** while keeping the fallba
 
 ### Gotchas
 
+- If your `fallback` or [`loading.js`](/docs/app/api-reference/file-conventions/loading) reads request data like [`cookies()`](/docs/app/api-reference/functions/cookies), Next.js can't prerender the loading UI. Use a static placeholder or [add a `<Suspense>` boundary inside the fallback](/docs/app/guides/streaming#when-a-fallback-suspends).
 - The fallback must be deterministic. Calling [`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random) or [`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now) inside the fallback raises a separate [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) error during prerendering.
-- A [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary (and [`loading.js`](/docs/app/api-reference/file-conventions/loading)) covers its children, not its own `fallback`. If a fallback reads runtime data, replace it with a static placeholder or [cover the fallback with another boundary](#cover-a-suspense-fallback).
 - Do not pass `{children}` through in the fallback. Child pages may include dynamic reads (for example, `/_not-found` calling [`cookies()`](/docs/app/api-reference/functions/cookies) or [`headers()`](/docs/app/api-reference/functions/headers)) that propagate into what should be a static fallback. Render a placeholder that doesn't include `{children}`.
 - If the failing route is `/_not-found` and you don't have a `not-found.tsx` file, the read is in the root layout. `/_not-found` is a real prerendered route that inherits the root layout, so a `cookies()` or `headers()` read there fails on the synthetic route too. Run `next build --debug-prerender` to confirm the originating file, and fix it at the layout, not by adding a `not-found.tsx`.
 - Boundary placement affects client navigations between sibling routes differently than initial page loads. Validation surfaces this in the dev server and at build time. See [Ensuring instant navigations](/docs/app/guides/instant-navigation) for the full model.

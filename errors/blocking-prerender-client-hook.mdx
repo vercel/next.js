@@ -26,8 +26,6 @@ During [prerendering](/docs/app/glossary#prerendering), a Client Component calle
 
 The `useSearchParams` hook triggers this error on any prerendered route because search params come from the request URL. The other four hooks trigger it when the route has dynamic params and is rendered per-request.
 
-A `<Suspense>` boundary covers its children, not its own `fallback` (including [`loading.js`](/docs/app/api-reference/file-conventions/loading)). If a hook is called inside a fallback, see [Cover a Suspense fallback](#cover-a-suspense-fallback).
-
 Server-side request-bound reads ([`cookies()`](/docs/app/api-reference/functions/cookies), [`headers()`](/docs/app/api-reference/functions/headers)) have different fixes. See [Next.js encountered runtime data during prerendering](/docs/messages/blocking-prerender-runtime). For unstable values like [`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random) in Client Components, see [Next.js encountered the unstable value Math.random() in a Client Component](/docs/messages/blocking-prerender-random-client).
 
 ## Ways to fix this
@@ -192,42 +190,6 @@ export function TrackPageView() {
 
 The analytics component has no rendered output, so its [empty fallback](/docs/app/guides/streaming#choosing-a-fallback) leaves the rest of the page in the static shell.
 
-#### Cover a Suspense fallback
-
-Prefer a placeholder that does not call the hook, such as `fallback={<p>Loading posts…</p>}`, so Next.js can include it in the [static shell](/docs/app/glossary#static-shell). When the fallback itself needs the URL value, wrap the whole boundary in another `<Suspense>` whose outer fallback does not call the hook:
-
-```jsx filename="app/blog/layout.js"
-import { Suspense } from 'react'
-import { PathnameFallback } from './pathname-fallback'
-import { RecentPosts } from './recent-posts'
-
-export default function Layout({ children }) {
-  return (
-    <>
-      <Suspense fallback={<p>Loading posts…</p>}>
-        <Suspense fallback={<PathnameFallback />}>
-          <RecentPosts />
-        </Suspense>
-      </Suspense>
-      {children}
-    </>
-  )
-}
-```
-
-```jsx filename="app/blog/pathname-fallback.js"
-'use client'
-
-import { usePathname } from 'next/navigation'
-
-export function PathnameFallback() {
-  const pathname = usePathname()
-  return <p>Loading posts for {pathname}…</p>
-}
-```
-
-Wrapping the hook component inside the fallback with its own `<Suspense>` also works. Wrapping only the children does not, because the fallback remains uncovered.
-
 ### Trade-off
 
 The user sees the fallback on the first paint of the suspended region. When the rest of the route is prerendered, the fallback swaps to the real value once the hook resolves after hydration. If any component on the route reads request data, such as [`cookies()`](/docs/app/api-reference/functions/cookies), Next.js renders the boundary on the server at request time instead, so put browser-only reads, such as `localStorage`, behind [`use(browser())`](/docs/app/guides/single-page-applications#rendering-components-only-in-the-browser). Choose a fallback shape that matches the final layout so the swap doesn't cause a layout shift. See [minimizing layout shift](/docs/app/guides/streaming#cls-cumulative-layout-shift).
@@ -235,8 +197,8 @@ The user sees the fallback on the first paint of the suspended region. When the 
 ### Gotchas
 
 - Place the [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary as close to the hook call as possible. Wrapping a large subtree forces the entire subtree into the fallback and loses prerendered content.
-- Use a synchronous, deterministic placeholder when the fallback should be part of the static shell. Do not call [`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random), [`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now), [`crypto.randomUUID()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/randomUUID), or [`fetch()`](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch) inside it. Each one raises a separate [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) error during prerendering.
-- A [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary (and [`loading.js`](/docs/app/api-reference/file-conventions/loading)) covers its children, not its own `fallback`. If a fallback calls a navigation hook, replace it with a static placeholder or [cover the fallback with another boundary](#cover-a-suspense-fallback).
+- If a hook suspends in the `fallback` or [`loading.js`](/docs/app/api-reference/file-conventions/loading), React looks for another `<Suspense>` boundary higher in the tree. Use a static placeholder or [add a `<Suspense>` boundary inside the fallback](/docs/app/guides/streaming#when-a-fallback-suspends).
+- Use a deterministic placeholder for the static shell. Do not call [`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random), [`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now), [`crypto.randomUUID()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/randomUUID), or [`fetch()`](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch) inside it. Each one raises a separate [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) error during prerendering.
 - Do not pass `{children}` through in the fallback. Child pages may include dynamic reads (for example, `/_not-found` calling [`cookies()`](/docs/app/api-reference/functions/cookies) or [`headers()`](/docs/app/api-reference/functions/headers)) that propagate into what should be a static fallback. Render a placeholder that doesn't include `{children}`.
 - A nav rendered in a layout suspends on any page below it that reads URL data the layout's static shell doesn't know. Push the hook read down to the smallest leaf that needs the value so the rest of the nav stays prerendered.
 - The static shell does not include the active state. The fallback paints first, then the indicator hydrates and the active style appears. For active-link patterns where the flash is visible, add an [inline script that runs before paint](/docs/app/guides/preventing-flash-before-hydration) to set the active attribute from `location.pathname` so the correct link is styled on the first paint.
