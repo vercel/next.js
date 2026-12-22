@@ -27,7 +27,7 @@ import type { SetupOpts } from '../../../server/lib/router-utils/setup-dev-bundl
 import { deleteCache } from '../../../server/dev/require-cache'
 import { writeFileAtomic } from '../../../lib/fs/write-atomic'
 import getAssetPathFromRoute from '../router/utils/get-asset-path-from-route'
-import { getEntryKey, splitEntryKey, type EntryKey } from './entry-key'
+import { getEntryKey, type EntryKey } from './entry-key'
 import type { CustomRoutes } from '../../../lib/load-custom-routes'
 import { getSortedRoutes } from '../router/utils'
 import { existsSync } from 'fs'
@@ -616,37 +616,11 @@ export class TurbopackManifestLoader {
       sortedPageKeys
     )
 
-    // Expose each route's bootstrap params and the chunk-loading global to the client
-    // so `route-loader` can instantiate a navigated page's entry module. The server
-    // stores params as raw JSON per route.
-    const pageBootstrapParams: Record<string, unknown> = {}
-    let chunkLoadingGlobal: string | undefined
-    for (const [key, m] of this.buildManifests.entries()) {
-      // Only the pages-router `route-loader` reads `__TURBOPACK_PAGE_BOOTSTRAP`. App routes
-      // navigate via flight and never use it, so skip app entries to keep `_buildManifest.js`
-      // (loaded on every page) small.
-      if (splitEntryKey(key).type !== 'pages') continue
-      if (m.chunkLoadingGlobal) chunkLoadingGlobal = m.chunkLoadingGlobal
-      for (const [route, params] of Object.entries(
-        m.pagesChunkGroupBootstrapParams ?? {}
-      )) {
-        pageBootstrapParams[route] = params
-      }
-    }
-
-    // Only emit the bootstrap globals when a route actually inlined its bootstrap (shared runtime
-    // enabled).
-    const hasBootstrapParams = Object.keys(pageBootstrapParams).length > 0
+    // Each route maps to its page loader chunk only. The page loader lists the route's chunks
+    // and, with the Turbopack shared runtime, also carries its bootstrap params, so they aren't
+    // repeated here: this file is loaded on every page.
     const clientBuildManifestJs =
       `self.__BUILD_MANIFEST = ${this.stringifyManifest(clientBuildManifest)};` +
-      (hasBootstrapParams
-        ? `self.__TURBOPACK_PAGE_BOOTSTRAP = ${JSON.stringify(pageBootstrapParams)};` +
-          (chunkLoadingGlobal
-            ? `self.__TURBOPACK_CHUNK_LOADING_GLOBAL = ${JSON.stringify(
-                chunkLoadingGlobal
-              )};`
-            : '')
-        : '') +
       `self.__BUILD_MANIFEST_CB && self.__BUILD_MANIFEST_CB()`
 
     writeFileAtomic(
@@ -817,14 +791,22 @@ export class TurbopackManifestLoader {
     return manifest
   }
 
-  private writeMiddlewareManifest(): {
-    clientMiddlewareManifestPath: string
+  /**
+   * @param hasMiddleware Whether the app has a middleware (proxy) entrypoint.
+   *   Production builds without one don't write the client middleware manifest:
+   *   the Pages Router client inlines empty matchers instead.
+   */
+  private writeMiddlewareManifest(hasMiddleware: boolean): {
+    clientMiddlewareManifestPath: string | undefined
   } {
-    let clientMiddlewareManifestPath = posix.join(
-      CLIENT_STATIC_FILES_PATH,
-      this.buildId,
-      TURBOPACK_CLIENT_MIDDLEWARE_MANIFEST
-    )
+    const clientMiddlewareManifestPath =
+      this.dev || hasMiddleware
+        ? posix.join(
+            CLIENT_STATIC_FILES_PATH,
+            this.buildId,
+            TURBOPACK_CLIENT_MIDDLEWARE_MANIFEST
+          )
+        : undefined
 
     if (this.dev && !this.middlewareManifests.takeChanged()) {
       return {
@@ -861,8 +843,12 @@ export class TurbopackManifestLoader {
       this.stringifyManifest(middlewareManifest)
     )
 
-    // Client middleware manifest This is only used in dev though, packages/next/src/build/index.ts
-    // writes the manifest again for builds.
+    if (!clientMiddlewareManifestPath) {
+      return { clientMiddlewareManifestPath }
+    }
+
+    // Client middleware manifest. For builds with a Node.js middleware (proxy),
+    // packages/next/src/build/index.ts writes the manifest again with its matchers.
     const matchers = middlewareManifest?.middleware['/']?.matchers || []
 
     const clientMiddlewareManifestJs = `self.__MIDDLEWARE_MATCHERS = ${this.stringifyManifest(
@@ -929,8 +915,14 @@ export class TurbopackManifestLoader {
       devRewrites,
       productionRewrites
     )
-    const { clientMiddlewareManifestPath } = this.writeMiddlewareManifest()
-    this.writeBuildManifest([...lowPriorityFiles, clientMiddlewareManifestPath])
+    const { clientMiddlewareManifestPath } = this.writeMiddlewareManifest(
+      !!entrypoints.global.middleware
+    )
+    this.writeBuildManifest(
+      clientMiddlewareManifestPath
+        ? [...lowPriorityFiles, clientMiddlewareManifestPath]
+        : lowPriorityFiles
+    )
     this.writeInterceptionRouteRewriteManifest(devRewrites, productionRewrites)
     this.writeNextFontManifest()
     this.writePagesManifest()

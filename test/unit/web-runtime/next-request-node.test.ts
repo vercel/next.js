@@ -165,3 +165,37 @@ it('preserves lazy Node NextRequest headers identity, cookies sync, and util.ins
   expect(req.headers.get('cookie')).toContain('b=2')
   expect(req.clone().headers.get('x-after')).toBe('live')
 })
+
+it('supports every Request.prototype getter (including duplex, isReloadNavigation, isHistoryNavigation) on lazy Node NextRequest', () => {
+  const fakeReq = {
+    method: 'GET',
+    headers: { host: 'example.com' },
+  } as unknown as IncomingMessage
+  const lazyReq = createLazyNodeNextRequest(
+    fakeReq,
+    null,
+    'https://example.com/api',
+    () => new AbortController().signal
+  )
+  const nativeReq = new NextRequest('https://example.com/api', {
+    headers: { host: 'example.com' },
+  })
+
+  expect((lazyReq as unknown as Record<string, unknown>).duplex).toBe(
+    (nativeReq as unknown as Record<string, unknown>).duplex
+  )
+  expect(
+    (lazyReq as unknown as Record<string, unknown>).isReloadNavigation
+  ).toBe((nativeReq as unknown as Record<string, unknown>).isReloadNavigation)
+  expect(
+    (lazyReq as unknown as Record<string, unknown>).isHistoryNavigation
+  ).toBe((nativeReq as unknown as Record<string, unknown>).isHistoryNavigation)
+
+  for (const key of Object.getOwnPropertyNames(Request.prototype)) {
+    const desc = Object.getOwnPropertyDescriptor(Request.prototype, key)
+    if (!desc?.get) continue
+    expect(
+      () => (lazyReq as unknown as Record<string, unknown>)[key]
+    ).not.toThrow()
+  }
+})

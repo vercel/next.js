@@ -553,6 +553,38 @@ Object.defineProperties(LazyNodeNextRequestProto, {
       return lazy.native ? lazy.native.referrerPolicy : ''
     },
   },
+  duplex: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      return lazy.native
+        ? (lazy.native as Request & { duplex?: string }).duplex
+        : 'half'
+    },
+  },
+  isReloadNavigation: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      return lazy.native
+        ? (lazy.native as Request & { isReloadNavigation?: boolean })
+            .isReloadNavigation
+        : false
+    },
+  },
+  isHistoryNavigation: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      return lazy.native
+        ? (lazy.native as Request & { isHistoryNavigation?: boolean })
+            .isHistoryNavigation
+        : false
+    },
+  },
   [LAZY_REQUEST_MATERIALIZE]: {
     configurable: true,
     writable: true,
@@ -595,6 +627,50 @@ for (const method of [
       return fn.apply(native, args)
     },
   })
+}
+
+// Forward any remaining runtime-specific Request.prototype getters/methods
+// (e.g. undici extensions like textStream) by materializing on access so lazy
+// requests never hit a native brand-check TypeError.
+if (typeof Request === 'function' && Request.prototype) {
+  const reqProto = Request.prototype as unknown as Record<string, unknown>
+  for (const key of Object.getOwnPropertyNames(reqProto)) {
+    if (
+      key === 'constructor' ||
+      key === 'url' ||
+      Object.prototype.hasOwnProperty.call(LazyNodeNextRequestProto, key)
+    ) {
+      continue
+    }
+    const desc = Object.getOwnPropertyDescriptor(reqProto, key)
+    if (!desc) continue
+    if (typeof desc.get === 'function') {
+      Object.defineProperty(LazyNodeNextRequestProto, key, {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get(this: NextRequest) {
+          return (
+            materializeLazyNodeRequest(this[INTERNALS]) as unknown as Record<
+              string,
+              unknown
+            >
+          )[key]
+        },
+      })
+    } else if (typeof desc.value === 'function') {
+      Object.defineProperty(LazyNodeNextRequestProto, key, {
+        configurable: true,
+        writable: true,
+        enumerable: desc.enumerable,
+        value(this: NextRequest, ...args: unknown[]) {
+          const native = materializeLazyNodeRequest(
+            this[INTERNALS]
+          ) as unknown as Record<string, (...fnArgs: unknown[]) => unknown>
+          return native[key].apply(native, args)
+        },
+      })
+    }
+  }
 }
 
 export interface RequestInit extends globalThis.RequestInit {
