@@ -51,6 +51,36 @@ describe('Pages Router production replay', () => {
       )
       return
     }
+    if (req.url === '/library' || req.url === '/feature') {
+      const preview = req.headers['user-agent'] === 'facebookexternalhit/1.1'
+      res.statusCode = regression === 'sibling' ? 500 : 200
+      res.setHeader('Content-Type', 'text/html')
+      const shared = 's-maxage=30, stale-while-revalidate=90'
+      const privatePolicy =
+        'private, no-cache, no-store, max-age=0, must-revalidate'
+      let policy = shared
+      if (regression === 'human' || (preview && regression.startsWith('bot'))) {
+        policy = privatePolicy
+      } else if (preview && regression === 'once' && updatedReads++ === 0) {
+        policy = privatePolicy
+      } else if (regression === 'spacing') {
+        policy = 's-maxage=30,stale-while-revalidate=90'
+      } else if (regression === 'ttl') {
+        policy = 's-maxage=31,stale-while-revalidate=90'
+      }
+      res.setHeader('Cache-Control', policy)
+      const title =
+        preview && regression === 'bot-head' ? 'Other' : 'Private fixture title'
+      const text =
+        (regression === 'cold' && updatedReads++ === 0) ||
+        (preview && regression === 'bot-body')
+          ? 'Wrong'
+          : 'Winter issue'
+      res.end(
+        `<html><head><meta property="og:title" content="${title}"></head><body><main>${text}<span hidden>not visible</span></main></body></html>`
+      )
+      return
+    }
     if (req.url === '/lost') {
       res.statusCode = 404
       res.setHeader('Content-Type', 'text/html')
@@ -340,7 +370,12 @@ describe('Pages Router production replay', () => {
       await save('requests.json', { ...plan, exceptions: { '/list': outcome } })
       expect((await run('--baseline', port)).code).toBe(0)
       await buildPair(outcome)
-      expect((await run('--verify', port)).code).toBe(0)
+      const scoped = await run('--verify', port)
+      expect(scoped.code).toBe(0)
+      expect(JSON.parse(scoped.output)).toMatchObject({
+        scopeVerified: true,
+        fullMigration: false,
+      })
       await buildPair('migrated')
       const result = await run('--verify', port)
       expect(result.code).toBe(1)
@@ -430,6 +465,37 @@ describe('Pages Router production replay', () => {
     }
   })
 
+  it('requires every UI route to move, including a renamed Pages fallback', async () => {
+    expect((await run('--baseline', port)).code).toBe(0)
+    await build('new', true)
+    await save('required-server-files.json', {
+      config: { cacheComponents: true, i18n: { locales: ['en', 'fr'] } },
+    })
+    const special = {
+      '/en/404': 'pages/404.html',
+      '/fr/500': 'pages/500.html',
+      '/_app': 'pages/_app.js',
+    }
+    await save('server/pages-manifest.json', special)
+    const complete = await run('--verify', port)
+    expect(complete.code).toBe(0)
+    expect(JSON.parse(complete.output)).toMatchObject({
+      scopeVerified: true,
+      fullMigration: true,
+    })
+    await save('server/pages-manifest.json', {
+      ...special,
+      '/internal-old': 'pages/internal-old.js',
+    })
+    const leftover = await run('--verify', port)
+    expect(leftover.code).toBe(1)
+    expect(JSON.parse(leftover.output)).toMatchObject({
+      scopeVerified: false,
+      fullMigration: false,
+      unexpectedPages: ['/internal-old'],
+    })
+  })
+
   it('flags new empty dynamic shells, not existing shells or blocking static paths', async () => {
     const empty = { response: 'empty', compute: 'dynamic', routeType: 'page' }
     const existing = {
@@ -504,6 +570,96 @@ describe('Pages Router production replay', () => {
       code: 1,
       output: expect.stringMatching(/preview \/ first[\s\S]*has404Text/),
     })
+  })
+
+  it('checks explicitly listed App siblings as well as migrated Pages routes', async () => {
+    const inventory = JSON.parse(
+      await readFile(join(directory, 'routes.json'), 'utf8')
+    )
+    await save('routes.json', {
+      ...inventory,
+      appPages: ['/library'],
+      i18n: null,
+    })
+    const sibling = { '/library/page': '/library' }
+    await save('app-path-routes-manifest.json', sibling)
+    await save('requests.json', {
+      paths: { '/': ['/'], '/library': ['/library'] },
+      browser: [],
+    })
+    expect((await run('--baseline', port)).code).toBe(0)
+    await build('new', true)
+    await save('app-path-routes-manifest.json', { ...sibling, '/page': '/' })
+    expect((await run('--verify', port)).code).toBe(0)
+    regression = 'sibling'
+    expect(await run('--verify', port)).toMatchObject({
+      code: 1,
+      output: expect.stringContaining('Server error for /library'),
+    })
+  })
+
+  it('rejects unrecognized path keys instead of silently skipping a planned check', async () => {
+    await save('requests.json', {
+      paths: { '/': ['/'], '/api/unknown': ['/api/unknown'] },
+      browser: [],
+    })
+    expect(await run('--baseline', port)).toMatchObject({
+      code: 1,
+      output: expect.stringContaining('Unknown UI route'),
+    })
+  })
+
+  it('separates preview-only cache review from content, TTL and ordinary cache failures', async () => {
+    const inventory = JSON.parse(
+      await readFile(join(directory, 'routes.json'), 'utf8')
+    )
+    await save('routes.json', {
+      ...inventory,
+      pages: [{ route: '/feature', file: 'pages/feature.js' }],
+      i18n: null,
+    })
+    await save('server/pages-manifest.json', { '/feature': 'pages/feature.js' })
+    await save('requests.json', {
+      paths: { '/feature': ['/feature'] },
+      previewPaths: ['/feature'],
+      browser: [],
+    })
+    expect((await run('--baseline', port)).code).toBe(0)
+    const saved = await readFile(join(directory, 'baseline.json'), 'utf8')
+    expect(saved).not.toContain('Winter issue')
+    expect(saved).not.toContain('Private fixture title')
+    await build('new', true)
+    await save('app-path-routes-manifest.json', { '/feature/page': '/feature' })
+    await save('progress.json', {
+      '/feature': {
+        outcome: 'migrated',
+        buildId: 'new',
+        evidence: 'verified UI',
+      },
+    })
+    regression = 'spacing'
+    expect((await run('--verify', port)).code).toBe(0)
+    for (const [failure, field] of [
+      ['cold', 'initialText'],
+      ['ttl', 'cacheControl'],
+      ['human', 'cacheControl'],
+      ['bot-head', 'previewMetadata'],
+      ['bot-body', 'initialText'],
+      ['once', 'cacheControl'],
+      ['bot', 'cacheControl'],
+    ]) {
+      regression = failure
+      updatedReads = 0
+      const { code, output } = await run('--verify', port)
+      expect(code).toBe(1)
+      const result = JSON.parse(output)
+      expect(result.previewCacheOnly).toBe(failure === 'bot')
+      expect(result.fullMigration).toBe(false)
+      expect(result.changes).toContainEqual(
+        expect.objectContaining({ fields: expect.arrayContaining([field]) })
+      )
+      if (failure === 'cold') expect(result.changes).toHaveLength(1)
+    }
   })
 
   it('requires the original dynamic route to own the supplied sample', async () => {

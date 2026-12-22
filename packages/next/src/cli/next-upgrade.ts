@@ -727,7 +727,7 @@ export async function spawnNextUpgrade(
         ? `First follow ${JSON.stringify(pagesGuidePath)} to migrate Pages Router UI to the App Router with cacheComponents: true (routes to review: ${result.pagesRouter.pages.length}). Unless the user already requested migration, confirm scope before moving routes.
 Once approved, make one reviewable change: move the existing code and adapt only the router, data and cache boundaries. Unless the user requested stages, use the Direct repair and verification steps below, not a separate strategy prompt or delivery workflow.
 Before moving files, record approved exceptions and sameRouter groups in requests.json. Keep both ends of client transitions that must preserve the document or state together. Include freshness targets when an isolated update fixture is available. Run check-pages-router.cjs --baseline PORT on the original local production build. Keep routes.json, requests.json and baseline.json unchanged after capture.
-Fix local mapping errors. If preserving behavior would require a workaround or a policy decision, leave the group on Pages, mark it blocked and continue with independent groups. Rebuild and run --verify PORT on the final patch. Record results in progress.json.
+Aim for all UI routes in one candidate. Test the full build before splitting it: intermediate router crossings are not final regressions. Fix local mapping errors first. If only preview caching needs review (previewCacheOnly), keep the full candidate locally for a decision, not as a verified upgrade. For a required behavior you cannot preserve, leave the group on Pages, mark it blocked and continue with independent groups. Rebuild and run --verify PORT on the final patch. Record results in progress.json.
 `
         : ''
       const cacheStatus = preparedFutureDefaults.some(
@@ -744,7 +744,7 @@ Fix local mapping errors. If preserving behavior would require a workaround or a
         )
         .join('\n')
       const completion = result.pagesRouter
-        ? 'Review the diff against the original files. Remove unrelated edits, unnecessary wrappers and temporary opt-outs. Do not add Proxy, header rules, private imports, browser effects or validation opt-outs to pass verification. Report unresolved differences as blockers, not success.'
+        ? 'Review the diff against the original files. Remove unrelated edits, unnecessary wrappers and temporary opt-outs. Do not add Proxy, header rules, private imports, browser effects or validation opt-outs to pass verification. Report unresolved differences as blockers, not success. Check fullMigration before claiming all UI moved and verified.'
         : 'Complete each adoption. Temporary opt-outs and TODO markers are intermediate work only; do not stop until they are removed and the adoption is fully verified.'
       const futureDefaultsPrompt =
         upgradeType === 'experimental-future'

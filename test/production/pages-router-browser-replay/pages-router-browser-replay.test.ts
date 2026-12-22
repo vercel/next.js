@@ -1,6 +1,14 @@
 import { execFile } from 'child_process'
 import { once } from 'events'
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
+import {
+  copyFile,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from 'fs/promises'
 import { createServer } from 'http'
 import { tmpdir } from 'os'
 import { dirname, join } from 'path'
@@ -12,6 +20,8 @@ it('distinguishes a working page from a broken interaction with identical initia
   const checker = join(dir, 'check-pages-router.cjs')
   const save = (file: string, value: object) =>
     writeFile(join(dir, file), JSON.stringify(value))
+  let changedStatus = false
+  let changedLink = false
   let changedHead = false
   let changedResult = false
   let broken = false
@@ -24,12 +34,14 @@ it('distinguishes a working page from a broken interaction with identical initia
       res.end(buildId)
       return
     }
+    if (changedStatus && req.headers['user-agent']?.includes('Chrome'))
+      res.statusCode = 404
     res.setHeader('Content-Type', 'text/html')
     const french = req.headers['accept-language']?.startsWith('fr')
     res.end(`<title>${changedHead ? 'Lost' : 'Saved titles'}</title>
       <meta name="description" content="${changedHead ? 'Empty' : 'My books'}">
       <link rel="canonical" href="/${changedHead ? 'other' : 'shelf'}">
-      <main><h1>${french ? 'Favoris' : 'Favorites'}</h1><button>Choose</button><input type="checkbox" /></main>
+      <main><h1><a href="/${changedLink ? 'wrong' : 'library'}">${french ? 'Favoris' : 'Favorites'}</a></h1><button>Choose</button><input type="checkbox" /></main>
       <script>
         if (${buildId !== 'original'}) {
           document.querySelector('main').insertAdjacentHTML('beforeend', '<section style="display:none"><input checked type="checkbox"></section>');
@@ -63,6 +75,11 @@ it('distinguishes a working page from a broken interaction with identical initia
     await copyFile(
       require.resolve('next/dist/lib/upgrade/replay-pages-router'),
       join(dir, 'replay-pages-router.js')
+    )
+    await cp(
+      dirname(require.resolve('next/dist/compiled/node-html-parser')),
+      join(dir, 'node-html-parser'),
+      { recursive: true }
     )
     await mkdir(join(dir, 'server'))
     await save('prerender-manifest.json', { routes: {}, dynamicRoutes: {} })
@@ -124,6 +141,18 @@ it('distinguishes a working page from a broken interaction with identical initia
     }
     await build('candidate', true)
     expect(JSON.parse((await run('--verify')).stdout).changes).toEqual([])
+    changedStatus = true
+    await expect(run('--verify')).rejects.toMatchObject({
+      code: 1,
+      stdout: expect.stringContaining('200 -> 404'),
+    })
+    changedStatus = false
+    changedLink = true
+    await expect(run('--verify')).rejects.toMatchObject({
+      code: 1,
+      stdout: expect.stringContaining('links'),
+    })
+    changedLink = false
     changedHead = true
     await expect(run('--verify')).rejects.toMatchObject({
       code: 1,

@@ -69,7 +69,9 @@ The CLI looks for page files using the app's configured extensions. It prepares 
 
 The agent confirms the scope with you unless you already requested the migration. By default, it reuses your components and data loaders and leaves independent API routes in place. You can ask it to migrate in stages instead.
 
-Navigating between routers loads a new document. The agent moves pages together when navigation needs to preserve state, such as an unsaved draft. If a required behavior cannot be preserved, the agent keeps that group on Pages, continues with independent groups, and reports the migration as incomplete.
+The agent aims to move all requested pages in one change. Navigating between routers loads a new document, so it moves pages together when navigation needs to preserve state, such as an unsaved draft. If a required behavior cannot be preserved, the agent keeps that group on Pages, continues with independent groups, and reports the migration as incomplete.
+
+The checker distinguishes verifying the agreed scope from migrating every UI route. Some link previews can receive private, uncached HTML instead of a shared cached response. If that is the only difference, the agent can keep the candidate for your review. It does not count as a verified migration.
 
 The CLI saves a route inventory, request plan, progress file and checker alongside the temporary guides. The agent records a baseline from the original local production build, then replays the same requests after migration. The checker compares route ownership against the original plan and checks status codes, redirects, cache headers, locale behavior and custom 404 pages. It can also replay selected browser interactions with Playwright and check freshness with an isolated update fixture. The agent checks authentication and other behavior outside those samples separately, reviews the diff and reports any retained or blocked routes.
 

@@ -1105,6 +1105,7 @@ describe('prepare latest upgrade', () => {
       rewritten: [],
       localized: [],
       missingApp: [],
+      unexpectedPages: [],
       retained: ['/letter'],
       missing: ['/score'],
       missingApi: ['/api/tick'],

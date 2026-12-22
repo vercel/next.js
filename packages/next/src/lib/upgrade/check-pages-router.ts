@@ -44,6 +44,25 @@ export function checkPagesRouter(
     if (key.endsWith('/route')) handlers.add(route)
   }
 
+  // Moving a page to a different Pages URL (for example behind a rewrite)
+  // must not make an incomplete migration look like an App-only build.
+  const expectedPages = new Set([
+    '/_app',
+    '/_error',
+    '/_document',
+    '/404',
+    '/500',
+    ...inventory.pages.map(({ route }) => route),
+    ...inventory.api.map(({ route }) => route),
+  ])
+  const unexpectedPages = [...pages].filter((path) => {
+    if (expectedPages.has(path)) return false
+    const [, locale] = path.split('/')
+    return (
+      !locales.includes(locale) ||
+      !expectedPages.has(path.slice(locale.length + 1) || '/')
+    )
+  })
   const cacheComponents = config.cacheComponents === true
   const moved: string[] = []
   const retained: string[] = []
@@ -131,6 +150,7 @@ export function checkPagesRouter(
     cacheComponents,
     basePathChanged: basePath !== inventory.basePath,
     missingApp,
+    unexpectedPages,
     rewritten,
     localized,
     moved,
@@ -168,6 +188,7 @@ async function main() {
       result.retained.length !== inventory.pages.length ||
       result.missingApi.length ||
       result.missingApp.length ||
+      result.unexpectedPages.length ||
       result.cacheComponents !== inventory.cacheComponents)
   ) {
     throw new Error(
@@ -212,14 +233,7 @@ async function main() {
       group.some((route) => retained.has(route)) &&
       group.some((route) => app.has(route))
   )
-  console.log(
-    JSON.stringify(
-      { mode, ...result, stale, scopeChanges, splitGroups, ...replay },
-      null,
-      2
-    )
-  )
-  if (
+  const scopeVerified = !(
     scopeChanges.length ||
     splitGroups.length ||
     stale.length ||
@@ -231,11 +245,29 @@ async function main() {
     result.missing.length ||
     result.missingApi.length ||
     result.missingApp.length ||
+    result.unexpectedPages.length ||
     result.conflicts.length ||
     result.unverified.length ||
     !app.size
   )
-    process.exitCode = 1
+  const fullMigration = scopeVerified && app.size === inventory.pages.length
+  console.log(
+    JSON.stringify(
+      {
+        mode,
+        scopeVerified,
+        fullMigration,
+        ...result,
+        stale,
+        scopeChanges,
+        splitGroups,
+        ...replay,
+      },
+      null,
+      2
+    )
+  )
+  if (!scopeVerified) process.exitCode = 1
 }
 
 if (require.main === module) {

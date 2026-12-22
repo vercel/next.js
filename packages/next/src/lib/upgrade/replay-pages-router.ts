@@ -131,7 +131,16 @@ function probesFor(
         staticRoutes: { page: string }[]
       }
     | undefined
-  for (const { route } of inventory.pages) {
+  // The flag affects existing App UI as well. Never treat an extra plan key
+  // as permission to probe API routes, handlers or an unknown URL.
+  const siblings = new Set(inventory.appPages)
+  const routesToCheck = new Set(inventory.pages.map(({ route }) => route))
+  for (const key of Object.keys(plan.paths)) {
+    if (siblings.has(key)) routesToCheck.add(key)
+    else if (!routesToCheck.has(key))
+      throw new Error(`Unknown UI route in paths: ${key}.`)
+  }
+  for (const route of routesToCheck) {
     const paths = plan.paths[route]
     if (!Array.isArray(paths) || !paths.length)
       throw new Error(`Add a concrete path for ${route} in requests.json.`)
@@ -166,6 +175,7 @@ function probesFor(
       // Link previews can take a different rendering path. Only repeat URLs
       // the agent already reviewed for normal GETs, never arbitrary headers.
       if (previews.delete(path)) add(route, path, { preview: true })
+      if (siblings.has(route)) continue
       for (const locale of prefixes) {
         const suffix = pathname === '/' ? path.slice(1) : path
         add(route, `/${locale}${suffix}`)
@@ -300,8 +310,19 @@ async function get(
   return { response, body: Buffer.concat(chunks) }
 }
 
+// Allow optional whitespace between directives. Preserve quoted values,
+// order and duplicates rather than guessing at their semantics.
+function cachePolicy(response: Response) {
+  const value = response.headers.get('cache-control')
+  if (!value || value.includes('"')) return value
+  return value
+    .split(',')
+    .map((part) => part.trim())
+    .join(', ')
+}
+
 // Inspect the server response, not the Flight payload or a hidden fallback.
-// This is a text-presence check, not a substitute for JS-off browser coverage.
+// This is not a substitute for JS-off browser coverage.
 function serverDocument(body: Buffer) {
   const { parse } = require(
     join(__dirname, 'node-html-parser')
@@ -335,10 +356,35 @@ async function observe(
   const slashRedirect =
     target?.split('?')[0] ===
     (sourcePath.endsWith('/') ? sourcePath.slice(0, -1) : sourcePath + '/')
-  const errorPage =
-    response.status === 404 && type === 'text/html'
-      ? serverDocument(body).querySelector('body')
+  const doc =
+    type === 'text/html' && (response.status === 200 || response.status === 404)
+      ? serverDocument(body)
       : null
+  const errorPage = response.status === 404 ? doc?.querySelector('body') : null
+  // Browser replay comes after these GETs. An incorrect first response can
+  // otherwise warm the cache and leave every subsequent check green.
+  const main = doc?.querySelector('main')
+  const text = main?.textContent.trim().replace(/\s+/g, ' ')
+  const initialText = response.status === 200 && text ? fingerprint(text) : null
+  const head = probe.preview ? doc?.querySelector('head') : null
+  const previewMetadata = head
+    ? fingerprint(
+        JSON.stringify([
+          head.querySelector('title')?.textContent,
+          head.querySelector('link[rel="canonical"]')?.getAttribute('href'),
+          head
+            .querySelectorAll('meta')
+            .flatMap((tag) => {
+              const key =
+                tag.getAttribute('property') ?? tag.getAttribute('name')
+              return key && /^(description$|robots$|og:|twitter:)/i.test(key)
+                ? [[key, tag.getAttribute('content')]]
+                : []
+            })
+            .sort(),
+        ])
+      )
+    : null
   // Both a branded 404 and its generic replacement have text. Compare the
   // original recovery UI without storing its content or link destinations.
   const notFoundUI =
@@ -356,6 +402,8 @@ async function observe(
   // destinations without recording them or the generated locale cookie.
   return {
     status: response.status,
+    initialText,
+    previewMetadata,
     has404Text:
       response.status === 404 && type === 'text/html'
         ? Number(!!errorPage?.textContent.trim())
@@ -365,7 +413,7 @@ async function observe(
     poweredBy: Number(response.headers.has('x-powered-by')),
     deployment: html?.match(/\sdata-dpl-id=["']([^"']+)["']/i)?.[1] ?? null,
     location: target ? fingerprint(target) : null,
-    cacheControl: response.headers.get('cache-control'),
+    cacheControl: cachePolicy(response),
     type,
     language: response.headers.get('content-language'),
     lang: html?.match(/\slang=["']([^"']*)["']/i)?.[1] ?? null,
@@ -403,10 +451,15 @@ async function browserSnapshot(page: Page, selector: string, origin: string) {
         // Text content alone misses changed control state. Don't read input values.
         const controlSelector =
           'input:not([type=hidden]),select,button,textarea,[aria-pressed],[aria-expanded],[aria-checked]'
+        const anchors = Array.from(node.querySelectorAll('a[href]'))
+        if (node.matches('a[href]')) anchors.unshift(node)
         const controls = Array.from(node.querySelectorAll(controlSelector))
         if (node.matches(controlSelector)) controls.unshift(node)
         return {
           text: node instanceof HTMLElement ? node.innerText : node.textContent,
+          links: anchors
+            .filter((a) => a.checkVisibility({ visibilityProperty: true }))
+            .map((a) => a.getAttribute('href')),
           // A visible wrapper can also contain a previous route hidden by Activity.
           controls: controls
             .filter((control) =>
@@ -458,6 +511,9 @@ async function browserSnapshot(page: Page, selector: string, origin: string) {
               : canonical
           ),
     text: state ? fingerprint(state.text ?? '') : null,
+    links: state?.links.length
+      ? fingerprint(JSON.stringify(state.links))
+      : null,
     controls: state?.controls.length
       ? fingerprint(JSON.stringify(state.controls))
       : null,
@@ -476,6 +532,7 @@ async function observePage(
   let closing = false
   let errors = 0
   let documents = 0
+  let documentStatus: number | null = null
   let blockedWrites = 0
   try {
     page.setDefaultTimeout(5000)
@@ -511,11 +568,13 @@ async function observePage(
         response.frame() === page.mainFrame()
       ) {
         documents++
+        documentStatus = response.status()
       }
     })
     await page.goto(origin + test.path)
     record(label, {
       ...(await browserSnapshot(page, test.selector, origin)),
+      status: documentStatus,
       errors,
       blockedWrites,
     })
@@ -542,6 +601,7 @@ async function observePage(
         errors,
         blockedWrites,
         documentNavigation: Number(documents > before),
+        status: documents > before ? documentStatus : null,
       })
     }
   } finally {
@@ -632,7 +692,7 @@ async function observeFreshness(
         const { response, body } = await get(origin, basePath + path)
         const label = `freshness #${i + 1} ${phase}`
         const { status } = response
-        const cacheControl = response.headers.get('cache-control')
+        const cacheControl = cachePolicy(response)
         if (status === 404)
           return { label, status, revision: null, cacheControl }
         if (
@@ -915,10 +975,47 @@ export async function replayPagesRouter(
   await checkBuild()
   const observations: Observation[] = []
   const changes: { sample: string; fields: string[]; status?: string }[] = []
-  function record(sample: string, row: Observation) {
+  const previewCacheChanges = new Map<string, number>()
+  const ordinaryPolicy = new Map<string, string | null>()
+  function record(sample: string, row: Observation, probe?: Probe) {
     if (original) {
       const before = original.observations[observations.length]
       const fields = Object.keys(row).filter((key) => row[key] !== before[key])
+      // Diagnostic only: a private preview still fails strict verification.
+      // Pair it with the ordinary request to the same concrete URL.
+      if (probe && !probe.preview && !probe.language && !probe.negative) {
+        const policy =
+          row.status === 200 && typeof row.cacheControl === 'string'
+            ? row.cacheControl
+            : null
+        const previousPolicy = ordinaryPolicy.get(probe.path)
+        ordinaryPolicy.set(
+          probe.path,
+          previousPolicy === undefined || previousPolicy === policy
+            ? policy
+            : null
+        )
+      }
+      if (
+        probe?.preview &&
+        fields.length === 1 &&
+        fields[0] === 'cacheControl' &&
+        row.status === 200 &&
+        row.initialText &&
+        row.previewMetadata &&
+        typeof before.cacheControl === 'string' &&
+        /^s-maxage=[1-9]\d*(?:, stale-while-revalidate=\d+)?$/.test(
+          before.cacheControl
+        ) &&
+        ordinaryPolicy.get(probe.path) === before.cacheControl &&
+        row.cacheControl ===
+          'private, no-cache, no-store, max-age=0, must-revalidate'
+      ) {
+        previewCacheChanges.set(
+          probe.path,
+          (previewCacheChanges.get(probe.path) ?? 0) + 1
+        )
+      }
       if (fields.length)
         changes.push({
           sample,
@@ -972,7 +1069,7 @@ export async function replayPagesRouter(
       const variant = probe.language
         ? `Accept-Language: ${probe.language}${probe.cookie ? ' with conflicting locale cookie' : ''}`
         : `${probe.preview ? 'preview ' : ''}${(basePath + probe.path).split('?')[0]}`
-      record(`${probe.route} #${index + 1} ${variant} ${visit}`, row)
+      record(`${probe.route} #${index + 1} ${variant} ${visit}`, row, probe)
     }
   }
   if (config.deploymentId && !matchedDeployment)
@@ -1024,6 +1121,14 @@ export async function replayPagesRouter(
   return {
     buildId,
     baselineBuildId: original?.buildId,
+    previewCacheOnly:
+      config.cacheComponents === true &&
+      previewCacheChanges.size > 0 &&
+      // A mismatch on only one visit is a first/repeat regression.
+      [...previewCacheChanges.values()].every((count) => count === 2) &&
+      previewCacheChanges.size * 2 === changes.length &&
+      !newEmptyShells.size &&
+      !configChanges.length,
     newEmptyShells: [...newEmptyShells],
     configChanges,
     httpRequests: probes.length * 2,
