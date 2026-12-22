@@ -49,9 +49,11 @@ case "$SUITE" in
         exec node run-tests.js --type unit
         ;;
       20)
+        export VERCEL_CI_NEED_GO=1
         exec bash scripts/vercel-ci/run-node.sh 20.19 node run-tests.js --type unit
         ;;
       22)
+        export VERCEL_CI_NEED_GO=1
         exec bash scripts/vercel-ci/run-node.sh 22 node run-tests.js --type unit
         ;;
       *)
@@ -64,8 +66,26 @@ case "$SUITE" in
     export __NEXT_NODE_NATIVE_TS_LOADER_ENABLED=true
     export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
     export NODE_OPTIONS=--experimental-transform-types
-    exec bash scripts/vercel-ci/run-playwright.sh "$NODE_VER" bash -euo pipefail -c \
-      'shopt -s globstar nullglob && exec node scripts/run-native-ts-config-tests.mjs test/e2e/app-dir/next-config-ts-native-{ts,mts}/**/*.test.ts'
+    # None of the native-ts config suites open a browser; skip the shared
+    # Playwright server so Node 24 runs natively on ci:os:ubuntu and Node 22
+    # uses the lightweight node:22-bookworm image instead of Playwright Docker.
+    export NEXT_TEST_SKIP_SHARED_BROWSER=1
+    case "$NODE_VER" in
+      24)
+        git config --global user.name "vercel-ci-bot" || true
+        git config --global user.email "infra+ci@vercel.com" || true
+        shopt -s globstar nullglob
+        exec node scripts/run-native-ts-config-tests.mjs test/e2e/app-dir/next-config-ts-native-{ts,mts}/**/*.test.ts
+        ;;
+      22)
+        exec bash scripts/vercel-ci/run-node.sh 22 bash -euo pipefail -c \
+          'shopt -s globstar nullglob && exec node scripts/run-native-ts-config-tests.mjs test/e2e/app-dir/next-config-ts-native-{ts,mts}/**/*.test.ts'
+        ;;
+      *)
+        echo "Unsupported Node version: $NODE_VER" >&2
+        exit 1
+        ;;
+    esac
     ;;
   firefox-safari)
     exec bash scripts/vercel-ci/run-playwright.sh "$NODE_VER" bash scripts/vercel-ci/run-firefox-safari.sh

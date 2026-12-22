@@ -12,7 +12,7 @@ git config --global user.email "infra+ci@vercel.com"
 if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "${SSL_CERT_FILE}" ]; then
   if ! command -v certutil >/dev/null 2>&1; then
     apt-get update -qq
-    apt-get install -y -qq libnss3-tools >/dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libnss3-tools >/dev/null
   fi
 
   mkdir -p /tmp/ci-ca /root/.pki/nssdb

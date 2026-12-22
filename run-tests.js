@@ -21,10 +21,17 @@ const { buildTestReport } = require('./scripts/test-report')
 
 // --- Test profile and result caching via actions cache ---
 // On CI retry attempts, skip tests that already passed on this commit.
-// A job can run the same file in both dev and start mode. Only reuse a
-// passing result in the mode that recorded it.
-function passedTestKey(file) {
-  return `${process.env.NEXT_TEST_MODE || 'default'}:${file}`
+// A job can run the same file in multiple modes, browsers, or emulated
+// devices. Only reuse a passing result in the variant that recorded it.
+/**
+ * @param {string} file
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+function passedTestKey(file, env = process.env) {
+  const mode = env.NEXT_TEST_MODE || 'default'
+  const browser = env.BROWSER_NAME || 'chrome'
+  const device = env.DEVICE_NAME || ''
+  return `${mode}:${browser}:${device}:${file}`
 }
 
 class TestProfile {
@@ -49,6 +56,7 @@ class TestProfile {
     'NEXT_TURBOPACK_IO_CONCURRENCY',
     'NEXT_TEST_PASSED_FILE',
     'NEXT_TEST_BROWSER_WS_ENDPOINT',
+    'NEXT_TEST_SKIP_SHARED_BROWSER',
     'TURBO_TASKS_AVAILABLE_PARALLELISM',
   ])
 
@@ -133,7 +141,7 @@ class TestProfile {
   }
 
   // Read the passed-tests file (restored from cache by the workflow
-  // before this script runs). Returns a Set of mode:file keys. Empty
+  // before this script runs). Returns a Set of passedTestKey keys. Empty
   // Set on miss / parse error — best-effort by design.
   loadPassedTests() {
     if (!this.cachingEnabled) return new Set()
@@ -1281,10 +1289,12 @@ ${ENDGROUP}`)
     }
   }
 
-  // best-effort, don't spawn a browser for unit tests, if we don't spawn a
-  // browser but should've, that's okay, `next-webdriver` will still set it up
+  // best-effort, don't spawn a browser for unit tests (or suites that opt out
+  // because they never open a browser); if we don't spawn a browser but
+  // should've, that's okay, `next-webdriver` will still set it up
   if (
     !options.dry &&
+    !process.env.NEXT_TEST_SKIP_SHARED_BROWSER &&
     ((options.type && options.type !== 'unit') ||
       tests.some((test) => !testFilters.unit.test(test.file)))
   ) {
