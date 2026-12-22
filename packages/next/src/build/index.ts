@@ -1334,9 +1334,10 @@ async function writeFullyStaticExport(
   nextBuildSpan: Span,
   appDirOnly: boolean,
   bundler: Bundler,
-  memoryRecovery: {
+  staticWorkerOptions: {
     pendingShutdown: Promise<unknown>
     workerKillBudget: WorkerKillBudget
+    forkServer: ForkServer | undefined
   }
   // TODO: Reusing the worker seems to break finding if it's `.html` or a JS page.
   // Because writeFullyStaticExport is called after `exportApp` has been called before
@@ -1356,7 +1357,7 @@ async function writeFullyStaticExport(
       numWorkers: getNumberOfWorkers(config),
       appDirOnly,
       bundler,
-      ...memoryRecovery,
+      ...staticWorkerOptions,
     },
     nextBuildSpan
     // worker
@@ -5279,7 +5280,11 @@ export default async function build(
               nextBuildSpan,
               appDirOnly,
               bundler,
-              { pendingShutdown: shutdownPromise, workerKillBudget }
+              {
+                pendingShutdown: shutdownPromise,
+                workerKillBudget,
+                forkServer: staticWorkerForkServer,
+              }
               // staticWorker
             )
           })

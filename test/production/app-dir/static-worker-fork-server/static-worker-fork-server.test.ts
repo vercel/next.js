@@ -6,6 +6,12 @@ export default function Page(): never {
 }
 `
 
+const aboutPage = `
+export default function Page() {
+  return <p>about page</p>
+}
+`
+
 // With Turbopack, `next build` spawns the static workers through a fork server
 // (a small helper process started before compiling) instead of forking the
 // main process. Static generation must behave the same either way.
@@ -53,6 +59,33 @@ describe('static-worker-fork-server', () => {
     expect($('p').text()).toBe('post 3')
     await next.stop()
   })
+
+  if (process.platform === 'linux') {
+    // `output: 'export'` renders Pages Router pages into the output directory
+    // with a second pool of static workers.
+    it("spawns all static workers the same way with output: 'export'", async () => {
+      await next.patchFile('pages/about.tsx', aboutPage)
+      await next.patchFile(
+        'next.config.ts',
+        `export default { output: 'export' }`,
+        async () => {
+          const { exitCode } = await next.build({
+            env: { NODE_OPTIONS: '--require ./report-worker-parent.cjs' },
+          })
+          expect(exitCode).toBe(0)
+          expect(await next.readFile('out/posts/3.html')).toContain(
+            'post <!-- -->3'
+          )
+          expect(await next.readFile('out/about.html')).toContain('about page')
+          const parents = await next.readFile('worker-parents.txt')
+          expect(new Set(parents.trim().split('\n'))).toEqual(
+            new Set([usesForkServer ? 'fork-server' : 'main'])
+          )
+        }
+      )
+      await next.deleteFile('pages/about.tsx')
+    })
+  }
 
   it('reports prerender errors and fails the build', async () => {
     await next.patchFile('app/broken/page.tsx', brokenPage, async () => {
