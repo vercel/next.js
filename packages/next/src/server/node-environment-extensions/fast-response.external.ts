@@ -524,7 +524,11 @@ if (
           new TypeError('Body is unusable: Body has already been read')
         )
       }
-      return materialize(st).blob()
+      const native = materialize(st)
+      if (st.headers && st.headers !== native.headers) {
+        syncHeadersTo(st.headers, native.headers)
+      }
+      return native.blob()
     }
 
     bytes(): Promise<Uint8Array<ArrayBuffer>> {
@@ -546,7 +550,11 @@ if (
           new TypeError('Body is unusable: Body has already been read')
         )
       }
-      return materialize(st).formData()
+      const native = materialize(st)
+      if (st.headers && st.headers !== native.headers) {
+        syncHeadersTo(st.headers, native.headers)
+      }
+      return native.formData()
     }
 
     json(): Promise<any> {
@@ -578,11 +586,10 @@ if (
         throw new TypeError('Response.clone: Body has already been consumed.')
       }
       const native = materialize(st)
-      const cloned = native.clone()
       if (st.headers && st.headers !== native.headers) {
-        syncHeadersTo(st.headers, cloned.headers)
+        syncHeadersTo(st.headers, native.headers)
       }
-      return cloned
+      return native.clone()
     }
 
     [FAST_SEND_KEY]() {
@@ -626,7 +633,9 @@ if (
         headers: st.headers,
         headersInit: st.headersInit,
         markUsed: () => {
-          st.used = true
+          if (rawBody !== null) {
+            st.used = true
+          }
         },
       }
     }

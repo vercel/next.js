@@ -147,4 +147,19 @@ it('preserves headers identity and live cookies proxy across materialization', a
   const clone2 = res.clone()
   expect(clone2.headers.get('x-after')).toBe('yes')
   expect(clone2.headers.getSetCookie()).toEqual(['a=1; Path=/', 'b=2; Path=/'])
+
+  // Body readers (formData, blob) must observe post-materialization Content-Type updates
+  const formRes = new NextResponse('a=b')
+  const formHeaders = formRes.headers
+  formRes.clone()
+  formHeaders.set('content-type', 'application/x-www-form-urlencoded')
+  const parsed = await formRes.formData()
+  expect(parsed.get('a')).toBe('b')
+
+  const blobRes = new NextResponse('hello')
+  const blobHeaders = blobRes.headers
+  blobRes.clone()
+  blobHeaders.set('content-type', 'text/csv')
+  const blob = await blobRes.blob()
+  expect(blob.type).toBe('text/csv')
 })

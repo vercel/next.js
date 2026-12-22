@@ -123,4 +123,20 @@ describe('FastResponse', () => {
       }
     }
   })
+
+  it('syncs post-materialization header mutations before formData() and blob()', async () => {
+    const formRes = new Response('a=b')
+    const formHeaders = formRes.headers
+    formRes.clone()
+    formHeaders.set('content-type', 'application/x-www-form-urlencoded')
+    const fd = await formRes.formData()
+    expect(fd.get('a')).toBe('b')
+
+    const blobRes = new Response('hello')
+    const blobHeaders = blobRes.headers
+    blobRes.clone()
+    blobHeaders.set('content-type', 'text/csv')
+    const blob = await blobRes.blob()
+    expect(blob.type).toBe('text/csv')
+  })
 })
