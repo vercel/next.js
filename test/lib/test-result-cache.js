@@ -8,7 +8,7 @@ const fs = require('fs')
 // devices. Only reuse a passing result in the variant that recorded it.
 /**
  * @param {string} file
- * @param {NodeJS.ProcessEnv} [env]
+ * @param {Record<string, string | undefined>} [env]
  */
 function passedTestKey(file, env = process.env) {
   const mode = env.NEXT_TEST_MODE || 'default'
