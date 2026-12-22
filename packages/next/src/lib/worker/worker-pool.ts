@@ -199,6 +199,8 @@ const MAX_CONSECUTIVE_BOOT_FAILURES = 3
  * `ChildProcess`es and by `ForkServerWorkerProcess`.
  */
 interface ChildProcessLike extends NodeJS.EventEmitter {
+  /** Undefined until the process started, and if it failed to start */
+  readonly pid?: number | undefined
   send(message: unknown, callback: (error: Error | null) => void): boolean
   kill(signal?: NodeJS.Signals): boolean
   stdout: NodeJS.ReadableStream | null
@@ -262,13 +264,21 @@ class WorkerHandle {
     }
   }
 
-  /** Wait for the worker to exit */
+  /**
+   * Wait for the worker to exit. A process that fails to start only emits
+   * 'error' and never exits, so that counts too.
+   */
   waitForExit(): Promise<void> {
     return new Promise<void>((resolve) => {
       if (this._thread) {
         this._thread.once('exit', () => resolve())
       } else {
-        this._process!.once('exit', () => resolve())
+        const proc = this._process!
+        proc.once('exit', () => resolve())
+        proc.on('error', () => {
+          // Errors of a running process don't mean that it exited.
+          if (proc.pid === undefined) resolve()
+        })
       }
     })
   }

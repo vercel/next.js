@@ -488,9 +488,14 @@ describeUnix('ForkServer', () => {
         const stdout = readAll(worker.stdout)
         const stderr = readAll(worker.stderr)
         const message = await nextMessage(worker, 'started')
-        const exit = nextEvent(worker, 'exit')
+        // 'exit' can fire before the output was read, so wait for its end.
+        const done = Promise.all([
+          nextEvent(worker, 'exit'),
+          finished(worker.stdout, { writable: false }),
+          finished(worker.stderr, { writable: false }),
+        ])
         worker.send({ cmd: 'exit' })
-        await exit
+        await done
         return { message, stdout: stdout(), stderr: stderr() }
       })
     )
@@ -750,6 +755,20 @@ describeUnix('WorkerPool with a fork server', () => {
     expect(pool.getStdout().writableEnded).toBe(true)
     expect(stdout().length).toBe(size)
     expect(stderr()).toBe('final diagnostic\n')
+  })
+
+  it('finishes shutting down when a pending worker fails to spawn', async () => {
+    const pool = createPool({ maxWorkers: 1 })
+    // Workers are spawned in the current directory: make that fail.
+    const cwd = jest
+      .spyOn(process, 'cwd')
+      .mockReturnValue(path.join(tmpDir, 'does-not-exist'))
+    const call = pool.dispatch('add', [1, 2])
+    cwd.mockRestore()
+    // The helper reports the failed spawn only after shutdown() started.
+    const shutdown = pool.shutdown()
+    await expect(call).rejects.toThrow('Worker pool ended')
+    expect(await shutdown).toEqual({ forceExited: false })
   })
 
   it('leaves no worker processes behind after shutdown', async () => {
