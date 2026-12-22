@@ -3,11 +3,17 @@ import { gunzipSync, inflateSync } from 'zlib'
 import { nextTestSetup } from 'e2e-utils'
 import { SWITCHYARD_ENV } from 'next/dist/server/lib/switchyard-env'
 
-/** Sends a GET and returns the status, headers and decompressed body. */
+/**
+ * Sends a request (a GET unless a method is given) and returns the status,
+ * headers and decompressed body. A body without a Content-Length header goes
+ * out chunked.
+ */
 function getFrom(
   port: number,
   target: string,
-  headers: Record<string, string | string[]> = {}
+  headers: Record<string, string | string[]> = {},
+  method = 'GET',
+  body?: string
 ): Promise<{
   status: number
   headers: IncomingHttpHeaders
@@ -18,6 +24,7 @@ function getFrom(
       {
         host: '127.0.0.1',
         port,
+        method,
         path: target,
         headers,
         // Resume Node in finally if a request unexpectedly needs it.
@@ -48,7 +55,7 @@ function getFrom(
       }
     )
     req.on('error', reject)
-    req.end()
+    req.end(body)
   })
 }
 
@@ -81,8 +88,12 @@ describe('switchyard-go direct path', () => {
   })
   if (skipped) return
 
-  const get = (target: string, headers?: Record<string, string | string[]>) =>
-    getFrom(Number(next.appPort), target, headers)
+  const get = (
+    target: string,
+    headers?: Record<string, string | string[]>,
+    method?: string,
+    body?: string
+  ) => getFrom(Number(next.appPort), target, headers, method, body)
   const received = (
     target: string,
     headers?: Record<string, string | string[]>
@@ -112,6 +123,14 @@ describe('switchyard-go direct path', () => {
         '/go/files/a/b.txt',
       ]) {
         expect((await received(target)).requestURI).toBe(target)
+      }
+      // Uploads, with a length and chunked.
+      for (const headers of [{ 'Content-Length': '12' }, {}]) {
+        const res = await get('/go/echo', headers, 'POST', 'request body')
+        expect(JSON.parse(res.body.toString())).toMatchObject({
+          method: 'POST',
+          body: 'request body',
+        })
       }
       // As a browser or fetch sends it.
       const browser = { 'Accept-Encoding': 'gzip, deflate, br, zstd' }

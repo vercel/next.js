@@ -19,6 +19,9 @@ type Request struct {
 	Header map[string][]string
 	// Body length: 0 for none, -1 when unknown (chunked).
 	ContentLength int64
+	// The trailer fields a chunked request declared. Go's server moves the
+	// Trailer header out of Header into http.Request.Trailer.
+	Trailer map[string][]string
 }
 
 // Decision is Decide's answer.
@@ -103,6 +106,9 @@ func (t *Table) checkRequest(r Request) string {
 			}
 		}
 	}
+	if len(r.Trailer) > 0 {
+		return "header Trailer"
+	}
 	for _, names := range [][]string{headersNodeHandles, t.nodeHeaders} {
 		for _, name := range names {
 			if _, ok := r.Header[name]; ok {
@@ -138,9 +144,6 @@ func (t *Table) checkRequest(r Request) string {
 		// client writes none for them, here and on Switchyard's proxy to Node
 		// alike. Sending such requests to Node wouldn't change what the worker
 		// gets, so they aren't.
-	}
-	if r.ContentLength != 0 {
-		return "request body"
 	}
 	return ""
 }
