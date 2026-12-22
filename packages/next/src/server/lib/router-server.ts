@@ -1273,8 +1273,10 @@ export async function initialize(opts: {
 
         // Build Nitro-style pre-indexed static route table for immutable
         // build-time prerendered App Pages, Pages SSG, and force-static App Routes
-        // (skipped if custom cacheHandler/cacheHandlers are configured).
+        // (skipped if memory caching is disabled via cacheMaxMemorySize: 0 or
+        // custom cacheHandler/cacheHandlers are configured).
         if (
+          config.cacheMaxMemorySize !== 0 &&
           !config.cacheHandler &&
           (!config.cacheHandlers ||
             !Object.values(config.cacheHandlers).some(Boolean))
