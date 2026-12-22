@@ -1038,32 +1038,20 @@ import { NextRequest, NextResponse } from 'next/server'
 import { decrypt } from '@/app/lib/session'
 import { cookies } from 'next/headers'
 
-// 1. Specify protected and public routes
+// 1. Specify protected routes
 const protectedRoutes = ['/dashboard']
-const publicRoutes = ['/login', '/signup', '/']
 
 export default async function proxy(req: NextRequest) {
-  // 2. Check if the current route is protected or public
-  const path = req.nextUrl.pathname
-  const isProtectedRoute = protectedRoutes.includes(path)
-  const isPublicRoute = publicRoutes.includes(path)
+  // 2. Check if the current route is protected
+  const isProtectedRoute = protectedRoutes.includes(req.nextUrl.pathname)
 
-  // 3. Decrypt the session from the cookie
+  // 3. Read and verify the session cookie
   const cookie = (await cookies()).get('session')?.value
   const session = await decrypt(cookie)
 
-  // 4. Redirect to /login if the user is not authenticated
-  if (isProtectedRoute && !session?.userId) {
+  // 4. Redirect requests to protected routes without a valid session cookie
+  if (isProtectedRoute && !session) {
     return NextResponse.redirect(new URL('/login', req.nextUrl))
-  }
-
-  // 5. Redirect to /dashboard if the user is authenticated
-  if (
-    isPublicRoute &&
-    session?.userId &&
-    !req.nextUrl.pathname.startsWith('/dashboard')
-  ) {
-    return NextResponse.redirect(new URL('/dashboard', req.nextUrl))
   }
 
   return NextResponse.next()
@@ -1080,32 +1068,20 @@ import { NextResponse } from 'next/server'
 import { decrypt } from '@/app/lib/session'
 import { cookies } from 'next/headers'
 
-// 1. Specify protected and public routes
+// 1. Specify protected routes
 const protectedRoutes = ['/dashboard']
-const publicRoutes = ['/login', '/signup', '/']
 
 export default async function proxy(req) {
-  // 2. Check if the current route is protected or public
-  const path = req.nextUrl.pathname
-  const isProtectedRoute = protectedRoutes.includes(path)
-  const isPublicRoute = publicRoutes.includes(path)
+  // 2. Check if the current route is protected
+  const isProtectedRoute = protectedRoutes.includes(req.nextUrl.pathname)
 
-  // 3. Decrypt the session from the cookie
+  // 3. Read and verify the session cookie
   const cookie = (await cookies()).get('session')?.value
   const session = await decrypt(cookie)
 
-  // 5. Redirect to /login if the user is not authenticated
-  if (isProtectedRoute && !session?.userId) {
+  // 4. Redirect requests to protected routes without a valid session cookie
+  if (isProtectedRoute && !session) {
     return NextResponse.redirect(new URL('/login', req.nextUrl))
-  }
-
-  // 6. Redirect to /dashboard if the user is authenticated
-  if (
-    isPublicRoute &&
-    session?.userId &&
-    !req.nextUrl.pathname.startsWith('/dashboard')
-  ) {
-    return NextResponse.redirect(new URL('/dashboard', req.nextUrl))
   }
 
   return NextResponse.next()
@@ -1116,6 +1092,14 @@ export const config = {
   matcher: ['/((?!api|_next/static|_next/image|.*\\.png$).*)'],
 }
 ```
+
+<AppOnly>
+
+The example leaves `/login` reachable for requests that carry a session cookie. Proxy only reads the cookie, and with [database sessions](#database-sessions) a cookie can remain valid after the session is revoked in the database. If Proxy redirected those requests to `/dashboard`, and the [Data Access Layer (DAL)](#creating-a-data-access-layer-dal) redirected them back to `/login`, the browser would loop between the two routes. To redirect signed-in users away from `/login`, check the session on the login page with the DAL's `getSession()` function.
+
+When reviewing auth redirects, diagram the request flow yourself or ask your coding agent to trace it. Follow each redirect as a new request and note what Proxy and the DAL see. Request `/dashboard` in three cases: no session cookie, an active database session, and a revoked database session with a still-valid cookie. The first and third cases should end at `/login`, and the second at `/dashboard`.
+
+</AppOnly>
 
 While Proxy can be useful for initial checks, it should not be your only line of defense in protecting your data. The majority of security checks should be performed as close as possible to your data source, see [Data Access Layer](#creating-a-data-access-layer-dal) for more information.
 
@@ -1133,7 +1117,7 @@ We recommend creating a DAL to centralize your data requests and authorization l
 
 The DAL should include a function that verifies the user's session as they interact with your application. At the very least, the function should check if the session is valid, then redirect or return the user information needed to make further requests.
 
-For example, create a separate file for your DAL that includes a `verifySession()` function. Then use React's [cache](https://react.dev/reference/react/cache) API to memoize the return value of the function during a React render pass:
+For example, create a separate file for your DAL with two functions. The `getSession()` function returns the session, or `null` when the session is not valid. The `verifySession()` function calls `getSession()` and redirects to `/login` when there is no session. Use React's [cache](https://react.dev/reference/react/cache) API to memoize the return values during a React render pass:
 
 ```tsx filename="app/lib/dal.ts" switcher
 import 'server-only'
@@ -1143,15 +1127,25 @@ import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { decrypt } from '@/app/lib/session'
 
-export const verifySession = cache(async () => {
+export const getSession = cache(async () => {
   const cookie = (await cookies()).get('session')?.value
   const session = await decrypt(cookie)
 
   if (!session?.userId) {
-    redirect('/login')
+    return null
   }
 
   return { isAuth: true, userId: session.userId }
+})
+
+export const verifySession = cache(async () => {
+  const session = await getSession()
+
+  if (!session) {
+    redirect('/login')
+  }
+
+  return session
 })
 ```
 
@@ -1163,26 +1157,135 @@ import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { decrypt } from '@/app/lib/session'
 
-export const verifySession = cache(async () => {
+export const getSession = cache(async () => {
   const cookie = (await cookies()).get('session')?.value
   const session = await decrypt(cookie)
 
-  if (!session.userId) {
+  if (!session?.userId) {
+    return null
+  }
+
+  return { isAuth: true, userId: session.userId }
+})
+
+export const verifySession = cache(async () => {
+  const session = await getSession()
+
+  if (!session) {
     redirect('/login')
+  }
+
+  return session
+})
+```
+
+For [database sessions](#database-sessions), the cookie only holds the session ID. Look the session up in the database, so that a revoked or expired session is no longer valid:
+
+```tsx filename="app/lib/dal.ts" switcher
+export const getSession = cache(async () => {
+  const cookie = (await cookies()).get('session')?.value
+  const payload = await decrypt(cookie)
+
+  if (!payload?.sessionId) {
+    return null
+  }
+
+  // Check that the session exists in the database and has not expired
+  const data = await db.query.sessions.findMany({
+    where: and(
+      eq(sessions.id, payload.sessionId),
+      gt(sessions.expiresAt, new Date())
+    ),
+    columns: {
+      userId: true,
+    },
+  })
+
+  const session = data[0]
+
+  if (!session) {
+    return null
   }
 
   return { isAuth: true, userId: session.userId }
 })
 ```
 
-You can then invoke the `verifySession()` function in your data requests, Server Actions, and Route Handlers:
+```js filename="app/lib/dal.js" switcher
+export const getSession = cache(async () => {
+  const cookie = (await cookies()).get('session')?.value
+  const payload = await decrypt(cookie)
+
+  if (!payload?.sessionId) {
+    return null
+  }
+
+  // Check that the session exists in the database and has not expired
+  const data = await db.query.sessions.findMany({
+    where: and(
+      eq(sessions.id, payload.sessionId),
+      gt(sessions.expiresAt, new Date())
+    ),
+    columns: {
+      userId: true,
+    },
+  })
+
+  const session = data[0]
+
+  if (!session) {
+    return null
+  }
+
+  return { isAuth: true, userId: session.userId }
+})
+```
+
+The `verifySession()` function stays the same.
+
+Call `verifySession()` where a signed-out user should be sent to `/login`. Call `getSession()` where the caller decides what happens next, such as a [Route Handler](#route-handlers) that returns a `401` response, or the login page. For example, to redirect signed-in users away from `/login`:
+
+```tsx filename="app/login/page.tsx" switcher
+import { redirect } from 'next/navigation'
+import { getSession } from '@/app/lib/dal'
+import { LoginForm } from '@/app/ui/login-form'
+
+export default async function LoginPage() {
+  const session = await getSession()
+
+  if (session) {
+    redirect('/dashboard')
+  }
+
+  return <LoginForm />
+}
+```
+
+```jsx filename="app/login/page.js" switcher
+import { redirect } from 'next/navigation'
+import { getSession } from '@/app/lib/dal'
+import { LoginForm } from '@/app/ui/login-form'
+
+export default async function LoginPage() {
+  const session = await getSession()
+
+  if (session) {
+    redirect('/dashboard')
+  }
+
+  return <LoginForm />
+}
+```
+
+A missing, expired, or revoked session returns `null`, so the login form renders.
+
+You can then invoke the `verifySession()` function in your data requests:
 
 > **Good to know**: React's [`cache`](https://react.dev/reference/react/cache) deduplicates within a React render pass. Server Actions and Route Handlers are not part of a render pass, so the wrapper does nothing and every call runs the function.
 
 ```tsx filename="app/lib/dal.ts" switcher
 export const getUser = cache(async () => {
   const session = await verifySession()
-  if (!session) return null
 
   try {
     const data = await db.query.users.findMany({
@@ -1192,6 +1295,7 @@ export const getUser = cache(async () => {
         id: true,
         name: true,
         email: true,
+        role: true,
       },
     })
 
@@ -1208,7 +1312,6 @@ export const getUser = cache(async () => {
 ```jsx filename="app/lib/dal.js" switcher
 export const getUser = cache(async () => {
   const session = await verifySession()
-  if (!session) return null
 
   try {
     const data = await db.query.users.findMany({
@@ -1218,6 +1321,7 @@ export const getUser = cache(async () => {
         id: true,
         name: true,
         email: true,
+        role: true,
       },
     })
 
@@ -1233,8 +1337,7 @@ export const getUser = cache(async () => {
 
 > **Tip**:
 >
-> - A DAL can be used to protect data fetched at request time. However, for static routes that share data between users, data will be fetched at build time and not at request time. Use [Proxy](#optimistic-checks-with-proxy-optional) to protect static routes.
-> - For secure checks, you can check if the session is valid by comparing the session ID with your database. Use React's [cache](https://react.dev/reference/react/cache) function to avoid unnecessary duplicate requests to the database during a render pass.
+> - A DAL can be used to protect data fetched at request time. However, for static routes that share data between users, data will be fetched at build time and not at request time. Use [Proxy](#optimistic-checks-with-proxy-optional) to protect static routes. Proxy only reads the cookie, so a revoked database session keeps access to a static route until the cookie expires. Content that must respect revocation needs a session check at request time.
 > - You may wish to consolidate related data requests in a JavaScript class that runs `verifySession()` before any methods.
 
 ### Using Data Transfer Objects (DTO)
@@ -1317,40 +1420,42 @@ By centralizing your data requests and authorization logic in a DAL and using DT
 Auth check in [Server Components](/docs/app/getting-started/server-and-client-components) are useful for role-based access. For example, to conditionally render components based on the user's role:
 
 ```tsx filename="app/dashboard/page.tsx" switcher
-import { verifySession } from '@/app/lib/dal'
+import { getUser } from '@/app/lib/dal'
 
 export default async function Dashboard() {
-  const session = await verifySession()
-  const userRole = session?.role // Assuming 'role' is part of the session object
+  const user = await getUser()
 
-  if (userRole === 'admin') {
+  if (user?.role === 'admin') {
     return <AdminDashboard />
-  } else if (userRole === 'user') {
-    return <UserDashboard />
-  } else {
-    redirect('/login')
   }
+
+  if (user?.role === 'user') {
+    return <UserDashboard />
+  }
+
+  return <p>You do not have access to this page.</p>
 }
 ```
 
 ```jsx filename="app/dashboard/page.jsx" switcher
-import { verifySession } from '@/app/lib/dal'
+import { getUser } from '@/app/lib/dal'
 
 export default async function Dashboard() {
-  const session = await verifySession()
-  const userRole = session?.role // Assuming 'role' is part of the session object
+  const user = await getUser()
 
-  if (userRole === 'admin') {
+  if (user?.role === 'admin') {
     return <AdminDashboard />
-  } else if (userRole === 'user') {
-    return <UserDashboard />
-  } else {
-    redirect('/login')
   }
+
+  if (user?.role === 'user') {
+    return <UserDashboard />
+  }
+
+  return <p>You do not have access to this page.</p>
 }
 ```
 
-In the example, we use the `verifySession()` function from our DAL to check for 'admin', 'user', and unauthorized roles. This pattern ensures that each user interacts only with components appropriate to their role.
+In the example, the `getUser()` function from our DAL redirects signed-out users to `/login`, and returns the role of signed-in users. A signed-in user without a known role sees a message instead of a redirect to `/login`, because the login page would send them back to the dashboard. This pattern ensures that each user interacts only with components appropriate to their role.
 
 ### Layouts and auth checks
 
@@ -1417,13 +1522,12 @@ export default async function DashboardPage() {
 You can also perform auth checks in leaf components that conditionally render UI elements based on user permissions. For example, a component that displays admin-only actions:
 
 ```tsx filename="app/ui/admin-actions.tsx" switcher
-import { verifySession } from '@/app/lib/dal'
+import { getUser } from '@/app/lib/dal'
 
 export default async function AdminActions() {
-  const session = await verifySession()
-  const userRole = session?.role
+  const user = await getUser()
 
-  if (userRole !== 'admin') {
+  if (user?.role !== 'admin') {
     return null
   }
 
@@ -1437,13 +1541,12 @@ export default async function AdminActions() {
 ```
 
 ```jsx filename="app/ui/admin-actions.jsx" switcher
-import { verifySession } from '@/app/lib/dal'
+import { getUser } from '@/app/lib/dal'
 
 export default async function AdminActions() {
-  const session = await verifySession()
-  const userRole = session?.role
+  const user = await getUser()
 
-  if (userRole !== 'admin') {
+  if (user?.role !== 'admin') {
     return null
   }
 
@@ -1471,14 +1574,13 @@ In the example below, we check the user's role before allowing the action to pro
 
 ```ts filename="app/lib/actions.ts" switcher
 'use server'
-import { verifySession } from '@/app/lib/dal'
+import { getUser } from '@/app/lib/dal'
 
 export async function serverAction(formData: FormData) {
-  const session = await verifySession()
-  const userRole = session?.role
+  const user = await getUser()
 
   // Return early if user is not authorized to perform the action
-  if (userRole !== 'admin') {
+  if (user?.role !== 'admin') {
     return null
   }
 
@@ -1488,14 +1590,13 @@ export async function serverAction(formData: FormData) {
 
 ```js filename="app/lib/actions.js" switcher
 'use server'
-import { verifySession } from '@/app/lib/dal'
+import { getUser } from '@/app/lib/dal'
 
 export async function serverAction() {
-  const session = await verifySession()
-  const userRole = session?.role
+  const user = await getUser()
 
   // Return early if user is not authorized to perform the action
-  if (userRole !== 'admin') {
+  if (user?.role !== 'admin') {
     return null
   }
 
@@ -1510,11 +1611,11 @@ Treat [Route Handlers](/docs/app/api-reference/file-conventions/route) with the 
 For example:
 
 ```ts filename="app/api/route.ts" switcher
-import { verifySession } from '@/app/lib/dal'
+import { getSession } from '@/app/lib/dal'
 
 export async function GET() {
   // User authentication and role verification
-  const session = await verifySession()
+  const session = await getSession()
 
   // Check if the user is authenticated
   if (!session) {
@@ -1523,7 +1624,14 @@ export async function GET() {
   }
 
   // Check if the user has the 'admin' role
-  if (session?.role !== 'admin') {
+  const data = await db.query.users.findMany({
+    where: eq(users.id, session.userId),
+    columns: {
+      role: true,
+    },
+  })
+
+  if (data[0]?.role !== 'admin') {
     // User is authenticated but does not have the right permissions
     return new Response(null, { status: 403 })
   }
@@ -1533,11 +1641,11 @@ export async function GET() {
 ```
 
 ```js filename="app/api/route.js" switcher
-import { verifySession } from '@/app/lib/dal'
+import { getSession } from '@/app/lib/dal'
 
 export async function GET() {
   // User authentication and role verification
-  const session = await verifySession()
+  const session = await getSession()
 
   // Check if the user is authenticated
   if (!session) {
@@ -1546,7 +1654,14 @@ export async function GET() {
   }
 
   // Check if the user has the 'admin' role
-  if (session?.role !== 'admin') {
+  const data = await db.query.users.findMany({
+    where: eq(users.id, session.userId),
+    columns: {
+      role: true,
+    },
+  })
+
+  if (data[0]?.role !== 'admin') {
     // User is authenticated but does not have the right permissions
     return new Response(null, { status: 403 })
   }
@@ -1555,7 +1670,7 @@ export async function GET() {
 }
 ```
 
-The example above demonstrates a Route Handler with a two-tier security check. It first checks for an active session, and then verifies if the logged-in user is an 'admin'.
+The example above demonstrates a Route Handler with a two-tier security check. It first checks for an active session, and then verifies if the logged-in user is an 'admin'. The handler reads the session with `getSession()`, because `verifySession()` would redirect the request to `/login` instead of returning a `401` response. It looks up the role with the user ID from that session, because `getUser()` also calls `verifySession()`.
 
 </AppOnly>
 
