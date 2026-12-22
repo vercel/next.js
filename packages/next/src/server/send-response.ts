@@ -470,6 +470,15 @@ export async function sendResponse(
         return
       }
 
+      // Attach a rejection handler to waitUntil immediately before any early
+      // return (matching streamToNodeResponse) so torn-down, HEAD, or
+      // null-body responses never trigger an unhandledRejection if waitUntil
+      // rejects.
+      const observedWaitUntil = waitUntil?.then(
+        () => undefined,
+        (err) => ({ rejected: true as const, err })
+      )
+
       if (req.method === 'HEAD') {
         fast.markUsed()
         originalResponse.end()
@@ -500,7 +509,7 @@ export async function sendResponse(
           () => undefined
         )
       }
-      if (waitUntil) {
+      if (observedWaitUntil) {
         const canCoalesce =
           !NON_ASCII.test(fast.statusText) &&
           !hasNonAsciiHeaders(originalResponse) &&
@@ -537,24 +546,22 @@ export async function sendResponse(
             resolve(true)
           }
           originalResponse.once('close', onClose)
-          waitUntil.then(
-            () => {
-              if (settled) return
-              settled = true
-              originalResponse.off('close', onClose)
-              resolve(false)
-            },
-            (err) => {
-              if (settled) return
-              settled = true
-              originalResponse.off('close', onClose)
-              if (isAbortError(err)) {
+          observedWaitUntil.then((outcome) => {
+            if (settled) return
+            settled = true
+            originalResponse.off('close', onClose)
+            if (outcome?.rejected) {
+              if (isAbortError(outcome.err)) {
                 resolve(false)
                 return
               }
-              reject(new Error('failed to pipe response', { cause: err }))
+              reject(
+                new Error('failed to pipe response', { cause: outcome.err })
+              )
+              return
             }
-          )
+            resolve(false)
+          })
           if (
             originalResponse.errored ||
             originalResponse.destroyed ||

@@ -157,14 +157,20 @@ if (
     ) {
       return false
     }
+    // Check Fetch init descriptors directly before any property read so
+    // non-enumerable getters are never evaluated twice.
+    const statusDesc = Object.getOwnPropertyDescriptor(init, 'status')
+    if (statusDesc && !('value' in statusDesc)) return false
+    const statusTextDesc = Object.getOwnPropertyDescriptor(init, 'statusText')
+    if (statusTextDesc && !('value' in statusTextDesc)) return false
+    const headersDesc = Object.getOwnPropertyDescriptor(init, 'headers')
+    if (headersDesc && !('value' in headersDesc)) return false
     for (const key in init) {
       if (key !== 'status' && key !== 'statusText' && key !== 'headers') {
         return false
       }
-      const desc = Object.getOwnPropertyDescriptor(init, key)
-      if (!desc || !('value' in desc)) return false
     }
-    const status = init.status
+    const status = statusDesc ? statusDesc.value : undefined
     if (status !== undefined) {
       if (
         typeof status !== 'number' ||
@@ -175,13 +181,14 @@ if (
         return false
       }
     }
-    const statusText = init.statusText
+    const statusText = statusTextDesc ? statusTextDesc.value : undefined
     if (statusText !== undefined) {
       if (typeof statusText !== 'string' || !isValidStatusText(statusText)) {
         return false
       }
     }
-    return isPlainHeadersRecord(init.headers)
+    const headers = headersDesc ? headersDesc.value : undefined
+    return isPlainHeadersRecord(headers)
   }
 
   type FastBody =

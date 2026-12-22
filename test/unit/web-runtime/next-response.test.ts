@@ -113,6 +113,19 @@ it('converts only Fetch init fields once, before serializing the body', () => {
   )
   expect(result.status).toBe(409)
   expect(result.headers.get('x-test')).toBe('before')
+
+  // Non-enumerable getters on ResponseInit must also be converted only once
+  let nonEnumReads = 0
+  const nonEnumInit = {}
+  Object.defineProperty(nonEnumInit, 'status', {
+    enumerable: false,
+    get() {
+      return ++nonEnumReads === 1 ? 201 : 202
+    },
+  })
+  const nonEnumRes = NextResponse.json({}, nonEnumInit)
+  expect(nonEnumRes.status).toBe(201)
+  expect(nonEnumReads).toBe(1)
 })
 
 it('preserves headers identity and live cookies proxy across materialization', async () => {

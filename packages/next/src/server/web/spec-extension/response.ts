@@ -138,14 +138,26 @@ function canUseFastInit(init: ResponseInit | undefined): boolean {
   ) {
     return false
   }
+  // Check Fetch & NextResponse init descriptors directly before any property
+  // read so non-enumerable getters are never evaluated twice.
+  const statusDesc = Object.getOwnPropertyDescriptor(init, 'status')
+  if (statusDesc && !('value' in statusDesc)) return false
+  const statusTextDesc = Object.getOwnPropertyDescriptor(init, 'statusText')
+  if (statusTextDesc && !('value' in statusTextDesc)) return false
+  const headersDesc = Object.getOwnPropertyDescriptor(init, 'headers')
+  if (headersDesc && !('value' in headersDesc)) return false
+  if (
+    Object.getOwnPropertyDescriptor(init, 'url') ||
+    Object.getOwnPropertyDescriptor(init, 'nextConfig')
+  ) {
+    return false
+  }
   for (const key in init) {
     if (key !== 'status' && key !== 'statusText' && key !== 'headers') {
       return false
     }
-    const desc = Object.getOwnPropertyDescriptor(init, key)
-    if (!desc || !('value' in desc)) return false
   }
-  const status = init.status ?? 200
+  const status = statusDesc ? statusDesc.value : 200
   if (
     typeof status !== 'number' ||
     !Number.isInteger(status) ||
@@ -155,14 +167,15 @@ function canUseFastInit(init: ResponseInit | undefined): boolean {
   ) {
     return false
   }
+  const statusText = statusTextDesc ? statusTextDesc.value : undefined
   if (
-    init.statusText !== undefined &&
-    (typeof init.statusText !== 'string' ||
-      !isValidFastStatusText(init.statusText))
+    statusText !== undefined &&
+    (typeof statusText !== 'string' || !isValidFastStatusText(statusText))
   ) {
     return false
   }
-  if (!isPlainFastHeadersRecord(init.headers)) {
+  const headers = headersDesc ? headersDesc.value : undefined
+  if (!isPlainFastHeadersRecord(headers)) {
     return false
   }
   return true
