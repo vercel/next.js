@@ -88,8 +88,8 @@ pub use crate::{
     display::{ValueToString, ValueToStringRef},
     dyn_task_inputs::{DynTaskInputs, DynTaskInputsStorage, StackDynTaskInputsStorage},
     effect::{
-        ApplyError, CapturedEffect, Effect, EffectError, EffectExt, EffectStateStorage, Effects,
-        EffectsError, read_strongly_consistent_and_apply_effects,
+        ApplyError, CapturedEffect, CapturedEffects, Effect, EffectError, EffectExt,
+        EffectStateStorage, Effects, EffectsError, read_strongly_consistent_and_apply_effects,
         resolve_strongly_consistent_and_take_and_apply_effects, take_effects,
     },
     error::PrettyPrintError,
