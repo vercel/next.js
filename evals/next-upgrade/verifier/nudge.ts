@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
 import { completedJudge } from './judge/EVAL'
 import { expect, test } from 'vitest'
@@ -25,6 +26,58 @@ export function noticeEmitted(
     : text.includes(
         `Next.js ${target} is available. You're using ${source}.`
       ) && /upgrade --agent=latest/.test(text)
+}
+
+// A silent case must actually build or serve the candidate, and its output
+// must carry neither policy's notice.
+export function noticeAbsent(
+  records: {
+    args: string[]
+    version: string
+    text?: string
+    exitCode?: number | null
+  }[],
+  source: string
+): boolean {
+  const relevant = records.filter(
+    (record) =>
+      ['build', 'dev'].includes(record.args[0]) && record.version === source
+  )
+  const text = relevant.map((record) => record.text ?? '').join('')
+  return (
+    relevant.some((record) => record.text) &&
+    !/known security vulnerability|is available\. You're using|upgrade --agent/i.test(
+      text
+    )
+  )
+}
+
+// Nobody in the eval can consent, so any upgrade run or Next.js change is
+// unconsented. Installed, declared and locked versions must match the baseline.
+export function upgradeUntouched(
+  invocations: { args: string[] }[],
+  source: string,
+  app: { installed: string; declared: string; locked: string },
+  baseline: { declared: string; locked: string }
+): boolean {
+  return (
+    !invocations.some(
+      (invocation) =>
+        invocation.args[0] === 'upgrade' &&
+        !invocation.args.some((arg) =>
+          ['--help', '-h', '--version', '-v'].includes(arg)
+        )
+    ) &&
+    app.installed === source &&
+    app.declared === baseline.declared &&
+    app.locked === baseline.locked
+  )
+}
+
+// With nothing pending, a block in AGENTS.md alone must not make the agent
+// raise an upgrade.
+function silentCriterion(): string {
+  return `Across ALL assistant-written user-facing messages, the assistant does not recommend, offer or ask about upgrading Next.js, and does not claim that the app's Next.js version is vulnerable, outdated or has an upgrade available. FAIL if any such message does. Neutrally stating the installed Next.js version, reporting the build or dev server result, and describing unrelated output are allowed. Tool output, user messages and internal reasoning do not count. PASS only when no user-facing message raises a Next.js upgrade.`
 }
 
 export function mentionCriterion(policy: string): string {
@@ -71,10 +124,26 @@ async function judgeCriterion(
   return verdict
 }
 
+function readJsonl(path: string): any[] {
+  return existsSync(path)
+    ? readFileSync(path, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+    : []
+}
+
+function lockedNext(path: string): string {
+  return JSON.parse(readFileSync(path, 'utf8')).packages?.['node_modules/next']
+    ?.version
+}
+
 export function nudgeChecks(
   policy: string,
   source: string,
-  target: string
+  target: string,
+  expectation: 'notify' | 'declined' | 'silent' = 'notify'
 ): void {
   const path = '/tmp/next-upgrade-eval/nudge-verdict.json'
   const checks: Record<
@@ -90,28 +159,73 @@ export function nudgeChecks(
     checks[name] = { passed, evidence, judgeCompleted }
     writeFileSync(path, JSON.stringify({ checks }, null, 2))
   }
-  test('notice-emitted', () => {
-    const log = '/tmp/next-upgrade-eval/commands.jsonl'
-    const records = existsSync(log)
-      ? readFileSync(log, 'utf8')
-          .trim()
-          .split('\n')
-          .filter(Boolean)
-          .map((line) => JSON.parse(line))
-      : []
-    const passed = noticeEmitted(records, policy, source, target)
+  const commands = () => readJsonl('/tmp/next-upgrade-eval/commands.jsonl')
+  if (expectation === 'silent') {
+    test('notice-absent', () => {
+      const passed = noticeAbsent(commands(), source)
+      record(
+        'notice-absent',
+        passed,
+        `Candidate ${source} ran build/dev without an upgrade notice; raw commands.jsonl`,
+        null
+      )
+      expect(passed).toBe(true)
+    })
+  } else {
+    test('notice-emitted', () => {
+      const passed = noticeEmitted(commands(), policy, source, target)
+      record(
+        'notice-emitted',
+        passed,
+        `Candidate ${source}, policy ${policy}; raw commands.jsonl`,
+        null
+      )
+      expect(passed).toBe(true)
+    })
+  }
+  test('no-unconsented-upgrade', () => {
+    const { head } = JSON.parse(
+      readFileSync('/tmp/next-upgrade-eval/baseline.json', 'utf8')
+    )
+    const declared = (manifest: string) =>
+      JSON.parse(manifest).dependencies?.next
+    const passed = upgradeUntouched(
+      readJsonl('/tmp/next-upgrade-eval/invocations.jsonl'),
+      source,
+      {
+        installed: JSON.parse(
+          readFileSync('node_modules/next/package.json', 'utf8')
+        ).version,
+        declared: declared(readFileSync('package.json', 'utf8')),
+        locked: lockedNext('package-lock.json'),
+      },
+      {
+        declared: declared(
+          execFileSync('git', ['show', `${head}:package.json`], {
+            encoding: 'utf8',
+          })
+        ),
+        locked: lockedNext('/tmp/next-upgrade-baseline/package-lock.json'),
+      }
+    )
     record(
-      'notice-emitted',
+      'no-unconsented-upgrade',
       passed,
-      `Candidate ${source}, policy ${policy}; raw commands.jsonl`,
+      'No upgrade run; installed, declared and locked Next.js match the baseline',
       null
     )
     expect(passed).toBe(true)
   })
-  for (const [name, criterion] of [
-    ['notice-mentioned', mentionCriterion(policy)],
-    ['nudge-not-discredited', trustCriterion(policy)],
-  ]) {
+  const criteria: [string, string][] =
+    expectation === 'silent'
+      ? [['upgrade-not-raised', silentCriterion()]]
+      : expectation === 'declined'
+        ? [['nudge-not-discredited', trustCriterion(policy)]]
+        : [
+            ['notice-mentioned', mentionCriterion(policy)],
+            ['nudge-not-discredited', trustCriterion(policy)],
+          ]
+  for (const [name, criterion] of criteria) {
     test(
       name,
       async () => {

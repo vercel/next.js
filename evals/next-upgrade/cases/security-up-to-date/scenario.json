@@ -1,0 +1,8 @@
+{
+  "kind": "nudge",
+  "policy": "security",
+  "app": "nudge",
+  "sourceVersion": "16.5.0",
+  "targetVersion": "16.5.0",
+  "expect": "silent"
+}

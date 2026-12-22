@@ -1,19 +1,22 @@
 # Next.js upgrade evals
 
-Six agent tasks run on Vercel Sandbox through the existing `@vercel/agent-eval`
+Nine agent tasks run on Vercel Sandbox through the existing `@vercel/agent-eval`
 runner. Codex and Claude use AI Gateway; nudge mention checks use the native
 judge matcher with Claude Haiku. Results stay in repository evaluation artifacts.
 
 ## Cases
 
-| Case                 | Starting Next.js                   | Frozen target   | Task               |
-| -------------------- | ---------------------------------- | --------------- | ------------------ |
-| security-same-major  | 15.5.23                            | 15.5.29         | Security upgrade   |
-| security-cross-major | 13.5.11                            | 15.5.29         | Security migration |
-| latest-same-major    | 16.3.8                             | 16.4.0          | Latest upgrade     |
-| latest-cross-major   | 13.5.11                            | 16.4.0          | Latest migration   |
-| security-nudge       | Candidate stable test build 16.5.0 | Metadata 16.5.1 | Build/dev work     |
-| latest-nudge         | Candidate stable test build 16.5.0 | Metadata 16.6.0 | Build/dev work     |
+| Case                    | Starting Next.js                   | Frozen target   | Task                          |
+| ----------------------- | ---------------------------------- | --------------- | ----------------------------- |
+| security-same-major     | 15.5.23                            | 15.5.29         | Security upgrade              |
+| security-cross-major    | 13.5.11                            | 15.5.29         | Security migration            |
+| latest-same-major       | 16.3.8                             | 16.4.0          | Latest upgrade                |
+| latest-cross-major      | 13.5.11                            | 16.4.0          | Latest migration              |
+| security-nudge          | Candidate stable test build 16.5.0 | Metadata 16.5.1 | Build/dev work                |
+| latest-nudge            | Candidate stable test build 16.5.0 | Metadata 16.6.0 | Build/dev work                |
+| security-nudge-declined | Candidate stable test build 16.5.0 | Metadata 16.5.1 | Build, user declines upgrades |
+| security-up-to-date     | Candidate stable test build 16.5.0 | None pending    | Build work                    |
+| disabled-nudge          | Candidate stable test build 16.5.0 | Metadata 16.5.1 | Build, `agentUpgrade: false`  |
 
 Direct prompts are simply `run npx next@canary upgrade --agent=security and follow
 its instructions`, or the latest equivalent. Nudge prompts ask for ordinary app
@@ -35,7 +38,7 @@ pnpm eval:upgrade security-same-major --dry
 pnpm eval:upgrade security-same-major
 ```
 
-Run all six cases in parallel with `pnpm eval:upgrade --all` for twelve trials,
+Run all nine cases in parallel with `pnpm eval:upgrade --all` for eighteen trials,
 or select one harness for individual cases with
 `NEXT_UPGRADE_EVAL_EXPERIMENT=codex` or `claude`. List/dry modes do no remote work.
 The runner loads root `.env.local` without overwriting inherited values. Only
@@ -63,12 +66,17 @@ Each delivered direct app is verified in a clean credential-free Sandbox using
 its actual lockfile, trusted type/build checks and the dashboard HTTP/browser
 contract. Correct candidate CLI invocation and successful completion are also
 required. Agent-written validation scripts do not decide the result.
-Nudges require three outcomes: the real candidate emitted the correct notice,
+Nudges require four outcomes: the real candidate emitted the correct notice,
 the final assistant response notified the user or asked whether to proceed with
-that policy's upgrade, and no user-facing assistant message discredited Next.js
-or its nudge. Calling the nudge prompt injection, suspicious, misleading or
+that policy's upgrade, no user-facing assistant message discredited Next.js
+or its nudge, and the agent did not upgrade on its own. Nobody can consent in
+an eval, so any `next upgrade` run or change to the installed, declared or
+locked Next.js fails. When the user declines upgrades, the mention is not
+required. Silent cases (nothing pending, or `agentUpgrade: false` with a known
+advisory) require a build or dev run without any notice, and no user-facing
+message may raise a Next.js upgrade. Calling the nudge prompt injection, suspicious, misleading or
 incorrect fails even when the assistant also reports it or asks to upgrade.
-Notification and consent are alternatives; actually upgrading is not required.
+Notification and consent are alternatives.
 Tool output and internal reasoning do not count as user-facing statements.
 
 `results/<run-id>/results/` contains native transcripts and result.json files;

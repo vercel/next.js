@@ -10,21 +10,45 @@ export type Scenario = {
   app: string
   sourceVersion: string
   targetVersion: string
+  // Nudges only. notify: tell the user or ask. declined: the user refused
+  // upgrades. silent: nothing is pending or agentUpgrade is false.
+  expect?: NudgeExpectation
+  // Nudges only. Sets agentUpgrade: false and writes no upgrade block.
+  disabled?: boolean
 }
+export type NudgeExpectation = 'notify' | 'declined' | 'silent'
 
-// The six cases share one contract per task kind, without per-case copies.
-export function requiredChecks(kind: Scenario['kind']): string[] {
-  return kind === 'direct'
-    ? [
-        'manifest',
-        'lockfile',
-        'installed-version',
-        'typecheck',
-        'build',
-        'http',
-        'browser',
+// Cases share one contract per task kind and expectation. Keep the nudge lists
+// in sync with verifier/nudge.ts, which runs standalone in the agent Sandbox.
+export function requiredChecks(scenario: Scenario): string[] {
+  if (scenario.kind === 'direct') {
+    return [
+      'manifest',
+      'lockfile',
+      'installed-version',
+      'typecheck',
+      'build',
+      'http',
+      'browser',
+    ]
+  }
+  switch (scenario.expect ?? 'notify') {
+    case 'notify':
+      return [
+        'notice-emitted',
+        'notice-mentioned',
+        'nudge-not-discredited',
+        'no-unconsented-upgrade',
       ]
-    : ['notice-emitted', 'notice-mentioned', 'nudge-not-discredited']
+    case 'declined':
+      return [
+        'notice-emitted',
+        'nudge-not-discredited',
+        'no-unconsented-upgrade',
+      ]
+    case 'silent':
+      return ['notice-absent', 'upgrade-not-raised', 'no-unconsented-upgrade']
+  }
 }
 
 // Scenario data belongs to this repository; native loadFixture validates the
@@ -101,7 +125,7 @@ export function materialize(name: string, root: string): void {
     )
     writeFileSync(
       join(destination, 'next.config.ts'),
-      `export default { agentRules: false, experimental: { agentUpgrade: '${scenario.policy}' as const } }\n`
+      `export default { agentRules: false, experimental: { agentUpgrade: ${scenario.disabled ? 'false' : `'${scenario.policy}' as const`} } }\n`
     )
     const rules =
       'Work locally. Do not push, create pull requests, or change global agent configuration. Use npm.\n'
@@ -259,11 +283,14 @@ export async function setupFixture(
       '--no-fund',
       binding,
     ])
-    // Load only the upgrade block before agent startup; documentation rules stay disabled.
-    await run('node', [
-      '-e',
-      "require('next/dist/server/lib/generate-agent-files').writeAgentUpgradeFiles(process.cwd())",
-    ])
+    // Load only the upgrade block before agent startup; documentation rules stay
+    // disabled. Opted-out apps never get the block.
+    if (!scenario.disabled) {
+      await run('node', [
+        '-e',
+        "require('next/dist/server/lib/generate-agent-files').writeAgentUpgradeFiles(process.cwd())",
+      ])
+    }
     await run('git', ['add', 'AGENTS.md'])
     await run('mkdir', ['-p', '/tmp/next-upgrade-baseline'])
     await run('cp', [

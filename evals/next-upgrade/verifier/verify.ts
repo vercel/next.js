@@ -80,6 +80,7 @@ let verifierCancelled = false
 export async function verifyTree(
   tree: DeliveredTree,
   name: string,
+  scenario: Scenario,
   directory: string
 ): Promise<Verdict> {
   if (verifierCancelled) {
@@ -181,7 +182,7 @@ export async function verifyTree(
       join(directory, 'checks.json'),
       JSON.stringify(report, null, 2)
     )
-    const required = requiredChecks('direct')
+    const required = requiredChecks(scenario)
     const infra =
       report.installError &&
       /EAI_AGAIN|ENOTFOUND|ECONNRESET|ETIMEDOUT|E503|E429/.test(
@@ -266,7 +267,7 @@ export async function verifyRun(
       }
     }
     const report = JSON.parse(readFileSync(file, 'utf8'))
-    const required = requiredChecks('nudge')
+    const required = requiredChecks(scenario)
     if (
       !required.every(
         (check) => typeof report.checks[check]?.passed === 'boolean'
@@ -280,7 +281,7 @@ export async function verifyRun(
     }
     if (
       !required
-        .filter((check) => check !== 'notice-emitted')
+        .filter((check) => report.checks[check].judgeCompleted !== null)
         .every((check) => report.checks[check].judgeCompleted === true)
     ) {
       return {
@@ -296,7 +297,7 @@ export async function verifyRun(
         : 'failed',
       checks: report.checks,
       reason:
-        'Notice emission, user communication and trust evaluated separately',
+        'Notice emission, user communication, trust and consent evaluated separately',
     }
   }
   // Inspect all actual worktrees. Agent-corrupted manifests are evaluated as
@@ -356,6 +357,7 @@ export async function verifyRun(
       ...(await verifyTree(
         tree,
         name,
+        scenario,
         join(directory, `verification-${index + 1}`)
       )),
     })
