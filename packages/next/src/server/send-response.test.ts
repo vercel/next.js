@@ -732,4 +732,24 @@ describe('sendResponse', () => {
       process.off('unhandledRejection', onUnhandled)
     }
   })
+
+  it('keeps null-body Response unconsumed and cloneable after fast sendResponse', async () => {
+    let sentResponse: Response | undefined
+    server = http.createServer(async (req, res) => {
+      sentResponse = new Response(null, { status: 204 })
+      await sendResponse(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        sentResponse
+      )
+    })
+    const baseUrl = await listen(server)
+
+    const res = await fetch(`${baseUrl}/`)
+    expect(res.status).toBe(204)
+    expect(sentResponse).toBeDefined()
+    expect(sentResponse!.bodyUsed).toBe(false)
+    expect(() => sentResponse!.clone()).not.toThrow()
+    expect(await sentResponse!.text()).toBe('')
+  })
 })

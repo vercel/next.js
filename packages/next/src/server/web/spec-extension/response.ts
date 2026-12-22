@@ -632,6 +632,9 @@ for (const method of [
         )
       }
       const native = materializeFastNative(fast)
+      if (fast.headers && fast.headers !== native.headers) {
+        syncHeadersTo(fast.headers, native.headers)
+      }
       const fn = native[method] as (...fnArgs: unknown[]) => unknown
       return fn.apply(native, args)
     },
@@ -648,11 +651,10 @@ Object.defineProperty(FastNextResponseProto, 'clone', {
       throw new TypeError('Response.clone: Body has already been consumed.')
     }
     const native = materializeFastNative(fast)
-    const cloned = native.clone()
     if (fast.headers && fast.headers !== native.headers) {
-      syncHeadersTo(fast.headers, cloned.headers)
+      syncHeadersTo(fast.headers, native.headers)
     }
-    return cloned
+    return native.clone()
   },
 })
 
