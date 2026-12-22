@@ -179,8 +179,23 @@ function buildFastHeaders(fast: FastResponseState): Headers {
   return headers
 }
 
+function syncHeadersTo(source: Headers, target: Headers): void {
+  for (const key of Array.from(target.keys())) {
+    target.delete(key)
+  }
+  for (const [key, value] of source.entries()) {
+    if (key !== 'set-cookie') {
+      target.append(key, value)
+    }
+  }
+  for (const cookie of source.getSetCookie()) {
+    target.append('set-cookie', cookie)
+  }
+}
+
 function materializeFastNative(fast: FastResponseState): Response {
   if (!fast.native) {
+    const hadExistingHeaders = fast.headers !== undefined
     const headers = fast.headers ?? buildFastHeaders(fast)
     const body = fast.bodyUsed ? null : (fast.rawBody ?? null)
     const native = new NativeResponseCtor(body, {
@@ -188,8 +203,11 @@ function materializeFastNative(fast: FastResponseState): Response {
       statusText: fast.statusText,
       headers,
     })
-    // Keep headers in sync with the materialized native Response.
-    fast.headers = native.headers
+    // Preserve header identity if a caller (or cookies proxy) already obtained
+    // `fast.headers` before materialization; otherwise adopt `native.headers`.
+    if (!hadExistingHeaders) {
+      fast.headers = native.headers
+    }
     fast.native = native
     fast.rawBody = undefined
   }
@@ -552,8 +570,9 @@ Object.defineProperties(FastNextResponseProto, {
     enumerable: true,
     get(this: NextResponse) {
       const fast = this[INTERNALS].fast!
+      if (fast.headers) return fast.headers
       if (fast.native) return fast.native.headers
-      return fast.headers ?? buildFastHeaders(fast)
+      return buildFastHeaders(fast)
     },
   },
   body: {
@@ -581,7 +600,6 @@ for (const method of [
   'blob',
   'formData',
   'bytes',
-  'clone',
 ] as const) {
   Object.defineProperty(FastNextResponseProto, method, {
     configurable: true,
@@ -594,6 +612,21 @@ for (const method of [
     },
   })
 }
+
+Object.defineProperty(FastNextResponseProto, 'clone', {
+  configurable: true,
+  writable: true,
+  enumerable: false,
+  value(this: NextResponse) {
+    const fast = this[INTERNALS].fast!
+    const native = materializeFastNative(fast)
+    const cloned = native.clone()
+    if (fast.headers && fast.headers !== native.headers) {
+      syncHeadersTo(fast.headers, cloned.headers)
+    }
+    return cloned
+  },
+})
 
 interface ResponseInit extends globalThis.ResponseInit {
   nextConfig?: {

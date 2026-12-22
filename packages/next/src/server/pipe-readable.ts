@@ -130,7 +130,7 @@ export function streamToNodeResponse(
   buffered = false,
   method?: string,
   detached = false,
-  canCoalesceHeaders = true
+  canCoalesceHeaders = false
 ): Promise<void> {
   const hasCompression = 'flush' in res && typeof res.flush === 'function'
   const statusCode = res.statusCode

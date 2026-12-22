@@ -202,20 +202,34 @@ if (
     return false
   }
 
-  function ensureHeaders(st: FastState): Headers {
-    if (st.native) return st.native.headers
-    if (!st.headers) {
-      const h = st.headersInit ? new Headers(st.headersInit) : new Headers()
-      if (st.defaultContentType && !h.has('content-type')) {
-        h.set('content-type', st.defaultContentType)
-      }
-      st.headers = h
+  function syncHeadersTo(source: Headers, target: Headers): void {
+    for (const key of Array.from(target.keys())) {
+      target.delete(key)
     }
-    return st.headers
+    for (const [key, value] of source.entries()) {
+      if (key !== 'set-cookie') {
+        target.append(key, value)
+      }
+    }
+    for (const cookie of source.getSetCookie()) {
+      target.append('set-cookie', cookie)
+    }
+  }
+
+  function ensureHeaders(st: FastState): Headers {
+    if (st.headers) return st.headers
+    if (st.native) return st.native.headers
+    const h = st.headersInit ? new Headers(st.headersInit) : new Headers()
+    if (st.defaultContentType && !h.has('content-type')) {
+      h.set('content-type', st.defaultContentType)
+    }
+    st.headers = h
+    return h
   }
 
   function materialize(st: FastState): Response {
     if (st.native) return st.native
+    const hadExistingHeaders = st.headers !== undefined
     const headers = ensureHeaders(st)
     const rawBody = st.body
     const native = new NativeResponse(
@@ -234,7 +248,9 @@ if (
     st.native = native
     st.body = undefined
     st.headersInit = undefined
-    st.headers = undefined
+    if (!hadExistingHeaders) {
+      st.headers = native.headers
+    }
     return native
   }
 
@@ -461,7 +477,12 @@ if (
     clone(): Response {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeProto.clone.call(this)
-      return materialize(st).clone()
+      const native = materialize(st)
+      const cloned = native.clone()
+      if (st.headers && st.headers !== native.headers) {
+        syncHeadersTo(st.headers, cloned.headers)
+      }
+      return cloned
     }
 
     [FAST_SEND_KEY]() {

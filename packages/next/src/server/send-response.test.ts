@@ -12,8 +12,9 @@ import { createRequestResponseMocks } from './lib/mock-request'
 import { releaseCompressionStream } from './lib/release-compression-stream'
 import { NextNodeServerSpan } from './lib/trace/constants'
 import { getTracer } from './lib/trace/tracer'
-import { sendResponse } from './send-response'
+import { sendResponse, sendResponseSyncOrAsync } from './send-response'
 import { NextResponse } from './web/spec-extension/response'
+import { NEXT_RESPONSE_FAST_SEND } from './web/utils'
 
 async function listen(server: http.Server): Promise<string> {
   await new Promise<void>((resolve) => server.listen(0, resolve))
@@ -463,5 +464,66 @@ describe('sendResponse', () => {
     } finally {
       traceSpy.mockRestore()
     }
+  })
+
+  it('frames null-body fast responses with Content-Length: 0 for 200/205 and no body framing for 204', async () => {
+    server = http.createServer(async (req, res) => {
+      const status = Number(req.url?.slice(1) || '200')
+      const response = new Response(null, { status }) as Response & {
+        [NEXT_RESPONSE_FAST_SEND]?: () => {
+          status: number
+          statusText: string
+          rawBody: null
+          defaultContentType: undefined
+          headers: undefined
+          headersInit: undefined
+          markUsed: () => void
+        }
+      }
+      response[NEXT_RESPONSE_FAST_SEND] = () => ({
+        status,
+        statusText: '',
+        rawBody: null,
+        defaultContentType: undefined,
+        headers: undefined,
+        headersInit: undefined,
+        markUsed: () => {},
+      })
+      await sendResponseSyncOrAsync(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        response
+      )
+    })
+    const baseUrl = await listen(server)
+
+    const getRaw = (
+      reqPath: string
+    ): Promise<{ status: number; headers: http.IncomingHttpHeaders }> =>
+      new Promise((resolve, reject) => {
+        http
+          .get(`${baseUrl}${reqPath}`, (res) => {
+            res.resume()
+            res.on('end', () =>
+              resolve({ status: res.statusCode || 0, headers: res.headers })
+            )
+          })
+          .on('error', reject)
+      })
+
+    const res200 = await getRaw('/200')
+    expect(res200.status).toBe(200)
+    expect(res200.headers['content-length']).toBe('0')
+    expect(res200.headers['transfer-encoding']).toBeUndefined()
+
+    const res205 = await getRaw('/205')
+    expect(res205.status).toBe(205)
+    expect(res205.headers['content-length']).toBe('0')
+    expect(res205.headers['transfer-encoding']).toBeUndefined()
+
+    const res204 = await getRaw('/204')
+    expect(res204.status).toBe(204)
+    expect(res204.headers['content-length']).toBeUndefined()
+    expect(res204.headers['transfer-encoding']).toBeUndefined()
   })
 })
