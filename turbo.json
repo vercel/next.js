@@ -115,8 +115,8 @@
     "//#ci:test-unit:node20": {
       "dependsOn": [
         "^build",
-        "next#build:code",
-        "next#build:devtools",
+        "next#prune:code",
+        "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
         "@next/routing#build",
@@ -168,8 +168,8 @@
     "//#ci:test-unit:node22": {
       "dependsOn": [
         "^build",
-        "next#build:code",
-        "next#build:devtools",
+        "next#prune:code",
+        "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
         "@next/routing#build",
@@ -221,8 +221,8 @@
     "//#ci:test-unit:node24": {
       "dependsOn": [
         "^build",
-        "next#build:code",
-        "next#build:devtools",
+        "next#prune:code",
+        "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
         "@next/routing#build",
@@ -274,8 +274,8 @@
     "//#ci:test-next-config-ts-native-ts:node22": {
       "dependsOn": [
         "^build",
-        "next#build:code",
-        "next#build:devtools",
+        "next#prune:code",
+        "next#prune:devtools",
         "@next/mcp#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native"
@@ -309,8 +309,8 @@
     "//#ci:test-next-config-ts-native-ts:node24": {
       "dependsOn": [
         "^build",
-        "next#build:code",
-        "next#build:devtools",
+        "next#prune:code",
+        "next#prune:devtools",
         "@next/mcp#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native"
@@ -584,8 +584,8 @@
     "//#ci:test-firefox-safari": {
       "dependsOn": [
         "^build",
-        "next#build:code",
-        "next#build:devtools",
+        "next#prune:code",
+        "next#prune:devtools",
         "@next/mcp#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native"
@@ -629,8 +629,8 @@
     "//#ci:test-switchyard-prod:1": {
       "dependsOn": [
         "^build",
-        "next#build:code",
-        "next#build:devtools",
+        "next#prune:code",
+        "next#prune:devtools",
         "@next/mcp#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native"
@@ -683,8 +683,8 @@
     "//#ci:test-switchyard-prod:2": {
       "dependsOn": [
         "^build",
-        "next#build:code",
-        "next#build:devtools",
+        "next#prune:code",
+        "next#prune:devtools",
         "@next/mcp#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native"

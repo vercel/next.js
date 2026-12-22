@@ -59,6 +59,18 @@
       "cache": false,
       "outputs": []
     },
+    "prune:code": {
+      "dependsOn": ["build:code"],
+      "inputs": ["taskfile-release.js"],
+      "cache": false,
+      "outputs": []
+    },
+    "prune:devtools": {
+      "dependsOn": ["build:devtools"],
+      "inputs": ["taskfile-release.js"],
+      "cache": false,
+      "outputs": []
+    },
     "typescript": {
       "dependsOn": ["build:code", "^build"],
       "tags": ["ci", "ci:cpus:16"]

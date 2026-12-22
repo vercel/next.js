@@ -3,11 +3,11 @@
   "extends": ["//"],
   "tasks": {
     "build": {
-      "dependsOn": ["next#build:code"],
+      "dependsOn": ["next#prune:code"],
       "outputs": ["dist/**"]
     },
     "typescript": {
-      "dependsOn": ["next#build:code", "^type-inputs"],
+      "dependsOn": ["next#prune:code", "^type-inputs"],
       "tags": ["$TURBO_EXTENDS$"]
     }
   }
