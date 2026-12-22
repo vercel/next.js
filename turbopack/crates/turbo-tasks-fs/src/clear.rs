@@ -20,13 +20,16 @@ use futures::{
     FutureExt,
     future::{BoxFuture, join_all},
 };
-use rustc_hash::FxHashMap;
+use parking_lot::Mutex;
+use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 use tracing::Instrument;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{ApplyError, CapturedEffect, CapturedEffects, Effects, NonLocalValue};
 
 use crate::{
     DiskFileSystem, FileSystemPath,
+    casing::fold_case,
     disk::{
         CapturedWriteEffect, CapturedWriteLinkEffect, ConcurrencyLimitedExt, DiskFileSystemInner,
     },
@@ -50,12 +53,13 @@ impl DiskFileSystem {
     /// as a whole. As the ancestor directories of written paths are never removed, this can run
     /// concurrently to the writes. `dir` itself is never removed.
     ///
-    /// On Windows and macOS, whose file systems are case-insensitive by default, entries are also
-    /// matched after lowercasing their names (a fallback that covers the common case-only
-    /// differences, not every equivalence a file system applies, such as Unicode normalization):
-    /// an entry matching a kept path (or one of its ancestors) is treated like that path, and a
-    /// kept path wins over a traversed one. Otherwise, after a case-only rename, the directory
-    /// that receives the writes (which still has the previous spelling) would be removed.
+    /// An entry whose name only differs in case from a kept path (or one of its ancestors), e.g.
+    /// the directory with the previous spelling after a case-only rename, is treated like that
+    /// path when it is the same entry on a case-insensitive file system (an alias, which the write
+    /// corrects to the requested spelling, see [`crate::casing::Casing`]), and removed when it
+    /// is a distinct entry. A kept path wins over a traversed one. The comparison lowercases names,
+    /// which doesn't cover every equivalence a file system might apply (e.g. Unicode
+    /// normalization).
     ///
     /// The paths are only collected when the effect is applied, and are not retained afterwards.
     pub fn with_clear_effect(
@@ -64,22 +68,11 @@ impl DiskFileSystem {
         dir: &FileSystemPath,
         keep: Arc<Vec<RcStr>>,
     ) -> Effects {
-        self.with_clear_effect_inner(effects, dir, keep, cfg!(any(windows, target_os = "macos")))
-    }
-
-    fn with_clear_effect_inner(
-        &self,
-        effects: &Effects,
-        dir: &FileSystemPath,
-        keep: Arc<Vec<RcStr>>,
-        case_insensitive: bool,
-    ) -> Effects {
         effects.with_additional_effect(Box::new(ClearEffect {
             inner: self.inner.clone(),
             dir: Arc::new(self.to_sys_path_raw(dir)),
             keep,
             effects: effects.captured(),
-            case_insensitive,
         }))
     }
 }
@@ -93,8 +86,6 @@ struct ClearEffect {
     keep: Arc<Vec<RcStr>>,
     /// The effects applied together with this one.
     effects: CapturedEffects,
-    /// Whether entries are also matched case-insensitively.
-    case_insensitive: bool,
 }
 
 #[async_trait]
@@ -125,6 +116,18 @@ impl CapturedEffect for ClearEffect {
         async {
             let state = self.state();
             let result = clear_dir(&state, (*self.dir).clone()).await;
+            // Writing a removed entry again (e.g. later in the session) must not be skipped as
+            // already applied.
+            let removed = state.removed.into_inner();
+            if !removed.is_empty() {
+                let removed = removed
+                    .iter()
+                    .map(|path| path.as_os_str().as_encoded_bytes())
+                    .collect::<FxHashSet<_>>();
+                self.inner
+                    .effect_state_storage
+                    .invalidate_applied(|key| is_at_or_below_any(key, &removed));
+            }
             span.record("removed_files", state.removed_files.load(Ordering::Relaxed));
             span.record(
                 "removed_directories",
@@ -188,45 +191,25 @@ impl ClearEffect {
                 }
             }
         }
-        let folded_paths = self.case_insensitive.then(|| {
-            let mut folded_paths = FxHashMap::default();
-            for (path, &kind) in &paths {
-                match folded_paths.entry(fold_case(path)) {
-                    Entry::Vacant(entry) => {
-                        entry.insert(kind);
-                    }
-                    // When paths that only differ in case are kept and traversed, keep the entry
-                    // as a whole: traversing it could remove the content of the kept path.
-                    Entry::Occupied(mut entry) => {
-                        if kind == PathKind::Kept {
-                            entry.insert(PathKind::Kept);
-                        }
-                    }
+        let mut folded_paths: FxHashMap<String, Candidates<'_>> = FxHashMap::default();
+        for (&path, &kind) in &paths {
+            match folded_paths.entry(fold_case(path)) {
+                Entry::Vacant(entry) => {
+                    entry.insert(Candidates::One([(kind, path)]));
                 }
+                Entry::Occupied(mut entry) => entry.get_mut().push((kind, path)),
             }
-            folded_paths
-        });
+        }
         ClearState {
             inner: &self.inner,
             dir: &self.dir,
             paths,
             folded_paths,
+            removed: Mutex::new(Vec::new()),
             removed_files: AtomicUsize::new(0),
             removed_directories: AtomicUsize::new(0),
         }
     }
-}
-
-/// A case-insensitive key for a relative path: its lowercase components, separated by `/`.
-fn fold_case(path: &Path) -> String {
-    let mut folded = String::new();
-    for component in path.components() {
-        if !folded.is_empty() {
-            folded.push('/');
-        }
-        folded.push_str(&component.as_os_str().to_string_lossy().to_lowercase());
-    }
-    folded
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -237,15 +220,43 @@ enum PathKind {
     Ancestor,
 }
 
+/// The paths with the same [`fold_case`] key, kept paths first: when paths that only differ in
+/// case are kept and traversed, the entry is kept as a whole, as traversing it could remove the
+/// content of the kept path. Usually there is only one, which doesn't need an allocation.
+enum Candidates<'a> {
+    One([(PathKind, &'a Path); 1]),
+    Many(Vec<(PathKind, &'a Path)>),
+}
+
+impl<'a> Candidates<'a> {
+    fn push(&mut self, candidate: (PathKind, &'a Path)) {
+        let mut all = match self {
+            Candidates::One([first]) => vec![*first],
+            Candidates::Many(all) => std::mem::take(all),
+        };
+        all.push(candidate);
+        all.sort_by_key(|(kind, _)| *kind != PathKind::Kept);
+        *self = Candidates::Many(all);
+    }
+
+    fn as_slice(&self) -> &[(PathKind, &'a Path)] {
+        match self {
+            Candidates::One(one) => one,
+            Candidates::Many(all) => all,
+        }
+    }
+}
+
 struct ClearState<'a> {
     inner: &'a DiskFileSystemInner,
     /// The cleared directory.
     dir: &'a Path,
     /// The kept paths and their ancestors, relative to `dir`.
     paths: FxHashMap<&'a Path, PathKind>,
-    /// When matching case-insensitively, `paths` with [`fold_case`] keys. Used unless an entry is
-    /// kept exactly.
-    folded_paths: Option<FxHashMap<String, PathKind>>,
+    /// `paths` by their [`fold_case`] keys. Used for entries that aren't kept exactly.
+    folded_paths: FxHashMap<String, Candidates<'a>>,
+    /// The removed entries, whose applied effects are forgotten afterwards.
+    removed: Mutex<Vec<PathBuf>>,
     removed_files: AtomicUsize,
     removed_directories: AtomicUsize,
 }
@@ -268,11 +279,12 @@ fn clear_dir<'a>(state: &'a ClearState<'a>, dir: PathBuf) -> BoxFuture<'a, Resul
                 return Err(err).with_context(|| format!("reading directory {dir:?} failed"));
             }
         };
+        let names: Vec<&OsString> = entries.iter().map(|(name, _)| name).collect();
         // Reports the first error.
         join_all(
             entries
-                .into_iter()
-                .map(|(name, file_type)| clear_entry(state, dir.join(name), file_type)),
+                .iter()
+                .map(|(name, file_type)| clear_entry(state, dir.join(name), *file_type, &names)),
         )
         .await
         .into_iter()
@@ -282,36 +294,167 @@ fn clear_dir<'a>(state: &'a ClearState<'a>, dir: PathBuf) -> BoxFuture<'a, Resul
 }
 
 /// Removes the entry at `path`, unless it is kept, or traverses it if it is an ancestor of a
-/// kept path.
-async fn clear_entry(state: &ClearState<'_>, path: PathBuf, file_type: FileType) -> Result<()> {
+/// kept path. `siblings` are the names in its directory (including its own).
+async fn clear_entry(
+    state: &ClearState<'_>,
+    path: PathBuf,
+    file_type: FileType,
+    siblings: &[&OsString],
+) -> Result<()> {
     let relative = path
         .strip_prefix(state.dir)
         .with_context(|| format!("{path:?} is not in {:?}", state.dir))?;
     // `file_type` comes from `read_dir`, so it doesn't follow links: links are removed, not their
     // targets.
-    let kind = match (state.paths.get(relative).copied(), &state.folded_paths) {
-        (Some(PathKind::Kept), _) => Some(PathKind::Kept),
-        // The folded paths include the exact path, and prefer a kept path that only differs in
-        // case over a traversed one.
-        (_, Some(folded_paths)) => folded_paths.get(&fold_case(relative)).copied(),
-        (kind, None) => kind,
-    };
-    match kind {
-        Some(PathKind::Kept) => Ok(()),
-        Some(PathKind::Ancestor) if file_type.is_dir() => clear_dir(state, path).await,
-        // A file or a link where a directory is written: the write replaces it.
-        Some(PathKind::Ancestor) => Ok(()),
-        None if file_type.is_dir() => {
-            remove_dir_all(state.inner, &path).await?;
-            state.removed_directories.fetch_add(1, Ordering::Relaxed);
-            Ok(())
+    let exact = state.paths.get(relative).copied();
+    if exact == Some(PathKind::Kept) {
+        return Ok(());
+    }
+    // Paths that only differ in case, as names in the directory of the entry. The directory was
+    // reached by traversing real directories (never links), so candidates are only considered in
+    // it: a candidate whose directory is spelled differently must be the same directory (an alias
+    // on a case-insensitive file system), not a distinct directory or a link to another one. Its
+    // name is then used in the directory of the entry, so the candidate is never accessed through
+    // another path.
+    let parent = relative.parent().unwrap_or(Path::new(""));
+    let dir = path.parent().unwrap_or(state.dir);
+    let candidates = state
+        .folded_paths
+        .get(&fold_case(relative))
+        .map(Candidates::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter(|(_, candidate)| *candidate != relative)
+        .filter_map(|&(kind, candidate)| {
+            let name = candidate.file_name()?;
+            // When both are listed, they are distinct entries (on a case-sensitive file system).
+            if siblings.iter().any(|sibling| *sibling == name) {
+                return None;
+            }
+            let candidate_parent = candidate.parent().unwrap_or(Path::new(""));
+            if candidate_parent != parent
+                && !state
+                    .inner
+                    .casing
+                    .is_alias(&state.dir.join(candidate_parent), dir)
+            {
+                return None;
+            }
+            Some((kind, dir.join(name)))
+        });
+    if exact == Some(PathKind::Ancestor) {
+        // A kept path that only differs in case wins, if it is the same entry (on a
+        // case-insensitive file system).
+        let kept = candidates
+            .filter(|(kind, _)| *kind == PathKind::Kept)
+            .collect::<SmallVec<[_; 1]>>();
+        if !kept.is_empty() {
+            let _gate = state.inner.casing.shared().await;
+            if kept
+                .iter()
+                .any(|(_, kept)| state.inner.casing.is_alias(kept, &path))
+            {
+                return Ok(());
+            }
         }
-        None => {
-            remove(state.inner, &path, is_dir_link(&path, file_type)).await?;
-            state.removed_files.fetch_add(1, Ordering::Relaxed);
-            Ok(())
+        return traverse(state, path, file_type).await;
+    }
+    let candidates = candidates.collect::<SmallVec<[_; 1]>>();
+    if candidates.is_empty() {
+        return remove_entry(state, &path, file_type).await;
+    }
+
+    // The path only differs in case from kept paths or ancestors of one in the same directory. It
+    // might be an alias of one of them on a case-insensitive file system, which a concurrent
+    // write might be correcting right now: decide while holding the gate in shared mode, which a
+    // correcting write holds exclusively.
+    let gate = state.inner.casing.shared().await;
+    for (kind, other) in candidates {
+        let confirmed = state
+            .inner
+            .casing
+            .confirm_for_clear(state.inner, &other)
+            .await
+            .with_context(|| format!("reading directory of {other:?} failed"))?;
+        if !confirmed.others.iter().any(|(o, _)| *o == path) {
+            drop(gate);
+            // It has been corrected (or removed) in the meantime.
+            if confirmed.exact.is_some() {
+                let file_type = match std::fs::symlink_metadata(&other) {
+                    Ok(metadata) => metadata.file_type(),
+                    Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+                    Err(err) => {
+                        return Err(err).with_context(|| format!("reading {other:?} failed"));
+                    }
+                };
+                return handle_kept(state, other, kind, file_type).await;
+            }
+            return Ok(());
+        }
+        if confirmed
+            .alias
+            .as_ref()
+            .is_some_and(|(alias, _)| *alias == path)
+        {
+            drop(gate);
+            // Continue with the requested spelling, so that the paths of the entries in it match
+            // the kept paths.
+            return handle_kept(state, other, kind, file_type).await;
         }
     }
+    // A distinct entry.
+    let result = remove_entry(state, &path, file_type).await;
+    drop(gate);
+    result
+}
+
+/// Handles an entry that is (an alias of) a kept path or an ancestor of one.
+async fn handle_kept(
+    state: &ClearState<'_>,
+    path: PathBuf,
+    kind: PathKind,
+    file_type: FileType,
+) -> Result<()> {
+    match kind {
+        PathKind::Kept => Ok(()),
+        PathKind::Ancestor => traverse(state, path, file_type).await,
+    }
+}
+
+/// Traverses the ancestor directory of a kept path at `path`.
+async fn traverse(state: &ClearState<'_>, path: PathBuf, file_type: FileType) -> Result<()> {
+    if file_type.is_dir() {
+        clear_dir(state, path).await
+    } else {
+        // A file or a link where a directory is written: the write replaces it.
+        Ok(())
+    }
+}
+
+/// Removes the entry at `path`, a directory as a whole.
+async fn remove_entry(state: &ClearState<'_>, path: &Path, file_type: FileType) -> Result<()> {
+    if file_type.is_dir() {
+        remove_dir_all(state.inner, path).await?;
+        state.removed_directories.fetch_add(1, Ordering::Relaxed);
+    } else {
+        remove(state.inner, path, is_dir_link(path, file_type)).await?;
+        state.removed_files.fetch_add(1, Ordering::Relaxed);
+    }
+    state
+        .inner
+        .casing
+        .record_removed(state.inner, path, file_type.is_dir());
+    state.removed.lock().push(path.to_owned());
+    Ok(())
+}
+
+/// Whether the path `key` (encoded bytes) is one of `paths` or below one of them.
+fn is_at_or_below_any(key: &[u8], paths: &FxHashSet<&[u8]>) -> bool {
+    paths.contains(key)
+        || key
+            .iter()
+            .enumerate()
+            .any(|(i, &byte)| std::path::is_separator(byte as char) && paths.contains(&key[..i]))
 }
 
 /// Lists the entries of `dir`. Names are kept as `OsString`, so entries whose name isn't valid
@@ -379,7 +522,11 @@ fn ignore_not_found(err: io::Error) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path, sync::Arc};
+    use std::{
+        fs,
+        path::Path,
+        sync::{Arc, atomic::Ordering},
+    };
 
     use turbo_rcstr::{RcStr, rcstr};
     use turbo_tasks::{Effects, Vc, read_strongly_consistent_and_apply_effects, take_effects};
@@ -387,7 +534,7 @@ mod tests {
 
     use crate::{
         DiskFileSystem, DiskFileSystemMap, DiskWatcherConfig, File, FileContent, FileSystem,
-        FileSystemPath,
+        FileSystemPath, WriteLinkContent, WriteLinkTargetType,
     };
 
     /// A turbo-tasks function, so that all callers share the same filesystem instance.
@@ -438,16 +585,25 @@ mod tests {
         root: RcStr,
         keep: Vec<RcStr>,
         conflicting: bool,
-        case_insensitive: bool,
+        simulate_aliases: bool,
     ) -> anyhow::Result<Vc<Effects>> {
+        let fs = test_fs(root.clone()).await?;
+        set_simulate_aliases(&fs, simulate_aliases);
         let op = write_outputs_operation(root.clone(), conflicting);
         op.read_strongly_consistent().await?;
         let effects = take_effects(op).await?;
-        let fs = test_fs(root.clone()).await?;
         let out = test_fs(root).root().await?.join("out")?;
-        Ok(fs
-            .with_clear_effect_inner(&effects, &out, Arc::new(keep), case_insensitive)
-            .cell())
+        Ok(fs.with_clear_effect(&effects, &out, Arc::new(keep)).cell())
+    }
+
+    /// Simulates a case-insensitive file system: entries that only differ in case are considered
+    /// aliases of each other.
+    fn set_simulate_aliases(fs: &DiskFileSystem, simulate_aliases: bool) {
+        fs.inner
+            .casing
+            .test_hooks
+            .simulate_aliases
+            .store(simulate_aliases, Ordering::SeqCst);
     }
 
     fn write_file(path: &Path, content: &str) {
@@ -600,20 +756,18 @@ mod tests {
         );
     }
 
-    /// When matching case-insensitively (the default on Windows and macOS), entries whose names
-    /// only differ in case from a written or kept path, or one of their ancestors, are handled
-    /// like that path, e.g. the previous spelling of a directory after a case-only rename. Linux
-    /// file systems are case-sensitive, so the writes don't land in those entries here.
+    /// With a case-insensitive file system (simulated), entries whose names only differ in case
+    /// from a written or kept path, or one of their ancestors, are aliases of that path: the
+    /// writes correct their spelling, and the clear effect handles them like that path.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn matches_case_insensitively() {
         let scratch = tempfile::tempdir().unwrap();
         let root_path = scratch.path();
         let out = root_path.join("out");
-        // The previous spelling of the `static/new-dir` directory: traversed
+        // The previous spelling of the `static/new-dir` directory: renamed by the write
         write_file(&out.join("static/New-Dir/a.js"), "previous");
-        write_file(&out.join("static/New-Dir/stale.js"), "stale");
-        // The previous spelling of a written file: kept
+        // The previous spelling of a written file: replaced by the write
         write_file(&out.join("server/New.js"), "previous");
         // A different spelling of a kept entry: kept as a whole
         write_file(&out.join("CACHE/data"), "cache");
@@ -643,13 +797,10 @@ mod tests {
                         "CACHE/",
                         "CACHE/data",
                         "server/",
-                        "server/New.js",
                         "server/changed.js",
                         "server/new.js",
                         "server/unchanged.js",
                         "static/",
-                        "static/New-Dir/",
-                        "static/New-Dir/a.js",
                         "static/chunks/",
                         "static/chunks/a.js",
                         "static/chunks/retained.js",
@@ -657,6 +808,7 @@ mod tests {
                         "static/new-dir/a.js",
                     ]
                 );
+                assert_eq!(fs::read_to_string(out.join("static/new-dir/a.js"))?, "a");
                 anyhow::Ok(())
             }
         })
@@ -739,5 +891,1055 @@ mod tests {
             "expected a conflict error"
         );
         assert_eq!(list_out(&out), vec!["stale.js"]);
+    }
+
+    // Spelling of written paths (see `crate::casing`)
+
+    #[turbo_tasks::function(operation, root)]
+    async fn write_files_operation(root: RcStr, files: Vec<(RcStr, RcStr)>) -> anyhow::Result<()> {
+        let out = test_fs(root).root().await?.join("out")?;
+        for (path, content) in files {
+            write(&out, &path, &content)?.await?;
+        }
+        Ok(())
+    }
+
+    #[turbo_tasks::function(operation, root)]
+    async fn write_files_effects_operation(
+        root: RcStr,
+        files: Vec<(RcStr, RcStr)>,
+        clear: bool,
+        simulate_aliases: bool,
+    ) -> anyhow::Result<Vc<Effects>> {
+        let fs = test_fs(root.clone()).await?;
+        set_simulate_aliases(&fs, simulate_aliases);
+        let op = write_files_operation(root.clone(), files);
+        op.read_strongly_consistent().await?;
+        let effects = take_effects(op).await?;
+        if !clear {
+            return Ok(effects.cell());
+        }
+        let out = test_fs(root).root().await?.join("out")?;
+        Ok(fs
+            .with_clear_effect(&effects, &out, Arc::new(Vec::new()))
+            .cell())
+    }
+
+    /// Writes `files` (path and content in the output directory) as one batch of effects.
+    async fn apply_files(
+        root: &RcStr,
+        files: &[(&str, &str)],
+        clear: bool,
+        simulate_aliases: bool,
+    ) -> anyhow::Result<()> {
+        let files = files
+            .iter()
+            .map(|(path, content)| (RcStr::from(*path), RcStr::from(*content)))
+            .collect();
+        read_strongly_consistent_and_apply_effects(
+            write_files_effects_operation(root.clone(), files, clear, simulate_aliases),
+            |e| e,
+        )
+        .await?;
+        Ok(())
+    }
+
+    #[turbo_tasks::function(operation, root)]
+    fn test_fs_operation(root: RcStr) -> Vc<DiskFileSystem> {
+        test_fs(root)
+    }
+
+    /// The number of cached and fresh directory listings so far.
+    async fn listing_counts(root: &RcStr) -> anyhow::Result<(usize, usize)> {
+        let fs = test_fs_operation(root.clone())
+            .read_strongly_consistent()
+            .await?;
+        let hooks = &fs.inner.casing.test_hooks;
+        Ok((
+            hooks.cached_listings.load(Ordering::SeqCst),
+            hooks.fresh_listings.load(Ordering::SeqCst),
+        ))
+    }
+
+    fn scratch_root(scratch: &tempfile::TempDir) -> (RcStr, std::path::PathBuf) {
+        let root_path = scratch.path();
+        (
+            RcStr::from(root_path.to_str().unwrap()),
+            root_path.join("out"),
+        )
+    }
+
+    /// On a case-sensitive file system, an entry with another spelling is a distinct entry: the
+    /// write leaves it alone, and the clear effect removes it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn distinct_spellings_are_not_corrected() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        write_file(&out.join("Foo/Page.js"), "previous");
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                async move {
+                    apply_files(&root, &[("foo/page.js", "new")], false, false).await?;
+                    assert_eq!(
+                        list_out(&out),
+                        vec!["Foo/", "Foo/Page.js", "foo/", "foo/page.js"]
+                    );
+                    assert_eq!(fs::read_to_string(out.join("Foo/Page.js"))?, "previous");
+                    // The clear effect removes the distinct entry, which is listed next to the
+                    // written one now.
+                    apply_files(&root, &[("foo/page.js", "new")], true, false).await?;
+                    assert_eq!(list_out(&out), vec!["foo/", "foo/page.js"]);
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The clear effect also removes a distinct entry with another spelling before the write
+    /// created the requested entry.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn distinct_spelling_is_removed_before_the_write() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        write_file(&out.join("Foo/Page.js"), "previous");
+        write_file(&out.join("kept.js"), "kept");
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                async move {
+                    let files = vec![
+                        (rcstr!("foo/page.js"), rcstr!("new")),
+                        (rcstr!("kept.js"), rcstr!("kept")),
+                    ];
+                    let effects = write_files_effects_operation(root.clone(), files, false, false)
+                        .read_strongly_consistent()
+                        .await?;
+                    let fs = test_fs_operation(root.clone())
+                        .read_strongly_consistent()
+                        .await?;
+                    // Only the clear effect, the writes haven't run.
+                    let clear = super::ClearEffect {
+                        inner: fs.inner.clone(),
+                        dir: Arc::new(out.clone()),
+                        keep: Arc::new(Vec::new()),
+                        effects: effects.captured(),
+                    };
+                    turbo_tasks::CapturedEffect::apply(&clear)
+                        .await
+                        .map_err(|err| anyhow::anyhow!("{err:?}"))?;
+                    assert_eq!(list_out(&out), vec!["kept.js"]);
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Hard links and symlinks with another spelling are listed with their own names, so they are
+    /// never mistaken for aliases.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn links_are_not_aliases() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        write_file(&out.join("x/page.js"), "previous");
+        fs::hard_link(out.join("x/page.js"), out.join("x/Page.js")).unwrap();
+        std::os::unix::fs::symlink("page.js", out.join("x/PAGE.js")).unwrap();
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                async move {
+                    apply_files(&root, &[("x/page.js", "new")], false, false).await?;
+                    assert_eq!(
+                        list_out(&out),
+                        vec!["x/", "x/PAGE.js", "x/Page.js", "x/page.js"]
+                    );
+                    apply_files(&root, &[("x/page.js", "new")], true, false).await?;
+                    assert_eq!(list_out(&out), vec!["x/", "x/page.js"]);
+                    assert_eq!(fs::read_to_string(out.join("x/page.js"))?, "new");
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Every directory that existed before is listed at most once, directories created by the
+    /// file system aren't listed, and an entry with another spelling is confirmed with a fresh
+    /// listing.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lists_directories_once() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        write_file(&out.join("dir/existing.js"), "existing");
+        new_turbo_tasks()
+            .run_once(async move {
+                apply_files(
+                    &root,
+                    &[
+                        ("dir/a.js", "a"),
+                        ("dir/b.js", "b"),
+                        ("dir/c.js", "c"),
+                        ("new/x.js", "x"),
+                        ("new/nested/y.js", "y"),
+                    ],
+                    false,
+                    false,
+                )
+                .await?;
+                // The root, `out` and `out/dir`
+                assert_eq!(listing_counts(&root).await?, (3, 0));
+                apply_files(
+                    &root,
+                    &[
+                        ("dir/d.js", "d"),
+                        ("new/z.js", "z"),
+                        ("new/nested/w.js", "w"),
+                    ],
+                    false,
+                    false,
+                )
+                .await?;
+                assert_eq!(listing_counts(&root).await?, (3, 0));
+                // Another spelling of `dir`: confirmed with a fresh listing (a distinct entry
+                // here).
+                apply_files(&root, &[("DIR/e.js", "e")], false, false).await?;
+                assert_eq!(listing_counts(&root).await?, (3, 1));
+                anyhow::Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Entries are only corrected after a fresh listing confirmed them, so changes made by someone
+    /// else after a directory was listed don't lead to wrong renames.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_listings_are_not_acted_on() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        write_file(&out.join("Foo/a.js"), "a");
+        write_file(&out.join("Baz/a.js"), "a");
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                async move {
+                    // Lists `out`
+                    apply_files(&root, &[("x.js", "x")], false, true).await?;
+                    // Removed after the listing
+                    fs::remove_dir_all(out.join("Foo"))?;
+                    // The exact spelling is created after the listing
+                    write_file(&out.join("baz/b.js"), "b");
+                    apply_files(&root, &[("foo/b.js", "b"), ("baz/c.js", "c")], false, true)
+                        .await?;
+                    assert_eq!(
+                        list_out(&out),
+                        vec![
+                            "Baz/", "Baz/a.js", "baz/", "baz/b.js", "baz/c.js", "foo/", "foo/b.js",
+                            "x.js",
+                        ]
+                    );
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// A batch writing two spellings of the same path fails before anything is applied.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn conflicting_spellings_in_a_batch_fail() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        write_file(&out.join("stale.js"), "stale");
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                async move {
+                    for (files, a, b) in [
+                        (
+                            [("Foo/a.js", "a"), ("foo/b.js", "b")],
+                            "Foo/a.js",
+                            "foo/b.js",
+                        ),
+                        (
+                            [("x/Chunk.js", "a"), ("x/chunk.js", "b")],
+                            "x/Chunk.js",
+                            "x/chunk.js",
+                        ),
+                        (
+                            [("x/Foo", "a"), ("x/foo/bar.js", "b")],
+                            "x/Foo",
+                            "x/foo/bar.js",
+                        ),
+                    ] {
+                        let error = apply_files(&root, &files, true, false)
+                            .await
+                            .expect_err("expected the batch to fail");
+                        // Debug-formatted native paths: compare the spelled components.
+                        let message = format!("{error:#}");
+                        for path in [a, b] {
+                            for name in path.split('/') {
+                                assert!(message.contains(name), "unexpected error: {message}");
+                            }
+                        }
+                        assert!(message.contains("only differ in case"), "{message}");
+                        // Nothing written, nothing cleared
+                        assert_eq!(list_out(&out), vec!["stale.js"]);
+                    }
+                    // In separate batches, the spellings don't conflict.
+                    apply_files(&root, &[("Foo/a.js", "a")], false, false).await?;
+                    apply_files(&root, &[("foo/b.js", "b")], false, false).await?;
+                    assert_eq!(fs::read_to_string(out.join("foo/b.js"))?, "b");
+                    // Distinct entries on a case-sensitive file system
+                    #[cfg(target_os = "linux")]
+                    assert_eq!(
+                        list_out(&out),
+                        vec!["Foo/", "Foo/a.js", "foo/", "foo/b.js", "stale.js"]
+                    );
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// With a case-insensitive file system (simulated), the write corrects the spelling of an
+    /// alias: a directory is renamed, keeping the files written into it, and a file is replaced,
+    /// even when the content is unchanged.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn corrects_spelling_of_aliases() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        write_file(&out.join("Foo/Page.js"), "previous");
+        write_file(&out.join("Bar/Same.js"), "same");
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                async move {
+                    apply_files(
+                        &root,
+                        &[
+                            ("foo/page.js", "new"),
+                            ("foo/other.js", "other"),
+                            ("bar/same.js", "same"),
+                        ],
+                        false,
+                        true,
+                    )
+                    .await?;
+                    assert_eq!(
+                        list_out(&out),
+                        vec!["bar/", "bar/same.js", "foo/", "foo/other.js", "foo/page.js"]
+                    );
+                    assert_eq!(fs::read_to_string(out.join("foo/page.js"))?, "new");
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// With a case-insensitive file system (simulated), writing a spelling again after it was
+    /// corrected to another one writes it again, although the content didn't change.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rewrites_superseded_spellings() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                async move {
+                    for (file, dir, expected) in [
+                        ("Foo.js", "D/a.js", ["D/", "D/a.js", "Foo.js"]),
+                        ("foo.js", "d/a.js", ["d/", "d/a.js", "foo.js"]),
+                        ("Foo.js", "D/a.js", ["D/", "D/a.js", "Foo.js"]),
+                    ] {
+                        apply_files(&root, &[(file, "x"), (dir, "a")], false, true).await?;
+                        assert_eq!(list_out(&out), expected);
+                    }
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// With a case-insensitive file system (simulated), the clear effect never removes an entry
+    /// that a concurrent write corrects.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn clear_coordinates_with_corrections() {
+        for _ in 0..20 {
+            let scratch = tempfile::tempdir().unwrap();
+            let (root, out) = scratch_root(&scratch);
+            write_file(&out.join("Foo/Page.js"), "previous");
+            write_file(&out.join("Bar.js"), "previous");
+            new_turbo_tasks()
+                .run_once({
+                    let out = out.clone();
+                    async move {
+                        apply_files(
+                            &root,
+                            &[("foo/page.js", "new"), ("bar.js", "new")],
+                            true,
+                            true,
+                        )
+                        .await?;
+                        assert_eq!(fs::read_to_string(out.join("foo/page.js"))?, "new");
+                        assert_eq!(fs::read_to_string(out.join("bar.js"))?, "new");
+                        assert_eq!(list_out(&out), vec!["bar.js", "foo/", "foo/page.js"]);
+                        anyhow::Ok(())
+                    }
+                })
+                .await
+                .unwrap();
+        }
+    }
+
+    /// Casing correction stops at a link, also when the link has the exact spelling: entries in
+    /// its target are never renamed or removed.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn correction_stops_at_exact_links() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        let target = scratch.path().join("target");
+        write_file(&target.join("Foo/Page.js"), "outside");
+        fs::create_dir_all(&out).unwrap();
+        std::os::unix::fs::symlink(&target, out.join("link")).unwrap();
+        new_turbo_tasks()
+            .run_once({
+                let target = target.clone();
+                async move {
+                    // Lists `out` and caches `link` with its exact spelling.
+                    apply_files(&root, &[("x.js", "x")], false, true).await?;
+                    // The write goes through the link, as before, but nothing is corrected.
+                    let _ = apply_files(&root, &[("link/foo/page.js", "new")], false, true).await;
+                    assert!(target.join("Foo/Page.js").exists());
+                    assert_eq!(fs::read_to_string(target.join("Foo/Page.js"))?, "outside");
+                    let mut names: Vec<_> = fs::read_dir(&target)?
+                        .map(|e| e.unwrap().file_name().into_string().unwrap())
+                        .collect();
+                    names.sort();
+                    assert!(names.iter().any(|name| name == "Foo"), "{names:?}");
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// With a case-insensitive file system (simulated), a link with another spelling than a written
+    /// file is removed (not its target), and the file is written with its spelling.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn link_aliases_are_unlinked() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        let target = scratch.path().join("target.js");
+        fs::write(&target, "outside").unwrap();
+        fs::create_dir_all(&out).unwrap();
+        std::os::unix::fs::symlink(&target, out.join("Page.js")).unwrap();
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                let target = target.clone();
+                async move {
+                    apply_files(&root, &[("page.js", "new")], false, true).await?;
+                    assert_eq!(list_out(&out), vec!["page.js"]);
+                    assert!(!fs::symlink_metadata(out.join("page.js"))?.is_symlink());
+                    assert_eq!(fs::read_to_string(out.join("page.js"))?, "new");
+                    assert_eq!(fs::read_to_string(&target)?, "outside");
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// A fresh listing of a correcting write only updates the names equal to the corrected entry
+    /// case-insensitively: names recorded concurrently (e.g. by the write of a sibling) are kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fresh_listings_keep_concurrent_records() {
+        use crate::casing::{EntryKind, test_hooks::Pause};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        write_file(&out.join("Foo.js"), "previous");
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                async move {
+                    let fs = test_fs_operation(root.clone())
+                        .read_strongly_consistent()
+                        .await?;
+                    let inner = fs.inner.clone();
+                    inner.casing.load_listing(&inner, &out).await?;
+                    let pause = Pause::new(out.clone());
+                    *inner.casing.test_hooks.pause_confirm.lock() = Some(pause.clone());
+                    let confirm = tokio::spawn({
+                        let inner = inner.clone();
+                        let path = out.join("foo.js");
+                        async move { inner.casing.confirm_for_write(&inner, &path).await }
+                    });
+                    pause.wait_reached().await;
+                    // Recorded after the fresh listing was read
+                    inner
+                        .casing
+                        .record_written(&inner, &out.join("bar.js"), EntryKind::Other);
+                    pause.release.notify_one();
+                    confirm.await??;
+                    assert_eq!(
+                        inner.casing.cached_kind(&out.join("bar.js")),
+                        Some(EntryKind::Other)
+                    );
+                    assert_eq!(
+                        inner.casing.cached_kind(&out.join("Foo.js")),
+                        Some(EntryKind::Other)
+                    );
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// With a case-insensitive file system (simulated), a write that corrects an entry waits for
+    /// the writes in progress: a write of another spelling (initially missing, so both spellings
+    /// would otherwise be written concurrently) completes and records its applied state first,
+    /// which the correction then forgets, so that writing that spelling again isn't skipped.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn corrections_wait_for_writes_in_progress() {
+        use crate::casing::test_hooks::Pause;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        fs::create_dir_all(&out).unwrap();
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                async move {
+                    let fs = test_fs_operation(root.clone())
+                        .read_strongly_consistent()
+                        .await?;
+                    let hooks = &fs.inner.casing.test_hooks;
+                    // Lists `out`
+                    apply_files(&root, &[("x.js", "x")], false, true).await?;
+                    std::fs::remove_file(out.join("x.js"))?;
+                    let pause = Pause::new(out.join("Foo.js"));
+                    *hooks.pause_write.lock() = Some(pause.clone());
+                    let waiters = hooks.exclusive_waiters.load(Ordering::SeqCst);
+                    let (first, second, ()) = tokio::join!(
+                        apply_files(&root, &[("Foo.js", "same")], false, true),
+                        async {
+                            pause.wait_reached().await;
+                            apply_files(&root, &[("foo.js", "same")], false, true).await
+                        },
+                        async {
+                            // Release the first write once the second waits for exclusive
+                            // access (or after a timeout, then the assertions below fail).
+                            let _ =
+                                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                                    while hooks.exclusive_waiters.load(Ordering::SeqCst) == waiters
+                                    {
+                                        tokio::task::yield_now().await;
+                                    }
+                                })
+                                .await;
+                            pause.release.notify_one();
+                        }
+                    );
+                    first?;
+                    second?;
+                    assert_eq!(list_out(&out), vec!["foo.js"]);
+                    // The applied state of `Foo.js` was forgotten.
+                    apply_files(&root, &[("Foo.js", "same")], false, true).await?;
+                    assert_eq!(list_out(&out), vec!["Foo.js"]);
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    #[turbo_tasks::function(operation, root)]
+    async fn write_link_operation(root: RcStr, path: RcStr, target: RcStr) -> anyhow::Result<()> {
+        let fs_root = test_fs(root).root().owned().await?;
+        fs_root
+            .join("out")?
+            .join(&path)?
+            .write_link(
+                WriteLinkContent {
+                    target: fs_root.join(&target)?,
+                    target_type: WriteLinkTargetType::DirectoryOrJunctionPoint,
+                }
+                .cell(),
+            )
+            .await?;
+        Ok(())
+    }
+
+    #[turbo_tasks::function(operation, root)]
+    async fn write_link_effects_operation(
+        root: RcStr,
+        path: RcStr,
+        target: RcStr,
+    ) -> anyhow::Result<Vc<Effects>> {
+        let op = write_link_operation(root, path, target);
+        op.read_strongly_consistent().await?;
+        Ok(take_effects(op).await?.cell())
+    }
+
+    /// The decision to skip checking the spelling because the effect state shows that the write
+    /// is skipped is made under the gate: a correction that changes the effect state while the
+    /// write waits for the gate is seen.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn skip_decision_is_made_under_the_gate() {
+        use crate::casing::test_hooks::Pause;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        fs::create_dir_all(&out).unwrap();
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                async move {
+                    let fs = test_fs_operation(root.clone())
+                        .read_strongly_consistent()
+                        .await?;
+                    let hooks = &fs.inner.casing.test_hooks;
+                    let files = vec![
+                        (rcstr!("Foo.js"), rcstr!("same")),
+                        (rcstr!("z.js"), rcstr!("z")),
+                    ];
+                    // Captured before anything is applied, so the effects have their content.
+                    write_files_effects_operation(root.clone(), files.clone(), false, true)
+                        .read_strongly_consistent()
+                        .await?;
+                    apply_files(&root, &[("Foo.js", "same")], false, true).await?;
+                    let pause = Pause::new(out.join("Foo.js"));
+                    *hooks.pause_gate.lock() = Some(pause.clone());
+                    let (first, second) = tokio::join!(
+                        read_strongly_consistent_and_apply_effects(
+                            write_files_effects_operation(root.clone(), files, false, true),
+                            |e| e,
+                        ),
+                        async {
+                            pause.wait_reached().await;
+                            let result =
+                                apply_files(&root, &[("foo.js", "same")], false, true).await;
+                            pause.release.notify_one();
+                            result
+                        }
+                    );
+                    first?;
+                    second?;
+                    assert_eq!(list_out(&out), vec!["Foo.js", "z.js"]);
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Checking an entry for the clear effect doesn't drop names that a write recorded for the
+    /// entries it is about to create.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn clear_classification_keeps_reservations() {
+        use crate::casing::{EntryKind, test_hooks::Pause};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        fs::create_dir_all(&out).unwrap();
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                async move {
+                    let fs = test_fs_operation(root.clone())
+                        .read_strongly_consistent()
+                        .await?;
+                    let inner = fs.inner.clone();
+                    inner.casing.load_listing(&inner, &out).await?;
+                    // Created after the listing, so it isn't cached
+                    write_file(&out.join("Foo.js"), "stale");
+                    let pause = Pause::new(out.join("foo.js"));
+                    *inner.casing.test_hooks.pause_planned.lock() = Some(pause.clone());
+                    let (result, recorded) = tokio::join!(
+                        apply_files(&root, &[("foo.js", "new")], true, false),
+                        async {
+                            pause.wait_reached().await;
+                            // The clear removes the distinct entry after checking it.
+                            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                                while out.join("Foo.js").exists() {
+                                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                                }
+                            })
+                            .await
+                            .expect("the clear effect didn't remove Foo.js");
+                            let recorded = inner.casing.cached_kind(&out.join("foo.js"));
+                            pause.release.notify_one();
+                            recorded
+                        }
+                    );
+                    result?;
+                    assert_eq!(recorded, Some(EntryKind::Other));
+                    assert_eq!(list_out(&out), vec!["foo.js"]);
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// When the file system replaces a directory with a link, what was known about the directory
+    /// is forgotten: a later correction doesn't rename entries through the link.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn correction_stops_after_dir_replaced_by_link() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        write_file(&out.join("d/Foo/Page.js"), "previous");
+        let target = scratch.path().join("target");
+        write_file(&target.join("Foo/Page.js"), "outside");
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                let target = target.clone();
+                async move {
+                    // Lists `d` (with `Foo`)
+                    apply_files(&root, &[("d/x.js", "x")], false, true).await?;
+                    read_strongly_consistent_and_apply_effects(
+                        write_link_effects_operation(root.clone(), rcstr!("d"), rcstr!("target")),
+                        |e| e,
+                    )
+                    .await?;
+                    assert!(fs::symlink_metadata(out.join("d"))?.is_symlink());
+                    let _ = apply_files(&root, &[("d/foo/page.js", "new")], false, true).await;
+                    assert_eq!(fs::read_to_string(target.join("Foo/Page.js"))?, "outside");
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// A removal by the requested name that removes an entry with another spelling (on a
+    /// case-insensitive file system, emulated here) forgets that spelling: writing it again isn't
+    /// skipped.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn removal_of_an_alias_forgets_its_spelling() {
+        use crate::casing::test_hooks::Pause;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        fs::create_dir_all(&out).unwrap();
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                async move {
+                    let fs = test_fs_operation(root.clone())
+                        .read_strongly_consistent()
+                        .await?;
+                    let hooks = &fs.inner.casing.test_hooks;
+                    apply_files(&root, &[("Foo.js", "same")], false, false).await?;
+                    // So that the removal of `foo.js` finds an entry
+                    std::fs::hard_link(out.join("Foo.js"), out.join("foo.js"))?;
+                    let pause = Pause::new(out.join("foo.js"));
+                    *hooks.pause_removed.lock() = Some(pause.clone());
+                    let (result, ()) =
+                        tokio::join!(apply_files(&root, &[("foo.js", "")], false, false), async {
+                            pause.wait_reached().await;
+                            // On a case-insensitive file system, `Foo.js` was the same entry.
+                            std::fs::remove_file(out.join("Foo.js")).unwrap();
+                            pause.release.notify_one();
+                        });
+                    result?;
+                    apply_files(&root, &[("Foo.js", "same")], false, false).await?;
+                    assert_eq!(list_out(&out), vec!["Foo.js"]);
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    #[turbo_tasks::function(operation, root)]
+    async fn write_files_with_keep_effects_operation(
+        root: RcStr,
+        files: Vec<(RcStr, RcStr)>,
+        keep: Vec<RcStr>,
+    ) -> anyhow::Result<Vc<Effects>> {
+        let fs = test_fs(root.clone()).await?;
+        let op = write_files_operation(root.clone(), files);
+        op.read_strongly_consistent().await?;
+        let effects = take_effects(op).await?;
+        let out = test_fs(root).root().await?.join("out")?;
+        Ok(fs.with_clear_effect(&effects, &out, Arc::new(keep)).cell())
+    }
+
+    /// An entry whose path only differs in case from a kept path in another directory is checked
+    /// against the paths in its own directory only: on a case-sensitive file system, `a/SUB` is
+    /// stale although `A/sub` is kept.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn candidates_are_in_the_same_directory() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        write_file(&out.join("A/sub/k"), "kept");
+        write_file(&out.join("a/SUB/stale.js"), "stale");
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                async move {
+                    read_strongly_consistent_and_apply_effects(
+                        write_files_with_keep_effects_operation(
+                            root.clone(),
+                            vec![(rcstr!("a/x.js"), rcstr!("x"))],
+                            vec![rcstr!("A/sub/k")],
+                        ),
+                        |e| e,
+                    )
+                    .await?;
+                    assert_eq!(
+                        list_out(&out),
+                        vec!["A/", "A/sub/", "A/sub/k", "a/", "a/x.js"]
+                    );
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The clear effect never traverses a link, also not when a kept path in another directory
+    /// only differs in case from an unwritten entry.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn candidates_never_lead_through_links() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        let outside = scratch.path().join("outside");
+        write_file(&outside.join("sub/k"), "kept");
+        write_file(&outside.join("sub/other.txt"), "outside");
+        fs::create_dir_all(&out).unwrap();
+        std::os::unix::fs::symlink(&outside, out.join("A")).unwrap();
+        write_file(&out.join("a/SUB/stale.js"), "stale");
+        new_turbo_tasks()
+            .run_once({
+                let outside = outside.clone();
+                async move {
+                    read_strongly_consistent_and_apply_effects(
+                        write_files_with_keep_effects_operation(
+                            root.clone(),
+                            vec![(rcstr!("a/x.js"), rcstr!("x"))],
+                            vec![rcstr!("A/sub/k")],
+                        ),
+                        |e| e,
+                    )
+                    .await?;
+                    assert_eq!(
+                        fs::read_to_string(outside.join("sub/other.txt"))?,
+                        "outside"
+                    );
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Like `removal_of_an_alias_forgets_its_spelling`, for spellings whose lengths differ: the
+    /// lowercase of `K` (KELVIN SIGN, 3 bytes in UTF-8) is `k`.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn removal_of_an_alias_with_another_length_forgets_its_spelling() {
+        use crate::casing::test_hooks::Pause;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        fs::create_dir_all(&out).unwrap();
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                async move {
+                    let fs = test_fs_operation(root.clone())
+                        .read_strongly_consistent()
+                        .await?;
+                    let hooks = &fs.inner.casing.test_hooks;
+                    apply_files(&root, &[("\u{212A}.js", "same")], false, false).await?;
+                    std::fs::hard_link(out.join("\u{212A}.js"), out.join("k.js"))?;
+                    let pause = Pause::new(out.join("k.js"));
+                    *hooks.pause_removed.lock() = Some(pause.clone());
+                    let (result, ()) =
+                        tokio::join!(apply_files(&root, &[("k.js", "")], false, false), async {
+                            pause.wait_reached().await;
+                            // On a case-insensitive file system, it was the same entry.
+                            std::fs::remove_file(out.join("\u{212A}.js")).unwrap();
+                            pause.release.notify_one();
+                        });
+                    result?;
+                    apply_files(&root, &[("\u{212A}.js", "same")], false, false).await?;
+                    assert_eq!(list_out(&out), vec!["\u{212A}.js"]);
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Writing an entry that the clear effect removed again (in the same session) isn't skipped as
+    /// already applied, for a file and for the content of a removed directory.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rewrites_entries_removed_by_the_clear_effect() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                async move {
+                    let files = [("stale.js", "same"), ("d/x.js", "same")];
+                    apply_files(&root, &files, false, false).await?;
+                    apply_files(&root, &[("keep.js", "keep")], true, false).await?;
+                    assert_eq!(list_out(&out), vec!["keep.js"]);
+                    apply_files(&root, &files, false, false).await?;
+                    assert_eq!(list_out(&out), vec!["d/", "d/x.js", "keep.js", "stale.js"]);
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// An effect that is invalidated while it is being applied (e.g. because a removal by another
+    /// spelling removed its file) isn't recorded as applied.
+    #[tokio::test]
+    async fn invalidated_while_in_progress_is_not_recorded() {
+        use turbo_tasks::EffectStateStorage;
+
+        use crate::error::AnyhowWrapper;
+
+        let storage = EffectStateStorage::default();
+        let key: Box<[u8]> = b"key".to_vec().into();
+        storage
+            .run_apply::<AnyhowWrapper, _, _>(
+                key.clone(),
+                1,
+                Some(async || {
+                    storage.invalidate_applied(|k| k == b"key");
+                    Ok(())
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(!storage.matches_applied(&key, 1));
+        storage
+            .run_apply::<AnyhowWrapper, _, _>(key.clone(), 1, Some(async || Ok(())))
+            .await
+            .unwrap();
+        assert!(storage.matches_applied(&key, 1));
+    }
+
+    /// Like `removal_of_an_alias_forgets_its_spelling`, for an alias of an ancestor directory: a
+    /// removal of `foo/x.js` that removes `Foo/x.js` (emulated here) forgets `Foo/x.js`.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn removal_through_an_alias_directory_forgets_its_spelling() {
+        use crate::casing::test_hooks::Pause;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        fs::create_dir_all(&out).unwrap();
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                async move {
+                    let fs = test_fs_operation(root.clone())
+                        .read_strongly_consistent()
+                        .await?;
+                    let hooks = &fs.inner.casing.test_hooks;
+                    apply_files(&root, &[("Foo/x.js", "same")], false, false).await?;
+                    // So that the removal of `foo/x.js` finds an entry
+                    std::fs::create_dir(out.join("foo"))?;
+                    std::fs::hard_link(out.join("Foo/x.js"), out.join("foo/x.js"))?;
+                    let pause = Pause::new(out.join("foo/x.js"));
+                    *hooks.pause_removed.lock() = Some(pause.clone());
+                    let (result, ()) = tokio::join!(
+                        apply_files(&root, &[("foo/x.js", "")], false, false),
+                        async {
+                            pause.wait_reached().await;
+                            // On a case-insensitive file system, `Foo/x.js` was the same entry.
+                            std::fs::remove_file(out.join("Foo/x.js")).unwrap();
+                            pause.release.notify_one();
+                        }
+                    );
+                    result?;
+                    apply_files(&root, &[("Foo/x.js", "same")], false, false).await?;
+                    assert_eq!(fs::read_to_string(out.join("Foo/x.js"))?, "same");
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
+    }
+
+    /// On a case-insensitive file system, the write corrects the spelling of an alias, also when
+    /// it was written with another spelling earlier in the session.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn corrects_spelling_on_case_insensitive_file_systems() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, out) = scratch_root(&scratch);
+        write_file(&out.join("Foo/Page.js"), "previous");
+        if !out.join("foo/page.js").exists() {
+            // Windows CI runs this test: it must not pass without checking anything.
+            assert!(
+                !cfg!(windows),
+                "expected a case-insensitive file system on Windows"
+            );
+            // A case-sensitive volume
+            return;
+        }
+        new_turbo_tasks()
+            .run_once({
+                let out = out.clone();
+                async move {
+                    apply_files(
+                        &root,
+                        &[("foo/page.js", "new"), ("foo/other.js", "other")],
+                        true,
+                        false,
+                    )
+                    .await?;
+                    assert_eq!(list_out(&out), vec!["foo/", "foo/other.js", "foo/page.js"]);
+                    for (file, expected) in [
+                        ("Bar.js", ["Bar.js"]),
+                        ("bar.js", ["bar.js"]),
+                        ("Bar.js", ["Bar.js"]),
+                    ] {
+                        apply_files(&root, &[(file, "x")], false, false).await?;
+                        let mut names: Vec<String> = fs::read_dir(&out)?
+                            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                            .filter(|name| name.ends_with(".js"))
+                            .collect();
+                        names.sort();
+                        assert_eq!(names, expected);
+                    }
+                    anyhow::Ok(())
+                }
+            })
+            .await
+            .unwrap();
     }
 }

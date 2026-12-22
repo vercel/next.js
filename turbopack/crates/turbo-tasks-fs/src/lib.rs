@@ -16,6 +16,7 @@
 #![allow(clippy::mutable_key_type)]
 
 mod canonicalized_path_cache;
+mod casing;
 mod cell_rope;
 mod clear;
 mod completion_with_timestamps;
