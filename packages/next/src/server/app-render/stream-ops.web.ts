@@ -29,6 +29,7 @@ import {
 import { createInlinedDataReadableStream } from './use-flight-response'
 import { processPrelude as webProcessPrelude } from './app-render-prerender-utils'
 import type { AnyStream as AnyStreamType } from './app-render-prerender-utils'
+import type { TurbopackBootstrapScript } from '../stream-utils/turbopack-bootstrap-attribute'
 
 // ---------------------------------------------------------------------------
 // Shared types
@@ -43,6 +44,11 @@ export type ContinueStreamSharedOptions = {
   deploymentId: string | undefined
   getServerInsertedHTML: () => Promise<string>
   getServerInsertedMetadata: () => Promise<string>
+  /**
+   * The Turbopack runtime that React writes as the bootstrap script, to add
+   * the bootstrap data to it.
+   */
+  turbopackBootstrap?: TurbopackBootstrapScript | undefined
 }
 
 export type ContinueFizzStreamOptions = ContinueStreamSharedOptions & {
@@ -128,11 +134,7 @@ export async function continueStaticPrerender(
 
 export async function continueDynamicPrerender(
   prerenderStream: AnyStream,
-  opts: {
-    getServerInsertedHTML: () => Promise<string>
-    getServerInsertedMetadata: () => Promise<string>
-    deploymentId: string | undefined
-  }
+  opts: ContinueStreamSharedOptions
 ): Promise<AnyStream> {
   return webContinueDynamicPrerender(
     prerenderStream as ReadableStream<Uint8Array>,

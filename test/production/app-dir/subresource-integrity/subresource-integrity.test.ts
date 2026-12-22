@@ -206,6 +206,18 @@ describe('Subresource Integrity', () => {
           collectFile(el)
         })
 
+        // The Turbopack runtime (the bootstrap script) is preloaded in the
+        // head with the same integrity.
+        const turbopackRuntime = $('script[data-turbopack-bootstrap]')
+        if (turbopackRuntime.length > 0) {
+          expect(turbopackRuntime.attr('integrity')).toBeTruthy()
+          expect(
+            $(
+              `head link[rel="preload"][as="script"][href="${turbopackRuntime.attr('src')}"]`
+            ).attr('integrity')
+          ).toBe(turbopackRuntime.attr('integrity'))
+        }
+
         // For each script tag, ensure that the integrity attribute is the
         // correct hash of the script tag.
         let scriptsWithIntegrity = 0

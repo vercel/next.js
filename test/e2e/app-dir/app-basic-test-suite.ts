@@ -1942,7 +1942,15 @@ function runBootstrapTests({ next, isNextDev }: AppDirFixture) {
 
       // We assume a minimum of 2 scripts, webpack runtime + main-app
       expect($('script[async]').length).toBeGreaterThan(1)
-      expect($('body').find('script[async]').length).toBe(1)
+      const bodyScripts = $('body').find('script[async]')
+      expect(bodyScripts.length).toBe(1)
+      const turbopackRuntimeScripts = $('script[data-turbopack-bootstrap]')
+      if (turbopackRuntimeScripts.length > 0) {
+        // With the Turbopack shared runtime, the bootstrap script is the
+        // runtime, which carries the bootstrap in a data attribute.
+        expect(turbopackRuntimeScripts.length).toBe(1)
+        expect(bodyScripts.attr('data-turbopack-bootstrap')).toBeDefined()
+      }
     })
 
     // This test is here to ensure that we don't accidentally turn CSP off
@@ -1962,6 +1970,14 @@ function runBootstrapTests({ next, isNextDev }: AppDirFixture) {
       await retry(async () => {
         expect(await browser.elementByCss('#val').text()).toEqual('[[updated]]')
       })
+
+      // The Turbopack runtime is rendered at request time here, so it carries
+      // the request nonce (`'strict-dynamic'` wouldn't run it otherwise).
+      const $ = cheerio.load(await response.text())
+      const turbopackRuntimeScripts = $('script[data-turbopack-bootstrap]')
+      if (turbopackRuntimeScripts.length > 0) {
+        expect(turbopackRuntimeScripts.attr('nonce')).toBe('my-random-nonce')
+      }
     })
   })
 }

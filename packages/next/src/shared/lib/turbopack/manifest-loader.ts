@@ -634,8 +634,7 @@ export class TurbopackManifestLoader {
       }
     }
 
-    // Only emit the bootstrap globals when a route actually inlined its bootstrap (shared runtime
-    // enabled).
+    // Only emit the bootstrap globals when a route has bootstrap params (shared runtime enabled).
     const hasBootstrapParams = Object.keys(pageBootstrapParams).length > 0
     const clientBuildManifestJs =
       `self.__BUILD_MANIFEST = ${this.stringifyManifest(clientBuildManifest)};` +

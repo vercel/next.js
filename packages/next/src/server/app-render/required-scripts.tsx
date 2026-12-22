@@ -1,7 +1,12 @@
 import { encodeURIPath } from '../../shared/lib/encode-uri-path'
-import type { BuildManifest } from '../get-page-files'
+import {
+  getTurbopackBootstrapData,
+  type BuildManifest,
+} from '../get-page-files'
+import type { TurbopackBootstrapScript } from '../stream-utils/turbopack-bootstrap-attribute'
 
 import ReactDOM from 'react-dom'
+import type { BootstrapScriptDescriptor } from 'react-dom/server'
 
 export function getRequiredScripts(
   buildManifest: BuildManifest,
@@ -12,20 +17,10 @@ export function getRequiredScripts(
   nonce: string | undefined,
   pagePath: string
 ): [
-  () => void,
-  { src: string; integrity?: string; crossOrigin?: string | undefined },
+  preinitScripts: () => void,
+  bootstrapScripts: BootstrapScriptDescriptor[],
+  turbopackBootstrap: TurbopackBootstrapScript | undefined,
 ] {
-  let preinitScripts: () => void
-  let preinitScriptCommands: string[] = []
-  const bootstrapScript: {
-    src: string
-    integrity?: string
-    crossOrigin?: string | undefined
-  } = {
-    src: '',
-    crossOrigin,
-  }
-
   const files = (
     buildManifest.rootMainFilesTree?.[pagePath] || buildManifest.rootMainFiles
   ).map(encodeURIPath)
@@ -34,44 +29,55 @@ export function getRequiredScripts(
       'Invariant: missing bootstrap script. This is a bug in Next.js'
     )
   }
-  if (SRIManifest) {
-    bootstrapScript.src = `${assetPrefix}/_next/` + files[0] + qs
-    bootstrapScript.integrity = SRIManifest[files[0]]
 
-    for (let i = 1; i < files.length; i++) {
-      const src = `${assetPrefix}/_next/` + files[i] + qs
-      const integrity = SRIManifest[files[i]]
-      preinitScriptCommands.push(src, integrity)
-    }
-    preinitScripts = () => {
-      // preinitScriptCommands is a double indexed array of src/integrity pairs
-      for (let i = 0; i < preinitScriptCommands.length; i += 2) {
-        ReactDOM.preinit(preinitScriptCommands[i], {
-          as: 'script',
-          integrity: preinitScriptCommands[i + 1],
+  // Only Turbopack production builds with the shared runtime have bootstrap
+  // params. Turbopack then emits the runtime chunk as the last asset of the
+  // entry chunk group, so it's the last root main file.
+  const turbopackBootstrapData = process.env.__NEXT_DEV_SERVER
+    ? undefined
+    : getTurbopackBootstrapData(buildManifest, [pagePath])
+
+  const scripts = files.map((file) => ({
+    src: `${assetPrefix}/_next/` + file + qs,
+    integrity: SRIManifest?.[file],
+  }))
+
+  // The bootstrap script is the file that starts the app. React writes it right
+  // after the completed shell, and preloads it in the head. With the Turbopack
+  // bootstrap data, that's the runtime, and the stream is rewritten to add the
+  // data to its tag (see `TurbopackBootstrapScript`).
+  const bootstrapScript =
+    turbopackBootstrapData !== undefined ? scripts.pop()! : scripts.shift()!
+  const bootstrapScripts: BootstrapScriptDescriptor[] = [
+    SRIManifest
+      ? {
+          src: bootstrapScript.src,
+          integrity: bootstrapScript.integrity,
+          crossOrigin,
+        }
+      : { src: bootstrapScript.src, crossOrigin },
+  ]
+  const turbopackBootstrap: TurbopackBootstrapScript | undefined =
+    turbopackBootstrapData !== undefined
+      ? {
+          src: bootstrapScript.src,
+          integrity: SRIManifest ? bootstrapScript.integrity : undefined,
           crossOrigin,
           nonce,
-        })
-      }
-    }
-  } else {
-    bootstrapScript.src = `${assetPrefix}/_next/` + files[0] + qs
+          bootstrapData: turbopackBootstrapData,
+        }
+      : undefined
 
-    for (let i = 1; i < files.length; i++) {
-      const src = `${assetPrefix}/_next/` + files[i] + qs
-      preinitScriptCommands.push(src)
-    }
-    preinitScripts = () => {
-      // preinitScriptCommands is a singled indexed array of src values
-      for (let i = 0; i < preinitScriptCommands.length; i++) {
-        ReactDOM.preinit(preinitScriptCommands[i], {
-          as: 'script',
-          nonce,
-          crossOrigin,
-        })
-      }
+  const preinitScripts = () => {
+    for (let i = 0; i < scripts.length; i++) {
+      ReactDOM.preinit(scripts[i].src, {
+        as: 'script',
+        integrity: scripts[i].integrity,
+        nonce,
+        crossOrigin,
+      })
     }
   }
 
-  return [preinitScripts, bootstrapScript]
+  return [preinitScripts, bootstrapScripts, turbopackBootstrap]
 }
