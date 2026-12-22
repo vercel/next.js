@@ -1,0 +1,1 @@
+require('./joined-dep.js')
