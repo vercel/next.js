@@ -45,6 +45,41 @@ function isFastNullBodyStatus(status: number): boolean {
   return status === 101 || status === 204 || status === 205 || status === 304
 }
 
+const VALID_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+
+function isValidFastStatusText(statusText: string): boolean {
+  for (let i = 0; i < statusText.length; i++) {
+    const c = statusText.charCodeAt(i)
+    if (c > 255 || c === 127 || (c < 32 && c !== 9)) return false
+  }
+  return true
+}
+
+function isValidFastHeaderValue(value: string): boolean {
+  const len = value.length
+  if (len > 0) {
+    const first = value.charCodeAt(0)
+    const last = value.charCodeAt(len - 1)
+    if (
+      first === 32 ||
+      first === 9 ||
+      first === 10 ||
+      first === 13 ||
+      last === 32 ||
+      last === 9 ||
+      last === 10 ||
+      last === 13
+    ) {
+      return false
+    }
+  }
+  for (let i = 0; i < len; i++) {
+    const c = value.charCodeAt(i)
+    if (c === 0 || c === 10 || c === 13 || c > 255) return false
+  }
+  return true
+}
+
 function isPlainFastHeadersRecord(
   headers: HeadersInit | undefined
 ): headers is Record<string, string> | undefined {
@@ -58,11 +93,36 @@ function isPlainFastHeadersRecord(
   ) {
     return false
   }
+  let seen: Set<string> | undefined
+  let firstLower: string | undefined
   for (const key in headers) {
-    if (key.toLowerCase() === 'set-cookie') return false
     const desc = Object.getOwnPropertyDescriptor(headers, key)
     if (!desc || !('value' in desc) || typeof desc.value !== 'string') {
       return false
+    }
+    if (!VALID_HEADER_NAME.test(key) || !isValidFastHeaderValue(desc.value)) {
+      return false
+    }
+    const lower = key.toLowerCase()
+    if (
+      lower === 'set-cookie' ||
+      lower === 'content-encoding' ||
+      lower === 'content-length' ||
+      lower === 'transfer-encoding' ||
+      lower === 'x-middleware-set-cookie' ||
+      lower === 'trailer'
+    ) {
+      return false
+    }
+    if (firstLower === undefined) {
+      firstLower = lower
+    } else if (seen === undefined) {
+      if (lower === firstLower) return false
+      seen = new Set([firstLower, lower])
+    } else if (seen.has(lower)) {
+      return false
+    } else {
+      seen.add(lower)
     }
   }
   return true
@@ -95,7 +155,11 @@ function canUseFastInit(init: ResponseInit | undefined): boolean {
   ) {
     return false
   }
-  if (init.statusText !== undefined && typeof init.statusText !== 'string') {
+  if (
+    init.statusText !== undefined &&
+    (typeof init.statusText !== 'string' ||
+      !isValidFastStatusText(init.statusText))
+  ) {
     return false
   }
   if (!isPlainFastHeadersRecord(init.headers)) {

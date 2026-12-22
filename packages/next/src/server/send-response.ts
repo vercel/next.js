@@ -63,6 +63,33 @@ const noop = () => {}
  * only simple ASCII headers with no `set-cookie`, `trailer`, or duplicate
  * case-insensitive names. Returns `undefined` to fall back to the general path.
  */
+const VALID_FAST_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+
+function isValidFastHeaderValue(value: string): boolean {
+  const len = value.length
+  if (len > 0) {
+    const first = value.charCodeAt(0)
+    const last = value.charCodeAt(len - 1)
+    if (
+      first === 32 ||
+      first === 9 ||
+      first === 10 ||
+      first === 13 ||
+      last === 32 ||
+      last === 9 ||
+      last === 10 ||
+      last === 13
+    ) {
+      return false
+    }
+  }
+  for (let i = 0; i < len; i++) {
+    const c = value.charCodeAt(i)
+    if (c === 0 || c === 10 || c === 13 || c > 127) return false
+  }
+  return true
+}
+
 function tryBuildFastRawHeaders(
   headersInit: Record<string, string> | undefined,
   defaultContentType: string | undefined,
@@ -74,18 +101,36 @@ function tryBuildFastRawHeaders(
     rawHeaders = []
   } else {
     rawHeaders = []
+    let firstLower: string | undefined
+    let seen: Set<string> | undefined
     for (const name in headersInit) {
       const value = headersInit[name]
-      if (NON_ASCII.test(value)) return undefined
-      const lower = name.toLowerCase()
-      if (lower === 'x-middleware-set-cookie' || FORBIDDEN_HEADERS.has(lower)) {
-        continue
-      }
-      if (lower === 'set-cookie' || lower === 'trailer') {
+      if (
+        !VALID_FAST_HEADER_NAME.test(name) ||
+        !isValidFastHeaderValue(value)
+      ) {
         return undefined
       }
+      const lower = name.toLowerCase()
+      if (
+        lower === 'x-middleware-set-cookie' ||
+        lower === 'set-cookie' ||
+        lower === 'trailer' ||
+        FORBIDDEN_HEADERS.has(lower)
+      ) {
+        return undefined
+      }
+      if (firstLower === undefined) {
+        firstLower = lower
+      } else if (seen === undefined) {
+        if (lower === firstLower) return undefined
+        seen = new Set([firstLower, lower])
+      } else if (seen.has(lower)) {
+        return undefined
+      } else {
+        seen.add(lower)
+      }
       if (lower === 'content-type') {
-        if (hasContentType) return undefined
         hasContentType = true
       }
       rawHeaders.push(lower, value)
