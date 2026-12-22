@@ -838,4 +838,74 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     expect(headWildcard.status).toBe(304)
     expect(headWildcard.body).toBe('')
   })
+
+  it('preserves 304 ETag, Cache-Control, and Last-Modified headers when compression middleware wraps writeHead', async () => {
+    const compression =
+      require('next/dist/compiled/compression') as typeof import('next/dist/compiled/compression')
+    const compress = compression()
+    const index = buildProductionStaticAssetIndex({
+      publicDir,
+      nextStaticDir,
+      generateEtags: true,
+      basePath: '',
+    })
+    const fastAsset = index.get('/asset.json')!
+
+    server = http.createServer(async (req, res) => {
+      const served = serveStaticAssetFast(req, res, fastAsset, {
+        hasCompression: true,
+        beforeDeliver: () => {
+          // @ts-expect-error not express req/res
+          compress(req, res, () => {})
+        },
+      })
+      expect(served).not.toBe(false)
+      await served
+    })
+    const url = await listen(server)
+
+    const rawGet = (
+      headers: Record<string, string> = {}
+    ): Promise<{
+      status: number
+      headers: http.IncomingHttpHeaders
+      body: string
+    }> =>
+      new Promise((resolve, reject) => {
+        const parsed = new URL('/asset.json', url)
+        const req = http.request(
+          {
+            host: parsed.hostname,
+            port: Number(parsed.port),
+            path: parsed.pathname,
+            method: 'GET',
+            headers,
+          },
+          (res) => {
+            const chunks: Buffer[] = []
+            res.on('data', (c) => chunks.push(c))
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode || 0,
+                headers: res.headers,
+                body: Buffer.concat(chunks).toString('utf8'),
+              })
+            )
+          }
+        )
+        req.on('error', reject)
+        req.end()
+      })
+
+    const initial = await rawGet()
+    expect(initial.status).toBe(200)
+    const notMod = await rawGet({ 'if-none-match': initial.headers.etag! })
+    expect(notMod.status).toBe(304)
+    expect(notMod.headers.etag).toBe(initial.headers.etag)
+    expect(notMod.headers['cache-control']).toBe('public, max-age=0')
+    expect(notMod.headers['last-modified']).toBe(
+      initial.headers['last-modified']
+    )
+    expect(notMod.headers['c']).toBeUndefined()
+  })
 })

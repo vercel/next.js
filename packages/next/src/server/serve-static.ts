@@ -358,7 +358,7 @@ function deliverStaticAssetFast(
   // Conditional 304 Not Modified (zero read I/O)
   if (isNotModified(req, asset)) {
     beforeDeliver?.()
-    if (preserve || res.getHeaderNames().length > 0) {
+    if (preserve || hasCompression || res.getHeaderNames().length > 0) {
       if (!res.hasHeader('cache-control')) {
         res.setHeader('Cache-Control', asset.cacheControl)
       }

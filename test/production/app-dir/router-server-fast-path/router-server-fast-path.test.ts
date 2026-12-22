@@ -76,6 +76,11 @@ describe('router-server-fast-path', () => {
       'if-none-match': asset1.headers.etag!,
     })
     expect(asset304.status).toBe(304)
+    expect(asset304.headers.etag).toBe(asset1.headers.etag)
+    expect(asset304.headers['cache-control']).toBe('public, max-age=0')
+    expect(asset304.headers['last-modified']).toBe(
+      asset1.headers['last-modified']
+    )
 
     const publicFile = path.join(next.testDir, 'public', 'hello.txt')
     await fs.writeFile(publicFile, 'hello-public-v2\n')
