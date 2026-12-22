@@ -50,10 +50,12 @@ impl DiskFileSystem {
     /// as a whole. As the ancestor directories of written paths are never removed, this can run
     /// concurrently to the writes. `dir` itself is never removed.
     ///
-    /// On Windows and macOS, whose file systems are case-insensitive by default, an entry whose
-    /// name only differs in case from a kept path (or one of its ancestors) is treated like that
-    /// path. Otherwise, after a case-only rename, the directory that receives the writes (which
-    /// still has the previous spelling) would be removed.
+    /// On Windows and macOS, whose file systems are case-insensitive by default, entries are also
+    /// matched after lowercasing their names (a fallback that covers the common case-only
+    /// differences, not every equivalence a file system applies, such as Unicode normalization):
+    /// an entry matching a kept path (or one of its ancestors) is treated like that path, and a
+    /// kept path wins over a traversed one. Otherwise, after a case-only rename, the directory
+    /// that receives the writes (which still has the previous spelling) would be removed.
     ///
     /// The paths are only collected when the effect is applied, and are not retained afterwards.
     pub fn with_clear_effect(
@@ -241,8 +243,8 @@ struct ClearState<'a> {
     dir: &'a Path,
     /// The kept paths and their ancestors, relative to `dir`.
     paths: FxHashMap<&'a Path, PathKind>,
-    /// When matching case-insensitively, `paths` with [`fold_case`] keys. Only used when an entry
-    /// isn't in `paths`.
+    /// When matching case-insensitively, `paths` with [`fold_case`] keys. Used unless an entry is
+    /// kept exactly.
     folded_paths: Option<FxHashMap<String, PathKind>>,
     removed_files: AtomicUsize,
     removed_directories: AtomicUsize,
@@ -287,12 +289,13 @@ async fn clear_entry(state: &ClearState<'_>, path: PathBuf, file_type: FileType)
         .with_context(|| format!("{path:?} is not in {:?}", state.dir))?;
     // `file_type` comes from `read_dir`, so it doesn't follow links: links are removed, not their
     // targets.
-    let kind = state.paths.get(relative).copied().or_else(|| {
-        state
-            .folded_paths
-            .as_ref()
-            .and_then(|folded_paths| folded_paths.get(&fold_case(relative)).copied())
-    });
+    let kind = match (state.paths.get(relative).copied(), &state.folded_paths) {
+        (Some(PathKind::Kept), _) => Some(PathKind::Kept),
+        // The folded paths include the exact path, and prefer a kept path that only differs in
+        // case over a traversed one.
+        (_, Some(folded_paths)) => folded_paths.get(&fold_case(relative)).copied(),
+        (kind, None) => kind,
+    };
     match kind {
         Some(PathKind::Kept) => Ok(()),
         Some(PathKind::Ancestor) if file_type.is_dir() => clear_dir(state, path).await,
@@ -614,6 +617,8 @@ mod tests {
         write_file(&out.join("server/New.js"), "previous");
         // A different spelling of a kept entry: kept as a whole
         write_file(&out.join("CACHE/data"), "cache");
+        // A traversed directory whose different spelling is kept: kept as a whole
+        write_file(&out.join("static/chunks/retained.js"), "retained");
         // Not matching any kept path: removed
         write_file(&out.join("server/STALE.js"), "stale");
 
@@ -625,7 +630,7 @@ mod tests {
                 read_strongly_consistent_and_apply_effects(
                     write_outputs_with_clear_effect_operation(
                         root,
-                        vec![rcstr!("cache")],
+                        vec![rcstr!("cache"), rcstr!("STATIC/CHUNKS")],
                         false,
                         true,
                     ),
@@ -647,6 +652,7 @@ mod tests {
                         "static/New-Dir/a.js",
                         "static/chunks/",
                         "static/chunks/a.js",
+                        "static/chunks/retained.js",
                         "static/new-dir/",
                         "static/new-dir/a.js",
                     ]
