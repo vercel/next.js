@@ -192,8 +192,18 @@ afterAll(() => {
 function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
-    return true
   } catch {
+    return false
+  }
+  if (process.platform !== 'linux') return true
+  // Workers are orphaned when the helper exits first. In a container whose init
+  // process doesn't reap orphans they stay around as zombies after exiting.
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8')
+    // `pid (command) state ...`, where the command can contain parentheses.
+    return stat[stat.lastIndexOf(')') + 2] !== 'Z'
+  } catch {
+    // It was reaped in the meantime.
     return false
   }
 }
