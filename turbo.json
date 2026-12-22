@@ -23,8 +23,392 @@
       "inputs": ["$TURBO_DEFAULT$", "dist/**"],
       "outputs": ["packed.tgz"]
     },
-    "typescript": {},
-    "//#typescript": {}
+    "type-inputs": {
+      "dependsOn": ["^type-inputs"]
+    },
+    "typescript": {
+      "dependsOn": ["^build", "^type-inputs"],
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#typescript": {
+      "dependsOn": [
+        "next#build:code",
+        "@next/eslint-plugin-next#build",
+        "@next/mcp#build",
+        "@next/third-parties#build",
+        "eslint-config-next#build",
+        "next#type-inputs",
+        "@next/mcp#type-inputs",
+        "@next/third-parties#type-inputs"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#types:test-lib": {
+      "dependsOn": ["next#build:code"],
+      "tags": ["ci", "ci:cpus:8"]
+    },
+    "//#check-compiler-fixtures": {
+      "inputs": ["crates/next-custom-transforms/tests/fixture/**"],
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#format-check": {
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#lint-oxlint": {
+      "passThroughEnv": ["NODE_OPTIONS"],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#lint-mdx": {
+      "inputs": ["**/*.mdx", "eslint.config.mjs", ".oxlintrc.jsonc"],
+      "passThroughEnv": ["NODE_OPTIONS"],
+      "tags": ["ci", "ci:cpus:8"]
+    },
+    "//#lint-language": {
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#lint-ast-grep": {
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#check-examples": {
+      "inputs": [
+        "examples/**",
+        "packages/create-next-app/templates/**",
+        "scripts/check-examples.sh"
+      ],
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#validate-externals-doc": {
+      "dependsOn": ["next#build:code"],
+      "inputs": [
+        "packages/next/src/lib/server-external-packages.jsonc",
+        "docs/01-app/03-api-reference/05-config/01-next-config-js/serverExternalPackages.mdx",
+        "docs/02-pages/04-api-reference/04-config/01-next-config-js/serverExternalPackages.mdx",
+        "scripts/validate-externals-doc.js"
+      ],
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#validate-review-owners": {
+      "cache": false,
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#check-browser-variant-aliases": {
+      "inputs": [
+        "packages/next/src/**",
+        "crates/next-core/src/browser_variant_modules.rs",
+        "scripts/generate-browser-variant-aliases.mjs"
+      ],
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#check-pr-stack-ci-gate": {
+      "inputs": [
+        ".github/actions/pr-stack-ci-gate/**",
+        ".github/workflows/build_and_test.yml",
+        ".github/workflows/pr_stack_optimizer.yml",
+        "package.json",
+        "turbo.json"
+      ],
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#check-precompiled": {
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-unit:node20": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/codemod#build",
+        "@next/mcp#build",
+        "@next/routing#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-unit:node22": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/codemod#build",
+        "@next/mcp#build",
+        "@next/routing#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-unit:node24": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/codemod#build",
+        "@next/mcp#build",
+        "@next/routing#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+    },
+    "//#ci:test-next-config-ts-native-ts:node22": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/mcp#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-next-config-ts-native-ts:node24": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/mcp#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:rust-check": {
+      "inputs": [
+        ".cargo/**",
+        ".rustfmt.toml",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "crates/**",
+        "turbopack/crates/**",
+        "turbopack/xtask/**",
+        "scripts/send-trace-to-jaeger/**",
+        "!turbopack/crates/turbopack-tests/tests/execution/**/output/*",
+        "packages/next-swc/package.json",
+        "scripts/vercel-ci/run-rust.sh",
+        "scripts/vercel-ci/run-rust-ci.sh"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:32"]
+    },
+    "//#ci:rustdoc-check": {
+      "inputs": [
+        ".cargo/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "crates/**",
+        "turbopack/crates/**",
+        "turbopack/xtask/**",
+        "scripts/send-trace-to-jaeger/**",
+        "!turbopack/crates/turbopack-tests/tests/execution/**/output/*",
+        "scripts/check-rustdoc.sh",
+        "scripts/deploy-turbopack-docs.sh",
+        "scripts/vercel-ci/run-rust.sh",
+        "scripts/vercel-ci/run-rust-ci.sh"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-cargo-unit:workspace": {
+      "inputs": [
+        ".cargo/**",
+        ".config/nextest.toml",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "pnpm-lock.yaml",
+        "crates/**",
+        "turbopack/crates/**",
+        "turbopack/xtask/**",
+        "scripts/send-trace-to-jaeger/**",
+        "!turbopack/crates/turbopack-tests/tests/execution/**/output/*",
+        "scripts/vercel-ci/run-rust.sh",
+        "scripts/vercel-ci/run-rust-ci.sh"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:32"]
+    },
+    "//#ci:test-cargo-unit:turbopack-tests": {
+      "inputs": [
+        ".cargo/**",
+        ".config/nextest.toml",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "pnpm-lock.yaml",
+        "crates/**",
+        "turbopack/crates/**",
+        "!turbopack/crates/turbopack-tests/tests/execution/**/output/*",
+        "scripts/vercel-ci/run-rust.sh",
+        "scripts/vercel-ci/run-rust-ci.sh"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:32"]
+    },
+    "//#ci:test-cargo-unit:tracing": {
+      "inputs": [
+        ".cargo/**",
+        ".config/nextest.toml",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "pnpm-lock.yaml",
+        "crates/**",
+        "turbopack/crates/**",
+        "!turbopack/crates/turbopack-tests/tests/execution/**/output/*",
+        "scripts/vercel-ci/run-rust.sh",
+        "scripts/vercel-ci/run-rust-ci.sh"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:32"]
+    },
+    "//#ci:test-cargo-unit-miri": {
+      "inputs": [
+        ".cargo/**",
+        ".config/nextest.toml",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "crates/**",
+        "turbopack/crates/**",
+        "!turbopack/crates/turbopack-tests/tests/execution/**/output/*",
+        "packages/next-swc/package.json",
+        "scripts/vercel-ci/run-rust.sh",
+        "scripts/vercel-ci/run-rust-ci.sh"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-turbopack-nft": {
+      "inputs": [
+        ".cargo/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "pnpm-lock.yaml",
+        "crates/**",
+        "turbopack/crates/**",
+        "packages/tracing-napi/**",
+        "!turbopack/crates/turbopack-tests/tests/execution/**/output/*",
+        "scripts/vercel-ci/run-rust.sh",
+        "scripts/vercel-ci/run-rust-ci.sh"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-bench:workspace": {
+      "inputs": [
+        ".cargo/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "crates/**",
+        "turbopack/crates/**",
+        "turbopack/xtask/**",
+        "scripts/send-trace-to-jaeger/**",
+        "!turbopack/crates/turbopack-tests/tests/execution/**/output/*",
+        "scripts/vercel-ci/run-rust.sh",
+        "scripts/vercel-ci/run-rust-ci.sh"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:32"]
+    },
+    "//#ci:test-bench:turbopack-cli": {
+      "inputs": [
+        ".cargo/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "crates/**",
+        "turbopack/crates/**",
+        "turbopack/benchmark-apps/**",
+        "!turbopack/crates/turbopack-tests/tests/execution/**/output/*",
+        "scripts/vercel-ci/run-rust.sh",
+        "scripts/vercel-ci/run-rust-ci.sh"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:32"]
+    },
+    "//#ci:test-next-napi-bindings-wasi": {
+      "inputs": [
+        ".cargo/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "pnpm-lock.yaml",
+        "crates/**",
+        "turbopack/crates/**",
+        "!turbopack/crates/turbopack-tests/tests/execution/**/output/*",
+        "scripts/setup-wasi-env.sh",
+        "scripts/wasi-test-host/**",
+        "scripts/vercel-ci/run-rust.sh",
+        "scripts/vercel-ci/run-rust-ci.sh"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_RUST_IMAGE",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:validate-bundled-docs": {
+      "dependsOn": ["next#build:docs"],
+      "env": ["NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE"],
+      "inputs": [
+        "docs/**",
+        "errors/**",
+        "packages/next/taskfile*",
+        "packages/next/package.json",
+        "packages/next/turbo.json",
+        "test/unit/bundled-docs-*",
+        "package.json",
+        "scripts/vercel-ci/validate-bundled-docs.sh"
+      ],
+      "tags": ["ci", "ci:cpus:4"]
+    }
   },
   "ui": "tui"
 }

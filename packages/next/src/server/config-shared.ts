@@ -17,7 +17,10 @@ import { deepFreeze } from '../shared/lib/deep-freeze'
 import type { FallbackRouteParam } from '../build/static-paths/types'
 import type { MemoryEvictionMode, TurbopackGcOptions } from '../build/swc/types'
 import type { CacheLife } from './use-cache/cache-life'
-import { DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS } from '../shared/lib/image-optimizer-constants'
+import {
+  DEFAULT_IMG_OPT_MAX_INPUT_PIXELS,
+  DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS,
+} from '../shared/lib/image-optimizer-constants'
 
 /**
  * The `cacheLife` profiles after config normalization. `config.ts` always
@@ -1813,6 +1816,8 @@ export interface ExperimentalConfig {
   /**
    * Whether to report inlined system environment variables as warnings or errors.
    * Only supported for Turbopack.
+   *
+   * @default 'warn'
    */
   reportSystemEnvInlining?: 'error' | 'warn'
 }
@@ -2587,7 +2592,7 @@ export const defaultConfig = Object.freeze({
     imgOptConcurrency: null,
     imgOptOperationCache: null,
     imgOptTimeoutInSeconds: DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS,
-    imgOptMaxInputPixels: 268_402_689, // https://sharp.pixelplumbing.com/api-constructor#:~:text=%5Boptions.limitInputPixels%5D
+    imgOptMaxInputPixels: DEFAULT_IMG_OPT_MAX_INPUT_PIXELS,
     imgOptSequentialRead: null,
     imgOptMozjpeg: true,
     imgOptSafeMode: false,
@@ -2649,6 +2654,7 @@ export const defaultConfig = Object.freeze({
     explicitParallelRouteChildren: true,
     strictRouteMatching: true,
     browserDebugInfoInTerminal: 'warn',
+    reportSystemEnvInlining: 'warn',
     disableResumeDataCacheCompression: false,
     proxyClientMaxBodySize: 10_485_760, // 10MB
     hideLogsAfterAbort: false,

@@ -27,6 +27,19 @@ async function main() {
   const platforms = (await fs.readdir(nativePackagesDir)).filter(
     (name) => !name.startsWith('.')
   )
+  /**
+   * @type {{
+   *   binaryName: string
+   *   goArch: Record<string, string>
+   *   targets: Array<{ os: string; arch: string }>
+   * }}
+   */
+  const switchyardTargets = JSON.parse(
+    await fs.readFile(
+      path.join(repoRoot, 'packages/next/src/server/switchyard/targets.json'),
+      'utf8'
+    )
+  )
 
   console.info(`Creating tarballs for next-swc packages`)
   const nextSwcPackageNames = new Set()
@@ -46,6 +59,29 @@ async function main() {
           return
         }
         throw error
+      }
+      const [platformOs, platformArch] = platform.split('-')
+      const goarch = switchyardTargets.goArch[platformArch]
+      const hasSwitchyard =
+        goarch &&
+        switchyardTargets.targets.some(
+          (target) => target.os === platformOs && target.arch === goarch
+        )
+      if (hasSwitchyard) {
+        const switchyardBinaryName = switchyardTargets.binaryName
+          .replace('{os}', platformOs)
+          .replace('{arch}', goarch)
+        const destPath = path.join(
+          nativePackagesDir,
+          platform,
+          switchyardBinaryName
+        )
+        await fs.cp(
+          path.join(repoRoot, 'packages/next-swc/native', switchyardBinaryName),
+          destPath
+        )
+        // GitHub Actions artifact zip extraction strips Unix executable bits.
+        await fs.chmod(destPath, 0o755)
       }
       const manifest = JSON.parse(
         await fs.readFile(
@@ -177,7 +213,7 @@ async function main() {
     await fs.writeFile(
       packageJsonPath,
       JSON.stringify(manifest, null, 2) +
-        // newline will be added by Prettier
+        // Match the formatter's final newline.
         '\n'
     )
 

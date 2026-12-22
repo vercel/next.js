@@ -1,5 +1,5 @@
 import { nextTestSetup, type Playwright } from 'e2e-utils'
-import { check } from 'next-test-utils'
+import { check, retry } from 'next-test-utils'
 
 describe('app a11y features', () => {
   const { next } = nextTestSetup({
@@ -29,6 +29,26 @@ describe('app a11y features', () => {
       const browser = await next.browser('/page-with-h1')
       await browser.elementById('noop-layout-page-1').click()
       await check(() => getAnnouncerContent(browser), 'noop-layout/page-1')
+    })
+
+    it('should announce the pathname when the page has no title or heading text', async () => {
+      const browser = await next.browser('/page-without-title')
+      await retry(async () => {
+        expect(await getAnnouncerContent(browser)).toBe('')
+      })
+
+      await browser.elementById('page-with-empty-h1').click()
+      await browser.waitForElementByCss('#empty-heading')
+      await retry(async () => {
+        expect(await browser.url()).toMatch(/\?from=link#empty-heading$/)
+        expect(await getAnnouncerContent(browser)).toBe('/page-with-empty-h1')
+      })
+
+      await browser.elementById('page-without-title').click()
+      await browser.waitForElementByCss('#untitled-page')
+      await retry(async () => {
+        expect(await getAnnouncerContent(browser)).toBe('/page-without-title')
+      })
     })
 
     it('should announce route changes when h1 changes inside an inner layout', async () => {

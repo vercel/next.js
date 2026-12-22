@@ -8,6 +8,7 @@ import {
 } from 'next/experimental/image-optimizer-transform'
 import { getImageEtag } from 'next/dist/server/image-optimizer/extract-etag'
 import { optimizeImage } from 'next/dist/server/image-optimizer/sharp'
+import { validatePngChunks } from 'next/dist/server/image-optimizer/validate-png-chunks'
 import type {
   CachedRouteKind,
   IncrementalResponseCacheEntry,
@@ -43,6 +44,22 @@ async function transform(
     opts
   )
 }
+
+function transformPng(buffer: Buffer) {
+  return imageOptimizerTransform(
+    {
+      buffer,
+      contentType: undefined,
+      cacheControl: null,
+      etag: 'source-etag',
+    },
+    { href: '/test.png', width: 64, quality: 75, mimeType: 'image/webp' },
+    transformOptions
+  )
+}
+
+// A zero-length tEXt chunk.
+const emptyTextChunk = Buffer.from('00000000744558749642c585', 'hex')
 
 async function transformInDevelopment(
   filename: string,
@@ -121,6 +138,89 @@ describe('imageOptimizerTransform', () => {
     expect(result.buffer.byteLength).toBeGreaterThan(0)
     expect(result.maxAge).toBe(120)
     expect(result.optimized).toBe(true)
+  })
+
+  it('optimizes a PNG with a truncated final chunk', async () => {
+    const source = await getImage('test.png')
+    const result = await transformBufferInDevelopment(
+      source.subarray(0, -1),
+      'source-etag',
+      'image/webp'
+    )
+    expect(result.contentType).toBe('image/svg+xml')
+  })
+
+  it('optimizes a PNG with many IDAT chunks and padding after IEND', async () => {
+    const source = await getImage('test.png')
+    // A zero-length IDAT chunk.
+    const chunk = Buffer.from('000000004944415435af061e', 'hex')
+    const result = await transformPng(
+      Buffer.concat([
+        source.subarray(0, -12),
+        Buffer.alloc(10_000 * chunk.length).fill(chunk),
+        source.subarray(-12),
+        Buffer.alloc(10_000 * 12),
+      ])
+    )
+    expect(result.contentType).toBe('image/webp')
+    expect(result.optimized).toBe(true)
+  })
+
+  it('rejects a PNG with more than 1,000 chunks before IDAT', async () => {
+    const source = await getImage('test.png')
+    const idat = source.indexOf('IDAT') - 4
+    await expect(
+      transformPng(
+        Buffer.concat([
+          source.subarray(0, idat),
+          Buffer.alloc(1_000 * emptyTextChunk.length).fill(emptyTextChunk),
+          source.subarray(idat),
+        ])
+      )
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      message: 'Invalid PNG: too many chunks',
+    })
+  })
+
+  it('optimizes an APNG with a separate default image after checking its pre-IDAT chunks', async () => {
+    const source = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAACGFjVEwAAAABAAAAALQt6aAAAAALSURBVHicY2BgAAAAAwABuK06YwAAABpmY1RMAAAAAAAAAAIAAAABAAAAAAAAAAAAAQAKAAD5KbZ5AAAAD2ZkQVQAAAABeJxj+P8fAAMAAf8NGsM+AAAAAElFTkSuQmCC',
+      'base64'
+    )
+    const readChunk = jest.spyOn(source, 'readUInt32BE')
+    validatePngChunks(source)
+    expect(readChunk).toHaveBeenLastCalledWith(source.indexOf('IDAT'))
+    readChunk.mockRestore()
+
+    const result = await transformPng(source)
+    expect(result.contentType).toBe('image/webp')
+    expect(result.optimized).toBe(true)
+  })
+
+  it('rejects an APNG with more than 100,000 animation scan chunks', async () => {
+    const source = await getImage('test.png')
+    const idat = source.indexOf('IDAT') - 4
+    // acTL and fcTL for a single 400x400 frame.
+    const animation = Buffer.from(
+      '000000086163544c0000000100000000b42de9a0' +
+        '0000001a6663544c00000000000001900000019000000000000000000001000a00007cdf4d19',
+      'hex'
+    )
+    await expect(
+      transformPng(
+        Buffer.concat([
+          source.subarray(0, idat),
+          animation,
+          source.subarray(idat, -12),
+          Buffer.alloc(100_000 * emptyTextChunk.length).fill(emptyTextChunk),
+          source.subarray(-12),
+        ])
+      )
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      message: 'Invalid PNG: too many chunks',
+    })
   })
 
   it('transforms with default options', async () => {
@@ -270,6 +370,37 @@ describe('imageOptimizerTransform', () => {
     expect(result.contentType).toBe('image/jpeg')
   })
 
+  it('passes through an avif source over a quarter of maxInputPixels', async () => {
+    // One pixel row over 67,108,864 / 4 = 4,096 x 4,096, and under 600 bytes.
+    // 8-bit 4:2:0 keeps the encode at ~250 MB above baseline RSS (10- or
+    // 12-bit needs ~600 MB). The pixel limit rejects it before libheif
+    // decodes it.
+    const buffer = await getSharp(
+      1,
+      false
+    )({
+      create: { width: 4096, height: 4097, channels: 3, background: '#000' },
+    })
+      .avif({ bitdepth: 8, chromaSubsampling: '4:2:0', effort: 0 })
+      .toBuffer()
+
+    const result = await imageOptimizerTransform(
+      {
+        buffer,
+        contentType: undefined,
+        cacheControl: null,
+        etag: 'source-etag',
+      },
+      { href: '/huge.avif', width: 64, quality: 75, mimeType: 'image/webp' },
+      transformOptions
+    )
+
+    expect(result.optimized).toBe(false)
+    expect(result.buffer).toBe(buffer)
+    expect(result.contentType).toBe('image/avif')
+    expect(String(result.error)).toContain('exceeds pixel limit')
+  })
+
   it('generates blur placeholders in development', async () => {
     const result = await transformInDevelopment('test.png')
     expect(result.contentType).toBe('image/svg+xml')
@@ -296,12 +427,18 @@ describe('imageOptimizerTransform', () => {
     expect(result.buffer.toString()).toContain('<svg')
   })
 
-  it('does not generate blur placeholders for bypassed images', async () => {
-    const source = await getImage('test.svg')
-    const result = await transformInDevelopment('test.svg')
-    expect(result.buffer).toEqual(source)
-    expect(result.contentType).toBe('image/svg+xml')
-  })
+  it.each([
+    ['test.svg', 'image/svg+xml'],
+    ['test.tiff', 'image/tiff'],
+  ])(
+    'does not generate blur placeholders for %s',
+    async (filename, contentType) => {
+      const source = await getImage(filename)
+      const result = await transformInDevelopment(filename)
+      expect(result.buffer).toEqual(source)
+      expect(result.contentType).toBe(contentType)
+    }
+  )
 
   it('reuses a previous cache entry without generating a blur placeholder', async () => {
     const previousBuffer = Buffer.from('previous image')
@@ -320,12 +457,27 @@ describe('imageOptimizerTransform', () => {
     expect(result.maxAge).toBe(90)
   })
 
-  it('bypasses svg buffers', async () => {
-    const source = await getImage('test.svg')
-    const result = await transform('test.svg')
-    expect(result.buffer).toEqual(source)
-    expect(result.contentType).toBe('image/svg+xml')
-    expect(result.optimized).toBe(false)
+  it.each([
+    ['test.svg', 'image/svg+xml'],
+    ['test.tiff', 'image/tiff'],
+  ])('bypasses %s buffers', async (filename, contentType) => {
+    const source = await getImage(filename)
+    const result = await transform(filename)
+    expect(result).toMatchObject({
+      buffer: source,
+      contentType,
+      maxAge: 120,
+      etag: 'source-etag',
+      upstreamEtag: 'source-etag',
+      optimized: false,
+    })
+    expect(result.error).toBeUndefined()
+  })
+
+  it('blocks tiff loading in sharp', async () => {
+    const sharp = getSharp(1, false)
+    const source = await getImage('test.tiff')
+    await expect(sharp(source).metadata()).rejects.toThrow()
   })
 
   it('bypasses animated buffers', async () => {

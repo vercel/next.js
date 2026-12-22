@@ -6,6 +6,7 @@ import type { Readable } from 'stream'
 import { finished } from 'stream/promises'
 import path from 'path'
 import { createPromiseWithResolvers } from '../../shared/lib/promise-with-resolvers'
+import { WORKER_OOM_SCORE_ADJ_ENV } from './oom-score'
 import {
   CHILD_MESSAGE_INITIALIZE,
   CHILD_MESSAGE_CALL,
@@ -28,14 +29,25 @@ import {
 export class WorkerExitError extends Error {
   code: number | null
   signal: string | null
+  /**
+   * The pool killed the worker itself (e.g. it hung while booting), so the
+   * exit wasn't caused by anything outside the pool, like the OOM killer.
+   */
+  killedByPool: boolean
 
-  constructor(code: number | null, signal: string | null, workerName?: string) {
+  constructor(
+    code: number | null,
+    signal: string | null,
+    workerName?: string,
+    { killedByPool = false }: { killedByPool?: boolean } = {}
+  ) {
     super(
       `${workerName ?? 'Worker'} exited with code: ${code} and signal: ${signal}`
     )
     this.name = 'WorkerExitError'
     this.code = code
     this.signal = signal
+    this.killedByPool = killedByPool
   }
 }
 
@@ -95,12 +107,29 @@ export interface WorkerPoolOptions {
   onActivity?: () => void
   /** Called when a worker process exits unexpectedly */
   onWorkerExit?: (code: number | null, signal: string | null) => void
+  /**
+   * Called synchronously when a worker was killed with SIGKILL from outside
+   * the pool (e.g. by the OOM killer), before its calls are rejected, with the
+   * methods it was running (none while booting or idle). When it returns a
+   * promise, queued and newly dispatched calls wait, and no workers are
+   * spawned for them, until that promise settles.
+   */
+  onExternalKill?: (kill: ExternalKill) => Promise<unknown> | undefined
   /** Called when a worker sends a custom message */
   onCustomMessage?: (message: unknown) => void
 }
 
+/** A worker killed with SIGKILL from outside the pool (see `onExternalKill`). */
+export interface ExternalKill {
+  code: number | null
+  signal: string
+  /** Methods of the calls the worker was running. */
+  methods: string[]
+}
+
 /** Resolve/reject callbacks stored for an in-flight request sent to a worker */
 interface PendingRequest {
+  method: string
   resolve: (value: unknown) => void
   reject: (error: unknown) => void
 }
@@ -281,6 +310,13 @@ export class WorkerPool {
   /** Merged stderr from all workers, piped through a PassThrough stream */
   private _stderr: PassThrough
 
+  /**
+   * Set while queued calls are held back after a worker was killed from
+   * outside the pool (see `onExternalKill`).
+   */
+  private _paused = false
+  private _pauseToken = 0
+
   /** Interval handle for periodic timeout checks (null when timeout is disabled) */
   private _timeoutInterval: ReturnType<typeof setInterval> | null = null
 
@@ -352,6 +388,12 @@ export class WorkerPool {
     }
 
     return new Promise<unknown>((resolve, reject) => {
+      // While paused (see `onExternalKill`), calls wait in the queue.
+      if (this._paused) {
+        this._taskQueue.push({ method, args, slot, resolve, reject })
+        return
+      }
+
       // Try to find a ready worker with available concurrency slots
       const worker = this._findAvailableWorker(slot)
       if (worker) {
@@ -456,6 +498,18 @@ export class WorkerPool {
   /** Returns the number of currently alive workers (including booting ones) */
   getWorkerCount(): number {
     return this._allWorkers.size
+  }
+
+  /**
+   * Reject every queued call (not the ones already running) with `error`,
+   * e.g. when the caller gives up after workers kept getting killed.
+   */
+  rejectQueued(error: Error): void {
+    const queued = this._taskQueue
+    this._taskQueue = []
+    for (const task of queued) {
+      task.reject(error)
+    }
   }
 
   /**
@@ -742,6 +796,9 @@ export class WorkerPool {
         cwd: process.cwd(),
         env: {
           ...process.env,
+          // Opting into the OOM killer bias takes `forkOptions.env`; it's
+          // never inherited from the parent's environment (see `oom-score.ts`).
+          [WORKER_OOM_SCORE_ADJ_ENV]: undefined,
           ...(forkOptions?.env as NodeJS.ProcessEnv),
         },
         execArgv:
@@ -828,7 +885,7 @@ export class WorkerPool {
     reject: (error: unknown) => void
   ): number {
     const requestId = this._nextRequestId++
-    worker.activeRequests.set(requestId, { resolve, reject })
+    worker.activeRequests.set(requestId, { method, resolve, reject })
     this._reportActivity(worker)
     // If this worker is now at capacity, remove it from the available set
     if (worker.activeRequests.size >= this._options.concurrencyPerWorker) {
@@ -1008,6 +1065,20 @@ export class WorkerPool {
     // Notify the caller about the unexpected exit
     this._options.onWorkerExit?.(code, signal)
 
+    // A SIGKILL here didn't come from the pool (the pool marks the workers
+    // it kills as SHUTTING_DOWN). The caller may hold back queued calls, so
+    // they don't start new workers while memory is still short.
+    if (signal === 'SIGKILL') {
+      const until = this._options.onExternalKill?.({
+        code,
+        signal,
+        methods: [...worker.activeRequests.values()].map(
+          ({ method }) => method
+        ),
+      })
+      if (until) this._pauseUntil(until)
+    }
+
     // Reject all in-flight requests and remove from pool
     const error = new WorkerExitError(code, signal)
     this._rejectActiveRequests(worker, error)
@@ -1143,9 +1214,30 @@ export class WorkerPool {
   // Internal: task queue
   // ---------------------------------------------------------------------------
 
+  /**
+   * Hold back queued calls until `until` settles, then dispatch them to
+   * available workers and spawn workers for the rest.
+   */
+  private _pauseUntil(until: Promise<unknown>): void {
+    const token = ++this._pauseToken
+    this._paused = true
+    const resume = () => {
+      // A later kill paused the pool again; that one resumes it.
+      if (token !== this._pauseToken) return
+      this._paused = false
+      if (this._ending) return
+      for (const worker of this._availableWorkers) {
+        this._drainQueue(worker)
+      }
+      this._spawnForQueuedTasks()
+    }
+    until.then(resume, resume)
+  }
+
   /** Drain queued tasks first, then use any remaining capacity for probes. */
   private _drainQueue(worker: PoolWorker): void {
     while (
+      !this._paused &&
       this._taskQueue.length > 0 &&
       worker.state === WorkerState.RUNNING &&
       worker.activeRequests.size < this._options.concurrencyPerWorker
@@ -1192,6 +1284,7 @@ export class WorkerPool {
    */
   private _spawnForQueuedTasks(mode: 'all' | 'pinned' = 'all'): void {
     while (
+      !this._paused &&
       this._taskQueue.length > 0 &&
       !this._ending &&
       this._canSpawnWorker()
@@ -1279,7 +1372,10 @@ export class WorkerPool {
 
     if (wasBooting) {
       // A worker that hangs while booting (e.g. in setup()) likely hangs again.
-      this._handleBootFailure(worker.slot, new WorkerExitError(null, 'SIGKILL'))
+      this._handleBootFailure(
+        worker.slot,
+        new WorkerExitError(null, 'SIGKILL', undefined, { killedByPool: true })
+      )
     } else {
       // Spawn replacement workers for any queued tasks
       this._spawnForQueuedTasks()

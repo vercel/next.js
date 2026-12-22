@@ -16,6 +16,7 @@ import {
 } from './hot-reloader-types'
 import * as Log from '../../build/output/log'
 import { warnAboutEdgeRuntime } from '../../build/warn-about-edge-runtime'
+import { PageNotFoundError } from '../../shared/lib/utils'
 import type { PropagateToWorkersField } from '../lib/router-utils/types'
 import type { TurbopackManifestLoader } from '../../shared/lib/turbopack/manifest-loader'
 import type { AppRoute, Entrypoints, PageRoute } from '../../build/swc/types'
@@ -152,6 +153,7 @@ type HandleRouteTypeHooks = {
 export async function handleRouteType({
   dev,
   page,
+  entryName,
   pathname,
   route,
   currentEntryIssues,
@@ -165,6 +167,8 @@ export async function handleRouteType({
 }: {
   dev: boolean
   page: string
+  // The key the route was found by in `entrypoints`.
+  entryName: string
   pathname: string
   route: PageRoute | AppRoute
 
@@ -181,6 +185,22 @@ export async function handleRouteType({
   // one-shot compilations (e.g. the compile_route MCP tool).
   hooks?: HandleRouteTypeHooks // dev
 }) {
+  // The route can be removed while it is written. Publishing it afterwards
+  // would bring back the issues, assets and subscriptions its removal cleaned
+  // up.
+  const isListed = () =>
+    route.type === 'page' || route.type === 'page-api'
+      ? entrypoints.page.has(entryName)
+      : entrypoints.app.has(entryName)
+  const assertListed = (cleanupKey?: EntryKey) => {
+    if (!isListed()) {
+      if (cleanupKey) {
+        manifestLoader.delete(cleanupKey)
+      }
+      throw new PageNotFoundError(`route not found ${page}`)
+    }
+  }
+
   switch (route.type) {
     case 'page': {
       const clientKey = getEntryKey('pages', 'client', page)
@@ -235,6 +255,7 @@ export async function handleRouteType({
         await manifestLoader.loadPagesManifest('_document')
 
         const writtenEndpoint = await route.htmlEndpoint.writeToDisk()
+        assertListed()
         hooks?.handleWrittenEndpoint(
           serverKey,
           writtenEndpoint,
@@ -254,6 +275,7 @@ export async function handleRouteType({
         }
         await manifestLoader.loadFontManifest('/_app', 'pages')
         await manifestLoader.loadFontManifest(page, 'pages')
+        assertListed(serverKey)
 
         manifestLoader.writeManifests({
           devRewrites,
@@ -269,7 +291,7 @@ export async function handleRouteType({
           logErrors
         )
       } finally {
-        if (dev) {
+        if (dev && isListed()) {
           // TODO subscriptions should only be caused by the WebSocket connections
           // otherwise we don't known when to unsubscribe and this leaking
           hooks?.subscribeToChanges(
@@ -341,7 +363,17 @@ export async function handleRouteType({
       const key = getEntryKey('pages', 'server', page)
 
       const writtenEndpoint = await route.endpoint.writeToDisk()
+      assertListed()
       hooks?.handleWrittenEndpoint(key, writtenEndpoint, false)
+
+      if (dev) {
+        hooks?.subscribeToChanges(
+          key,
+          /** includeIssues= */ true,
+          route.endpoint,
+          () => undefined
+        )
+      }
 
       const type = writtenEndpoint.value.type
 
@@ -352,6 +384,7 @@ export async function handleRouteType({
       } else {
         manifestLoader.deleteMiddlewareManifest(key)
       }
+      assertListed(key)
 
       manifestLoader.writeManifests({
         devRewrites,
@@ -367,6 +400,7 @@ export async function handleRouteType({
       const key = getEntryKey('app', 'server', page)
 
       const writtenEndpoint = await route.htmlEndpoint.writeToDisk()
+      assertListed()
       hooks?.handleWrittenEndpoint(key, writtenEndpoint, false)
 
       if (dev) {
@@ -377,6 +411,7 @@ export async function handleRouteType({
           getEntryKey('app', 'client', page),
           route.htmlEndpoint
         )
+        assertListed()
         // TODO subscriptions should only be caused by the WebSocket connections
         // otherwise we don't known when to unsubscribe and this leaking
         hooks?.subscribeToChanges(
@@ -431,6 +466,7 @@ export async function handleRouteType({
       const key = getEntryKey('app', 'server', page)
 
       const writtenEndpoint = await route.endpoint.writeToDisk()
+      assertListed()
       hooks?.handleWrittenEndpoint(key, writtenEndpoint, false)
       if (dev) {
         // Advance the hot-reloader's HMR refresh hash whenever this route

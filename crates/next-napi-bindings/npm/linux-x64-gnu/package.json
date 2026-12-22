@@ -17,7 +17,8 @@
   ],
   "main": "next-swc.linux-x64-gnu.node",
   "files": [
-    "next-swc.linux-x64-gnu.node"
+    "next-swc.linux-x64-gnu.node",
+    "switchyard-linux-amd64"
   ],
   "license": "MIT",
   "engines": {

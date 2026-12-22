@@ -21,7 +21,11 @@ const { buildTestReport } = require('./scripts/test-report')
 
 // --- Test profile and result caching via actions cache ---
 // On CI retry attempts, skip tests that already passed on this commit.
-// The file contains null-byte delimited filenames
+// A job can run the same file in both dev and start mode. Only reuse a
+// passing result in the mode that recorded it.
+function passedTestKey(file) {
+  return `${process.env.NEXT_TEST_MODE || 'default'}:${file}`
+}
 
 class TestProfile {
   // Env vars that always affect test behavior (non-NEXT prefixed).
@@ -129,7 +133,7 @@ class TestProfile {
   }
 
   // Read the passed-tests file (restored from cache by the workflow
-  // before this script runs). Returns a Set of test filenames. Empty
+  // before this script runs). Returns a Set of mode:file keys. Empty
   // Set on miss / parse error — best-effort by design.
   loadPassedTests() {
     if (!this.cachingEnabled) return new Set()
@@ -158,7 +162,7 @@ class TestProfile {
   }
 }
 
-const { nextjsReactPeerVersion } = require('./test/lib/default-test-deps')
+const { getDefaultTestDependencies } = require('./test/lib/default-test-deps')
 
 let argv = require('yargs/yargs')(process.argv.slice(2))
   .string('type')
@@ -1085,6 +1089,10 @@ async function main() {
     })
 
   let defaultTiming = 1
+  /** @param {TestFile} test */
+  const getSeconds = (test) =>
+    resolveTiming(testTimings, timingsVariant, test.file)?.seconds
+
   if (typeof argv.timingsData === 'string') {
     // An explicit flat `{ [file]: seconds }` map (e.g. from Storm's
     // `--timings-file`). It describes the current run, so it becomes this
@@ -1099,9 +1107,6 @@ async function main() {
         ),
       },
     })
-    /** @param {TestFile} test */
-    const getSeconds = (test) =>
-      resolveTiming(testTimings, timingsVariant, test.file)?.seconds
     const knownTimings = tests
       .map(getSeconds)
       .filter((time) => time !== undefined && time > 0)
@@ -1163,11 +1168,42 @@ async function main() {
       )
 
       const curGroupIdx = groupPos - 1
-      tests = groups[curGroupIdx]
+      // Filtering can leave the assignment loop above with no tests to group.
+      tests = groups[curGroupIdx] ?? []
+
+      // Space out competing Go builds within a shard, keeping explicit Storm
+      // schedules intact. Like the Go cache warm-up, identify fixtures by a
+      // go.mod next to the test rather than by their directory names.
+      if (process.env.IS_TURBOPACK_TEST && !argv.timingsData) {
+        const goTests = []
+        const otherTests = []
+        for (const test of tests) {
+          const dir = path.dirname(path.resolve(__dirname, test.file))
+          if (fs.existsSync(path.join(dir, 'go.mod'))) {
+            goTests.push(test)
+          } else {
+            otherTests.push(test)
+          }
+        }
+        if (goTests.length > 1) {
+          // Fill the earliest slots with the longest builds. Keep discovery
+          // order for ties and leave the order of unrelated suites alone.
+          goTests.sort(
+            (a, b) =>
+              (getSeconds(b) ?? defaultTiming) -
+              (getSeconds(a) ?? defaultTiming)
+          )
+          const stride = tests.length / goTests.length
+          goTests.forEach((test, i) => {
+            otherTests.splice(Math.floor(i * stride), 0, test)
+          })
+          tests = otherTests
+        }
+      }
 
       console.log(
         'Current group previous accumulated times:',
-        Math.round(groupTimes[curGroupIdx]) + 's'
+        Math.round(groupTimes[curGroupIdx] ?? 0) + 's'
       )
     } else {
       if (options.requireTimings) {
@@ -1192,10 +1228,6 @@ async function main() {
         )
       }
     }
-  }
-
-  if (!tests) {
-    tests = []
   }
 
   if (tests.length === 0) {
@@ -1232,14 +1264,9 @@ ${ENDGROUP}`)
       console.log(`${ENDGROUP}`)
     } else {
       console.log(`${GROUP}Creating shared Next.js install`)
-      const reactVersion =
-        process.env.NEXT_TEST_REACT_VERSION || nextjsReactPeerVersion
       const { installDir, pkgPaths } = await createNextInstall({
         parentSpan: mockTrace(),
-        dependencies: {
-          react: reactVersion,
-          'react-dom': reactVersion,
-        },
+        dependencies: getDefaultTestDependencies(),
       })
 
       const serializedPkgPaths = []
@@ -1592,7 +1619,7 @@ ${ENDGROUP}`)
     try {
       // Ensure durability of our writes by syncing each one.
       // This is a tiny bit of overhead but shouldn't really matter.
-      fs.writeSync(passedTestsFd, `${file}\0`)
+      fs.writeSync(passedTestsFd, `${passedTestKey(file)}\0`)
       fs.fdatasyncSync(passedTestsFd)
     } catch (err) {
       console.log(`Test result cache: append failed (${err.message})`)
@@ -1604,7 +1631,7 @@ ${ENDGROUP}`)
       ? await fsp.mkdtemp(path.join(testRunsDirectory, 'run-'))
       : undefined
     // On CI retry attempts, skip tests that already passed on this commit
-    if (cachedPassedTests.has(testRun.file)) {
+    if (cachedPassedTests.has(passedTestKey(testRun.file))) {
       console.log(
         `${testRun.file} already passed on this commit (cached) — skipping`
       )
@@ -1750,7 +1777,9 @@ ${ENDGROUP}`)
   }
 
   if (cachedPassedTests.size > 0) {
-    const skipped = tests.filter((t) => cachedPassedTests.has(t.file)).length
+    const skipped = tests.filter((t) =>
+      cachedPassedTests.has(passedTestKey(t.file))
+    ).length
     if (skipped > 0) {
       console.log(
         `Test result cache: skipped ${skipped} cached, re-ran ${tests.length - skipped}`
@@ -1805,6 +1834,11 @@ ${ENDGROUP}`)
     }
   }
 
+  // Windows and Switchyard run both bundlers in one job. Only the failing
+  // invocation knows whether the canary alert should name webpack.
+  if (hadFailures && process.env.IS_WEBPACK_TEST && process.env.GITHUB_OUTPUT) {
+    core.setOutput('webpack_failed', true)
+  }
   return hadFailures
 }
 

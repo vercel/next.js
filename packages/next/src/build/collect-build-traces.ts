@@ -233,6 +233,7 @@ export async function collectBuildTraces({
         ...(isStandalone
           ? [
               require.resolve('next/dist/server/lib/start-server'),
+              require.resolve('next/dist/server/lib/switchyard'),
               require.resolve('next/dist/server/next'),
               require.resolve('next/dist/server/require-hook'),
             ]

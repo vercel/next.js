@@ -22,7 +22,7 @@ import { bold, yellow } from '../lib/picocolors'
 import { makeRe } from 'next/dist/compiled/picomatch'
 import { existsSync, promises as fs } from 'fs'
 import os from 'os'
-import { Worker } from '../lib/worker/index'
+import { Worker, type WorkerKillBudget } from '../lib/worker/index'
 import { defaultConfig, getNextConfigRuntime } from '../server/config-shared'
 import devalue from 'next/dist/compiled/devalue'
 import findUp from 'next/dist/compiled/find-up'
@@ -195,6 +195,12 @@ import { getStaticMetadataPrerenderPathname } from '../lib/metadata/get-metadata
 import { isStaticMetadataFile } from '../lib/metadata/is-metadata-route'
 import { createClientRouterFilter } from '../lib/create-client-router-filter'
 import { startTypeChecking } from './type-check'
+import {
+  createWorkerKillBudget,
+  getStaticWorkerMemoryOptions,
+  isStaticWorkerKillRecoveryEnabled,
+  recoverMemoryAfterWorkerKill,
+} from './static-worker-memory'
 import { removeStaleDevTypes } from '../lib/typescript/remove-stale-dev-types'
 import { generateInterceptionRoutesRewrites } from '../lib/generate-interception-routes-rewrites'
 
@@ -233,6 +239,7 @@ import { traceGlobals } from '../trace/shared'
 import { runAfterProductionCompile } from './after-production-compile'
 import { generatePreviewKeys } from './preview-key-utils'
 import { handleBuildComplete } from './adapter/build-complete'
+import { loadAdapter } from './adapter/load-adapter'
 import {
   sortPageObjects,
   sortPages,
@@ -284,8 +291,7 @@ interface PrerenderManifestClassification {
   htmlSize?: number
 }
 
-export interface PrerenderManifestRoute
-  extends PrerenderManifestClassification {
+export interface PrerenderManifestRoute extends PrerenderManifestClassification {
   dataRoute: string | null
   experimentalBypassFor?: RouteHas[]
 
@@ -351,8 +357,7 @@ export interface PrerenderManifestRoute
   allowHeader: string[]
 }
 
-export interface DynamicPrerenderManifestRoute
-  extends PrerenderManifestClassification {
+export interface DynamicPrerenderManifestRoute extends PrerenderManifestClassification {
   dataRoute: string | null
   dataRouteRegex: string | null
   experimentalBypassFor?: RouteHas[]
@@ -567,86 +572,132 @@ function getPagesFallbackClassification(
 export type SubresourceIntegrityManifest = Record<string, string>
 export type PreviewPropsManifest = __ApiPreviewProps
 
-export type PrerenderManifestRouteRuntime =
-  // Needed in adapter/minimal mode and next start.
-  Pick<
+// Which builds write a field of a prerender manifest route for the runtime:
+// - 'minimal': every build, as it's also read in minimal mode.
+// - 'default': only builds without the `minimalModeOnly` adapter capability,
+//   as it's only read outside of minimal mode (e.g. by `next start`).
+type RuntimeKeyMode = 'minimal' | 'default'
+
+// The keys of `Route` whose mode in `Modes` is `Mode`.
+type RuntimeKeysWithMode<
+  Route,
+  Modes extends Partial<Record<keyof Route, RuntimeKeyMode>>,
+  Mode extends RuntimeKeyMode,
+> = Extract<
+  { [K in keyof Modes]-?: Modes[K] extends Mode ? K : never }[keyof Modes],
+  keyof Route
+>
+
+// Every field of a prerender manifest route that the runtime reads, so that
+// the per-route manifests can't silently drop a field when one is added.
+const PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS = {
+  // Collecting page info: route kind and Cache Components/PPR configuration.
+  renderingMode: 'minimal',
+  // Compile: the source page's route identity (see isRouteCacheOwner).
+  srcRoute: 'minimal',
+  // Compile/collecting page info: derived from the output pathname and router kind,
+  // including paths returned by generateStaticParams/getStaticPaths.
+  dataRoute: 'minimal',
+  // Collecting page info: the route's ensureStatic: 'navigation' configuration.
+  _isEnsureStaticPage: 'minimal',
+  // Prerendering: classifies the output as static or requiring dynamic/resume work.
+  compute: 'default',
+  // Prerendering: classifies the emitted response as empty, initial, or complete.
+  response: 'default',
+  // Prerendering: presence depends on whether a complete static RSC payload was emitted.
+  // Only checked for existence in packages/next/src/build/templates/app-page-runtime.ts.
+  prefetchDataRoute: 'default',
+  // Prerendering: collected cache lifetimes, with route-config defaults.
+  initialRevalidateSeconds: 'default',
+  // Prerendering: collected cache expiration, with the expireTime config fallback.
+  initialExpireSeconds: 'default',
+} as const satisfies Partial<
+  Record<keyof PrerenderManifestRoute, RuntimeKeyMode>
+>
+
+export type PrerenderManifestRouteRuntime = Pick<
+  PrerenderManifestRoute,
+  RuntimeKeysWithMode<
     PrerenderManifestRoute,
-    // Collecting page info: route kind and Cache Components/PPR configuration.
-    | 'renderingMode'
-    // Compile: the source page's route identity (see isRouteCacheOwner).
-    | 'srcRoute'
-    // Compile/collecting page info: derived from the output pathname and router kind,
-    // including paths returned by generateStaticParams/getStaticPaths.
-    | 'dataRoute'
-    // Collecting page info: the route's ensureStatic: 'navigation' configuration.
-    | '_isEnsureStaticPage'
-  > &
-    // Only needed in next start mode.
+    typeof PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS,
+    'minimal'
+  >
+> &
+  Partial<
     Pick<
       PrerenderManifestRoute,
-      // Prerendering: classifies the output as static or requiring dynamic/resume work.
-      | 'compute'
-      // Prerendering: classifies the emitted response as empty, initial, or complete.
-      | 'response'
-      // Prerendering: presence depends on whether a complete static RSC payload was emitted.
-      // Only checked for existence in packages/next/src/build/templates/app-page-runtime.ts.
-      | 'prefetchDataRoute'
-      // Prerendering: collected cache lifetimes, with route-config defaults.
-      | 'initialRevalidateSeconds'
-      // Prerendering: collected cache expiration, with the expireTime config fallback.
-      | 'initialExpireSeconds'
+      RuntimeKeysWithMode<
+        PrerenderManifestRoute,
+        typeof PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS,
+        'default'
+      >
     >
+  >
 
-export type DynamicPrerenderManifestRouteRuntime =
-  // Needed in adapter/minimal mode and next start.
-  Pick<
+const DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS = {
+  // Collecting page info: route kind and Cache Components/PPR configuration.
+  renderingMode: 'minimal',
+  // Collecting page info: fallback/param policy is sufficient for minimal mode.
+  // Prerendering can change an empty shell's inferred fallback from a pathname
+  // to null (blocking), but only next start needs that distinction. Minimal-mode
+  // policy checks only distinguish false; shell keys use the matched route key
+  // when fallback is null, equivalent to the pathname before this adjustment.
+  fallback: 'minimal',
+  // Collecting page info: associates a generated fallback matcher with its source page.
+  fallbackSourceRoute: 'minimal',
+  // Collecting page info: route-tree params left unresolved by generateStaticParams.
+  fallbackRouteParams: 'minimal',
+  // Collecting page info: unresolved params eligible for specialization, derived
+  // from generateStaticParams results and explicit param-matching policy.
+  remainingPrerenderableParams: 'minimal',
+  // Collecting page info: whether an empty static shell fails the build; also
+  // determines which fallback params remain deferred during staged rendering.
+  throwOnEmptyStaticShell: 'minimal',
+  // Compile/collecting page info: derived from the generated matcher/output pathname and router kind.
+  dataRoute: 'minimal',
+  // Collecting page info: params restricted by the route's param-matching policy.
+  notFoundParams: 'minimal',
+  // Collecting page info: the route's ensureStatic: 'navigation' configuration.
+  _isEnsureStaticPage: 'minimal',
+  // Prerendering: shell execution requirements; collecting page info supplies the
+  // static/dynamic/blocking policy for matchers without a prerendered shell.
+  compute: 'default',
+  // Prerendering: shell completeness; collecting page info supplies the classification
+  // for blocking matchers without a prerendered shell and Pages Router fallbacks.
+  response: 'default',
+  // Compile: currently null for App Router dynamic entries, undefined for Pages Router.
+  prefetchDataRoute: 'default',
+  // Prerendering: the fallback shell's collected cache lifetime.
+  fallbackRevalidate: 'default',
+  // Prerendering: the fallback shell's collected expiration, with config defaults.
+  fallbackExpire: 'default',
+  // Collecting page info: root params left unresolved by generateStaticParams.
+  fallbackRootParams: 'default',
+  // Collecting page info: explicit blocking param policy, combined with the
+  // final fallback mode (which can also depend on prerendering).
+  isExplicitlyBlocking: 'default',
+} as const satisfies Partial<
+  Record<keyof DynamicPrerenderManifestRoute, RuntimeKeyMode>
+>
+
+export type DynamicPrerenderManifestRouteRuntime = Pick<
+  DynamicPrerenderManifestRoute,
+  RuntimeKeysWithMode<
     DynamicPrerenderManifestRoute,
-    // Collecting page info: route kind and Cache Components/PPR configuration.
-    | 'renderingMode'
-    // Collecting page info: fallback/param policy is sufficient for minimal mode.
-    // Prerendering can change an empty shell's inferred fallback from a pathname
-    // to null (blocking), but only next start needs that distinction. Minimal-mode
-    // policy checks only distinguish false; shell keys use the matched route key
-    // when fallback is null, equivalent to the pathname before this adjustment.
-    | 'fallback'
-    // Collecting page info: associates a generated fallback matcher with its source page.
-    | 'fallbackSourceRoute'
-    // Collecting page info: route-tree params left unresolved by generateStaticParams.
-    | 'fallbackRouteParams'
-    // Collecting page info: unresolved params eligible for specialization, derived
-    // from generateStaticParams results and explicit param-matching policy.
-    | 'remainingPrerenderableParams'
-    // Collecting page info: whether an empty static shell fails the build; also
-    // determines which fallback params remain deferred during staged rendering.
-    | 'throwOnEmptyStaticShell'
-    // Compile/collecting page info: derived from the generated matcher/output pathname and router kind.
-    | 'dataRoute'
-    // Collecting page info: params restricted by the route's param-matching policy.
-    | 'notFoundParams'
-    // Collecting page info: the route's ensureStatic: 'navigation' configuration.
-    | '_isEnsureStaticPage'
-  > &
-    // Only needed in next start mode.
+    typeof DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS,
+    'minimal'
+  >
+> &
+  Partial<
     Pick<
       DynamicPrerenderManifestRoute,
-      // Prerendering: shell execution requirements; collecting page info supplies the
-      // static/dynamic/blocking policy for matchers without a prerendered shell.
-      | 'compute'
-      // Prerendering: shell completeness; collecting page info supplies the classification
-      // for blocking matchers without a prerendered shell and Pages Router fallbacks.
-      | 'response'
-      // Compile: currently null for App Router dynamic entries, undefined for Pages Router.
-      | 'prefetchDataRoute'
-      // Prerendering: the fallback shell's collected cache lifetime.
-      | 'fallbackRevalidate'
-      // Prerendering: the fallback shell's collected expiration, with config defaults.
-      | 'fallbackExpire'
-      // Collecting page info: root params left unresolved by generateStaticParams.
-      | 'fallbackRootParams'
-      // Collecting page info: explicit blocking param policy, combined with the
-      // final fallback mode (which can also depend on prerendering).
-      | 'isExplicitlyBlocking'
+      RuntimeKeysWithMode<
+        DynamicPrerenderManifestRoute,
+        typeof DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS,
+        'default'
+      >
     >
+  >
 
 // A version of PrerenderManifest that is only used internally at runtime, not for a builder.
 export type PrerenderManifestRuntime = {
@@ -660,42 +711,17 @@ export type PrerenderManifestRuntime = {
   notFoundRoutes: string[]
 }
 
-// Every key of the runtime route types, so that the per-route manifests can't
-// silently drop a field when one is added to them.
-const PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS = Object.keys({
-  renderingMode: true,
-  initialRevalidateSeconds: true,
-  initialExpireSeconds: true,
-  prefetchDataRoute: true,
-  srcRoute: true,
-  dataRoute: true,
-  response: true,
-  compute: true,
-  _isEnsureStaticPage: true,
-} satisfies Record<keyof PrerenderManifestRouteRuntime, true>) as Array<
-  keyof PrerenderManifestRouteRuntime
->
-
-const DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS = Object.keys({
-  renderingMode: true,
-  fallback: true,
-  fallbackRevalidate: true,
-  fallbackExpire: true,
-  fallbackSourceRoute: true,
-  fallbackRouteParams: true,
-  fallbackRootParams: true,
-  remainingPrerenderableParams: true,
-  throwOnEmptyStaticShell: true,
-  dataRoute: true,
-  response: true,
-  compute: true,
-  isExplicitlyBlocking: true,
-  notFoundParams: true,
-  prefetchDataRoute: true,
-  _isEnsureStaticPage: true,
-} satisfies Record<keyof DynamicPrerenderManifestRouteRuntime, true>) as Array<
-  keyof DynamicPrerenderManifestRouteRuntime
->
+// The keys of `modes` that a build writes to the per-route manifests: all of
+// them, or only the 'minimal' ones with the `minimalModeOnly` adapter
+// capability.
+function getRuntimeKeys<K extends string>(
+  modes: Record<K, RuntimeKeyMode>,
+  minimalModeOnly: boolean
+): K[] {
+  return (Object.keys(modes) as K[]).filter(
+    (key) => !minimalModeOnly || modes[key] === 'minimal'
+  )
+}
 
 function pickKeys<T extends object, K extends keyof T>(
   value: T,
@@ -1003,6 +1029,41 @@ async function writeImagesManifest(
 }
 
 const STANDALONE_DIRECTORY = 'standalone' as const
+
+async function traceStandaloneSwitchyard(distDir: string) {
+  const { findSwitchyardBinary, getSwitchyardBinaryName } =
+    require('../server/lib/switchyard-binary') as typeof import('../server/lib/switchyard-binary')
+  const name = getSwitchyardBinaryName(process.platform, process.arch)
+  if (!name) return
+
+  const binary = findSwitchyardBinary({
+    // Do not bake a runtime-only override into the build.
+    env: { NODE_ENV: process.env.NODE_ENV },
+    platform: process.platform,
+    arch: process.arch,
+    exists: existsSync,
+  })
+  if ('error' in binary) return
+
+  const binaryDir = path.join(distDir, 'switchyard')
+  await fs.mkdir(binaryDir, { recursive: true })
+  await fs.copyFile(binary.path, path.join(binaryDir, name))
+
+  // Stage only the executable for the build's platform. This is shared by
+  // both bundlers, and avoids tracing the SWC package or its symlinks.
+  const tracePath = path.join(distDir, 'next-server.js.nft.json')
+  const serverTrace: import('./nft').NftJson = JSON.parse(
+    await fs.readFile(tracePath, 'utf8')
+  )
+  const relativeBinaryPath = `switchyard/${name}`
+  if (!serverTrace.files.includes(relativeBinaryPath)) {
+    // Append without shifting Turbopack's indexed hashes or symlinks.
+    serverTrace.files.push(relativeBinaryPath)
+    serverTrace.fileHashes?.push(null)
+    await fs.writeFile(tracePath, JSON.stringify(serverTrace))
+  }
+}
+
 async function writeStandaloneDirectory(
   nextBuildSpan: Span,
   distDir: string,
@@ -1020,6 +1081,7 @@ async function writeStandaloneDirectory(
   await nextBuildSpan
     .traceChild('write-standalone-directory')
     .traceAsyncFn(async () => {
+      await traceStandaloneSwitchyard(distDir)
       await copyTracedFiles(
         // requiredServerFiles.appDir Refers to the application directory, not App Router.
         requiredServerFiles.appDir,
@@ -1186,9 +1248,30 @@ export function createStaticWorker(
       run: () => void
       clear: () => void
     }
+    /**
+     * Settles once Turbopack has released its memory (see
+     * `recoverMemoryAfterWorkerKill`). Defaults to already settled.
+     */
+    pendingShutdown?: Promise<unknown>
+    /**
+     * How many worker kills may still be recovered from. Share one between
+     * the static workers of a build. Defaults to a new budget.
+     */
+    workerKillBudget?: WorkerKillBudget
   }
 ): StaticWorker {
-  const { numberOfWorkers, debuggerPortOffset, progress } = options
+  const {
+    numberOfWorkers,
+    debuggerPortOffset,
+    progress,
+    pendingShutdown = Promise.resolve(),
+    workerKillBudget = createWorkerKillBudget(),
+  } = options
+  const memoryOptions = getStaticWorkerMemoryOptions({
+    enabled: isStaticWorkerKillRecoveryEnabled(config.experimental),
+    recover: () => recoverMemoryAfterWorkerKill({ pendingShutdown }),
+    budget: workerKillBudget,
+  })
   return new Worker(staticWorkerPath, {
     workerName: 'Next.js static worker',
     maxWorkers: numberOfWorkers,
@@ -1204,6 +1287,7 @@ export function createStaticWorker(
     isolatedMemory: true,
     enableWorkerThreads: config.experimental.workerThreads,
     exposedMethods: staticWorkerExposedMethods,
+    workerKillRecovery: memoryOptions.workerKillRecovery,
     ...(config.experimental.staticGenerationAdaptive
       ? {
           // Pin each adaptive scheduler slot to one worker, so a slot's
@@ -1216,6 +1300,7 @@ export function createStaticWorker(
       : undefined),
     forkOptions: {
       env: {
+        ...memoryOptions.env,
         ...(process.env.NEXT_CPU_PROF
           ? {
               NEXT_CPU_PROF: '1',
@@ -1244,7 +1329,11 @@ async function writeFullyStaticExport(
   configOutDir: string,
   nextBuildSpan: Span,
   appDirOnly: boolean,
-  bundler: Bundler
+  bundler: Bundler,
+  memoryRecovery: {
+    pendingShutdown: Promise<unknown>
+    workerKillBudget: WorkerKillBudget
+  }
   // TODO: Reusing the worker seems to break finding if it's `.html` or a JS page.
   // Because writeFullyStaticExport is called after `exportApp` has been called before
   // worker: StaticWorker | undefined
@@ -1263,6 +1352,7 @@ async function writeFullyStaticExport(
       numWorkers: getNumberOfWorkers(config),
       appDirOnly,
       bundler,
+      ...memoryRecovery,
     },
     nextBuildSpan
     // worker
@@ -2130,6 +2220,9 @@ export default async function build(
       })
 
       let shutdownPromise = Promise.resolve()
+      // Static workers killed (possibly by the OOM killer) during this build
+      // share one recovery budget, across all static worker pools.
+      const workerKillBudget = createWorkerKillBudget()
       if (!isGenerateMode) {
         if (bundler === Bundler.Turbopack) {
           if (config.experimental.goRoutes) {
@@ -2601,6 +2694,8 @@ export default async function build(
         // Port offset 0: export-page workers get the first debugger port after
         // the parent process (base + 1 + 0).
         debuggerPortOffset: 0,
+        pendingShutdown: shutdownPromise,
+        workerKillBudget,
       })
 
       const analysisBegin = process.hrtime()
@@ -3494,11 +3589,15 @@ export default async function build(
           mappedPages[page] &&
           mappedPages[page].startsWith('private-next-pages')
       )
-      usedStaticStatusPages.forEach((page) => {
-        if (!ssgPages.has(page) && !customAppGetInitialProps) {
-          staticPages.add(page)
+      // Compile mode leaves these pages as JavaScript. Only mark them static
+      // when prerendering can produce the HTML consumed by the adapter.
+      if (!isCompileMode) {
+        for (const page of usedStaticStatusPages) {
+          if (!ssgPages.has(page) && !customAppGetInitialProps) {
+            staticPages.add(page)
+          }
         }
-      })
+      }
 
       const hasPages500 = !appDirOnly && usedStaticStatusPages.includes('/500')
       const useDefaultStatic500 =
@@ -5007,7 +5106,25 @@ export default async function build(
         getPrerenderRoutesEntry('app', originalAppPath)
       }
 
+      // The adapter and its capabilities are resolved once and also passed to
+      // handleBuildComplete.
+      const adapter = config.adapterPath
+        ? await loadAdapter(config.adapterPath)
+        : undefined
+      const adapterCapabilities = adapter?.getCapabilities?.({ config })
+
       // Write the per-route prerender manifests which are used by the Next.js runtime.
+      // With the `minimalModeOnly` adapter capability, the build is only served
+      // in minimal mode, which never reads the 'default' fields.
+      const minimalModeOnly = adapterCapabilities?.minimalModeOnly === true
+      const routeRuntimeKeys = getRuntimeKeys(
+        PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS,
+        minimalModeOnly
+      )
+      const dynamicRouteRuntimeKeys = getRuntimeKeys(
+        DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS,
+        minimalModeOnly
+      )
       for (const [manifestPath, manifest] of prerenderRoutes) {
         const file = path.join(distDir, SERVER_DIRECTORY, manifestPath)
         await mkdir(path.dirname(file), { recursive: true })
@@ -5016,13 +5133,13 @@ export default async function build(
           routes: Object.fromEntries(
             Object.entries(manifest.routes).map(([route, value]) => [
               route,
-              pickKeys(value, PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS),
+              pickKeys(value, routeRuntimeKeys),
             ])
           ),
           dynamicRoutes: Object.fromEntries(
             Object.entries(manifest.dynamicRoutes).map(([route, value]) => [
               route,
-              pickKeys(value, DYNAMIC_PRERENDER_MANIFEST_ROUTE_RUNTIME_KEYS),
+              pickKeys(value, dynamicRouteRuntimeKeys),
             ])
           ),
           // Populate with the global list of not-found routes.
@@ -5133,7 +5250,8 @@ export default async function build(
               configOutDir,
               nextBuildSpan,
               appDirOnly,
-              bundler
+              bundler,
+              { pendingShutdown: shutdownPromise, workerKillBudget }
               // staticWorker
             )
           })
@@ -5142,8 +5260,7 @@ export default async function build(
       // This should come after output: export handling but before
       // output: standalone, in the future output: standalone might
       // not be allowed if an adapter with onBuildComplete is configured
-      const adapterPath = config.adapterPath
-      if (adapterPath) {
+      if (adapter) {
         await nextBuildSpan
           .traceChild('adapter-handle-build-complete')
           .traceAsyncFn(async () => {
@@ -5151,6 +5268,7 @@ export default async function build(
               dir,
               distDir,
               config,
+              capabilities: adapterCapabilities,
               appType,
               buildId,
               bundler,
@@ -5162,7 +5280,7 @@ export default async function build(
               outputFileTracingRoot,
               hasInstrumentationHook,
               previewProps,
-              adapterPath,
+              adapter,
               pageKeys: pageKeys.pages,
               appPageKeys: emittedAppPageKeys,
               routesManifest,

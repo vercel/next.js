@@ -36,13 +36,15 @@ export function isSwitchyardEnabled(): boolean {
 }
 
 export async function startSwitchyard(
-  options: StartServerOptions
+  options: StartServerOptions,
+  standaloneDir?: string
 ): Promise<StartServerResult> {
   const binary = findSwitchyardBinary({
     env: process.env,
     platform: process.platform,
     arch: process.arch,
     exists: fs.existsSync,
+    standaloneDir,
   })
   if ('error' in binary) {
     return printAndExit(binary.error, 1)

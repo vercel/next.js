@@ -8,9 +8,64 @@ import {
   getParsedNodeOptionsWithoutInspect,
   type DebugAddress,
 } from '../../server/lib/utils'
-import { WorkerPool, WorkerExitError } from './worker-pool'
+import { WorkerPool, WorkerExitError, type ExternalKill } from './worker-pool'
+import { WORKER_OOM_SCORE_ADJ_ENV } from './oom-score'
 
 export { WorkerPool, WorkerExitError } from './worker-pool'
+
+/**
+ * Whether a worker was killed with SIGKILL by something outside the pool. That
+ * is often the kernel's OOM killer, but an administrator's SIGKILL looks the
+ * same, so this is a heuristic.
+ */
+export function isExternalWorkerKill(error: unknown): error is WorkerExitError {
+  return (
+    error instanceof WorkerExitError &&
+    error.signal === 'SIGKILL' &&
+    !error.killedByPool
+  )
+}
+
+/**
+ * How many worker kills may still be recovered from. Pass the same object to
+ * several `Worker`s (e.g. all pools of one build) to share the budget.
+ */
+export interface WorkerKillBudget {
+  remaining: number
+  /**
+   * Set once a kill found the budget used up. From then on no more work is
+   * started on the `Worker`s sharing this budget.
+   */
+  exhausted?: boolean
+}
+
+/**
+ * How to recover when a worker is killed from outside the pool (see
+ * `isExternalWorkerKill`), e.g. by the OOM killer under memory pressure.
+ */
+export interface WorkerKillRecovery {
+  /** Whether a call of `method` may be retried after its worker was killed. */
+  isRecoverable: (method: string) => boolean
+  /**
+   * Runs once for kills that happen close together, before their calls are
+   * retried, e.g. to wait until memory frees up. Until it settles, queued
+   * calls wait and no workers are spawned for them. When it rejects, the calls
+   * waiting to be retried fail with its error.
+   */
+  recover: () => Promise<void>
+  /**
+   * Called once for each kill that will be recovered from, with the methods
+   * the killed worker was running (none while it was booting or idle).
+   */
+  onRecover?: (methods: string[]) => void
+  /** How often one call may be retried after its worker was killed. */
+  maxRetriesPerCall: number
+  /** Each kill takes one from it; once it's used up, kills aren't recovered. */
+  budget: WorkerKillBudget
+}
+
+/** The `Worker`s sharing each kill budget, until they shut down. */
+const workersByBudget = new WeakMap<WorkerKillBudget, Set<Worker>>()
 
 export interface WorkerOptions {
   /**
@@ -99,6 +154,11 @@ export interface WorkerOptions {
   /** Number of times to retry a call that fails with WorkerExitError (default: 0) */
   maxRetries?: number
   /**
+   * Recover from workers killed from outside the pool. Retries made by this
+   * are counted separately from `maxRetries`.
+   */
+  workerKillRecovery?: WorkerKillRecovery
+  /**
    * Maximum number of workers booting simultaneously.
    * Passed through to WorkerPool. (default: Math.ceil(maxWorkers / 4))
    */
@@ -181,6 +241,11 @@ function buildWorkerEnv(options: BuildWorkerEnvOptions): {
 
   const env: Record<string, string | undefined> = {
     ...process.env,
+    // Only a pool that asks for it (with '1') opts its workers into the OOM
+    // killer bias (see `oom-score.ts`); never inherit it from the parent's
+    // environment. An explicit '0' rather than undefined, which worker threads
+    // would turn into 'undefined'.
+    [WORKER_OOM_SCORE_ADJ_ENV]: '0',
     ...(forkOptions?.env || {}),
     IS_NEXT_WORKER: 'true',
   }
@@ -300,6 +365,15 @@ export class Worker {
    */
   private _outputForwarders: Transform[] = []
 
+  private _killRecovery: WorkerKillRecovery | undefined
+  /** The recovery in progress, shared by kills that happen close together. */
+  private _pendingRecovery: Promise<void> | undefined
+  /**
+   * The recovery for the latest kill, kept after it settles: the calls that
+   * worker ran see their rejection only after it may have settled.
+   */
+  private _latestRecovery: Promise<void> = Promise.resolve()
+
   constructor(workerPath: string, options: WorkerOptions) {
     const {
       workerName,
@@ -316,6 +390,7 @@ export class Worker {
       sanitizeArgs,
       maxWorkers: maxWorkersOption,
       maxRetries = 0,
+      workerKillRecovery,
       concurrencyPerWorker,
       forkOptions,
       maxBootingWorkers,
@@ -323,6 +398,15 @@ export class Worker {
 
     this._onActivity = onActivity
     this._onActivityAbort = onActivityAbort
+    this._killRecovery = workerKillRecovery
+    if (workerKillRecovery) {
+      let workers = workersByBudget.get(workerKillRecovery.budget)
+      if (!workers) {
+        workers = new Set()
+        workersByBudget.set(workerKillRecovery.budget, workers)
+      }
+      workers.add(this)
+    }
 
     const {
       env: workerEnv,
@@ -363,6 +447,9 @@ export class Worker {
         execArgv,
       },
       inheritedExecArgv,
+      onExternalKill: workerKillRecovery
+        ? (kill) => this._onExternalKill(kill)
+        : undefined,
       onCustomMessage: (data) => {
         if (
           data &&
@@ -392,31 +479,76 @@ export class Worker {
     pool.getStderr().pipe(stderrForwarder).pipe(process.stderr)
     this._outputForwarders = [stdoutForwarder, stderrForwarder]
 
+    const outOfRecoveriesError = (
+      code: number | null,
+      signal: string | null
+    ) => {
+      const error = new WorkerExitError(code, signal, workerName)
+      error.message +=
+        '. It was killed from outside the build, possibly for running out of memory, and kept getting killed after retrying.'
+      return error
+    }
+
     const dispatchWithRetry = async (
       method: string,
       args: unknown[]
     ): Promise<unknown> => {
       const slot = getWorkerSlot?.(method, args)
-      for (let attempt = 0; ; attempt++) {
+      let retries = 0
+      let killRetries = 0
+      for (;;) {
         const currentPool = this._pool
         if (!currentPool) {
           throw new Error(
             'Worker is shut down, no more calls can be done to it'
           )
         }
+        // Once workers kept getting killed, don't start more work, including
+        // work that can't be replayed (its caller handles the failure).
+        if (this._killRecovery?.budget.exhausted) {
+          throw outOfRecoveriesError(null, 'SIGKILL')
+        }
         try {
-          return await (slot === undefined
+          const result = await (slot === undefined
             ? currentPool.dispatch(method, args)
             : currentPool.dispatch(method, args, slot))
+          // The budget ran out while this call ran (e.g. an idle worker was
+          // killed): fail it too, so the build stops instead of going on.
+          if (this._killRecovery?.budget.exhausted) {
+            throw outOfRecoveriesError(null, 'SIGKILL')
+          }
+          return result
         } catch (error) {
           if (error instanceof WorkerExitError) {
-            if (attempt < maxRetries) {
-              onRestart?.(method, args, attempt)
+            const killRecovery = this._killRecovery
+            let outOfMemory = false
+            if (killRecovery && isExternalWorkerKill(error)) {
+              const recoverable = killRecovery.isRecoverable(method)
+              if (
+                recoverable &&
+                !killRecovery.budget.exhausted &&
+                killRetries < killRecovery.maxRetriesPerCall
+              ) {
+                killRetries++
+                // A failed recovery fails the call with its error.
+                await this._latestRecovery
+                continue
+              }
+              outOfMemory = recoverable || !!killRecovery.budget.exhausted
+            }
+            if (!outOfMemory && retries < maxRetries) {
+              onRestart?.(method, args, retries)
+              retries++
               continue
+            }
+            if (outOfMemory) {
+              throw outOfRecoveriesError(error.code, error.signal)
             }
             // Re-throw with workerName for a user-friendly message
             if (workerName) {
-              throw new WorkerExitError(error.code, error.signal, workerName)
+              throw new WorkerExitError(error.code, error.signal, workerName, {
+                killedByPool: error.killedByPool,
+              })
             }
           }
           throw error
@@ -425,15 +557,65 @@ export class Worker {
     }
 
     for (const method of exposedMethods) {
-      if (method.startsWith('_'))
-        continue
-        // Exposed methods are added dynamically, one per entry.
+      if (method.startsWith('_')) continue
+      // Exposed methods are added dynamically, one per entry.
       ;(this as Worker & Record<string, unknown>)[method] = (
         ...args: any[]
       ) => {
         return dispatchWithRetry(method, args)
       }
     }
+  }
+
+  /**
+   * Called by the pool, synchronously, when a worker was killed from outside
+   * it. Takes one kill from the budget and starts (or joins) the recovery;
+   * the pool holds back queued calls until it settles. Once the budget is used
+   * up, queued calls fail and new ones aren't started.
+   */
+  private _onExternalKill(kill: ExternalKill): Promise<void> | undefined {
+    const killRecovery = this._killRecovery
+    if (!killRecovery) return undefined
+    if (killRecovery.budget.remaining <= 0) {
+      killRecovery.budget.exhausted = true
+      // Stop the queued work of every `Worker` sharing this budget, not only
+      // this one's: work queued in another pool would otherwise still start
+      // once that pool has a free worker.
+      const error = new WorkerExitError(kill.code, kill.signal)
+      for (const worker of workersByBudget.get(killRecovery.budget) ?? [this]) {
+        worker._pool?.rejectQueued(error)
+      }
+      return undefined
+    }
+    killRecovery.budget.remaining--
+    killRecovery.onRecover?.(kill.methods)
+    if (!this._pendingRecovery) {
+      const pending: Promise<void> = killRecovery.recover().finally(() => {
+        if (this._pendingRecovery === pending) {
+          this._pendingRecovery = undefined
+        }
+      })
+      // The calls retried after it see a failure; don't report it twice.
+      pending.catch(() => {})
+      this._pendingRecovery = pending
+    }
+    this._latestRecovery = this._pendingRecovery
+    return this._pendingRecovery
+  }
+
+  /**
+   * For callers that retry killed work themselves (e.g. the adaptive static
+   * generation scheduler): wait for the recovery from a worker killed from
+   * outside the pool (see `isExternalWorkerKill`). Resolves to false when no
+   * `workerKillRecovery` is configured or its budget is used up, and rejects
+   * when the recovery failed.
+   */
+  async recoverFromWorkerKill(): Promise<boolean> {
+    if (!this._killRecovery || this._killRecovery.budget.exhausted) {
+      return false
+    }
+    await this._latestRecovery
+    return true
   }
 
   probeExistingWorkers<T>(
@@ -473,6 +655,7 @@ export class Worker {
     }
     this._pool = undefined
     this._removeExitHandler()
+    this._leaveKillBudget()
     const forwarders = this._outputForwarders
     this._outputForwarders = []
     const result = await pool.shutdown()
@@ -496,5 +679,13 @@ export class Worker {
       this._pool = undefined
     }
     this._removeExitHandler()
+    this._leaveKillBudget()
+  }
+
+  /** Stop sharing the kill budget once this `Worker` has shut down. */
+  private _leaveKillBudget(): void {
+    if (this._killRecovery) {
+      workersByBudget.get(this._killRecovery.budget)?.delete(this)
+    }
   }
 }

@@ -2,15 +2,66 @@
   "$schema": "https://turborepo.org/schema.json",
   "extends": ["//"],
   "tasks": {
-    "build": {
+    "build:docs": {
+      "inputs": [
+        "taskfile.js",
+        "taskfile-doc*.js",
+        "taskfile-release.js",
+        "$TURBO_ROOT$/docs/**/*.mdx",
+        "$TURBO_ROOT$/errors/**/*.mdx"
+      ],
+      "env": ["NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE"],
+      "outputs": ["dist/docs/**", ".next-build/docs.json"],
+      "tags": ["ci:cpus:16"]
+    },
+    "build:devtools": {
+      "inputs": [
+        "taskfile.js",
+        "taskfile-webpack.js",
+        "taskfile-release.js",
+        "next-devtools.webpack-config.js",
+        "webpack-plugins/**",
+        "src/next-devtools/**",
+        "src/compiled/**",
+        "src/shared/**",
+        "src/lib/constants.ts",
+        "src/server/app-render/segment-explorer-path.ts",
+        "src/server/lib/parse-stack.ts",
+        "src/build/webpack/loaders/devtool/**"
+      ],
+      "env": ["NEXT_SERVER_NO_MANGLE"],
+      "outputs": [
+        "dist/compiled/next-devtools/**",
+        ".next-build/devtools.json"
+      ],
+      "tags": ["ci:cpus:16"]
+    },
+    "build:code": {
       "dependsOn": ["@next/bundle-analyzer-ui#build", "^build"],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/docs/**",
-        "$TURBO_ROOT$/errors/**"
+        "!taskfile-doc*.js",
+        "!next-devtools.webpack-config.js",
+        "$TURBO_ROOT$/package.json"
       ],
-      "env": ["NEXT_PUBLIC_VERCEL_IMAGE_BLOB_STORE"],
-      "outputs": ["dist/**"]
+      "env": ["NEXT_DEBUG_INTERNALS", "NEXT_SERVER_NO_MANGLE"],
+      "outputs": [
+        "dist/**",
+        ".next-build/code.json",
+        "!dist/docs/**",
+        "!dist/compiled/next-devtools/**"
+      ],
+      "tags": ["ci:cpus:16"]
+    },
+    "build": {
+      "dependsOn": ["build:code", "build:docs", "build:devtools"],
+      "inputs": ["taskfile-release.js"],
+      "cache": false,
+      "outputs": []
+    },
+    "typescript": {
+      "dependsOn": ["build:code", "^build"],
+      "tags": ["ci", "ci:cpus:16"]
     }
   }
 }

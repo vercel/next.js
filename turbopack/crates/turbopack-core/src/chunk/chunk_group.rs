@@ -17,6 +17,7 @@ use crate::{
     chunk::{
         AsyncLoaderAvailabilityMap, ChunkGroupContent, ChunkGroupContentInner, ChunkableModule,
         ChunkingType, Chunks,
+        available_chunk_groups::available_chunk_group_indices,
         chunk_item_batch::{ChunkItemBatchGroup, ChunkItemOrBatchWithAsyncModuleInfo},
         shared_worker_cycle::is_cyclic_shared_worker,
         worker_type::WorkerType,
@@ -354,12 +355,9 @@ pub async fn chunk_group_content(
         .map(ChunkGroup::key)
         .collect::<SmallVec<[_; 1]>>();
     let chunk_group_content = chunk_group_content_operation(module_graph, chunk_groups, options);
-    let mut availability_info = availability_info;
-    for available_chunk_group in available_chunk_groups {
-        availability_info = availability_info
-            .with_chunk_group(module_graph, available_chunk_group)
-            .await?;
-    }
+    let availability_info = availability_info
+        .with_chunk_groups(module_graph, available_chunk_groups)
+        .await?;
 
     let availability_info = if let Some(entry_group) = entry_group {
         availability_info.with_entry_group(entry_group)
@@ -454,19 +452,15 @@ async fn chunk_group_content_operation(
             })
             .collect::<Result<SmallVec<[_; 1]>>>()?
     };
+    // The indices refer to this graph's `ChunkGroupInfo`; `available_chunk_group_indices` checks
+    // that the availability belongs to this graph.
     let available_chunk_groups = match availability_info.available_chunk_groups() {
         Some(available_chunk_groups) => {
-            let available_chunk_groups = available_chunk_groups.await?;
-            Some(available_chunk_groups)
+            Some(available_chunk_group_indices(available_chunk_groups, module_graph).await?)
         }
         None => None,
     };
-    // The bitmap indexes this graph's `ChunkGroupInfo`; indices of another graph would resolve
-    // to unrelated chunk groups and silently drop modules.
-    let available_chunk_groups = available_chunk_groups
-        .as_ref()
-        .map(|available| available.chunk_groups(module_graph))
-        .transpose()?;
+    let available_chunk_groups = available_chunk_groups.as_deref();
     let module_chunk_groups = chunk_group_info.module_chunk_groups().await?;
     let async_loader_chunk_groups = chunk_group_info.async_loader_chunk_groups().await?;
 
@@ -772,7 +766,7 @@ async fn map_module_batch(
     if modified.into_inner() {
         Ok(ModuleBatch::new(
             modules.into_boxed_slice(),
-            batch_ref.chunk_groups.clone(),
+            batch_ref.chunk_group_ident.clone(),
         ))
     } else {
         Ok(batch)
@@ -823,7 +817,10 @@ async fn map_module_batch_group(
         .await?;
 
     if modified.into_inner() {
-        Ok(ModuleBatchGroup::new(items, group_ref.chunk_groups.clone()))
+        Ok(ModuleBatchGroup::new(
+            items,
+            group_ref.chunk_group_ident.clone(),
+        ))
     } else {
         Ok(group)
     }
