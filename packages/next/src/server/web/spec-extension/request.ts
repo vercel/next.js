@@ -8,6 +8,10 @@ import { RequestCookies } from './cookies'
 export const INTERNALS = Symbol('internal request')
 
 const NODE_HEADERS_STATE = Symbol('next.nodeHeadersState')
+// Shared across bundled and external copies of next/server so `new NextRequest(req)`
+// can materialize a lazy Node request created by another module instance.
+const LAZY_REQUEST_MATERIALIZE = Symbol.for('next.request.materialize')
+const VALID_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 
 type NodeHeadersState = {
   raw: IncomingHttpHeaders
@@ -31,7 +35,12 @@ Object.defineProperties(NodeHeadersViewProto, {
     value(this: { [NODE_HEADERS_STATE]: NodeHeadersState }, name: string) {
       const state = this[NODE_HEADERS_STATE]
       if (state.materialized) return state.materialized.get(name)
-      const val = state.raw[String(name).toLowerCase()]
+      const lower = String(name).toLowerCase()
+      if (!VALID_HEADER_NAME.test(lower)) {
+        return materializeNodeHeaders(state).get(name)
+      }
+      if (!Object.prototype.hasOwnProperty.call(state.raw, lower)) return null
+      const val = state.raw[lower]
       if (val === undefined) return null
       return Array.isArray(val) ? val.join(', ') : val
     },
@@ -42,7 +51,14 @@ Object.defineProperties(NodeHeadersViewProto, {
     value(this: { [NODE_HEADERS_STATE]: NodeHeadersState }, name: string) {
       const state = this[NODE_HEADERS_STATE]
       if (state.materialized) return state.materialized.has(name)
-      return state.raw[String(name).toLowerCase()] !== undefined
+      const lower = String(name).toLowerCase()
+      if (!VALID_HEADER_NAME.test(lower)) {
+        return materializeNodeHeaders(state).has(name)
+      }
+      return (
+        Object.prototype.hasOwnProperty.call(state.raw, lower) &&
+        state.raw[lower] !== undefined
+      )
     },
   },
   set: {
@@ -296,13 +312,12 @@ export class NextRequest extends Request {
     }
 
     if (input instanceof Request) {
-      const maybeLazy = (input as NextRequest)[INTERNALS]?.lazyNode
-      super(
-        maybeLazy
-          ? materializeLazyNodeRequest((input as NextRequest)[INTERNALS])
-          : input,
-        init
-      )
+      const materialize = (
+        input as NextRequest & {
+          [LAZY_REQUEST_MATERIALIZE]?: () => Request
+        }
+      )[LAZY_REQUEST_MATERIALIZE]
+      super(materialize ? materialize.call(input) : input, init)
     } else {
       super(url, init)
     }
@@ -516,6 +531,14 @@ Object.defineProperties(LazyNodeNextRequestProto, {
     get(this: NextRequest) {
       const lazy = this[INTERNALS].lazyNode!
       return lazy.native ? lazy.native.referrerPolicy : ''
+    },
+  },
+  [LAZY_REQUEST_MATERIALIZE]: {
+    configurable: true,
+    writable: true,
+    enumerable: false,
+    value(this: NextRequest) {
+      return materializeLazyNodeRequest(this[INTERNALS])
     },
   },
 })

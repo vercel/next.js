@@ -64,6 +64,33 @@ if (
     return true
   }
 
+  const VALID_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+
+  function isValidFastHeaderValue(value: string): boolean {
+    const len = value.length
+    if (len > 0) {
+      const first = value.charCodeAt(0)
+      const last = value.charCodeAt(len - 1)
+      if (
+        first === 32 ||
+        first === 9 ||
+        first === 10 ||
+        first === 13 ||
+        last === 32 ||
+        last === 9 ||
+        last === 10 ||
+        last === 13
+      ) {
+        return false
+      }
+    }
+    for (let i = 0; i < len; i++) {
+      const c = value.charCodeAt(i)
+      if (c === 0 || c === 10 || c === 13 || c > 255) return false
+    }
+    return true
+  }
+
   function isPlainHeadersRecord(
     headers: HeadersInit | undefined
   ): headers is Record<string, string> | undefined {
@@ -77,12 +104,37 @@ if (
     ) {
       return false
     }
+    let seen: Set<string> | undefined
+    let firstLower: string | undefined
     for (const key in headers) {
       const desc = Object.getOwnPropertyDescriptor(headers, key)
       if (!desc || !('value' in desc) || typeof desc.value !== 'string') {
         return false
       }
-      if (key.toLowerCase() === 'set-cookie') return false
+      if (!VALID_HEADER_NAME.test(key) || !isValidFastHeaderValue(desc.value)) {
+        return false
+      }
+      const lower = key.toLowerCase()
+      if (
+        lower === 'set-cookie' ||
+        lower === 'content-encoding' ||
+        lower === 'content-length' ||
+        lower === 'transfer-encoding' ||
+        lower === 'x-middleware-set-cookie' ||
+        lower === 'trailer'
+      ) {
+        return false
+      }
+      if (firstLower === undefined) {
+        firstLower = lower
+      } else if (seen === undefined) {
+        if (lower === firstLower) return false
+        seen = new Set([firstLower, lower])
+      } else if (seen.has(lower)) {
+        return false
+      } else {
+        seen.add(lower)
+      }
     }
     return true
   }
@@ -240,13 +292,14 @@ if (
           }
           return
         }
+        const headersInit = init?.headers as Record<string, string> | undefined
         this[FAST_STATE_KEY] = {
           body: hasBody ? (body as FastBody) : null,
           status,
           statusText: init?.statusText ?? '',
           defaultContentType:
             typeof body === 'string' ? 'text/plain;charset=UTF-8' : undefined,
-          headersInit: init?.headers as Record<string, string> | undefined,
+          headersInit: headersInit ? { ...headersInit } : undefined,
           headers: undefined,
           native: undefined,
           used: false,
@@ -292,13 +345,16 @@ if (
             if (serialized === undefined) {
               throw new TypeError('The data is not JSON serializable')
             }
+            const headersInit = init.headers as
+              | Record<string, string>
+              | undefined
             const res = Object.create(FastResponse.prototype) as FastResponse
             res[FAST_STATE_KEY] = {
               body: serialized,
               status,
               statusText: init.statusText ?? '',
               defaultContentType: 'application/json',
-              headersInit: init.headers as Record<string, string> | undefined,
+              headersInit: headersInit ? { ...headersInit } : undefined,
               headers: undefined,
               native: undefined,
               used: false,

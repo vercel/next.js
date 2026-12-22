@@ -21,13 +21,13 @@ import type {
 import { isThenable } from '../../../shared/lib/is-thenable'
 
 const NEXT_OTEL_PERFORMANCE_PREFIX = process.env.NEXT_OTEL_PERFORMANCE_PREFIX
-const IS_DEV_SERVER = Boolean(process.env.__NEXT_DEV_SERVER)
 
 let api: typeof import('next/dist/compiled/@opentelemetry/api')
 
 function getLocalSpanRecorder(): LocalSpanRecorder | undefined {
-  if (IS_DEV_SERVER) {
-    return getRegisteredLocalSpanRecorder()
+  const recorder = getRegisteredLocalSpanRecorder()
+  if (recorder !== undefined && process.env.__NEXT_DEV_SERVER) {
+    return recorder
   }
   return undefined
 }
@@ -273,10 +273,8 @@ class NextTracerImpl implements NextTracer {
 
   public isTracingActive(): boolean {
     if (NEXT_OTEL_PERFORMANCE_PREFIX) return true
-    if (IS_DEV_SERVER) {
-      const localRecorder = getRegisteredLocalSpanRecorder()
-      if (localRecorder?.isLocalSpanRecordingEnabled()) return true
-    }
+    const localRecorder = getLocalSpanRecorder()
+    if (localRecorder?.isLocalSpanRecordingEnabled()) return true
     return this.isOpenTelemetryEnabled()
   }
 
