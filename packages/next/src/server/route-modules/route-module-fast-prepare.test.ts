@@ -3,6 +3,10 @@
  * @jest-environment node
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { IncrementalCache } from '../lib/incremental-cache'
+import type { AppRouteRouteHandlerContext } from './app-route/module'
+import type { WorkStoreContext } from '../async-storage/work-store'
+import type { WorkUnitStore } from '../app-render/work-unit-async-storage.external'
 import { RouteModule } from './route-module'
 import { AppRouteRouteModule } from './app-route/module'
 import { RouteKind } from '../route-kind'
@@ -28,7 +32,8 @@ class TestAppRouteModule extends RouteModule<any, any> {
       distDir: '.next',
       relativeProjectDir: '.',
     })
-    ;(this as any).loadManifests = () => mockManifests
+    ;(this as unknown as { loadManifests: () => unknown }).loadManifests = () =>
+      mockManifests
   }
 
   public override ensureInstrumentationSync() {
@@ -195,7 +200,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
             revalidateTag: async (tags: string | string[]) => {
               revalidatedTags.push(...(Array.isArray(tags) ? tags : [tags]))
             },
-          } as any,
+          } as unknown as IncrementalCache,
           waitUntil: (p: Promise<unknown>) => {
             waitUntilPromises.push(p)
           },
@@ -203,7 +208,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
             closeCallbacks.push(cb)
           },
           supportsDynamicResponse: true,
-        } as any,
+        } as unknown as AppRouteRouteHandlerContext['renderOpts'],
       }
     )
 
@@ -230,7 +235,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
         },
         waitUntil: (p: Promise<unknown>) => waitUntilPromises.push(p),
         onClose: (cb: () => void) => closeController.onClose(cb),
-      } as any,
+      } as unknown as WorkStoreContext['renderOpts'],
       buildId: 'test',
       deploymentId: '',
       previouslyRevalidatedTags: [],
@@ -247,7 +252,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
         () => {
           ran = true
         },
-        { type: 'request', phase: 'action' } as any
+        { type: 'request', phase: 'action' } as unknown as WorkUnitStore
       )
     })
     await Promise.all(waitUntilPromises)
