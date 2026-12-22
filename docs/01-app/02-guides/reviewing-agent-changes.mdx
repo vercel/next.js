@@ -1,7 +1,7 @@
 ---
-title: How to review changes written by AI coding agents
-nav_title: Reviewing Agent Changes
-description: Learn how to review AI-generated code in a Next.js app with Cache Components by checking cache lifetimes, the static shell, and link prefetching before reading the diff line by line.
+title: How to review changes to a Next.js app
+nav_title: Reviewing Changes
+description: Learn how to review changes to a Next.js app, including AI-generated ones, by checking the route table, the static shell, and link prefetching, and how to turn each finding into a rule, a lint error, a build check, or a test.
 related:
   title: Next Steps
   description: Learn more about the tools used in this guide.
@@ -19,7 +19,9 @@ related:
     - app/api-reference/file-conventions/route-segment-config/prefetch
 ---
 
-With [Cache Components](/docs/app/getting-started/caching), `next build` fails when a route reads uncached data outside of `<Suspense>`. A change that builds has resolved every such read, by caching it, by moving it behind a boundary, or by opting the route out. This guide shows how to review which of those the change picked, using the build output and a browser, before you read the diff line by line.
+A change can pass lint, type checking, and `next build` and still ship a cache lifetime nobody chose, a static shell that holds only a loading state, or a prefetch request for every link in a list. Those are properties of the app as a whole, and they are hard to see in a diff. This guide is for the developer reviewing a change, whether a teammate or a coding agent wrote it. It shows where to look in the build output and the browser before reading the code, and how to turn each decision into a check that runs on the next change.
+
+With [Cache Components](/docs/app/getting-started/caching), `next build` fails when a route reads uncached data outside of `<Suspense>`. A change that builds has resolved every such read, by caching it, by moving it behind a boundary, or by opting the route out. The sections below show how to see which of those the change picked.
 
 The examples come from a product catalog with a list at `/products` and a page for each product at `/products/[id]`. They assume [`cacheComponents`](/docs/app/api-reference/config/next-config-js/cacheComponents) and [`partialPrefetching`](/docs/app/api-reference/config/next-config-js/partialPrefetching) are enabled.
 
@@ -33,8 +35,6 @@ The checks in this guide come after the ones a project already has. Confirm that
 - **Tests.** Run the unit and end-to-end tests the project has.
 
 Where each check runs is a project decision. Some teams run type checking and linting in CI and skip them in the deployment build, since both see the same code and dependencies. For a review, what matters is that each check ran on the change you are reading.
-
-A change can pass all of them and still have the problems in the rest of this guide.
 
 ## Read the route table
 
@@ -165,9 +165,9 @@ A link with `prefetch={true}` inside a package you installed is not in the diff,
 
 Search for [`instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) too. The export opts a page or layout out of instant navigation validation, so Next.js no longer reports what blocks navigations into it.
 
-## Write each finding down once
+## Record your project's decisions
 
-Keep one Markdown file for each problem you find, in a folder in the project, and point `AGENTS.md` at the folder:
+Some findings are decisions that only your project can make, such as how long product data stays cached. Keep one Markdown file for each decision in a folder in the project. Reviewers read the folder, and a coding agent can be pointed at it from `AGENTS.md`:
 
 ```md filename="AGENTS.md"
 ## Review rules
@@ -175,29 +175,29 @@ Keep one Markdown file for each problem you find, in a folder in the project, an
 Before you finish a change, read every file in `review/` and check the change against each one. In your report, list each file and how the change meets it.
 ```
 
-Each file says what to look for, why it matters, and what to do, in terms an agent can check against its own change:
+Each file says what to look for, why it matters, and what to do:
 
-```md filename="review/cache-lifetimes.md"
-# Cached data has a chosen lifetime and a way to refresh
+```md filename="review/product-data.md"
+# Product data is cached for hours and tagged
 
 ## What to look for
 
-A function or component with `use cache` that does not call `cacheLife`, or that has no `cacheTag`.
+A cached read of products that does not call `cacheLife('hours')` and `cacheTag('products')`, or a Server Function that changes a product without calling `updateTag('products')`.
 
 ## Why it matters
 
-Without `cacheLife`, the `default` profile applies and the route table shows a lifetime nobody chose. Without a tag, a write cannot refresh the cached data.
+Prices change a few times a day. A shorter lifetime adds database reads, and a missing tag leaves the old price on the page until the cache entry is revalidated.
 
 ## What to do
 
-Call `cacheLife` with a profile that matches how often the data changes, and call `cacheTag`. In your report, list each tag and the Server Function that updates it.
+Use the `hours` profile and the `products` tag for product reads, and update the tag in every Server Function that writes a product.
 ```
 
-A folder keeps `AGENTS.md` short as the list grows, and gives each problem room for an example.
+A folder keeps `AGENTS.md` short as the list grows, and gives each decision room for an example.
 
-## Turn a rule into a lint error
+## Turn a decision into a lint error
 
-An agent can overlook a written rule. A lint rule fails the check the agent runs before it reports. With [ESLint](/docs/app/api-reference/config/eslint), the built-in `no-restricted-syntax` rule can express the findings above without a plugin:
+A written rule can be overlooked, by a person or by an agent. A lint rule fails a check that runs on every change. With [ESLint](/docs/app/api-reference/config/eslint), the built-in `no-restricted-syntax` rule can express the findings from the earlier sections without a plugin:
 
 ```js filename="eslint.config.mjs"
 import { defineConfig } from 'eslint/config'
@@ -235,7 +235,7 @@ const eslintConfig = defineConfig([
 export default eslintConfig
 ```
 
-The first rule reports a cached function with no lifetime. The other two allow the pattern with a disable comment, so each exception carries its reason and a search for the rule name lists them all.
+The first rule is general advice. The [`cacheLife`](/docs/app/api-reference/functions/cacheLife) reference recommends a lifetime in every `use cache` scope, and the rule reports a cached function without one. The other two are a policy for this project. `prefetch={true}` and `instant = false` are valid, so the rules allow them with a disable comment that carries the reason, and a search for the rule name lists every exception.
 
 The same three rules work in other linters. Each linter has its own comment for allowing one line, and each comment takes a reason.
 
