@@ -519,6 +519,44 @@ The best loading states keep as much real, cached content visible as possible an
 
 Use the [DevTools](#visualize-loading-states-with-the-nextjs-devtools) to see what your users see, or see the [AI workflow](#ai-workflow) for automating the loop with an agent.
 
+### Fallbacks that depend on Client Components
+
+A fallback can appear once the browser has everything it needs to render it. Server Components in a fallback arrive with the prefetched UI. A [Client Component](/docs/app/getting-started/server-and-client-components) in a fallback also needs its JavaScript, which Next.js starts downloading when it prefetches the route. If the user navigates before that download finishes, the current page stays on screen until it does.
+
+In this example, the skeleton is exported from the same Client Component file as the dashboard's charts:
+
+```tsx filename="app/dashboard/loading.tsx"
+import { DashboardSkeleton } from '../ui/dashboard'
+
+export default function Loading() {
+  return <DashboardSkeleton />
+}
+```
+
+The skeleton and the charts share JavaScript, so the fallback waits for the code of the content it stands in for. The wait grows with the size of that JavaScript and is most noticeable on slow connections.
+
+The same applies to a `fallback` passed to `<Suspense>`. To keep the fallback independent of the content's JavaScript:
+
+- **Build the fallback from Server Components.** A skeleton with no state, effects, or event handlers can be a Server Component.
+- **Give a Client Component in the fallback its own boundary.** Wrap it in `<Suspense>` with a Server Component fallback, which shows while the JavaScript loads.
+- **Import the Client Component from its own file.** A Client Component imported from a file that also exports larger components, such as an index file that re-exports a folder, can be bundled together with them.
+
+```tsx filename="app/dashboard/loading.tsx" highlight={7-9}
+import { Suspense } from 'react'
+import { AnimatedSkeleton } from '../ui/animated-skeleton'
+import { Skeleton } from '../ui/skeleton'
+
+export default function Loading() {
+  return (
+    <Suspense fallback={<Skeleton />}>
+      <AnimatedSkeleton />
+    </Suspense>
+  )
+}
+```
+
+To check a route, run a production build, throttle the network in your browser's developer tools, and click a link soon after the page loads. If the current page stays visible before the fallback appears, the fallback is waiting for JavaScript.
+
 ## AI workflow
 
 At a high level, an agent optimizes a single navigation like this:

@@ -44,6 +44,7 @@ Loading UI components do not accept any parameters.
 - The Fallback UI is [prefetched](/docs/app/getting-started/linking-and-navigating#prefetching), making navigation immediate unless prefetching hasn't completed.
 - Navigation is interruptible, meaning changing routes does not need to wait for the content of the route to fully load before navigating to another route.
 - Shared layouts remain interactive while new route segments load.
+- Client Components in the Fallback UI need their JavaScript before the fallback can render. See [Fallbacks that depend on Client Components](/docs/app/guides/instant-navigation#fallbacks-that-depend-on-client-components).
 
 ### Instant Loading States
 
