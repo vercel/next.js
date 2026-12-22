@@ -3,11 +3,15 @@ import { gunzipSync, inflateSync } from 'zlib'
 import { nextTestSetup } from 'e2e-utils'
 import { SWITCHYARD_ENV } from 'next/dist/server/lib/switchyard-env'
 
-/** Sends a GET and returns the status, headers and decompressed body. */
+/**
+ * Sends a GET, or a POST when there is a body, and returns the status, headers
+ * and decompressed body. A body in parts is sent chunked.
+ */
 function getFrom(
   port: number,
   target: string,
-  headers: Record<string, string | string[]> = {}
+  headers: Record<string, string | string[]> = {},
+  body?: string | string[]
 ): Promise<{
   status: number
   headers: IncomingHttpHeaders
@@ -20,6 +24,7 @@ function getFrom(
         port,
         path: target,
         headers,
+        method: body === undefined ? 'GET' : 'POST',
         // Resume Node in finally if a request unexpectedly needs it.
         signal: AbortSignal.timeout(5000),
       },
@@ -48,7 +53,12 @@ function getFrom(
       }
     )
     req.on('error', reject)
-    req.end()
+    if (Array.isArray(body)) {
+      for (const part of body) req.write(part)
+      req.end()
+    } else {
+      req.end(body)
+    }
   })
 }
 
@@ -56,14 +66,18 @@ function getFrom(
 async function receivedFrom(
   port: number,
   target: string,
-  headers: Record<string, string | string[]> = {}
+  headers: Record<string, string | string[]> = {},
+  body?: string | string[]
 ): Promise<{
   parentPid: number
+  method: string
   requestURI: string
+  contentLength: number
+  body: string
   params: Record<string, string>
   header: Record<string, string[]>
 }> {
-  const res = await getFrom(port, target, headers)
+  const res = await getFrom(port, target, headers, body)
   expect(res.status).toBe(200)
   return JSON.parse(res.body.toString())
 }
@@ -85,8 +99,9 @@ describe('switchyard-go direct path', () => {
     getFrom(Number(next.appPort), target, headers)
   const received = (
     target: string,
-    headers?: Record<string, string | string[]>
-  ) => receivedFrom(Number(next.appPort), target, headers)
+    headers?: Record<string, string | string[]>,
+    body?: string | string[]
+  ) => receivedFrom(Number(next.appPort), target, headers, body)
 
   it('starts the worker on the first request', async () => {
     expect(await received('/go/users/first')).toMatchObject({
@@ -113,6 +128,16 @@ describe('switchyard-go direct path', () => {
       ]) {
         expect((await received(target)).requestURI).toBe(target)
       }
+      expect(await received('/go/echo', {}, 'hello')).toMatchObject({
+        method: 'POST',
+        body: 'hello',
+        contentLength: 5,
+      })
+      // Of unknown length, and larger than any buffer on the way.
+      const parts = Array.from({ length: 64 }, () => 'x'.repeat(16 * 1024))
+      const chunked = await received('/go/echo', {}, parts)
+      expect(chunked.contentLength).toBe(-1)
+      expect(chunked.body.length).toBe(1024 * 1024)
       // As a browser or fetch sends it.
       const browser = { 'Accept-Encoding': 'gzip, deflate, br, zstd' }
       expect((await received('/go/echo', browser)).requestURI).toBe('/go/echo')

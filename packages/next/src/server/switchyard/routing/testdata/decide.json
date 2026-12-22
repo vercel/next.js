@@ -324,8 +324,8 @@
     {
       "table": "app",
       "target": "/api/echo",
-      "contentLength": 5,
-      "node": "body on GET"
+      "header": { "Content-Length": ["5"] },
+      "route": "/api/echo/route"
     },
 
     { "table": "base", "target": "/shop/api/echo", "route": "/api/echo/route" },
@@ -376,8 +376,7 @@
       "table": "app",
       "target": "/api/echo",
       "method": "POST",
-      "contentLength": -1,
-      "node": "request body"
+      "route": "/api/echo/route"
     },
     {
       "table": "app",

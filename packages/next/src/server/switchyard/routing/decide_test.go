@@ -11,14 +11,13 @@ import (
 type caseFile struct {
 	Tables map[string]json.RawMessage `json:"tables"`
 	Cases  []struct {
-		Table         string              `json:"table"`
-		Method        string              `json:"method"`
-		Target        string              `json:"target"`
-		Proto         string              `json:"proto"`
-		Header        map[string][]string `json:"header"`
-		ContentLength int64               `json:"contentLength"`
-		Route         string              `json:"route"`
-		Node          string              `json:"node"`
+		Table  string              `json:"table"`
+		Method string              `json:"method"`
+		Target string              `json:"target"`
+		Proto  string              `json:"proto"`
+		Header map[string][]string `json:"header"`
+		Route  string              `json:"route"`
+		Node   string              `json:"node"`
 	} `json:"cases"`
 }
 
@@ -44,7 +43,7 @@ func TestDecideCases(t *testing.T) {
 		if (c.Route == "") == (c.Node == "") {
 			t.Fatalf("case %s %s: set exactly one of route and node", c.Table, c.Target)
 		}
-		r := Request{Method: c.Method, Target: c.Target, Proto: c.Proto, Header: c.Header, ContentLength: c.ContentLength}
+		r := Request{Method: c.Method, Target: c.Target, Proto: c.Proto, Header: c.Header}
 		if r.Method == "" {
 			r.Method = "GET"
 		}
