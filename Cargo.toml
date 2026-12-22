@@ -360,11 +360,11 @@ smallvec = { version = "1.15.1", features = [
 shrink-to-fit = "0.2.10"
 strsim = "0.11.1"
 swc_sourcemap = "10.0.5"
-swc_next_allocator = { git = "https://github.com/swc-project/swc-next", rev = "41e88f0b865d86a023daa983846738988d2e3d05" }
-swc_next_ecma_ast = { git = "https://github.com/swc-project/swc-next", rev = "41e88f0b865d86a023daa983846738988d2e3d05" }
-swc_next_ecma_codegen = { git = "https://github.com/swc-project/swc-next", rev = "41e88f0b865d86a023daa983846738988d2e3d05" }
-swc_next_ecma_minifier = { git = "https://github.com/swc-project/swc-next", rev = "41e88f0b865d86a023daa983846738988d2e3d05" }
-swc_next_ecma_parser = { git = "https://github.com/swc-project/swc-next", rev = "41e88f0b865d86a023daa983846738988d2e3d05" }
+swc_next_allocator = "0.12.0"
+swc_next_ecma_ast = "0.12.0"
+swc_next_ecma_codegen = "0.12.0"
+swc_next_ecma_minifier = "0.12.0"
+swc_next_ecma_parser = "0.12.0"
 syn = "2.0.100"
 tempfile = "3.20.0"
 terminal_size = "0.3.0"
