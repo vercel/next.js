@@ -4,8 +4,10 @@ set -euo pipefail
 git config --global user.name "vercel-ci-bot"
 git config --global user.email "infra+ci@vercel.com"
 
-# Import Vercel CI's CA bundle into Chromium's NSS certificate database so HTTPS
-# requests from headless Chromium trust the CI proxy CA.
+# Import Vercel CI's CA bundle into:
+# 1. Chromium's NSS certificate database (/root/.pki/nssdb)
+# 2. The system CA trust store (for WebKit/GnuTLS and other system TLS clients)
+# 3. Firefox enterprise policies (so Playwright's temporary Firefox profiles trust it)
 # See https://vercel.com/docs/ci/guides/end-to-end-tests
 if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "${SSL_CERT_FILE}" ]; then
   if ! command -v certutil >/dev/null 2>&1; then
@@ -26,7 +28,39 @@ if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "${SSL_CERT_FILE}" ]; then
   for cert in /tmp/ci-ca/*.crt; do
     [ -f "$cert" ] || continue
     certutil -A -d sql:/root/.pki/nssdb -n "$(basename "$cert")" -t C,, -i "$cert"
+    if [ -d /usr/local/share/ca-certificates ]; then
+      cp "$cert" "/usr/local/share/ca-certificates/vercel-ci-$(basename "$cert")"
+    fi
   done
+
+  if command -v update-ca-certificates >/dev/null 2>&1; then
+    update-ca-certificates >/dev/null 2>&1 || true
+  fi
+
+  mkdir -p /etc/firefox/policies
+  node -e '
+    const fs = require("fs");
+    const certs = fs.readdirSync("/tmp/ci-ca")
+      .filter((f) => f.endsWith(".crt"))
+      .sort()
+      .map((f) => `/tmp/ci-ca/${f}`);
+    const policy = JSON.stringify(
+      { policies: { Certificates: { ImportEnterpriseRoots: true, Install: certs } } },
+      null,
+      2
+    );
+    fs.writeFileSync("/etc/firefox/policies/policies.json", policy + "\n");
+    if (fs.existsSync("/ms-playwright")) {
+      for (const entry of fs.readdirSync("/ms-playwright")) {
+        if (!entry.startsWith("firefox")) continue;
+        const ffDir = `/ms-playwright/${entry}/firefox`;
+        if (fs.existsSync(ffDir)) {
+          fs.mkdirSync(`${ffDir}/distribution`, { recursive: true });
+          fs.writeFileSync(`${ffDir}/distribution/policies.json`, policy + "\n");
+        }
+      }
+    }
+  '
 fi
 
 exec "$@"

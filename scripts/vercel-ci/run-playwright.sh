@@ -46,6 +46,10 @@ exec "$DOCKER_BIN" "${DOCKER_SUBCMD[@]}" \
   "${ENV_ARGS[@]}" \
   "$IMAGE" \
   bash -euo pipefail -c '
+    # Docker sets HOSTNAME to the container ID, which overrides the default
+    # `HOSTNAME: "::"` in test/lib/next-test-utils.ts and causes standalone
+    # servers to bind to the container bridge IP instead of loopback.
+    unset HOSTNAME
     git config --global --add safe.directory "$PWD"
     touch "${GITHUB_STEP_SUMMARY:-/tmp/github-step-summary.md}"
 
