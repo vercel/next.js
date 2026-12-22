@@ -123,47 +123,111 @@ export async function getRequestInsight(
   if (loadedConfig) await exitAfterOutput()
 }
 
-async function exitAfterOutput(): Promise<never> {
-  await new Promise<void>((resolve) => {
-    process.stdout.write('', () => resolve())
-  })
+async function exitAfterOutput(): Promise<void> {
+  if (process.stdout.writableLength > 0) {
+    await new Promise<void>((resolve) => {
+      process.stdout.once('drain', resolve)
+    })
+  }
   process.exit(0)
 }
 
-async function loadSnapshot(
-  options: DevServerOptions,
-  directory: string | undefined
-): Promise<{ snapshot: RequestInsightsSnapshot; loadedConfig: boolean }> {
-  const discovery = options.url
-    ? { url: parseDevServerUrl(options.url), loadedConfig: false }
-    : await discoverDevServerUrl(directory)
-  const endpoint = new URL(REQUEST_INSIGHTS_DEV_ENDPOINT, discovery.url)
+type SnapshotFetchResult =
+  | { kind: 'ok'; snapshot: RequestInsightsSnapshot }
+  | { kind: 'error'; status?: number; isJsonError: boolean; message: string }
 
-  const response = await fetch(endpoint).catch((error) =>
-    printAndExit(
-      `Failed to reach ${endpoint.toString()}: ${error instanceof Error ? error.message : String(error)}`
-    )
-  )
+async function fetchSnapshot(devServerUrl: URL): Promise<SnapshotFetchResult> {
+  const endpoint = new URL(REQUEST_INSIGHTS_DEV_ENDPOINT, devServerUrl)
+
+  let response: Response
+  try {
+    response = await fetch(endpoint)
+  } catch (error) {
+    return {
+      kind: 'error',
+      isJsonError: false,
+      message: `Failed to reach ${endpoint.toString()}: ${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
 
   const text = await response.text()
   let data: unknown
   try {
     data = JSON.parse(text)
   } catch {
-    printAndExit(`Invalid response from ${endpoint.toString()}: ${text}`)
+    return {
+      kind: 'error',
+      status: response.status,
+      isJsonError: false,
+      message: `Invalid response from ${endpoint.toString()}: ${text}`,
+    }
   }
 
   if (!response.ok) {
-    printAndExit(getResponseError(data, response.status))
+    const isJsonError =
+      typeof data === 'object' &&
+      data !== null &&
+      'error' in data &&
+      typeof data.error === 'string'
+    return {
+      kind: 'error',
+      status: response.status,
+      isJsonError,
+      message: getResponseError(data, response.status),
+    }
   }
 
   if (!isRequestInsightsSnapshot(data)) {
-    return printAndExit(
-      `Invalid response from ${endpoint.toString()}: expected requests and fetches to be arrays.`
-    )
+    return {
+      kind: 'error',
+      status: response.status,
+      isJsonError: false,
+      message: `Invalid response from ${endpoint.toString()}: expected requests and fetches to be arrays.`,
+    }
   }
 
-  return { snapshot: data, loadedConfig: discovery.loadedConfig }
+  return { kind: 'ok', snapshot: data }
+}
+
+async function loadSnapshot(
+  options: DevServerOptions,
+  directory: string | undefined
+): Promise<{ snapshot: RequestInsightsSnapshot; loadedConfig: boolean }> {
+  if (options.url) {
+    const result = await fetchSnapshot(parseDevServerUrl(options.url))
+    if (result.kind === 'ok') {
+      return { snapshot: result.snapshot, loadedConfig: false }
+    }
+    return printAndExit(result.message)
+  }
+
+  const projectDir = getProjectDir(directory)
+  const defaultLockfilePath = path.join(
+    projectDir,
+    DEFAULT_DEV_DIST_DIR,
+    'lock'
+  )
+  const defaultServerUrl = readDevServerUrl(defaultLockfilePath)
+  if (defaultServerUrl) {
+    const defaultResult = await fetchSnapshot(defaultServerUrl)
+    if (defaultResult.kind === 'ok') {
+      return { snapshot: defaultResult.snapshot, loadedConfig: false }
+    }
+    // A real Next.js dev server responds with HTTP 400 and `{ error }` when
+    // Request Insights is disabled. Any other failure (such as a stale lockfile
+    // pointing at an unreachable port while a custom `distDir` is active) falls
+    // back to reading `next.config`.
+    if (defaultResult.status === 400 && defaultResult.isJsonError) {
+      return printAndExit(defaultResult.message)
+    }
+  }
+
+  const devServerUrl = await discoverDevServerUrlFromConfig(projectDir)
+  const result = await fetchSnapshot(devServerUrl)
+  if (result.kind === 'ok') {
+    return { snapshot: result.snapshot, loadedConfig: true }
+  }
+  return printAndExit(result.message)
 }
 
 function printRequestSummary(
@@ -334,29 +398,17 @@ function findRequest(
   return { requestId, ...findRequestInsight(requests, requestId) }
 }
 
-async function discoverDevServerUrl(
-  directory?: string
-): Promise<{ url: URL; loadedConfig: boolean }> {
-  const projectDir = getProjectDir(directory)
-  const defaultLockfilePath = path.join(
-    projectDir,
-    DEFAULT_DEV_DIST_DIR,
-    'lock'
-  )
-  const defaultServerUrl = readDevServerUrl(defaultLockfilePath)
-  if (defaultServerUrl) {
-    return { url: defaultServerUrl, loadedConfig: false }
-  }
-
-  // Only evaluate next.config when the default dev lockfile has no live server,
-  // avoiding plugin side effects (such as dev collectors holding the CLI open).
+async function discoverDevServerUrlFromConfig(
+  projectDir: string
+): Promise<URL> {
+  // This command doesn't know which bundler the dev server uses.
   const { distDir } = await loadDistDirForDevServer(projectDir)
   const lockfilePath = path.join(projectDir, distDir, 'lock')
   const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS
 
   while (Date.now() < deadline) {
     const serverUrl = readDevServerUrl(lockfilePath)
-    if (serverUrl) return { url: serverUrl, loadedConfig: true }
+    if (serverUrl) return serverUrl
 
     await new Promise((resolve) =>
       setTimeout(resolve, DEV_SERVER_DISCOVERY_RETRY_MS)

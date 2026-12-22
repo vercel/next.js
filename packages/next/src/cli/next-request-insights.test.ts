@@ -35,7 +35,7 @@ describe('next-request-insights dev server discovery', () => {
     fs.rmSync(tempDir, { recursive: true, force: true })
   })
 
-  it('uses .next/dev/lock without loading next.config when a live server is present', async () => {
+  it('uses .next/dev/lock without loading next.config when a live server is reachable', async () => {
     const lockDir = path.join(tempDir, '.next', 'dev')
     fs.mkdirSync(lockDir, { recursive: true })
     fs.writeFileSync(
@@ -55,6 +55,55 @@ describe('next-request-insights dev server discovery', () => {
     expect(global.fetch).toHaveBeenCalledWith(
       new URL('http://127.0.0.1:3002/_next/development/request-insights')
     )
+  })
+
+  it('falls back to loadDistDirForDevServer when a stale .next/dev/lock is unreachable', async () => {
+    const defaultLockDir = path.join(tempDir, '.next', 'dev')
+    fs.mkdirSync(defaultLockDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(defaultLockDir, 'lock'),
+      JSON.stringify({
+        pid: process.pid,
+        port: 1,
+        hostname: 'localhost',
+        appUrl: 'http://localhost:1',
+        startedAt: 0,
+      })
+    )
+
+    const customLockDir = path.join(tempDir, 'build', 'dev')
+    fs.mkdirSync(customLockDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(customLockDir, 'lock'),
+      JSON.stringify({
+        pid: process.pid,
+        port: 3003,
+        hostname: '127.0.0.1',
+        appUrl: 'http://127.0.0.1:3003',
+        startedAt: Date.now(),
+      })
+    )
+
+    mockLoadDistDir.mockResolvedValue({
+      distDir: path.join('build', 'dev'),
+    })
+    global.fetch = jest.fn(async (input) => {
+      if (String(input).startsWith('http://localhost:1/')) {
+        throw new TypeError('fetch failed')
+      }
+      return new Response(JSON.stringify({ requests: [] }))
+    }) as typeof fetch
+
+    const exitMock = jest.fn()
+    process.exit = exitMock as unknown as typeof process.exit
+
+    await listRequestInsights({ sort: 'newest', limit: 10 }, tempDir)
+
+    expect(mockLoadDistDir).toHaveBeenCalledWith(tempDir)
+    expect(global.fetch).toHaveBeenLastCalledWith(
+      new URL('http://127.0.0.1:3003/_next/development/request-insights')
+    )
+    expect(exitMock).toHaveBeenCalledWith(0)
   })
 
   it('falls back to loadDistDirForDevServer and exits cleanly for a custom distDir', async () => {
