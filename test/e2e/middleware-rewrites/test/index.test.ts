@@ -10,6 +10,5 @@ function localTest(name: string, run: () => Promise<void>) {
 // FIXME: Fails to deploy
 // @force-gate !deploy || !adapter
 describe('Middleware Rewrite', () => {
-  const splitDevTests = isNextDev && process.env.IS_TURBOPACK_TEST
-  registerMiddlewareRewriteTests(splitDevTests ? 'rewrites' : 'all', localTest)
+  registerMiddlewareRewriteTests(isNextDev ? 'rewrites' : 'all', localTest)
 })

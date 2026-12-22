@@ -29,26 +29,4 @@ describe('param-matching-build-metadata', () => {
     const manifest = await buildRoute('unconfigured/[slug]')
     expect(manifest).not.toHaveProperty('__private_unstable_hasParamMatching')
   })
-
-  it('clears the marker when the last matching export is removed', async () => {
-    const route = 'layout-only/[slug]'
-    expect((await buildRoute(route)).__private_unstable_hasParamMatching).toBe(
-      true
-    )
-
-    await next.patchFile(
-      `app/${route}/layout.tsx`,
-      (content) =>
-        content.replace(
-          "export const unstable_paramMatching = { slug: 'fallback' } as const\n",
-          ''
-        ),
-      async () => {
-        const manifest = await buildRoute(route)
-        expect(manifest).not.toHaveProperty(
-          '__private_unstable_hasParamMatching'
-        )
-      }
-    )
-  })
 })

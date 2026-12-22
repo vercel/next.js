@@ -10,8 +10,10 @@ import {
 } from '../../server/lib/utils'
 import { WorkerPool, WorkerExitError, type ExternalKill } from './worker-pool'
 import { WORKER_OOM_SCORE_ADJ_ENV } from './oom-score'
+import type { ForkServer } from './fork-server'
 
 export { WorkerPool, WorkerExitError } from './worker-pool'
+export { ForkServer } from './fork-server'
 
 /**
  * Whether a worker was killed with SIGKILL by something outside the pool. That
@@ -92,6 +94,11 @@ export interface WorkerOptions {
      */
     execArgv?: string[]
   }
+  /**
+   * Spawn worker processes through this fork server instead of forking the
+   * current process (see `fork-server.ts`). Passed through to WorkerPool.
+   */
+  forkServer?: ForkServer
   /**
    * Maximum number of workers to spawn (default: os.cpus().length - 1, minimum 1)
    */
@@ -393,6 +400,7 @@ export class Worker {
       workerKillRecovery,
       concurrencyPerWorker,
       forkOptions,
+      forkServer,
       maxBootingWorkers,
     } = options
 
@@ -450,6 +458,7 @@ export class Worker {
       onExternalKill: workerKillRecovery
         ? (kill) => this._onExternalKill(kill)
         : undefined,
+      forkServer,
       onCustomMessage: (data) => {
         if (
           data &&
