@@ -2,8 +2,15 @@ import type { ServerResponse } from 'node:http'
 import type { BaseNextRequest, BaseNextResponse } from './base-http'
 import { isNodeNextResponse } from './base-http/helpers'
 
+import { NextNodeServerSpan } from './lib/trace/constants'
+import { getTracer } from './lib/trace/tracer'
 import { streamToNodeResponse } from './pipe-readable'
-import { NEXT_RESPONSE_BUFFERED_BODY, splitCookiesString } from './web/utils'
+import {
+  NEXT_RESPONSE_BUFFERED_BODY,
+  NEXT_RESPONSE_FAST_SEND,
+  splitCookiesString,
+} from './web/utils'
+import type { FastSendPayload } from './web/spec-extension/response'
 
 // The body may have been transparently decoded (e.g. fetch decompresses a
 // gzip body but preserves the original headers), in which case forwarding
@@ -51,6 +58,194 @@ function hasNonAsciiHeaders(res: ServerResponse): boolean {
 const noop = () => {}
 
 /**
+ * Builds a flat `[name, value, ...]` header array suitable for
+ * `ServerResponse.writeHead(status, rawHeaders)` when `headersInit` contains
+ * only simple ASCII headers with no `set-cookie`, `trailer`, or duplicate
+ * case-insensitive names. Returns `undefined` to fall back to the general path.
+ */
+function tryBuildFastRawHeaders(
+  headersInit: Record<string, string> | undefined,
+  defaultContentType: string | undefined,
+  contentLength: number | undefined
+): string[] | undefined {
+  let rawHeaders: string[]
+  let hasContentType = false
+  if (headersInit === undefined) {
+    rawHeaders = []
+  } else {
+    rawHeaders = []
+    for (const name in headersInit) {
+      const value = headersInit[name]
+      if (NON_ASCII.test(value)) return undefined
+      const lower = name.toLowerCase()
+      if (lower === 'x-middleware-set-cookie' || FORBIDDEN_HEADERS.has(lower)) {
+        continue
+      }
+      if (lower === 'set-cookie' || lower === 'trailer') {
+        return undefined
+      }
+      if (lower === 'content-type') {
+        if (hasContentType) return undefined
+        hasContentType = true
+      }
+      rawHeaders.push(lower, value)
+    }
+  }
+  if (!hasContentType && defaultContentType) {
+    rawHeaders.push('content-type', defaultContentType)
+  }
+  if (contentLength !== undefined) {
+    rawHeaders.push('content-length', String(contentLength))
+  }
+  return rawHeaders
+}
+
+/**
+ * Synchronous-capable variant of `sendResponse` for hot paths (e.g. App Route
+ * handlers) where buffered responses without `waitUntil` can complete without
+ * allocating a Promise or waiting on `close`/`finish` listeners.
+ */
+export function sendResponseSyncOrAsync(
+  req: BaseNextRequest,
+  res: BaseNextResponse,
+  response: Response & {
+    [NEXT_RESPONSE_BUFFERED_BODY]?: Response['body']
+    [NEXT_RESPONSE_FAST_SEND]?: () => FastSendPayload | undefined
+  },
+  waitUntil?: Promise<unknown>,
+  detached = false
+): void | Promise<void> {
+  if (process.env.NEXT_RUNTIME !== 'edge' && isNodeNextResponse(res)) {
+    const { originalResponse } = res
+    const fast = response[NEXT_RESPONSE_FAST_SEND]?.()
+    if (fast !== undefined) {
+      const hasCompression =
+        'flush' in originalResponse &&
+        typeof originalResponse.flush === 'function'
+
+      // Ultra-fast buffered path (NextResponse.json / Response.json / string / Uint8Array / null)
+      if (
+        fast.rawStream === undefined &&
+        !fast.headers &&
+        !waitUntil &&
+        !hasCompression &&
+        req.method !== 'HEAD' &&
+        !NON_ASCII.test(fast.statusText) &&
+        originalResponse.getHeaderNames().length === 0
+      ) {
+        const rawBody = fast.rawBody
+        const byteLen =
+          rawBody === undefined || rawBody === null
+            ? 0
+            : typeof rawBody === 'string'
+              ? Buffer.byteLength(rawBody)
+              : rawBody.byteLength
+        const rawHeaders = tryBuildFastRawHeaders(
+          fast.headersInit,
+          fast.defaultContentType,
+          rawBody === undefined || rawBody === null ? undefined : byteLen
+        )
+        if (rawHeaders !== undefined) {
+          if (
+            originalResponse.errored ||
+            originalResponse.destroyed ||
+            originalResponse.writableFinished
+          ) {
+            return
+          }
+          fast.markUsed()
+          if (byteLen > 0) {
+            const tracer = getTracer()
+            if (tracer.isTracingActive()) {
+              tracer.trace(
+                NextNodeServerSpan.startResponse,
+                { spanName: 'start response' },
+                () => undefined
+              )
+            }
+          }
+          if (fast.statusText) {
+            originalResponse.writeHead(fast.status, fast.statusText, rawHeaders)
+          } else {
+            originalResponse.writeHead(fast.status, rawHeaders)
+          }
+          if (detached) {
+            if (rawBody === undefined || rawBody === null) {
+              originalResponse.end()
+            } else {
+              originalResponse.end(rawBody)
+            }
+            return
+          }
+          return new Promise<void>((resolve) => {
+            let done = false
+            const finish = () => {
+              if (done) return
+              done = true
+              originalResponse.off('close', finish)
+              resolve()
+            }
+            originalResponse.once('close', finish)
+            if (rawBody === undefined || rawBody === null) {
+              originalResponse.end(finish)
+            } else {
+              originalResponse.end(rawBody, finish)
+            }
+            if (
+              originalResponse.writableFinished ||
+              originalResponse.destroyed
+            ) {
+              finish()
+            }
+          })
+        }
+      }
+
+      // Ultra-fast streaming path (new Response(readableStream, { headers }))
+      if (
+        fast.rawStream !== undefined &&
+        !fast.headers &&
+        !waitUntil &&
+        !hasCompression &&
+        req.method !== 'HEAD' &&
+        !NON_ASCII.test(fast.statusText) &&
+        originalResponse.getHeaderNames().length === 0
+      ) {
+        const rawHeaders = tryBuildFastRawHeaders(
+          fast.headersInit,
+          fast.defaultContentType,
+          undefined
+        )
+        if (rawHeaders !== undefined) {
+          if (
+            originalResponse.errored ||
+            originalResponse.destroyed ||
+            originalResponse.writableFinished
+          ) {
+            return
+          }
+          fast.markUsed()
+          if (fast.statusText) {
+            originalResponse.writeHead(fast.status, fast.statusText, rawHeaders)
+          } else {
+            originalResponse.writeHead(fast.status, rawHeaders)
+          }
+          return streamToNodeResponse(
+            fast.rawStream,
+            originalResponse,
+            undefined,
+            false,
+            req.method,
+            detached
+          )
+        }
+      }
+    }
+  }
+  return sendResponse(req, res, response, waitUntil)
+}
+
+/**
  * Sends the response on the underlying next response object.
  *
  * @param req the underlying request object
@@ -60,7 +255,10 @@ const noop = () => {}
 export async function sendResponse(
   req: BaseNextRequest,
   res: BaseNextResponse,
-  response: Response & { [NEXT_RESPONSE_BUFFERED_BODY]?: Response['body'] },
+  response: Response & {
+    [NEXT_RESPONSE_BUFFERED_BODY]?: Response['body']
+    [NEXT_RESPONSE_FAST_SEND]?: () => FastSendPayload | undefined
+  },
   waitUntil?: Promise<unknown>
 ): Promise<void> {
   if (
@@ -69,6 +267,270 @@ export async function sendResponse(
     process.env.NEXT_RUNTIME !== 'edge' &&
     isNodeNextResponse(res)
   ) {
+    const { originalResponse } = res
+    const fast = response[NEXT_RESPONSE_FAST_SEND]?.()
+
+    // Zero-stream fast path for unmaterialized NextResponse / FastResponse:
+    // avoids undici ReadableStream pull and Node writev by passing the body
+    // directly to writeHead + end(), hitting Node's single writeUtf8String path.
+    if (fast !== undefined) {
+      const hasCompression =
+        'flush' in originalResponse &&
+        typeof originalResponse.flush === 'function'
+
+      // Ultra-fast buffered path: no mutated Headers, no pre-existing Node
+      // headers, non-HEAD, no waitUntil, no compression wrapper, ASCII headers.
+      if (
+        fast.rawStream === undefined &&
+        !fast.headers &&
+        !waitUntil &&
+        !hasCompression &&
+        req.method !== 'HEAD' &&
+        !NON_ASCII.test(fast.statusText) &&
+        originalResponse.getHeaderNames().length === 0
+      ) {
+        const rawBody = fast.rawBody
+        const byteLen =
+          rawBody === undefined || rawBody === null
+            ? 0
+            : typeof rawBody === 'string'
+              ? Buffer.byteLength(rawBody)
+              : rawBody.byteLength
+        const rawHeaders = tryBuildFastRawHeaders(
+          fast.headersInit,
+          fast.defaultContentType,
+          rawBody === undefined || rawBody === null ? undefined : byteLen
+        )
+        if (rawHeaders !== undefined) {
+          if (
+            originalResponse.errored ||
+            originalResponse.destroyed ||
+            originalResponse.writableFinished
+          ) {
+            return
+          }
+          fast.markUsed()
+          if (byteLen > 0) {
+            getTracer().trace(
+              NextNodeServerSpan.startResponse,
+              { spanName: 'start response' },
+              () => undefined
+            )
+          }
+          if (fast.statusText) {
+            originalResponse.writeHead(fast.status, fast.statusText, rawHeaders)
+          } else {
+            originalResponse.writeHead(fast.status, rawHeaders)
+          }
+          await new Promise<void>((resolve) => {
+            let done = false
+            const finish = () => {
+              if (done) return
+              done = true
+              originalResponse.off('close', finish)
+              resolve()
+            }
+            originalResponse.once('close', finish)
+            if (rawBody === undefined || rawBody === null) {
+              originalResponse.end(finish)
+            } else {
+              originalResponse.end(rawBody, finish)
+            }
+            if (
+              originalResponse.writableFinished ||
+              originalResponse.destroyed
+            ) {
+              finish()
+            }
+          })
+          return
+        }
+      }
+
+      // General fast path: still avoids undici Response materialization while
+      // applying headers, compression, HEAD, non-ASCII safety, and waitUntil.
+      res.statusCode = fast.status
+      res.statusMessage = fast.statusText
+      let hasContentType = false
+      const applyHeader = (name: string, value: string) => {
+        const lowerName = name.toLowerCase()
+        if (lowerName === 'x-middleware-set-cookie') return
+        if (FORBIDDEN_HEADERS.has(lowerName)) return
+        if (
+          lowerName === 'trailer' &&
+          (req.method === 'HEAD' ||
+            res.statusCode === 204 ||
+            res.statusCode === 304)
+        ) {
+          return
+        }
+        if (lowerName === 'content-type') hasContentType = true
+        if (lowerName === 'set-cookie') {
+          for (const cookie of splitCookiesString(value)) {
+            res.appendHeader(name, cookie)
+          }
+        } else if (
+          HEADERS_WITH_MULTIPLE_VALUES_ALLOWED.has(lowerName) ||
+          !res.hasHeader(name)
+        ) {
+          res.appendHeader(name, value)
+        }
+      }
+
+      if (fast.headers) {
+        fast.headers.forEach((value, name) => applyHeader(name, value))
+      } else if (fast.headersInit) {
+        for (const name in fast.headersInit) {
+          applyHeader(name, fast.headersInit[name])
+        }
+      }
+      if (
+        !hasContentType &&
+        fast.defaultContentType &&
+        !res.hasHeader('content-type')
+      ) {
+        res.appendHeader('content-type', fast.defaultContentType)
+      }
+
+      if (fast.rawStream !== undefined) {
+        fast.markUsed()
+        if (req.method === 'HEAD') {
+          try {
+            fast.rawStream.cancel().catch(noop)
+          } catch {}
+          originalResponse.end()
+          return
+        }
+        const canCoalesce =
+          !NON_ASCII.test(fast.statusText) &&
+          !hasNonAsciiHeaders(originalResponse)
+        await streamToNodeResponse(
+          fast.rawStream,
+          originalResponse,
+          waitUntil,
+          false,
+          req.method,
+          false,
+          canCoalesce
+        )
+        return
+      }
+
+      if (req.method === 'HEAD') {
+        fast.markUsed()
+        originalResponse.end()
+        return
+      }
+      if (
+        originalResponse.errored ||
+        originalResponse.destroyed ||
+        originalResponse.writableFinished
+      ) {
+        return
+      }
+
+      const rawBody = fast.rawBody
+      fast.markUsed()
+      if (rawBody === undefined || rawBody === null) {
+        if (waitUntil) {
+          originalResponse.flushHeaders()
+          try {
+            await waitUntil
+          } catch (err) {
+            throw new Error('failed to pipe response', { cause: err })
+          }
+        }
+        originalResponse.end()
+        return
+      }
+      const byteLen =
+        typeof rawBody === 'string'
+          ? Buffer.byteLength(rawBody)
+          : rawBody.byteLength
+      if (byteLen > 0) {
+        getTracer().trace(
+          NextNodeServerSpan.startResponse,
+          { spanName: 'start response' },
+          () => undefined
+        )
+      }
+      if (waitUntil) {
+        if (byteLen > 0) {
+          originalResponse.write(rawBody)
+          if (hasCompression) {
+            ;(
+              originalResponse as ServerResponse & { flush: () => void }
+            ).flush()
+          }
+        } else {
+          originalResponse.flushHeaders()
+        }
+        if (
+          originalResponse.errored ||
+          originalResponse.destroyed ||
+          originalResponse.writableFinished
+        ) {
+          return
+        }
+        try {
+          await waitUntil
+        } catch (err) {
+          throw new Error('failed to pipe response', { cause: err })
+        }
+        if (
+          originalResponse.errored ||
+          originalResponse.destroyed ||
+          originalResponse.writableFinished
+        ) {
+          return
+        }
+        await new Promise<void>((resolve) => {
+          let done = false
+          const finish = () => {
+            if (done) return
+            done = true
+            originalResponse.off('finish', finish)
+            originalResponse.off('close', finish)
+            resolve()
+          }
+          originalResponse.once('finish', finish)
+          originalResponse.once('close', finish)
+          originalResponse.end()
+          if (originalResponse.writableFinished || originalResponse.destroyed) {
+            finish()
+          }
+        })
+        return
+      }
+
+      const canCoalesce =
+        !NON_ASCII.test(fast.statusText) &&
+        !hasNonAsciiHeaders(originalResponse) &&
+        !originalResponse.hasHeader('trailer')
+      if (!canCoalesce) {
+        originalResponse.flushHeaders()
+      } else if (!originalResponse.hasHeader('content-length')) {
+        originalResponse.setHeader('content-length', byteLen)
+      }
+      await new Promise<void>((resolve) => {
+        let done = false
+        const finish = () => {
+          if (done) return
+          done = true
+          originalResponse.off('finish', finish)
+          originalResponse.off('close', finish)
+          resolve()
+        }
+        originalResponse.once('finish', finish)
+        originalResponse.once('close', finish)
+        originalResponse.end(rawBody)
+        if (originalResponse.writableFinished || originalResponse.destroyed) {
+          finish()
+        }
+      })
+      return
+    }
+
     // Copy over the response status.
     res.statusCode = response.status
     const statusText = response.statusText
@@ -115,7 +577,6 @@ export async function sendResponse(
       }
     })
 
-    const { originalResponse } = res
     const body = response.body
     if (!body || req.method === 'HEAD') {
       // Cancel the unconsumed body without delaying or failing the HEAD response.
@@ -128,6 +589,8 @@ export async function sendResponse(
       return
     }
 
+    const canCoalesce =
+      !NON_ASCII.test(statusText) && !hasNonAsciiHeaders(originalResponse)
     // Only look ahead on the original finite Fetch stream. A clone, a custom
     // body getter or an arbitrary ReadableStream must be able to stream immediately.
     await streamToNodeResponse(
@@ -136,8 +599,10 @@ export async function sendResponse(
       waitUntil,
       body === response[NEXT_RESPONSE_BUFFERED_BODY] &&
         !waitUntil &&
-        !NON_ASCII.test(statusText) &&
-        !hasNonAsciiHeaders(originalResponse)
+        canCoalesce,
+      req.method,
+      false,
+      canCoalesce
     )
   }
 }

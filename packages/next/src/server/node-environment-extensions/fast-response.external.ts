@@ -1,0 +1,462 @@
+// Fast lazy Web Response implementation for the Node.js server runtime.
+// Preserves the complete Web Fetch Response public API, instanceof checks,
+// subclassing, status/header validation, and body consumption semantics while
+// avoiding undici ReadableStream and Headers allocations until materialized.
+
+const NATIVE_RESPONSE_KEY = Symbol.for('next.nativeResponse')
+const FAST_SEND_KEY = Symbol.for('next.response.fastSend')
+const FAST_STATE_KEY = Symbol('next.fastResponse.state')
+
+export {}
+
+const fastResponseGlobal = globalThis as typeof globalThis & {
+  [NATIVE_RESPONSE_KEY]?: typeof Response
+}
+
+if (
+  typeof Response === 'function' &&
+  !fastResponseGlobal[NATIVE_RESPONSE_KEY]
+) {
+  const NativeResponse = Response
+  fastResponseGlobal[NATIVE_RESPONSE_KEY] = NativeResponse
+
+  const nativeProto = NativeResponse.prototype
+  const nativeStatusGet = Object.getOwnPropertyDescriptor(
+    nativeProto,
+    'status'
+  )!.get!
+  const nativeStatusTextGet = Object.getOwnPropertyDescriptor(
+    nativeProto,
+    'statusText'
+  )!.get!
+  const nativeOkGet = Object.getOwnPropertyDescriptor(nativeProto, 'ok')!.get!
+  const nativeHeadersGet = Object.getOwnPropertyDescriptor(
+    nativeProto,
+    'headers'
+  )!.get!
+  const nativeBodyGet = Object.getOwnPropertyDescriptor(
+    nativeProto,
+    'body'
+  )!.get!
+  const nativeBodyUsedGet = Object.getOwnPropertyDescriptor(
+    nativeProto,
+    'bodyUsed'
+  )!.get!
+  const nativeTypeGet = Object.getOwnPropertyDescriptor(
+    nativeProto,
+    'type'
+  )!.get!
+  const nativeUrlGet = Object.getOwnPropertyDescriptor(nativeProto, 'url')!.get!
+  const nativeRedirectedGet = Object.getOwnPropertyDescriptor(
+    nativeProto,
+    'redirected'
+  )!.get!
+
+  function isNullBodyStatus(status: number): boolean {
+    return status === 101 || status === 204 || status === 205 || status === 304
+  }
+
+  function isValidStatusText(statusText: string): boolean {
+    for (let i = 0; i < statusText.length; i++) {
+      const c = statusText.charCodeAt(i)
+      if (c > 255 || c === 127 || (c < 32 && c !== 9)) return false
+    }
+    return true
+  }
+
+  function isPlainHeadersRecord(
+    headers: HeadersInit | undefined
+  ): headers is Record<string, string> | undefined {
+    if (headers === undefined) return true
+    if (
+      typeof headers !== 'object' ||
+      headers === null ||
+      Array.isArray(headers) ||
+      headers instanceof Headers ||
+      Object.getPrototypeOf(headers) !== Object.prototype
+    ) {
+      return false
+    }
+    for (const key in headers) {
+      const desc = Object.getOwnPropertyDescriptor(headers, key)
+      if (!desc || !('value' in desc) || typeof desc.value !== 'string') {
+        return false
+      }
+      if (key.toLowerCase() === 'set-cookie') return false
+    }
+    return true
+  }
+
+  function isFastInit(init: ResponseInit | undefined): boolean {
+    if (init === undefined) return true
+    if (
+      typeof init !== 'object' ||
+      init === null ||
+      Object.getPrototypeOf(init) !== Object.prototype
+    ) {
+      return false
+    }
+    for (const key in init) {
+      if (key !== 'status' && key !== 'statusText' && key !== 'headers') {
+        return false
+      }
+      const desc = Object.getOwnPropertyDescriptor(init, key)
+      if (!desc || !('value' in desc)) return false
+    }
+    const status = init.status
+    if (status !== undefined) {
+      if (
+        typeof status !== 'number' ||
+        !Number.isInteger(status) ||
+        status < 200 ||
+        status > 599
+      ) {
+        return false
+      }
+    }
+    const statusText = init.statusText
+    if (statusText !== undefined) {
+      if (typeof statusText !== 'string' || !isValidStatusText(statusText)) {
+        return false
+      }
+    }
+    return isPlainHeadersRecord(init.headers)
+  }
+
+  type FastBody =
+    | string
+    | Uint8Array
+    | ArrayBuffer
+    | ReadableStream<Uint8Array>
+    | null
+
+  type FastState = {
+    body: FastBody | undefined
+    status: number
+    statusText: string
+    defaultContentType: string | undefined
+    headersInit: Record<string, string> | undefined
+    headers: Headers | undefined
+    native: Response | undefined
+    used: boolean
+  }
+
+  function isFastBody(body: BodyInit | null | undefined): boolean {
+    if (body === undefined || body === null) return true
+    if (typeof body === 'string') return true
+    if (body instanceof Uint8Array) return true
+    if (body instanceof ArrayBuffer) return true
+    if (body instanceof ReadableStream) return true
+    return false
+  }
+
+  function ensureHeaders(st: FastState): Headers {
+    if (st.native) return st.native.headers
+    if (!st.headers) {
+      const h = st.headersInit ? new Headers(st.headersInit) : new Headers()
+      if (st.defaultContentType && !h.has('content-type')) {
+        h.set('content-type', st.defaultContentType)
+      }
+      st.headers = h
+    }
+    return st.headers
+  }
+
+  function materialize(st: FastState): Response {
+    if (st.native) return st.native
+    const headers = ensureHeaders(st)
+    const rawBody = st.body
+    const native = new NativeResponse(
+      rawBody === undefined ? null : (rawBody as BodyInit | null),
+      {
+        status: st.status,
+        statusText: st.statusText,
+        headers,
+      }
+    )
+    if (st.used && native.body) {
+      try {
+        native.body.cancel().catch(() => {})
+      } catch {}
+    }
+    st.native = native
+    st.body = undefined
+    st.headersInit = undefined
+    st.headers = undefined
+    return native
+  }
+
+  const INTERNAL_CONSTRUCT = Symbol('next.fastResponse.internal')
+
+  class FastResponse {
+    [FAST_STATE_KEY]?: FastState
+
+    constructor(body?: BodyInit | null, init?: ResponseInit) {
+      // Subclasses (including NextResponse and userland `class X extends Response`)
+      // receive a real native Response instance with no FAST_STATE_KEY.
+      if (new.target !== FastResponse) {
+        return Reflect.construct(
+          NativeResponse,
+          arguments,
+          new.target
+        ) as unknown as FastResponse
+      }
+
+      if (body === (INTERNAL_CONSTRUCT as unknown)) {
+        const cfg = init as unknown as {
+          body: string
+          status: number
+          statusText: string
+          headersInit: Record<string, string> | undefined
+        }
+        this[FAST_STATE_KEY] = {
+          body: cfg.body,
+          status: cfg.status,
+          statusText: cfg.statusText,
+          defaultContentType: 'application/json',
+          headersInit: cfg.headersInit,
+          headers: undefined,
+          native: undefined,
+          used: false,
+        }
+        return
+      }
+
+      if (isFastInit(init) && isFastBody(body)) {
+        const status = init?.status ?? 200
+        const hasBody = body !== undefined && body !== null
+        if (hasBody && isNullBodyStatus(status)) {
+          // Delegate to native Response so exact Fetch spec TypeError is thrown.
+          const native = new NativeResponse(body, init)
+          this[FAST_STATE_KEY] = {
+            body: undefined,
+            status: native.status,
+            statusText: native.statusText,
+            defaultContentType: undefined,
+            headersInit: undefined,
+            headers: undefined,
+            native,
+            used: false,
+          }
+          return
+        }
+        this[FAST_STATE_KEY] = {
+          body: hasBody ? (body as FastBody) : null,
+          status,
+          statusText: init?.statusText ?? '',
+          defaultContentType:
+            typeof body === 'string' ? 'text/plain;charset=UTF-8' : undefined,
+          headersInit: init?.headers as Record<string, string> | undefined,
+          headers: undefined,
+          native: undefined,
+          used: false,
+        }
+        return
+      }
+
+      // Non-trivial init or exotic body (Blob, FormData, URLSearchParams, etc.)
+      return new NativeResponse(body, init) as unknown as FastResponse
+    }
+
+    static [Symbol.hasInstance](val: unknown): boolean {
+      if (this.prototype === FastResponse.prototype) {
+        return val instanceof NativeResponse
+      }
+      return Object.prototype.isPrototypeOf.call(this.prototype, val as object)
+    }
+
+    static json(data: unknown, init?: ResponseInit): Response {
+      if (this === FastResponse) {
+        if (init === undefined) {
+          const serialized = JSON.stringify(data)
+          if (serialized === undefined) {
+            throw new TypeError('The data is not JSON serializable')
+          }
+          const res = Object.create(FastResponse.prototype) as FastResponse
+          res[FAST_STATE_KEY] = {
+            body: serialized,
+            status: 200,
+            statusText: '',
+            defaultContentType: 'application/json',
+            headersInit: undefined,
+            headers: undefined,
+            native: undefined,
+            used: false,
+          }
+          return res as unknown as Response
+        }
+        if (isFastInit(init)) {
+          const status = init.status ?? 200
+          if (!isNullBodyStatus(status)) {
+            const serialized = JSON.stringify(data)
+            if (serialized === undefined) {
+              throw new TypeError('The data is not JSON serializable')
+            }
+            const res = Object.create(FastResponse.prototype) as FastResponse
+            res[FAST_STATE_KEY] = {
+              body: serialized,
+              status,
+              statusText: init.statusText ?? '',
+              defaultContentType: 'application/json',
+              headersInit: init.headers as Record<string, string> | undefined,
+              headers: undefined,
+              native: undefined,
+              used: false,
+            }
+            return res as unknown as Response
+          }
+        }
+      }
+      return NativeResponse.json(data, init)
+    }
+
+    get status(): number {
+      const st = this[FAST_STATE_KEY]
+      if (!st) return nativeStatusGet.call(this)
+      return st.native ? st.native.status : st.status
+    }
+
+    get statusText(): string {
+      const st = this[FAST_STATE_KEY]
+      if (!st) return nativeStatusTextGet.call(this)
+      return st.native ? st.native.statusText : st.statusText
+    }
+
+    get ok(): boolean {
+      const st = this[FAST_STATE_KEY]
+      if (!st) return nativeOkGet.call(this)
+      const s = st.native ? st.native.status : st.status
+      return s >= 200 && s < 300
+    }
+
+    get headers(): Headers {
+      const st = this[FAST_STATE_KEY]
+      if (!st) return nativeHeadersGet.call(this)
+      return ensureHeaders(st)
+    }
+
+    get body(): ReadableStream<Uint8Array<ArrayBuffer>> | null {
+      const st = this[FAST_STATE_KEY]
+      if (!st) return nativeBodyGet.call(this)
+      return materialize(st).body
+    }
+
+    get bodyUsed(): boolean {
+      const st = this[FAST_STATE_KEY]
+      if (!st) return nativeBodyUsedGet.call(this)
+      if (st.used) return true
+      return st.native ? st.native.bodyUsed : false
+    }
+
+    get type(): ResponseType {
+      const st = this[FAST_STATE_KEY]
+      if (!st) return nativeTypeGet.call(this)
+      return st.native ? st.native.type : 'default'
+    }
+
+    get url(): string {
+      const st = this[FAST_STATE_KEY]
+      if (!st) return nativeUrlGet.call(this)
+      return st.native ? st.native.url : ''
+    }
+
+    get redirected(): boolean {
+      const st = this[FAST_STATE_KEY]
+      if (!st) return nativeRedirectedGet.call(this)
+      return st.native ? st.native.redirected : false
+    }
+
+    arrayBuffer(): Promise<ArrayBuffer> {
+      const st = this[FAST_STATE_KEY]
+      if (!st) return nativeProto.arrayBuffer.call(this)
+      return materialize(st).arrayBuffer()
+    }
+
+    blob(): Promise<Blob> {
+      const st = this[FAST_STATE_KEY]
+      if (!st) return nativeProto.blob.call(this)
+      return materialize(st).blob()
+    }
+
+    bytes(): Promise<Uint8Array<ArrayBuffer>> {
+      const st = this[FAST_STATE_KEY]
+      if (!st) return nativeProto.bytes.call(this)
+      return materialize(st).bytes()
+    }
+
+    formData(): Promise<FormData> {
+      const st = this[FAST_STATE_KEY]
+      if (!st) return nativeProto.formData.call(this)
+      return materialize(st).formData()
+    }
+
+    json(): Promise<any> {
+      const st = this[FAST_STATE_KEY]
+      if (!st) return nativeProto.json.call(this)
+      return materialize(st).json()
+    }
+
+    text(): Promise<string> {
+      const st = this[FAST_STATE_KEY]
+      if (!st) return nativeProto.text.call(this)
+      return materialize(st).text()
+    }
+
+    clone(): Response {
+      const st = this[FAST_STATE_KEY]
+      if (!st) return nativeProto.clone.call(this)
+      return materialize(st).clone()
+    }
+
+    [FAST_SEND_KEY]() {
+      const st = this[FAST_STATE_KEY]
+      if (
+        !st ||
+        st.native !== undefined ||
+        st.used ||
+        Object.prototype.hasOwnProperty.call(this, 'body')
+      ) {
+        return undefined
+      }
+      const raw = st.body
+      if (raw instanceof ReadableStream) {
+        return {
+          status: st.status,
+          statusText: st.statusText,
+          rawBody: undefined,
+          rawStream: raw,
+          defaultContentType: st.defaultContentType,
+          headers: st.headers,
+          headersInit: st.headersInit,
+          markUsed: () => {
+            st.used = true
+          },
+        }
+      }
+      const rawBody =
+        raw instanceof ArrayBuffer
+          ? new Uint8Array(raw)
+          : raw === undefined
+            ? null
+            : raw
+      return {
+        status: st.status,
+        statusText: st.statusText,
+        rawBody,
+        rawStream: undefined,
+        defaultContentType: st.defaultContentType,
+        headers: st.headers,
+        headersInit: st.headersInit,
+        markUsed: () => {
+          st.used = true
+        },
+      }
+    }
+  }
+
+  Object.setPrototypeOf(FastResponse, NativeResponse)
+  Object.setPrototypeOf(FastResponse.prototype, nativeProto)
+  Object.defineProperty(FastResponse, 'name', { value: 'Response' })
+
+  globalThis.Response = FastResponse as unknown as typeof Response
+}

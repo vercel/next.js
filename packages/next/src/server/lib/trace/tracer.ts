@@ -21,15 +21,15 @@ import type {
 import { isThenable } from '../../../shared/lib/is-thenable'
 
 const NEXT_OTEL_PERFORMANCE_PREFIX = process.env.NEXT_OTEL_PERFORMANCE_PREFIX
+const IS_DEV_SERVER = Boolean(process.env.__NEXT_DEV_SERVER)
 
 let api: typeof import('next/dist/compiled/@opentelemetry/api')
 
 function getLocalSpanRecorder(): LocalSpanRecorder | undefined {
-  if (process.env.__NEXT_DEV_SERVER) {
+  if (IS_DEV_SERVER) {
     return getRegisteredLocalSpanRecorder()
-  } else {
-    return undefined
   }
+  return undefined
 }
 
 // we want to allow users to use their own version of @opentelemetry/api if they
@@ -199,6 +199,7 @@ interface NextTracer {
    * recording span is active.
    */
   isOpenTelemetryEnabled(): boolean
+  isTracingActive(): boolean
 
   /**
    * Whether the currently active context has a valid span context: an active
@@ -270,12 +271,16 @@ class NextTracerImpl implements NextTracer {
     return trace.getTracer('next.js', process.env.__NEXT_VERSION)
   }
 
-  public isOpenTelemetryEnabled(): boolean {
-    const activeSpan = trace.getSpan(context.active())
-    if (activeSpan?.isRecording()) {
-      return true
+  public isTracingActive(): boolean {
+    if (NEXT_OTEL_PERFORMANCE_PREFIX) return true
+    if (IS_DEV_SERVER) {
+      const localRecorder = getRegisteredLocalSpanRecorder()
+      if (localRecorder?.isLocalSpanRecordingEnabled()) return true
     }
+    return this.isOpenTelemetryEnabled()
+  }
 
+  public isOpenTelemetryEnabled(): boolean {
     const tracerProvider = trace.getTracerProvider() as {
       getDelegate?: () => { constructor?: { name?: string } } | undefined
     }
@@ -284,9 +289,14 @@ class NextTracerImpl implements NextTracer {
       return true
     }
 
-    return (
+    if (
       tracerProvider.getDelegate?.()?.constructor?.name !== 'NoopTracerProvider'
-    )
+    ) {
+      return true
+    }
+
+    const activeSpan = trace.getSpan(context.active())
+    return Boolean(activeSpan?.isRecording())
   }
 
   public getContext(): ContextAPI {
