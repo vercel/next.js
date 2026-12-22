@@ -357,16 +357,16 @@ declare module 'next/navigation' {
      * Navigate to the provided href.
      * Pushes a new history entry.
      */
-    push<RouteType>(href: __next_route_internal_types__.RouteImpl<RouteType>, options?: NavigateOptions): void
+    push<RouteType>(this: void, href: __next_route_internal_types__.RouteImpl<RouteType>, options?: NavigateOptions): void
     /**
      * Navigate to the provided href.
      * Replaces the current history entry.
      */
-    replace<RouteType>(href: __next_route_internal_types__.RouteImpl<RouteType>, options?: NavigateOptions): void
+    replace<RouteType>(this: void, href: __next_route_internal_types__.RouteImpl<RouteType>, options?: NavigateOptions): void
     /**
      * Prefetch the provided href.
      */
-    prefetch<RouteType>(href: __next_route_internal_types__.RouteImpl<RouteType>, options?: PrefetchOptions): void
+    prefetch<RouteType>(this: void, href: __next_route_internal_types__.RouteImpl<RouteType>, options?: PrefetchOptions): void
   }
 
   export function useRouter(): AppRouterInstance;
