@@ -224,6 +224,9 @@ async function requestHandler(
           nextConfig.cacheComponents === true &&
           (pageRouteModule.isDev === true ||
             nextConfig.experimental.exposeTestingApiInProductionBuild === true),
+        suspenseLayoutShiftWarning:
+          pageRouteModule.isDev === true &&
+          nextConfig.experimental.suspenseLayoutShiftWarning === true,
         externalBrowserRuntime:
           nextConfig.experimental.externalBrowserRuntime === true,
       },

@@ -1189,6 +1189,9 @@ export function createAppPageEntrypoint({
                 nextConfig.experimental.disableResumeDataCacheCompression ??
                 false,
               exposeTestingApi,
+              suspenseLayoutShiftWarning:
+                routeModule.isDev === true &&
+                nextConfig.experimental.suspenseLayoutShiftWarning === true,
               externalBrowserRuntime:
                 nextConfig.experimental.externalBrowserRuntime === true,
             },
