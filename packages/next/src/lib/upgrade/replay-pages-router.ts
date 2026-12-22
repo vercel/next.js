@@ -40,7 +40,7 @@ type Plan = {
   previewPaths?: string[]
   browser: {
     path: string
-    selector: string
+    selector: string | null
     hydratedSelector?: string
     locale?: string
     steps?: Step[]
@@ -65,6 +65,8 @@ type Baseline = {
   }
   observations: Observation[]
   emptyShells: string[]
+  autoStaticRoutes?: string[]
+  nonHtmlRoutes?: string[]
 }
 
 function fingerprint(value: string) {
@@ -256,8 +258,10 @@ function probesFor(
     )
       throw new Error('Provide a valid browser locale.')
     if (
-      typeof item.selector !== 'string' ||
-      !item.selector.trim() ||
+      (item.selector === null
+        ? typeof item.hydratedSelector !== 'string' ||
+          !item.hydratedSelector.trim()
+        : typeof item.selector !== 'string' || !item.selector.trim()) ||
       (item.hydratedSelector !== undefined &&
         (typeof item.hydratedSelector !== 'string' ||
           !item.hydratedSelector.trim()))
@@ -321,23 +325,183 @@ function cachePolicy(response: Response) {
     .join(', ')
 }
 
-// Inspect the server response, not the Flight payload or a hidden fallback.
-// This is not a substitute for JS-off browser coverage.
-function serverDocument(body: Buffer) {
+const PRIVATE_NO_STORE =
+  'private, no-cache, no-store, max-age=0, must-revalidate'
+const SHARED_CACHE_RE = /^s-maxage=[1-9]\d*(?:, stale-while-revalidate=\d+)?$/
+const NOINDEX_HASH = fingerprint('noindex')
+
+type ParsedNode = {
+  nodeType: number
+  rawText: string
+  parentNode: ParsedNode | null
+  childNodes: ParsedNode[]
+  remove: () => void
+  removeAttribute: (name: string) => void
+  getAttribute: (name: string) => string | undefined
+  querySelector: (selector: string) => ParsedNode | null
+  querySelectorAll: (selector: string) => ParsedNode[]
+  textContent: string
+}
+
+function stripComments(node: ParsedNode) {
+  if (!node.childNodes?.length) return
+  node.childNodes = node.childNodes.filter((child) => child.nodeType !== 8)
+  for (const child of node.childNodes) stripComments(child)
+}
+
+// Inspect the server response, not the Flight payload. For Cache Components
+// PPR streams, apply only exact React $RC("B:...","S:...") swaps present in
+// the same HTTP response so server-streamed SSR content is verified directly
+// without executing scripts or hiding client-only fetch regressions.
+function serverDocument(body: Buffer, resolveStreaming = false) {
   const { parse } = require(
     join(__dirname, 'node-html-parser')
   ) as typeof import('next/dist/compiled/node-html-parser')
-  const doc = parse(body.toString('utf8'))
+  const raw = body.toString('utf8')
+  const doc = parse(raw, {
+    comment: resolveStreaming,
+  }) as unknown as ParsedNode
+  let streamed = false
+  if (resolveStreaming) {
+    const swaps: [string, string][] = []
+    for (const script of doc.querySelectorAll('script')) {
+      for (const match of script.textContent.matchAll(
+        /\$RC\("(B:[A-Za-z0-9:_-]+)","(S:[A-Za-z0-9:_-]+)"\)/g
+      )) {
+        swaps.push([match[1], match[2]])
+      }
+    }
+    for (const [boundaryId, sourceId] of swaps) {
+      const template = doc.querySelector(`template[id="${boundaryId}"]`)
+      const source = doc.querySelector(`div[id="${sourceId}"]`)
+      if (!template || !source || !template.parentNode) continue
+      const parent = template.parentNode
+      const start = parent.childNodes.indexOf(template)
+      if (start < 0) continue
+      let end = start + 1
+      let depth = 0
+      while (end < parent.childNodes.length) {
+        const node = parent.childNodes[end]
+        if (node.nodeType === 8) {
+          const marker = node.rawText.trim()
+          if (marker === '/$' || marker === '/&') {
+            if (depth === 0) break
+            depth--
+          } else if (
+            marker === '$' ||
+            marker === '$?' ||
+            marker === '$!' ||
+            marker === '&'
+          ) {
+            depth++
+          }
+        }
+        end++
+      }
+      source.remove()
+      source.removeAttribute('hidden')
+      const replacement = source.childNodes
+      for (const child of replacement) child.parentNode = parent
+      parent.childNodes.splice(start, end - start, ...replacement)
+      streamed = true
+    }
+    stripComments(doc)
+  }
   for (const node of doc.querySelectorAll('script, style, template, [hidden]'))
     node.remove()
-  return doc
+  return { doc, streamed }
+}
+
+function comparePreviewMetadata(
+  before: Observation,
+  row: Observation
+): 'match' | 'additive' | 'mismatch' {
+  if (
+    row.previewTitle !== before.previewTitle ||
+    row.previewCanonical !== before.previewCanonical
+  ) {
+    return 'mismatch'
+  }
+  if (row.previewTags === before.previewTags) return 'match'
+  if (
+    typeof before.previewTags !== 'string' ||
+    typeof row.previewTags !== 'string'
+  ) {
+    return 'mismatch'
+  }
+  const beforeEntries = JSON.parse(before.previewTags) as [string, string[]][]
+  const afterEntries = JSON.parse(row.previewTags) as [string, string[]][]
+  const beforeMap = new Map(beforeEntries)
+  const afterMap = new Map(afterEntries)
+  for (const [key, hashes] of beforeMap) {
+    const next = afterMap.get(key)
+    if (
+      !next ||
+      next.length !== hashes.length ||
+      next.some((hash, i) => hash !== hashes[i])
+    ) {
+      return 'mismatch'
+    }
+  }
+  const sameHashes = (a: string[] | undefined, b: string[] | undefined) =>
+    !!a && !!b && a.length === b.length && a.every((v, i) => v === b[i])
+  const hasOg = [...afterMap.keys()].some((k) => k.startsWith('og:'))
+  for (const [key, hashes] of afterMap) {
+    if (beforeMap.has(key)) continue
+    if (
+      row.status === 404 &&
+      key === 'robots' &&
+      sameHashes(hashes, [NOINDEX_HASH])
+    ) {
+      continue
+    }
+    if (key === 'twitter:card' && hasOg && hashes.length === 1) continue
+    if (
+      key === 'twitter:title' &&
+      ((typeof row.previewTitle === 'string' &&
+        sameHashes(hashes, [row.previewTitle])) ||
+        sameHashes(hashes, afterMap.get('og:title')))
+    ) {
+      continue
+    }
+    if (
+      key === 'twitter:description' &&
+      (sameHashes(hashes, afterMap.get('description')) ||
+        sameHashes(hashes, afterMap.get('og:description')))
+    ) {
+      continue
+    }
+    if (
+      (key === 'twitter:image' ||
+        key === 'twitter:image:width' ||
+        key === 'twitter:image:height') &&
+      sameHashes(hashes, afterMap.get(key.replace('twitter:', 'og:')))
+    ) {
+      continue
+    }
+    if (
+      key === 'og:title' &&
+      typeof row.previewTitle === 'string' &&
+      sameHashes(hashes, [row.previewTitle])
+    ) {
+      continue
+    }
+    if (
+      key === 'og:description' &&
+      sameHashes(hashes, afterMap.get('description'))
+    ) {
+      continue
+    }
+    return 'mismatch'
+  }
+  return 'additive'
 }
 
 async function observe(
   origin: string,
   basePath: string,
   probe: Probe
-): Promise<Observation> {
+): Promise<{ row: Observation; deployment: string | null; streamed: boolean }> {
   const headers: Record<string, string> = {}
   if (probe.preview) headers['User-Agent'] = 'facebookexternalhit/1.1'
   if (probe.language) headers['Accept-Language'] = probe.language
@@ -356,10 +520,11 @@ async function observe(
   const slashRedirect =
     target?.split('?')[0] ===
     (sourcePath.endsWith('/') ? sourcePath.slice(0, -1) : sourcePath + '/')
-  const doc =
+  const parsed =
     type === 'text/html' && (response.status === 200 || response.status === 404)
-      ? serverDocument(body)
+      ? serverDocument(body, response.status === 200)
       : null
+  const doc = parsed?.doc ?? null
   const errorPage = response.status === 404 ? doc?.querySelector('body') : null
   // Browser replay comes after these GETs. An incorrect first response can
   // otherwise warm the cache and leave every subsequent check green.
@@ -367,24 +532,39 @@ async function observe(
   const text = main?.textContent.trim().replace(/\s+/g, ' ')
   const initialText = response.status === 200 && text ? fingerprint(text) : null
   const head = probe.preview ? doc?.querySelector('head') : null
-  const previewMetadata = head
-    ? fingerprint(
-        JSON.stringify([
-          head.querySelector('title')?.textContent,
-          head.querySelector('link[rel="canonical"]')?.getAttribute('href'),
-          head
-            .querySelectorAll('meta')
-            .flatMap((tag) => {
-              const key =
-                tag.getAttribute('property') ?? tag.getAttribute('name')
-              return key && /^(description$|robots$|og:|twitter:)/i.test(key)
-                ? [[key, tag.getAttribute('content')]]
-                : []
-            })
-            .sort(),
-        ])
-      )
-    : null
+  const rawTitle = head?.querySelector('title')?.textContent
+  const rawCanonical = head
+    ?.querySelector('link[rel="canonical"]')
+    ?.getAttribute('href')
+  const previewTitle =
+    head && typeof rawTitle === 'string' ? fingerprint(rawTitle) : null
+  const previewCanonical =
+    head && typeof rawCanonical === 'string' ? fingerprint(rawCanonical) : null
+  let previewTags: string | null = null
+  if (head) {
+    const grouped = new Map<string, string[]>()
+    for (const tag of head.querySelectorAll('meta')) {
+      const rawKey = tag.getAttribute('property') ?? tag.getAttribute('name')
+      if (!rawKey || !/^(description$|robots$|og:|twitter:)/i.test(rawKey))
+        continue
+      const key = rawKey.toLowerCase()
+      const rawContent = tag.getAttribute('content') ?? ''
+      const content =
+        key === 'robots'
+          ? rawContent
+              .split(',')
+              .map((part) => part.trim().toLowerCase())
+              .join(', ')
+          : rawContent
+      const list = grouped.get(key) ?? []
+      list.push(fingerprint(content))
+      grouped.set(key, list)
+    }
+    const entries = [...grouped.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, hashes]) => [key, hashes.sort()])
+    previewTags = JSON.stringify(entries)
+  }
   // Both a branded 404 and its generic replacement have text. Compare the
   // original recovery UI without storing its content or link destinations.
   const notFoundUI =
@@ -401,23 +581,28 @@ async function observe(
   // Login redirects can contain private query parameters. Compare their
   // destinations without recording them or the generated locale cookie.
   return {
-    status: response.status,
-    initialText,
-    previewMetadata,
-    has404Text:
-      response.status === 404 && type === 'text/html'
-        ? Number(!!errorPage?.textContent.trim())
-        : null,
-    notFoundUI,
-    slashRedirect: Number(slashRedirect),
-    poweredBy: Number(response.headers.has('x-powered-by')),
     deployment: html?.match(/\sdata-dpl-id=["']([^"']+)["']/i)?.[1] ?? null,
-    location: target ? fingerprint(target) : null,
-    cacheControl: cachePolicy(response),
-    type,
-    language: response.headers.get('content-language'),
-    lang: html?.match(/\slang=["']([^"']*)["']/i)?.[1] ?? null,
-    dir: html?.match(/\sdir=["']([^"']*)["']/i)?.[1] ?? null,
+    streamed: parsed?.streamed ?? false,
+    row: {
+      status: response.status,
+      initialText,
+      previewTitle,
+      previewCanonical,
+      previewTags,
+      has404Text:
+        response.status === 404 && type === 'text/html'
+          ? Number(!!errorPage?.textContent.trim())
+          : null,
+      notFoundUI,
+      slashRedirect: Number(slashRedirect),
+      poweredBy: Number(response.headers.has('x-powered-by')),
+      location: target ? fingerprint(target) : null,
+      cacheControl: cachePolicy(response),
+      type,
+      language: response.headers.get('content-language'),
+      lang: html?.match(/\slang=["']([^"']*)["']/i)?.[1] ?? null,
+      dir: html?.match(/\sdir=["']([^"']*)["']/i)?.[1] ?? null,
+    },
   }
 }
 
@@ -440,45 +625,53 @@ function visible(page: Page, selector: string) {
   return page.locator(`css=${selector}`).filter({ visible: true })
 }
 
-async function browserSnapshot(page: Page, selector: string, origin: string) {
-  const element = visible(page, selector)
-  const shown = await element.waitFor({ state: 'visible', timeout: 5000 }).then(
-    () => true,
-    () => false
-  )
-  const state = shown
-    ? await element.evaluate((node) => {
-        // Text content alone misses changed control state. Don't read input values.
-        const controlSelector =
-          'input:not([type=hidden]),select,button,textarea,[aria-pressed],[aria-expanded],[aria-checked]'
-        const anchors = Array.from(node.querySelectorAll('a[href]'))
-        if (node.matches('a[href]')) anchors.unshift(node)
-        const controls = Array.from(node.querySelectorAll(controlSelector))
-        if (node.matches(controlSelector)) controls.unshift(node)
-        return {
-          text: node instanceof HTMLElement ? node.innerText : node.textContent,
-          links: anchors
-            .filter((a) => a.checkVisibility({ visibilityProperty: true }))
-            .map((a) => a.getAttribute('href')),
-          // A visible wrapper can also contain a previous route hidden by Activity.
-          controls: controls
-            .filter((control) =>
-              control.checkVisibility({ visibilityProperty: true })
-            )
-            .map((control) => [
-              control.tagName,
-              control.matches(':checked'),
-              control.matches(':disabled'),
-              control instanceof HTMLSelectElement
-                ? control.selectedIndex
-                : null,
-              control.getAttribute('aria-pressed'),
-              control.getAttribute('aria-expanded'),
-              control.getAttribute('aria-checked'),
-            ]),
-        }
-      })
-    : null
+async function browserSnapshot(
+  page: Page,
+  selector: string | null,
+  origin: string
+) {
+  const element = selector ? visible(page, selector) : null
+  const shown = element
+    ? await element.waitFor({ state: 'visible', timeout: 5000 }).then(
+        () => true,
+        () => false
+      )
+    : false
+  const state =
+    element && shown
+      ? await element.evaluate((node) => {
+          // Text content alone misses changed control state. Don't read input values.
+          const controlSelector =
+            'input:not([type=hidden]),select,button,textarea,[aria-pressed],[aria-expanded],[aria-checked]'
+          const anchors = Array.from(node.querySelectorAll('a[href]'))
+          if (node.matches('a[href]')) anchors.unshift(node)
+          const controls = Array.from(node.querySelectorAll(controlSelector))
+          if (node.matches(controlSelector)) controls.unshift(node)
+          return {
+            text:
+              node instanceof HTMLElement ? node.innerText : node.textContent,
+            links: anchors
+              .filter((a) => a.checkVisibility({ visibilityProperty: true }))
+              .map((a) => a.getAttribute('href')),
+            // A visible wrapper can also contain a previous route hidden by Activity.
+            controls: controls
+              .filter((control) =>
+                control.checkVisibility({ visibilityProperty: true })
+              )
+              .map((control) => [
+                control.tagName,
+                control.matches(':checked'),
+                control.matches(':disabled'),
+                control instanceof HTMLSelectElement
+                  ? control.selectedIndex
+                  : null,
+                control.getAttribute('aria-pressed'),
+                control.getAttribute('aria-expanded'),
+                control.getAttribute('aria-checked'),
+              ]),
+          }
+        })
+      : null
   const { title, description, canonical, ...metadata } = await page.evaluate(
     () => ({
       title: document.title,
@@ -521,12 +714,31 @@ async function browserSnapshot(page: Page, selector: string, origin: string) {
   }
 }
 
+type BrowserContextMeta = {
+  caseIndex: number
+  path: string
+  javaScriptEnabled: boolean
+  selector: string | null
+  step?: boolean
+}
+
+async function waitForStreamReveal(page: Page, javaScriptEnabled: boolean) {
+  if (!javaScriptEnabled) return
+  // React 19 throttles streaming Suspense reveals ($RV) up to 300ms after load.
+  await page
+    .waitForFunction(() => !document.querySelector('template[id^="B:"]'), {
+      timeout: 5000,
+    })
+    .catch(() => {})
+}
+
 async function observePage(
   context: BrowserContext,
   origin: string,
   test: Plan['browser'][number],
   label: string,
-  record: (sample: string, row: Observation) => void
+  meta: BrowserContextMeta,
+  record: (sample: string, row: Observation, meta?: BrowserContextMeta) => void
 ) {
   const page = await context.newPage()
   let closing = false
@@ -572,12 +784,17 @@ async function observePage(
       }
     })
     await page.goto(origin + test.path)
-    record(label, {
-      ...(await browserSnapshot(page, test.selector, origin)),
-      status: documentStatus,
-      errors,
-      blockedWrites,
-    })
+    await waitForStreamReveal(page, meta.javaScriptEnabled)
+    record(
+      label,
+      {
+        ...(await browserSnapshot(page, test.selector, origin)),
+        status: documentStatus,
+        errors,
+        blockedWrites,
+      },
+      meta
+    )
     // The initial view is compared in both modes. A script-driven
     // transition only makes sense in the hydrated context.
     if (!test.steps?.length) return
@@ -585,24 +802,73 @@ async function observePage(
       const action = 'click' in step ? 'click' : step.action
       const sample = `${label} step ${i + 1} (${action})`
       const before = documents
+      const beforeUrl = page.url()
+      let expectsUrlChange = action === 'back' || action === 'forward'
       try {
-        if ('click' in step) await visible(page, step.click).click()
-        else if (step.action === 'reload') await page.reload()
-        else if (step.action === 'back') await page.goBack()
+        if ('click' in step) {
+          const target = visible(page, step.click)
+          const href = await target
+            .evaluate((node) => {
+              const link = node.closest('a[href]')
+              return link ? (link as HTMLAnchorElement).href : null
+            })
+            .catch(() => null)
+          if (href) {
+            const current = new URL(beforeUrl)
+            const next = new URL(href, beforeUrl)
+            expectsUrlChange =
+              next.origin === origin &&
+              (next.pathname !== current.pathname ||
+                next.search !== current.search)
+          }
+          await target.click()
+        } else if (step.action === 'reload') {
+          await page.reload()
+          await waitForStreamReveal(page, meta.javaScriptEnabled)
+        } else if (step.action === 'back') await page.goBack()
         else await page.goForward()
       } catch {
         throw new Error(
           `${sample} could not complete. Check the action and its visible result.`
         )
       }
+      if (expectsUrlChange) {
+        await page
+          .waitForFunction(
+            (previous) => window.location.href !== previous,
+            beforeUrl,
+            {
+              timeout: 5000,
+            }
+          )
+          .catch(() => {})
+        await page
+          .waitForLoadState('networkidle', { timeout: 5000 })
+          .catch(() => {})
+        await page
+          .evaluate(
+            () =>
+              new Promise<void>((resolve) =>
+                requestAnimationFrame(() =>
+                  requestAnimationFrame(() => resolve())
+                )
+              )
+          )
+          .catch(() => {})
+        await waitForStreamReveal(page, meta.javaScriptEnabled)
+      }
       const row = await browserSnapshot(page, step.selector, origin)
-      record(sample, {
-        ...row,
-        errors,
-        blockedWrites,
-        documentNavigation: Number(documents > before),
-        status: documents > before ? documentStatus : null,
-      })
+      record(
+        sample,
+        {
+          ...row,
+          errors,
+          blockedWrites,
+          documentNavigation: Number(documents > before),
+          status: documents > before ? documentStatus : null,
+        },
+        { ...meta, step: true }
+      )
     }
   } finally {
     closing = true
@@ -616,12 +882,15 @@ async function observeBrowser(
   origin: string,
   basePath: string,
   cases: Plan['browser'],
-  record: (sample: string, row: Observation) => void
+  record: (sample: string, row: Observation, meta?: BrowserContextMeta) => void
 ) {
   const requireFromApp = createRequire(join(process.cwd(), 'package.json'))
   const { chromium } = requireFromApp(
     '@playwright/test'
   ) as typeof import('@playwright/test')
+  const posixLocale = /(?:^C(?:\.|$)|^POSIX$|@posix)/i.test(
+    process.env.LC_ALL ?? process.env.LANG ?? ''
+  )
   const browser = await chromium.launch()
   try {
     for (const [index, test] of cases.entries()) {
@@ -629,22 +898,29 @@ async function observeBrowser(
         const label = `browser #${index + 1} JS ${javaScriptEnabled ? 'on' : 'off'}`
         const context = await browser.newContext({
           javaScriptEnabled,
-          locale: test.locale,
+          locale: test.locale ?? (posixLocale ? 'en-US' : undefined),
           serviceWorkers: 'block',
         })
+        const selector =
+          javaScriptEnabled && test.hydratedSelector
+            ? test.hydratedSelector
+            : test.selector
         await observePage(
           context,
           origin,
           {
             ...test,
             path: basePath + test.path,
-            selector:
-              javaScriptEnabled && test.hydratedSelector
-                ? test.hydratedSelector
-                : test.selector,
+            selector,
             steps: javaScriptEnabled ? test.steps : undefined,
           },
           label,
+          {
+            caseIndex: index,
+            path: test.path,
+            javaScriptEnabled,
+            selector,
+          },
           record
         )
       }
@@ -702,7 +978,7 @@ async function observeFreshness(
           throw new Error(
             `${label} needs a direct HTML response (received ${response.status}).`
           )
-        const matches = serverDocument(body).querySelectorAll(selector)
+        const matches = serverDocument(body).doc.querySelectorAll(selector)
         const text = matches[0]?.textContent.trim()
         if (matches.length !== 1 || !text)
           throw new Error(
@@ -871,12 +1147,41 @@ export function readRequestPlan(inventory: PagesRouterInventory): Plan {
   return plan
 }
 
+function detectAutoStaticRoutes(
+  inventory: PagesRouterInventory,
+  distDir: string
+) {
+  const pagesManifest: Record<string, string> = JSON.parse(
+    readFileSync(join(distDir, 'server/pages-manifest.json'), 'utf8')
+  )
+  const locales = inventory.i18n?.locales ?? []
+  const autoStatic: string[] = []
+  for (const { route } of inventory.pages) {
+    const direct = pagesManifest[route]
+    if (typeof direct === 'string' && direct.endsWith('.html')) {
+      autoStatic.push(route)
+      continue
+    }
+    if (
+      locales.length > 0 &&
+      locales.every((locale) => {
+        const entry = pagesManifest[`/${locale}${route === '/' ? '' : route}`]
+        return typeof entry === 'string' && entry.endsWith('.html')
+      })
+    ) {
+      autoStatic.push(route)
+    }
+  }
+  return autoStatic
+}
+
 export async function replayPagesRouter(
   inventory: PagesRouterInventory,
   distDir: string,
   port: string,
   baseline: boolean,
-  plan: Plan
+  plan: Plan,
+  retainedRoutes?: Set<string>
 ) {
   if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)
     throw new Error('Provide a local server port.')
@@ -973,48 +1278,171 @@ export async function replayPagesRouter(
       )
   }
   await checkBuild()
+  const autoStaticRoutes = baseline
+    ? detectAutoStaticRoutes(inventory, distDir)
+    : (original?.autoStaticRoutes ?? [])
+  const autoStatic = new Set(autoStaticRoutes)
+  const routeContentTypes = new Map<string, Set<string | null>>()
   const observations: Observation[] = []
   const changes: { sample: string; fields: string[]; status?: string }[] = []
-  const previewCacheChanges = new Map<string, number>()
-  const ordinaryPolicy = new Map<string, string | null>()
-  function record(sample: string, row: Observation, probe?: Probe) {
+  const frameworkChanges = {
+    staticCacheHeaders: new Set<string>(),
+    previewCacheBypass: new Set<string>(),
+    streamedRoutes: new Set<string>(),
+    upgradedNavigations: new Set<string>(),
+    additiveMetadata: new Set<string>(),
+  }
+  const ordinaryPolicyOk = new Map<string, boolean>()
+  const pendingPreviewBypass: { path: string; sample: string }[] = []
+  const streamedVisits = new Map<string, number>()
+  const streamedPaths = new Set<string>()
+  const pendingStreamedBrowser = new Map<
+    number,
+    { path: string; sample: string; fields: string[] }
+  >()
+  const metaKeys = new Set(['previewTitle', 'previewCanonical', 'previewTags'])
+  const bodyKeys = new Set(['text', 'links', 'controls'])
+  function record(
+    sample: string,
+    row: Observation,
+    context?: {
+      probe?: Probe
+      streamed?: boolean
+      browser?: BrowserContextMeta
+    }
+  ) {
+    const probe = context?.probe
+    const browser = context?.browser
     if (original) {
       const before = original.observations[observations.length]
-      const fields = Object.keys(row).filter((key) => row[key] !== before[key])
-      // Diagnostic only: a private preview still fails strict verification.
-      // Pair it with the ordinary request to the same concrete URL.
-      if (probe && !probe.preview && !probe.language && !probe.negative) {
-        const policy =
-          row.status === 200 && typeof row.cacheControl === 'string'
-            ? row.cacheControl
-            : null
-        const previousPolicy = ordinaryPolicy.get(probe.path)
-        ordinaryPolicy.set(
-          probe.path,
-          previousPolicy === undefined || previousPolicy === policy
-            ? policy
-            : null
-        )
+      const rawFields = Object.keys(row).filter(
+        (key) => row[key] !== before[key]
+      )
+      const fields: string[] = []
+      let sawPreviewMetaDiff = false
+      for (const key of rawFields) {
+        if (metaKeys.has(key)) sawPreviewMetaDiff = true
+        else fields.push(key)
       }
+      if (sawPreviewMetaDiff) {
+        const metaResult = comparePreviewMetadata(before, row)
+        if (metaResult === 'mismatch') fields.push('previewMetadata')
+        else if (metaResult === 'additive' && probe)
+          frameworkChanges.additiveMetadata.add(probe.path)
+      }
+      const cacheIndex = fields.indexOf('cacheControl')
+      const movedOffPages = probe ? !retainedRoutes?.has(probe.route) : false
+      // Pages Automatic Static Optimization (.html) omits Cache-Control, while
+      // static App Router pages emit s-maxage=31536000. Report it explicitly.
+      const isStaticCacheUpgrade =
+        config.cacheComponents === true &&
+        probe !== undefined &&
+        !probe.preview &&
+        !probe.negative &&
+        movedOffPages &&
+        autoStatic.has(probe.route) &&
+        before.status === 200 &&
+        row.status === 200 &&
+        before.type === 'text/html' &&
+        row.type === 'text/html' &&
+        before.cacheControl === null &&
+        row.cacheControl === 's-maxage=31536000'
+      if (cacheIndex !== -1 && isStaticCacheUpgrade) {
+        fields.splice(cacheIndex, 1)
+        frameworkChanges.staticCacheHeaders.add(probe.path)
+      }
+      if (probe && !probe.preview && !probe.language && !probe.negative) {
+        const ok =
+          row.status === 200 &&
+          ((typeof before.cacheControl === 'string' &&
+            SHARED_CACHE_RE.test(before.cacheControl) &&
+            row.cacheControl === before.cacheControl) ||
+            isStaticCacheUpgrade)
+        const prev = ordinaryPolicyOk.get(probe.path)
+        ordinaryPolicyOk.set(probe.path, prev === undefined ? ok : prev && ok)
+        if (
+          config.cacheComponents === true &&
+          !newEmptyShells.has(probe.route) &&
+          before.status === 200 &&
+          row.status === 200 &&
+          before.cacheControl === PRIVATE_NO_STORE &&
+          row.cacheControl === PRIVATE_NO_STORE &&
+          context?.streamed &&
+          fields.length === 0
+        ) {
+          streamedVisits.set(
+            probe.path,
+            (streamedVisits.get(probe.path) ?? 0) + 1
+          )
+        }
+      }
+      // Cache Components bypasses static output for HTML-limited previews so
+      // blocking head metadata resolves. Require both visits + ordinary match.
       if (
         probe?.preview &&
+        config.cacheComponents === true &&
         fields.length === 1 &&
         fields[0] === 'cacheControl' &&
         row.status === 200 &&
-        row.initialText &&
-        row.previewMetadata &&
-        typeof before.cacheControl === 'string' &&
-        /^s-maxage=[1-9]\d*(?:, stale-while-revalidate=\d+)?$/.test(
-          before.cacheControl
-        ) &&
-        ordinaryPolicy.get(probe.path) === before.cacheControl &&
-        row.cacheControl ===
-          'private, no-cache, no-store, max-age=0, must-revalidate'
+        before.status === 200 &&
+        row.previewTags !== null &&
+        row.cacheControl === PRIVATE_NO_STORE &&
+        ((typeof before.cacheControl === 'string' &&
+          SHARED_CACHE_RE.test(before.cacheControl)) ||
+          (before.cacheControl === null &&
+            movedOffPages &&
+            autoStatic.has(probe.route)))
       ) {
-        previewCacheChanges.set(
-          probe.path,
-          (previewCacheChanges.get(probe.path) ?? 0) + 1
-        )
+        pendingPreviewBypass.push({ path: probe.path, sample })
+        observations.push(row)
+        return
+      }
+      // Hybrid migrations turn cross-router hard loads (1 -> 0) into soft SPA
+      // navigations when both ends now live on App Router. Soft -> hard (0 -> 1)
+      // remains a hard failure.
+      if (
+        browser?.step &&
+        inventory.appPages.length > 0 &&
+        before.documentNavigation === 1 &&
+        row.documentNavigation === 0 &&
+        before.status === 200 &&
+        row.status === null &&
+        fields.length > 0 &&
+        fields.every((key) => key === 'documentNavigation' || key === 'status')
+      ) {
+        frameworkChanges.upgradedNavigations.add(sample)
+        observations.push(row)
+        return
+      }
+      // PPR streamed SSR routes deliver the exact $RC-resolved HTML over HTTP
+      // and match completely when JS runs; JS-off browsers show only the shell.
+      if (browser && !browser.step) {
+        if (
+          !browser.javaScriptEnabled &&
+          config.cacheComponents === true &&
+          streamedPaths.has(browser.path) &&
+          fields.length > 0 &&
+          fields.every((key) => bodyKeys.has(key))
+        ) {
+          pendingStreamedBrowser.set(browser.caseIndex, {
+            path: browser.path,
+            sample,
+            fields,
+          })
+          observations.push(row)
+          return
+        }
+        if (browser.javaScriptEnabled) {
+          const pending = pendingStreamedBrowser.get(browser.caseIndex)
+          if (pending) {
+            pendingStreamedBrowser.delete(browser.caseIndex)
+            if (fields.length === 0) {
+              frameworkChanges.streamedRoutes.add(pending.path)
+            } else {
+              changes.push({ sample: pending.sample, fields: pending.fields })
+            }
+          }
+        }
       }
       if (fields.length)
         changes.push({
@@ -1031,7 +1459,11 @@ export async function replayPagesRouter(
   let matchedDeployment = false
   for (const [index, probe] of probes.entries()) {
     for (const visit of ['first', 'repeat']) {
-      const { deployment, ...row } = await observe(origin, basePath, probe)
+      const { deployment, streamed, row } = await observe(
+        origin,
+        basePath,
+        probe
+      )
       if (baseline && probe.route === '/404' && !row.notFoundUI) {
         throw new Error(
           'notFoundPath must directly return an HTML 404 on both visits.'
@@ -1064,12 +1496,44 @@ export async function replayPagesRouter(
         !probe.language &&
         !probe.preview &&
         !probe.negative
-      )
+      ) {
         served.add(probe.route)
+        const types = routeContentTypes.get(probe.route) ?? new Set()
+        types.add(typeof row.type === 'string' ? row.type : null)
+        routeContentTypes.set(probe.route, types)
+      }
       const variant = probe.language
         ? `Accept-Language: ${probe.language}${probe.cookie ? ' with conflicting locale cookie' : ''}`
         : `${probe.preview ? 'preview ' : ''}${(basePath + probe.path).split('?')[0]}`
-      record(`${probe.route} #${index + 1} ${variant} ${visit}`, row, probe)
+      record(`${probe.route} #${index + 1} ${variant} ${visit}`, row, {
+        probe,
+        streamed,
+      })
+    }
+  }
+  if (original) {
+    const byPath = new Map<string, string[]>()
+    for (const entry of pendingPreviewBypass) {
+      const list = byPath.get(entry.path) ?? []
+      list.push(entry.sample)
+      byPath.set(entry.path, list)
+    }
+    for (const [path, samples] of byPath) {
+      if (
+        samples.length === 2 &&
+        ordinaryPolicyOk.get(path) === true &&
+        !newEmptyShells.size &&
+        !configChanges.length
+      ) {
+        frameworkChanges.previewCacheBypass.add(path)
+      } else {
+        for (const sample of samples) {
+          changes.push({ sample, fields: ['cacheControl'] })
+        }
+      }
+    }
+    for (const [path, count] of streamedVisits) {
+      if (count === 2) streamedPaths.add(path)
     }
   }
   if (config.deploymentId && !matchedDeployment)
@@ -1081,13 +1545,28 @@ export async function replayPagesRouter(
       `Expected an unlisted 404 for fallback: false routes: ${[...untested.keys()].join(', ')}`
     )
   if (plan.browser.length) {
-    await observeBrowser(origin, basePath, plan.browser, (sample, row) => {
-      if (baseline && (row.text === null || row.errors || row.blockedWrites))
-        throw new Error(
-          `${sample} needs a visible target without page errors or blocked writes.`
+    await observeBrowser(
+      origin,
+      basePath,
+      plan.browser,
+      (sample, row, browser) => {
+        if (
+          baseline &&
+          ((browser?.selector !== null && row.text === null) ||
+            row.errors ||
+            row.blockedWrites)
         )
-      record(sample, row)
-    })
+          throw new Error(
+            `${sample} needs a visible target without page errors or blocked writes.`
+          )
+        record(sample, row, { browser })
+      }
+    )
+  }
+  if (original) {
+    for (const pending of pendingStreamedBrowser.values()) {
+      changes.push({ sample: pending.sample, fields: pending.fields })
+    }
   }
   if (plan.freshness) {
     await observeFreshness(
@@ -1095,12 +1574,17 @@ export async function replayPagesRouter(
       basePath,
       plan.freshness,
       original?.observations.slice(observations.length),
-      record
+      (sample, row) => record(sample, row)
     )
   }
   if (observations.length !== expectedLength)
     throw new Error('Incomplete replay.')
   await checkBuild()
+  const nonHtmlRoutes = baseline
+    ? [...routeContentTypes.entries()]
+        .filter(([, types]) => types.size > 0 && !types.has('text/html'))
+        .map(([route]) => route)
+    : (original?.nonHtmlRoutes ?? [])
   if (baseline) {
     for (const { route } of inventory.pages) {
       if (!served.has(route))
@@ -1114,6 +1598,8 @@ export async function replayPagesRouter(
         settings,
         observations,
         emptyShells: [...emptyShells.keys()],
+        autoStaticRoutes,
+        nonHtmlRoutes,
       }),
       { flag: 'wx', mode: 0o600 }
     )
@@ -1121,14 +1607,19 @@ export async function replayPagesRouter(
   return {
     buildId,
     baselineBuildId: original?.buildId,
+    nonHtmlRoutes,
     previewCacheOnly:
-      config.cacheComponents === true &&
-      previewCacheChanges.size > 0 &&
-      // A mismatch on only one visit is a first/repeat regression.
-      [...previewCacheChanges.values()].every((count) => count === 2) &&
-      previewCacheChanges.size * 2 === changes.length &&
+      frameworkChanges.previewCacheBypass.size > 0 &&
+      changes.length === 0 &&
       !newEmptyShells.size &&
       !configChanges.length,
+    frameworkChanges: {
+      staticCacheHeaders: [...frameworkChanges.staticCacheHeaders],
+      previewCacheBypass: [...frameworkChanges.previewCacheBypass],
+      streamedRoutes: [...frameworkChanges.streamedRoutes],
+      upgradedNavigations: [...frameworkChanges.upgradedNavigations],
+      additiveMetadata: [...frameworkChanges.additiveMetadata],
+    },
     newEmptyShells: [...newEmptyShells],
     configChanges,
     httpRequests: probes.length * 2,

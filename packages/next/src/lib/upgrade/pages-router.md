@@ -50,11 +50,16 @@ one delivery after the whole scope is verified.
   frequency and mutation/preview flows. Include safe existing App UI siblings
   in `paths` by their original patterns. The flag affects them too. Do not add
   handlers or APIs to `paths`. Never save secrets, payloads or cookie values.
-- Keep API routes, raw responses and HTTP-only redirects on Pages unless the
-  requested scope requires moving them. Review `res`, status, cookies, headers,
-  methods, body parsing, preview data and authentication before moving any
-  response logic. Use Route Handlers for endpoints, not a component returning
-  markup. Don't silently turn a hard status into streamed UI or a client redirect.
+- Keep API routes and HTTP-only redirects on Pages unless the requested scope
+  requires moving them. For raw non-HTML Pages routes (such as `robots.txt`,
+  `llms.txt`, `browserconfig.xml` or `site.webmanifest` writing non-HTML
+  responses via `res.write`/`res.end`), either convert them to App Router
+  Route Handlers (`app/.../route.*`) with an `"endpoint"` exception in
+  `requests.json` to move completely off Pages, or retain them with a
+  `"retained"` exception. Never replace an HTML UI page with a Route Handler.
+  Review `res`, status, cookies, headers, methods, body parsing, preview data
+  and authentication before moving any response logic. Don't silently turn a
+  hard status into streamed UI or a client redirect.
 
 ### Capture the original local responses
 
@@ -101,7 +106,9 @@ live service or change data. Never include sensitive parameters or credentials.
   missing record. Browser paths include the locale but not the base path.
   Each case runs with and without JavaScript. For a loading shell, use
   `selector` for the no-JavaScript view and `hydratedSelector` for the loaded
-  result (e.g. `ul:has(a[href='/items/1'])`).
+  result (e.g. `ul:has(a[href='/items/1'])`). For a client-gated app whose
+  original Pages build renders no visible DOM with JavaScript disabled, set
+  `"selector": null` alongside `hydratedSelector`.
   Otherwise `selector` applies to both. Don't sample the whole document while
   data is loading or change app code to make a sample deterministic. If browser
   checks are unavailable, record the gap; an empty list is not browser coverage.
@@ -109,10 +116,16 @@ live service or change data. Never include sensitive parameters or credentials.
   or uses `back`, `forward` or `reload`, then checks a visible result. Use a
   selector that appears only once the expected screen or state is ready. For
   async controls, wait for a loaded or selected state, not a persistent heading.
-  For stateful pages, change a control, navigate away and return by link and
-  by history. Compare what resets and what persists before adding reset logic.
-  With a persistent wrapper, use a visible destination inside it, for example
-  `#reader:has(article:visible)`. Hidden Activity trees still match `:has(article)`.
+  With `cacheComponents: true`, React `<Activity>` preserves local component
+  state across soft navigations (while `reload` resets it). Do not add
+  `useLayoutEffect` cleanup workarounds merely to emulate Pages Router
+  unmounting unless the application requires resetting state on navigation. Test control
+  interactivity, navigation, Back, Forward and `reload` without asserting that
+  a local counter resets on soft return unless reset is an intentional contract.
+  With a persistent wrapper, use a destination-specific standard CSS selector
+  (not Playwright-only pseudo-selectors such as `:visible` or `:has-text(...)`),
+  for example `#reader:has(article[data-ready='true'])`. Hidden Activity trees
+  still match generic selectors like `:has(article)` or `h1`.
   Steps run only with JavaScript on, in the same tab. Only use reviewed,
   read-only interactions. The browser blocks requests outside the local origin
   and methods other than GET and HEAD. Never try to submit a live form.
@@ -232,11 +245,16 @@ together before deciding what cannot move.
   work without `fetch` memoization, use React `cache()` in one shared module,
   not `'use cache'` across requests. Don't add both by default.
 - **Shared shell:** reuse the current layout or move `_document` and `_app`
-  responsibilities into one root layout. Preserve language, direction, styles,
+  responsibilities into one root layout. Preserve language (omit `lang` on
+  `<html>` if the original Pages app omitted it), direction, styles,
   fonts, scripts, metadata, viewport, provider lifetime and checks on protected
-  reads. Reuse existing providers and translation APIs. Remove the Pages
-  shell when no consumer remains. Avoid nested layouts, route groups and new
-  helpers unless they serve a concrete routing or sharing requirement.
+  reads. Update `tailwind.config.*` `content` globs to include `app/` (or
+  `src/app/`) when Tailwind is configured, and add native server dependencies
+  (such as `dockerode` or `@babel/core`) to `serverExternalPackages` if RSC
+  bundling breaks dynamic resolution. Reuse existing providers and translation
+  APIs. Remove the Pages shell when no consumer remains. Avoid nested layouts,
+  route groups and new helpers unless they serve a concrete routing or sharing
+  requirement.
 - **Shared errors:** adding the first App route can replace the original 404
   even on a retained Pages route. Reuse the app's existing error view and
   metadata in `app/not-found` where appropriate. Keep `pages/404` for remaining
@@ -263,20 +281,24 @@ app, address incompatible `dynamic`, `dynamicParams`, `revalidate`, `fetchCache`
 and `runtime` exports across **all** App segments and handlers. Do not silently
 switch a static export or an Edge dependency to a different deployment model.
 
-- **SSR:** keep `getServerSideProps` work request-bound. Read `cookies()`,
-  `headers()` or promised `searchParams` in an async child under the smallest
-  useful Suspense boundary. If the old UI already waited for browser state,
-  reuse its loading view as the fallback and keep the server-visible heading
-  and links outside it. Pass the resolved data into the original client view.
-  Never use this pattern to hide content that was previously visible without
-  scripts. If there is no request API, `await connection()`
-  before work that must happen per request. Do not cache that read merely to
-  satisfy prerendering. Keep stable headings and links outside the fallback.
-  Resolve route props at the boundary and pass the values the view uses.
-  Check two identities and count actual reads. In an isolated fixture, change
-  a preference or record on a different screen, then compare Back, a fresh
-  link and reload. A private HTTP header does not prevent history restoration
-  or reuse inside a shared cache. Never put credentials in cache keys.
+- **SSR:** keep `getServerSideProps` work request-bound. Render the stable
+  shell (layout, headings, navigation, static chrome) outside `<Suspense>`,
+  and move `cookies()`, `headers()`, promised `searchParams`, or
+  `await connection()` plus request-time server reads into an async child
+  inside the smallest useful `<Suspense>` boundary so the build produces a
+  non-empty static shell (`◐ Partial Prerender`, never an empty dynamic shell).
+  If the old UI already waited for browser state, reuse its loading view as the
+  fallback and pass the resolved data into the original client view. Do not
+  cache request-bound reads merely to satisfy prerendering, and do not move
+  server reads into client `useEffect` fetches. The HTTP stream still delivers
+  the server-rendered content via React's `$RC` boundary swaps; verify the
+  streamed HTML, hydrated UI, status and `Cache-Control`, and report streamed
+  routes from `frameworkChanges.streamedRoutes`. Resolve route props at the
+  boundary and pass the values the view uses. Check two identities and count
+  actual reads. In an isolated fixture, change a preference or record on a
+  different screen, then compare Back, a fresh link and reload. A private HTTP
+  header does not prevent history restoration or reuse inside a shared cache.
+  Never put credentials in cache keys.
 - **SSG / ISR:** keep automatic static pages static. When `getStaticProps`
   does real data work, put `'use cache'` on the page or the existing server
   function that owns it, not both. Preserve the refresh policy:
@@ -295,7 +317,11 @@ switch a static export or an Edge dependency to a different deployment model.
   visible 404 and cache headers on first and repeat visits. Without a safe
   equivalent, leave the route on Pages and report the blocker.
   For blocking **on-demand** static output on 16.4+, try
-  `ensureStatic = 'navigation'`. This does not close the set of paths.
+  `ensureStatic = 'navigation'`. This does not close the set of paths. When a
+  dynamic route calls `notFound()` on an unknown ID under `cacheComponents: true`,
+  verify that the 404 response serves the actual branded 404 HTML rather than an
+  empty `__next_error__` recovery shell (`has404Text`, `notFoundUI`), especially
+  if a sibling catch-all route (`[[...slug]]`) exists.
   For an intentional fallback with Partial Prefetching, read params under
   Suspense and verify URL-specific output on a later visit.
   Without Partial Prefetching, read params outside Suspense (including `loading`)
@@ -331,21 +357,31 @@ a changed prefix can select a different language on the next request.
 
 ## 5. Verify behavior and review the patch
 
-Fix local mapping errors with supported APIs. Distinguish them from a change
-in policy. Static App HTML may gain shared caching where Pages sent no header.
-Streaming can turn a 307 into a refresh or a 404 into a 200. Neither a matching
-screen nor a cache hit establishes parity.
+Fix local mapping errors with supported APIs. Distinguish real regressions from
+expected App Router + Cache Components framework transitions reported in
+`frameworkChanges`:
 
-Check `previewCacheOnly` before undoing an otherwise complete move. This is
-**not a pass**: the sampled difference is shared HTML becoming private/no-store
-for HTML-limited previews. If the ordinary and preview content, data freshness
-and all other checks match, keep the candidate in the isolated worktree for
-review. Report the affected URLs, additional origin work and decision needed.
-Don't publish or report success. Never change bot detection or headers. Check
-cold reads after a restart and preview-first reads around invalidation; a
-preview can see a different revision even when the warm page matched. If
-exact caching is required, or another contract fails, follow the normal
-blocked-group rule.
+- `staticCacheHeaders`: Pages automatic static optimization (`.html`, no
+  `Cache-Control`) gaining static App HTML caching (`s-maxage=31536000`).
+- `previewCacheBypass`: HTML-limited link previews receiving private, uncached
+  HTML on both first and repeat visits under `cacheComponents: true` while
+  ordinary visits preserve the expected cache policy and preview content and
+  metadata match. Report affected URLs and extra origin work explicitly; check
+  cold reads after a restart and preview-first reads around invalidation.
+- `streamedRoutes`: dynamic `getServerSideProps` routes now streaming server
+  data behind a non-empty `<Suspense>` shell (`◐ Partial Prerender`) whose
+  HTTP `$RC`-resolved HTML and hydrated JS-on UI match baseline.
+- `upgradedNavigations`: hybrid cross-router hard loads becoming soft App
+  Router transitions after both ends move to App Router.
+- `additiveMetadata`: App Router Metadata API synthesizing matching
+  `twitter:*`/`og:*` mirrors or 404 `robots=noindex` while every baseline
+  metadata tag remains intact.
+
+Report every non-empty `frameworkChanges` entry in the handoff for owner review.
+Never relax tests, alter bot detection, add header rules, edit the baseline or
+silently ignore real `changes` (such as a 307/404 turning into a 200, an empty
+404 shell, a TTL change, a private SSR route becoming shared cached, a wrong
+first response or a broken link).
 
 If the simplest implementation still breaks a required behavior, **leave the
 connected group on Pages**. Undo only your migration edits for that group,
@@ -434,22 +470,25 @@ and `freshnessChecks`: zero means that part did not run. Review every difference
   weakening assertions. Match the destination path including RSC query strings,
   not arbitrary prefetched traffic. Check the dev overlay, types and production
   output. Use existing browser automation or the bundled docs when offline.
-- Before delivery, inspect the full diff, including new files. Compare each
-  original file with its new home side by side, allowing for moves. Restore
-  unrelated edits and remove pass-through components, duplicated logic and
-  speculative fixes. For each new abstraction, effect or config rule, name
-  the behavior or build error that requires it. If unsure, remove it and rerun
-  that check. Rebuild and replay after the last edit.
+- Before delivery, inspect the full diff, including new files. Remove
+  unsolicited files (such as an `AGENTS.md` created if `next dev` ran when the
+  repo did not have one), restore unrelated edits and remove pass-through
+  components, duplicated logic and speculative fixes. For each new abstraction,
+  effect or config rule, name the behavior or build error that requires it. If
+  unsure, remove it and rerun that check. Rebuild and replay after the last
+  edit.
 - Check keyboard activation, focus, announcements and fragment history. After
   Back, compare the visible screen with the URL, especially after an in-page
   anchor. On a direct 404, change a shared control before following the
   recovery link. Check document identity and state with the app's production
   bundler. Also verify that the link works without JavaScript.
 - These results cover the plan only, not untested behavior. `scopeVerified`
-  is for the frozen scope. `fullMigration` also requires all
-  original UI candidates to map to App UI. Inspect `unexpectedPages` for
-  leftover or renamed Pages routes. Never count a retained UI route, a Route
-  Handler or a pending review as a full UI migration.
+  is for the frozen scope. `fullMigration` also requires every original UI
+  route to map to App UI (plus any verified non-HTML raw responses converted to
+  App Route Handlers). Inspect `unexpectedPages` for leftover or renamed Pages
+  routes, and report every non-empty `frameworkChanges` entry. Never count a
+  retained UI route, an HTML UI route replaced by a Route Handler, or a failed
+  check as a full UI migration.
 - Report the old → new file map, exceptions and remaining work in the handoff,
   not in new project files. Do not claim success for skipped checks, blocked
   routes, remaining in-scope Pages UI or merely enabling the flag.

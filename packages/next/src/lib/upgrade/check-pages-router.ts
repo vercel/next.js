@@ -196,12 +196,14 @@ async function main() {
     )
   }
   const plan = readRequestPlan(inventory)
-  const replay = await replayPagesRouter(
+  const retained = new Set(result.retained)
+  const { nonHtmlRoutes, ...replay } = await replayPagesRouter(
     inventory,
     distDir,
     port,
     baseline,
-    plan
+    plan,
+    retained
   )
   if (baseline) {
     console.log(JSON.stringify({ mode, ...replay }, null, 2))
@@ -209,8 +211,8 @@ async function main() {
   }
 
   // Progress describes the result, not permission to reduce the original scope.
-  const retained = new Set(result.retained)
   const endpoints = new Set(result.endpoints)
+  const nonHtml = new Set(nonHtmlRoutes)
   const stale: string[] = []
   const scopeChanges: string[] = []
   for (const { route } of inventory.pages) {
@@ -228,6 +230,9 @@ async function main() {
     ...result.localized,
     ...result.rewritten,
   ])
+  const migratedNonHtmlEndpoints = result.endpoints.filter((route) =>
+    nonHtml.has(route)
+  )
   const splitGroups = (plan.sameRouter ?? []).filter(
     (group) =>
       group.some((route) => retained.has(route)) &&
@@ -250,7 +255,9 @@ async function main() {
     result.unverified.length ||
     !app.size
   )
-  const fullMigration = scopeVerified && app.size === inventory.pages.length
+  const fullMigration =
+    scopeVerified &&
+    app.size + migratedNonHtmlEndpoints.length === inventory.pages.length
   console.log(
     JSON.stringify(
       {

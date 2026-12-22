@@ -76,9 +76,76 @@ describe('Pages Router production replay', () => {
         (preview && regression === 'bot-body')
           ? 'Wrong'
           : 'Winter issue'
+      const extraMeta =
+        preview && regression === 'bot-additive'
+          ? '<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="Private fixture title">'
+          : preview && regression === 'bot-noindex'
+            ? '<meta name="robots" content="noindex">'
+            : ''
       res.end(
-        `<html><head><meta property="og:title" content="${title}"></head><body><main>${text}<span hidden>not visible</span></main></body></html>`
+        `<html><head><title>Private fixture title</title><meta property="og:title" content="${title}">${extraMeta}</head><body><main>${text}<span hidden>not visible</span></main></body></html>`
       )
+      return
+    }
+    if (req.url === '/aso') {
+      const preview = req.headers['user-agent'] === 'facebookexternalhit/1.1'
+      res.setHeader('Content-Type', 'text/html')
+      if (regression === 'aso-app') {
+        res.setHeader(
+          'Cache-Control',
+          preview
+            ? 'private, no-cache, no-store, max-age=0, must-revalidate'
+            : 's-maxage=31536000'
+        )
+      } else if (regression === 'aso-private') {
+        res.setHeader(
+          'Cache-Control',
+          'private, no-cache, no-store, max-age=0, must-revalidate'
+        )
+      } else if (regression === 'aso-custom') {
+        res.setHeader('Cache-Control', 's-maxage=60')
+      }
+      res.end(
+        '<html><head><title>Static</title></head><body><main>Hello static</main></body></html>'
+      )
+      return
+    }
+    if (req.url === '/ssr') {
+      res.setHeader('Content-Type', 'text/html')
+      res.setHeader(
+        'Cache-Control',
+        regression === 'ssr-cached'
+          ? 's-maxage=31536000'
+          : 'private, no-cache, no-store, max-age=0, must-revalidate'
+      )
+      if (regression === 'ssr-streamed') {
+        res.end(
+          '<html><head><title>SSR</title></head><body><main><h1>Orders</h1><!--$?--><template id="B:0"></template><p>Loading</p><!--/$--></main><div hidden id="S:0"><p>Order 42</p></div><script>$RC("B:0","S:0")</script></body></html>'
+        )
+      } else if (regression === 'ssr-streamed-wrong') {
+        res.end(
+          '<html><head><title>SSR</title></head><body><main><h1>Orders</h1><!--$?--><template id="B:0"></template><p>Loading</p><!--/$--></main><div hidden id="S:0"><p>Order 99</p></div><script>$RC("B:0","S:0")</script></body></html>'
+        )
+      } else if (regression === 'ssr-client-only') {
+        res.end(
+          '<html><head><title>SSR</title></head><body><main><h1>Orders</h1><p>Loading</p></main></body></html>'
+        )
+      } else {
+        res.end(
+          '<html><head><title>SSR</title></head><body><main><h1>Orders</h1><p>Order 42</p></main></body></html>'
+        )
+      }
+      return
+    }
+    if (req.url === '/robots.txt/') {
+      res.statusCode = 308
+      res.setHeader('Location', '/robots.txt')
+      res.end()
+      return
+    }
+    if (req.url === '/robots.txt') {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+      res.end('User-agent: *\nAllow: /\n')
       return
     }
     if (req.url === '/lost') {
@@ -644,21 +711,108 @@ describe('Pages Router production replay', () => {
       ['ttl', 'cacheControl'],
       ['human', 'cacheControl'],
       ['bot-head', 'previewMetadata'],
+      ['bot-noindex', 'previewMetadata'],
       ['bot-body', 'initialText'],
       ['once', 'cacheControl'],
-      ['bot', 'cacheControl'],
     ]) {
       regression = failure
       updatedReads = 0
       const { code, output } = await run('--verify', port)
       expect(code).toBe(1)
       const result = JSON.parse(output)
-      expect(result.previewCacheOnly).toBe(failure === 'bot')
+      expect(result.previewCacheOnly).toBe(false)
       expect(result.fullMigration).toBe(false)
       expect(result.changes).toContainEqual(
         expect.objectContaining({ fields: expect.arrayContaining([field]) })
       )
       if (failure === 'cold') expect(result.changes).toHaveLength(1)
+    }
+    for (const allowed of ['bot', 'bot-additive']) {
+      regression = allowed
+      updatedReads = 0
+      const { code, output } = await run('--verify', port)
+      expect(code).toBe(0)
+      const result = JSON.parse(output)
+      expect(result.scopeVerified).toBe(true)
+      expect(result.fullMigration).toBe(true)
+      expect(result.previewCacheOnly).toBe(true)
+      expect(result.frameworkChanges.previewCacheBypass).toEqual(['/feature'])
+      expect(result.frameworkChanges.additiveMetadata).toEqual(
+        allowed === 'bot-additive' ? ['/feature'] : []
+      )
+      expect(result.changes).toEqual([])
+    }
+  })
+
+  it('reports automatic static cache upgrades and streamed PPR SSR while rejecting regressions', async () => {
+    const inventory = JSON.parse(
+      await readFile(join(directory, 'routes.json'), 'utf8')
+    )
+    await save('routes.json', {
+      ...inventory,
+      pages: [
+        { route: '/aso', file: 'pages/aso.js' },
+        { route: '/ssr', file: 'pages/ssr.js' },
+        { route: '/robots.txt', file: 'pages/robots.txt.js' },
+      ],
+      i18n: null,
+    })
+    await save('server/pages-manifest.json', {
+      '/aso': 'pages/aso.html',
+      '/ssr': 'pages/ssr.js',
+      '/robots.txt': 'pages/robots.txt.js',
+    })
+    await save('requests.json', {
+      paths: {
+        '/aso': ['/aso'],
+        '/ssr': ['/ssr'],
+        '/robots.txt': ['/robots.txt'],
+      },
+      previewPaths: ['/aso'],
+      exceptions: { '/robots.txt': 'endpoint' },
+      browser: [],
+    })
+    expect((await run('--baseline', port)).code).toBe(0)
+    await build('new', true)
+    await save('app-path-routes-manifest.json', {
+      '/aso/page': '/aso',
+      '/ssr/page': '/ssr',
+      '/robots.txt/route': '/robots.txt',
+    })
+    await save('progress.json', {
+      '/aso': { outcome: 'migrated', buildId: 'new', evidence: 'static UI' },
+      '/ssr': { outcome: 'migrated', buildId: 'new', evidence: 'streamed SSR' },
+      '/robots.txt': {
+        outcome: 'endpoint',
+        buildId: 'new',
+        evidence: 'route handler',
+      },
+    })
+    regression = 'aso-app'
+    const ok = await run('--verify', port)
+    expect(ok.code).toBe(0)
+    expect(JSON.parse(ok.output)).toMatchObject({
+      scopeVerified: true,
+      fullMigration: true,
+      frameworkChanges: {
+        staticCacheHeaders: ['/aso'],
+        previewCacheBypass: ['/aso'],
+      },
+      changes: [],
+    })
+    for (const bad of ['aso-private', 'aso-custom']) {
+      regression = bad
+      expect((await run('--verify', port)).code).toBe(1)
+    }
+    regression = 'ssr-streamed'
+    expect((await run('--verify', port)).code).toBe(0)
+    for (const badSsr of [
+      'ssr-streamed-wrong',
+      'ssr-client-only',
+      'ssr-cached',
+    ]) {
+      regression = badSsr
+      expect((await run('--verify', port)).code).toBe(1)
     }
   })
 
@@ -938,6 +1092,7 @@ describe('Pages Router production replay', () => {
       { locale: 'not a locale' },
       { hydratedSelector: ' ' },
       { hydratedSelector: 1 },
+      { selector: null },
     ]) {
       await save('requests.json', {
         paths: { '/': ['/'] },
