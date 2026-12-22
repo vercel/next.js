@@ -69,7 +69,7 @@ export { ImageError } from './image-optimizer/image-error'
 
 type XCacheHeader = 'MISS' | 'HIT' | 'STALE'
 
-const CACHE_VERSION = 4
+const CACHE_VERSION = 5
 const BLUR_IMG_SIZE = 8 // should match `next-image-loader`
 const BLUR_QUALITY = 70 // should match `next-image-loader`
 
@@ -382,7 +382,9 @@ export class ImageOptimizerCache {
     quality: number
     mimeType: string
   }): string {
-    return getHash([CACHE_VERSION, href, width, quality, mimeType])
+    return getHash([
+      JSON.stringify([CACHE_VERSION, href, width, quality, mimeType]),
+    ])
   }
 
   constructor({

@@ -174,9 +174,6 @@ export function getDefineEnv({
     'process.env.__NEXT_PARALLEL_ROUTE_METADATA': Boolean(
       config.experimental.parallelRouteMetadata
     ),
-    'process.env.__NEXT_TURBOPACK_SHARED_RUNTIME': Boolean(
-      config.experimental.turbopackSharedRuntime
-    ),
     'process.env.__NEXT_TURBOPACK_CHUNK_UPDATE_LISTENERS_GLOBAL': `${
       config.turbopack?.chunkLoadingGlobal ?? 'TURBOPACK'
     }_CHUNK_UPDATE_LISTENERS`,
@@ -227,6 +224,9 @@ export function getDefineEnv({
     'process.env.__NEXT_EXPERIMENTAL_STATIC_SHELL_DEBUGGING':
       process.env.__NEXT_EXPERIMENTAL_STATIC_SHELL_DEBUGGING || false,
     'process.env.__NEXT_FETCH_CACHE_KEY_PREFIX': fetchCacheKeyPrefix ?? '',
+    // Turbopack sets this for client code in production builds without
+    // middleware (see `client_compile_time_info` in `crates/next-api`).
+    // Otherwise the matchers are loaded from `_clientMiddlewareManifest.js`.
     ...(isTurbopack
       ? {}
       : {

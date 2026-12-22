@@ -12,11 +12,11 @@ use next_core::{
         ClientContextType, get_client_module_options_context, get_client_resolve_options_context,
         get_client_runtime_entries,
     },
-    next_dynamic::NextDynamicTransition,
+    next_dynamic::{NextDynamicClientTransition, NextDynamicTransition},
     next_edge::route_regex::get_named_middleware_regex,
     next_manifests::{
         BuildManifest, ClientBuildManifest, EdgeFunctionDefinition, MiddlewaresManifestV2,
-        PagesManifest, ProxyMatcher, Regions,
+        PagesManifest, ProxyMatcher, Regions, manifest_to_string,
     },
     next_pages::{PagesEntryKind, create_page_ssr_entry_module},
     next_server::{
@@ -353,7 +353,7 @@ impl PagesProject {
                 (
                     rcstr!("next-dynamic-client"),
                     ResolvedVc::upcast(
-                        NextDynamicTransition::new_client(self.client_transition())
+                        NextDynamicClientTransition::new(self.client_transition())
                             .to_resolved()
                             .await?,
                     ),
@@ -997,6 +997,9 @@ impl PageEndpoint {
     async fn page_loader(
         self: Vc<Self>,
         client_chunks: Vc<OutputAssets>,
+        // Bootstrap params of the page's client chunk group, present when it has no evaluate chunk
+        // (shared runtime). The page loader then pushes them itself on client-side navigation.
+        chunk_group_bootstrap_params: Option<RcJsonRawValue>,
     ) -> Result<Vc<Box<dyn OutputAsset>>> {
         let this = self.await?;
         let project = this.pages_project.project();
@@ -1011,6 +1014,11 @@ impl PageEndpoint {
             .next_mode()
             .await?
             .is_development();
+        let chunk_loading_global = project
+            .next_config()
+            .turbopack_chunk_loading_global()
+            .owned()
+            .await?;
         let page_loader = PageLoaderAsset::new(
             node_root,
             this.pathname.clone(),
@@ -1018,6 +1026,8 @@ impl PageEndpoint {
             client_chunks,
             project.client_chunking_context(),
             use_fixed_path,
+            chunk_group_bootstrap_params,
+            chunk_loading_global,
         );
         Ok(Vc::upcast(page_loader))
     }
@@ -1380,8 +1390,11 @@ impl PageEndpoint {
                 "server/pages{manifest_path_prefix}/pages-manifest.json",
             ))?,
             AssetContent::file(
-                FileContent::Content(File::from(serde_json::to_string_pretty(&pages_manifest)?))
-                    .cell(),
+                FileContent::Content(File::from(manifest_to_string(
+                    &pages_manifest,
+                    *self.pages_project.project().next_mode().await?,
+                )?))
+                .cell(),
             ),
         ));
         Ok(asset)
@@ -1410,6 +1423,7 @@ impl PageEndpoint {
                 "server/pages{loadable_path_prefix}/react-loadable-manifest",
             ))?,
             runtime,
+            *self.pages_project.project().next_mode().await?,
         ))
     }
 
@@ -1444,14 +1458,13 @@ impl PageEndpoint {
                 (OrderedAutoMap::default(), OrderedAutoMap::default())
             };
 
-        let chunk_loading_global = (*self
+        let chunk_loading_global = self
             .pages_project
             .project()
             .next_config()
             .turbopack_chunk_loading_global()
-            .await?)
-            .clone()
-            .unwrap_or_else(|| rcstr!("TURBOPACK"));
+            .owned()
+            .await?;
 
         let manifest_path_prefix = get_asset_prefix_from_pathname(&self.pathname);
         let build_manifest = BuildManifest {
@@ -1467,6 +1480,7 @@ impl PageEndpoint {
             root_main_files_per_page: Default::default(),
             pages_chunk_group_bootstrap_params,
             chunk_loading_global,
+            mode: *self.pages_project.project().next_mode().await?,
         };
         Ok(Vc::upcast(build_manifest.cell()))
     }
@@ -1499,6 +1513,7 @@ impl PageEndpoint {
             ))?,
             client_relative_path,
             pages,
+            mode: *self.pages_project.project().next_mode().await?,
         };
 
         Ok(Vc::upcast(client_build_manifest.cell()))
@@ -1539,10 +1554,13 @@ impl PageEndpoint {
                 );
 
                 let build_manifest = self
-                    .build_manifest(client_chunks, chunk_group_bootstrap_params)
+                    .build_manifest(client_chunks, chunk_group_bootstrap_params.clone())
                     .to_resolved()
                     .await?;
-                let page_loader = self.page_loader(client_chunks).to_resolved().await?;
+                let page_loader = self
+                    .page_loader(client_chunks, chunk_group_bootstrap_params)
+                    .to_resolved()
+                    .await?;
                 let client_build_manifest = self
                     .client_build_manifest(*page_loader)
                     .to_resolved()
@@ -1575,6 +1593,7 @@ impl PageEndpoint {
                     pathname: this.pathname.clone(),
                     client_assets,
                     app_dir: false,
+                    mode: *this.pages_project.project().next_mode().await?,
                 }
                 .resolved_cell(),
             );
@@ -1760,8 +1779,9 @@ impl PageEndpoint {
                             "server/pages{manifest_path_prefix}/middleware-manifest.json",
                         ))?,
                         AssetContent::file(
-                            FileContent::Content(File::from(serde_json::to_string_pretty(
+                            FileContent::Content(File::from(manifest_to_string(
                                 &middleware_manifest_v2,
+                                *this.pages_project.project().next_mode().await?,
                             )?))
                             .cell(),
                         ),

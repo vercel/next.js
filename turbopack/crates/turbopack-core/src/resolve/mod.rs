@@ -36,7 +36,7 @@ use crate::{
     raw_module::RawModule,
     reference_type::ReferenceType,
     resolve::{
-        error::{handle_resolve_error, resolve_error_severity},
+        error::{handle_resolve_result, resolve_error_severity},
         node::{node_cjs_resolve_options, node_esm_resolve_options},
         options::{
             ConditionValue, ImportMapResult, ResolveInPackage, ResolveIntoPackage, ResolveModules,
@@ -1764,17 +1764,12 @@ pub async fn resolve_raw(
     Ok(merge_results(results))
 }
 
-#[turbo_tasks::function]
+/// Resolves `request` from `lookup_path`, running the before- and after-resolve plugins.
+///
+/// Not a task of its own: the result is mostly forwarded from `resolve_internal`, which is cached
+/// without the `reference_type`, so caching here would add a task per reference type for little
+/// work.
 pub async fn resolve(
-    lookup_path: FileSystemPath,
-    reference_type: ReferenceType,
-    request: Vc<Request>,
-    options: Vc<ResolveOptions>,
-) -> Result<Vc<ResolveResult>> {
-    resolve_inline(lookup_path, reference_type, request, options).await
-}
-
-pub async fn resolve_inline(
     lookup_path: FileSystemPath,
     reference_type: ReferenceType,
     request: Vc<Request>,
@@ -1851,33 +1846,39 @@ pub async fn url_resolve(
         reference_type.clone(),
         rel_request,
         resolve_options,
-    );
+    )
+    .await?;
+    // A failure of the fallback resolve is reported by `handle_resolve_result` below, so it isn't
+    // propagated with `?`.
     let result =
         if rel_result.await?.is_unresolvable() && rel_request.to_resolved().await? != request {
-            let result = resolve(
+            match resolve(
                 origin_path_parent,
                 reference_type.clone(),
                 *request,
                 resolve_options,
-            );
-            if resolve_options.await?.collect_affecting_sources {
-                result.with_affecting_sources(
-                    rel_result
-                        .await?
-                        .get_affecting_sources()
-                        .map(|src| *src)
-                        .collect(),
-                )
-            } else {
-                result
+            )
+            .await
+            {
+                Ok(result) if resolve_options.await?.collect_affecting_sources => Ok(result
+                    .with_affecting_sources(
+                        rel_result
+                            .await?
+                            .get_affecting_sources()
+                            .map(|src| *src)
+                            .collect(),
+                    )),
+                result => result,
             }
         } else {
-            rel_result
+            Ok(rel_result)
         };
-    let result = origin_ref
-        .asset_context()
-        .process_resolve_result(result, reference_type.clone());
-    handle_resolve_error(
+    let result = result.map(|result| {
+        origin_ref
+            .asset_context()
+            .process_resolve_result(result, reference_type.clone())
+    });
+    handle_resolve_result(
         result,
         reference_type,
         origin_path,
@@ -4431,6 +4432,7 @@ mod tests {
                 Request::parse(pattern),
                 node_cjs_resolve_options(),
             )
+            .await?
             .await?;
             let mut entries = Vec::new();
             for (key, item) in &result.primary {
@@ -4518,6 +4520,7 @@ mod tests {
                     Request::parse_string(req),
                     node_cjs_resolve_options(),
                 )
+                .await?
                 .await?;
                 let Some(source) = result.first_source() else {
                     out.push((String::new(), String::new(), String::new()));
@@ -4632,6 +4635,7 @@ mod tests {
                 Request::parse(pattern),
                 node_cjs_resolve_options(),
             )
+            .await?
             .await?;
             let mut out = Vec::new();
             for (key, item) in &result.primary {
@@ -4738,6 +4742,7 @@ mod tests {
                     Request::parse_string(req),
                     node_cjs_resolve_options(),
                 )
+                .await?
                 .await?;
                 out.push(match result.first_source() {
                     Some(source) => {

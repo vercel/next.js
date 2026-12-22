@@ -1079,7 +1079,8 @@ impl AssetContext for ModuleAssetContext {
             reference_type.clone(),
             request,
             resolve_options,
-        );
+        )
+        .await?;
 
         let mut result = self.process_resolve_result(*result.to_resolved().await?, reference_type);
         let this = self.await?;
