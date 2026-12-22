@@ -1024,6 +1024,9 @@ impl PageEndpoint {
     async fn page_loader(
         self: Vc<Self>,
         client_chunks: Vc<OutputAssets>,
+        // Bootstrap params of the page's client chunk group, present when it has no evaluate chunk
+        // (shared runtime). The page loader then pushes them itself on client-side navigation.
+        chunk_group_bootstrap_params: Option<RcJsonRawValue>,
     ) -> Result<Vc<Box<dyn OutputAsset>>> {
         let this = self.await?;
         let project = this.pages_project.project();
@@ -1038,6 +1041,11 @@ impl PageEndpoint {
             .next_mode()
             .await?
             .is_development();
+        let chunk_loading_global = project
+            .next_config()
+            .turbopack_chunk_loading_global()
+            .owned()
+            .await?;
         let page_loader = PageLoaderAsset::new(
             node_root,
             this.pathname.clone(),
@@ -1045,6 +1053,8 @@ impl PageEndpoint {
             client_chunks,
             project.client_chunking_context(),
             use_fixed_path,
+            chunk_group_bootstrap_params,
+            chunk_loading_global,
         );
         Ok(Vc::upcast(page_loader))
     }
@@ -1475,14 +1485,13 @@ impl PageEndpoint {
                 (OrderedAutoMap::default(), OrderedAutoMap::default())
             };
 
-        let chunk_loading_global = (*self
+        let chunk_loading_global = self
             .pages_project
             .project()
             .next_config()
             .turbopack_chunk_loading_global()
-            .await?)
-            .clone()
-            .unwrap_or_else(|| rcstr!("TURBOPACK"));
+            .owned()
+            .await?;
 
         let manifest_path_prefix = get_asset_prefix_from_pathname(&self.pathname);
         let build_manifest = BuildManifest {
@@ -1572,10 +1581,13 @@ impl PageEndpoint {
                 );
 
                 let build_manifest = self
-                    .build_manifest(client_chunks, chunk_group_bootstrap_params)
+                    .build_manifest(client_chunks, chunk_group_bootstrap_params.clone())
                     .to_resolved()
                     .await?;
-                let page_loader = self.page_loader(client_chunks).to_resolved().await?;
+                let page_loader = self
+                    .page_loader(client_chunks, chunk_group_bootstrap_params)
+                    .to_resolved()
+                    .await?;
                 let client_build_manifest = self
                     .client_build_manifest(*page_loader)
                     .to_resolved()

@@ -122,7 +122,7 @@ export type StartBuilding = (
   id: string,
   requestUrl: string | undefined,
   forceRebuild: boolean
-) => () => void
+) => (succeeded: boolean) => void
 
 export type ReadyIds = Set<string>
 
@@ -750,6 +750,20 @@ export async function handleEntrypoints({
     })
   }
 
+  function withBuildTracking<T>(id: string, build: () => Promise<T>) {
+    return async () => {
+      const finishBuilding = dev.hooks.startBuilding(id, undefined, true)
+      let succeeded = false
+      try {
+        const result = await build()
+        succeeded = true
+        return result
+      } finally {
+        finishBuilding(succeeded)
+      }
+    }
+  }
+
   const { middleware, instrumentation } = value
 
   // We check for explicit true/false, since it's initialized to
@@ -777,24 +791,17 @@ export async function handleEntrypoints({
       name: string,
       prop: 'nodeJs' | 'edge'
     ) => {
-      const prettyName = {
-        nodeJs: 'Node.js',
-        edge: 'Edge',
-      }
-      const finishBuilding = dev.hooks.startBuilding(
-        `instrumentation ${prettyName[prop]}`,
-        undefined,
-        true
-      )
       const key = getEntryKey('root', 'server', name)
-
       const writtenEndpoint = await instrumentation[prop].writeToDisk()
       dev.hooks.handleWrittenEndpoint(key, writtenEndpoint, false)
       processIssues(currentEntryIssues, key, writtenEndpoint, false, logErrors)
-      finishBuilding()
     }
-    await processInstrumentation('instrumentation.nodeJs', 'nodeJs')
-    await processInstrumentation('instrumentation.edge', 'edge')
+    await withBuildTracking('instrumentation Node.js', () =>
+      processInstrumentation('instrumentation.nodeJs', 'nodeJs')
+    )()
+    await withBuildTracking('instrumentation Edge', () =>
+      processInstrumentation('instrumentation.edge', 'edge')
+    )()
     await manifestLoader.loadMiddlewareManifest(
       'instrumentation',
       'instrumentation'
@@ -829,12 +836,7 @@ export async function handleEntrypoints({
       ? PROXY_FILENAME
       : MIDDLEWARE_FILENAME
 
-    async function processMiddleware() {
-      const finishBuilding = dev.hooks.startBuilding(
-        triggerName,
-        undefined,
-        true
-      )
+    const processMiddleware = withBuildTracking(triggerName, async () => {
       const writtenEndpoint = await endpoint.writeToDisk()
       dev.hooks.handleWrittenEndpoint(key, writtenEndpoint, false)
       processIssues(currentEntryIssues, key, writtenEndpoint, false, logErrors)
@@ -874,8 +876,7 @@ export async function handleEntrypoints({
           }
         }
       }
-      finishBuilding()
-    }
+    })
     await processMiddleware()
 
     if (dev) {
@@ -883,12 +884,7 @@ export async function handleEntrypoints({
         key,
         /** includeIssues=*/ false,
         endpoint,
-        async () => {
-          const finishBuilding = dev.hooks.startBuilding(
-            triggerName,
-            undefined,
-            true
-          )
+        withBuildTracking(triggerName, async () => {
           await processMiddleware()
           await dev.hooks.propagateServerField(
             'actualMiddlewareFile',
@@ -903,12 +899,10 @@ export async function handleEntrypoints({
             productionRewrites: undefined,
             entrypoints: currentEntrypoints,
           })
-
-          finishBuilding?.()
           return {
             type: HMR_MESSAGE_SENT_TO_BROWSER.MIDDLEWARE_CHANGES,
           }
-        },
+        }),
         () => {
           return {
             type: HMR_MESSAGE_SENT_TO_BROWSER.MIDDLEWARE_CHANGES,

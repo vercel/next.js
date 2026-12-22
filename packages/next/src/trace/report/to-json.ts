@@ -12,6 +12,7 @@ const BUFFER_SIZE = 16 * 1024
 // for this and never used by event data.
 const TERMINATOR = Buffer.from(']\n', 'utf8')
 const MAX_UTF8_CHAR_BYTES = 4
+const DEV_FLUSH_DELAY_MS = 1000
 
 /**
  * An append-only newline-delimited JSON file.
@@ -28,6 +29,8 @@ class RotatingWriteStream {
   // Bytes of event data in `buffer`, excluding the terminator written at
   // flush time. 0 means nothing is pending.
   private buffered: number = 0
+  private timedFlushEnabled = false
+  private flushTimer: NodeJS.Timeout | undefined
 
   constructor(
     readonly file: string,
@@ -79,10 +82,34 @@ class RotatingWriteStream {
       return false
     }
     this.buffered += written
+    this.scheduleFlush()
     return true
   }
 
+  setTimedFlushEnabled(enabled: boolean): void {
+    if (this.timedFlushEnabled === enabled) return
+    this.timedFlushEnabled = enabled
+    if (enabled) this.scheduleFlush()
+    else this.clearFlushTimer()
+  }
+
+  private scheduleFlush(): void {
+    if (!this.timedFlushEnabled || !this.buffered || this.flushTimer) return
+
+    // Start the deadline with the first buffered event, not the most recent.
+    this.flushTimer = setTimeout(() => this.flush(), DEV_FLUSH_DELAY_MS)
+    this.flushTimer.unref()
+  }
+
+  private clearFlushTimer(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = undefined
+    }
+  }
+
   flush(): void {
+    this.clearFlushTimer()
     if (this.buffered === 0) {
       return
     }
@@ -123,8 +150,9 @@ export function createJsonReporter(options: {
   filename: string
   sizeLimit: number | ((phase: string) => number)
   filter?: (event: TraceEvent) => boolean
-}): Reporter {
+}): Reporter & { setDevFlushEnabled(enabled: boolean): void } {
   let writeStream: RotatingWriteStream | undefined
+  let devFlushEnabled = false
 
   function report(event: TraceEvent) {
     if (options.filter && !options.filter(event)) {
@@ -154,11 +182,20 @@ export function createJsonReporter(options: {
           : options.sizeLimit
       writeStream = new RotatingWriteStream(file, limit)
     }
+    writeStream.setTimedFlushEnabled(
+      devFlushEnabled && phase === PHASE_DEVELOPMENT_SERVER
+    )
 
     writeStream.write(JSON.stringify({ ...event, traceId }))
   }
 
   return {
+    setDevFlushEnabled(enabled) {
+      devFlushEnabled = enabled
+      writeStream?.setTimedFlushEnabled(
+        enabled && traceGlobals.get('phase') === PHASE_DEVELOPMENT_SERVER
+      )
+    },
     flushAll: () => writeStream?.flush(),
     close: () => {
       writeStream?.close()
@@ -168,9 +205,12 @@ export function createJsonReporter(options: {
   }
 }
 
-export default createJsonReporter({
+const reportToJson = createJsonReporter({
   filename: 'trace',
   sizeLimit: (phase) =>
     // Development is limited to 50MB, production is unlimited
     phase === PHASE_DEVELOPMENT_SERVER ? 52428800 : Infinity,
 })
+
+export const setDevTraceFlushEnabled = reportToJson.setDevFlushEnabled
+export default reportToJson

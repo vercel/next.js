@@ -19,6 +19,7 @@ import { cyan } from '../../../lib/picocolors'
 import { getExportPathMapRoutes } from './filesystem'
 import * as Log from '../../../build/output/log'
 import { setGlobal } from '../../../trace/shared'
+import { setDevTraceFlushEnabled } from '../../../trace/report/to-json'
 import type { Telemetry } from '../../../telemetry/storage'
 import type { IncomingMessage, ServerResponse } from 'http'
 import { createValidFileMatcher } from '../find-page-file'
@@ -230,6 +231,7 @@ async function startWatcher(
 
   const distDir = path.join(opts.dir, opts.nextConfig.distDir)
 
+  setDevTraceFlushEnabled(false)
   setGlobal('distDir', distDir)
   setGlobal('phase', PHASE_DEVELOPMENT_SERVER)
 
@@ -355,6 +357,9 @@ async function startWatcher(
       })()
 
   await hotReloader.start()
+  // The bundler has cleaned the output directory. Timed writes can now open
+  // the trace file without leaving its descriptor pointed at an unlinked file.
+  setDevTraceFlushEnabled(true)
 
   const routesManifestPath = path.join(distDir, ROUTES_MANIFEST)
   const routesManifest: DevRoutesManifest = {

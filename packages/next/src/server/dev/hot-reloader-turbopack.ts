@@ -64,7 +64,8 @@ import {
   clearModuleContext,
 } from '../lib/render-server'
 import { denormalizePagePath } from '../../shared/lib/page-path/denormalize-page-path'
-import { trace } from '../../trace'
+import { trace, type Span } from '../../trace'
+import { formatCompileTrigger } from '../../shared/lib/format-compile-trigger'
 import {
   AssetMapper,
   type ChangeSubscriptions,
@@ -568,7 +569,19 @@ export async function createHotReloaderTurbopack(
     require('../lib/install-code-frame') as typeof import('../lib/install-code-frame')
   installCodeFrameSupport()
 
+  let compileSpan: Span | undefined
+  function stopCompileSpan() {
+    const span = compileSpan
+    compileSpan = undefined
+    span?.stop()
+  }
+
+  const building = new Set<object>()
+  let isShuttingDown = false
   opts.onDevServerCleanup?.(async () => {
+    isShuttingDown = true
+    building.clear()
+    stopCompileSpan()
     setBundlerFindSourceMapImplementation(() => undefined)
     setBundlerFindSourceMapURLImplementation(() => null)
     if (process.env.__NEXT_DEV_WAIT_FOR_TURBOPACK_SHUTDOWN === '1') {
@@ -910,13 +923,19 @@ export async function createHotReloaderTurbopack(
     return true
   }
 
-  const buildingIds = new Set()
-
   const startBuilding: StartBuilding = (id, requestUrl, forceRebuild) => {
-    if (!forceRebuild && readyIds.has(id)) {
+    if (isShuttingDown || (!forceRebuild && readyIds.has(id))) {
       return () => {}
     }
-    if (buildingIds.size === 0) {
+    const isFirst = building.size === 0
+    const build = {}
+    building.add(build)
+    if (isFirst) {
+      if (id && id !== 'initial') {
+        compileSpan = trace('compile-path', undefined, {
+          trigger: formatCompileTrigger(id),
+        })
+      }
       consoleStore.setState(
         {
           loading: true,
@@ -926,14 +945,11 @@ export async function createHotReloaderTurbopack(
         true
       )
     }
-    buildingIds.add(id)
-    return function finishBuilding() {
-      if (buildingIds.size === 0) {
-        return
-      }
-      readyIds.add(id)
-      buildingIds.delete(id)
-      if (buildingIds.size === 0) {
+    return function finishBuilding(succeeded) {
+      if (!building.delete(build)) return
+      if (succeeded) readyIds.add(id)
+      if (building.size === 0) {
+        stopCompileSpan()
         hmrEventHappened = false
         consoleStore.setState(
           {
@@ -2577,7 +2593,8 @@ export async function createHotReloaderTurbopack(
             const pathname = routeDef?.pathname ?? inputPage
 
             if (page === '/_error') {
-              let finishBuilding = startBuilding(pathname, requestUrl, false)
+              const finishBuilding = startBuilding(pathname, requestUrl, false)
+              let succeeded = false
               try {
                 await handlePagesErrorRoute({
                   currentEntryIssues,
@@ -2596,10 +2613,11 @@ export async function createHotReloaderTurbopack(
                     },
                   },
                 })
+                succeeded = true
               } catch (error) {
                 if (isSettled(generation, canRetry)) throw error
               } finally {
-                finishBuilding()
+                finishBuilding(succeeded)
                 nonDeferredBuildingEntries.delete(canonicalPage)
               }
               if (!isSettled(generation, canRetry)) continue
@@ -2644,6 +2662,7 @@ export async function createHotReloaderTurbopack(
             // coarser reading of `route.type`.
             let shouldPullServerHmr = false
             let serverHmrEntryPaths: string[] = []
+            let succeeded = false
             try {
               await handleRouteType({
                 dev,
@@ -2690,10 +2709,11 @@ export async function createHotReloaderTurbopack(
               if (shouldPullServerHmr && serverHmrEntryPaths.length > 0) {
                 await serverHmr?.apply(serverHmrEntryPaths)
               }
+              succeeded = true
             } catch (error) {
               if (isSettled(generation, canRetry)) throw error
             } finally {
-              finishBuilding()
+              finishBuilding(succeeded)
               // Remove non-deferred entry from building set
               if (hasDeferredEntriesConfig) {
                 nonDeferredBuildingEntries.delete(canonicalPage)
