@@ -222,7 +222,8 @@ impl AfterResolvePlugin for ExternalCjsModulesResolvePlugin {
                 reference_type.clone(),
                 request,
                 node_resolve_options,
-            );
+            )
+            .await?;
             let Some(result_from_original_location) =
                 node_resolved_from_original_location.await?.first_source()
             else {
@@ -280,7 +281,8 @@ impl AfterResolvePlugin for ExternalCjsModulesResolvePlugin {
                     reference_type.clone(),
                     request,
                     node_resolve_options,
-                );
+                )
+                .await?;
                 let resolves_equal = if let Some(result) = node_resolved.await?.first_source() {
                     let ident = result.ident().await?;
                     let cjs_path = &ident.path;

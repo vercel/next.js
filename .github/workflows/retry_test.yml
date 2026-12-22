@@ -2,79 +2,71 @@ name: retry-tests
 
 on:
   workflow_run:
-    # Make sure that required_job_conclusion knows what the name of the required
-    # job is in each workflow.
+    # Keep the required job names in check-failure in sync with these workflows.
     workflows: ['build-and-test', 'build-and-deploy']
     branches: [canary]
     types:
       - completed
 
-env:
-  SLACK_WEBHOOK_URL: ${{ secrets.BROKEN_CANARY_SLACK_WEBHOOK_URL }}
-
-permissions:
-  actions: write
+permissions: {}
 
 jobs:
   retry-on-failure:
     name: retry failed jobs
-    # Retry the build-and-test workflow up to 2 times
+    permissions:
+      actions: write
     if: >-
-      ${{ 
+      ${{
         github.event.workflow_run.conclusion == 'failure' &&
+        (github.event.workflow_run.name != 'build-and-test' || github.event.workflow_run.event == 'push') &&
         github.repository == 'vercel/next.js' &&
         github.event.workflow_run.run_attempt < 3
       }}
     runs-on: ubuntu-latest
     steps:
-      - name: Check conclusion of required job
-        id: required_job_conclusion
+      - &check-failure
+        name: Check required job and webpack failures
+        id: check
         uses: actions/github-script@d746ffe35508b1917358783b479e04febd2b8f71 # v9.0.0
         continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           script: |
-            // See build-and-test.yml and build-and-deploy.yml for the required job names
+            const run = context.payload.workflow_run
             const requiredJobName = {
               'build-and-test': 'thank you, next',
               'build-and-deploy': 'thank you, build',
-            }[context.payload.workflow_run.name]
-
-            async function rerunIfRequiredNotSuccessful() {
-              const result = await github.paginate.iterator(
-                'GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs',
-                {
-                  attempt_number: context.payload.workflow_run.run_attempt,
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  run_id: context.payload.workflow_run.id,
-                }
-              )
-
-              for await (const { data: jobs } of result) {
-                for (const job of jobs) {
-                  if (job.name === requiredJobName) {
-                    console.log(
-                      "Using conclusion '%s' from %s",
-                      job.conclusion,
-                      job.html_url
-                    )
-                    return job.conclusion
-                  }
-                }
+            }[run.name]
+            const jobs = await github.paginate(
+              'GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs',
+              {
+                ...context.repo,
+                run_id: run.id,
+                attempt_number: run.run_attempt,
               }
-
+            )
+            const required = jobs.find(job => job.name === requiredJobName)
+            if (required) {
+              console.log("Using conclusion '%s' from %s", required.conclusion, required.html_url)
+            } else {
               console.log("Couldn't find job with name '%s'", requiredJobName)
-              return null
             }
 
-            return await rerunIfRequiredNotSuccessful()
+            // The Switchyard job isn't required. Check the whole attempt for
+            // the marker from build_reusable.yml even when the gate passed.
+            const webpackFailed = run.name === 'build-and-test' && jobs.some(job =>
+              job.conclusion === 'failure' && job.steps?.some(step =>
+                step.name === 'Annotate webpack test failure' && step.conclusion === 'success'
+              )
+            )
+            // If the API lookup fails, keep retrying/reporting as before.
+            core.setOutput('skip', required?.conclusion === 'success' && !webpackFailed)
+            if (webpackFailed) core.setOutput('title_prefix', 'Webpack tests failed: ')
       - name: send retry request to GitHub API
-        if: ${{ steps.required_job_conclusion.outputs.result != '"success"' }}
+        if: ${{ steps.check.outputs.skip != 'true' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           gh api \
             --method POST \
             -H "Accept: application/vnd.github+json" \
@@ -83,61 +75,22 @@ jobs:
 
   report-failure:
     name: report failure to slack
-    # Report the failure to Slack if the build-and-test workflow has failed 3 times
-    # build-and-deploy is not retried so we always report it
+    permissions:
+      actions: read
+    # Use the same decision after both retries. Send one canary alert even
+    # when several webpack shards or other required jobs also failed.
     if: >-
-      ${{ 
+      ${{
         github.event.workflow_run.conclusion == 'failure' &&
+        (github.event.workflow_run.name != 'build-and-test' || github.event.workflow_run.event == 'push') &&
         github.event.workflow_run.run_attempt >= 3 &&
         !github.event.workflow_run.head_repository.fork
       }}
     runs-on: ubuntu-latest
     steps:
-      - name: Check conclusion of required job
-        id: required_job_conclusion
-        uses: actions/github-script@d746ffe35508b1917358783b479e04febd2b8f71 # v9.0.0
-        continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          script: |
-            // See build-and-test.yml and build-and-deploy.yml for the required job names
-            const requiredJobName = {
-              'build-and-test': 'thank you, next',
-              'build-and-deploy': 'thank you, build',
-            }[context.payload.workflow_run.name]
-
-            async function rerunIfRequiredNotSuccessful() {
-              const result = await github.paginate.iterator(
-                'GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs',
-                {
-                  attempt_number: context.payload.workflow_run.run_attempt,
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  run_id: context.payload.workflow_run.id,
-                }
-              )
-
-              for await (const { data: jobs } of result) {
-                for (const job of jobs) {
-                  if (job.name === requiredJobName) {
-                    console.log(
-                      "Using conclusion '%s' from %s",
-                      job.conclusion,
-                      job.html_url
-                    )
-                    return job.conclusion
-                  }
-                }
-              }
-
-              console.log("Couldn't find job with name '%s'", requiredJobName)
-              return null
-            }
-
-            return await rerunIfRequiredNotSuccessful()
+      - *check-failure
       - name: send webhook
-        if: ${{ steps.required_job_conclusion.outputs.result != '"success"' }}
+        if: ${{ steps.check.outputs.skip != 'true' }}
         uses: slackapi/slack-github-action@6c661ce58804a1a20f6dc5fbee7f0381b469e001 # v1.25.0
         with:
           # These urls are intentionally missing the protocol,
@@ -145,9 +98,9 @@ jobs:
           # (through slightly hacky means).
           payload: |
             {
-              "commit_title": ${{ toJSON(github.event.workflow_run.display_title) }},
+              "commit_title": ${{ toJSON(format('{0}{1}', steps.check.outputs.title_prefix, github.event.workflow_run.display_title)) }},
               "commit_url": "github.com/${{ github.repository }}/commit/${{ github.event.workflow_run.head_sha }}",
               "workflow_run_url": "github.com/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}/attempts/${{ github.event.workflow_run.run_attempt }}"
             }
         env:
-          SLACK_WEBHOOK_URL: ${{ env.SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_URL: ${{ secrets.BROKEN_CANARY_SLACK_WEBHOOK_URL }}

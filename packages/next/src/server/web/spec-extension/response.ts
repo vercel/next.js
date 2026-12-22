@@ -1,7 +1,7 @@
 import { stringifyCookie } from '../../web/spec-extension/cookies'
 import type { I18NConfig } from '../../config-shared'
 import { NextURL } from '../next-url'
-import { toNodeOutgoingHttpHeaders, validateURL } from '../utils'
+import { NEXT_RESPONSE_BUFFERED_BODY, validateURL } from '../utils'
 import { ReflectAdapter } from './adapters/reflect'
 
 import { ResponseCookies } from './cookies'
@@ -28,6 +28,19 @@ function handleMiddlewareField(
   }
 }
 
+// If Set-Cookie was added directly after construction, it wasn't part of the
+// original cookie jar. Start empty but still write mutations to the live headers.
+function emptyResponseCookies(headers: Headers): ResponseCookies {
+  if (!headers.has('set-cookie')) return new ResponseCookies(headers)
+
+  const view: Pick<Headers, 'getSetCookie' | 'append' | 'delete'> = {
+    getSetCookie: () => [],
+    append: (name, value) => headers.append(name, value),
+    delete: (name) => headers.delete(name),
+  }
+  return new ResponseCookies(view as Headers)
+}
+
 /**
  * This class extends the [Web `Response` API](https://developer.mozilla.org/docs/Web/API/Response) with additional convenience methods.
  *
@@ -35,51 +48,36 @@ function handleMiddlewareField(
  */
 export class NextResponse<Body = unknown> extends Response {
   [INTERNALS]: {
-    cookies: ResponseCookies
+    cookies: ResponseCookies | undefined
+    initialCookies: ResponseCookies | undefined
+    init: ResponseInit
     url?: NextURL
     body?: Body
-  }
+  };
+  /** @internal */
+  [NEXT_RESPONSE_BUFFERED_BODY]?: Response['body']
 
   constructor(body?: BodyInit | null, init: ResponseInit = {}) {
     super(body, init)
 
+    if (typeof body === 'string') {
+      // Remember the stream, not a second copy of its contents. A clone or
+      // an overridden body getter can expose a different stream at send time.
+      this[NEXT_RESPONSE_BUFFERED_BODY] = super.body
+    }
+
     const headers = this.headers
-    const cookies = new ResponseCookies(headers)
-
-    const cookiesProxy = new Proxy(cookies, {
-      get(target, prop, receiver) {
-        switch (prop) {
-          case 'delete':
-          case 'set': {
-            return (...args: [string, string]) => {
-              const result = Reflect.apply(target[prop], target, args)
-              const newHeaders = new Headers(headers)
-
-              if (result instanceof ResponseCookies) {
-                headers.set(
-                  'x-middleware-set-cookie',
-                  result
-                    .getAll()
-                    .map((cookie) => stringifyCookie(cookie))
-                    .join(',')
-                )
-              }
-
-              handleMiddlewareField(init, newHeaders)
-              return result
-            }
-          }
-          default:
-            return ReflectAdapter.get(target, prop, receiver)
-        }
-      },
-    })
-
+    const host = init.url ? headers.get('host') : null
     this[INTERNALS] = {
-      cookies: cookiesProxy,
+      cookies: undefined,
+      // Preserve construction-time parsing (including validation) when present.
+      initialCookies: headers.has('set-cookie')
+        ? new ResponseCookies(headers)
+        : undefined,
+      init,
       url: init.url
         ? new NextURL(init.url, {
-            headers: toNodeOutgoingHttpHeaders(headers),
+            headers: host ? { host } : undefined,
             nextConfig: init.nextConfig,
           })
         : undefined,
@@ -103,15 +101,66 @@ export class NextResponse<Body = unknown> extends Response {
   }
 
   public get cookies() {
-    return this[INTERNALS].cookies
+    const internals = this[INTERNALS]
+    let cookiesProxy = internals.cookies
+    if (cookiesProxy === undefined) {
+      const headers = this.headers
+      const init = internals.init
+      const cookies = internals.initialCookies ?? emptyResponseCookies(headers)
+
+      cookiesProxy = internals.cookies = new Proxy(cookies, {
+        get(target, prop, receiver) {
+          switch (prop) {
+            case 'delete':
+            case 'set': {
+              return (...args: [string, string]) => {
+                const result = Reflect.apply(target[prop], target, args)
+                const newHeaders = new Headers(headers)
+
+                if (result instanceof ResponseCookies) {
+                  headers.set(
+                    'x-middleware-set-cookie',
+                    result
+                      .getAll()
+                      .map((cookie) => stringifyCookie(cookie))
+                      .join(',')
+                  )
+                }
+
+                handleMiddlewareField(init, newHeaders)
+                return result
+              }
+            }
+            default:
+              return ReflectAdapter.get(target, prop, receiver)
+          }
+        },
+      })
+    }
+    return cookiesProxy
   }
 
   static json<JsonBody>(
     body: JsonBody,
     init?: ResponseInit
   ): NextResponse<JsonBody> {
-    const response: Response = Response.json(body, init)
-    return new NextResponse(response.body, response)
+    if (init !== undefined) {
+      // Fetch converts the dictionary exactly once, before calling toJSON.
+      // Spreading init would also evaluate unrelated getters.
+      const response = Response.json(body, init)
+      const stream = response.body
+      const result = new NextResponse<JsonBody>(stream, response)
+      result[NEXT_RESPONSE_BUFFERED_BODY] = stream
+      return result
+    }
+
+    const serialized = JSON.stringify(body)
+    if (serialized === undefined) {
+      throw new TypeError('Value is not JSON serializable')
+    }
+    return new NextResponse<JsonBody>(serialized, {
+      headers: { 'content-type': 'application/json' },
+    })
   }
 
   static redirect(url: string | NextURL | URL, init?: number | ResponseInit) {

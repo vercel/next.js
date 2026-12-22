@@ -23,16 +23,27 @@ use crate::{
 /// This wraps [`std::thread::available_parallelism`] with a couple extras:
 ///
 /// - If the `TURBO_TASKS_AVAILABLE_PARALLELISM` env var is set, overrides the value. Panics if this
-///   env var fails to parse.
+///   env var fails to parse. Since this is a debugging option that can significantly reduce
+///   performance, a warning is printed to stderr when it is set.
 /// - The resolved value is cached in a [`OnceLock`]
 pub fn available_parallelism() -> Result<NonZeroUsize, Arc<io::Error>> {
     static CACHED: OnceLock<Result<NonZeroUsize, Arc<io::Error>>> = OnceLock::new();
     CACHED
         .get_or_init(|| {
             if let Ok(raw) = env::var("TURBO_TASKS_AVAILABLE_PARALLELISM") {
-                Ok(raw.parse::<NonZeroUsize>().unwrap_or_else(|err| {
+                let value = raw.parse::<NonZeroUsize>().unwrap_or_else(|err| {
                     panic!("Invalid TURBO_TASKS_AVAILABLE_PARALLELISM={raw:?}: {err}")
-                }))
+                });
+                let detected = match thread::available_parallelism() {
+                    Ok(detected) => detected.to_string(),
+                    Err(_) => "unknown".to_string(),
+                };
+                eprintln!(
+                    "WARNING: TURBO_TASKS_AVAILABLE_PARALLELISM={value} is set, overriding the \
+                     detected available parallelism ({detected}). This is a debugging option and \
+                     can significantly reduce performance."
+                );
+                Ok(value)
             } else {
                 thread::available_parallelism().map_err(Arc::new)
             }

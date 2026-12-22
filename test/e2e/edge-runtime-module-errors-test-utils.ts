@@ -166,6 +166,11 @@ export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
         originalApi = await next.readFile('pages/api/route.js')
         originalMiddleware = await next.readFile('middleware.js')
         originalLib = await next.readFile('lib.js')
+        if (target === 'middleware' && isTurbopack) {
+          // Ready precedes the initial middleware compilation. Exercise the
+          // original middleware before testing edits to its watched file.
+          await next.render('/')
+        }
       })
 
       afterEach(async () => {

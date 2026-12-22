@@ -19,6 +19,7 @@ import {
 import { runTransform } from './transform'
 import { onCancel, TRANSFORMER_INQUIRER_CHOICES } from '../lib/utils'
 import { refreshAgentRulesBlock } from '../lib/agents-md'
+import { eslintSpecifierSatisfiesPeer } from '../lib/eslint-specifier'
 import { BadInput } from './shared'
 
 type PackageManager = 'pnpm' | 'npm' | 'yarn' | 'bun'
@@ -30,6 +31,7 @@ const optionalNextjsPackages = [
   '@next/codemod',
   '@next/env',
   '@next/eslint-plugin-next',
+  '@next/mcp',
   '@next/mdx',
   '@next/plugin-storybook',
   '@next/polyfill-module',
@@ -400,7 +402,9 @@ export async function runUpgrade(
   //
   // Only act when the project is actually using `eslint-config-next` — we
   // don't want to silently upgrade eslint majors for projects that use
-  // eslint for unrelated reasons.
+  // eslint for unrelated reasons. Likewise, leave an `eslint` specifier alone
+  // when it already satisfies the peer range (e.g. a project that opted into
+  // ESLint 10), so the upgrade never changes a compatible ESLint major.
   if (
     !options.skipEslintUpgrade &&
     allDependencies['eslint'] &&
@@ -416,7 +420,10 @@ export async function runUpgrade(
           ? {}
           : JSON.parse(eslintConfigNextPeerDepsJSON)
       const eslintRange = eslintConfigNextPeerDeps?.eslint
-      if (eslintRange) {
+      if (
+        eslintRange &&
+        !eslintSpecifierSatisfiesPeer(allDependencies['eslint'], eslintRange)
+      ) {
         // TODO: Target ESLint 10 once eslint-config-next's plugins, especially
         // eslint-plugin-react, support its API removals (e.g. context.getFilename).
         const cappedRange = eslintRange

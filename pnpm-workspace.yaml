@@ -17,6 +17,10 @@ tagVersionPrefix: ''
 verifyDepsBeforeRun: false
 publicHoistPattern:
   - '*eslint*'
+# The private root uses workspace peers for next, @next/mcp and
+# @next/third-parties. Install their local links for tests and the CLI without
+# making all of packages/next an input to every Turbo task.
+autoInstallPeers: true
 allowBuilds:
   '@ast-grep/cli': true
   '@datadog/native-appsec': false

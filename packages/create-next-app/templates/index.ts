@@ -126,7 +126,6 @@ export const installTemplate = async ({
     rules: {
       "*.css": {
         loaders: ["@tailwindcss/turbopack"],
-        as: "*.css",
       },
     },
   },
@@ -305,8 +304,9 @@ export const installTemplate = async ({
   if (mode === "ts") {
     packageJson.devDependencies = {
       ...packageJson.devDependencies,
-      typescript: "^5",
-      "@types/node": "^20",
+      // typescript-eslint still requires the TypeScript 6 compiler API.
+      typescript: eslint ? "^6" : "^7",
+      "@types/node": "^22",
       "@types/react": "^19",
       "@types/react-dom": "^19",
     };

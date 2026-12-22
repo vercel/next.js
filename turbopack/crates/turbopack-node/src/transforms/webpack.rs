@@ -13,7 +13,6 @@ use futures::try_join;
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
-use serde_with::serde_as;
 use tracing::Instrument;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
@@ -36,6 +35,9 @@ use turbopack_core::{
     changed::any_source_content_changed_of_module,
     chunk::{ChunkingContext, ChunkingContextExt, EvaluatableAsset},
     context::{AssetContext, ProcessResult},
+    emitted_output::{
+        EmittedFile, EmittedFilesLocation, EmittedOutputAsset, emitted_files_output_assets,
+    },
     file_source::FileSource,
     ident::{AssetIdent, is_redundant_rename},
     issue::{Issue, IssueExt, IssueSeverity, IssueSource, IssueStage, StyledString},
@@ -44,7 +46,10 @@ use turbopack_core::{
         ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
         chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
     },
-    output::{ExpandOutputAssetsInput, OutputAsset, OutputAssets, expand_output_assets},
+    output::{
+        ExpandOutputAssetsInput, OutputAsset, OutputAssets, OutputAssetsReference,
+        OutputAssetsWithReferenced, expand_output_assets,
+    },
     reference_type::{EcmaScriptModulesReferenceSubType, InnerAssets, ReferenceType},
     resolve::{
         ResolveErrorMode,
@@ -58,7 +63,6 @@ use turbopack_core::{
     source::Source,
     source_map::{GenerateSourceMap, SourceMapType, utils::resolve_source_map_sources},
     source_transform::SourceTransform,
-    virtual_source::VirtualSource,
 };
 use turbopack_resolve::{
     ecmascript::{esm_resolve, get_condition_maps},
@@ -79,20 +83,13 @@ use crate::{
     execution_context::ExecutionContext,
     format::FormattingMode,
     source_map::{StackFrame, StructuredError},
-    transforms::util::{EmittedAsset, emitted_assets_to_virtual_sources},
+    transforms::util::{BytesBase64, LoaderEmittedAsset, loader_emitted_assets_to_files},
 };
 
 // Webpack parses uncached .js and .mjs build dependencies as ESM. Turbopack's config tracer also
 // supports the corresponding explicit CommonJS and TypeScript extensions.
 const TRACEABLE_BUILD_DEPENDENCY_EXTENSIONS: [&str; 6] =
     [".js", ".cjs", ".mjs", ".ts", ".cts", ".mts"];
-
-#[serde_as]
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Encode, Decode)]
-struct BytesBase64 {
-    #[serde_as(as = "serde_with::base64::Base64")]
-    binary: Vec<u8>,
-}
 
 #[derive(Debug, Clone, Deserialize)]
 #[turbo_tasks::value]
@@ -103,7 +100,7 @@ struct WebpackLoadersProcessingResult {
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     source: Either<RcStr, BytesBase64>,
     map: Option<RcStr>,
-    assets: Option<Vec<EmittedAsset>>,
+    assets: Option<Vec<LoaderEmittedAsset>>,
 }
 
 use turbo_tasks_hash::{encode_hex, hash_xxh3_hash64};
@@ -124,6 +121,7 @@ pub struct WebpackLoaders {
     resolve_options_context: ResolvedVc<ResolveOptionsContext>,
     source_maps: bool,
     config_tracing_context: ResolvedVc<Box<dyn AssetContext>>,
+    emitted_files_location: Option<ResolvedVc<EmittedFilesLocation>>,
 }
 
 #[turbo_tasks::value_impl]
@@ -143,6 +141,7 @@ impl WebpackLoaders {
         resolve_options_context: ResolvedVc<ResolveOptionsContext>,
         source_maps: bool,
         config_tracing_context: ResolvedVc<Box<dyn AssetContext>>,
+        emitted_files_location: Option<ResolvedVc<EmittedFilesLocation>>,
     ) -> Vc<Self> {
         WebpackLoaders {
             evaluate_context,
@@ -155,6 +154,7 @@ impl WebpackLoaders {
             resolve_options_context,
             source_maps,
             config_tracing_context,
+            emitted_files_location,
         }
         .cell()
     }
@@ -243,6 +243,35 @@ impl Asset for WebpackLoadersProcessedAsset {
 }
 
 #[turbo_tasks::value_impl]
+impl OutputAssetsReference for WebpackLoadersProcessedAsset {
+    /// Files emitted by the loaders, including those of an inner loader chain and any
+    /// `importModule` subgraphs.
+    #[turbo_tasks::function]
+    async fn references(self: Vc<Self>) -> Result<Vc<OutputAssetsWithReferenced>> {
+        let this = self.await?;
+        let processed = self.process().await?;
+        let own = emitted_files_output_assets(
+            this.source,
+            &processed.emitted_files,
+            this.transform.await?.emitted_files_location,
+        )
+        .await?;
+        if processed.imported_emitted_assets.is_empty() {
+            return Ok(own);
+        }
+        let own = own.await?;
+        let mut assets = own.assets.owned().await?;
+        assets.extend(processed.imported_emitted_assets.iter().copied());
+        Ok(OutputAssetsWithReferenced {
+            assets: ResolvedVc::cell(assets),
+            referenced_assets: own.referenced_assets,
+            references: own.references,
+        }
+        .cell())
+    }
+}
+
+#[turbo_tasks::value_impl]
 impl GenerateSourceMap for WebpackLoadersProcessedAsset {
     #[turbo_tasks::function]
     async fn generate_source_map(self: Vc<Self>, _ty: SourceMapType) -> Result<Vc<FileContent>> {
@@ -254,7 +283,8 @@ impl GenerateSourceMap for WebpackLoadersProcessedAsset {
 struct ProcessWebpackLoadersResult {
     content: ResolvedVc<AssetContent>,
     source_map: ResolvedVc<FileContent>,
-    assets: Vec<ResolvedVc<VirtualSource>>,
+    emitted_files: Vec<ResolvedVc<EmittedFile>>,
+    imported_emitted_assets: Vec<ResolvedVc<Box<dyn OutputAsset>>>,
 }
 
 #[turbo_tasks::function]
@@ -526,7 +556,9 @@ async fn resolve_matches_expected(
     options: Vc<ResolveOptions>,
     expected_path: &FileSystemPath,
 ) -> Result<bool> {
-    let result = resolve(lookup_path, ReferenceType::Undefined, request, options).await?;
+    let result = resolve(lookup_path, ReferenceType::Undefined, request, options)
+        .await?
+        .await?;
     for source in result.primary_sources() {
         if source.ident().await?.path == *expected_path {
             return Ok(true);
@@ -584,6 +616,94 @@ async fn track_loader_resolution(
     Ok(())
 }
 
+/// Tracks a cached CommonJS child lookup following webpack's
+/// `FileSystemInfo.resolveBuildDependencies` without hooking Node's module resolver. Replays the
+/// reconstructed request through Turbopack's resolver and falls back to `session_dependent()` if it
+/// does not resolve to `expected_path`.
+async fn track_build_module_request(
+    lookup_path: FileSystemPath,
+    request: &str,
+    expected_path: &FileSystemPath,
+) -> Result<()> {
+    if is_absolute_path(request) {
+        Completion::session_dependent().await?;
+        return Ok(());
+    }
+    let Some(expected_realpath) = resolve_tracked_realpath(expected_path).await? else {
+        return Ok(());
+    };
+
+    let options = node_cjs_child_resolve_options();
+
+    // Strip `.js`/`.json`/`.node` so adding an extensionless file or earlier extension invalidates
+    // the cache. If a higher-priority file already existed on disk, retry with the explicit
+    // filename so explicit `require('./foo.json')` keeps persistent caching.
+    const EXTENSIONS: [&str; 3] = [".js", ".json", ".node"];
+    let stripped = EXTENSIONS
+        .iter()
+        .find_map(|ext| request.strip_suffix(ext))
+        .filter(|stem| !stem.is_empty() && !stem.ends_with('/'));
+
+    let primary_request = stripped.unwrap_or(request);
+    let parsed_primary = Request::parse(Pattern::Constant(RcStr::from(primary_request)));
+    if let Request::Module {
+        module: Pattern::Constant(module),
+        ..
+    } = &*parsed_primary.await?
+    {
+        // Turbopack's `resolve` merges all ancestor `node_modules/{module}` directories as
+        // alternatives, so a nearer package with a different internal layout would fall through to
+        // `expected_realpath`. Ensure the nearest existing package directory contains
+        // `expected_realpath` and subscribe to absent nearer candidates.
+        let mut directory = lookup_path.clone();
+        loop {
+            if directory.file_name() != "node_modules" {
+                let candidate = directory.join(&format!("node_modules/{module}"))?;
+                if let Some(package_dir) = resolve_tracked_realpath(&candidate).await?
+                    && matches!(
+                        &*package_dir.get_type().await?,
+                        FileSystemEntryType::Directory
+                    )
+                {
+                    if !expected_realpath.is_inside_ref(&package_dir) {
+                        Completion::session_dependent().await?;
+                        return Ok(());
+                    }
+                    break;
+                }
+            }
+            if directory.is_root() {
+                break;
+            }
+            directory = directory.parent();
+        }
+    }
+
+    if resolve_matches_expected(
+        lookup_path.clone(),
+        parsed_primary,
+        options,
+        &expected_realpath,
+    )
+    .await?
+    {
+        return Ok(());
+    }
+    if stripped.is_some()
+        && resolve_matches_expected(
+            lookup_path,
+            Request::parse(Pattern::Constant(RcStr::from(request))),
+            options,
+            &expected_realpath,
+        )
+        .await?
+    {
+        return Ok(());
+    }
+    Completion::session_dependent().await?;
+    Ok(())
+}
+
 /// Tracks the build dependencies a loader evaluation reported. Paths are relative to `cwd` or
 /// absolute; webpack loaders report them relative so they stay valid task inputs across machines.
 /// Returns the latest point in time at which a change of a tracked file might have gone unnoticed.
@@ -593,6 +713,7 @@ async fn build_dependencies_changed(
     tracing_context: Vc<Box<dyn AssetContext>>,
     file_paths: Vec<RcStr>,
     module_paths: Vec<RcStr>,
+    module_requests: Vec<(RcStr, RcStr, RcStr)>,
 ) -> Result<Vc<CompletionWithTimestamps>> {
     let files = async {
         build_dependency_paths(&cwd, &file_paths)
@@ -616,7 +737,23 @@ async fn build_dependencies_changed(
             .try_join()
             .await
     };
-    let (files, modules) = try_join!(files, modules)?;
+    let requests = async {
+        module_requests
+            .iter()
+            .map(async |(lookup_path, request, expected_path)| {
+                if let (Some(lookup_path), Some(expected_path)) = (
+                    build_dependency_path(&cwd, lookup_path).await?,
+                    build_dependency_path(&cwd, expected_path).await?,
+                ) {
+                    track_build_module_request(lookup_path, request, &expected_path).await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .try_join()
+            .await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (files, modules, _) = try_join!(files, modules, requests)?;
     Ok(CompletionWithTimestamps {
         unknown_before_timestamp: files.into_iter().chain(modules).max().flatten(),
     }
@@ -744,13 +881,19 @@ async fn build_dependency_requests_changed(
             } else {
                 node_cjs_resolve_options()
             };
-            let resolved = resolve(
-                cwd.clone(),
-                ReferenceType::Undefined,
-                parsed_request,
-                options,
-            );
-            let (resolved_source, error) = match resolved.await {
+            // Both resolving and reading the result can fail; either is reported to the loader.
+            let resolved = async {
+                resolve(
+                    cwd.clone(),
+                    ReferenceType::Undefined,
+                    parsed_request,
+                    options,
+                )
+                .await?
+                .await
+            }
+            .await;
+            let (resolved_source, error) = match resolved {
                 Ok(result) => (result.first_source(), None),
                 Err(error) => (None, Some(format!("{error:#}").into())),
             };
@@ -872,7 +1015,7 @@ impl WebpackLoadersProcessedAsset {
             // .to_resolved()
             // .await?;
 
-            let config_value = evaluate_webpack_loader(WebpackLoaderContext {
+            let evaluated = evaluate_webpack_loader(WebpackLoaderContext {
                 entries,
                 cwd: project_path.clone(),
                 env: *env,
@@ -904,13 +1047,14 @@ impl WebpackLoadersProcessedAsset {
             })
             .await?;
 
-            let Some(val) = &*config_value else {
+            let Some(val) = &evaluated.result else {
                 // An error happened, which has already been converted into an issue.
                 return Ok(ProcessWebpackLoadersResult {
                     content: AssetContent::File(FileContent::NotFound.resolved_cell())
                         .resolved_cell(),
-                    assets: Vec::new(),
                     source_map: FileContent::NotFound.resolved_cell(),
+                    emitted_files: Vec::new(),
+                    imported_emitted_assets: Vec::new(),
                 }
                 .cell());
             };
@@ -934,13 +1078,14 @@ impl WebpackLoadersProcessedAsset {
                 Either::Left(str) => File::from(str),
                 Either::Right(bytes) => File::from(bytes.binary),
             };
-            let assets = emitted_assets_to_virtual_sources(processed.assets).await?;
+            let emitted_files = loader_emitted_assets_to_files(processed.assets, resource_fs_path)?;
 
             let content =
                 AssetContent::File(FileContent::Content(file).resolved_cell()).resolved_cell();
             Ok(ProcessWebpackLoadersResult {
                 content,
-                assets,
+                emitted_files,
+                imported_emitted_assets: evaluated.imported_emitted_assets.clone(),
                 source_map: if let Some(source_map) = source_map {
                     FileContent::Content(File::from(source_map)).resolved_cell()
                 } else {
@@ -954,13 +1099,24 @@ impl WebpackLoadersProcessedAsset {
     }
 }
 
-/// Runs the loaders. Returns `None` when the transformed source doesn't exist or when an error was
-/// emitted as an issue.
+#[turbo_tasks::value]
+pub(super) struct EvaluateWebpackLoaderResult {
+    pub(super) result: Option<RcStr>,
+    pub(super) imported_emitted_assets: Vec<ResolvedVc<Box<dyn OutputAsset>>>,
+}
+
+/// Runs the loaders. Returns `result: None` when the transformed source doesn't exist or when an
+/// error was emitted as an issue.
 #[turbo_tasks::function]
 pub(super) async fn evaluate_webpack_loader(
     webpack_loader_context: WebpackLoaderContext,
-) -> Result<Vc<Option<RcStr>>> {
-    custom_evaluate(webpack_loader_context).await
+) -> Result<Vc<EvaluateWebpackLoaderResult>> {
+    let (result, imported_emitted_assets) = custom_evaluate(webpack_loader_context).await?;
+    Ok(EvaluateWebpackLoaderResult {
+        result,
+        imported_emitted_assets,
+    }
+    .cell())
 }
 
 #[derive(Deserialize, Debug, PartialEq, Eq, Encode, Decode)]
@@ -987,6 +1143,7 @@ pub(super) struct WebpackLoaderState {
     logs: Vec<LogInfo>,
     /// When the loader execution started, in nanoseconds since the Unix epoch.
     evaluation_started: Option<u64>,
+    imported_emitted_assets: Vec<ResolvedVc<Box<dyn OutputAsset>>>,
 }
 
 #[derive(Deserialize, Debug, PartialEq, Eq, Encode, Decode)]
@@ -1024,6 +1181,8 @@ pub(super) enum InfoMessage {
         build_module_paths: Vec<RcStr>,
         #[serde(default)]
         loader_resolutions: Vec<(Vec<RcStr>, RcStr, RcStr)>,
+        #[serde(default)]
+        build_module_requests: Vec<(RcStr, RcStr, RcStr)>,
     },
     EmittedError {
         severity: IssueSeverity,
@@ -1148,6 +1307,7 @@ impl EvaluateContext for WebpackLoaderContext {
     type RequestMessage = RequestMessage;
     type ResponseMessage = ResponseMessage;
     type State = WebpackLoaderState;
+    type Output = Vec<ResolvedVc<Box<dyn OutputAsset>>>;
 
     fn pool(&self) -> OperationVc<EvaluatePool> {
         get_evaluate_pool(
@@ -1216,6 +1376,7 @@ impl EvaluateContext for WebpackLoaderContext {
                 loaded_build_file_paths,
                 build_module_paths,
                 loader_resolutions,
+                build_module_requests,
             } => {
                 // We only process these dependencies to help with tracking, so if it is disabled
                 // dont bother.
@@ -1269,7 +1430,10 @@ impl EvaluateContext for WebpackLoaderContext {
                     // Transforms by the same loaders report the same build dependencies, so they
                     // share one task instead of each converting every path.
                     let build_dependency_subscriptions = async {
-                        if loaded_build_file_paths.is_empty() && build_module_paths.is_empty() {
+                        if loaded_build_file_paths.is_empty()
+                            && build_module_paths.is_empty()
+                            && build_module_requests.is_empty()
+                        {
                             return anyhow::Ok(None);
                         }
                         let tracked = build_dependencies_changed(
@@ -1277,6 +1441,7 @@ impl EvaluateContext for WebpackLoaderContext {
                             *self.build_dependency_context,
                             loaded_build_file_paths,
                             build_module_paths,
+                            build_module_requests,
                         )
                         .await?;
                         Ok(tracked.unknown_before_timestamp)
@@ -1365,7 +1530,7 @@ impl EvaluateContext for WebpackLoaderContext {
 
     async fn request(
         &self,
-        _state: &mut Self::State,
+        state: &mut Self::State,
         data: Self::RequestMessage,
         _pool: &EvaluatePool,
     ) -> Result<Self::ResponseMessage> {
@@ -1389,7 +1554,8 @@ impl EvaluateContext for WebpackLoaderContext {
                     ReferenceType::Undefined,
                     request,
                     options,
-                );
+                )
+                .await?;
 
                 if let Some(source) = resolved.await?.first_source() {
                     // Always return absolute paths from the resolve function.
@@ -1509,6 +1675,10 @@ impl EvaluateContext for WebpackLoaderContext {
 
                 let mut chunks = Vec::new();
                 for asset in all_assets {
+                    if ResolvedVc::try_downcast_type::<EmittedOutputAsset>(asset).is_some() {
+                        state.imported_emitted_assets.push(asset);
+                        continue;
+                    }
                     let asset_path = asset.path().owned().await?;
                     if !asset_path.is_inside_ref(&output_root) {
                         continue;
@@ -1563,12 +1733,12 @@ impl EvaluateContext for WebpackLoaderContext {
         }
     }
 
-    async fn finish(&self, state: Self::State, pool: &EvaluatePool) -> Result<()> {
-        let state = state.logs;
-        let has_errors = state.iter().any(|log| log.log_type == LogType::Error);
-        let has_warnings = state.iter().any(|log| log.log_type == LogType::Warn);
+    async fn finish(&self, state: Self::State, pool: &EvaluatePool) -> Result<Self::Output> {
+        let has_errors = state.logs.iter().any(|log| log.log_type == LogType::Error);
+        let has_warnings = state.logs.iter().any(|log| log.log_type == LogType::Warn);
         if has_errors || has_warnings {
             let logs = state
+                .logs
                 .into_iter()
                 .filter(|log| {
                     matches!(
@@ -1597,8 +1767,19 @@ impl EvaluateContext for WebpackLoaderContext {
             .resolved_cell()
             .emit();
         }
-        Ok(())
+        Ok(state.imported_emitted_assets)
     }
+}
+
+/// Resolve options for tracking cached CommonJS child dependencies, matching webpack's
+/// `resolveCjsAsChild` (ignores `package.json` `exports` because Node already loaded the file).
+#[turbo_tasks::function]
+async fn node_cjs_child_resolve_options() -> Result<Vc<ResolveOptions>> {
+    let mut options = node_cjs_resolve_options().owned().await?;
+    options
+        .into_package
+        .retain(|field| !matches!(field, ResolveIntoPackage::ExportsField { .. }));
+    Ok(options.cell())
 }
 
 /// Resolve options for tracking webpack loader resolution. Node chooses the file using its active

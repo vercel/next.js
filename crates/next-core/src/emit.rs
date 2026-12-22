@@ -1,13 +1,12 @@
 use anyhow::{Ok, Result};
 use async_trait::async_trait;
-use futures::join;
 use smallvec::{SmallVec, smallvec};
 use tracing::Instrument;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
     FxIndexMap, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, ValueToStringRef, Vc,
 };
-use turbo_tasks_fs::{FileContent, FileSystemPath, rebase};
+use turbo_tasks_fs::{FileContent, FileSystemPath};
 use turbo_tasks_hash::{encode_hex, hash_xxh3_hash64};
 use turbopack_core::{
     asset::{Asset, AssetContent},
@@ -51,46 +50,35 @@ pub async fn emit_assets(
     client_relative_path: FileSystemPath,
     client_output_path: FileSystemPath,
 ) -> Result<()> {
-    enum Location {
-        Node,
-        Client,
-    }
     let assets = assets
         .await?
         .iter()
         .copied()
         .map(async |asset| {
             let path = asset.path().owned().await?;
-            let location = if path.is_inside_ref(&node_root) {
-                Location::Node
-            } else if path.is_inside_ref(&client_relative_path) {
-                Location::Client
+            let output_path = if path.is_inside_ref(&node_root) {
+                path
+            } else if path.is_inside_ref(&client_relative_path)
+                && let Some(relative) = client_relative_path.get_path_to(&path)
+            {
+                // Client assets are prefixed with `_next`. Rebase them onto `client_output_path`
+                // so client and node assets share one conflict-checked output namespace.
+                client_output_path.join(relative)?
             } else {
                 return Ok(None);
             };
-            Ok(Some((location, path, asset)))
+            Ok(Some((output_path, asset)))
         })
         .try_flat_join()
         .await?;
 
     type AssetVec = SmallVec<[ResolvedVc<Box<dyn OutputAsset>>; 1]>;
-    let mut node_assets_by_path: FxIndexMap<FileSystemPath, AssetVec> = FxIndexMap::default();
-    let mut client_assets_by_path: FxIndexMap<FileSystemPath, AssetVec> = FxIndexMap::default();
-    for (location, path, asset) in assets {
-        match location {
-            Location::Node => {
-                node_assets_by_path
-                    .entry(path)
-                    .or_insert_with(|| smallvec![])
-                    .push(asset);
-            }
-            Location::Client => {
-                client_assets_by_path
-                    .entry(path)
-                    .or_insert_with(|| smallvec![])
-                    .push(asset);
-            }
-        }
+    let mut assets_by_path: FxIndexMap<FileSystemPath, AssetVec> = FxIndexMap::default();
+    for (output_path, asset) in assets {
+        assets_by_path
+            .entry(output_path)
+            .or_insert_with(|| smallvec![])
+            .push(asset);
     }
 
     /// Checks for duplicate assets at the same path. If duplicates with
@@ -125,91 +113,37 @@ pub async fn emit_assets(
         Ok(())
     }
 
-    // Use join! instead of try_join! to collect all errors deterministically
-    // rather than returning whichever branch fails first non-deterministically.
-    let (node_result, client_result) = join!(
-        node_assets_by_path
-            .into_iter()
-            .map(|(path, assets)| {
-                let node_root = node_root.clone();
+    assets_by_path
+        .into_iter()
+        .map(|(path, assets)| {
+            let node_root = node_root.clone();
 
+            async move {
+                let asset = *assets.first().unwrap();
+                let span = tracing::info_span!(
+                    "emit asset",
+                    name = %path.to_string_ref().await?
+                );
                 async move {
-                    let asset = *assets.first().unwrap();
-                    let span = tracing::info_span!(
-                        "emit asset",
-                        name = %path.to_string_ref().await?
-                    );
-                    async move {
-                        emit(*asset).as_side_effect().await?;
-                        // This need to be after `emit()`, so the asset is emitted even if this
-                        // method crashes due to eventual consistency.
-                        check_duplicates(&path, assets, &node_root).await?;
-                        Ok(())
-                    }
-                    .instrument(span)
-                    .await
+                    emit_to_path(*asset, path.clone()).as_side_effect().await?;
+                    // This needs to be after `emit_to_path()`, so the asset is emitted even if
+                    // this method crashes due to eventual consistency.
+                    check_duplicates(&path, assets, &node_root).await?;
+                    Ok(())
                 }
-            })
-            .try_join(),
-        client_assets_by_path
-            .into_iter()
-            .map(|(path, assets)| {
-                let node_root = node_root.clone();
-                let client_relative_path = client_relative_path.clone();
-                let client_output_path = client_output_path.clone();
-
-                async move {
-                    let span = tracing::info_span!(
-                        "emit asset",
-                        name = %path.to_string_ref().await?
-                    );
-                    async move {
-                        let asset = *assets.first().unwrap();
-                        // Client assets are emitted to the client output path, which is
-                        // prefixed with _next. We need to rebase them to
-                        // remove that prefix.
-                        emit_rebase(*asset, client_relative_path, client_output_path)
-                            .as_side_effect()
-                            .await?;
-                        // This need to be after `emit_rebase()`, so the asset is emitted even if
-                        // this method crashes due to eventual consistency.
-                        check_duplicates(&path, assets, &node_root).await?;
-                        Ok(())
-                    }
-                    .instrument(span)
-                    .await
-                }
-            })
-            .try_join(),
-    );
-    node_result?;
-    client_result?;
+                .instrument(span)
+                .await
+            }
+        })
+        .try_join()
+        .await?;
     Ok(())
 }
 
 #[turbo_tasks::function]
-async fn emit(asset: Vc<Box<dyn OutputAsset>>) -> Result<()> {
+async fn emit_to_path(asset: Vc<Box<dyn OutputAsset>>, path: FileSystemPath) -> Result<()> {
     asset
         .content()
-        .to_resolved()
-        .await?
-        .write(asset.path().owned().await?)
-        .as_side_effect()
-        .await?;
-    Ok(())
-}
-
-#[turbo_tasks::function]
-async fn emit_rebase(
-    asset: Vc<Box<dyn OutputAsset>>,
-    from: FileSystemPath,
-    to: FileSystemPath,
-) -> Result<()> {
-    let path = rebase(asset.path().owned().await?, from, to)
-        .owned()
-        .await?;
-    let content = asset.content();
-    content
         .to_resolved()
         .await?
         .write(path)
