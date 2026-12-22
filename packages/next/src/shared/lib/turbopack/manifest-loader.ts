@@ -27,7 +27,7 @@ import type { SetupOpts } from '../../../server/lib/router-utils/setup-dev-bundl
 import { deleteCache } from '../../../server/dev/require-cache'
 import { writeFileAtomic } from '../../../lib/fs/write-atomic'
 import getAssetPathFromRoute from '../router/utils/get-asset-path-from-route'
-import { getEntryKey, splitEntryKey, type EntryKey } from './entry-key'
+import { getEntryKey, type EntryKey } from './entry-key'
 import type { CustomRoutes } from '../../../lib/load-custom-routes'
 import { getSortedRoutes } from '../router/utils'
 import { existsSync } from 'fs'
@@ -616,37 +616,11 @@ export class TurbopackManifestLoader {
       sortedPageKeys
     )
 
-    // Expose each route's bootstrap params and the chunk-loading global to the client
-    // so `route-loader` can instantiate a navigated page's entry module. The server
-    // stores params as raw JSON per route.
-    const pageBootstrapParams: Record<string, unknown> = {}
-    let chunkLoadingGlobal: string | undefined
-    for (const [key, m] of this.buildManifests.entries()) {
-      // Only the pages-router `route-loader` reads `__TURBOPACK_PAGE_BOOTSTRAP`. App routes
-      // navigate via flight and never use it, so skip app entries to keep `_buildManifest.js`
-      // (loaded on every page) small.
-      if (splitEntryKey(key).type !== 'pages') continue
-      if (m.chunkLoadingGlobal) chunkLoadingGlobal = m.chunkLoadingGlobal
-      for (const [route, params] of Object.entries(
-        m.pagesChunkGroupBootstrapParams ?? {}
-      )) {
-        pageBootstrapParams[route] = params
-      }
-    }
-
-    // Only emit the bootstrap globals when a route actually inlined its bootstrap (shared runtime
-    // enabled).
-    const hasBootstrapParams = Object.keys(pageBootstrapParams).length > 0
+    // Each route maps to its page loader chunk only. The page loader lists the route's chunks
+    // and, with the Turbopack shared runtime, also carries its bootstrap params, so they aren't
+    // repeated here: this file is loaded on every page.
     const clientBuildManifestJs =
       `self.__BUILD_MANIFEST = ${this.stringifyManifest(clientBuildManifest)};` +
-      (hasBootstrapParams
-        ? `self.__TURBOPACK_PAGE_BOOTSTRAP = ${JSON.stringify(pageBootstrapParams)};` +
-          (chunkLoadingGlobal
-            ? `self.__TURBOPACK_CHUNK_LOADING_GLOBAL = ${JSON.stringify(
-                chunkLoadingGlobal
-              )};`
-            : '')
-        : '') +
       `self.__BUILD_MANIFEST_CB && self.__BUILD_MANIFEST_CB()`
 
     writeFileAtomic(
