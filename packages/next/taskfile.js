@@ -1551,6 +1551,8 @@ export async function copy_vendor_react(task_) {
       return JSON.stringify(
         {
           name: json.name,
+          // Keep the version of the package that client imports resolve to.
+          version: json.version,
           main: json.main,
           exports: json.exports,
           dependencies: json.dependencies,

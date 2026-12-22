@@ -1,0 +1,238 @@
+import { join } from 'path'
+import type { Server } from 'http'
+import { nextTestSetup } from 'e2e-utils'
+import { findPort, retry, startStaticServer } from 'next-test-utils'
+
+const webpack = require('next/dist/compiled/webpack/webpack')
+  .webpack as typeof import('webpack')
+
+async function buildRemote(
+  context: string,
+  outputPath: string,
+  remoteOrigin: string,
+  worker = false
+) {
+  await new Promise<void>((resolve, reject) => {
+    webpack(
+      {
+        mode: 'development',
+        context,
+        target: worker ? 'webworker' : 'web',
+        entry: {},
+        output: {
+          path: outputPath,
+          publicPath: `${remoteOrigin}/${worker ? 'worker' : 'browser'}/`,
+          uniqueName: worker ? 'webpack-worker-catalog' : 'webpack-catalog',
+          chunkLoading: worker ? 'import-scripts' : 'jsonp',
+          globalObject: 'globalThis',
+        },
+        plugins: [
+          new webpack.container.ModuleFederationPlugin({
+            name: worker ? 'workerCatalog' : 'catalog',
+            filename: 'remoteEntry.js',
+            exposes: {
+              './component': './component.js',
+              './message': './message.js',
+              './alias-message': './alias-message.js',
+            },
+            shared: {
+              'alias-share': {
+                import: false,
+                strictVersion: true,
+                requiredVersion: '^2.0.0',
+              },
+              'shared-value': {
+                strictVersion: true,
+                requiredVersion: '^1.0.0',
+              },
+            },
+          }),
+        ],
+      },
+      (error, stats) => {
+        if (error) return reject(error)
+        if (stats?.hasErrors()) {
+          return reject(new Error(stats.toString({ errors: true })))
+        }
+        resolve()
+      }
+    )
+  })
+}
+
+// @force-gate turbopack
+describe('turbopack module federation with a webpack remote', () => {
+  const { next, skipped } = nextTestSetup({
+    files: __dirname,
+    skipStart: true,
+    // The separately launched webpack server is not reachable from a deployed fixture.
+    skipDeployment: true,
+  })
+  if (skipped) return
+
+  let remoteServer: Server | undefined
+
+  beforeAll(async () => {
+    const remotePort = await findPort()
+    const remoteOrigin = `http://localhost:${remotePort}`
+    const remoteOutput = join(next.testDir, 'remote-dist')
+    const remoteContext = join(next.testDir, 'remote')
+    await buildRemote(
+      remoteContext,
+      join(remoteOutput, 'browser'),
+      remoteOrigin
+    )
+    await buildRemote(
+      remoteContext,
+      join(remoteOutput, 'worker'),
+      remoteOrigin,
+      true
+    )
+    remoteServer = await startStaticServer(remoteOutput, undefined, remotePort)
+    process.env.MF_REMOTE_ORIGIN = remoteOrigin
+    process.env.NEXT_PUBLIC_MF_REMOTE_ORIGIN = remoteOrigin
+    await writeSharedProvider(next)
+    await next.start()
+  })
+
+  afterAll(async () => {
+    delete process.env.MF_REMOTE_ORIGIN
+    delete process.env.NEXT_PUBLIC_MF_REMOTE_ORIGIN
+    const server = remoteServer
+    if (server) {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()))
+        // Browser connections can remain open until the Next.js fixture is destroyed.
+        server.closeAllConnections()
+      })
+    }
+  })
+
+  it('loads a module exposed by webpack', async () => {
+    const browser = await next.browser('/')
+    await retry(async () => {
+      expect(await browser.elementByCss('#remote-message').text()).toBe(
+        'hello from Turbopack host sharing'
+      )
+      expect(await browser.elementByCss('#remote-react-component').text()).toBe(
+        'next/dynamic from webpack remote'
+      )
+      expect(await browser.elementByCss('#aliased-provider').text()).toBe(
+        '2.x provider chosen by the client resolver'
+      )
+      expect(await browser.elementByCss('#worker-message').text()).toBe(
+        'hello from Turbopack host sharing'
+      )
+      expect(await browser.elementByCss('#remote-script-count').text()).toBe(
+        '1'
+      )
+    })
+  })
+
+  it('falls back when an existing script loaded without its container', async () => {
+    const browser = await next.browser('/preloaded-remotes')
+    await retry(async () => {
+      expect(await browser.elementByCss('#fallback').text()).toBe(
+        'hello from Turbopack host sharing'
+      )
+      expect(await browser.elementByCss('#missing').text()).toContain(
+        'Timed out waiting for existing script /no-container.js'
+      )
+    }, 15_000)
+    expect(
+      await browser.eval(
+        `document.head.querySelectorAll('script[src="/no-container.js"]').length`
+      )
+    ).toBe(1)
+  })
+})
+
+async function writeSharedProvider(
+  next: ReturnType<typeof nextTestSetup>['next']
+) {
+  // Use a package provider so the remote's strict range exercises inference.
+  await next.patchFile(
+    'node_modules/shared-value/package.json',
+    JSON.stringify({ name: 'shared-value', version: '1.2.0', main: 'index.js' })
+  )
+  await next.patchFile(
+    'node_modules/shared-value/index.js',
+    'exports.value = "Turbopack host sharing"'
+  )
+  for (const [name, version, value] of [
+    ['alias-share', '1.0.0', 'wrong provider from node_modules'],
+    [
+      'aliased-shared-provider',
+      '2.1.0',
+      '2.x provider chosen by the client resolver',
+    ],
+  ]) {
+    await next.patchFile(
+      `node_modules/${name}/package.json`,
+      JSON.stringify({ name, version, main: 'index.js' })
+    )
+    await next.patchFile(
+      `node_modules/${name}/index.js`,
+      `exports.value = ${JSON.stringify(value)}`
+    )
+  }
+}
+
+// @force-gate turbopack
+describe('server-side webpack federation imports', () => {
+  const { next, skipped, isNextDev } = nextTestSetup({
+    files: __dirname,
+    skipStart: true,
+    // These cases change the fixture on disk and assert local build diagnostics.
+    skipDeployment: true,
+    env: {
+      MF_REMOTE_ORIGIN: 'http://localhost:1',
+      NEXT_PUBLIC_MF_REMOTE_ORIGIN: 'http://localhost:1',
+    },
+  })
+  if (skipped) return
+
+  beforeAll(async () => {
+    await writeSharedProvider(next)
+  })
+
+  async function expectRejectedRemote(runtime: 'nodejs' | 'edge') {
+    const diagnostic =
+      'Module Federation remotes are only supported in browser client code'
+    const pathname = `/server-federation-${runtime}`
+    await next.patchFile(
+      `app${pathname}/route.js`,
+      `import { message } from 'catalog/message'
+       export const runtime = '${runtime}'
+       export function GET() { return new Response(message) }`,
+      async () => {
+        if (isNextDev) {
+          await next.start()
+          try {
+            const response = await next.fetch(pathname)
+            expect(response.status).toBe(500)
+            await retry(() => {
+              expect(next.cliOutput).toContain(diagnostic)
+            })
+          } finally {
+            await next.stop()
+          }
+        } else {
+          const build = await next.build()
+          expect(build.exitCode).not.toBe(0)
+          expect(build.cliOutput).toContain(diagnostic)
+        }
+      }
+    )
+  }
+
+  it('rejects a remote in a Node.js route', async () => {
+    await expectRejectedRemote('nodejs')
+  })
+
+  // Edge Runtime is not supported with Cache Components.
+  // @force-gate !cacheComponents
+  it('rejects a remote in an Edge route', async () => {
+    await expectRejectedRemote('edge')
+  })
+})
