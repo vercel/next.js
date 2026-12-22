@@ -1501,9 +1501,6 @@ export function registerFetchPolicyTests({ next }: AppStaticContext) {
       prevValue = cur$('#data-force-cache').text()
     })
 
-    // wait for revalidation
-    await waitFor(3000)
-
     await retry(async () => {
       const curRes = await next.fetch('/force-cache-revalidate')
       expect(curRes.status).toBe(200)
@@ -1512,7 +1509,7 @@ export function registerFetchPolicyTests({ next }: AppStaticContext) {
       const cur$ = cheerio.load(curHtml)
 
       expect(cur$('#data-force-cache').text()).not.toBe(prevValue)
-    })
+    }, 10_000)
   })
 
   it('should cache correctly for cache: no-store', async () => {
