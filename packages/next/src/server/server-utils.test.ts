@@ -251,5 +251,32 @@ describe('normalizeCdnUrl', () => {
     } as IncomingMessage
     utils.normalizeCdnUrl(req2, [])
     expect(req2.url).toBe('/items/123?foo=bar&baz=1')
+
+    const reqWithHash = {
+      url: '/items/123?nxtPid=123#details',
+    } as IncomingMessage
+    utils.normalizeCdnUrl(reqWithHash, [])
+    expect(reqWithHash.url).toBe('/items/123#details')
+  })
+})
+
+describe('normalizeQueryParams', () => {
+  it('preserves source values when prefixed query keys overlap', () => {
+    const utils = getServerUtils({
+      page: '/items/[id]',
+      basePath: '',
+      rewrites: {},
+      i18n: undefined,
+      pageIsDynamic: true,
+      caseSensitive: false,
+    })
+
+    const query: Record<string, string | string[] | undefined> = {
+      nxtPnxtPid: 'search',
+      nxtPid: 'actual',
+    }
+    const routeParamKeys = new Set<string>()
+    utils.normalizeQueryParams(query, routeParamKeys)
+    expect(query).toEqual({ id: 'actual' })
   })
 })

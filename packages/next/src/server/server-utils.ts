@@ -91,46 +91,48 @@ export function normalizeCdnUrl(
         req.url = pathname
         return
       }
-      const parts = queryStr.split('&')
-      let kept: string[] | undefined
-      let modified = false
-      let canUseFastPath = true
-      for (let i = 0; i < parts.length; i++) {
-        const part = parts[i]
-        const eqIdx = part.indexOf('=')
-        const rawKey = eqIdx === -1 ? part : part.slice(0, eqIdx)
-        // Fall back to full parse if the key itself is percent-encoded.
-        if (rawKey.includes('%') || rawKey.includes('+')) {
-          canUseFastPath = false
-          break
-        }
-        const shouldDrop =
-          rawKey === 'nextInternalLocale' ||
-          (rawKey.length > NEXT_QUERY_PARAM_PREFIX.length &&
-            rawKey.startsWith(NEXT_QUERY_PARAM_PREFIX)) ||
-          (rawKey.length > NEXT_INTERCEPTION_MARKER_PREFIX.length &&
-            rawKey.startsWith(NEXT_INTERCEPTION_MARKER_PREFIX)) ||
-          (paramKeys.length > 0 && paramKeys.includes(rawKey))
-        if (shouldDrop) {
-          if (!modified) {
-            modified = true
-            kept = parts.slice(0, i)
-          }
-        } else {
-          if (!SIMPLE_CDN_QUERY_PART_RE.test(part)) {
+      if (!queryStr.includes('#')) {
+        const parts = queryStr.split('&')
+        let kept: string[] | undefined
+        let modified = false
+        let canUseFastPath = true
+        for (let i = 0; i < parts.length; i++) {
+          const part = parts[i]
+          const eqIdx = part.indexOf('=')
+          const rawKey = eqIdx === -1 ? part : part.slice(0, eqIdx)
+          // Fall back to full parse if the key itself is percent-encoded.
+          if (rawKey.includes('%') || rawKey.includes('+')) {
             canUseFastPath = false
             break
           }
-          if (modified) {
-            kept!.push(part)
+          const shouldDrop =
+            rawKey === 'nextInternalLocale' ||
+            (rawKey.length > NEXT_QUERY_PARAM_PREFIX.length &&
+              rawKey.startsWith(NEXT_QUERY_PARAM_PREFIX)) ||
+            (rawKey.length > NEXT_INTERCEPTION_MARKER_PREFIX.length &&
+              rawKey.startsWith(NEXT_INTERCEPTION_MARKER_PREFIX)) ||
+            (paramKeys.length > 0 && paramKeys.includes(rawKey))
+          if (shouldDrop) {
+            if (!modified) {
+              modified = true
+              kept = parts.slice(0, i)
+            }
+          } else {
+            if (!SIMPLE_CDN_QUERY_PART_RE.test(part)) {
+              canUseFastPath = false
+              break
+            }
+            if (modified) {
+              kept!.push(part)
+            }
           }
         }
-      }
-      if (canUseFastPath) {
-        if (!modified) return
-        req.url =
-          kept!.length === 0 ? pathname : `${pathname}?${kept!.join('&')}`
-        return
+        if (canUseFastPath) {
+          if (!modified) return
+          req.url =
+            kept!.length === 0 ? pathname : `${pathname}?${kept!.join('&')}`
+          return
+        }
       }
     }
   }
@@ -569,14 +571,27 @@ export function getServerUtils({
       delete query['nextInternalLocale']
     }
 
+    let hasPrefixedKey = false
     for (const key in query) {
+      if (
+        key.charCodeAt(0) === 110 /* 'n' */ &&
+        normalizeNextQueryParam(key) !== null
+      ) {
+        hasPrefixedKey = true
+        break
+      }
+    }
+    if (!hasPrefixedKey) return
+
+    // Snapshot entries before mutating so overlapping keys like
+    // `{ nxtPnxtPid: 'search', nxtPid: 'actual' }` preserve later source values.
+    for (const [key, value] of Object.entries(query)) {
       const normalizedKey =
         key.charCodeAt(0) === 110 /* 'n' */
           ? normalizeNextQueryParam(key)
           : null
       if (!normalizedKey) continue
 
-      const value = query[key]
       // Remove the prefixed key from the query params because we want
       // to consume it for the dynamic route matcher.
       delete query[key]

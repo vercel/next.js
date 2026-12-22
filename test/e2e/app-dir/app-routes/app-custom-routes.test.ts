@@ -772,4 +772,26 @@ describe('app-custom-routes', () => {
       expect(await res.text()).toBe('hello from top-level await')
     })
   })
+
+  describe('dynamic route query placeholder preservation', () => {
+    it('preserves bracketed route placeholders in query values', async () => {
+      const res = await next.fetch(
+        basePath + '/basic/123/search?search=[tenantID]'
+      )
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({
+        params: { tenantID: '123' },
+        search: '[tenantID]',
+      })
+
+      const resWithInternalParam = await next.fetch(
+        basePath + '/basic/123/search?nxtPtenantID=123&search=[tenantID]'
+      )
+      expect(resWithInternalParam.status).toBe(200)
+      expect(await resWithInternalParam.json()).toEqual({
+        params: { tenantID: '123' },
+        search: '[tenantID]',
+      })
+    })
+  })
 })
