@@ -237,14 +237,12 @@ describe('app-dir static/dynamic handling', () => {
         expect(currentData).toBe(initialData)
       })
 
-      // wait for revalidation
-      await waitFor(3000)
       await retry(async () => {
         const $3 = await next.render$('/force-dynamic-fetch-cache/revalidate')
         const finalValue = $3('#data').text()
         expect(finalValue).toBeTruthy()
         expect(finalValue).not.toBe(currentData)
-      })
+      }, 10_000)
     })
 
     it('force-dynamic should supercede a "default" cache value', async () => {
@@ -504,14 +502,13 @@ describe('app-dir static/dynamic handling', () => {
 
         expect(data.now).toBe(initialTimestamp)
 
-        // wait for the revalidation time
-        await waitFor(3000)
+        // verify fresh data after revalidation
+        await retry(async () => {
+          res = await next.fetch('/route-handler/no-store-force-static')
+          data = await res.json()
 
-        // verify fresh data
-        res = await next.fetch('/route-handler/no-store-force-static')
-        data = await res.json()
-
-        expect(data.now).not.toBe(initialTimestamp)
+          expect(data.now).not.toBe(initialTimestamp)
+        }, 10_000)
       })
     }
   }
@@ -3641,9 +3638,6 @@ describe('app-dir static/dynamic handling', () => {
       prevValue = cur$('#data-force-cache').text()
     })
 
-    // wait for revalidation
-    await waitFor(3000)
-
     await retry(async () => {
       const curRes = await next.fetch('/force-cache-revalidate')
       expect(curRes.status).toBe(200)
@@ -3652,7 +3646,7 @@ describe('app-dir static/dynamic handling', () => {
       const cur$ = cheerio.load(curHtml)
 
       expect(cur$('#data-force-cache').text()).not.toBe(prevValue)
-    })
+    }, 10_000)
   })
 
   it('should cache correctly for cache: no-store', async () => {
