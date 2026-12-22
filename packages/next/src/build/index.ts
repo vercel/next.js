@@ -1547,21 +1547,6 @@ export default async function build(
       setGlobal('phase', PHASE_PRODUCTION_BUILD)
       setGlobal('distDir', distDir)
 
-      if (
-        bundler === Bundler.Turbopack &&
-        config.experimental.turbopackBuildWorker &&
-        !isGenerateMode &&
-        experimentalBuildMode !== 'generate-env'
-      ) {
-        // Spawn the worker now, so it starts up while the build gets ready to
-        // compile. It inherits the environment, so this must happen after the
-        // build has set the environment variables it needs (e.g.
-        // `NEXT_DEPLOYMENT_ID` above).
-        turbopackBuildWorker = new TurbopackBuildWorker({
-          useWasmBinary: !!config.experimental.useWasmBinary,
-        })
-      }
-
       // Check for build cache before initializing telemetry, because the
       // Telemetry constructor creates the cache directory in CI environments.
       const cacheDir = getCacheDir(distDir)
@@ -1607,6 +1592,24 @@ export default async function build(
 
       // Install the native bindings early so we can have synchronous access later.
       await installBindings(config.experimental?.useWasmBinary)
+
+      if (
+        bundler === Bundler.Turbopack &&
+        config.experimental.turbopackBuildWorker &&
+        !isGenerateMode &&
+        experimentalBuildMode !== 'generate-env'
+      ) {
+        // Spawn the worker now, so it starts up while the build gets ready to
+        // compile. It inherits the environment, so this must happen after the
+        // build has set the environment variables it needs (e.g.
+        // `NEXT_DEPLOYMENT_ID` above). It also loads the native bindings, so
+        // it must start after `installBindings()` has finished: that may
+        // download and extract them, and a second, concurrent download would
+        // find the half-extracted directory and load incomplete files.
+        turbopackBuildWorker = new TurbopackBuildWorker({
+          useWasmBinary: !!config.experimental.useWasmBinary,
+        })
+      }
 
       // Set up code frame renderer for error formatting
       const { installCodeFrameSupport } =
