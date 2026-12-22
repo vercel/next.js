@@ -1,6 +1,6 @@
 import { nextTestSetup } from 'e2e-utils'
 import { findAllTelemetryEvents } from 'next-test-utils'
-import { readdir } from 'fs-extra'
+import { readdir, remove } from 'fs-extra'
 import { join } from 'path'
 
 // `experimental.turbopackBuildWorker` only applies to Turbopack builds. This
@@ -48,6 +48,30 @@ describe('turbopack-build-worker-errors', () => {
     // killed one can't. So a `build-turbopack` profile would mean that the
     // main process started another build worker after the crash, e.g. to shut
     // down a project that doesn't exist in it.
+    const profiles = await readdir(join(next.testDir, '.next-profiles'))
+    expect(profiles.filter((f) => f.startsWith('build-turbopack-'))).toEqual([])
+    expect(profiles.some((f) => f.startsWith('cpu-profile-'))).toBe(true)
+  })
+
+  it('fails the build when the build worker dies while no call is running', async () => {
+    await remove(join(next.testDir, '.next-profiles'))
+    // The config kills the build worker in `onBeforeDeferredEntries`, which
+    // runs in the main process while it doesn't wait for the build worker.
+    // Calls after that must fail with that exit, instead of going to a new
+    // build worker, which has no project.
+    const { exitCode, cliOutput } = await next.build({
+      env: { NEXT_CPU_PROF: '1', TEST_KILL_BUILD_WORKER_BETWEEN_CALLS: '1' },
+    })
+
+    expect(exitCode).toBe(1)
+    expect(cliOutput).toContain(
+      'Next.js Turbopack build worker exited with code: null and signal: SIGKILL'
+    )
+    expect(cliOutput).not.toContain(
+      'Turbopack is not waiting for onBeforeDeferredEntries'
+    )
+
+    // See above: no other build worker was started.
     const profiles = await readdir(join(next.testDir, '.next-profiles'))
     expect(profiles.filter((f) => f.startsWith('build-turbopack-'))).toEqual([])
     expect(profiles.some((f) => f.startsWith('cpu-profile-'))).toBe(true)
