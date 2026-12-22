@@ -121,5 +121,9 @@ describe('app-route-response-delivery', () => {
     const reval204Res = await next.fetch('/api/revalidation-204')
     expect(reval204Res.status).toBe(204)
     expect(await reval204Res.text()).toBe('')
+
+    const tlaCacheRes = await next.fetch('/api/tla-unstable-cache')
+    expect(tlaCacheRes.status).toBe(200)
+    expect(await tlaCacheRes.json()).toEqual({ cachedAtInit: true })
   })
 })

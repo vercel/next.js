@@ -340,13 +340,20 @@ function handleRequestFast(
 
   const isMinimalMode = Boolean(getRequestMeta(req, 'minimalMode'))
   const existingIncrementalCache = getRequestMeta(req, 'incrementalCache')
+  const hasGlobalIncrementalCache = Boolean(
+    (globalThis as typeof globalThis & { __incrementalCache?: unknown })
+      .__incrementalCache
+  )
 
-  // Delegate ISR, cold incremental cache, or on-demand revalidation to full async handler,
-  // reusing prepareResult so req.url is not mutated twice (e.g. basePath stripping).
+  // Delegate ISR, cold incremental cache (before globalThis.__incrementalCache
+  // is initialized, which top-level await userland like unstable_cache() may
+  // read during module evaluation), or on-demand revalidation to the full async
+  // handler, reusing prepareResult so req.url is not mutated twice.
   if (
     isIsr ||
     (!existingIncrementalCache &&
-      !routeModule.isIncrementalCacheReady(nextConfig)) ||
+      (!hasGlobalIncrementalCache ||
+        !routeModule.isIncrementalCacheReady(nextConfig))) ||
     (!isMinimalMode && isOnDemandRevalidate && revalidateOnlyGenerated)
   ) {
     return handleRequest(
@@ -624,10 +631,16 @@ async function handleRequest(
   const isMinimalMode = Boolean(getRequestMeta(req, 'minimalMode'))
 
   const existingIncrementalCache = getRequestMeta(req, 'incrementalCache')
+  const hasGlobalIncrementalCache = Boolean(
+    (globalThis as typeof globalThis & { __incrementalCache?: unknown })
+      .__incrementalCache
+  )
   let eagerIncrementalCache = existingIncrementalCache
   if (
     !eagerIncrementalCache &&
-    (isIsr || !routeModule.isIncrementalCacheReady(nextConfig))
+    (isIsr ||
+      !hasGlobalIncrementalCache ||
+      !routeModule.isIncrementalCacheReady(nextConfig))
   ) {
     eagerIncrementalCache = await routeModule.getIncrementalCache(
       req,
