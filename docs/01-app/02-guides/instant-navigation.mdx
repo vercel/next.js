@@ -88,7 +88,7 @@ Next.js can also generate an [**App Shell**](/docs/app/glossary#app-shell) per r
 
 #### When a fallback suspends
 
-If a `<Suspense>` fallback reads `cookies()`, `headers()`, or the full URL during prerendering, the fallback itself suspends. React looks for the next `<Suspense>` boundary higher in the tree. On a client navigation, only boundaries below the [shared layout](#what-instant-means) can show a fallback.
+A `<Suspense>` fallback follows the same prerendering rules as the rest of the component tree. It suspends if it reads uncached data, calls `cookies()` or `headers()`, or reads the full URL. React looks for the next `<Suspense>` boundary higher in the tree. On a client navigation, only boundaries below the [shared layout](#what-instant-means) can show a fallback.
 
 Use a loading message or skeleton that can render immediately. Cached data can go directly in the fallback. If part of the fallback needs to wait for data, wrap that part in its own `<Suspense>` boundary. This also applies to [`loading.js`](/docs/app/api-reference/file-conventions/loading), which Next.js uses as the fallback for a route segment.
 
