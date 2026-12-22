@@ -1,5 +1,5 @@
 /* eslint-disable jest/no-standalone-expect */
-/* eslint-disable jest/no-identical-title */
+/* oxlint-disable jest-js/no-identical-title */
 import { isNextStart, nextTestSetup, type Playwright } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 import path from 'path'
