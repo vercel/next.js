@@ -526,4 +526,99 @@ describe('sendResponse', () => {
     expect(res204.headers['content-length']).toBeUndefined()
     expect(res204.headers['transfer-encoding']).toBeUndefined()
   })
+
+  it('honors deleted default content-type and pre-existing transfer-encoding on fast responses', async () => {
+    server = http.createServer(async (req, res) => {
+      if (req.url === '/no-ct') {
+        const response = NextResponse.json({ ok: true })
+        response.headers.delete('content-type')
+        await sendResponse(
+          new NodeNextRequest(req),
+          new NodeNextResponse(res),
+          response
+        )
+        return
+      }
+      if (req.url === '/chunked') {
+        res.setHeader('transfer-encoding', 'chunked')
+        await sendResponse(
+          new NodeNextRequest(req),
+          new NodeNextResponse(res),
+          NextResponse.json({ ok: true })
+        )
+        return
+      }
+      // Null-body fast response with rejecting waitUntil ends immediately without failing
+      const rejectingWaitUntil = Promise.reject(new Error('bg failure'))
+      rejectingWaitUntil.catch(() => {})
+      const nullResp = new Response(null, { status: 204 }) as Response & {
+        [NEXT_RESPONSE_FAST_SEND]?: () => {
+          status: number
+          statusText: string
+          rawBody: null
+          defaultContentType: undefined
+          headers: undefined
+          headersInit: undefined
+          markUsed: () => void
+        }
+      }
+      nullResp[NEXT_RESPONSE_FAST_SEND] = () => ({
+        status: 204,
+        statusText: '',
+        rawBody: null,
+        defaultContentType: undefined,
+        headers: undefined,
+        headersInit: undefined,
+        markUsed: () => {},
+      })
+      await sendResponse(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        nullResp,
+        rejectingWaitUntil
+      )
+    })
+    const baseUrl = await listen(server)
+
+    const noCtRes = await fetch(`${baseUrl}/no-ct`)
+    expect(noCtRes.status).toBe(200)
+    expect(noCtRes.headers.get('content-type')).toBeNull()
+    expect(await noCtRes.text()).toBe('{"ok":true}')
+
+    const chunkedRes = await fetch(`${baseUrl}/chunked`)
+    expect(chunkedRes.status).toBe(200)
+    expect(chunkedRes.headers.get('content-length')).toBeNull()
+    expect(chunkedRes.headers.get('transfer-encoding')).toBe('chunked')
+    expect(await chunkedRes.json()).toEqual({ ok: true })
+
+    const nullRes = await fetch(`${baseUrl}/null`)
+    expect(nullRes.status).toBe(204)
+  })
+
+  it('releases buffered waitUntil promptly when the client disconnects', async () => {
+    let sendPromise!: Promise<void>
+    let sendStarted!: () => void
+    const started = new Promise<void>((r) => {
+      sendStarted = r
+    })
+    const neverSettles = new Promise<void>(() => {})
+    server = http.createServer((req, res) => {
+      sendPromise = sendResponse(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        NextResponse.json({ ok: true }),
+        neverSettles
+      )
+      sendStarted()
+    })
+    const baseUrl = await listen(server)
+    const clientReq = http.get(baseUrl, (res) => {
+      res.once('data', () => {
+        clientReq.destroy()
+      })
+    })
+    clientReq.on('error', () => {})
+    await started
+    await expect(sendPromise).resolves.toBeUndefined()
+  })
 })

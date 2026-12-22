@@ -5,6 +5,7 @@
 
 const NATIVE_RESPONSE_KEY = Symbol.for('next.nativeResponse')
 const FAST_SEND_KEY = Symbol.for('next.response.fastSend')
+const LAZY_REQUEST_MATERIALIZE_KEY = Symbol.for('next.request.materialize')
 const FAST_STATE_KEY = Symbol('next.fastResponse.state')
 
 export {}
@@ -309,8 +310,20 @@ if (
           return
         }
         const headersInit = init?.headers as Record<string, string> | undefined
+        // Fetch 'extract a body' copies BufferSource bytes at construction time
+        // so later caller mutations or buffer detaches cannot affect the body.
+        let storedBody: FastBody
+        if (!hasBody) {
+          storedBody = null
+        } else if (body instanceof Uint8Array) {
+          storedBody = new Uint8Array(body)
+        } else if (body instanceof ArrayBuffer) {
+          storedBody = new Uint8Array(body.slice(0))
+        } else {
+          storedBody = body as FastBody
+        }
         this[FAST_STATE_KEY] = {
-          body: hasBody ? (body as FastBody) : null,
+          body: storedBody,
           status,
           statusText: init?.statusText ?? '',
           defaultContentType:
@@ -536,4 +549,52 @@ if (
   Object.defineProperty(FastResponse, 'name', { value: 'Response' })
 
   globalThis.Response = FastResponse as unknown as typeof Response
+
+  // Unwrap lazy Node NextRequest instances passed directly to native
+  // `new Request(req)` or `fetch(req)` so undici receives a branded Request.
+  if (typeof globalThis.Request === 'function') {
+    const NativeRequest = globalThis.Request
+    globalThis.Request = new Proxy(NativeRequest, {
+      construct(target, args, newTarget) {
+        const first = args[0]
+        if (
+          typeof first === 'object' &&
+          first !== null &&
+          typeof (first as Record<symbol, unknown>)[
+            LAZY_REQUEST_MATERIALIZE_KEY
+          ] === 'function'
+        ) {
+          const nextArgs = args.slice()
+          nextArgs[0] = (first as Record<symbol, () => Request>)[
+            LAZY_REQUEST_MATERIALIZE_KEY
+          ]()
+          return Reflect.construct(target, nextArgs, newTarget)
+        }
+        return Reflect.construct(target, args, newTarget)
+      },
+    })
+  }
+
+  if (typeof globalThis.fetch === 'function') {
+    const NativeFetch = globalThis.fetch
+    globalThis.fetch = new Proxy(NativeFetch, {
+      apply(target, thisArg, args) {
+        const first = args[0]
+        if (
+          typeof first === 'object' &&
+          first !== null &&
+          typeof (first as Record<symbol, unknown>)[
+            LAZY_REQUEST_MATERIALIZE_KEY
+          ] === 'function'
+        ) {
+          const nextArgs = args.slice()
+          nextArgs[0] = (first as Record<symbol, () => Request>)[
+            LAZY_REQUEST_MATERIALIZE_KEY
+          ]()
+          return Reflect.apply(target, thisArg, nextArgs)
+        }
+        return Reflect.apply(target, thisArg, args)
+      },
+    })
+  }
 }

@@ -434,7 +434,11 @@ export async function sendResponse(
           applyHeader(name, fast.headersInit[name])
         }
       }
+      // Only apply defaultContentType when headers were not materialized
+      // (materialization already inserted defaultContentType, so absence means
+      // the caller explicitly deleted it).
       if (
+        !fast.headers &&
         !hasContentType &&
         fast.defaultContentType &&
         !res.hasHeader('content-type')
@@ -482,14 +486,6 @@ export async function sendResponse(
       const rawBody = fast.rawBody
       fast.markUsed()
       if (rawBody === undefined || rawBody === null) {
-        if (waitUntil) {
-          originalResponse.flushHeaders()
-          try {
-            await waitUntil
-          } catch (err) {
-            throw new Error('failed to pipe response', { cause: err })
-          }
-        }
         originalResponse.end()
         return
       }
@@ -522,12 +518,40 @@ export async function sendResponse(
         ) {
           return
         }
-        try {
-          await waitUntil
-        } catch (err) {
-          throw new Error('failed to pipe response', { cause: err })
-        }
+        // Race waitUntil against client disconnect (matching streamToNodeResponse)
+        // so a disconnected response does not hang awaiting background work.
+        const disconnected = await new Promise<boolean>((resolve, reject) => {
+          let settled = false
+          const onClose = () => {
+            if (settled) return
+            settled = true
+            resolve(true)
+          }
+          originalResponse.once('close', onClose)
+          waitUntil.then(
+            () => {
+              if (settled) return
+              settled = true
+              originalResponse.off('close', onClose)
+              resolve(false)
+            },
+            (err) => {
+              if (settled) return
+              settled = true
+              originalResponse.off('close', onClose)
+              reject(new Error('failed to pipe response', { cause: err }))
+            }
+          )
+          if (
+            originalResponse.errored ||
+            originalResponse.destroyed ||
+            originalResponse.writableFinished
+          ) {
+            onClose()
+          }
+        })
         if (
+          disconnected ||
           originalResponse.errored ||
           originalResponse.destroyed ||
           originalResponse.writableFinished
@@ -559,7 +583,10 @@ export async function sendResponse(
         !originalResponse.hasHeader('trailer')
       if (!canCoalesce) {
         originalResponse.flushHeaders()
-      } else if (!originalResponse.hasHeader('content-length')) {
+      } else if (
+        !originalResponse.hasHeader('content-length') &&
+        !originalResponse.hasHeader('transfer-encoding')
+      ) {
         originalResponse.setHeader('content-length', byteLen)
       }
       await new Promise<void>((resolve) => {
