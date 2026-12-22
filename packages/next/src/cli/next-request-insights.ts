@@ -38,12 +38,11 @@ export async function listRequestInsights(
   options: ListRequestInsightsOptions,
   directory?: string,
   rawJson = false
-) {
+): Promise<{ loadedConfig: boolean }> {
   const { snapshot, loadedConfig } = await loadSnapshot(options, directory)
   if (rawJson && options.json) {
     console.log(JSON.stringify(snapshot, null, 2))
-    if (loadedConfig) await exitAfterOutput()
-    return
+    return { loadedConfig }
   }
   const { route } = options
   const requests = route
@@ -65,8 +64,7 @@ export async function listRequestInsights(
         2
       )
     )
-    if (loadedConfig) await exitAfterOutput()
-    return
+    return { loadedConfig }
   }
 
   if (requests.length === 0) {
@@ -75,8 +73,7 @@ export async function listRequestInsights(
         ? `No retained requests match "${route}".`
         : 'No request insights captured yet.'
     )
-    if (loadedConfig) await exitAfterOutput()
-    return
+    return { loadedConfig }
   }
 
   console.log(
@@ -93,22 +90,21 @@ export async function listRequestInsights(
       byStart ? firstStart : undefined
     )
   }
-  if (loadedConfig) await exitAfterOutput()
+  return { loadedConfig }
 }
 
 export async function getRequestInsight(
   requestId: string,
   options: GetRequestInsightOptions,
   directory?: string
-) {
+): Promise<{ loadedConfig: boolean }> {
   const { snapshot, loadedConfig } = await loadSnapshot(options, directory)
   const found = findRequest(snapshot.requests, requestId)
 
   if (options.json) {
     const { request = null, instantInsights } = found
     console.log(JSON.stringify({ request, instantInsights }, null, 2))
-    if (loadedConfig) await exitAfterOutput()
-    return
+    return { loadedConfig }
   }
   if (found.request) {
     printRequestDetails(found.request, snapshot.requests)
@@ -120,16 +116,7 @@ export async function getRequestInsight(
     console.log('Instant Insights validation:')
     printRequestDetails(entry, snapshot.requests)
   }
-  if (loadedConfig) await exitAfterOutput()
-}
-
-async function exitAfterOutput(): Promise<void> {
-  if (process.stdout.writableLength > 0) {
-    await new Promise<void>((resolve) => {
-      process.stdout.once('drain', resolve)
-    })
-  }
-  process.exit(0)
+  return { loadedConfig }
 }
 
 type SnapshotFetchResult =
@@ -164,15 +151,11 @@ async function fetchSnapshot(devServerUrl: URL): Promise<SnapshotFetchResult> {
   }
 
   if (!response.ok) {
-    const isJsonError =
-      typeof data === 'object' &&
-      data !== null &&
-      'error' in data &&
-      typeof data.error === 'string'
+    const jsonError = getJsonErrorMessage(data)
     return {
       kind: 'error',
       status: response.status,
-      isJsonError,
+      isJsonError: jsonError !== undefined,
       message: getResponseError(data, response.status),
     }
   }
@@ -201,6 +184,10 @@ async function loadSnapshot(
     return printAndExit(result.message)
   }
 
+  // Probe the default `.next/dev/lock` before loading `next.config` so apps
+  // using the default distDir skip config evaluation and plugin side effects.
+  // A responsive dev server at the default lock takes precedence over a
+  // configured custom `distDir`.
   const projectDir = getProjectDir(directory)
   const defaultLockfilePath = path.join(
     projectDir,
@@ -213,11 +200,11 @@ async function loadSnapshot(
     if (defaultResult.kind === 'ok') {
       return { snapshot: defaultResult.snapshot, loadedConfig: false }
     }
-    // A real Next.js dev server responds with HTTP 400 and `{ error }` when
-    // Request Insights is disabled. Any other failure (such as a stale lockfile
+    // `router-server` responds with HTTP 404 and `{ error }` when Request
+    // Insights is disabled. Any other failure (such as a stale lockfile
     // pointing at an unreachable port while a custom `distDir` is active) falls
     // back to reading `next.config`.
-    if (defaultResult.status === 400 && defaultResult.isJsonError) {
+    if (defaultResult.status === 404 && defaultResult.isJsonError) {
       return printAndExit(defaultResult.message)
     }
   }
@@ -443,7 +430,7 @@ function isProcessAlive(pid: unknown): boolean {
   }
 }
 
-function getResponseError(data: unknown, status: number): string {
+function getJsonErrorMessage(data: unknown): string | undefined {
   if (
     typeof data === 'object' &&
     data !== null &&
@@ -452,8 +439,11 @@ function getResponseError(data: unknown, status: number): string {
   ) {
     return data.error
   }
+  return undefined
+}
 
-  return `Request failed with ${status}`
+function getResponseError(data: unknown, status: number): string {
+  return getJsonErrorMessage(data) ?? `Request failed with ${status}`
 }
 
 function isRequestInsightsSnapshot(

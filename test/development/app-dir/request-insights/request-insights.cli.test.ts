@@ -341,4 +341,59 @@ describe('request insights', () => {
       'expected requests and fetches to be arrays'
     )
   })
+
+  it('defaults NODE_ENV to development and exits cleanly when next.config leaves an open handle', async () => {
+    const server = createServer((_req, res) => {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ requests: [createRequest(1)] }))
+    })
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve)
+    })
+
+    const originalConfig = await next.readFile('next.config.js')
+    try {
+      const address = server.address() as AddressInfo
+      await next.patchFile(
+        'next.config.js',
+        `const { createServer } = require('http')
+const fs = require('fs')
+const path = require('path')
+fs.writeFileSync(
+  path.join(__dirname, 'observed-node-env.txt'),
+  String(process.env.NODE_ENV)
+)
+createServer(() => {}).listen(0, '127.0.0.1')
+module.exports = { distDir: 'build' }
+`
+      )
+      await next.patchFile(
+        'build/dev/lock',
+        JSON.stringify({
+          pid: process.pid,
+          port: address.port,
+          hostname: '127.0.0.1',
+          appUrl: `http://127.0.0.1:${address.port}`,
+          startedAt: Date.now(),
+        })
+      )
+
+      const result = await next.runCommand([
+        'experimental-request-insights',
+        'list',
+        '--json',
+      ])
+
+      expect(result.code).toBe(0)
+      expect(JSON.parse(result.stdout).requests).toHaveLength(1)
+      expect(await next.readFile('observed-node-env.txt')).toBe('development')
+    } finally {
+      await next.patchFile('next.config.js', originalConfig)
+      await next.remove('build').catch(() => {})
+      await next.deleteFile('observed-node-env.txt').catch(() => {})
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()))
+      })
+    }
+  })
 })

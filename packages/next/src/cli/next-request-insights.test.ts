@@ -18,11 +18,13 @@ describe('next-request-insights dev server discovery', () => {
   const originalExit = process.exit
   let tempDir: string
   let logSpy: jest.SpyInstance
+  let errorSpy: jest.SpyInstance
 
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'next-ri-discovery-'))
     mockLoadDistDir.mockReset()
     logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+    errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
     global.fetch = jest.fn(
       async () => new Response(JSON.stringify({ requests: [] }))
     ) as typeof fetch
@@ -32,6 +34,7 @@ describe('next-request-insights dev server discovery', () => {
     global.fetch = originalFetch
     process.exit = originalExit
     logSpy.mockRestore()
+    errorSpy.mockRestore()
     fs.rmSync(tempDir, { recursive: true, force: true })
   })
 
@@ -49,12 +52,51 @@ describe('next-request-insights dev server discovery', () => {
       })
     )
 
-    await listRequestInsights({ sort: 'newest', limit: 10 }, tempDir)
+    const result = await listRequestInsights(
+      { sort: 'newest', limit: 10 },
+      tempDir
+    )
 
+    expect(result).toEqual({ loadedConfig: false })
     expect(mockLoadDistDir).not.toHaveBeenCalled()
     expect(global.fetch).toHaveBeenCalledWith(
       new URL('http://127.0.0.1:3002/_next/development/request-insights')
     )
+  })
+
+  it('exits without loading next.config when the default server returns a 404 JSON error', async () => {
+    const lockDir = path.join(tempDir, '.next', 'dev')
+    fs.mkdirSync(lockDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(lockDir, 'lock'),
+      JSON.stringify({
+        pid: process.pid,
+        port: 3002,
+        hostname: '127.0.0.1',
+        appUrl: 'http://127.0.0.1:3002',
+        startedAt: Date.now(),
+      })
+    )
+    const disabledMessage =
+      'Request Insights is not enabled. Set experimental.requestInsights = true and restart next dev.'
+    global.fetch = jest.fn(
+      async () =>
+        new Response(JSON.stringify({ error: disabledMessage }), {
+          status: 404,
+        })
+    ) as typeof fetch
+    const exitError = new Error('process.exit')
+    process.exit = jest.fn(() => {
+      throw exitError
+    }) as unknown as typeof process.exit
+
+    await expect(
+      listRequestInsights({ sort: 'newest', limit: 10 }, tempDir)
+    ).rejects.toThrow(exitError)
+
+    expect(mockLoadDistDir).not.toHaveBeenCalled()
+    expect(errorSpy).toHaveBeenCalledWith(disabledMessage)
+    expect(process.exit).toHaveBeenCalledWith(1)
   })
 
   it('falls back to loadDistDirForDevServer when a stale .next/dev/lock is unreachable', async () => {
@@ -94,19 +136,19 @@ describe('next-request-insights dev server discovery', () => {
       return new Response(JSON.stringify({ requests: [] }))
     }) as typeof fetch
 
-    const exitMock = jest.fn()
-    process.exit = exitMock as unknown as typeof process.exit
+    const result = await listRequestInsights(
+      { sort: 'newest', limit: 10 },
+      tempDir
+    )
 
-    await listRequestInsights({ sort: 'newest', limit: 10 }, tempDir)
-
+    expect(result).toEqual({ loadedConfig: true })
     expect(mockLoadDistDir).toHaveBeenCalledWith(tempDir)
     expect(global.fetch).toHaveBeenLastCalledWith(
       new URL('http://127.0.0.1:3003/_next/development/request-insights')
     )
-    expect(exitMock).toHaveBeenCalledWith(0)
   })
 
-  it('falls back to loadDistDirForDevServer and exits cleanly for a custom distDir', async () => {
+  it('falls back to loadDistDirForDevServer for a custom distDir', async () => {
     const customLockDir = path.join(tempDir, '.custom-next', 'dev')
     fs.mkdirSync(customLockDir, { recursive: true })
     fs.writeFileSync(
@@ -122,15 +164,16 @@ describe('next-request-insights dev server discovery', () => {
     mockLoadDistDir.mockResolvedValue({
       distDir: path.join('.custom-next', 'dev'),
     })
-    const exitMock = jest.fn()
-    process.exit = exitMock as unknown as typeof process.exit
 
-    await listRequestInsights({ sort: 'newest', limit: 10 }, tempDir)
+    const result = await listRequestInsights(
+      { sort: 'newest', limit: 10 },
+      tempDir
+    )
 
+    expect(result).toEqual({ loadedConfig: true })
     expect(mockLoadDistDir).toHaveBeenCalledWith(tempDir)
     expect(global.fetch).toHaveBeenCalledWith(
       new URL('http://127.0.0.1:3003/_next/development/request-insights')
     )
-    expect(exitMock).toHaveBeenCalledWith(0)
   })
 })
