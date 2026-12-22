@@ -29,7 +29,7 @@ use next_core::{
         NextEcmascriptClientReferenceTransition, ServerEntries, find_server_entries,
     },
     next_config::NextConfig,
-    next_dynamic::NextDynamicTransition,
+    next_dynamic::{NextDynamicClientTransition, NextDynamicTransition},
     next_edge::route_regex::get_named_middleware_regex,
     next_manifests::{
         AppPathsManifest, BuildManifest, EdgeFunctionDefinition, MiddlewaresManifestV2,
@@ -412,7 +412,7 @@ impl AppProject {
                 (
                     rcstr!("next-dynamic-client"),
                     ResolvedVc::upcast(
-                        NextDynamicTransition::new_client(Vc::upcast(self.client_transition()))
+                        NextDynamicClientTransition::new(Vc::upcast(self.client_transition()))
                             .to_resolved()
                             .await?,
                     ),
@@ -516,7 +516,7 @@ impl AppProject {
             (
                 rcstr!("next-dynamic-client"),
                 ResolvedVc::upcast(
-                    NextDynamicTransition::new_client(Vc::upcast(self.client_transition()))
+                    NextDynamicClientTransition::new(Vc::upcast(self.client_transition()))
                         .to_resolved()
                         .await?,
                 ),
@@ -567,7 +567,7 @@ impl AppProject {
             (
                 rcstr!("next-dynamic-client"),
                 ResolvedVc::upcast(
-                    NextDynamicTransition::new_client(Vc::upcast(self.client_transition()))
+                    NextDynamicClientTransition::new(Vc::upcast(self.client_transition()))
                         .to_resolved()
                         .await?,
                 ),
@@ -704,7 +704,7 @@ impl AppProject {
             (
                 rcstr!("next-dynamic-client"),
                 ResolvedVc::upcast(
-                    NextDynamicTransition::new_client(Vc::upcast(self.client_transition()))
+                    NextDynamicClientTransition::new(Vc::upcast(self.client_transition()))
                         .to_resolved()
                         .await?,
                 ),
@@ -776,7 +776,7 @@ impl AppProject {
             (
                 rcstr!("next-dynamic-client"),
                 ResolvedVc::upcast(
-                    NextDynamicTransition::new_client(Vc::upcast(self.client_transition()))
+                    NextDynamicClientTransition::new(Vc::upcast(self.client_transition()))
                         .to_resolved()
                         .await?,
                 ),
@@ -3665,11 +3665,10 @@ impl AppEndpoint {
             // The page server component is not chunked as a separate group of the chain, but
             // as part of the RSC entry chunk group, which continues into its shared chunk group.
             // That shared group is available as well.
+            let chunk_group_info = module_graphs.full.chunk_group_info();
             if let Some(&page) = client_references.await?.server_component_entries.last() {
                 let page_group = ChunkGroupKey::Shared(ResolvedVc::upcast(page));
-                let page_is_shared_group = module_graphs
-                    .full
-                    .chunk_group_info()
+                let page_is_shared_group = chunk_group_info
                     .get_chunk_groups_for_module(Vc::upcast(*page))
                     .await?
                     .iter()
@@ -3679,6 +3678,25 @@ impl AppEndpoint {
                         .with_chunk_group(module_graphs.full, page_group)
                         .await?;
                 }
+            }
+            // So is the merged group of the server utilities of this entry. Without a per-page
+            // module graph it is chunked as part of the RSC entry chunk group too (see
+            // `node_app_entry_chunk_group`), but its key isn't part of that availability. The
+            // framework client reference proxies (e.g. of the layout router) are in that group.
+            // Keeping them would select the merged RSC groups of the server utilities of every
+            // page, and so chunk proxies of every page for each page.
+            let entry_index = chunk_group_info
+                .get_index_of(ChunkGroupKey::Entry(vec![app_entry.rsc_entry]))
+                .await?;
+            if let Some(server_utilities_group) = chunk_group_info
+                .get_shared_merged_chunk_group(entry_index, NEXT_SERVER_UTILITY_MERGE_TAG.clone())
+                .await?
+                .as_ref()
+                .and_then(|group| group.kind.key())
+            {
+                rsc_entry_availability_info = rsc_entry_availability_info
+                    .with_chunk_group(module_graphs.full, server_utilities_group)
+                    .await?;
             }
             let rsc_chunks = get_app_client_references_rsc_chunks(
                 app_entry.rsc_entry.ident(),
