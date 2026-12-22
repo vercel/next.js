@@ -341,6 +341,29 @@ exports.strayThrow = () =>
       expect(error.cause.error).toBeUndefined()
       expect(error.cause.suppressed).toBeUndefined()
     })
+
+    it('uses a plain Error when the receiver has no SuppressedError constructor', async () => {
+      const descriptor = Object.getOwnPropertyDescriptor(
+        globalThis,
+        'SuppressedError'
+      )!
+      // A built-in function that isn't a constructor.
+      Object.defineProperty(globalThis, 'SuppressedError', {
+        ...descriptor,
+        value: Math.max,
+      })
+      try {
+        const worker = createWorker()
+        const error: any = await worker
+          .suppressedError(false)
+          .catch((err) => err)
+        expect(error).toBeInstanceOf(Error)
+        expect(error.name).toBe('SuppressedError')
+        expect(error.message).toBe('cleanup failure')
+      } finally {
+        Object.defineProperty(globalThis, 'SuppressedError', descriptor)
+      }
+    })
   })
 
   it('recreates nested causes up to a fixed depth', async () => {

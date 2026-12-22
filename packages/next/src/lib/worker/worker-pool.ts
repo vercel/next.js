@@ -31,20 +31,20 @@ import {
  */
 function createError(name: string, message: string): Error {
   const ErrorConstructor = (globalThis as Record<string, unknown>)[name]
-  if (name === 'AggregateError' && typeof ErrorConstructor === 'function') {
-    return new (ErrorConstructor as AggregateErrorConstructor)([], message)
-  }
-  if (name === 'SuppressedError' && typeof ErrorConstructor === 'function') {
-    return new (ErrorConstructor as new (
-      error: unknown,
-      suppressed: unknown,
-      message: string
-    ) => Error)(undefined, undefined, message)
-  }
   if (
     typeof ErrorConstructor === 'function' &&
     (ErrorConstructor === Error || ErrorConstructor.prototype instanceof Error)
   ) {
+    if (name === 'AggregateError') {
+      return new (ErrorConstructor as AggregateErrorConstructor)([], message)
+    }
+    if (name === 'SuppressedError') {
+      return new (ErrorConstructor as new (
+        error: unknown,
+        suppressed: unknown,
+        message: string
+      ) => Error)(undefined, undefined, message)
+    }
     return new (ErrorConstructor as ErrorConstructor)(message)
   }
   return new Error(message)

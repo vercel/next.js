@@ -1,5 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
-import { readdir, readFile } from 'fs-extra'
+import { readdir, readFile, remove } from 'fs-extra'
 import { join } from 'path'
 
 interface TraceEvent {
@@ -258,22 +258,33 @@ describe('turbopack-build-worker', () => {
     })
 
     it('should exit when the build fails before compiling', async () => {
-      // `generateBuildId` runs before the compilation starts. The build must
-      // still report the failure and exit with the worker enabled.
+      await remove(join(next.testDir, '.next-profiles'))
+      // `rewrites` runs after the build worker has been spawned, but before
+      // the compilation starts. The worker must not keep the build process
+      // alive.
       await next.patchFile(
         'next.config.ts',
         (content) =>
           content!.replace(
             'const nextConfig: NextConfig = {',
             `const nextConfig: NextConfig = {
-  generateBuildId: async () => {
+  rewrites: async () => {
     throw new Error('build-worker-pre-compile-failure')
   },`
           ),
         async () => {
-          const { exitCode, cliOutput } = await next.build()
+          const { exitCode, cliOutput } = await next.build({
+            env: { NEXT_CPU_PROF: '1' },
+          })
           expect(exitCode).not.toBe(0)
           expect(cliOutput).toContain('build-worker-pre-compile-failure')
+
+          // The build worker only writes its CPU profile when it is shut down
+          // normally, so this shows that it was running and was ended.
+          const profiles = await readdir(join(next.testDir, '.next-profiles'))
+          expect(
+            profiles.some((file) => file.startsWith('build-turbopack-'))
+          ).toBe(true)
         }
       )
     })
