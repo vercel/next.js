@@ -1377,11 +1377,11 @@ async function loadWasmRawBindings(importPath = ''): Promise<RawWasmBindings> {
 
         if (importPath) {
           // the import path must be exact when not in node_modules
-          pkgPath = path.join(importPath, pkg, 'wasm.js')
+          pkgPath = pathToFileURL(
+            path.join(importPath, pkg, 'wasm.js')
+          ).toString()
         }
-        const importedRawBindings = await import(
-          pathToFileURL(pkgPath).toString()
-        )
+        const importedRawBindings = await import(pkgPath)
         let rawBindings
         if (pkg === '@next/swc-wasm-web') {
           // https://rustwasm.github.io/docs/wasm-bindgen/examples/without-a-bundler.html
