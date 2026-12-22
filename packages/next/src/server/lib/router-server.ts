@@ -816,6 +816,14 @@ export async function initialize(opts: {
               const fastResult = serveStaticAssetFast(req, res, fastAsset, {
                 hasCompression: Boolean(compress),
                 preserveExistingHeaders: true,
+                onErrorFallback: () => {
+                  staticAssetIndex.delete(lookupKey!)
+                  return serveStatic(req, res, matchedOutput.itemPath, {
+                    root: matchedOutput.itemsRoot,
+                    // Ensures that etags are not generated for static files when disabled.
+                    etag: config.generateEtags,
+                  })
+                },
               })
               if (fastResult !== false) {
                 return await fastResult
@@ -1520,8 +1528,10 @@ export async function initialize(opts: {
               !rawUrl ||
               rawUrl.charCodeAt(0) !== 47 /* '/' */ ||
               rawUrl.includes('..') ||
+              rawUrl.includes('/.') ||
               rawUrl.includes('\\') ||
-              rawUrl.includes('#')
+              rawUrl.includes('#') ||
+              rawUrl.includes('\0')
             ) {
               return false
             }
@@ -1547,16 +1557,18 @@ export async function initialize(opts: {
               const staticAsset = staticAssetIndex.get(pathname)
               if (staticAsset !== undefined) {
                 if (canServeStaticAssetFast(req, staticAsset)) {
-                  if (compress) {
-                    // @ts-expect-error not express req/res
-                    compress(req, res, noop)
-                    res.once('close', () => {
-                      if (res.writableFinished) return
-                      releaseCompressionStream(res)
-                    })
-                  }
                   const served = serveStaticAssetFast(req, res, staticAsset, {
                     hasCompression: Boolean(compress),
+                    beforeDeliver: compress
+                      ? () => {
+                          // @ts-expect-error not express req/res
+                          compress(req, res, noop)
+                          res.once('close', () => {
+                            if (res.writableFinished) return
+                            releaseCompressionStream(res)
+                          })
+                        }
+                      : undefined,
                     onErrorFallback: () => {
                       staticAssetIndex?.delete(pathname)
                       return requestHandlerInner(req, res)
@@ -1592,10 +1604,6 @@ export async function initialize(opts: {
             ) {
               const staticRoute = fastStaticRoutes.get(pathname)
               if (staticRoute !== undefined) {
-                if (req.headers['x-prerender-revalidate'] !== undefined) {
-                  fastStaticRoutes.delete(pathname)
-                  return false
-                }
                 if (canServeStaticRouteFast(req)) {
                   if (compress) {
                     // @ts-expect-error not express req/res
@@ -1691,7 +1699,7 @@ export async function initialize(opts: {
                 ? 'https'
                 : 'http'
             const initURL = trustHostHeader
-              ? `https://${headers.host || 'localhost'}${rawUrl}`
+              ? `${proto}://${headers.host || 'localhost'}${rawUrl}`
               : serverPort
                 ? `${proto === 'https' ? httpsOriginPrefix : httpOriginPrefix}${rawUrl}`
                 : rawUrl

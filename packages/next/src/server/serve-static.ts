@@ -180,10 +180,11 @@ function indexStaticDirectory(
         stack.push({ abs, rel })
         continue
       }
-      if (!entry.isFile() && !entry.isSymbolicLink()) continue
+      // Only index regular files; let symlinks fall back to `send`.
+      if (!entry.isFile()) continue
       let stat: fs.Stats
       try {
-        stat = fs.statSync(abs)
+        stat = fs.lstatSync(abs)
       } catch {
         continue
       }
@@ -347,12 +348,14 @@ function deliverStaticAssetFast(
   asset: StaticAssetMeta,
   preserve: boolean,
   hasCompression: boolean,
+  beforeDeliver?: () => void,
   onErrorFallback?: () => Promise<unknown>
 ): Promise<void> {
   const method = req.method
 
   // Conditional 304 Not Modified (zero read I/O)
   if (isNotModified(req, asset)) {
+    beforeDeliver?.()
     if (preserve || res.getHeaderNames().length > 0) {
       if (!res.hasHeader('cache-control')) {
         res.setHeader('Cache-Control', asset.cacheControl)
@@ -380,6 +383,7 @@ function deliverStaticAssetFast(
 
   // HEAD request (zero read I/O)
   if (method === 'HEAD') {
+    beforeDeliver?.()
     if (preserve || hasCompression || res.getHeaderNames().length > 0) {
       applyStaticHeaders(res, asset, asset.size)
       res.statusCode = 200
@@ -409,6 +413,7 @@ function deliverStaticAssetFast(
         resolve()
         return
       }
+      beforeDeliver?.()
       if (preserve || hasCompression || res.getHeaderNames().length > 0) {
         applyStaticHeaders(res, asset, data.byteLength)
         res.statusCode = 200
@@ -436,6 +441,7 @@ export function serveStaticAssetFast(
   opts?: {
     hasCompression?: boolean
     preserveExistingHeaders?: boolean
+    beforeDeliver?: () => void
     onErrorFallback?: () => Promise<unknown>
   }
 ): false | Promise<void> {
@@ -446,7 +452,7 @@ export function serveStaticAssetFast(
   const preserve = Boolean(opts?.preserveExistingHeaders)
   const hasCompression = Boolean(opts?.hasCompression)
 
-  // Immutable /_next/static/* build assets never change after startup, so skip fs.stat.
+  // Immutable /_next/static/* build assets never change after startup, so skip fs.lstat.
   if (asset.isImmutable) {
     return deliverStaticAssetFast(
       req,
@@ -454,14 +460,16 @@ export function serveStaticAssetFast(
       asset,
       preserve,
       hasCompression,
+      opts?.beforeDeliver,
       opts?.onErrorFallback
     )
   }
 
   // Mutable public/* and service-worker/* assets refresh stat validators on each
-  // request so replaced or deleted files never return stale 304 or HEAD responses.
+  // request via lstat so replaced, symlinked, grown (>2MB), or deleted files
+  // never return stale 304/HEAD responses or bypass fallback streaming.
   return new Promise<void>((resolve, reject) => {
-    fs.stat(asset.fsPath, (err, stat) => {
+    fs.lstat(asset.fsPath, (err, stat) => {
       if (err || !stat.isFile() || stat.size > MAX_FAST_STATIC_FILE_SIZE) {
         if (opts?.onErrorFallback) {
           opts.onErrorFallback().then(
@@ -484,6 +492,7 @@ export function serveStaticAssetFast(
         asset,
         preserve,
         hasCompression,
+        opts?.beforeDeliver,
         opts?.onErrorFallback
       ).then(resolve, reject)
     })

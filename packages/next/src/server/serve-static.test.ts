@@ -613,4 +613,52 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     })
     expect(afterDelete.status).toBe(404)
   })
+
+  it('falls back to send streaming when a mutable public file grows beyond 2MB or becomes a symlink', async () => {
+    const index = buildProductionStaticAssetIndex({
+      publicDir,
+      nextStaticDir,
+      generateEtags: true,
+      basePath: '',
+    })
+    const fastAsset = index.get('/asset.json')!
+    expect(fastAsset).toBeDefined()
+
+    let fallbackCalls = 0
+    server = http.createServer(async (req, res) => {
+      const served = serveStaticAssetFast(req, res, fastAsset, {
+        preserveExistingHeaders: true,
+        onErrorFallback: () => {
+          fallbackCalls++
+          return serveStatic(req, res, '/asset.json', {
+            root: publicDir,
+            etag: true,
+          })
+        },
+      })
+      if (served !== false) {
+        await served
+      }
+    })
+    const url = await listen(server)
+
+    // Grow public/asset.json beyond the 2MB fast-path threshold after startup
+    const largePayload = 'x'.repeat(2 * 1024 * 1024 + 64)
+    const assetPath = path.join(publicDir, 'asset.json')
+    fs.writeFileSync(assetPath, largePayload)
+
+    const grownRes = await fetch(`${url}/asset.json`)
+    expect(grownRes.status).toBe(200)
+    expect(fallbackCalls).toBe(1)
+    expect((await grownRes.text()).length).toBe(largePayload.length)
+
+    // Replace public/asset.json with a symlink; lstat must trigger fallback instead of fast read
+    const targetPath = path.join(publicDir, 'sub', 'hello world.txt')
+    fs.unlinkSync(assetPath)
+    fs.symlinkSync(targetPath, assetPath)
+    const symRes = await fetch(`${url}/asset.json`)
+    expect(symRes.status).toBe(200)
+    expect(fallbackCalls).toBe(2)
+    expect(await symRes.text()).toBe('hi there')
+  })
 })
