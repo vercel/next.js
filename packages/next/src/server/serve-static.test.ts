@@ -505,4 +505,112 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     )
     expect(index.has('/a b.txt')).toBe(false)
   })
+
+  it('refreshes validators for mutable public files on modification and falls back on deletion', async () => {
+    const index = buildProductionStaticAssetIndex({
+      publicDir,
+      nextStaticDir,
+      generateEtags: true,
+      basePath: '',
+    })
+    expect(index.get('/asset.json')?.isImmutable).toBe(false)
+    expect(index.get('/_next/static/chunks/main.js')?.isImmutable).toBe(true)
+
+    server = http.createServer(async (req, res) => {
+      const asset = index.get(req.url || '')
+      if (!asset) {
+        res.statusCode = 404
+        res.end('not found')
+        return
+      }
+      const served = serveStaticAssetFast(req, res, asset, {
+        onErrorFallback: async () => {
+          index.delete(req.url || '')
+          res.statusCode = 404
+          res.end('deleted')
+        },
+      })
+      if (served === false) {
+        res.statusCode = 299
+        res.end('fallback')
+        return
+      }
+      await served
+    })
+    const url = await listen(server)
+
+    const httpReq = (
+      method: string,
+      reqPath: string,
+      headers: Record<string, string> = {}
+    ): Promise<{
+      status: number
+      headers: http.IncomingHttpHeaders
+      body: string
+    }> =>
+      new Promise((resolve, reject) => {
+        const parsed = new URL(reqPath, url)
+        const req = http.request(
+          {
+            host: parsed.hostname,
+            port: Number(parsed.port),
+            path: parsed.pathname,
+            method,
+            headers,
+          },
+          (res) => {
+            const chunks: Buffer[] = []
+            res.on('data', (c) => chunks.push(c))
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode || 0,
+                headers: res.headers,
+                body: Buffer.concat(chunks).toString('utf8'),
+              })
+            )
+          }
+        )
+        req.on('error', reject)
+        req.end()
+      })
+
+    const initial = await httpReq('GET', '/asset.json')
+    expect(initial.status).toBe(200)
+    const oldEtag = initial.headers.etag!
+    expect(initial.body).toBe('{"ok":true}')
+
+    // Modify file on disk with a new size and mtime
+    const assetPath = path.join(publicDir, 'asset.json')
+    fs.writeFileSync(assetPath, '{"ok":true,"updated":123}')
+    const future = new Date(Date.now() + 5000)
+    fs.utimesSync(assetPath, future, future)
+
+    // Revalidating with old ETag must return 200 with updated bytes & new ETag
+    const reval = await httpReq('GET', '/asset.json', {
+      'if-none-match': oldEtag,
+    })
+    expect(reval.status).toBe(200)
+    expect(reval.body).toBe('{"ok":true,"updated":123}')
+    expect(reval.headers.etag).not.toBe(oldEtag)
+
+    // HEAD reflects updated Content-Length
+    const headUpdated = await httpReq('HEAD', '/asset.json')
+    expect(headUpdated.status).toBe(200)
+    expect(headUpdated.headers['content-length']).toBe(
+      String('{"ok":true,"updated":123}'.length)
+    )
+
+    // Revalidating with new ETag returns 304
+    const notMod = await httpReq('GET', '/asset.json', {
+      'if-none-match': reval.headers.etag!,
+    })
+    expect(notMod.status).toBe(304)
+
+    // Deleting the file causes conditional GET and HEAD to fall back to 404
+    fs.unlinkSync(assetPath)
+    const afterDelete = await httpReq('GET', '/asset.json', {
+      'if-none-match': reval.headers.etag!,
+    })
+    expect(afterDelete.status).toBe(404)
+  })
 })

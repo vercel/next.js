@@ -102,6 +102,9 @@ import { filterInvalidDevRequestIdHeaders } from './dev-request-id'
 import { resolveRequestInsightsIdentity } from './trace/request-insights-identity'
 import { waitForResponseToFinish } from '../app-render/wait-for-response'
 import { getTracer } from './trace/tracer'
+import { AwaiterOnce } from '../after/awaiter'
+import { getBuiltinRequestContext } from '../after/builtin-request-context'
+import type { WaitUntil } from '../after/builtin-request-context'
 import {
   APP_PATHS_MANIFEST,
   APP_PATH_ROUTES_MANIFEST,
@@ -1449,6 +1452,20 @@ export async function initialize(opts: {
             fsChecker.publicFolderItems.size > 0 ||
             fsChecker.staticMetadataFiles.size > 0
           const noop = () => {}
+          let fastAwaiter: AwaiterOnce | undefined
+          const getFastWaitUntil = (): WaitUntil | undefined => {
+            const builtinRequestContext = getBuiltinRequestContext()
+            if (builtinRequestContext) {
+              return builtinRequestContext.waitUntil
+            }
+            if (!fastAwaiter) {
+              fastAwaiter = new AwaiterOnce({ onError: console.error })
+              opts.server?.once('close', () => {
+                void fastAwaiter?.awaiting()
+              })
+            }
+            return fastAwaiter.waitUntil
+          }
 
           const matchDynList = (
             list: FastDynamicEntry[] | undefined,
@@ -1540,7 +1557,10 @@ export async function initialize(opts: {
                   }
                   const served = serveStaticAssetFast(req, res, staticAsset, {
                     hasCompression: Boolean(compress),
-                    onErrorFallback: () => requestHandlerInner(req, res),
+                    onErrorFallback: () => {
+                      staticAssetIndex?.delete(pathname)
+                      return requestHandlerInner(req, res)
+                    },
                   })
                   if (served !== false) {
                     return served
@@ -1688,19 +1708,20 @@ export async function initialize(opts: {
                   initProtocol: proto,
                 }
 
+            const waitUntil = getFastWaitUntil()
             let mod = matchedEntry.mod
             if (mod === undefined) {
               mod = require(matchedEntry.filePath!)
               if (mod && typeof mod.then === 'function') {
                 return mod.then((resolved: any) => {
                   matchedEntry!.mod = resolved
-                  return resolved.handler(req, res, { requestMeta })
+                  return resolved.handler(req, res, { requestMeta, waitUntil })
                 })
               }
               matchedEntry.mod = mod
             }
 
-            const result = mod.handler(req, res, { requestMeta })
+            const result = mod.handler(req, res, { requestMeta, waitUntil })
             return result === undefined ? RESOLVED_VOID : result
           }
         }

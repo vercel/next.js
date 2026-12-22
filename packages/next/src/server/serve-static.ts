@@ -59,14 +59,71 @@ export interface StaticAssetMeta {
   fsPath: string
   itemPath: string
   size: number
+  mtimeMs: number
   mtimeSecMs: number
   lastModified: string
   etag: string | undefined
   contentType: string
   cacheControl: string
   serviceWorkerAllowed: string | undefined
+  isImmutable: boolean
+  generateEtags: boolean
   rawHeaders200: string[]
   rawHeaders304: string[]
+}
+
+function buildStaticAssetRawHeaders(meta: {
+  size: number
+  lastModified: string
+  etag: string | undefined
+  contentType: string
+  cacheControl: string
+  serviceWorkerAllowed: string | undefined
+}): { rawHeaders200: string[]; rawHeaders304: string[] } {
+  const rawHeaders200: string[] = [
+    'accept-ranges',
+    'bytes',
+    'cache-control',
+    meta.cacheControl,
+  ]
+  const rawHeaders304: string[] = ['cache-control', meta.cacheControl]
+  if (meta.serviceWorkerAllowed) {
+    rawHeaders200.push('service-worker-allowed', meta.serviceWorkerAllowed)
+    rawHeaders304.push('service-worker-allowed', meta.serviceWorkerAllowed)
+  }
+  rawHeaders200.push('last-modified', meta.lastModified)
+  rawHeaders304.push('last-modified', meta.lastModified)
+  if (meta.etag) {
+    rawHeaders200.push('etag', meta.etag)
+    rawHeaders304.push('etag', meta.etag)
+  }
+  rawHeaders200.push(
+    'content-type',
+    meta.contentType,
+    'content-length',
+    String(meta.size)
+  )
+  return { rawHeaders200, rawHeaders304 }
+}
+
+function refreshMutableAssetFromStat(
+  asset: StaticAssetMeta,
+  stat: fs.Stats
+): void {
+  const mtimeMs = stat.mtime.getTime()
+  if (mtimeMs === asset.mtimeMs && stat.size === asset.size) {
+    return
+  }
+  asset.size = stat.size
+  asset.mtimeMs = mtimeMs
+  asset.mtimeSecMs = Math.floor(mtimeMs / 1000) * 1000
+  asset.lastModified = stat.mtime.toUTCString()
+  asset.etag = asset.generateEtags
+    ? `W/"${stat.size.toString(16)}-${mtimeMs.toString(16)}"`
+    : undefined
+  const built = buildStaticAssetRawHeaders(asset)
+  asset.rawHeaders200 = built.rawHeaders200
+  asset.rawHeaders304 = built.rawHeaders304
 }
 
 function lookupContentTypeWithCharset(fsPath: string): string {
@@ -148,49 +205,39 @@ function indexStaticDirectory(
 
       let cacheControl = 'public, max-age=0'
       let serviceWorkerAllowed: string | undefined
+      let isImmutable = false
       if (isNextStatic) {
         if (encodedRel.startsWith('/service-worker/')) {
           cacheControl = 'public, max-age=0, must-revalidate'
           serviceWorkerAllowed = basePath || '/'
         } else {
           cacheControl = 'public, max-age=31536000, immutable'
+          isImmutable = true
         }
       }
 
-      const rawHeaders200: string[] = [
-        'accept-ranges',
-        'bytes',
-        'cache-control',
-        cacheControl,
-      ]
-      const rawHeaders304: string[] = ['cache-control', cacheControl]
-      if (serviceWorkerAllowed) {
-        rawHeaders200.push('service-worker-allowed', serviceWorkerAllowed)
-        rawHeaders304.push('service-worker-allowed', serviceWorkerAllowed)
-      }
-      rawHeaders200.push('last-modified', lastModified)
-      rawHeaders304.push('last-modified', lastModified)
-      if (etag) {
-        rawHeaders200.push('etag', etag)
-        rawHeaders304.push('etag', etag)
-      }
-      rawHeaders200.push(
-        'content-type',
+      const { rawHeaders200, rawHeaders304 } = buildStaticAssetRawHeaders({
+        size: stat.size,
+        lastModified,
+        etag,
         contentType,
-        'content-length',
-        String(stat.size)
-      )
+        cacheControl,
+        serviceWorkerAllowed,
+      })
 
       const meta: StaticAssetMeta = {
         fsPath: abs,
         itemPath: encodedRel,
         size: stat.size,
+        mtimeMs,
         mtimeSecMs,
         lastModified,
         etag,
         contentType,
         cacheControl,
         serviceWorkerAllowed,
+        isImmutable,
+        generateEtags,
         rawHeaders200,
         rawHeaders304,
       }
@@ -294,25 +341,17 @@ export function canServeStaticAssetFast(
   )
 }
 
-export function serveStaticAssetFast(
+function deliverStaticAssetFast(
   req: IncomingMessage,
   res: ServerResponse,
   asset: StaticAssetMeta,
-  opts?: {
-    hasCompression?: boolean
-    preserveExistingHeaders?: boolean
-    onErrorFallback?: () => Promise<unknown>
-  }
-): false | Promise<void> {
-  if (!canServeStaticAssetFast(req, asset)) {
-    return false
-  }
+  preserve: boolean,
+  hasCompression: boolean,
+  onErrorFallback?: () => Promise<unknown>
+): Promise<void> {
   const method = req.method
 
-  const preserve = Boolean(opts?.preserveExistingHeaders)
-  const hasCompression = Boolean(opts?.hasCompression)
-
-  // Conditional 304 Not Modified (zero disk I/O)
+  // Conditional 304 Not Modified (zero read I/O)
   if (isNotModified(req, asset)) {
     if (preserve || res.getHeaderNames().length > 0) {
       if (!res.hasHeader('cache-control')) {
@@ -339,7 +378,7 @@ export function serveStaticAssetFast(
     return RESOLVED_VOID
   }
 
-  // HEAD request (zero disk I/O)
+  // HEAD request (zero read I/O)
   if (method === 'HEAD') {
     if (preserve || hasCompression || res.getHeaderNames().length > 0) {
       applyStaticHeaders(res, asset, asset.size)
@@ -356,8 +395,8 @@ export function serveStaticAssetFast(
   return new Promise<void>((resolve, reject) => {
     fs.readFile(asset.fsPath, (err, data) => {
       if (err) {
-        if (opts?.onErrorFallback) {
-          opts.onErrorFallback().then(
+        if (onErrorFallback) {
+          onErrorFallback().then(
             () => resolve(),
             (fallbackErr) => reject(fallbackErr)
           )
@@ -386,6 +425,67 @@ export function serveStaticAssetFast(
       }
       res.end(data)
       resolve()
+    })
+  })
+}
+
+export function serveStaticAssetFast(
+  req: IncomingMessage,
+  res: ServerResponse,
+  asset: StaticAssetMeta,
+  opts?: {
+    hasCompression?: boolean
+    preserveExistingHeaders?: boolean
+    onErrorFallback?: () => Promise<unknown>
+  }
+): false | Promise<void> {
+  if (!canServeStaticAssetFast(req, asset)) {
+    return false
+  }
+
+  const preserve = Boolean(opts?.preserveExistingHeaders)
+  const hasCompression = Boolean(opts?.hasCompression)
+
+  // Immutable /_next/static/* build assets never change after startup, so skip fs.stat.
+  if (asset.isImmutable) {
+    return deliverStaticAssetFast(
+      req,
+      res,
+      asset,
+      preserve,
+      hasCompression,
+      opts?.onErrorFallback
+    )
+  }
+
+  // Mutable public/* and service-worker/* assets refresh stat validators on each
+  // request so replaced or deleted files never return stale 304 or HEAD responses.
+  return new Promise<void>((resolve, reject) => {
+    fs.stat(asset.fsPath, (err, stat) => {
+      if (err || !stat.isFile() || stat.size > MAX_FAST_STATIC_FILE_SIZE) {
+        if (opts?.onErrorFallback) {
+          opts.onErrorFallback().then(
+            () => resolve(),
+            (fallbackErr) => reject(fallbackErr)
+          )
+        } else {
+          reject(err ?? new Error('Static asset is no longer eligible'))
+        }
+        return
+      }
+      if (res.destroyed || res.writableEnded) {
+        resolve()
+        return
+      }
+      refreshMutableAssetFromStat(asset, stat)
+      deliverStaticAssetFast(
+        req,
+        res,
+        asset,
+        preserve,
+        hasCompression,
+        opts?.onErrorFallback
+      ).then(resolve, reject)
     })
   })
 }
