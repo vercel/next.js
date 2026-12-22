@@ -12,7 +12,7 @@ use next_core::{
         ClientContextType, get_client_module_options_context, get_client_resolve_options_context,
         get_client_runtime_entries,
     },
-    next_dynamic::NextDynamicTransition,
+    next_dynamic::{NextDynamicClientTransition, NextDynamicTransition},
     next_edge::route_regex::get_named_middleware_regex,
     next_manifests::{
         BuildManifest, ClientBuildManifest, EdgeFunctionDefinition, MiddlewaresManifestV2,
@@ -353,7 +353,7 @@ impl PagesProject {
                 (
                     rcstr!("next-dynamic-client"),
                     ResolvedVc::upcast(
-                        NextDynamicTransition::new_client(self.client_transition())
+                        NextDynamicClientTransition::new(self.client_transition())
                             .to_resolved()
                             .await?,
                     ),

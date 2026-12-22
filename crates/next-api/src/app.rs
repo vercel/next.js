@@ -29,7 +29,7 @@ use next_core::{
         NextEcmascriptClientReferenceTransition, ServerEntries, find_server_entries,
     },
     next_config::NextConfig,
-    next_dynamic::NextDynamicTransition,
+    next_dynamic::{NextDynamicClientTransition, NextDynamicTransition},
     next_edge::route_regex::get_named_middleware_regex,
     next_manifests::{
         AppPathsManifest, BuildManifest, EdgeFunctionDefinition, MiddlewaresManifestV2,
@@ -412,7 +412,7 @@ impl AppProject {
                 (
                     rcstr!("next-dynamic-client"),
                     ResolvedVc::upcast(
-                        NextDynamicTransition::new_client(Vc::upcast(self.client_transition()))
+                        NextDynamicClientTransition::new(Vc::upcast(self.client_transition()))
                             .to_resolved()
                             .await?,
                     ),
@@ -516,7 +516,7 @@ impl AppProject {
             (
                 rcstr!("next-dynamic-client"),
                 ResolvedVc::upcast(
-                    NextDynamicTransition::new_client(Vc::upcast(self.client_transition()))
+                    NextDynamicClientTransition::new(Vc::upcast(self.client_transition()))
                         .to_resolved()
                         .await?,
                 ),
@@ -567,7 +567,7 @@ impl AppProject {
             (
                 rcstr!("next-dynamic-client"),
                 ResolvedVc::upcast(
-                    NextDynamicTransition::new_client(Vc::upcast(self.client_transition()))
+                    NextDynamicClientTransition::new(Vc::upcast(self.client_transition()))
                         .to_resolved()
                         .await?,
                 ),
@@ -704,7 +704,7 @@ impl AppProject {
             (
                 rcstr!("next-dynamic-client"),
                 ResolvedVc::upcast(
-                    NextDynamicTransition::new_client(Vc::upcast(self.client_transition()))
+                    NextDynamicClientTransition::new(Vc::upcast(self.client_transition()))
                         .to_resolved()
                         .await?,
                 ),
@@ -776,7 +776,7 @@ impl AppProject {
             (
                 rcstr!("next-dynamic-client"),
                 ResolvedVc::upcast(
-                    NextDynamicTransition::new_client(Vc::upcast(self.client_transition()))
+                    NextDynamicClientTransition::new(Vc::upcast(self.client_transition()))
                         .to_resolved()
                         .await?,
                 ),
