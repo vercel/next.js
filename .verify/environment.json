@@ -1,0 +1,152 @@
+{
+  "schemaVersion": 1,
+  "name": "next-js",
+  "description": "Preinstalled and prebuilt vercel/next.js workspace on Node 24 with pinned pnpm, Go 1.24, gcc (for cgo), and prebuilt native SWC bindings for code review verification.",
+  "base": {
+    "runtime": "node24"
+  },
+  "resources": {
+    "vcpus": 8
+  },
+  "workspace": {
+    "setup": [
+      {
+        "name": "Go 1.24 is on the runner's PATH",
+        "run": [
+          "case \"$(uname -m)\" in",
+          "  x86_64) arch=amd64 ;;",
+          "  aarch64) arch=arm64 ;;",
+          "  *) echo \"no Go for $(uname -m)\" >&2; exit 1 ;;",
+          "esac",
+          "listed=$(mktemp)",
+          "curl -fsSL --max-time 60 -o \"$listed\" 'https://go.dev/dl/?mode=json&include=all'",
+          "release=$(node -e '",
+          "const [listed, line, arch] = process.argv.slice(1);",
+          "const patch = (release) => Number(release.version.slice((\"go\" + line + \".\").length));",
+          "const releases = JSON.parse(require(\"node:fs\").readFileSync(listed, \"utf8\"))",
+          "  .filter((release) => release.stable && release.version.startsWith(\"go\" + line + \".\") && Number.isInteger(patch(release)))",
+          "  .sort((a, b) => patch(b) - patch(a));",
+          "const file = releases[0]?.files.find((file) => file.os === \"linux\" && file.arch === arch && file.kind === \"archive\");",
+          "if (!file || !/^[0-9a-f]{64}$/.test(file.sha256)) throw new Error(\"go.dev lists no Go \" + line + \" for linux-\" + arch);",
+          "console.log(releases[0].version + \" \" + file.sha256);",
+          "' \"$listed\" 1.24 \"$arch\")",
+          "rm -f \"$listed\"",
+          "version=${release% *}",
+          "archive=$(mktemp)",
+          "curl -fsSL --max-time 300 -o \"$archive\" \"https://go.dev/dl/$version.linux-$arch.tar.gz\"",
+          "echo \"${release#* }  $archive\" | sha256sum -c - >/dev/null",
+          "sudo -n rm -rf /usr/local/go",
+          "sudo -n tar -C /usr/local -xzf \"$archive\"",
+          "rm -f \"$archive\"",
+          "sudo -n ln -sf /usr/local/go/bin/go /usr/local/go/bin/gofmt /usr/local/bin/",
+          "hash -r",
+          "[ \"$(env -i PATH=/usr/local/bin:/usr/bin:/bin go env GOVERSION)\" = \"$version\" ] || { echo \"go on the runner's PATH isn't $version\" >&2; exit 1; }"
+        ]
+      },
+      {
+        "name": "gcc is on the runner's PATH, so cgo is on",
+        "run": [
+          "sudo -n dnf install -y -q --setopt=install_weak_deps=False gcc",
+          "sudo -n dnf clean all -q",
+          "hash -r",
+          "[ \"$(env -i PATH=/usr/local/bin:/usr/bin:/bin go env CGO_ENABLED)\" = 1 ] || { echo \"cgo is off on the runner's PATH: $(env -i PATH=/usr/local/bin:/usr/bin:/bin go env CC) isn't there\" >&2; exit 1; }"
+        ]
+      }
+    ],
+    "env": {
+      "CI": "1",
+      "HUSKY": "0",
+      "NEXT_SKIP_NATIVE_POSTINSTALL": "0",
+      "NEXT_TELEMETRY_DISABLED": "1",
+      "TURBO_TELEMETRY_DISABLED": "1",
+      "TURBO_NO_UPDATE_NOTIFIER": "1",
+      "DO_NOT_TRACK": "1"
+    },
+    "repositories": [
+      {
+        "repository": "vercel/next.js",
+        "ref": "canary",
+        "initialize": [
+          {
+            "name": "Install pinned pnpm on system PATH",
+            "run": [
+              "pinned=$(node -p \"const pinned = /^pnpm@([0-9]+[.][0-9]+[.][0-9]+)/.exec(require('./package.json').packageManager || ''); if (!pinned) throw new Error('package.json pins no pnpm'); pinned[1]\")",
+              "prefix=$(node -p \"require('node:path').dirname(require('node:path').dirname(process.execPath))\")",
+              "cache=$(mktemp -d)",
+              "sudo -n env \"PATH=$PATH\" \"npm_config_cache=$cache\" npm install -g --prefix \"$prefix\" \"pnpm@$pinned\"",
+              "sudo -n rm -rf \"$cache\"",
+              "hash -r",
+              "[ \"$(pnpm --version)\" = \"$pinned\" ] || { echo \"pnpm on PATH is $(pnpm --version) at $(command -v pnpm), not $pinned\" >&2; exit 1; }"
+            ]
+          },
+          {
+            "name": "Install dependencies",
+            "run": "pnpm install --frozen-lockfile"
+          },
+          {
+            "name": "Build workspace packages",
+            "run": "pnpm build"
+          }
+        ],
+        "maintenance": [
+          {
+            "name": "Rebuild packages/next",
+            "run": "pnpm --filter=next exec taskr precompile compile",
+            "paths": ["packages/next"],
+            "timeoutMs": 150000
+          }
+        ],
+        "commands": {
+          "build": {
+            "cmd": "pnpm",
+            "args": ["build"]
+          },
+          "build-next": {
+            "cmd": "pnpm",
+            "args": ["--filter=next", "exec", "taskr", "precompile", "compile"]
+          },
+          "test-unit": {
+            "cmd": "pnpm",
+            "args": ["test-unit"]
+          },
+          "testonly": {
+            "cmd": "pnpm",
+            "args": ["testonly"]
+          },
+          "types": {
+            "cmd": "pnpm",
+            "args": ["--filter=next", "types"]
+          },
+          "lint": {
+            "cmd": "pnpm",
+            "args": ["lint"]
+          }
+        },
+        "guidance": "Both worktrees have dependencies installed and packages/next built, so a repro can import next, run `next build` (node packages/next/dist/bin/next build <app>) and run unit tests (pnpm testonly test/unit/<file>). They finish in the background, and the first command run in a worktree waits for that worktree's, so reading can start at once; a build that is `pending` is still running, the head's first, and this file is rewritten as each is done. Repros run with no network: nothing can be installed or downloaded. A side whose dependencies are `snapshot` changed pnpm-lock.yaml and has the environment's dependencies, not its own. A side whose build is `rebuilt` had packages/next's JavaScript compiled from its own source and its own vendored packages copied in, not its type declarations; one whose build is `failed` couldn't, and has its dependencies but no build of packages/next, so a command that needs the built package can't find it. Go 1.24 is on the PATH, as the repository's CI installs it, so `go test ./...` runs in a module's folder, and gcc is installed, so cgo is on and `go test -race` works; a module that isn't already there can't be downloaded. There is no Rust toolchain, so cargo can't run, and Rust is never rebuilt: the SWC bindings are the latest canary release's."
+      }
+    ]
+  },
+  "validate": [
+    {
+      "name": "next loads native SWC bindings, not wasm",
+      "run": "node -e \"require(process.argv[1]).loadBindings().then((bindings) => { if (bindings.isWasm !== false) throw new Error('next loaded wasm bindings'); }).catch((error) => { console.error(error); process.exit(1); })\" next/dist/build/swc"
+    },
+    {
+      "name": "next/constants resolves",
+      "run": "node -e \"require(process.argv[1])\" next/constants"
+    },
+    {
+      "name": "a unit test passes",
+      "run": "pnpm testonly test/unit/htmlescape.test.ts"
+    }
+  ],
+  "network": {
+    "hosts": [
+      "cdn.amazonlinux.com",
+      "registry.npmjs.org",
+      "codeload.github.com",
+      "go.dev",
+      "dl.google.com"
+    ]
+  }
+}
