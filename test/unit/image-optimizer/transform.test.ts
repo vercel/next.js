@@ -166,17 +166,23 @@ describe('imageOptimizerTransform', () => {
     expect(result.optimized).toBe(true)
   })
 
-  it('rejects a PNG with more than 1,000 chunks before IDAT', async () => {
+  it('optimizes a PNG with 2,200 chunks before IDAT and rejects 2,201', async () => {
     const source = await getImage('test.png')
     const idat = source.indexOf('IDAT') - 4
+    // A private ancillary chunk with a one-byte payload.
+    const chunk = Buffer.from('0000000174655374019426aaae', 'hex')
+    const originalChunks = 3 // IHDR, iCCP, and PLTE.
+    const prefix = Buffer.concat([
+      source.subarray(0, idat),
+      Buffer.alloc((2_200 - originalChunks) * chunk.length).fill(chunk),
+    ])
+    const suffix = source.subarray(idat)
+    const result = await transformPng(Buffer.concat([prefix, suffix]))
+    expect(result.contentType).toBe('image/webp')
+    expect(result.optimized).toBe(true)
+
     await expect(
-      transformPng(
-        Buffer.concat([
-          source.subarray(0, idat),
-          Buffer.alloc(1_000 * emptyTextChunk.length).fill(emptyTextChunk),
-          source.subarray(idat),
-        ])
-      )
+      transformPng(Buffer.concat([prefix, chunk, suffix]))
     ).rejects.toMatchObject({
       statusCode: 400,
       message: 'Invalid PNG: too many chunks',

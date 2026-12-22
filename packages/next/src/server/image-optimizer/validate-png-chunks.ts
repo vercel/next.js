@@ -3,7 +3,7 @@ import { ImageError } from './image-error'
 // The decoder handles every chunk ahead of the image data. Ordinary PNGs keep
 // a handful there, but can split IDAT into thousands of chunks and carry
 // padding after IEND, so those are not counted.
-const MAX_PNG_CHUNKS_BEFORE_IDAT = 1_000
+const MAX_PNG_CHUNKS_BEFORE_IDAT = 2_200
 const MAX_APNG_SCAN_CHUNKS = 100_000
 const PNG_CHUNK_HEADER_BYTES = 8 // Length and type.
 const PNG_CHUNK_OVERHEAD = 12 // Length, type, and CRC.
