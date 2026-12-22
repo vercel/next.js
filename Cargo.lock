@@ -9367,7 +9367,6 @@ dependencies = [
  "parking_lot",
  "quick_cache",
  "rand 0.10.1",
- "rayon",
  "regex",
  "ringmap",
  "rstest",

@@ -25,8 +25,8 @@ use std::{
 
 use anyhow::{Result, anyhow};
 use quick_cache::sync::GuardResult;
-use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap};
+use turbo_tasks::parallel;
 
 use crate::{
     backend::{SpecificTaskDataCategory, storage_schema::TaskStorage},
@@ -726,6 +726,7 @@ pub(crate) fn write_segment(
     old_seg: Option<&SegmentFile>,
     updates: &SegmentUpdates,
     delta_reader: Option<&FileReader>,
+    parallel_blocks: bool,
 ) -> Result<Option<(SegmentFile, u64)>> {
     debug_assert!(num_slots <= SEGMENT_TASKS);
     let num_blocks = num_slots.div_ceil(BLOCK_TASKS);
@@ -747,12 +748,18 @@ pub(crate) fn write_segment(
         const BATCH_BLOCKS: usize = 32;
         for batch_start in (0..num_blocks).step_by(BATCH_BLOCKS) {
             let batch_end = (batch_start + BATCH_BLOCKS).min(num_blocks);
-            let built: Result<Vec<BuiltBlock>> = (batch_start..batch_end)
-                .into_par_iter()
-                .map(|block_idx| {
+            let built: Result<Vec<BuiltBlock>> = if parallel_blocks && batch_end - batch_start > 1 {
+                let indices: Vec<usize> = (batch_start..batch_end).collect();
+                parallel::map_collect(&indices, |&block_idx| {
                     build_segment_block(block_idx, num_slots, old_seg, updates, delta_reader)
                 })
-                .collect();
+            } else {
+                (batch_start..batch_end)
+                    .map(|block_idx| {
+                        build_segment_block(block_idx, num_slots, old_seg, updates, delta_reader)
+                    })
+                    .collect()
+            };
 
             for block in built? {
                 match block.small_block {

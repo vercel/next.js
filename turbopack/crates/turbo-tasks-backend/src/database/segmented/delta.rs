@@ -13,11 +13,10 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use bincode::{Decode, Encode};
-use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use turbo_bincode::{turbo_bincode_decode, turbo_bincode_encode};
-use turbo_tasks::TaskId;
+use turbo_tasks::{TaskId, parallel};
 use turbo_tasks_hash::{DeterministicHasher, Xxh3Hash64Hasher};
 
 use crate::{
@@ -751,60 +750,57 @@ pub(crate) fn prepare_delta_append(
         data_len_raw: u32,
     }
 
-    let encoded: Vec<EncodedItem> = items
-        .into_par_iter()
-        .map(|item| match item {
-            PendingItem::Delete {
+    let encoded: Vec<EncodedItem> = parallel::map_collect_owned(items, |item| match item {
+        PendingItem::Delete {
+            task_id,
+            task_type_hash,
+        } => EncodedItem {
+            task_id,
+            flags: DFLAG_DELETED,
+            task_hash: 0,
+            deleted_hash: Some(task_type_hash),
+            mblob: Box::new([]),
+            meta_len_raw: 0,
+            dblob: Box::new([]),
+            data_len_raw: 0,
+        },
+        PendingItem::Put {
+            task_id,
+            meta,
+            data,
+            task_type_hash,
+        } => {
+            let mut flags = 0u8;
+            let (mblob, meta_len_raw) = if let Some(m) = meta {
+                flags |= DFLAG_HAS_META;
+                payload_to_compressed(m)
+            } else {
+                (Box::new([]) as Box<[u8]>, 0)
+            };
+            let (dblob, data_len_raw) = if let Some(d) = data {
+                flags |= DFLAG_HAS_DATA;
+                payload_to_compressed(d)
+            } else {
+                (Box::new([]) as Box<[u8]>, 0)
+            };
+            let task_hash = if let Some(h) = task_type_hash {
+                flags |= DFLAG_HAS_HASH;
+                h
+            } else {
+                0
+            };
+            EncodedItem {
                 task_id,
-                task_type_hash,
-            } => EncodedItem {
-                task_id,
-                flags: DFLAG_DELETED,
-                task_hash: 0,
-                deleted_hash: Some(task_type_hash),
-                mblob: Box::new([]),
-                meta_len_raw: 0,
-                dblob: Box::new([]),
-                data_len_raw: 0,
-            },
-            PendingItem::Put {
-                task_id,
-                meta,
-                data,
-                task_type_hash,
-            } => {
-                let mut flags = 0u8;
-                let (mblob, meta_len_raw) = if let Some(m) = meta {
-                    flags |= DFLAG_HAS_META;
-                    payload_to_compressed(m)
-                } else {
-                    (Box::new([]) as Box<[u8]>, 0)
-                };
-                let (dblob, data_len_raw) = if let Some(d) = data {
-                    flags |= DFLAG_HAS_DATA;
-                    payload_to_compressed(d)
-                } else {
-                    (Box::new([]) as Box<[u8]>, 0)
-                };
-                let task_hash = if let Some(h) = task_type_hash {
-                    flags |= DFLAG_HAS_HASH;
-                    h
-                } else {
-                    0
-                };
-                EncodedItem {
-                    task_id,
-                    flags,
-                    task_hash,
-                    deleted_hash: None,
-                    mblob,
-                    meta_len_raw,
-                    dblob,
-                    data_len_raw,
-                }
+                flags,
+                task_hash,
+                deleted_hash: None,
+                mblob,
+                meta_len_raw,
+                dblob,
+                data_len_raw,
             }
-        })
-        .collect();
+        }
+    });
 
     let mut idx_tasks = Vec::with_capacity(encoded.len());
     let mut entries = Vec::with_capacity(encoded.len());

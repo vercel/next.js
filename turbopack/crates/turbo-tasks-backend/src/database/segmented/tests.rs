@@ -120,8 +120,8 @@ fn put_item(
     }
 }
 
-#[test]
-fn full_lifecycle() -> Result<()> {
+#[tokio::test(flavor = "multi_thread")]
+async fn full_lifecycle() -> Result<()> {
     let dir = test_temp_dir()?;
     let path = dir.path().to_path_buf();
 
@@ -389,8 +389,8 @@ fn full_lifecycle() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn auto_compaction_and_torn_delta_tail_recovery() -> Result<()> {
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_compaction_and_torn_delta_tail_recovery() -> Result<()> {
     let dir = test_temp_dir()?;
     let path = dir.path().to_path_buf();
 
@@ -494,8 +494,8 @@ fn auto_compaction_and_torn_delta_tail_recovery() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn corrupt_segment_surfaces_cache_file_unreadable() -> Result<()> {
+#[tokio::test(flavor = "multi_thread")]
+async fn corrupt_segment_surfaces_cache_file_unreadable() -> Result<()> {
     let dir = test_temp_dir()?;
     let path = dir.path().to_path_buf();
 
@@ -529,8 +529,8 @@ fn corrupt_segment_surfaces_cache_file_unreadable() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn concurrent_reads_during_delta_and_compaction_stress() -> Result<()> {
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_reads_during_delta_and_compaction_stress() -> Result<()> {
     let dir = test_temp_dir()?;
     let path = dir.path().to_path_buf();
     let db = Arc::new(SegmentedDatabase::new(path, TEST_OPTS)?);
@@ -611,8 +611,8 @@ fn concurrent_reads_during_delta_and_compaction_stress() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn gc_emptying_segment_deletes_segment_file() -> Result<()> {
+#[tokio::test(flavor = "multi_thread")]
+async fn gc_emptying_segment_deletes_segment_file() -> Result<()> {
     let dir = test_temp_dir()?;
     let path = dir.path().to_path_buf();
     let seg1_tid = tid(SEGMENT_TASKS as u32 + 10);
@@ -717,8 +717,8 @@ fn gc_emptying_segment_deletes_segment_file() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn per_segment_threshold_carries_cold_segment_forward() -> Result<()> {
+#[tokio::test(flavor = "multi_thread")]
+async fn per_segment_threshold_carries_cold_segment_forward() -> Result<()> {
     let dir = test_temp_dir()?;
     let path = dir.path().to_path_buf();
     let seg1_base = SEGMENT_TASKS as u32;
@@ -832,8 +832,8 @@ fn per_segment_threshold_carries_cold_segment_forward() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn write_error_sets_unrecoverable_and_blocks_future_writes() -> Result<()> {
+#[tokio::test(flavor = "multi_thread")]
+async fn write_error_sets_unrecoverable_and_blocks_future_writes() -> Result<()> {
     let dir = test_temp_dir()?;
     let path = dir.path().to_path_buf();
     let db = SegmentedDatabase::new(path.clone(), TEST_OPTS)?;
@@ -884,8 +884,8 @@ fn write_error_sets_unrecoverable_and_blocks_future_writes() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn hash_tag_collision_and_partial_delete() -> Result<()> {
+#[tokio::test(flavor = "multi_thread")]
+async fn hash_tag_collision_and_partial_delete() -> Result<()> {
     let dir = test_temp_dir()?;
     let path = dir.path().to_path_buf();
 
@@ -963,8 +963,8 @@ fn hash_tag_collision_and_partial_delete() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn orphan_sweep_and_corrupt_ht_or_delta_surface_unreadable() -> Result<()> {
+#[tokio::test(flavor = "multi_thread")]
+async fn orphan_sweep_and_corrupt_ht_or_delta_surface_unreadable() -> Result<()> {
     let dir = test_temp_dir()?;
     let path = dir.path().to_path_buf();
     let h1: u64 = 0x3000_1234_5678_9ABC;

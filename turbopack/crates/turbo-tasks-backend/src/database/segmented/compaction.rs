@@ -10,13 +10,12 @@
 //!   hot/new segments rewrite via parallel raw-copy `write_segment`, empty segments are dropped
 //!   from the manifest, and cold segments stream their few delta entries raw into `delta-{gen+1}`.
 
-use std::{path::Path, sync::Arc, time::Instant};
+use std::{sync::Arc, time::Instant};
 
 use anyhow::Result;
-use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use turbo_persistence::CommitStats;
-use turbo_tasks::TaskId;
+use turbo_tasks::{TaskId, parallel};
 
 use crate::{
     backend::TtlCounter,
@@ -29,7 +28,6 @@ use crate::{
             write_carried_delta,
         },
         hash_table::{HT_SHARDS, HashTableShard, ht_shard_index, write_ht_shard},
-        io::FileReader,
         log_enabled,
         segment::{
             SEGMENT_TASKS, SegmentFile, SegmentKind, SegmentSlotUpdate, SegmentUpdates,
@@ -80,60 +78,57 @@ fn partition_cold_build(
         ht_deletes: [Vec<TaskId>; HT_SHARDS],
     }
 
-    let partitions: Vec<ShardPartition> = shard_vecs
-        .into_par_iter()
-        .map(|shard| {
-            let count = shard.len();
-            let mut meta: Vec<Vec<(u32, SegmentSlotUpdate)>> =
-                (0..num_segments).map(|_| Vec::new()).collect();
-            let mut data: Vec<Vec<(u32, SegmentSlotUpdate)>> =
-                (0..num_segments).map(|_| Vec::new()).collect();
-            let mut ht_adds: [Vec<(u64, TaskId)>; HT_SHARDS] = std::array::from_fn(|_| Vec::new());
-            let mut ht_deletes: [Vec<TaskId>; HT_SHARDS] = std::array::from_fn(|_| Vec::new());
+    let partitions: Vec<ShardPartition> = parallel::map_collect_owned(shard_vecs, |shard| {
+        let count = shard.len();
+        let mut meta: Vec<Vec<(u32, SegmentSlotUpdate)>> =
+            (0..num_segments).map(|_| Vec::new()).collect();
+        let mut data: Vec<Vec<(u32, SegmentSlotUpdate)>> =
+            (0..num_segments).map(|_| Vec::new()).collect();
+        let mut ht_adds: [Vec<(u64, TaskId)>; HT_SHARDS] = std::array::from_fn(|_| Vec::new());
+        let mut ht_deletes: [Vec<TaskId>; HT_SHARDS] = std::array::from_fn(|_| Vec::new());
 
-            for item in shard {
-                let tid = item.task_id();
-                let raw_id = *tid;
-                if raw_id == 0 || (raw_id as usize) > num_slots_total {
-                    continue;
+        for item in shard {
+            let tid = item.task_id();
+            let raw_id = *tid;
+            if raw_id == 0 || (raw_id as usize) > num_slots_total {
+                continue;
+            }
+            let (seg_id, local_idx) = task_id_to_seg(raw_id);
+            let local_u32 = local_idx as u32;
+            let seg_idx = seg_id as usize;
+            match item {
+                PendingItem::Delete { task_type_hash, .. } => {
+                    ht_deletes[ht_shard_index(task_type_hash)].push(tid);
+                    meta[seg_idx].push((local_u32, SegmentSlotUpdate::Absent));
+                    data[seg_idx].push((local_u32, SegmentSlotUpdate::Absent));
                 }
-                let (seg_id, local_idx) = task_id_to_seg(raw_id);
-                let local_u32 = local_idx as u32;
-                let seg_idx = seg_id as usize;
-                match item {
-                    PendingItem::Delete { task_type_hash, .. } => {
-                        ht_deletes[ht_shard_index(task_type_hash)].push(tid);
-                        meta[seg_idx].push((local_u32, SegmentSlotUpdate::Absent));
-                        data[seg_idx].push((local_u32, SegmentSlotUpdate::Absent));
+                PendingItem::Put {
+                    meta: m,
+                    data: d,
+                    task_type_hash,
+                    ..
+                } => {
+                    if let Some(h) = task_type_hash {
+                        ht_adds[ht_shard_index(h)].push((h, tid));
                     }
-                    PendingItem::Put {
-                        meta: m,
-                        data: d,
-                        task_type_hash,
-                        ..
-                    } => {
-                        if let Some(h) = task_type_hash {
-                            ht_adds[ht_shard_index(h)].push((h, tid));
-                        }
-                        if let Some(mb) = m {
-                            meta[seg_idx].push((local_u32, SegmentSlotUpdate::Payload(mb)));
-                        }
-                        if let Some(db) = d {
-                            data[seg_idx].push((local_u32, SegmentSlotUpdate::Payload(db)));
-                        }
+                    if let Some(mb) = m {
+                        meta[seg_idx].push((local_u32, SegmentSlotUpdate::Payload(mb)));
+                    }
+                    if let Some(db) = d {
+                        data[seg_idx].push((local_u32, SegmentSlotUpdate::Payload(db)));
                     }
                 }
             }
+        }
 
-            ShardPartition {
-                count,
-                meta,
-                data,
-                ht_adds,
-                ht_deletes,
-            }
-        })
-        .collect();
+        ShardPartition {
+            count,
+            meta,
+            data,
+            ht_adds,
+            ht_deletes,
+        }
+    });
 
     let total: usize = partitions.iter().map(|p| p.count).sum();
     let mut plan = CompactionPlan::new(num_segments, total);
@@ -461,29 +456,20 @@ fn plan_segment_jobs(
         .collect()
 }
 
-fn run_segment_jobs(
-    dir: &Path,
-    kind: SegmentKind,
-    jobs: Vec<SegJob>,
-    old_segments: &[Option<Arc<SegmentFile>>],
-    num_slots_total: usize,
-    delta_reader: Option<&FileReader>,
-) -> Result<Vec<WrittenSegment>> {
-    jobs.into_par_iter()
-        .map(|(seg_id, new_gen, entries)| {
-            let start = (seg_id as usize) * SEGMENT_TASKS;
-            let slots = num_slots_total.saturating_sub(start).min(SEGMENT_TASKS);
-            let upd = SegmentUpdates::from_entries(slots, entries);
-            let old = old_segments.get(seg_id as usize).and_then(|o| o.as_deref());
-            let wrote = write_segment(dir, seg_id, new_gen, kind, slots, old, &upd, delta_reader)?;
-            drop(upd);
-            Ok((seg_id, new_gen, wrote.map(|(seg, w)| (Arc::new(seg), w))))
-        })
-        .collect()
+enum CompactionJob {
+    Meta(SegJob),
+    Data(SegJob),
+    Ht(usize, u32),
 }
 
-fn apply_segment_results(
-    results: Vec<WrittenSegment>,
+enum CompactionJobOutput {
+    Meta(WrittenSegment),
+    Data(WrittenSegment),
+    Ht(usize, u32, Arc<HashTableShard>, u64),
+}
+
+fn apply_segment_result(
+    (seg_id, new_gen, wrote): WrittenSegment,
     next_segs: &mut [Option<Arc<SegmentFile>>],
     manifest_gens: &mut [u32],
     obsolete_segs: &mut Vec<Arc<SegmentFile>>,
@@ -491,25 +477,23 @@ fn apply_segment_results(
     bytes_deleted: &mut u64,
     dropped_empty_segs: &mut usize,
 ) {
-    for (seg_id, new_gen, wrote) in results {
-        let idx = seg_id as usize;
-        match wrote {
-            Some((new_seg, written)) => {
-                *bytes_written += written;
-                if let Some(old) = next_segs[idx].replace(new_seg) {
-                    *bytes_deleted += old.file_bytes();
-                    obsolete_segs.push(old);
-                }
-                manifest_gens[idx] = new_gen;
+    let idx = seg_id as usize;
+    match wrote {
+        Some((new_seg, written)) => {
+            *bytes_written += written;
+            if let Some(old) = next_segs[idx].replace(new_seg) {
+                *bytes_deleted += old.file_bytes();
+                obsolete_segs.push(old);
             }
-            None => {
-                *dropped_empty_segs += 1;
-                if let Some(old) = next_segs[idx].take() {
-                    *bytes_deleted += old.file_bytes();
-                    obsolete_segs.push(old);
-                }
-                manifest_gens[idx] = 0;
+            manifest_gens[idx] = new_gen;
+        }
+        None => {
+            *dropped_empty_segs += 1;
+            if let Some(old) = next_segs[idx].take() {
+                *bytes_deleted += old.file_bytes();
+                obsolete_segs.push(old);
             }
+            manifest_gens[idx] = 0;
         }
     }
 }
@@ -563,49 +547,92 @@ pub(crate) fn compact_dirty_segments(
     let carried_count = plan.carry_entries.len();
     let delta_reader = cur_snap.delta.reader.as_deref();
 
-    let ((meta_res, data_res), ht_res) = rayon::join(
-        || {
-            rayon::join(
-                || {
-                    run_segment_jobs(
-                        &db.dir,
-                        SegmentKind::Meta,
-                        meta_jobs,
-                        &cur_snap.base.meta_segments,
-                        num_slots_total,
-                        delta_reader,
-                    )
-                },
-                || {
-                    run_segment_jobs(
-                        &db.dir,
-                        SegmentKind::Data,
-                        data_jobs,
-                        &cur_snap.base.data_segments,
-                        num_slots_total,
-                        delta_reader,
-                    )
-                },
-            )
-        },
-        || {
-            ht_jobs
-                .into_par_iter()
-                .map(|(shard, new_gen)| {
-                    let old = cur_snap.base.ht_shards[shard].as_deref();
-                    let (ht, written) = write_ht_shard(
-                        &db.dir,
-                        shard,
-                        new_gen,
-                        old,
-                        &plan.ht_adds_by_shard[shard],
-                        &plan.ht_deletes_by_shard[shard],
-                    )?;
-                    Ok::<_, anyhow::Error>((shard, new_gen, Arc::new(ht), written))
-                })
-                .collect::<Result<Vec<_>>>()
-        },
-    );
+    // Dispatch all Meta, Data, and HT file writes in one flat parallel batch on the shared
+    // tokio pool (`turbo_tasks::parallel`) for balanced scheduling without a separate thread pool.
+    let mut all_jobs = Vec::with_capacity(meta_jobs_count + data_jobs_count + ht_jobs_count);
+    all_jobs.extend(meta_jobs.into_iter().map(CompactionJob::Meta));
+    all_jobs.extend(data_jobs.into_iter().map(CompactionJob::Data));
+    all_jobs.extend(ht_jobs.into_iter().map(|(s, g)| CompactionJob::Ht(s, g)));
+
+    let workers = parallel::available_parallelism().map_or(4, |n| n.get());
+    let parallel_blocks = all_jobs.len() < workers;
+    let ht_adds = &plan.ht_adds_by_shard;
+    let ht_deletes = &plan.ht_deletes_by_shard;
+
+    let job_results: Result<Vec<CompactionJobOutput>> =
+        parallel::map_collect_owned(all_jobs, |job| match job {
+            CompactionJob::Meta((seg_id, new_gen, entries)) => {
+                let start = (seg_id as usize) * SEGMENT_TASKS;
+                let slots = num_slots_total.saturating_sub(start).min(SEGMENT_TASKS);
+                let upd = SegmentUpdates::from_entries(slots, entries);
+                let old = cur_snap
+                    .base
+                    .meta_segments
+                    .get(seg_id as usize)
+                    .and_then(|o| o.as_deref());
+                let wrote = write_segment(
+                    &db.dir,
+                    seg_id,
+                    new_gen,
+                    SegmentKind::Meta,
+                    slots,
+                    old,
+                    &upd,
+                    delta_reader,
+                    parallel_blocks,
+                )?;
+                drop(upd);
+                Ok(CompactionJobOutput::Meta((
+                    seg_id,
+                    new_gen,
+                    wrote.map(|(seg, w)| (Arc::new(seg), w)),
+                )))
+            }
+            CompactionJob::Data((seg_id, new_gen, entries)) => {
+                let start = (seg_id as usize) * SEGMENT_TASKS;
+                let slots = num_slots_total.saturating_sub(start).min(SEGMENT_TASKS);
+                let upd = SegmentUpdates::from_entries(slots, entries);
+                let old = cur_snap
+                    .base
+                    .data_segments
+                    .get(seg_id as usize)
+                    .and_then(|o| o.as_deref());
+                let wrote = write_segment(
+                    &db.dir,
+                    seg_id,
+                    new_gen,
+                    SegmentKind::Data,
+                    slots,
+                    old,
+                    &upd,
+                    delta_reader,
+                    parallel_blocks,
+                )?;
+                drop(upd);
+                Ok(CompactionJobOutput::Data((
+                    seg_id,
+                    new_gen,
+                    wrote.map(|(seg, w)| (Arc::new(seg), w)),
+                )))
+            }
+            CompactionJob::Ht(shard, new_gen) => {
+                let old = cur_snap.base.ht_shards[shard].as_deref();
+                let (ht, written) = write_ht_shard(
+                    &db.dir,
+                    shard,
+                    new_gen,
+                    old,
+                    &ht_adds[shard],
+                    &ht_deletes[shard],
+                )?;
+                Ok(CompactionJobOutput::Ht(
+                    shard,
+                    new_gen,
+                    Arc::new(ht),
+                    written,
+                ))
+            }
+        });
 
     let mut next_meta_segs = cur_snap.base.meta_segments.clone();
     if next_meta_segs.len() < num_segments {
@@ -623,31 +650,35 @@ pub(crate) fn compact_dirty_segments(
     let mut obsolete_hts: Vec<Arc<HashTableShard>> = Vec::new();
     let mut dropped_empty_segs = 0usize;
 
-    apply_segment_results(
-        meta_res?,
-        &mut next_meta_segs,
-        &mut next_manifest.meta_seg_gens,
-        &mut obsolete_segs,
-        &mut bytes_written,
-        &mut bytes_deleted,
-        &mut dropped_empty_segs,
-    );
-    apply_segment_results(
-        data_res?,
-        &mut next_data_segs,
-        &mut next_manifest.data_seg_gens,
-        &mut obsolete_segs,
-        &mut bytes_written,
-        &mut bytes_deleted,
-        &mut dropped_empty_segs,
-    );
-    for (shard, new_gen, new_ht, written) in ht_res? {
-        bytes_written += written;
-        if let Some(old) = next_ht_shards[shard].replace(new_ht) {
-            bytes_deleted += old.file_bytes();
-            obsolete_hts.push(old);
+    for output in job_results? {
+        match output {
+            CompactionJobOutput::Meta(res) => apply_segment_result(
+                res,
+                &mut next_meta_segs,
+                &mut next_manifest.meta_seg_gens,
+                &mut obsolete_segs,
+                &mut bytes_written,
+                &mut bytes_deleted,
+                &mut dropped_empty_segs,
+            ),
+            CompactionJobOutput::Data(res) => apply_segment_result(
+                res,
+                &mut next_data_segs,
+                &mut next_manifest.data_seg_gens,
+                &mut obsolete_segs,
+                &mut bytes_written,
+                &mut bytes_deleted,
+                &mut dropped_empty_segs,
+            ),
+            CompactionJobOutput::Ht(shard, new_gen, new_ht, written) => {
+                bytes_written += written;
+                if let Some(old) = next_ht_shards[shard].replace(new_ht) {
+                    bytes_deleted += old.file_bytes();
+                    obsolete_hts.push(old);
+                }
+                next_manifest.ht_gens[shard] = new_gen;
+            }
         }
-        next_manifest.ht_gens[shard] = new_gen;
     }
 
     let rotate_delta = !cur_snap.delta.is_empty()

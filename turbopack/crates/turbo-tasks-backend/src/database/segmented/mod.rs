@@ -36,7 +36,6 @@ use std::{
 use anyhow::{Result, anyhow};
 use bincode::{Decode, Encode};
 use parking_lot::{Mutex, RwLock};
-use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use turbo_bincode::{turbo_bincode_decode, turbo_bincode_encode};
@@ -582,7 +581,7 @@ impl SegmentedDatabase {
                 }
             };
             if delta_items.len() >= 16 {
-                delta_items.par_iter().try_for_each(process_delta)?;
+                parallel::try_for_each(&delta_items, process_delta)?;
             } else {
                 for item in &delta_items {
                     process_delta(item)?;
@@ -616,7 +615,7 @@ impl SegmentedDatabase {
                 Ok(())
             };
             if groups.len() >= 8 {
-                groups.par_iter().try_for_each(process_group)?;
+                parallel::try_for_each(&groups, process_group)?;
             } else {
                 for g in &groups {
                     process_group(g)?;
