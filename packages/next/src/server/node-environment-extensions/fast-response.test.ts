@@ -95,4 +95,32 @@ describe('FastResponse', () => {
     await expect(disturbedRes.text()).rejects.toThrow(TypeError)
     expect(disturbedRes.bodyUsed).toBe(true)
   })
+
+  it('forwards Request.prototype getters (including duplex, isReloadNavigation, isHistoryNavigation) on lazy requests', () => {
+    const { createLazyNodeNextRequest } =
+      require('../web/spec-extension/request') as typeof import('../web/spec-extension/request')
+    const lazyReq = createLazyNodeNextRequest(
+      {
+        method: 'GET',
+        headers: { host: 'example.com' },
+      } as unknown as import('node:http').IncomingMessage,
+      null,
+      'https://example.com/api',
+      () => new AbortController().signal
+    )
+
+    for (const key of [
+      'duplex',
+      'isReloadNavigation',
+      'isHistoryNavigation',
+    ] as const) {
+      const getter = Object.getOwnPropertyDescriptor(
+        Request.prototype,
+        key
+      )?.get
+      if (getter) {
+        expect(() => getter.call(lazyReq)).not.toThrow()
+      }
+    }
+  })
 })

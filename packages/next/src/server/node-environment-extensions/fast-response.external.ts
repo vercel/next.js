@@ -663,64 +663,46 @@ if (
     })
 
     // Also handle direct `Request.prototype.<method|getter>.call(lazyReq)` calls
-    // with zero overhead on branded native Request instances (fallback runs only on throw).
-    const nativeReqProto = NativeRequest.prototype
-    for (const methodName of [
-      'text',
-      'json',
-      'arrayBuffer',
-      'blob',
-      'formData',
-      'bytes',
-      'clone',
-    ] as const) {
-      const origMethod = nativeReqProto[methodName] as (
-        ...args: unknown[]
-      ) => unknown
-      if (typeof origMethod !== 'function') continue
-      Object.defineProperty(nativeReqProto, methodName, {
-        configurable: true,
-        writable: true,
-        enumerable: false,
-        value(this: unknown, ...args: unknown[]) {
-          const mat =
-            typeof this === 'object' && this !== null
-              ? (this as Record<symbol, unknown>)[LAZY_REQUEST_MATERIALIZE_KEY]
-              : undefined
-          if (typeof mat === 'function') {
-            return origMethod.apply((mat as () => Request).call(this), args)
-          }
-          return origMethod.apply(this, args)
-        },
-      })
-    }
-    for (const propName of [
-      'method',
-      'url',
-      'headers',
-      'body',
-      'bodyUsed',
-      'signal',
-      'cache',
-      'credentials',
-      'destination',
-      'integrity',
-      'keepalive',
-      'mode',
-      'redirect',
-      'referrer',
-      'referrerPolicy',
-    ] as const) {
-      const desc = Object.getOwnPropertyDescriptor(nativeReqProto, propName)
-      const origGet = desc?.get
-      if (typeof origGet !== 'function') continue
-      Object.defineProperty(nativeReqProto, propName, {
-        configurable: true,
-        enumerable: desc!.enumerable,
-        get(this: unknown) {
-          try {
-            return origGet.call(this)
-          } catch (err) {
+    // across every own property on NativeRequest.prototype (including Node/undici
+    // getters like duplex, isReloadNavigation, isHistoryNavigation) with zero
+    // overhead on branded native Request instances (fallback runs only on throw).
+    const nativeReqProto = NativeRequest.prototype as unknown as Record<
+      string,
+      unknown
+    >
+    for (const key of Object.getOwnPropertyNames(nativeReqProto)) {
+      if (key === 'constructor') continue
+      const desc = Object.getOwnPropertyDescriptor(nativeReqProto, key)
+      if (!desc || !desc.configurable) continue
+      if (typeof desc.get === 'function') {
+        const origGet = desc.get
+        Object.defineProperty(nativeReqProto, key, {
+          configurable: true,
+          enumerable: desc.enumerable,
+          get(this: unknown) {
+            try {
+              return origGet.call(this)
+            } catch (err) {
+              const mat =
+                typeof this === 'object' && this !== null
+                  ? (this as Record<symbol, unknown>)[
+                      LAZY_REQUEST_MATERIALIZE_KEY
+                    ]
+                  : undefined
+              if (typeof mat === 'function') {
+                return origGet.call((mat as () => Request).call(this))
+              }
+              throw err
+            }
+          },
+        })
+      } else if (typeof desc.value === 'function') {
+        const origMethod = desc.value as (...args: unknown[]) => unknown
+        Object.defineProperty(nativeReqProto, key, {
+          configurable: true,
+          writable: true,
+          enumerable: desc.enumerable,
+          value(this: unknown, ...args: unknown[]) {
             const mat =
               typeof this === 'object' && this !== null
                 ? (this as Record<symbol, unknown>)[
@@ -728,12 +710,12 @@ if (
                   ]
                 : undefined
             if (typeof mat === 'function') {
-              return origGet.call((mat as () => Request).call(this))
+              return origMethod.apply((mat as () => Request).call(this), args)
             }
-            throw err
-          }
-        },
-      })
+            return origMethod.apply(this, args)
+          },
+        })
+      }
     }
   }
 
