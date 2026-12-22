@@ -1,6 +1,7 @@
-import { NextResponse } from 'next/server'
+import { connection, NextResponse } from 'next/server'
 
 export async function GET() {
+  await connection()
   const res = NextResponse.json({ retained: true })
   const headersRef = res.headers
   res.cookies.set('before_clone', '1')
