@@ -1,10 +1,7 @@
 // Render validation is kept separate from the tracking utilities used by server bootstrap.
 import type { WorkStore } from './work-async-storage.external'
 import { StaticGenBailoutError } from '../../client/components/static-generation-bailout'
-import {
-  ClientHookDynamicError,
-  isClientHookDynamicError,
-} from '../dynamic-rendering-utils'
+import { isClientHookDynamicError } from '../dynamic-rendering-utils'
 import {
   METADATA_BOUNDARY_NAME,
   VIEWPORT_BOUNDARY_NAME,
@@ -88,10 +85,6 @@ function getPendingClientSyncDynamicError(
 }
 
 const hasSuspenseRegex = /\n\s+at Suspense \(<anonymous>\)/
-
-// While rendering a fallback, React replaces the frame of the boundary it
-// belongs to with this one, because a boundary doesn't cover its own fallback.
-const hasSuspenseFallbackRegex = /\n\s+at Suspense Fallback \(<anonymous>\)/
 
 // Common implicit body tags that React will treat as body when placed directly in html
 const bodyAndImplicitTags =
@@ -275,12 +268,7 @@ export function trackDynamicAccessInStaticRoute(
 
   if (isClientHookDynamicError(dynamicReason)) {
     dynamicValidation.dynamicErrors.push(
-      createClientHookError(
-        dynamicReason,
-        workStore.route,
-        componentStack,
-        null
-      )
+      addErrorContext(dynamicReason, componentStack, null)
     )
     return
   }
@@ -342,12 +330,7 @@ export function trackAllowedDynamicAccess(
 
   if (isClientHookDynamicError(dynamicReason)) {
     dynamicValidation.dynamicErrors.push(
-      createClientHookError(
-        dynamicReason,
-        workStore.route,
-        componentStack,
-        null
-      )
+      addErrorContext(dynamicReason, componentStack, null)
     )
     return
   }
@@ -538,14 +521,10 @@ export function trackDynamicHoleInNavigation(
 
   if (isClientHookDynamicError(dynamicReason)) {
     dynamicValidation.dynamicErrors.push(
-      createClientHookError(
+      addErrorContext(
         dynamicReason,
-        workStore.route,
-        // Only consider frames below the validation boundary. A fallback above
-        // it belongs to a shared parent.
         componentStack,
-        effectiveCreateInstantStack,
-        boundaryLocation.index
+        effectiveCreateInstantStack
       )
     )
     return
@@ -797,12 +776,7 @@ export function trackDynamicHoleInStaticShell(
 
   if (isClientHookDynamicError(dynamicReason)) {
     dynamicValidation.dynamicErrors.push(
-      createClientHookError(
-        dynamicReason,
-        workStore.route,
-        componentStack,
-        null
-      )
+      addErrorContext(dynamicReason, componentStack, null)
     )
     return
   }
@@ -816,29 +790,6 @@ export function trackDynamicHoleInStaticShell(
   )
   dynamicValidation.dynamicErrors.push(error)
   return
-}
-
-/**
- * Creates the error to report for a client hook that isn't covered by a
- * Suspense boundary. The hook can't tell whether it was called in a Suspense
- * fallback, so the message is only finalized here, using the component stack.
- *
- * Children come before parents in the component stack. Frames at or after
- * `endIndex` are ignored when looking for a fallback.
- */
-function createClientHookError(
-  dynamicReason: ClientHookDynamicError,
-  route: string,
-  componentStack: string,
-  createInstantStack: (() => Error) | null,
-  endIndex: number = componentStack.length
-): Error {
-  const fallbackLocation = hasSuspenseFallbackRegex.exec(componentStack)
-  const error =
-    fallbackLocation && fallbackLocation.index < endIndex
-      ? new ClientHookDynamicError(route, dynamicReason.expression, true)
-      : dynamicReason
-  return addErrorContext(error, componentStack, createInstantStack)
 }
 
 /**

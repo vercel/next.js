@@ -1,5 +1,4 @@
 import { isNextDev, nextTestSetup } from 'e2e-utils'
-import { waitForNoErrorToast } from 'next-test-utils'
 import { getPrerenderOutput } from './utils'
 
 // TODO(deploy-test-completion): Re-enable this suite in deploy mode.
@@ -68,7 +67,7 @@ describe('Cache Components Errors - Client Components', () => {
         args.push('--debug-prerender')
       }
 
-      return next.build({ args })
+      await next.build({ args })
     }
 
     describe('IO accessed in Client Components', () => {
@@ -540,69 +539,6 @@ describe('Cache Components Errors - Client Components', () => {
               `)
             }
           }
-        })
-      }
-    })
-
-    describe('usePathname in a Suspense fallback', () => {
-      const uncovered = '/client-hook-in-suspense-fallback/uncovered'
-      const covered = '/client-hook-in-suspense-fallback/covered'
-
-      if (isNextDev) {
-        it('should show a collapsed redbox error that names the fallback', async () => {
-          const browser = await next.browser(`${uncovered}/some-id`)
-
-          await expect(browser).toDisplayCollapsedRedbox(`
-           {
-             "description": "Next.js encountered URL data usePathname() in a Client Component inside a Suspense fallback.",
-             "environmentLabel": "Server",
-             "label": "Blocking Route",
-             "source": "app/client-hook-in-suspense-fallback/loading-fallback.tsx (6:31) @ LoadingFallback
-           > 6 |   const pathname = usePathname()
-               |                               ^",
-             "stack": [
-               "LoadingFallback app/client-hook-in-suspense-fallback/loading-fallback.tsx (6:31)",
-               "Layout app/client-hook-in-suspense-fallback/uncovered/[id]/layout.tsx (8:27)",
-             ],
-           }
-          `)
-        })
-
-        it('should not error if another Suspense boundary covers the fallback', async () => {
-          const browser = await next.browser(`${covered}/some-id`)
-
-          await waitForNoErrorToast(browser)
-        })
-      } else {
-        it('should error the build with a message that names the fallback', async () => {
-          const { exitCode } = await prerender(`${uncovered}/[id]`)
-          expect(exitCode).toBe(1)
-
-          const output = getPrerenderOutput(
-            next.cliOutput.slice(cliOutputLength),
-            { isMinified: !isDebugPrerender }
-          )
-
-          expect(output).toContain(
-            `Error: Route "${uncovered}/[id]": Next.js encountered URL data \`usePathname()\` in a Client Component inside a \`<Suspense>\` fallback.`
-          )
-          expect(output).toContain(
-            'A `<Suspense>` boundary does not cover its own fallback'
-          )
-          expect(output).toContain("digest: 'CLIENT_HOOK_DYNAMIC'")
-          expect(output).not.toContain('outside of `<Suspense>`')
-        })
-
-        it('should not error the build if another Suspense boundary covers the fallback', async () => {
-          const { exitCode } = await prerender(`${covered}/[id]`)
-
-          expect(exitCode).toBe(0)
-
-          const output = next.cliOutput.slice(cliOutputLength)
-          // Make sure that the route was actually prerendered. The build also
-          // succeeds if the path doesn't match any files.
-          expect(output).toContain(`◐ ${covered}/[id]`)
-          expect(output).not.toContain('CLIENT_HOOK_DYNAMIC')
         })
       }
     })

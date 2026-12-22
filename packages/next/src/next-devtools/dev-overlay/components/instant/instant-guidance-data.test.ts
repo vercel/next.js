@@ -216,7 +216,6 @@ describe('instant-guidance-data card links', () => {
       ...GUIDANCE_VARIANTS.map((v) => ['metadata', v] as Item),
       ...GUIDANCE_VARIANTS.map((v) => ['viewport', v] as Item),
       ['client-hook', 'runtime'],
-      ['client-hook-fallback', 'runtime'],
       ['unrendered-segment', 'runtime'],
       ['link-prefetch-partial', 'runtime'],
       ['static-route', 'runtime'],
@@ -250,7 +249,6 @@ describe('instant-guidance-data card invariants', () => {
       ['viewport', 'dynamic', 'connection'],
 
       ['client-hook', 'runtime'],
-      ['client-hook-fallback', 'runtime'],
       ['unrendered-segment', 'runtime'],
       ['link-prefetch-partial', 'runtime'],
       ['static-route', 'runtime'],
@@ -320,7 +318,6 @@ describe('instant-guidance-data dispatcher', () => {
       ...GUIDANCE_VARIANTS.map((v) => ['metadata', v] as Item),
       ...GUIDANCE_VARIANTS.map((v) => ['viewport', v] as Item),
       ['client-hook', 'runtime'],
-      ['client-hook-fallback', 'runtime'],
       ['unrendered-segment', 'runtime'],
       ['link-prefetch-partial', 'runtime'],
       ['static-route', 'runtime'],

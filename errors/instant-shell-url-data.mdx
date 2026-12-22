@@ -42,6 +42,16 @@ Next.js validates the route on both initial loads and client navigations, but th
     ]}
   />
   <FixCard
+    group="stream"
+    title="Change or cover the fallback"
+    href="#change-or-cover-the-fallback"
+    snippets={[
+      { text: '<Suspense fallback={<p>Loading…</p>}>', highlight: true },
+      { text: '  <Suspense fallback={<DynamicFallback />}>…</Suspense>' },
+      { text: '</Suspense>', highlight: true },
+    ]}
+  />
+  <FixCard
     group="block"
     title="Allow blocking route"
     href="#allow-blocking-route"
@@ -126,6 +136,32 @@ The shared parts of the route are prefetched, and the URL-dependent region strea
 - [`cookies()`](/docs/app/api-reference/functions/cookies) and [`headers()`](/docs/app/api-reference/functions/headers) don't trigger this error, even outside `<Suspense>`. They vary per session, not per link, so the App Shell stays reusable across links. The initial load's [static shell](/docs/app/glossary#static-shell) may still need them behind `<Suspense>`, and that requirement surfaces separately as [runtime data during prerendering](/docs/messages/blocking-prerender-runtime).
 - Making the route static with [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params) does not resolve this error. A static param is still specific to one URL, so it can't be part of a prefetch shared across links.
 - The `params` and `searchParams` props are promises. Passing the promise down without awaiting it keeps the rest of the route in the shared prefetch. Awaiting it above the boundary pulls the URL data back in.
+
+## Change or cover the fallback
+
+A `<Suspense>` boundary covers its children, not its own `fallback`. If the fallback suspends, React looks for a boundary further up the tree.
+
+Prefer a placeholder that does not read `params` or `searchParams`, so it can be shared across links. If the fallback needs to show the search query, add an outer boundary with a URL-independent fallback:
+
+```jsx filename="app/search/page.js"
+import { Suspense } from 'react'
+import { Results } from './results'
+
+async function QueryFallback({ searchParams }) {
+  const { q } = await searchParams
+  return <p>Loading results for {q}…</p>
+}
+
+export default function Page({ searchParams }) {
+  return (
+    <Suspense fallback={<p>Loading results…</p>}>
+      <Suspense fallback={<QueryFallback searchParams={searchParams} />}>
+        <Results searchParams={searchParams} />
+      </Suspense>
+    </Suspense>
+  )
+}
+```
 
 ## Allow blocking route
 

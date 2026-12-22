@@ -63,7 +63,29 @@ export default function Page() {
 }
 ```
 
-The fallback should be synchronous and deterministic. Place the boundary close to the component that uses the hook so the rest of the route can remain in the prerendered shell.
+Use a synchronous, deterministic placeholder when the fallback should be part of the static shell. Place the boundary close to the component that uses the hook so the rest of the route can remain in the prerendered shell.
+
+### Change or cover the fallback
+
+A `<Suspense>` boundary covers its children, not its own `fallback`. If the fallback suspends, React looks for a boundary further up the tree.
+
+Prefer a placeholder that does not call a navigation hook. For example, if a `SearchFallback` component calls `useSearchParams`, use `fallback={<p>Loading search…</p>}` instead. If that fallback needs to display the query, wrap the whole boundary in another `<Suspense>`:
+
+```jsx filename="app/dashboard/page.js"
+import { Suspense } from 'react'
+import { Search } from './search'
+import { SearchFallback } from './search-fallback'
+
+export default function Page() {
+  return (
+    <Suspense fallback={<p>Loading search…</p>}>
+      <Suspense fallback={<SearchFallback />}>
+        <Search />
+      </Suspense>
+    </Suspense>
+  )
+}
+```
 
 ### Prerender Known Dynamic Params
 

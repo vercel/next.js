@@ -54,6 +54,16 @@ An ancestor [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary 
     ]}
   />
   <FixCard
+    group="stream"
+    title="Change or cover the fallback"
+    href="#change-or-cover-the-fallback"
+    snippets={[
+      { text: '<Suspense fallback={<p>Loading…</p>}>', highlight: true },
+      { text: '  <Suspense fallback={<DynamicFallback />}>…</Suspense>' },
+      { text: '</Suspense>', highlight: true },
+    ]}
+  />
+  <FixCard
     group="block"
     title="Allow blocking route"
     href="#allow-blocking-route"
@@ -175,6 +185,30 @@ A useful rule: **push the boundary as low as possible** while keeping the fallba
 - If the failing route is `/_not-found` and you don't have a `not-found.tsx` file, the read is in the root layout. `/_not-found` is a real prerendered route that inherits the root layout, so an uncached read there fails on the synthetic route too. Run `next build --debug-prerender` to confirm the originating file, and fix it at the layout, not by adding a `not-found.tsx`.
 - Boundary placement affects client navigations between sibling routes differently than initial page loads. Validation surfaces this in the dev server and at build time. See [Ensuring instant navigations](/docs/app/guides/instant-navigation) for the full model.
 - Root-element attributes (`<html lang>`, `<html dir>`, `<html data-theme>`) can't be wrapped in `<Suspense>`. You can't suspend the document root, and a boundary inside `<html>` still leaves the attribute itself server-cookie-dependent. Move the read to a pre-paint client script per [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration) and add `suppressHydrationWarning` on `<html>` so React doesn't flag the script's mutation as a mismatch.
+
+## Change or cover the fallback
+
+A `<Suspense>` boundary covers its children, not its own `fallback`. If the fallback suspends, React looks for a boundary further up the tree.
+
+Prefer a placeholder that does not fetch data. If the fallback needs data that can be shared across requests, [cache the component or data](#cache-the-component-or-data) with a lifetime that lets it be prerendered. The fallback can then appear in the static shell without streaming.
+
+If the data must be fresh on every request, wrap the whole boundary in another `<Suspense>`. In this example, `LiveStatus` fetches fresh data; the outer fallback does not.
+
+```jsx filename="app/dashboard/page.js"
+import { Suspense } from 'react'
+import { Dashboard } from './dashboard'
+import { LiveStatus } from './live-status'
+
+export default function Page() {
+  return (
+    <Suspense fallback={<p>Loading dashboard…</p>}>
+      <Suspense fallback={<LiveStatus />}>
+        <Dashboard />
+      </Suspense>
+    </Suspense>
+  )
+}
+```
 
 ## Cache the component or data
 
