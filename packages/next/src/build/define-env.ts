@@ -174,9 +174,6 @@ export function getDefineEnv({
     'process.env.__NEXT_PARALLEL_ROUTE_METADATA': Boolean(
       config.experimental.parallelRouteMetadata
     ),
-    'process.env.__NEXT_TURBOPACK_SHARED_RUNTIME': Boolean(
-      config.experimental.turbopackSharedRuntime
-    ),
     'process.env.__NEXT_TURBOPACK_CHUNK_UPDATE_LISTENERS_GLOBAL': `${
       config.turbopack?.chunkLoadingGlobal ?? 'TURBOPACK'
     }_CHUNK_UPDATE_LISTENERS`,
