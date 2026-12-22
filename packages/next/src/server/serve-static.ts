@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { IncomingMessage, ServerResponse } from 'http'
+import { type IncomingMessage, ServerResponse } from 'node:http'
+import fresh from 'next/dist/compiled/fresh'
 import send from 'next/dist/compiled/send'
 import { encodeURIPath } from '../shared/lib/encode-uri-path'
 import { normalizePathSep } from '../shared/lib/page-path/normalize-path-sep'
@@ -58,10 +59,8 @@ const MAX_FAST_STATIC_FILE_SIZE = 2 * 1024 * 1024
 
 export interface StaticAssetMeta {
   fsPath: string
-  itemPath: string
   size: number
   mtimeMs: number
-  mtimeSecMs: number
   lastModified: string
   etag: string | undefined
   contentType: string
@@ -81,30 +80,31 @@ function buildStaticAssetRawHeaders(meta: {
   cacheControl: string
   serviceWorkerAllowed: string | undefined
 }): { rawHeaders200: string[]; rawHeaders304: string[] } {
-  const rawHeaders200: string[] = [
+  const rawHeaders304: string[] = [
     'accept-ranges',
     'bytes',
     'cache-control',
     meta.cacheControl,
   ]
-  const rawHeaders304: string[] = ['cache-control', meta.cacheControl]
   if (meta.serviceWorkerAllowed) {
-    rawHeaders200.push('service-worker-allowed', meta.serviceWorkerAllowed)
     rawHeaders304.push('service-worker-allowed', meta.serviceWorkerAllowed)
   }
-  rawHeaders200.push('last-modified', meta.lastModified)
   rawHeaders304.push('last-modified', meta.lastModified)
   if (meta.etag) {
-    rawHeaders200.push('etag', meta.etag)
     rawHeaders304.push('etag', meta.etag)
   }
-  rawHeaders200.push(
+  const rawHeaders200 = [
+    ...rawHeaders304,
     'content-type',
     meta.contentType,
     'content-length',
-    String(meta.size)
-  )
+    String(meta.size),
+  ]
   return { rawHeaders200, rawHeaders304 }
+}
+
+function generateWeakETag(size: number, mtimeMs: number) {
+  return `W/"${size.toString(16)}-${mtimeMs.toString(16)}"`
 }
 
 function refreshMutableAssetFromStat(
@@ -117,10 +117,9 @@ function refreshMutableAssetFromStat(
   }
   asset.size = stat.size
   asset.mtimeMs = mtimeMs
-  asset.mtimeSecMs = Math.floor(mtimeMs / 1000) * 1000
   asset.lastModified = stat.mtime.toUTCString()
   asset.etag = asset.generateEtags
-    ? `W/"${stat.size.toString(16)}-${mtimeMs.toString(16)}"`
+    ? generateWeakETag(stat.size, mtimeMs)
     : undefined
   const built = buildStaticAssetRawHeaders(asset)
   asset.rawHeaders200 = built.rawHeaders200
@@ -145,293 +144,198 @@ function lookupContentTypeWithCharset(fsPath: string): string {
   return charset ? `${type}; charset=${charset}` : type
 }
 
-function hasDotSegment(relPath: string): boolean {
-  if (relPath.startsWith('.')) return true
-  return relPath.includes('/.') || relPath.includes('\\.')
-}
-
-function indexStaticDirectory(
-  rootDir: string,
-  urlPrefix: string,
+// The filesystem checker also lists files reached through directory symlinks.
+// Keep them on the normal resolver, checking each parent only once at startup.
+function indexStaticFiles(
+  index: Map<string, StaticAssetMeta>,
+  root: string,
+  files: readonly string[],
   isNextStatic: boolean,
-  generateEtags: boolean,
-  basePath: string,
-  out: Map<string, StaticAssetMeta>
-): void {
-  if (!fs.existsSync(rootDir)) return
-  const stack: Array<{ abs: string; rel: string }> = [{ abs: rootDir, rel: '' }]
-  while (stack.length > 0) {
-    const current = stack.pop()!
-    let entries: fs.Dirent[]
+  config: { generateEtags: boolean; basePath: string }
+) {
+  const directories = new Map([[root, true]])
+  function isRegularDirectory(directory: string): boolean {
+    const known = directories.get(directory)
+    if (known !== undefined) return known
+    const parent = path.dirname(directory)
+    const regular =
+      parent !== directory &&
+      isRegularDirectory(parent) &&
+      fs.lstatSync(directory).isDirectory()
+    directories.set(directory, regular)
+    return regular
+  }
+
+  for (const file of files) {
+    const relativePath = normalizePathSep(file)
+    if (relativePath.includes('/.')) continue
+    const itemPath = encodeURIPath(relativePath)
+    const pathname = isNextStatic ? `/_next/static${itemPath}` : itemPath
+    if (index.has(pathname)) continue
+
+    const fsPath = path.join(root, file)
+    let stat: fs.Stats
     try {
-      entries = fs.readdirSync(current.abs, { withFileTypes: true })
+      if (!isRegularDirectory(path.dirname(fsPath))) continue
+      stat = fs.lstatSync(fsPath)
     } catch {
       continue
     }
-    for (let i = 0; i < entries.length; i++) {
-      const entry = entries[i]
-      // Preserve send's default `dotfiles: 'ignore'` security policy by
-      // letting dotfile requests fall through to `send`.
-      if (entry.name.charCodeAt(0) === 46 /* '.' */) continue
-      const abs = path.join(current.abs, entry.name)
-      const rel = current.rel
-        ? `${current.rel}/${entry.name}`
-        : `/${entry.name}`
-      if (entry.isDirectory()) {
-        stack.push({ abs, rel })
-        continue
-      }
-      // Only index regular files; let symlinks fall back to `send`.
-      if (!entry.isFile()) continue
-      let stat: fs.Stats
-      try {
-        stat = fs.lstatSync(abs)
-      } catch {
-        continue
-      }
-      if (!stat.isFile()) continue
-      if (hasDotSegment(rel)) continue
+    if (!stat.isFile()) continue
 
-      const encodedRel = encodeURIPath(normalizePathSep(rel))
-      const urlPath = urlPrefix ? `${urlPrefix}${encodedRel}` : encodedRel
-      // Earlier directories (nextStaticFolder) take precedence over later ones (publicFolder).
-      if (out.has(urlPath)) continue
-
-      const mtimeMs = stat.mtime.getTime()
-      const mtimeSecMs = Math.floor(mtimeMs / 1000) * 1000
-      const lastModified = stat.mtime.toUTCString()
-      const etag = generateEtags
-        ? `W/"${stat.size.toString(16)}-${mtimeMs.toString(16)}"`
-        : undefined
-      const contentType = lookupContentTypeWithCharset(abs)
-
-      let cacheControl = 'public, max-age=0'
-      let serviceWorkerAllowed: string | undefined
-      let isImmutable = false
-      if (isNextStatic) {
-        if (encodedRel.startsWith('/service-worker/')) {
-          cacheControl = 'public, max-age=0, must-revalidate'
-          serviceWorkerAllowed = basePath || '/'
-        } else {
-          cacheControl = 'public, max-age=31536000, immutable'
-          isImmutable = true
-        }
-      }
-
-      const { rawHeaders200, rawHeaders304 } = buildStaticAssetRawHeaders({
-        size: stat.size,
-        lastModified,
-        etag,
-        contentType,
-        cacheControl,
-        serviceWorkerAllowed,
-      })
-
-      const meta: StaticAssetMeta = {
-        fsPath: abs,
-        itemPath: encodedRel,
-        size: stat.size,
-        mtimeMs,
-        mtimeSecMs,
-        lastModified,
-        etag,
-        contentType,
-        cacheControl,
-        serviceWorkerAllowed,
-        isImmutable,
-        generateEtags,
-        rawHeaders200,
-        rawHeaders304,
-      }
-      out.set(urlPath, meta)
+    const isServiceWorker =
+      isNextStatic && itemPath.startsWith('/service-worker/')
+    const mtimeMs = stat.mtime.getTime()
+    const metadata = {
+      fsPath,
+      size: stat.size,
+      mtimeMs,
+      lastModified: stat.mtime.toUTCString(),
+      etag: config.generateEtags
+        ? generateWeakETag(stat.size, mtimeMs)
+        : undefined,
+      contentType: lookupContentTypeWithCharset(fsPath),
+      cacheControl: isServiceWorker
+        ? 'public, max-age=0, must-revalidate'
+        : isNextStatic
+          ? 'public, max-age=31536000, immutable'
+          : 'public, max-age=0',
+      serviceWorkerAllowed: isServiceWorker
+        ? config.basePath || '/'
+        : undefined,
+      isImmutable: isNextStatic && !isServiceWorker,
+      generateEtags: config.generateEtags,
     }
+    index.set(pathname, {
+      ...metadata,
+      ...buildStaticAssetRawHeaders(metadata),
+    })
   }
 }
 
-/**
- * Pre-indexes production static assets (`/_next/static` and `public/`) with
- * their MIME type, ETag, Last-Modified, Cache-Control, and Content-Length
- * metadata once at startup, mirroring Nitro's static asset manifest.
- */
 export function buildProductionStaticAssetIndex(opts: {
   publicDir: string
+  publicFiles: readonly string[]
   nextStaticDir: string
+  nextStaticFiles: readonly string[]
   generateEtags: boolean
   basePath: string
-}): Map<string, StaticAssetMeta> {
+}) {
   const index = new Map<string, StaticAssetMeta>()
-  // Precedence matches filesystem.ts: nextStaticFolder before publicFolder.
-  indexStaticDirectory(
-    opts.nextStaticDir,
-    '/_next/static',
-    true,
-    opts.generateEtags,
-    opts.basePath,
-    index
-  )
-  indexStaticDirectory(
-    opts.publicDir,
-    '',
-    false,
-    opts.generateEtags,
-    opts.basePath,
-    index
-  )
+  // The first match wins, as in the filesystem resolver.
+  indexStaticFiles(index, opts.nextStaticDir, opts.nextStaticFiles, true, opts)
+  indexStaticFiles(index, opts.publicDir, opts.publicFiles, false, opts)
   return index
-}
-
-function matchesIfNoneMatch(header: string, etag: string): boolean {
-  const trimmed = header.trim()
-  if (trimmed === '*') return true
-  const opaque = etag.startsWith('W/') ? etag.slice(2) : etag
-  if (!trimmed.includes(',')) {
-    const candidate = trimmed.startsWith('W/') ? trimmed.slice(2) : trimmed
-    return candidate === opaque
-  }
-  const parts = trimmed.split(',')
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i].trim()
-    const candidate = p.startsWith('W/') ? p.slice(2) : p
-    if (candidate === opaque) return true
-  }
-  return false
-}
-
-function isNotModified(req: IncomingMessage, asset: StaticAssetMeta): boolean {
-  const headers = req.headers
-  const cc = headers['cache-control']
-  if (typeof cc === 'string' && cc.includes('no-cache')) {
-    return false
-  }
-  const ifNoneMatch = headers['if-none-match']
-  if (typeof ifNoneMatch === 'string') {
-    if (ifNoneMatch.trim() === '*') return true
-    if (!asset.etag) return false
-    return matchesIfNoneMatch(ifNoneMatch, asset.etag)
-  }
-  const ifModifiedSince = headers['if-modified-since']
-  if (typeof ifModifiedSince === 'string') {
-    const since = Date.parse(ifModifiedSince)
-    if (!Number.isNaN(since) && asset.mtimeSecMs <= since) {
-      return true
-    }
-  }
-  return false
 }
 
 const RESOLVED_VOID = Promise.resolve()
 
-/**
- * Nitro-style fast static file delivery: evaluates conditional GET/HEAD
- * headers from pre-indexed metadata (zero `fs.stat`) and serves full bodies
- * via a single `fs.readFile` + `writeHead` + `end(Buffer)` without `SendStream`
- * or `createReadStream().pipe(res)`. Returns `false` when the request should
- * fall back to `serveStatic` (e.g. `Range`, `If-Match`, large files, or
- * non-GET/HEAD methods).
- */
-export function canServeStaticAssetFast(
-  req: IncomingMessage,
-  asset: StaticAssetMeta
-): boolean {
-  const method = req.method
-  if (method !== 'GET' && method !== 'HEAD') return false
-  if (asset.size > MAX_FAST_STATIC_FILE_SIZE) return false
-  const headers = req.headers
+type StaticFile = StaticAssetMeta | StaticRouteMeta
+
+interface StaticFileOptions {
+  hasCompression?: boolean
+  beforeDeliver?: () => void
+  onErrorFallback?: () => Promise<unknown>
+  preserveExistingHeaders?: boolean
+}
+
+function canServeFullFile(req: IncomingMessage): boolean {
+  const { method, headers } = req
   return (
+    (method === 'GET' || method === 'HEAD') &&
     headers.range === undefined &&
     headers['if-match'] === undefined &&
     headers['if-unmodified-since'] === undefined
   )
 }
 
-function deliverStaticAssetFast(
+function isNotModified(req: IncomingMessage, file: StaticFile): boolean {
+  const headers = req.headers
+  if (!headers['if-none-match'] && !headers['if-modified-since']) return false
+
+  // `send` checks both validators, even for assets without a generated ETag.
+  // `sendRenderResult` checks only a generated ETag, never the HTML file mtime.
+  if ('lastModified' in file) {
+    return fresh(headers, {
+      etag: file.etag,
+      'last-modified': file.lastModified,
+    })
+  }
+  return !!file.etag && fresh(headers, { etag: file.etag })
+}
+
+function finishStaticResponse(
+  res: ServerResponse,
+  file: StaticFile,
+  status: 200 | 304,
+  opts?: StaticFileOptions,
+  body?: Buffer
+): void {
+  if (res.destroyed || res.writableEnded) return
+  opts?.beforeDeliver?.()
+
+  let headers = status === 304 ? file.rawHeaders304 : file.rawHeaders200
+  if (body && body.byteLength !== file.size) {
+    // Both indexes put Content-Length last. Never mutate the shared headers.
+    headers = headers.slice()
+    headers[headers.length - 1] = String(body.byteLength)
+  }
+
+  const existingNames = res.getHeaderNames()
+  if (
+    !opts?.hasCompression &&
+    !opts?.preserveExistingHeaders &&
+    res.writeHead === ServerResponse.prototype.writeHead &&
+    existingNames.length === 0
+  ) {
+    res.writeHead(status, headers)
+  } else {
+    // Wrappers such as compression read headers via getHeader(). Keep preset
+    // values, but append cookies individually, including after preset cookies.
+    res.statusCode = status
+    for (let i = 0; i < headers.length; i += 2) {
+      const name = headers[i]
+      if (name !== 'set-cookie' && existingNames.includes(name)) continue
+      res.appendHeader(name, headers[i + 1])
+    }
+  }
+  res.end(body)
+}
+
+async function handleStaticFileError(
+  error: Error,
+  opts?: StaticFileOptions
+): Promise<void> {
+  if (!opts?.onErrorFallback) throw error
+  await opts.onErrorFallback()
+}
+
+function sendStaticFile(
   req: IncomingMessage,
   res: ServerResponse,
-  asset: StaticAssetMeta,
-  preserve: boolean,
-  hasCompression: boolean,
-  beforeDeliver?: () => void,
-  onErrorFallback?: () => Promise<unknown>
+  file: StaticFile,
+  opts?: StaticFileOptions
 ): Promise<void> {
-  const method = req.method
-
-  // Conditional 304 Not Modified (zero read I/O)
-  if (isNotModified(req, asset)) {
-    beforeDeliver?.()
-    if (preserve || hasCompression || res.getHeaderNames().length > 0) {
-      if (!res.hasHeader('cache-control')) {
-        res.setHeader('Cache-Control', asset.cacheControl)
-      }
-      if (
-        asset.serviceWorkerAllowed &&
-        !res.hasHeader('service-worker-allowed')
-      ) {
-        res.setHeader('Service-Worker-Allowed', asset.serviceWorkerAllowed)
-      }
-      if (!res.hasHeader('last-modified')) {
-        res.setHeader('Last-Modified', asset.lastModified)
-      }
-      if (asset.etag && !res.hasHeader('etag')) {
-        res.setHeader('ETag', asset.etag)
-      }
-      res.statusCode = 304
-      res.end()
-    } else {
-      res.writeHead(304, asset.rawHeaders304)
-      res.end()
-    }
+  const notModified = isNotModified(req, file)
+  if (notModified || req.method === 'HEAD') {
+    finishStaticResponse(res, file, notModified ? 304 : 200, opts)
     return RESOLVED_VOID
   }
 
-  // HEAD request (zero read I/O)
-  if (method === 'HEAD') {
-    beforeDeliver?.()
-    if (preserve || hasCompression || res.getHeaderNames().length > 0) {
-      applyStaticHeaders(res, asset, asset.size)
-      res.statusCode = 200
-      res.end()
-    } else {
-      res.writeHead(200, asset.rawHeaders200)
-      res.end()
-    }
-    return RESOLVED_VOID
-  }
-
-  // GET request: single fs.readFile + single writeHead + end(Buffer)
+  // Leave the response untouched (including compression) until the read
+  // succeeds, since the fallback can re-enter the normal request handler.
   return new Promise<void>((resolve, reject) => {
-    fs.readFile(asset.fsPath, (err, data) => {
-      if (err) {
-        if (onErrorFallback) {
-          onErrorFallback().then(
-            () => resolve(),
-            (fallbackErr) => reject(fallbackErr)
-          )
-        } else {
-          reject(err)
-        }
+    fs.readFile(file.fsPath, (error, body) => {
+      if (error) {
+        resolve(handleStaticFileError(error, opts))
         return
       }
-      if (res.destroyed || res.writableEnded) {
+      try {
+        finishStaticResponse(res, file, 200, opts, body)
         resolve()
-        return
+      } catch (deliveryError) {
+        reject(deliveryError)
       }
-      beforeDeliver?.()
-      if (preserve || hasCompression || res.getHeaderNames().length > 0) {
-        applyStaticHeaders(res, asset, data.byteLength)
-        res.statusCode = 200
-        res.end(data)
-        resolve()
-        return
-      }
-      if (data.byteLength === asset.size) {
-        res.writeHead(200, asset.rawHeaders200)
-      } else {
-        const updated = asset.rawHeaders200.slice()
-        updated[updated.length - 1] = String(data.byteLength)
-        res.writeHead(200, updated)
-      }
-      res.end(data)
-      resolve()
     })
   })
 }
@@ -440,96 +344,48 @@ export function serveStaticAssetFast(
   req: IncomingMessage,
   res: ServerResponse,
   asset: StaticAssetMeta,
-  opts?: {
-    hasCompression?: boolean
-    preserveExistingHeaders?: boolean
-    beforeDeliver?: () => void
-    onErrorFallback?: () => Promise<unknown>
-  }
+  opts?: StaticFileOptions
 ): false | Promise<void> {
-  if (!canServeStaticAssetFast(req, asset)) {
+  if (!canServeFullFile(req) || asset.size > MAX_FAST_STATIC_FILE_SIZE) {
+    return false
+  }
+  if (
+    opts?.preserveExistingHeaders &&
+    (res.hasHeader('etag') || res.hasHeader('last-modified'))
+  ) {
     return false
   }
 
-  const preserve = Boolean(opts?.preserveExistingHeaders)
-  if (preserve && (res.hasHeader('etag') || res.hasHeader('last-modified'))) {
-    return false
-  }
-  const hasCompression = Boolean(opts?.hasCompression)
-
-  // Immutable /_next/static/* build assets never change after startup, so skip fs.lstat.
+  // Immutable /_next/static/* build assets never change after startup.
   if (asset.isImmutable) {
-    return deliverStaticAssetFast(
-      req,
-      res,
-      asset,
-      preserve,
-      hasCompression,
-      opts?.beforeDeliver,
-      opts?.onErrorFallback
-    )
+    return sendStaticFile(req, res, asset, opts)
   }
 
-  // Mutable public/* and service-worker/* assets refresh stat validators on each
-  // request via lstat so replaced, symlinked, grown (>2MB), or deleted files
-  // never return stale 304/HEAD responses or bypass fallback streaming.
+  // Refresh mutable public and service worker assets before evaluating even
+  // HEAD or conditional requests. Replaced files may need streaming instead.
   return new Promise<void>((resolve, reject) => {
-    fs.lstat(asset.fsPath, (err, stat) => {
-      if (err || !stat.isFile() || stat.size > MAX_FAST_STATIC_FILE_SIZE) {
-        if (opts?.onErrorFallback) {
-          opts.onErrorFallback().then(
-            () => resolve(),
-            (fallbackErr) => reject(fallbackErr)
+    fs.lstat(asset.fsPath, (error, stat) => {
+      if (error || !stat.isFile() || stat.size > MAX_FAST_STATIC_FILE_SIZE) {
+        resolve(
+          handleStaticFileError(
+            error ?? new Error('Static asset is no longer eligible'),
+            opts
           )
-        } else {
-          reject(err ?? new Error('Static asset is no longer eligible'))
-        }
+        )
         return
       }
       if (res.destroyed || res.writableEnded) {
         resolve()
         return
       }
-      refreshMutableAssetFromStat(asset, stat)
-      deliverStaticAssetFast(
-        req,
-        res,
-        asset,
-        preserve,
-        hasCompression,
-        opts?.beforeDeliver,
-        opts?.onErrorFallback
-      ).then(resolve, reject)
+      try {
+        refreshMutableAssetFromStat(asset, stat)
+        resolve(sendStaticFile(req, res, asset, opts))
+      } catch (deliveryError) {
+        reject(deliveryError)
+      }
     })
   })
-}
-
-function applyStaticHeaders(
-  res: ServerResponse,
-  asset: StaticAssetMeta,
-  byteLength: number
-): void {
-  if (!res.hasHeader('accept-ranges')) {
-    res.setHeader('Accept-Ranges', 'bytes')
-  }
-  if (!res.hasHeader('cache-control')) {
-    res.setHeader('Cache-Control', asset.cacheControl)
-  }
-  if (asset.serviceWorkerAllowed && !res.hasHeader('service-worker-allowed')) {
-    res.setHeader('Service-Worker-Allowed', asset.serviceWorkerAllowed)
-  }
-  if (!res.hasHeader('last-modified')) {
-    res.setHeader('Last-Modified', asset.lastModified)
-  }
-  if (asset.etag && !res.hasHeader('etag')) {
-    res.setHeader('ETag', asset.etag)
-  }
-  if (!res.hasHeader('content-type')) {
-    res.setHeader('Content-Type', asset.contentType)
-  }
-  if (!res.hasHeader('content-length')) {
-    res.setHeader('Content-Length', byteLength)
-  }
 }
 
 /**
@@ -613,13 +469,9 @@ function collectPersistedRouteCacheOverrides(serverDir: string): Set<string> {
         continue
       }
       if (!current.insideDollar || !entry.isFile()) continue
-      let baseName: string | undefined
-      if (entry.name.endsWith('.html')) {
-        baseName = entry.name.slice(0, -5)
-      } else if (entry.name.endsWith('.body')) {
-        baseName = entry.name.slice(0, -5)
-      }
-      if (baseName === undefined) continue
+      if (!entry.name.endsWith('.html') && !entry.name.endsWith('.body'))
+        continue
+      const baseName = entry.name.slice(0, -5)
       const full = current.rel ? `${current.rel}/${baseName}` : `/${baseName}`
       const normalized = full === '/index' ? '/' : full
       overrides.add(normalized)
@@ -673,7 +525,7 @@ export function buildProductionStaticRouteIndex(opts: {
       continue
     }
 
-    const relBase = pathname === '/' ? 'index' : pathname.slice(1)
+    const relativePath = pathname === '/' ? 'index' : pathname.slice(1)
     const isPagesSsg =
       typeof route.dataRoute === 'string' &&
       route.dataRoute.startsWith('/_next/data/')
@@ -683,28 +535,16 @@ export function buildProductionStaticRouteIndex(opts: {
     // Never fast-serve incomplete/PPR fallback shells.
     if ((isAppPage || isAppRoute) && route.response !== 'complete') continue
 
-    let fsPath: string
-    let metaPath: string
-    let isHtmlPage = true
-    let includeAppVary = false
-
-    if (isAppRoute) {
-      fsPath = path.join(opts.serverDir, 'app', `${relBase}.body`)
-      metaPath = path.join(opts.serverDir, 'app', `${relBase}.meta`)
-      isHtmlPage = false
-      includeAppVary = true
-    } else if (isAppPage) {
-      fsPath = path.join(opts.serverDir, 'app', `${relBase}.html`)
-      metaPath = path.join(opts.serverDir, 'app', `${relBase}.meta`)
-      isHtmlPage = true
-      includeAppVary = true
-    } else {
-      // Pages Router SSG static page
-      fsPath = path.join(opts.serverDir, 'pages', `${relBase}.html`)
-      metaPath = path.join(opts.serverDir, 'pages', `${relBase}.meta`)
-      isHtmlPage = true
-      includeAppVary = false
-    }
+    const isHtmlPage = !isAppRoute
+    const isAppRouter = isAppPage || isAppRoute
+    const basePath = path.join(
+      opts.serverDir,
+      isAppRouter ? 'app' : 'pages',
+      relativePath
+    )
+    const extension = isHtmlPage ? '.html' : '.body'
+    const fsPath = basePath + extension
+    const metaPath = basePath + '.meta'
 
     let stat: fs.Stats
     try {
@@ -716,7 +556,6 @@ export function buildProductionStaticRouteIndex(opts: {
 
     let metaHeaders: Record<string, string | string[]> | undefined
     let metaStatus: number | undefined
-    let hasPersistedMetaOverride = false
     try {
       if (fs.existsSync(metaPath)) {
         const parsedMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
@@ -727,24 +566,19 @@ export function buildProductionStaticRouteIndex(opts: {
         metaStatus = parsedMeta.status
         metaHeaders = parsedMeta.headers
         const routeCacheKey = parsedMeta.routeCache?.key
-        if (routeCacheKey) {
-          const overrideExt = isAppRoute ? '.body' : '.html'
-          const overrideFile = path.join(
-            opts.serverDir,
-            `${routeCacheKey}${overrideExt}`
-          )
-          if (fs.existsSync(overrideFile)) {
-            hasPersistedMetaOverride = true
-          }
+        if (
+          routeCacheKey &&
+          fs.existsSync(path.join(opts.serverDir, routeCacheKey + extension))
+        ) {
+          continue
         }
       }
     } catch {
       continue
     }
-    if (hasPersistedMetaOverride) continue
     if (metaStatus !== undefined && metaStatus !== 200) continue
 
-    // Extract cache tags for airtight runtime revalidateTag() invalidation.
+    // Untagged entries are evicted on any tag revalidation.
     let cacheTags: Set<string> | undefined
     const rawTags =
       metaHeaders?.[NEXT_CACHE_TAGS_HEADER] ??
@@ -781,12 +615,12 @@ export function buildProductionStaticRouteIndex(opts: {
     }
 
     const appendVary = (extra: string) => {
-      const idx200 = rawHeaders200.indexOf('vary')
-      if (idx200 === -1) {
+      const varyIndex = rawHeaders200.indexOf('vary')
+      if (varyIndex === -1) {
         addHeader('vary', extra, true)
         return
       }
-      const existing = rawHeaders200[idx200 + 1]
+      const existing = rawHeaders200[varyIndex + 1]
       const existingTokens = new Set(
         existing.split(',').map((t) => t.trim().toLowerCase())
       )
@@ -800,14 +634,14 @@ export function buildProductionStaticRouteIndex(opts: {
       }
       if (toAdd.length === 0) return
       const merged = `${existing}, ${toAdd.join(', ')}`
-      rawHeaders200[idx200 + 1] = merged
-      const idx304 = rawHeaders304.indexOf('vary')
-      if (idx304 !== -1) {
-        rawHeaders304[idx304 + 1] = merged
+      rawHeaders200[varyIndex + 1] = merged
+      const notModifiedVaryIndex = rawHeaders304.indexOf('vary')
+      if (notModifiedVaryIndex !== -1) {
+        rawHeaders304[notModifiedVaryIndex + 1] = merged
       }
     }
 
-    if (includeAppVary) {
+    if (isAppRouter) {
       const couldBeIntercepted =
         isAppPage &&
         (isInterceptionRouteAppPath(pathname) ||
@@ -826,24 +660,24 @@ export function buildProductionStaticRouteIndex(opts: {
     // x-nextjs-stale-time, content-type for static App Routes).
     const sourceHeaders = metaHeaders ?? route.initialHeaders
     if (sourceHeaders) {
-      for (const [key, val] of Object.entries(sourceHeaders)) {
+      for (const [key, value] of Object.entries(sourceHeaders)) {
         const lower = key.toLowerCase()
         if (INTERNAL_PRERENDER_META_HEADERS.has(lower)) continue
         if (lower === 'vary') {
-          if (typeof val === 'string') {
-            appendVary(val)
-          } else if (Array.isArray(val)) {
-            for (let i = 0; i < val.length; i++) {
-              appendVary(val[i])
+          if (typeof value === 'string') {
+            appendVary(value)
+          } else if (Array.isArray(value)) {
+            for (let i = 0; i < value.length; i++) {
+              appendVary(value[i])
             }
           }
           continue
         }
-        if (typeof val === 'string') {
-          addHeader(lower, val, lower === 'cache-control' || lower === 'etag')
-        } else if (Array.isArray(val)) {
-          for (let i = 0; i < val.length; i++) {
-            rawHeaders200.push(lower, val[i])
+        if (typeof value === 'string') {
+          addHeader(lower, value, lower === 'cache-control' || lower === 'etag')
+        } else if (Array.isArray(value)) {
+          for (let i = 0; i < value.length; i++) {
+            rawHeaders200.push(lower, value[i])
           }
           seenLower.add(lower)
         }
@@ -851,7 +685,7 @@ export function buildProductionStaticRouteIndex(opts: {
     }
 
     if (isHtmlPage && opts.poweredByHeader) {
-      addHeader('x-powered-by', 'Next.js', false)
+      addHeader('x-powered-by', 'Next.js', true)
     }
     addHeader('cache-control', STATIC_CACHE_CONTROL, true)
     if (etag) {
@@ -877,8 +711,7 @@ export function buildProductionStaticRouteIndex(opts: {
 }
 
 export function canServeStaticRouteFast(req: IncomingMessage): boolean {
-  const method = req.method
-  if (method !== 'GET' && method !== 'HEAD') return false
+  if (!canServeFullFile(req)) return false
   const headers = req.headers
   if (
     headers['rsc'] !== undefined ||
@@ -890,10 +723,7 @@ export function canServeStaticRouteFast(req: IncomingMessage): boolean {
     headers['x-nextjs-data'] !== undefined ||
     headers['x-prerender-revalidate'] !== undefined ||
     headers['x-next-revalidated-tags'] !== undefined ||
-    headers['x-middleware-subrequest'] !== undefined ||
-    headers['range'] !== undefined ||
-    headers['if-match'] !== undefined ||
-    headers['if-unmodified-since'] !== undefined
+    headers['x-middleware-subrequest'] !== undefined
   ) {
     return false
   }
@@ -915,109 +745,11 @@ export function canServeStaticRouteFast(req: IncomingMessage): boolean {
   return true
 }
 
-function applyRawHeadersToRes(
-  res: ServerResponse,
-  rawHeaders: string[],
-  overrideContentLength?: number
-): void {
-  const existingNames = res.getHeaderNames()
-  const preexisting =
-    existingNames.length > 0 ? new Set(existingNames) : undefined
-  for (let i = 0; i < rawHeaders.length; i += 2) {
-    const name = rawHeaders[i]
-    if (preexisting?.has(name)) continue
-    const value =
-      overrideContentLength !== undefined && name === 'content-length'
-        ? String(overrideContentLength)
-        : rawHeaders[i + 1]
-    if (res.hasHeader(name)) {
-      res.appendHeader(name, value)
-    } else {
-      res.setHeader(name, value)
-    }
-  }
-}
-
 export function serveStaticRouteFast(
   req: IncomingMessage,
   res: ServerResponse,
   route: StaticRouteMeta,
-  opts?: {
-    hasCompression?: boolean
-    onErrorFallback?: () => Promise<unknown>
-  }
+  opts?: Omit<StaticFileOptions, 'preserveExistingHeaders'>
 ): Promise<void> {
-  const headers = req.headers
-  const hasCompression = Boolean(opts?.hasCompression)
-
-  // Conditional 304 Not Modified via If-None-Match (zero disk I/O)
-  if (route.etag) {
-    const cc = headers['cache-control']
-    const ifNoneMatch = headers['if-none-match']
-    if (
-      typeof ifNoneMatch === 'string' &&
-      !(typeof cc === 'string' && cc.includes('no-cache')) &&
-      matchesIfNoneMatch(ifNoneMatch, route.etag)
-    ) {
-      if (hasCompression || res.getHeaderNames().length > 0) {
-        applyRawHeadersToRes(res, route.rawHeaders304)
-        res.statusCode = 304
-        res.end()
-      } else {
-        res.writeHead(304, route.rawHeaders304)
-        res.end()
-      }
-      return RESOLVED_VOID
-    }
-  }
-
-  // HEAD request (zero disk I/O)
-  if (req.method === 'HEAD') {
-    if (hasCompression || res.getHeaderNames().length > 0) {
-      applyRawHeadersToRes(res, route.rawHeaders200)
-      res.statusCode = 200
-      res.end()
-    } else {
-      res.writeHead(200, route.rawHeaders200)
-      res.end()
-    }
-    return RESOLVED_VOID
-  }
-
-  // GET request: single fs.readFile + single writeHead + end(Buffer)
-  return new Promise<void>((resolve, reject) => {
-    fs.readFile(route.fsPath, (err, data) => {
-      if (err) {
-        if (opts?.onErrorFallback) {
-          opts.onErrorFallback().then(
-            () => resolve(),
-            (fallbackErr) => reject(fallbackErr)
-          )
-        } else {
-          reject(err)
-        }
-        return
-      }
-      if (res.destroyed || res.writableEnded) {
-        resolve()
-        return
-      }
-      if (hasCompression || res.getHeaderNames().length > 0) {
-        applyRawHeadersToRes(res, route.rawHeaders200, data.byteLength)
-        res.statusCode = 200
-        res.end(data)
-        resolve()
-        return
-      }
-      if (data.byteLength === route.size) {
-        res.writeHead(200, route.rawHeaders200)
-      } else {
-        const updated = route.rawHeaders200.slice()
-        updated[updated.length - 1] = String(data.byteLength)
-        res.writeHead(200, updated)
-      }
-      res.end(data)
-      resolve()
-    })
-  })
+  return sendStaticFile(req, res, route, opts)
 }

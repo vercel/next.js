@@ -214,6 +214,15 @@ export class NextServer implements NextWrapperServer {
     }
   }
 
+  /** @internal Bind once during router initialization, not per request. */
+  async getRouterServerHelpers() {
+    const server = await this.getServer()
+    return {
+      invokeRouteModule: server.invokeRouteModule.bind(server),
+      onClose: server.onServerClose.bind(server),
+    }
+  }
+
   /**
    * @internal - this method is internal to Next.js and should not be used
    * directly by end-users, only used in testing
