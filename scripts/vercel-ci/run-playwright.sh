@@ -35,6 +35,7 @@ ENV_ARGS=(
   --env GITHUB_STEP_SUMMARY
   --env __NEXT_NODE_NATIVE_TS_LOADER_ENABLED
   --env __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES
+  --env VERCEL_CI_NEED_GO
   --env "VERCEL_CI_NODE_VERSION=$NODE_VER"
 )
 
@@ -45,6 +46,10 @@ exec "$DOCKER_BIN" "${DOCKER_SUBCMD[@]}" \
   "${ENV_ARGS[@]}" \
   "$IMAGE" \
   bash -euo pipefail -c '
+    # Docker sets HOSTNAME to the container ID, which overrides the default
+    # `HOSTNAME: "::"` in test/lib/next-test-utils.ts and causes standalone
+    # servers to bind to the container bridge IP instead of loopback.
+    unset HOSTNAME
     git config --global --add safe.directory "$PWD"
     touch "${GITHUB_STEP_SUMMARY:-/tmp/github-step-summary.md}"
 
@@ -72,6 +77,18 @@ exec "$DOCKER_BIN" "${DOCKER_SUBCMD[@]}" \
 
     npm install -g corepack@0.34.7 >/dev/null 2>&1
     corepack enable
+
+    if [ "${VERCEL_CI_NEED_GO:-}" = "1" ] && ! command -v go >/dev/null 2>&1; then
+      ARCH="$(uname -m)"
+      case "$ARCH" in
+        x86_64) GO_ARCH=amd64 ;;
+        aarch64|arm64) GO_ARCH=arm64 ;;
+        *) echo "Unsupported arch: $ARCH" >&2; exit 1 ;;
+      esac
+      curl -fsSL "https://go.dev/dl/go1.24.4.linux-${GO_ARCH}.tar.gz" \
+        | tar -xz -C /usr/local
+      export PATH="/usr/local/go/bin:$PATH"
+    fi
 
     exec bash scripts/vercel-ci/trust-ci-ca.sh "$@"
   ' -- "$@"

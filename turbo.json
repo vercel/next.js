@@ -408,6 +408,36 @@
         "scripts/vercel-ci/validate-bundled-docs.sh"
       ],
       "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#ci:test-firefox-safari": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/mcp#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-switchyard-prod:1": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/mcp#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-switchyard-prod:2": {
+      "dependsOn": [
+        "^build",
+        "next#build",
+        "@next/mcp#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
     }
   },
   "ui": "tui"
