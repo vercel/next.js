@@ -188,7 +188,9 @@ export function sendResponseSyncOrAsync(
         const rawHeaders = tryBuildFastRawHeaders(
           fast.headersInit,
           fast.defaultContentType,
-          rawBody === undefined || rawBody === null ? undefined : byteLen
+          fast.status === 204 || fast.status === 304 || fast.status === 101
+            ? undefined
+            : byteLen
         )
         if (rawHeaders !== undefined) {
           if (
@@ -281,7 +283,8 @@ export function sendResponseSyncOrAsync(
             undefined,
             false,
             req.method,
-            detached
+            detached,
+            true
           )
         }
       }
@@ -344,7 +347,9 @@ export async function sendResponse(
         const rawHeaders = tryBuildFastRawHeaders(
           fast.headersInit,
           fast.defaultContentType,
-          rawBody === undefined || rawBody === null ? undefined : byteLen
+          fast.status === 204 || fast.status === 304 || fast.status === 101
+            ? undefined
+            : byteLen
         )
         if (rawHeaders !== undefined) {
           if (

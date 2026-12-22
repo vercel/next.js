@@ -114,3 +114,24 @@ it('converts only Fetch init fields once, before serializing the body', () => {
   expect(result.status).toBe(409)
   expect(result.headers.get('x-test')).toBe('before')
 })
+
+it('preserves headers identity and live cookies proxy across materialization', async () => {
+  const res = NextResponse.json({ ok: true })
+  const headersRef = res.headers
+  res.cookies.set('a', '1')
+
+  const clone1 = res.clone()
+  expect(await clone1.json()).toEqual({ ok: true })
+  expect(clone1.headers.getSetCookie()).toEqual(['a=1; Path=/'])
+
+  // Mutations after materialization stay visible on res.headers and subsequent clones
+  res.cookies.set('b', '2')
+  headersRef.set('x-after', 'yes')
+  expect(res.headers).toBe(headersRef)
+  expect(res.headers.get('x-after')).toBe('yes')
+  expect(res.headers.getSetCookie()).toEqual(['a=1; Path=/', 'b=2; Path=/'])
+
+  const clone2 = res.clone()
+  expect(clone2.headers.get('x-after')).toBe('yes')
+  expect(clone2.headers.getSetCookie()).toEqual(['a=1; Path=/', 'b=2; Path=/'])
+})
