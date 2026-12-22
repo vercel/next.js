@@ -7,6 +7,7 @@ import { RequestCookies } from './cookies'
 
 export const INTERNALS = Symbol('internal request')
 
+const NODE_INSPECT_CUSTOM = Symbol.for('nodejs.util.inspect.custom')
 const NODE_HEADERS_STATE = Symbol('next.nodeHeadersState')
 // Shared across bundled and external copies of next/server so `new NextRequest(req)`
 // can materialize a lazy Node request created by another module instance.
@@ -146,6 +147,19 @@ Object.defineProperties(NodeHeadersViewProto, {
       return materializeNodeHeaders(this[NODE_HEADERS_STATE])[Symbol.iterator]()
     },
   },
+  [NODE_INSPECT_CUSTOM]: {
+    configurable: true,
+    writable: true,
+    enumerable: false,
+    value(
+      this: { [NODE_HEADERS_STATE]: NodeHeadersState },
+      _depth: number,
+      opts: unknown,
+      inspect: (val: unknown, options?: unknown) => string
+    ) {
+      return inspect(materializeNodeHeaders(this[NODE_HEADERS_STATE]), opts)
+    },
+  },
 })
 
 function createNodeHeadersView(raw: IncomingHttpHeaders): Headers {
@@ -195,7 +209,13 @@ function materializeLazyNodeRequest(
     }
     const native = new Request(internals.url, init)
     lazy.native = native
-    lazy.headers = native.headers
+    // Keep any already-exposed NodeHeadersViewProto backed by native.headers
+    // so earlier `req.headers` references and `req.cookies` stay in sync.
+    if (headersView && headersView[NODE_HEADERS_STATE]) {
+      headersView[NODE_HEADERS_STATE].materialized = native.headers
+    } else {
+      lazy.headers = native.headers
+    }
   }
   return lazy.native
 }
@@ -429,8 +449,9 @@ Object.defineProperties(LazyNodeNextRequestProto, {
     enumerable: true,
     get(this: NextRequest) {
       const lazy = this[INTERNALS].lazyNode!
+      if (lazy.headers) return lazy.headers
       if (lazy.native) return lazy.native.headers
-      return (lazy.headers ??= createNodeHeadersView(lazy.req.headers))
+      return (lazy.headers = createNodeHeadersView(lazy.req.headers))
     },
   },
   signal: {
@@ -539,6 +560,19 @@ Object.defineProperties(LazyNodeNextRequestProto, {
     enumerable: false,
     value(this: NextRequest) {
       return materializeLazyNodeRequest(this[INTERNALS])
+    },
+  },
+  [NODE_INSPECT_CUSTOM]: {
+    configurable: true,
+    writable: true,
+    enumerable: false,
+    value(
+      this: NextRequest,
+      _depth: number,
+      opts: unknown,
+      inspect: (val: unknown, options?: unknown) => string
+    ) {
+      return inspect(materializeLazyNodeRequest(this[INTERNALS]), opts)
     },
   },
 })

@@ -2,7 +2,12 @@
 // so that we test node runtime properly
 import { expectTypeOf } from 'expect-type'
 import { NextURL } from 'next/dist/server/web/next-url'
-import { NextRequest } from 'next/dist/server/web/spec-extension/request'
+import util from 'node:util'
+import type { IncomingMessage } from 'node:http'
+import {
+  NextRequest,
+  createLazyNodeNextRequest,
+} from 'next/dist/server/web/spec-extension/request'
 
 it('should have 1 required parameter for constructor', () => {
   expect(NextRequest.length).toBe(1)
@@ -129,4 +134,34 @@ it('serializes the normalized url lazily and only once when read first', () => {
   } finally {
     serialize.mockRestore()
   }
+})
+
+it('preserves lazy Node NextRequest headers identity, cookies sync, and util.inspect across materialization', async () => {
+  const fakeReq = {
+    method: 'GET',
+    headers: { host: 'example.com', cookie: 'a=1', 'x-init': 'yes' },
+  } as IncomingMessage
+  const req = createLazyNodeNextRequest(
+    fakeReq,
+    null,
+    'https://example.com/api',
+    () => new AbortController().signal
+  )
+
+  const headersRef = req.headers
+  expect(headersRef.get('x-init')).toBe('yes')
+  expect(req.cookies.get('a')?.value).toBe('1')
+  expect(util.inspect(headersRef)).toContain('x-init')
+  expect(util.inspect(req)).toContain('https://example.com/api')
+
+  // Materialize via clone() and verify earlier headersRef and cookies stay live
+  const cloned = req.clone()
+  expect(cloned.headers.get('x-init')).toBe('yes')
+
+  headersRef.set('x-after', 'live')
+  req.cookies.set('b', '2')
+  expect(req.headers).toBe(headersRef)
+  expect(req.headers.get('x-after')).toBe('live')
+  expect(req.headers.get('cookie')).toContain('b=2')
+  expect(req.clone().headers.get('x-after')).toBe('live')
 })
