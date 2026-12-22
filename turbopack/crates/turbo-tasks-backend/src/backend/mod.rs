@@ -36,7 +36,7 @@ use gc::DEFAULT_GC_ROOT_TTL;
 pub use gc::{GcPassResult, GcStats, TtlCounter};
 use hashbrown::hash_table::Entry;
 use parking_lot::{Mutex, RwLock};
-use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use rustc_hash::{FxHashSet, FxHasher};
 use smallvec::SmallVec;
 use tokio::time::{Duration, Instant};
 use tracing::{Span, field::display, trace_span};
@@ -1253,7 +1253,7 @@ impl TurboTasksBackend {
         let is_cancelled = matches!(in_progress, Some(InProgressState::Canceled));
 
         // Check cell index range (cell might not exist at all)
-        let max_id = task.get_cell_type_max_index(&cell.type_id()).copied();
+        let max_id = task.cell_count(cell.type_id());
         let Some(max_id) = max_id else {
             let task_desc = task.get_task_description();
             if tracking.should_track(true) {
@@ -1746,8 +1746,8 @@ impl TurboTasksBackend {
             }
         }
         #[cfg(feature = "print_cache_item_size")]
-        let task_cache_stats: Mutex<FxHashMap<_, TaskCacheStats>> =
-            Mutex::new(FxHashMap::default());
+        let task_cache_stats: Mutex<rustc_hash::FxHashMap<_, TaskCacheStats>> =
+            Mutex::new(rustc_hash::FxHashMap::default());
 
         // Encode each task's captured categories (`category`). Only categories with `modified` set
         // are captured, meaning the category was actually dirtied. Categories restored from disk
@@ -2608,7 +2608,6 @@ impl TurboTasksBackend {
             &span,
             task_id,
             result,
-            cell_counters,
             #[cfg(feature = "verify_determinism")]
             stateful,
             has_invalidator,
@@ -2683,7 +2682,6 @@ impl TurboTasksBackend {
         #[cfg(feature = "trace_task_details")] span: &Span,
         task_id: TaskId,
         result: Result<RawVc, TurboTasksExecutionError>,
-        cell_counters: &AutoMap<ValueTypeId, u32, BuildHasherDefault<FxHasher>, 8>,
         #[cfg(feature = "verify_determinism")] stateful: bool,
         has_invalidator: bool,
     ) -> Result<TaskExecutionCompletePrepareResult, TaskPriority> {
@@ -2776,36 +2774,6 @@ impl TurboTasksBackend {
         // handle has_invalidator
         if has_invalidator {
             task.set_invalidator(true);
-        }
-
-        // handle cell counters: update max index and remove cells that are no longer used
-        // On error, skip this update: the task may have failed before creating all cells it
-        // normally creates, so cell_counters is incomplete. Clearing cell_type_max_index entries
-        // based on partial counters would cause "cell no longer exists" errors for tasks that
-        // still hold dependencies on those cells. The old cell data is preserved on error
-        // (see task_execution_completed_cleanup), so keeping cell_type_max_index consistent with
-        // that data is correct.
-        // NOTE: This must stay in sync with task_execution_completed_cleanup, which similarly
-        // skips cell data removal on error.
-        if result.is_ok() || is_recomputation {
-            let old_counters: FxHashMap<_, _> = task
-                .iter_cell_type_max_index()
-                .map(|(&k, &v)| (k, v))
-                .collect();
-            let mut counters_to_remove = old_counters.clone();
-
-            for (&cell_type, &max_index) in cell_counters.iter() {
-                if let Some(old_max_index) = counters_to_remove.remove(&cell_type) {
-                    if old_max_index != max_index {
-                        task.insert_cell_type_max_index(cell_type, max_index);
-                    }
-                } else {
-                    task.insert_cell_type_max_index(cell_type, max_index);
-                }
-            }
-            for (cell_type, _) in counters_to_remove {
-                task.remove_cell_type_max_index(&cell_type);
-            }
         }
 
         let mut queue = AggregationUpdateQueue::new();
@@ -3338,31 +3306,22 @@ impl TurboTasksBackend {
         // An error is potentially caused by a eventual consistency, so we avoid updating cells
         // after an error as it is likely transient and we want to keep the dependent tasks
         // clean to avoid re-executions.
-        // NOTE: This must stay in sync with task_execution_completed_prepare, which similarly
-        // skips cell_type_max_index updates on error.
+        //
+        // The same holds for the number of cells of each value type: on error, the task may have
+        // failed before creating all cells it normally creates, so `cell_counters` is incomplete.
+        // Shrinking the counts to it would cause "cell no longer exists" errors for tasks that
+        // still hold dependencies on those cells.
         if !is_error || is_recomputation {
-            // Remove no longer existing cells and
-            // find all outdated data items (removed cells, outdated edges)
+            // Set the number of cells of each value type, removing the cells that no longer exist.
             // Note: We do not mark the tasks as dirty here, as these tasks are unused or stale
             // anyway and we want to avoid needless re-executions. When the cells become
             // used again, they are invalidated from the update cell operation.
-            let to_remove: Vec<_> = task
-                .iter_cell_data()
-                .filter_map(|(cell, _)| {
-                    cell_counters
-                        .get(&cell.type_id())
-                        .is_none_or(|start_index| cell.index() >= *start_index)
-                        .then_some(*cell)
-                })
+            let mut counts: SmallVec<[(ValueTypeId, u32); 4]> = cell_counters
+                .iter()
+                .map(|(&ty, &count)| (ty, count))
                 .collect();
-            removed_cell_data.reserve_exact(to_remove.len());
-            for cell in to_remove {
-                if let Some(data) =
-                    task.remove_cell_data(&cell, &get_value_type(cell.type_id()).persistence)
-                {
-                    removed_cell_data.push(data);
-                }
-            }
+            counts.sort_unstable_by_key(|(ty, _)| *ty);
+            removed_cell_data = task.set_cell_counts(&counts);
             // Remove cell_data_hash entries for cells that no longer exist
             let to_remove_hash: Vec<_> = task
                 .iter_cell_data_hash()
@@ -4002,7 +3961,7 @@ impl TurboTasksBackend {
             let mut queue = VecDeque::new();
             let mut visited = FxHashSet::default();
             let mut aggregated_nodes = FxHashSet::default();
-            let mut collectibles = FxHashMap::default();
+            let mut collectibles = rustc_hash::FxHashMap::default();
             let root_task_id = task_id;
             visited.insert(task_id);
             aggregated_nodes.insert(task_id);
