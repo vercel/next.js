@@ -94,6 +94,7 @@ import {
   type StaticGenerationPhase,
 } from './static-generation-profile'
 import { isStaticWorkerKillRecoveryEnabled } from '../build/static-worker-memory'
+import { startMemoryPressureMonitor } from '../lib/memory/pressure'
 
 export class ExportError extends Error {
   code = 'NEXT_EXPORT_ERROR'
@@ -894,8 +895,19 @@ async function exportAppImpl(
       exportPaths.slice(i * pageCountPerBatch, (i + 1) * pageCountPerBatch)
     )
 
+    // Let the workers know when the system runs low on memory, so they can
+    // trade some speed for memory (see `onNotify` in ./worker).
+    const stopMemoryPressureMonitor = nextConfig.experimental
+      .adaptBuildToMemoryPressure
+      ? startMemoryPressureMonitor((notification) =>
+          worker.notifyAll(notification)
+        )
+      : () => {}
+
     return (
-      await Promise.all(batches.map((batch) => exportBatch(batch)))
+      await Promise.all(batches.map((batch) => exportBatch(batch))).finally(
+        stopMemoryPressureMonitor
+      )
     ).flat()
   }
 
