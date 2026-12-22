@@ -129,7 +129,6 @@ An opaque string identifier scoped to the current route segment. It changes when
 > **Good to know**:
 >
 > - You must not send untrusted or unsanitized URLs to `router.push` or `router.replace`, as this can open your site to cross-site scripting (XSS) vulnerabilities. For example, `javascript:` URLs sent to `router.push` or `router.replace` will be executed in the context of your page.
-> - `router.push` and `router.replace` queue the navigation as a React Transition and return right away. To show a pending state, see [pending feedback](/docs/app/guides/interactive-apps#step-3-filter-with-pending-feedback) for an example.
 > - The `<Link>` component automatically prefetch routes as they become visible in the viewport.
 > - `refresh()` could re-produce the same result if fetch requests are cached. Other Request-time APIs like `cookies` and `headers` could also change the response.
 > - The `onInvalidate` callback is called at most once per prefetch request. It signals when you may want to trigger a new prefetch for updated route data.
