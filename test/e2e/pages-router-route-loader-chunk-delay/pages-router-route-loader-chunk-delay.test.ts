@@ -1,4 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
+import type Router from 'next/dist/shared/lib/router/router'
 import { retry } from 'next-test-utils'
 import type { Page } from 'playwright'
 
@@ -47,10 +48,14 @@ describe('pages-router-route-loader-chunk-delay', () => {
     // so call the underlying page loader directly.
     return browser.eval<any>(async () => {
       try {
-        await (window as any).next.router.pageLoader.loadPage('/track')
+        const router: Router = window.next.router
+        await router.pageLoader.loadPage('/track')
         return { ok: true }
-      } catch (err: any) {
-        return { ok: false, message: err?.message ?? String(err) }
+      } catch (err) {
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : String(err),
+        }
       }
     })
   }

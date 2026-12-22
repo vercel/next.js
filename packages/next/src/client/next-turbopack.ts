@@ -44,7 +44,7 @@ function isChunkScriptInDocument(chunkPath: string): boolean {
 // finish loading. The route loader consumes these promises in production.
 // Creating the map eagerly also lets the route loader detect Turbopack.
 const turbopackPageChunkPromises = new Map<string, Promise<unknown>>()
-;(self as any).__TURBOPACK_PAGE_CHUNK_PROMISES__ = turbopackPageChunkPromises
+self.__TURBOPACK_PAGE_CHUNK_PROMISES__ = turbopackPageChunkPromises
 
 initialize({})
   .then(() => {
