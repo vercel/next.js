@@ -168,7 +168,6 @@ async fn collect_style_modules_per_chunk_group(
     remove_styles_available_from_parents(
         module_graph,
         chunking_context,
-        &batches_graph,
         &all_chunk_groups,
         &mut styles_per_chunk_group,
     )

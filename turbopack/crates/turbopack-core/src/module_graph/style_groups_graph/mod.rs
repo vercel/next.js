@@ -431,7 +431,6 @@ async fn collect_chunk_groups(
     remove_styles_available_from_parents(
         module_graph,
         chunking_context,
-        &batches_graph,
         &all_chunk_groups,
         &mut styles_per_chunk_group,
     )
