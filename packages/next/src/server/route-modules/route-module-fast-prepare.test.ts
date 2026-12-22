@@ -159,6 +159,29 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     )
     expect(result).toBeDefined()
     expect(result!.originalPathname).toBe('/api/ping')
+
+    // Percent-encoded dot segments (%2e%2e) and WHATWG-encoded path/query
+    // characters must also fall back to parseReqUrl so normalization matches base.
+    const dynMod = new TestAppRouteModule(
+      '/api/dynamic/[slug]',
+      createMockManifests()
+    )
+    const pctDotResult = dynMod.prepareAppRouteFast(
+      createReq('/api/dynamic/x/%2e%2e/y'),
+      createRes(),
+      { srcPage: '/api/dynamic/[slug]/route', multiZoneDraftMode: false }
+    )
+    expect(pctDotResult).toBeDefined()
+    expect(pctDotResult!.originalPathname).toBe('/api/dynamic/y')
+    expect(pctDotResult!.params).toEqual({ slug: 'y' })
+
+    const encodedCharResult = mod.prepareAppRouteFast(
+      createReq('/api/ping?q=a<b>c'),
+      createRes(),
+      { srcPage: '/api/ping/route', multiZoneDraftMode: false }
+    )
+    expect(encodedCharResult).toBeDefined()
+    expect(encodedCharResult!.parsedUrl.search).toBe('?q=a%3Cb%3Ec')
   })
 
   it('preserves query serialization parity with full preparation for valueless and non-canonical query strings', () => {

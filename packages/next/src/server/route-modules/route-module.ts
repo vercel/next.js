@@ -198,13 +198,22 @@ function tryParseSimpleRelativeUrl(url: string): UrlWithParsedQuery | null {
       return null
     }
     if (
-      ch === 35 /* '#' */ ||
-      ch === 92 /* '\\' */ ||
-      (qIdx === -1 && ch === 47 /* '/' */ && url.charCodeAt(i - 1) === 47) ||
-      (qIdx === -1 && ch === 46 /* '.' */ && url.charCodeAt(i - 1) === 47) ||
-      (qIdx !== -1 && (ch === 37 /* '%' */ || ch === 43)) /* '+' */ ||
       ch <= 32 ||
-      ch >= 127
+      ch >= 127 ||
+      ch === 34 /* '"' */ ||
+      ch === 35 /* '#' */ ||
+      ch === 37 /* '%' */ ||
+      ch === 60 /* '<' */ ||
+      ch === 62 /* '>' */ ||
+      ch === 92 /* '\\' */ ||
+      (qIdx === -1
+        ? (ch === 47 /* '/' */ && url.charCodeAt(i - 1) === 47) ||
+          (ch === 46 /* '.' */ && url.charCodeAt(i - 1) === 47) ||
+          ch === 94 /* '^' */ ||
+          ch === 96 /* '`' */ ||
+          ch === 123 /* '{' */ ||
+          ch === 125 /* '}' */
+        : ch === 39 /* "'" */ || ch === 43) /* '+' */
     ) {
       return null
     }
