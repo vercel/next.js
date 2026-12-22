@@ -5,9 +5,6 @@ import { bold, purple, strikethrough } from '../../lib/picocolors'
 import type { ConfiguredExperimentalFeature } from '../config'
 import { bundlerName, getBundlerFromEnv } from '../../lib/bundler'
 import {
-  hasCurrentAgentUpgrade,
-  removeAgentUpgradeFiles,
-  writeAgentUpgradeFiles,
   hasCurrentAgentFeedback,
   hasCurrentAgentRules,
   removeAgentFeedbackFiles,
@@ -146,24 +143,6 @@ export async function syncAgentFeedbackForDev(
   if (hasCurrentAgentFeedback(dir)) return null
 
   return writeAgentFeedbackFiles(dir)
-}
-
-/**
- * Sync upgrade delegation using the reminder policy independently of agentRules.
- * Disabling reminders removes only this managed block.
- */
-export async function syncAgentUpgradeForDev(
-  dir: string,
-  enabled: boolean
-): Promise<AgentFilesResult | null> {
-  if (!enabled) {
-    return removeAgentUpgradeFiles(dir)
-  }
-  if (hasCurrentAgentUpgrade(dir)) {
-    return null
-  }
-
-  return writeAgentUpgradeFiles(dir)
 }
 
 /**
