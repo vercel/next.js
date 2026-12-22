@@ -16,7 +16,8 @@
 //! - no global leak: a context's own CSS assets only contain global CSS that its group imports or
 //!   that is already loaded. CSS Modules may be loaded by groups that don't import them.
 //!
-//! The individual cases add expectations on the number of CSS assets and on the CSS order.
+//! The individual cases add expectations on the number of CSS assets and on the CSS order. Some of
+//! them don't involve availability, and check when global CSS may share a chunk.
 
 #![cfg(test)]
 
@@ -675,6 +676,92 @@ static CASES: &[Case] = &[
             ),
         ],
     },
+    // 9: `g1`-`g3` are used by the same pages, and no page loads other CSS between them. The CSS
+    // of the unrelated `page3.js` doesn't constrain them.
+    Case {
+        name: "global-sequence",
+        files: &[
+            (
+                "page1.js",
+                "import './x.css'\nimport './g1.css'\nimport './g2.css'\nimport \
+                 './g3.css'\nimport './u.css'\n",
+            ),
+            (
+                "page2.js",
+                "import './g1.css'\nimport './g2.css'\nimport './g3.css'\nimport './v.css'\n",
+            ),
+            (
+                "page3.js",
+                "import './h1.css'\nimport './h2.css'\nimport './h3.css'\n",
+            ),
+            ("x.css", ""),
+            ("g1.css", ""),
+            ("g2.css", ""),
+            ("g3.css", ""),
+            ("u.css", ""),
+            ("v.css", ""),
+            ("h1.css", ""),
+            ("h2.css", ""),
+            ("h3.css", ""),
+        ],
+        entries: &["page1.js", "page2.js", "page3.js"],
+        async_roots: &[],
+        workers: &[],
+        imported_css: &[
+            (
+                "entry page1.js",
+                &["x.css", "g1.css", "g2.css", "g3.css", "u.css"],
+            ),
+            ("entry page2.js", &["g1.css", "g2.css", "g3.css", "v.css"]),
+            ("entry page3.js", &["h1.css", "h2.css", "h3.css"]),
+        ],
+    },
+    // 10: `g1` and `g2` are used by the same pages, and both pages load other CSS between them.
+    Case {
+        name: "global-separated",
+        files: &[
+            (
+                "page1.js",
+                "import './g1.css'\nimport './x.css'\nimport './g2.css'\n",
+            ),
+            (
+                "page2.js",
+                "import './g1.css'\nimport './y.css'\nimport './g2.css'\n",
+            ),
+            ("g1.css", ""),
+            ("g2.css", ""),
+            ("x.css", ""),
+            ("y.css", ""),
+        ],
+        entries: &["page1.js", "page2.js"],
+        async_roots: &[],
+        workers: &[],
+        imported_css: &[
+            ("entry page1.js", &["g1.css", "x.css", "g2.css"]),
+            ("entry page2.js", &["g1.css", "y.css", "g2.css"]),
+        ],
+    },
+    // 11: `g1` and `g2` are used by the same pages, but only `page1.js` loads `x` between them.
+    Case {
+        name: "global-sandwich",
+        files: &[
+            (
+                "page1.js",
+                "import './g1.css'\nimport './x.css'\nimport './g2.css'\n",
+            ),
+            ("page2.js", "import './g1.css'\nimport './g2.css'\n"),
+            ("g1.css", ""),
+            ("g2.css", ""),
+            ("x.css", ""),
+        ],
+        entries: &["page1.js", "page2.js"],
+        async_roots: &[],
+        workers: &[],
+        imported_css: &[
+            ("entry page1.js", &["g1.css", "x.css", "g2.css"]),
+            ("entry page2.js", &["g1.css", "g2.css"]),
+        ],
+    },
 ];
 
 fn case_index(name: &str) -> usize {
@@ -1029,6 +1116,75 @@ async fn css_modules_between_global_css() -> Result<()> {
                 "own.css",
             ],
         );
+    }
+    Ok(())
+}
+
+/// Global CSS files that are used by exactly the same pages share a chunk when no page loads other
+/// CSS between them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn global_css_of_the_same_pages_shares_a_chunk() -> Result<()> {
+    for (graph_algorithm, nested) in VARIANTS {
+        let what = describe(graph_algorithm, nested);
+        let observed = observe("global-sequence", graph_algorithm, nested).await?;
+        observed.check_invariants(&what);
+        for (page, together) in [
+            ("page1.js", ["g1.css", "g2.css", "g3.css"]),
+            ("page2.js", ["g1.css", "g2.css", "g3.css"]),
+            ("page3.js", ["h1.css", "h2.css", "h3.css"]),
+        ] {
+            let page = observed.find(page);
+            assert!(
+                page.own.iter().any(|(_, modules)| *modules == together),
+                "{what}: {together:?} must be in one chunk, in this order:\n{page:#?}"
+            );
+        }
+        observed
+            .find("page1.js")
+            .assert_order(&what, &["x.css", "g1.css", "g2.css", "g3.css", "u.css"]);
+        observed
+            .find("page2.js")
+            .assert_order(&what, &["g1.css", "g2.css", "g3.css", "v.css"]);
+    }
+    Ok(())
+}
+
+/// Global CSS files that are used by exactly the same pages must not share a chunk when every page
+/// loads other global CSS between them. That would move one of them across it and change the
+/// cascade.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn global_css_is_not_merged_across_css_every_page_loads_in_between() -> Result<()> {
+    for (graph_algorithm, nested) in VARIANTS {
+        let what = describe(graph_algorithm, nested);
+        let observed = observe("global-separated", graph_algorithm, nested).await?;
+        observed.check_invariants(&what);
+        observed
+            .find("page1.js")
+            .assert_order(&what, &["g1.css", "x.css", "g2.css"]);
+        observed
+            .find("page2.js")
+            .assert_order(&what, &["g1.css", "y.css", "g2.css"]);
+    }
+    Ok(())
+}
+
+/// Like above, but only one of the pages loads other global CSS between them.
+///
+/// Only for the graph algorithm. The default algorithm guesses dependencies from the import order
+/// of all pages: `x.css` isn't on every page that uses `g2.css`, so it assumes that their order
+/// doesn't matter, merges `g1.css` and `g2.css`, and `page1.js` loads `x.css` last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn graph_algorithm_keeps_global_css_order_of_a_single_page() -> Result<()> {
+    for nested in [true, false] {
+        let what = describe(true, nested);
+        let observed = observe("global-sandwich", true, nested).await?;
+        observed.check_invariants(&what);
+        observed
+            .find("page1.js")
+            .assert_order(&what, &["g1.css", "x.css", "g2.css"]);
+        observed
+            .find("page2.js")
+            .assert_order(&what, &["g1.css", "g2.css"]);
     }
     Ok(())
 }
