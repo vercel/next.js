@@ -282,6 +282,39 @@ describe('local recording span', () => {
     ])
   })
 
+  it('forwards error details to the OpenTelemetry delegate', () => {
+    const delegate = Object.assign(
+      trace.wrapSpanContext({
+        traceId: '0123456789abcdef0123456789abcdef',
+        spanId: '0123456789abcdef',
+        traceFlags: 1,
+      }),
+      {
+        recordException: jest.fn(),
+        setAttribute: jest.fn(),
+        setStatus: jest.fn(),
+      }
+    )
+    const span = createLocalSpan({
+      name: 'delegated span',
+      delegateSpan: delegate,
+    })
+    const error = new TypeError('boom')
+
+    span.recordError(error)
+    span.end()
+
+    expect(delegate.recordException).toHaveBeenCalledWith(error, undefined)
+    expect(delegate.setAttribute).toHaveBeenCalledWith(
+      'error.type',
+      'TypeError'
+    )
+    expect(delegate.setStatus).toHaveBeenCalledWith({
+      code: SpanStatusCode.ERROR,
+      message: 'boom',
+    })
+  })
+
   it('ends traced local spans and records thrown errors', async () => {
     const error = new TypeError('boom')
 
