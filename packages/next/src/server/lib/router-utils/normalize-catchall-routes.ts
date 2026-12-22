@@ -72,7 +72,7 @@ export function normalizeCatchAllRoutes(
     ...new Set(
       Object.values(appPaths)
         .flat()
-        .filter(isCatchAllRoute)
+        .filter((path) => isUserAppPageRoute(path) && isCatchAllRoute(path))
         // Sorting is important because we want to match the most specific path.
         .sort((a, b) => b.split('/').length - a.split('/').length)
     ),
@@ -86,6 +86,9 @@ export function normalizeCatchAllRoutes(
   )
 
   for (const appPath of filteredAppPaths) {
+    const routePageAppPaths = appPaths[appPath].filter(isUserAppPageRoute)
+    if (routePageAppPaths.length === 0) continue
+
     for (const catchAllRoute of catchAllRoutes) {
       const normalizedCatchAllRoute = normalizer.normalize(catchAllRoute)
       const normalizedCatchAllRouteBasePath = normalizedCatchAllRoute.slice(
@@ -97,7 +100,14 @@ export function normalizeCatchAllRoutes(
         // check if the appPath could match the catch-all
         appPath.startsWith(normalizedCatchAllRouteBasePath) &&
         // check if there's not already a slot value that could match the catch-all
-        !appPaths[appPath].some((path) => hasMatchedSlots(path, catchAllRoute))
+        !appPaths[appPath].some((path) =>
+          hasMatchedSlots(path, catchAllRoute)
+        ) &&
+        // check that the catch-all can coexist in the same parallel-route tree
+        // as the existing pages on this route (e.g. not from a sibling route group)
+        routePageAppPaths.every((path) =>
+          areAppPathsInSameParallelRouteTree(path, catchAllRoute)
+        )
       ) {
         // optional catch-all routes are not currently supported, but leaving this logic in place
         // for when they are eventually supported.
@@ -105,11 +115,13 @@ export function normalizeCatchAllRoutes(
           // optional catch-all routes should match both the root segment and any segment after it
           // for example, `/[[...slug]]` should match `/` and `/foo` and `/foo/bar`
           appPaths[appPath].push(catchAllRoute)
+          routePageAppPaths.push(catchAllRoute)
         } else if (isCatchAll(catchAllRoute)) {
           // regular catch-all (single bracket) should only match segments after it
           // for example, `/[...slug]` should match `/foo` and `/foo/bar` but not `/`
           if (normalizedCatchAllRouteBasePath !== appPath) {
             appPaths[appPath].push(catchAllRoute)
+            routePageAppPaths.push(catchAllRoute)
           }
         }
       }
@@ -236,9 +248,8 @@ function pruneUnrenderableCatchAllRoutes(
   { allAppPaths, levelsByParent }: ParallelRouteTopology
 ) {
   for (const [route, matchedAppPaths] of Object.entries(appPaths)) {
-    const catchAllAppPaths = matchedAppPaths.filter(
-      (appPath) => isUserAppPageRoute(appPath) && isCatchAll(appPath)
-    )
+    const matchedPageAppPaths = matchedAppPaths.filter(isUserAppPageRoute)
+    const catchAllAppPaths = matchedPageAppPaths.filter(isCatchAll)
 
     if (
       catchAllAppPaths.some((catchAllAppPath) => {
@@ -272,7 +283,7 @@ function pruneUnrenderableCatchAllRoutes(
           for (const siblingSlot of siblingSlots) {
             if (siblingSlot === catchAllSlot) continue
 
-            const hasMatchedPage = matchedAppPaths.some((appPath) =>
+            const hasMatchedPage = matchedPageAppPaths.some((appPath) =>
               isPathInSlot(appPath, parentSegments, siblingSlot)
             )
             const hasDefault = allAppPaths.has(
@@ -483,6 +494,34 @@ function getDefaultAppPath(parent: string[], slot: string): string {
   const segments =
     slot === 'children' ? [...parent, 'default'] : [...parent, slot, 'default']
   return `/${segments.join('/')}`
+}
+
+/**
+ * Returns true if two app page paths can coexist in the same loader tree.
+ * At each directory level, every non-slot segment (ordinary segments, dynamic
+ * segments, and route groups) occupies the single `children` branch, while
+ * each `@slot` occupies its own named branch. Two paths can therefore share a
+ * loader tree only if, at their first diverging directory segment, at least
+ * one of them enters a matchable parallel slot.
+ */
+function areAppPathsInSameParallelRouteTree(
+  path1: string,
+  path2: string
+): boolean {
+  const segments1 = splitAppPath(path1).slice(0, -1)
+  const segments2 = splitAppPath(path2).slice(0, -1)
+  const minLength = Math.min(segments1.length, segments2.length)
+
+  for (let i = 0; i < minLength; i++) {
+    if (segments1[i] !== segments2[i]) {
+      return isMatchableSlot(segments1[i]) || isMatchableSlot(segments2[i])
+    }
+  }
+
+  return (
+    (segments1.length > minLength && isMatchableSlot(segments1[minLength])) ||
+    (segments2.length > minLength && isMatchableSlot(segments2[minLength]))
+  )
 }
 
 function hasMatchedSlots(path1: string, path2: string): boolean {
