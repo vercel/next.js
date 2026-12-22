@@ -104,4 +104,18 @@ describe('app-route-response-delivery', () => {
     expect(cookies.some((c) => c.startsWith('before_clone=1'))).toBe(true)
     expect(cookies.some((c) => c.startsWith('after_clone=2'))).toBe(true)
   })
+
+  it('handles literal-percent static App Routes, warm dynamic routes, and 204 after/revalidation routes', async () => {
+    const pctRes = await next.fetch('/api/100%25')
+    expect(pctRes.status).toBe(200)
+    expect(await pctRes.json()).toEqual({ literalPercent: true })
+
+    const dynRes = await next.fetch('/api/dynamic/hello?q=1')
+    expect(dynRes.status).toBe(200)
+    expect(await dynRes.json()).toEqual({ slug: 'hello', query: '1' })
+
+    const reval204Res = await next.fetch('/api/revalidation-204')
+    expect(reval204Res.status).toBe(204)
+    expect(await reval204Res.text()).toBe('')
+  })
 })

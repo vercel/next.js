@@ -1181,23 +1181,27 @@ export abstract class RouteModule<
       let params: ParsedUrlQuery | undefined = meta?.params
       let resolvedPathname: string
 
-      if (!pageIsDynamic) {
-        if (hasInitialQuery) {
-          // Strip internal nxtP / nextInternalLocale query params if any
-          if (
-            rawUrl.includes('nxtP') ||
+      // Fall back to full prepareImplBody when meta.query or CDN-injected
+      // routing query params (`nxtP...`, `nxtI...`, `nextInternalLocale`) are
+      // present so query-param precedence and URL normalization match full
+      // preparation whether or not the pathname already matches.
+      if (
+        meta?.query ||
+        (hasInitialQuery &&
+          (rawUrl.includes('nxtP') ||
             rawUrl.includes('nxtI') ||
-            rawUrl.includes('nextInternalLocale')
-          ) {
-            return this.prepareImplBody(
-              req,
-              res,
-              options,
-              absoluteProjectDir,
-              false
-            )
-          }
-        }
+            rawUrl.includes('nextInternalLocale')))
+      ) {
+        return this.prepareImplBody(
+          req,
+          res,
+          options,
+          absoluteProjectDir,
+          false
+        )
+      }
+
+      if (!pageIsDynamic) {
         resolvedPathname = pageMeta.staticResolvedPathname
       } else {
         // Fall back for template paths containing `[` (require interpolation of req.url).
@@ -1242,9 +1246,6 @@ export abstract class RouteModule<
           }
         }
 
-        // Match dynamic params BEFORE mutating req.url via normalizeCdnUrl so
-        // that any fallback to prepareImplBody still sees CDN-injected ?nxtP...
-        // route parameters intact.
         if (!params && serverUtils.dynamicRouteMatcher) {
           const paramsMatch = serverUtils.dynamicRouteMatcher(originalPathname)
           if (!paramsMatch) {
@@ -1270,12 +1271,6 @@ export abstract class RouteModule<
             )
           }
           params = matched.params
-        }
-
-        if (hasInitialQuery) {
-          serverUtils.normalizeCdnUrl(req, [])
-          const newQ = req.url ? req.url.indexOf('?') : -1
-          simpleParsed.search = newQ === -1 ? '' : req.url!.slice(newQ)
         }
 
         // Always interpolate dynamic params into normalizedSrcPage so pre-rewrite

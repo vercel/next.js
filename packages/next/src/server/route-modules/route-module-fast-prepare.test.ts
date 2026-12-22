@@ -109,16 +109,31 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     expect(fullResult!.resolvedPathname).toBe('/100%')
   })
 
-  it('preserves CDN nxtP query parameters when fast dynamic match falls back to full prepare', () => {
+  it('preserves CDN nxtP query parameters when fast dynamic match falls back or pathname already matches', () => {
     const mod = new TestAppRouteModule('/api/[slug]', createMockManifests())
-    const req = createReq('/external?nxtPslug=hello')
-    const result = mod.prepareAppRouteFast(req, createRes(), {
+    const nonMatchingReq = createReq('/external?nxtPslug=hello')
+    const nonMatchingResult = mod.prepareAppRouteFast(
+      nonMatchingReq,
+      createRes(),
+      {
+        srcPage: '/api/[slug]/route',
+        multiZoneDraftMode: false,
+      }
+    )
+    expect(nonMatchingResult).toBeDefined()
+    expect(nonMatchingResult!.params).toEqual({ slug: 'hello' })
+    expect(nonMatchingResult!.resolvedPathname).toBe('/api/hello')
+
+    // Even when the pathname itself matches `/api/[slug]`, CDN `?nxtPslug=...`
+    // must take precedence just like full preparation.
+    const matchingReq = createReq('/api/path?nxtPslug=target')
+    const matchingResult = mod.prepareAppRouteFast(matchingReq, createRes(), {
       srcPage: '/api/[slug]/route',
       multiZoneDraftMode: false,
     })
-    expect(result).toBeDefined()
-    expect(result!.params).toEqual({ slug: 'hello' })
-    expect(result!.resolvedPathname).toBe('/api/hello')
+    expect(matchingResult).toBeDefined()
+    expect(matchingResult!.params).toEqual({ slug: 'target' })
+    expect(matchingResult!.resolvedPathname).toBe('/api/target')
   })
 
   it('computes resolvedPathname from dynamic params rather than a pre-rewrite req.url', () => {
