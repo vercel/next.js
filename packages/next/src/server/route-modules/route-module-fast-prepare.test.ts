@@ -187,6 +187,44 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     })
     expect(canonicalRes).toBeDefined()
     expect(canonicalReq.url).toBe('/api/test?a=1&b=two')
+
+    // Characters encoded by URLSearchParams.toString() (~ ! ' ( )) must also
+    // match full preparation serialization.
+    const specialReq = createReq("/api/test?q=a~b(!)'")
+    const specialRes = mod.prepareAppRouteFast(specialReq, createRes(), {
+      srcPage: '/api/test/route',
+      multiZoneDraftMode: false,
+    })
+    expect(specialRes).toBeDefined()
+    expect(specialReq.url).toBe('/api/test?q=a%7Eb%28%21%29%27')
+  })
+
+  it('re-registers the unhandledRejection listener on subsequent warm requests if removed externally', () => {
+    const { isUnhandledRejectionListenerRegistered } =
+      require('../node-environment-extensions/process-error-handlers') as typeof import('../node-environment-extensions/process-error-handlers')
+    const mod = new TestAppRouteModule('/api/test', createMockManifests())
+    const savedListeners = process.listeners('unhandledRejection')
+    try {
+      mod.prepareAppRouteFast(createReq('/api/test'), createRes(), {
+        srcPage: '/api/test/route',
+        multiZoneDraftMode: false,
+      })
+      expect(isUnhandledRejectionListenerRegistered()).toBe(true)
+
+      process.removeAllListeners('unhandledRejection')
+      expect(isUnhandledRejectionListenerRegistered()).toBe(false)
+
+      mod.prepareAppRouteFast(createReq('/api/test'), createRes(), {
+        srcPage: '/api/test/route',
+        multiZoneDraftMode: false,
+      })
+      expect(isUnhandledRejectionListenerRegistered()).toBe(true)
+    } finally {
+      process.removeAllListeners('unhandledRejection')
+      for (const listener of savedListeners) {
+        process.on('unhandledRejection', listener)
+      }
+    }
   })
 
   it('flushes detached revalidateTag calls before response close on 204 buffered responses', async () => {

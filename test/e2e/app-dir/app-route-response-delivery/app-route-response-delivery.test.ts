@@ -1,4 +1,34 @@
+import http from 'node:http'
 import { nextTestSetup } from 'e2e-utils'
+
+function rawHttpGet(
+  baseUrl: string,
+  rawPath: string
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(baseUrl)
+    const req = http.request(
+      {
+        host: parsed.hostname,
+        port: Number(parsed.port),
+        path: rawPath,
+        method: 'GET',
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (c) => chunks.push(c))
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode || 0,
+            body: Buffer.concat(chunks).toString('utf8'),
+          })
+        )
+      }
+    )
+    req.on('error', reject)
+    req.end()
+  })
+}
 
 describe('app-route-response-delivery', () => {
   const { next, isNextDeploy } = nextTestSetup({
@@ -114,9 +144,16 @@ describe('app-route-response-delivery', () => {
     expect(pctParamRes.status).toBe(200)
     expect(await pctParamRes.json()).toEqual({ slug: '100%', query: '2' })
 
-    const dotSegRes = await next.fetch('/api/other/../dynamic/world?q=3')
-    expect(dotSegRes.status).toBe(200)
-    expect(await dotSegRes.json()).toEqual({ slug: 'world', query: '3' })
+    // Send a raw dot-segment request path without client-side URL normalization
+    // so the server actually exercises its dot-segment URL parsing path.
+    if (!isNextDeploy) {
+      const dotSegRes = await rawHttpGet(
+        next.url,
+        '/api/other/../dynamic/world?q=3'
+      )
+      expect(dotSegRes.status).toBe(200)
+      expect(JSON.parse(dotSegRes.body)).toEqual({ slug: 'world', query: '3' })
+    }
 
     const reval204Res = await next.fetch('/api/revalidation-204')
     expect(reval204Res.status).toBe(204)

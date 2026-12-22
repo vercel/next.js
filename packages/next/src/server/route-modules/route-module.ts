@@ -140,13 +140,16 @@ const dynamicImportEsmDefault = (id: string) =>
   )
 
 let isInstrumentationRegistered = false
-let installedProcessErrorHandlersOption: boolean | undefined
+let cachedInstallProcessErrorHandlers:
+  | typeof import('../node-environment-extensions/process-error-handlers').installProcessErrorHandlers
+  | undefined
 let cachedNodeFs: typeof import('../lib/node-fs-methods').nodeFs | undefined
 
-// Matches query strings whose `parseReqUrl` + `formatUrl` round-trip is a no-op
-// (strictly non-empty unencoded `k=v` pairs with RFC 3986 unescaped characters).
+// Matches query strings whose `parseReqUrl` + `formatUrl` (`URLSearchParams`)
+// round-trip is a no-op (strictly non-empty `k=v` pairs with characters
+// left unencoded by `URLSearchParams.prototype.toString()`).
 const CANONICAL_SIMPLE_QUERY_RE =
-  /^[A-Za-z0-9\-_.!~*'()]+=[A-Za-z0-9\-_.!~*'()]*(?:&[A-Za-z0-9\-_.!~*'()]+=[A-Za-z0-9\-_.!~*'()]*)*$/
+  /^[A-Za-z0-9\-_.*]+=[A-Za-z0-9\-_.*]*(?:&[A-Za-z0-9\-_.*]+=[A-Za-z0-9\-_.*]*)*$/
 
 function isCanonicalSimpleQuery(
   search: string,
@@ -1320,12 +1323,12 @@ export abstract class RouteModule<
       const removeListeners = Boolean(
         nextConfig.experimental.removeUncaughtErrorAndRejectionListeners
       )
-      if (installedProcessErrorHandlersOption !== removeListeners) {
-        const { installProcessErrorHandlers } =
+      if (!cachedInstallProcessErrorHandlers) {
+        cachedInstallProcessErrorHandlers = (
           require('../node-environment-extensions/process-error-handlers') as typeof import('../node-environment-extensions/process-error-handlers')
-        installProcessErrorHandlers(removeListeners)
-        installedProcessErrorHandlersOption = removeListeners
+        ).installProcessErrorHandlers
       }
+      cachedInstallProcessErrorHandlers(removeListeners)
 
       let deploymentId: string
       if (nextConfig.experimental?.runtimeServerDeploymentId) {
@@ -1998,16 +2001,12 @@ export abstract class RouteModule<
       const removeListeners = Boolean(
         nextConfig.experimental.removeUncaughtErrorAndRejectionListeners
       )
-      if (
-        this.isDev ||
-        installedProcessErrorHandlersOption !== removeListeners
-      ) {
-        const { installProcessErrorHandlers } =
+      if (!cachedInstallProcessErrorHandlers) {
+        cachedInstallProcessErrorHandlers = (
           require('../node-environment-extensions/process-error-handlers') as typeof import('../node-environment-extensions/process-error-handlers')
-
-        installProcessErrorHandlers(removeListeners)
-        installedProcessErrorHandlersOption = removeListeners
+        ).installProcessErrorHandlers
       }
+      cachedInstallProcessErrorHandlers(removeListeners)
     }
 
     let resolvedPathname: string
