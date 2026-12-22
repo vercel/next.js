@@ -151,5 +151,9 @@ export function stripParameterSeparators(
       }
     }
   }
-  return cleaned ?? params
+  // Use `||` rather than `??`: this file lives in `src/lib`, which is compiled
+  // with the server (Node.js) target, but it is also bundled into the client
+  // via `shared/lib/router/utils/route-match-utils`, so it must stay
+  // compatible with older browsers (see test/production/escheck-output).
+  return cleaned || params
 }
