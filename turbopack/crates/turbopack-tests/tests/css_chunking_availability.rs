@@ -625,7 +625,7 @@ async fn observe(
 }
 
 impl Observed {
-    fn context(&self, label: &str) -> &ObservedContext {
+    fn find(&self, label: &str) -> &ObservedContext {
         self.contexts
             .iter()
             .find(|c| c.label == label)
@@ -751,7 +751,7 @@ async fn parent_css_is_not_split_by_an_async_child() -> Result<()> {
         let observed = observe("reversed", graph_algorithm, nested).await?;
         observed.check_invariants(&what);
 
-        let entry = observed.context("entry.js");
+        let entry = observed.find("entry.js");
         assert_eq!(
             entry.own.len(),
             1,
@@ -759,7 +759,7 @@ async fn parent_css_is_not_split_by_an_async_child() -> Result<()> {
         );
         entry.assert_order(&what, &["g1.css", "g2.css", "g3.css", "g4.css"]);
 
-        let child = observed.context("entry.js > child.js");
+        let child = observed.find("entry.js > child.js");
         assert!(
             child.cascade().contains(&rcstr!("own.css")),
             "{what}: the child must still load its own CSS:\n{child:#?}"
@@ -775,10 +775,10 @@ async fn css_is_only_removed_when_every_parent_provides_it() -> Result<()> {
         let observed = observe("partial", graph_algorithm, nested).await?;
         observed.check_invariants(&what);
         observed
-            .context("b.js > target.js")
+            .find("b.js > target.js")
             .assert_order(&what, &["s.css", "t.css"]);
         observed
-            .context("a.js > target.js")
+            .find("a.js > target.js")
             .assert_order(&what, &["s.css", "t.css"]);
     }
     Ok(())
@@ -790,7 +790,7 @@ async fn nested_async_chunk_groups() -> Result<()> {
         let what = describe(graph_algorithm, nested);
         let observed = observe("nested", graph_algorithm, nested).await?;
         observed.check_invariants(&what);
-        let entry = observed.context("entry.js");
+        let entry = observed.find("entry.js");
         assert_eq!(
             entry.own.len(),
             1,
@@ -798,7 +798,7 @@ async fn nested_async_chunk_groups() -> Result<()> {
         );
         entry.assert_order(&what, &["g1.css", "g2.css"]);
         observed
-            .context("entry.js > mid.js > leaf.js")
+            .find("entry.js > mid.js > leaf.js")
             .assert_order(&what, &["g1.css", "m.css", "l.css"]);
     }
     Ok(())
@@ -841,7 +841,7 @@ async fn explicit_async_root() -> Result<()> {
         let observed = observe("async-root", graph_algorithm, nested).await?;
         observed.check_invariants(&what);
         observed
-            .context("(root) lazy.js")
+            .find("(root) lazy.js")
             .assert_order(&what, &["g1.css", "t.css"]);
     }
     Ok(())

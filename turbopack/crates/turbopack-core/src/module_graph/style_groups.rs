@@ -330,12 +330,12 @@ fn async_contexts(
     let count = is_async.len();
     let has_contexts =
         |index: usize| is_async[index] && !is_explicit_root[index] && !parents[index].is_empty();
-    let context = |parent: usize, available: &[Bitset]| {
-        let mut context = available[parent].clone();
+    let available_through = |parent: usize, available: &[Bitset]| {
+        let mut groups = available[parent].clone();
         if nested_async_availability || !is_async[parent] {
-            context.insert(parent as u32);
+            groups.insert(parent as u32);
         }
-        context
+        groups
     };
 
     let mut available = vec![Bitset::new(); count];
@@ -350,10 +350,10 @@ fn async_contexts(
             }
             let mut intersection: Option<Bitset> = None;
             for &parent in &parents[index] {
-                let context = context(parent, &available);
+                let groups = available_through(parent, &available);
                 intersection = Some(match intersection {
-                    None => context,
-                    Some(intersection) => &intersection & &context,
+                    None => groups,
+                    Some(intersection) => &intersection & &groups,
                 });
             }
             let intersection = intersection.unwrap_or_default();
@@ -379,7 +379,7 @@ fn async_contexts(
                 has_contexts(index).then(|| {
                     parents[index]
                         .iter()
-                        .map(|&parent| context(parent, &available))
+                        .map(|&parent| available_through(parent, &available))
                         .collect()
                 })
             })
@@ -425,7 +425,7 @@ fn remove_available<'a, M: Copy + Eq + Hash>(
             && chunk_groups_of(module).is_some_and(|chunk_groups| {
                 contexts
                     .iter()
-                    .all(|context| !chunk_groups.is_disjoint(context))
+                    .all(|available| !chunk_groups.is_disjoint(available))
             })
     };
     let mut kept = FxHashSet::default();
