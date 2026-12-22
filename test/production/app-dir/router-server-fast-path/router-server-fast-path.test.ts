@@ -1,0 +1,142 @@
+import fs from 'node:fs/promises'
+import http from 'node:http'
+import path from 'node:path'
+import { nextTestSetup } from 'e2e-utils'
+import { retry } from 'next-test-utils'
+
+function rawGet(
+  baseUrl: string,
+  reqPath: string,
+  headers: Record<string, string> = {}
+): Promise<{
+  status: number
+  headers: http.IncomingHttpHeaders
+  body: string
+}> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(reqPath, baseUrl)
+    const req = http.request(
+      {
+        host: parsed.hostname,
+        port: Number(parsed.port),
+        path: parsed.pathname + parsed.search,
+        method: 'GET',
+        headers,
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (c) => chunks.push(c))
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode || 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+          })
+        )
+      }
+    )
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+function extractToken(html: string): string | undefined {
+  const match = html.match(/<p id="token">([^<]+)<\/p>/)
+  return match?.[1]
+}
+
+describe('router-server-fast-path', () => {
+  const { next } = nextTestSetup({
+    files: __dirname,
+    skipStart: true,
+  })
+
+  beforeAll(async () => {
+    await next.build()
+    await next.start({ skipBuild: true })
+  })
+
+  afterAll(async () => {
+    await next.stop()
+  })
+
+  it('serves static App Pages, public assets, and dynamic App Routes and honors revalidation across server restart', async () => {
+    // 1. Dynamic App Route fast path
+    const itemRes = await next.fetch('/api/items/42')
+    expect(itemRes.status).toBe(200)
+    expect(await itemRes.json()).toEqual({ id: '42' })
+
+    // 2. Public static asset fast path (GET, HEAD, 304, and mutable refresh)
+    const asset1 = await rawGet(next.url, '/hello.txt')
+    expect(asset1.status).toBe(200)
+    expect(asset1.body.trim()).toBe('hello-public-v1')
+    expect(asset1.headers.etag).toBeTruthy()
+
+    const asset304 = await rawGet(next.url, '/hello.txt', {
+      'if-none-match': asset1.headers.etag!,
+    })
+    expect(asset304.status).toBe(304)
+    expect(asset304.headers.etag).toBe(asset1.headers.etag)
+    expect(asset304.headers['cache-control']).toBe('public, max-age=0')
+    expect(asset304.headers['last-modified']).toBe(
+      asset1.headers['last-modified']
+    )
+
+    const publicFile = path.join(next.testDir, 'public', 'hello.txt')
+    await fs.writeFile(publicFile, 'hello-public-v2\n')
+    const future = new Date(Date.now() + 5000)
+    await fs.utimes(publicFile, future, future)
+
+    const assetUpdated = await rawGet(next.url, '/hello.txt', {
+      'if-none-match': asset1.headers.etag!,
+    })
+    expect(assetUpdated.status).toBe(200)
+    expect(assetUpdated.body.trim()).toBe('hello-public-v2')
+    expect(assetUpdated.headers.etag).not.toBe(asset1.headers.etag)
+
+    // 3. Static App Page fast path (GET, HEAD, 304)
+    const initial = await rawGet(next.url, '/static-page')
+    expect(initial.status).toBe(200)
+    expect(initial.headers['x-nextjs-cache']).toBe('HIT')
+    expect(initial.headers.etag).toBeTruthy()
+    const initialToken = extractToken(initial.body)
+    expect(initialToken).toBeTruthy()
+
+    const headRes = await next.fetch('/static-page', { method: 'HEAD' })
+    expect(headRes.status).toBe(200)
+    expect(headRes.headers.get('etag')).toBe(initial.headers.etag)
+
+    const page304 = await rawGet(next.url, '/static-page', {
+      'if-none-match': initial.headers.etag!,
+    })
+    expect(page304.status).toBe(304)
+
+    // 4. On-demand revalidatePath invalidates the fast static route index
+    expect(initialToken).toBe('build-v1')
+    await fs.writeFile(path.join(next.testDir, 'token.txt'), 'regenerated-v2\n')
+    const revalRes = await next.fetch('/api/revalidate', { method: 'POST' })
+    expect(revalRes.status).toBe(200)
+
+    let regeneratedToken: string | undefined
+    let regeneratedEtag: string | undefined
+    await retry(async () => {
+      const res = await rawGet(next.url, '/static-page')
+      expect(res.status).toBe(200)
+      const tok = extractToken(res.body)
+      expect(tok).toBe('regenerated-v2')
+      regeneratedToken = tok
+      regeneratedEtag = res.headers.etag
+    })
+    expect(regeneratedEtag).not.toBe(initial.headers.etag)
+
+    // 5. Restarting next start against the same .next directory must keep serving
+    // the persisted regenerated response instead of reinstating the stale build seed.
+    await next.stop()
+    await next.start({ skipBuild: true })
+
+    const afterRestart = await rawGet(next.url, '/static-page')
+    expect(afterRestart.status).toBe(200)
+    expect(extractToken(afterRestart.body)).toBe(regeneratedToken)
+    expect(afterRestart.headers.etag).toBe(regeneratedEtag)
+  })
+})
