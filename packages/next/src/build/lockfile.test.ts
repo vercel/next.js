@@ -138,8 +138,38 @@ describe('Lockfile.acquireWithWait', () => {
     expect(Log.warn).not.toHaveBeenCalled()
   })
 
-  it('throws after the timeout if transient errors persist', async () => {
+  it('proceeds without the lock after persistent transient errors', async () => {
+    // E.g. ENOLCK on NFS without a lock manager.
     mockBindings(jest.fn(() => lockfileError({ transient: true })))
+
+    const acquired = acquireWithWait({
+      pollMs: 1,
+      warnAfterMs: 5,
+      timeoutMs: 20,
+    })
+    await jest.advanceTimersByTimeAsync(20)
+
+    await expect(acquired).resolves.toBeUndefined()
+    expect(Log.warn).toHaveBeenCalledTimes(1)
+    expect(Log.info).not.toHaveBeenCalled()
+  })
+
+  it('stops retrying persistent transient errors without a timeout', async () => {
+    mockBindings(jest.fn(() => lockfileError({ transient: true })))
+
+    const acquired = acquireWithWait({ pollMs: 10, timeoutMs: Infinity })
+    await jest.advanceTimersByTimeAsync(30_000)
+
+    await expect(acquired).resolves.toBeUndefined()
+    expect(Log.warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('throws after the timeout if the lock was held between transient errors', async () => {
+    const tryAcquireSync = jest
+      .fn()
+      .mockReturnValueOnce(WOULD_BLOCK)
+      .mockReturnValue(lockfileError({ transient: true }))
+    mockBindings(tryAcquireSync)
 
     const acquired = acquireWithWait({ pollMs: 1, timeoutMs: 20 }).catch(
       (error: unknown) => error
@@ -149,6 +179,7 @@ describe('Lockfile.acquireWithWait', () => {
     const error = await acquired
     expect(error).toBeInstanceOf(Error)
     expect((error as Error).message).toContain('/lock')
+    expect(Log.warn).not.toHaveBeenCalled()
   })
 
   it('keeps waiting without a timeout', async () => {
