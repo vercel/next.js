@@ -366,12 +366,18 @@ class RequestStoreImpl implements RequestStore {
   getAccessedMutableCookiesInternal(): ResponseCookies | undefined {
     if (this._mutableCookies) return this._mutableCookies
     const h = this._rawHeaders
-    if (
-      !(h instanceof Headers) &&
-      typeof h['x-middleware-set-cookie'] === 'string' &&
-      h['x-middleware-set-cookie'].length > 0
-    ) {
-      return this.mutableCookies
+    if (h instanceof Headers) {
+      if (h.get('x-middleware-set-cookie')) {
+        return this.mutableCookies
+      }
+    } else {
+      const mwCookie = h['x-middleware-set-cookie']
+      if (
+        (typeof mwCookie === 'string' && mwCookie.length > 0) ||
+        (Array.isArray(mwCookie) && mwCookie.length > 0)
+      ) {
+        return this.mutableCookies
+      }
     }
     return undefined
   }

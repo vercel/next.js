@@ -89,7 +89,7 @@ export type WorkStoreContext = {
   previouslyRevalidatedTags: string[]
 }
 
-const EMPTY_REACT_LOADABLE_MANIFEST = {}
+const EMPTY_REACT_LOADABLE_MANIFEST = Object.freeze({})
 
 export function createWorkStore(context: WorkStoreContext): WorkStore {
   return createWorkStoreImpl(context, !!process.env.__NEXT_DEV_SERVER)
@@ -104,7 +104,6 @@ export function createPrerenderWorkStore(context: WorkStoreContext): WorkStore {
   )
 }
 
-const WORK_STORE_IMPL = Symbol('next.workStoreImpl')
 const LAZY_INCREMENTAL_CACHE_SYMBOL = Symbol.for('next.lazyIncrementalCache')
 let lastNormalizedPage: string | undefined
 let lastNormalizedRoute = ''
@@ -117,17 +116,7 @@ function normalizeAppPathCached(page: string): string {
   return route
 }
 
-export function getCreatedAfterContext(
-  store: WorkStore
-): AfterContext | undefined {
-  if (WORK_STORE_IMPL in store) {
-    return (store as WorkStoreBase)._afterContext
-  }
-  return store.afterContext
-}
-
 abstract class WorkStoreBase implements WorkStore {
-  readonly [WORK_STORE_IMPL] = true
   public readonly page: string
   public readonly route: string
   public abstract incrementalCache: IncrementalCache | undefined
@@ -147,6 +136,7 @@ abstract class WorkStoreBase implements WorkStore {
   public readonly reactLoadableManifest: WorkStore['reactLoadableManifest']
   public readonly assetPrefix: string
   public readonly nonce: string | undefined
+  public readonly afterContext: AfterContext
   public readonly cacheComponentsEnabled: boolean
   public readonly validationLevel: WorkStore['validationLevel']
   public readonly previouslyRevalidatedTags: string[]
@@ -156,7 +146,6 @@ abstract class WorkStoreBase implements WorkStore {
   public clientComponentLoadTracker: WorkStore['clientComponentLoadTracker'] =
     undefined
 
-  public _afterContext: AfterContext | undefined = undefined
   protected _renderOpts: WorkStoreContext['renderOpts']
   private _refreshTags: Map<string, LazyResult<void>> | undefined = undefined
   private _reactServerErrors: Map<string, DigestedError> | undefined = undefined
@@ -193,6 +182,9 @@ abstract class WorkStoreBase implements WorkStore {
       renderOpts?.reactLoadableManifest || EMPTY_REACT_LOADABLE_MANIFEST
     this.assetPrefix = renderOpts?.assetPrefix || ''
     this.nonce = nonce
+    // Register onClose eagerly so Edge CloseController never throws when after()
+    // is invoked after the request closes (callbackQueue and workUnitStores stay lazy).
+    this.afterContext = createAfterContext(renderOpts)
     this.cacheComponentsEnabled = renderOpts.cacheComponents
     this.validationLevel = renderOpts.validationLevel
     this.previouslyRevalidatedTags = previouslyRevalidatedTags
@@ -205,10 +197,6 @@ abstract class WorkStoreBase implements WorkStore {
     if (renderOpts.cacheComponents) {
       this._refreshTags = createRefreshTagsByCacheKind()
     }
-  }
-
-  get afterContext(): AfterContext {
-    return (this._afterContext ??= createAfterContext(this._renderOpts))
   }
 
   get refreshTagsByCacheKind(): Map<string, LazyResult<void>> {

@@ -19,7 +19,6 @@ import {
 import {
   createPrerenderWorkStore,
   createWorkStore,
-  getCreatedAfterContext,
   type WorkStoreContext,
 } from '../../async-storage/work-store'
 import { type HTTP_METHOD, HTTP_METHODS, isHTTPMethod } from '../../web/http'
@@ -28,10 +27,7 @@ import {
   getImplicitTagsSync,
   type ImplicitTags,
 } from '../../lib/implicit-tags'
-import {
-  NEXT_RESPONSE_FAST_SEND,
-  NEXT_RESPONSE_NO_MIDDLEWARE_HEADERS,
-} from '../../web/utils'
+import { NEXT_RESPONSE_NO_MIDDLEWARE_HEADERS } from '../../web/utils'
 import { runWithRequestStores } from '../../app-render/async-local-storage'
 import { patchFetch } from '../../lib/patch-fetch'
 import { NEXT_PATCH_SYMBOL } from '../../lib/patch-fetch-symbol'
@@ -458,25 +454,8 @@ export class AppRouteRouteModule extends RouteModule<
   private resolvePendingRevalidations(
     workStore: WorkStore,
     requestStore: RequestStore,
-    context: AppRouteRouteHandlerContext,
-    isBufferedResponse = false
+    context: AppRouteRouteHandlerContext
   ): void {
-    // If the handler returned a complete buffered response, never touched
-    // after(), and recorded zero revalidation work, no late streamed
-    // revalidations can arrive — skip creating AfterContext and its
-    // AsyncLocalStorage.snapshot() / onClose / waitUntil registration.
-    if (
-      isBufferedResponse &&
-      !getCreatedAfterContext(workStore) &&
-      (!workStore.pendingRevalidatedTags ||
-        workStore.pendingRevalidatedTags.length === 0) &&
-      !workStore.pendingRevalidates &&
-      (!workStore.pendingRevalidateWrites ||
-        workStore.pendingRevalidateWrites.length === 0)
-    ) {
-      return
-    }
-
     const maybeRevalidatesPromise =
       workStore.afterContext.executeRevalidations(workStore)
 
@@ -563,22 +542,7 @@ export class AppRouteRouteModule extends RouteModule<
     }
 
     context.renderOpts.fetchMetrics = workStore.fetchMetrics
-    const fastPayload = (
-      res as Response & {
-        [NEXT_RESPONSE_FAST_SEND]?: () => { rawStream?: unknown } | undefined
-      }
-    )[NEXT_RESPONSE_FAST_SEND]?.()
-    const isBufferedResponse = Boolean(
-      fastPayload !== undefined
-        ? fastPayload.rawStream === undefined
-        : res.body === null
-    )
-    this.resolvePendingRevalidations(
-      workStore,
-      requestStore,
-      context,
-      isBufferedResponse
-    )
+    this.resolvePendingRevalidations(workStore, requestStore, context)
 
     if (prerenderStore) {
       context.renderOpts.collectedTags = prerenderStore.tags?.join(',')
