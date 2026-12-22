@@ -90,6 +90,12 @@ import {
 } from './handlers'
 import type { CacheReadWriteHandler } from './tiered-cache-handler'
 import { cloneCacheEntry } from './clone-cache-entry'
+import { BufferedStream } from './buffered-stream'
+import {
+  decodePlainCacheKeyParts,
+  tryEncodePlainCacheKeyParts,
+  type PlainEncodedCacheKey,
+} from './plain-cache-key'
 import { NEXT_INSTANT_TEST_COOKIE } from '../../client/components/app-router-headers'
 import {
   RequestCookiesAdapter,
@@ -233,7 +239,8 @@ interface CacheResultMetadata {
  * cross-request joiners.
  */
 class SharedCacheEntry {
-  private stream: ReadableStream<Uint8Array>
+  private stream: ReadableStream<Uint8Array> | undefined
+  private readonly bufferedStream: BufferedStream | undefined
 
   /**
    * Resolves when collection finishes, without waiting for handler writes.
@@ -248,11 +255,13 @@ class SharedCacheEntry {
   public readonly pendingCompletion: Promise<CacheResultMetadata>
 
   constructor(
-    stream: ReadableStream<Uint8Array>,
+    stream: ReadableStream<Uint8Array> | undefined,
+    bufferedStream: BufferedStream | undefined,
     pendingMetadata: Promise<CacheResultMetadata>,
     pendingWrite: Promise<void> | undefined
   ) {
     this.stream = stream
+    this.bufferedStream = bufferedStream
     this.pendingMetadata = pendingMetadata
     this.pendingCompletion =
       pendingWrite === undefined
@@ -263,13 +272,42 @@ class SharedCacheEntry {
           )
   }
 
+  static fromStream(
+    stream: ReadableStream<Uint8Array>,
+    pendingMetadata: Promise<CacheResultMetadata>,
+    pendingWrite: Promise<void> | undefined
+  ): SharedCacheEntry {
+    return new SharedCacheEntry(
+      stream,
+      undefined,
+      pendingMetadata,
+      pendingWrite
+    )
+  }
+
+  static fromBufferedStream(
+    bufferedStream: BufferedStream,
+    pendingMetadata: Promise<CacheResultMetadata>,
+    pendingWrite: Promise<void> | undefined
+  ): SharedCacheEntry {
+    return new SharedCacheEntry(
+      undefined,
+      bufferedStream,
+      pendingMetadata,
+      pendingWrite
+    )
+  }
+
   /**
-   * Tee the stream: returns a copy for the caller, replaces the internal stream
-   * with the remaining branch for future callers. Both the leader and joiners
-   * call this — everyone gets a fork.
+   * Returns a stream copy for the caller. Entries backed by a `BufferedStream`
+   * fan out directly from the shared chunk buffer without `ReadableStream.tee()`.
+   * Entries backed by a raw `ReadableStream` fall back to teeing.
    */
   fork(): ReadableStream<Uint8Array> {
-    const [forked, remaining] = this.stream.tee()
+    if (this.bufferedStream !== undefined) {
+      return this.bufferedStream.createStream()
+    }
+    const [forked, remaining] = this.stream!.tee()
     this.stream = remaining
     return forked
   }
@@ -299,8 +337,17 @@ function ignoreReject() {}
  * settle. Later invocations can join while either remains pending. For
  * 'prerender-dynamic' and errors, cleanup is immediate.
  */
+// Tracks pending invocation promises that at least one intra-request or
+// cross-request joiner has awaited. Used to skip `SharedCacheEntry` and
+// `ReadableStream.tee()` on uncontended cache-handler hits.
+const joinedInvocations = new WeakSet<Promise<SharedCacheResult>>()
+
 class ResolvableSharedCacheResult {
   private readonly deferred = createPromiseWithResolvers<SharedCacheResult>()
+
+  public get promise(): Promise<SharedCacheResult> {
+    return this.deferred.promise
+  }
 
   private readonly registrations: Array<{
     map: Map<string, Promise<SharedCacheResult>>
@@ -355,7 +402,7 @@ class ResolvableSharedCacheResult {
    * serve: an error has no value, and a 'prerender-dynamic' result is a hanging
    * promise bound to the leader's render signal.
    */
-  private cleanup(): void {
+  public cleanup(): void {
     for (const { map, key } of this.registrations) {
       map.delete(key)
     }
@@ -779,6 +826,7 @@ function generateCacheEntry(
   cacheContext: CacheContext,
   clientReferenceManifest: DeepReadonly<ClientReferenceManifest>,
   encodedArguments: FormData | string,
+  plainCacheKey: PlainEncodedCacheKey | null,
   fn: (...args: unknown[]) => Promise<unknown>,
   timeoutError: UseCacheTimeoutError | undefined,
   deadlockError: UseCacheDeadlockError | undefined
@@ -794,6 +842,7 @@ function generateCacheEntry(
     cacheContext,
     clientReferenceManifest,
     encodedArguments,
+    plainCacheKey,
     fn,
     timeoutError,
     deadlockError
@@ -805,6 +854,7 @@ function generateCacheEntryWithRestoredWorkStore(
   cacheContext: CacheContext,
   clientReferenceManifest: DeepReadonly<ClientReferenceManifest>,
   encodedArguments: FormData | string,
+  plainCacheKey: PlainEncodedCacheKey | null,
   fn: (...args: unknown[]) => Promise<unknown>,
   timeoutError: UseCacheTimeoutError | undefined,
   deadlockError: UseCacheDeadlockError | undefined
@@ -823,6 +873,7 @@ function generateCacheEntryWithRestoredWorkStore(
     cacheContext,
     clientReferenceManifest,
     encodedArguments,
+    plainCacheKey,
     fn,
     timeoutError,
     deadlockError
@@ -997,6 +1048,7 @@ function generateCacheEntryWithCacheContext(
   cacheContext: CacheContext,
   clientReferenceManifest: DeepReadonly<ClientReferenceManifest>,
   encodedArguments: FormData | string,
+  plainCacheKey: PlainEncodedCacheKey | null,
   fn: (...args: unknown[]) => Promise<unknown>,
   timeoutError: UseCacheTimeoutError | undefined,
   deadlockError: UseCacheDeadlockError | undefined
@@ -1019,6 +1071,7 @@ function generateCacheEntryWithCacheContext(
       cacheStore,
       clientReferenceManifest,
       encodedArguments,
+      plainCacheKey,
       fn,
       timeoutError,
       deadlockError
@@ -1241,6 +1294,7 @@ export interface CollectedCacheResult {
 
 async function collectResult(
   savedStream: ReadableStream<Uint8Array>,
+  bufferedStream: BufferedStream,
   workStore: WorkStore,
   cacheContext: CacheContext,
   innerCacheStore: UseCacheStore,
@@ -1260,15 +1314,22 @@ async function collectResult(
   // that the stream might also error for other reasons anyway such as losing
   // connection.
 
-  const buffer: Uint8Array[] = []
+  const buffer = bufferedStream.chunks
   const reader = savedStream.getReader()
+  let readErrored = false
 
   try {
     for (let entry; !(entry = await reader.read()).done;) {
-      buffer.push(entry.value)
+      bufferedStream.push(entry.value)
     }
   } catch (error) {
+    readErrored = true
     errors.push(error)
+    bufferedStream.fail(error)
+  }
+
+  if (!readErrored) {
+    bufferedStream.close()
   }
 
   // Wait for nested metadata before collecting this entry's metadata. React
@@ -1387,7 +1448,7 @@ async function collectResult(
 type GenerateCacheEntryResult =
   | {
       readonly type: 'cached'
-      readonly stream: ReadableStream
+      readonly bufferedStream: BufferedStream
       readonly pendingCacheResult: Promise<CollectedCacheResult>
     }
   | {
@@ -1402,61 +1463,65 @@ async function generateCacheEntryImpl(
   innerCacheStore: UseCacheStore,
   clientReferenceManifest: DeepReadonly<ClientReferenceManifest>,
   encodedArguments: FormData | string,
+  plainCacheKey: PlainEncodedCacheKey | null,
   fn: (...args: unknown[]) => Promise<unknown>,
   timeoutError: UseCacheTimeoutError | undefined,
   deadlockError: UseCacheDeadlockError | undefined
 ): Promise<GenerateCacheEntryResult> {
-  const temporaryReferences = createServerTemporaryReferenceSet()
+  const temporaryReferences =
+    plainCacheKey === null ? createServerTemporaryReferenceSet() : undefined
   const outerWorkUnitStore = cacheContext.outerWorkUnitStore
 
   const [, args] =
-    typeof encodedArguments === 'string'
-      ? await decodeReply<CacheKeyParts>(
-          encodedArguments,
-          getServerModuleMap(),
-          { temporaryReferences }
-        )
-      : await decodeReplyFromAsyncIterable<CacheKeyParts>(
-          {
-            async *[Symbol.asyncIterator]() {
-              for (const entry of encodedArguments) {
-                yield entry
-              }
+    plainCacheKey !== null
+      ? decodePlainCacheKeyParts<CacheKeyParts>(plainCacheKey)
+      : typeof encodedArguments === 'string'
+        ? await decodeReply<CacheKeyParts>(
+            encodedArguments,
+            getServerModuleMap(),
+            { temporaryReferences }
+          )
+        : await decodeReplyFromAsyncIterable<CacheKeyParts>(
+            {
+              async *[Symbol.asyncIterator]() {
+                for (const entry of encodedArguments) {
+                  yield entry
+                }
 
-              switch (outerWorkUnitStore.type) {
-                case 'prerender-runtime':
-                case 'prerender':
-                  // The encoded arguments might contain hanging promises. In
-                  // this case we don't want to reject with "Error: Connection
-                  // closed.", so we intentionally keep the iterable alive. This
-                  // is similar to the halting trick that we do while rendering.
-                  await new Promise<void>((resolve) => {
-                    if (outerWorkUnitStore.renderSignal.aborted) {
-                      resolve()
-                    } else {
-                      outerWorkUnitStore.renderSignal.addEventListener(
-                        'abort',
-                        () => resolve(),
-                        { once: true }
-                      )
-                    }
-                  })
-                  break
-                case 'prerender-legacy':
-                case 'request':
-                case 'cache':
-                case 'private-cache':
-                case 'unstable-cache':
-                case 'build-time-generator':
-                  break
-                default:
-                  outerWorkUnitStore satisfies never
-              }
+                switch (outerWorkUnitStore.type) {
+                  case 'prerender-runtime':
+                  case 'prerender':
+                    // The encoded arguments might contain hanging promises. In
+                    // this case we don't want to reject with "Error: Connection
+                    // closed.", so we intentionally keep the iterable alive. This
+                    // is similar to the halting trick that we do while rendering.
+                    await new Promise<void>((resolve) => {
+                      if (outerWorkUnitStore.renderSignal.aborted) {
+                        resolve()
+                      } else {
+                        outerWorkUnitStore.renderSignal.addEventListener(
+                          'abort',
+                          () => resolve(),
+                          { once: true }
+                        )
+                      }
+                    })
+                    break
+                  case 'prerender-legacy':
+                  case 'request':
+                  case 'cache':
+                  case 'private-cache':
+                  case 'unstable-cache':
+                  case 'build-time-generator':
+                    break
+                  default:
+                    outerWorkUnitStore satisfies never
+                }
+              },
             },
-          },
-          getServerModuleMap(),
-          { temporaryReferences }
-        )
+            getServerModuleMap(),
+            { temporaryReferences }
+          )
 
   // Track the timestamp when we started computing the result.
   const startTime = performance.timeOrigin + performance.now()
@@ -1801,10 +1866,11 @@ async function generateCacheEntryImpl(
       return outerWorkUnitStore satisfies never
   }
 
-  const [returnStream, savedStream] = stream.tee()
+  const bufferedStream = new BufferedStream()
 
   const pendingCacheResult = collectResult(
-    savedStream,
+    stream,
+    bufferedStream,
     workStore,
     cacheContext,
     innerCacheStore,
@@ -1814,18 +1880,12 @@ async function generateCacheEntryImpl(
     devTimeoutAbortController?.abort()
   })
 
-  if (process.env.NODE_ENV === 'development') {
-    // Name the stream for React DevTools.
-    // @ts-expect-error
-    returnStream.name = 'use cache'
-  }
-
   return {
     type: 'cached',
-    // Return the stream as we're creating it. This means that if it ends up
+    // Return the buffered stream as we're creating it. This means that if it ends up
     // erroring we cannot return a stale-if-error version but it allows
-    // streaming back the result earlier.
-    stream: returnStream,
+    // streaming back the result earlier without chaining `ReadableStream.tee()`.
+    bufferedStream,
     pendingCacheResult,
   }
 }
@@ -2474,8 +2534,6 @@ export async function cache(
     args.unshift(boundArgs)
   }
 
-  const temporaryReferences = createClientTemporaryReferenceSet()
-
   // The base serialized cache key doesn't include runtime env var state or the
   // cookies and headers that private caches are allowed to read. Env var state
   // only scopes the cache handler because the RDC must reuse entries across
@@ -2490,13 +2548,19 @@ export async function cache(
     await computeCacheKeyImplementationPart(workStore, workUnitStore, id)
   const cacheKeyParts: CacheKeyParts = [id, args, implementationPart]
 
-  const encodeCacheKeyParts = () =>
-    encodeReply(cacheKeyParts, {
+  let temporaryReferences:
+    | ReturnType<typeof createClientTemporaryReferenceSet>
+    | undefined
+  const encodeCacheKeyParts = () => {
+    temporaryReferences = createClientTemporaryReferenceSet()
+    return encodeReply(cacheKeyParts, {
       temporaryReferences,
       signal: hangingInputAbortSignal,
     })
+  }
 
   let encodedCacheKeyParts: FormData | string
+  let plainCacheKey: PlainEncodedCacheKey | null = null
 
   switch (workUnitStore.type) {
     case 'prerender-runtime':
@@ -2549,7 +2613,12 @@ export async function cache(
     case 'unstable-cache':
     case 'build-time-generator':
     case undefined:
-      encodedCacheKeyParts = await encodeCacheKeyParts()
+      plainCacheKey = tryEncodePlainCacheKeyParts(cacheKeyParts)
+      if (plainCacheKey !== null) {
+        encodedCacheKeyParts = plainCacheKey.encoded
+      } else {
+        encodedCacheKeyParts = await encodeCacheKeyParts()
+      }
       break
     default:
       return workUnitStore satisfies never
@@ -2582,6 +2651,7 @@ export async function cache(
       cacheContext,
       clientReferenceManifest,
       encodedCacheKeyParts,
+      plainCacheKey,
       fn,
       timeoutError,
       undefined
@@ -2593,10 +2663,6 @@ export async function cache(
         'Unexpected `prerender-dynamic` result in `use cache` probe mode.'
       )
     }
-    // We don't consume the returned stream — `pendingCacheResult` is what
-    // completes when `collectResult` has drained `savedStream`. Cancel the
-    // unused copy so it doesn't buffer forever.
-    result.stream.cancel().catch(() => {})
     let probeTimeoutTimer: ReturnType<typeof setTimeout> | undefined
     try {
       await Promise.race([
@@ -3176,6 +3242,9 @@ export async function cache(
     const joinedInvocation = pendingInvocation ?? completedInvocation
 
     if (joinedInvocation) {
+      if (pendingInvocation !== undefined) {
+        joinedInvocations.add(pendingInvocation)
+      }
       const cacheSignal = getCacheSignal(workUnitStore)
       cacheSignal?.beginRead()
 
@@ -3318,6 +3387,7 @@ export async function cache(
           : crossRequestPendingCacheInvocations.get(cacheHandlerKey)
 
         if (crossRequestPendingCacheInvocation) {
+          joinedInvocations.add(crossRequestPendingCacheInvocation)
           const cacheSignal = getCacheSignal(workUnitStore)
           cacheSignal?.beginRead()
 
@@ -3782,6 +3852,7 @@ export async function cache(
             cacheContext,
             clientReferenceManifest,
             encodedCacheKeyParts,
+            plainCacheKey,
             fn,
             timeoutError,
             deadlockError
@@ -3800,7 +3871,7 @@ export async function cache(
             return result.hangingPromise
           }
 
-          const { stream: newStream, pendingCacheResult } = result
+          const { bufferedStream, pendingCacheResult } = result
 
           // `collectResult` propagates metadata before `pendingCacheResult`
           // fulfills.
@@ -3849,12 +3920,17 @@ export async function cache(
               dynamicNestedCacheError: collected.dynamicNestedCacheError,
             }))
 
-          const sharedCacheEntry = new SharedCacheEntry(
-            newStream,
+          const sharedCacheEntry = SharedCacheEntry.fromBufferedStream(
+            bufferedStream,
             pendingMetadata,
             pendingWrite
           )
           stream = sharedCacheEntry.fork()
+          if (process.env.NODE_ENV === 'development') {
+            // Name the stream for React DevTools.
+            // @ts-expect-error
+            stream.name = 'use cache'
+          }
           resolvableSharedCacheResult.resolve({
             type: 'cached',
             entry: sharedCacheEntry,
@@ -3922,16 +3998,27 @@ export async function cache(
             cacheHandlerKey
           )
 
-          const sharedCacheEntry = new SharedCacheEntry(
-            stream,
-            Promise.resolve(entryMetadata),
-            undefined
-          )
-          stream = sharedCacheEntry.fork()
-          resolvableSharedCacheResult.resolve({
-            type: 'cached',
-            entry: sharedCacheEntry,
-          })
+          if (
+            !joinedInvocations.has(resolvableSharedCacheResult.promise) &&
+            completedCacheInvocations === undefined
+          ) {
+            // No concurrent caller joined this hit and the entry isn't retained
+            // in `completedCacheInvocations` (built-in handler). Remove from
+            // pending maps synchronously so no later caller can join it, and
+            // consume `stream` directly without `SharedCacheEntry` / `tee()`.
+            resolvableSharedCacheResult.cleanup()
+          } else {
+            const sharedCacheEntry = SharedCacheEntry.fromStream(
+              stream,
+              Promise.resolve(entryMetadata),
+              undefined
+            )
+            stream = sharedCacheEntry.fork()
+            resolvableSharedCacheResult.resolve({
+              type: 'cached',
+              entry: sharedCacheEntry,
+            })
+          }
 
           // Trigger a background revalidation when the entry is stale (past its
           // `revalidate`), so the next read gets a fresh value without blocking
@@ -3992,6 +4079,7 @@ export async function cache(
                   { ...cacheContext, skipPropagation: true },
                   clientReferenceManifest,
                   encodedCacheKeyParts,
+                  plainCacheKey,
                   fn,
                   timeoutError,
                   deadlockError
@@ -3999,7 +4087,7 @@ export async function cache(
               )
               .then(async (result) => {
                 if (result.type === 'cached') {
-                  const { stream: ignoredStream, pendingCacheResult } = result
+                  const { pendingCacheResult } = result
 
                   // The RDC preserves the value served by this render for
                   // subsequent render passes. Only the cache handler receives
@@ -4014,14 +4102,7 @@ export async function cache(
                       )
                     : pendingCacheResult.then(() => {})
 
-                  for (const completion of await Promise.allSettled([
-                    ignoredStream.cancel(),
-                    pendingWrite,
-                  ])) {
-                    if (completion.status === 'rejected') {
-                      throw completion.reason
-                    }
-                  }
+                  await pendingWrite
                 }
               })
               .finally(() => {
