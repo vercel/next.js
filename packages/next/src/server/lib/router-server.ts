@@ -1708,15 +1708,21 @@ export async function initialize(opts: {
               : serverPort
                 ? `${proto === 'https' ? httpsOriginPrefix : httpOriginPrefix}${rawUrl}`
                 : rawUrl
+            // `distDir` must be passed like `NextNodeServer` does: the route
+            // module's compiled `distDir` is relative to the project dir at
+            // build time, which differs from the runtime dir when the build
+            // output is relocated (e.g. Nx `outputPath`).
             const requestMeta: RequestMeta = matchedParams
               ? {
                   relativeProjectDir,
+                  distDir: distDirPath,
                   initURL,
                   initProtocol: proto,
                   params: matchedParams,
                 }
               : {
                   relativeProjectDir,
+                  distDir: distDirPath,
                   initURL,
                   initProtocol: proto,
                 }
