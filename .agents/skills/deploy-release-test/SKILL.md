@@ -93,9 +93,11 @@ suite, prefer the focused local workflow and scope it to the affected tests.
      -f nextVersion=https://vercel-packages.vercel.app/next/commits/<commit-sha>/next
    ```
 
-   Do not pass any other `-f` values. Leaving them unspecified preserves the
-   workflow defaults, including `vercelCliVersion: vercel@latest` and empty
-   optional overrides.
+   Do not pass any other `-f` values unless the user asks for them. Leaving
+   them unspecified preserves the workflow defaults: manual runs run the
+   Turbopack adapter suite by default (`runWebpack` and
+   `runTurbopackNonAdapter` are opt-in; releases still run all three), with
+   `vercelCliVersion: vercel@latest` and empty optional overrides.
 
 6. Find and verify the newly created run:
 

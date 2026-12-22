@@ -14,6 +14,18 @@ on:
           tarball URL. Leave empty to use the `next` version from
           packages/next/package.json.
         type: string
+      runWebpack:
+        description: >-
+          Run Webpack deploy tests (opt-in on manual runs; always runs on
+          releases)
+        default: false
+        type: boolean
+      runTurbopackNonAdapter:
+        description: >-
+          Run Turbopack non-adapter deploy tests (opt-in on manual runs; always
+          runs on releases)
+        default: false
+        type: boolean
       vercelCliVersion:
         description: Version of Vercel CLI to use
         default: 'vercel@latest'
@@ -179,7 +191,11 @@ jobs:
   test-deploy-webpack:
     name: Run Deploy Tests (Webpack)
     needs: setup
-    if: ${{ github.event.inputs.deployScriptPath == '' }}
+    if: >-
+      ${{
+        github.event_name != 'workflow_dispatch' ||
+        (inputs.runWebpack && inputs.deployScriptPath == '')
+      }}
     permissions:
       contents: read
       id-token: write
@@ -218,6 +234,12 @@ jobs:
   test-deploy-turbopack:
     name: Run Deploy Tests (Turbopack)
     needs: [setup]
+    if: >-
+      ${{
+        github.event_name != 'workflow_dispatch' ||
+        inputs.runTurbopackNonAdapter ||
+        inputs.deployScriptPath != ''
+      }}
     permissions:
       contents: read
       id-token: write
@@ -321,7 +343,15 @@ jobs:
 
   report-test-results-to-datadog:
     needs: [test-deploy-turbopack, test-deploy-webpack]
-    if: ${{ always() && github.event.inputs.deployScriptPath == '' }}
+    if: >-
+      ${{
+        always() &&
+        github.event.inputs.deployScriptPath == '' &&
+        (
+          needs.test-deploy-turbopack.result != 'skipped' ||
+          needs.test-deploy-webpack.result != 'skipped'
+        )
+      }}
 
     runs-on: ubuntu-latest
     name: Report test results to datadog
