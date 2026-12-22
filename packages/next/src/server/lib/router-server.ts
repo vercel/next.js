@@ -1149,7 +1149,12 @@ export async function initialize(opts: {
   const relativeProjectDir = path.relative(process.cwd(), opts.dir)
 
   let fastStaticRoutes: Map<string, StaticRouteMeta> | undefined
+  let fastAwaiter: AwaiterOnce | undefined
   const boundRevalidate = handlers.server.revalidate.bind(handlers.server)
+  const boundClose = handlers.server.close.bind(handlers.server)
+  handlers.server.close = async () => {
+    await Promise.allSettled([boundClose(), fastAwaiter?.awaiting()])
+  }
 
   routerServerGlobal[RouterServerContextSymbol][relativeProjectDir] = {
     nextConfig: getNextConfigRuntime(config),
@@ -1460,7 +1465,6 @@ export async function initialize(opts: {
             fsChecker.publicFolderItems.size > 0 ||
             fsChecker.staticMetadataFiles.size > 0
           const noop = () => {}
-          let fastAwaiter: AwaiterOnce | undefined
           const getFastWaitUntil = (): WaitUntil | undefined => {
             const builtinRequestContext = getBuiltinRequestContext()
             if (builtinRequestContext) {
@@ -1468,9 +1472,6 @@ export async function initialize(opts: {
             }
             if (!fastAwaiter) {
               fastAwaiter = new AwaiterOnce({ onError: console.error })
-              opts.server?.once('close', () => {
-                void fastAwaiter?.awaiting()
-              })
             }
             return fastAwaiter.waitUntil
           }

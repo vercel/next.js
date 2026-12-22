@@ -661,4 +661,79 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     expect(fallbackCalls).toBe(2)
     expect(await symRes.text()).toBe('hi there')
   })
+
+  it('falls back to send when custom ETag or Last-Modified headers are already set on res', async () => {
+    const index = buildProductionStaticAssetIndex({
+      publicDir,
+      nextStaticDir,
+      generateEtags: true,
+      basePath: '',
+    })
+    const fastAsset = index.get('/asset.json')!
+
+    server = http.createServer(async (req, res) => {
+      if (req.url === '/custom-etag') {
+        res.setHeader('ETag', '"custom-v1"')
+      } else if (req.url === '/custom-lm') {
+        res.setHeader(
+          'Last-Modified',
+          new Date(Date.now() + 3600_000).toUTCString()
+        )
+      }
+      const served = serveStaticAssetFast(req, res, fastAsset, {
+        preserveExistingHeaders: true,
+      })
+      if (served !== false) {
+        await served
+        return
+      }
+      await serveStatic(req, res, '/asset.json', {
+        root: publicDir,
+        etag: true,
+      })
+    })
+    const url = await listen(server)
+
+    const httpGet = (
+      reqPath: string,
+      headers: Record<string, string>
+    ): Promise<{ status: number; body: string }> =>
+      new Promise((resolve, reject) => {
+        const parsed = new URL(reqPath, url)
+        const req = http.request(
+          {
+            host: parsed.hostname,
+            port: Number(parsed.port),
+            path: parsed.pathname,
+            method: 'GET',
+            headers,
+          },
+          (res) => {
+            const chunks: Buffer[] = []
+            res.on('data', (c) => chunks.push(c))
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode || 0,
+                body: Buffer.concat(chunks).toString('utf8'),
+              })
+            )
+          }
+        )
+        req.on('error', reject)
+        req.end()
+      })
+
+    // Custom ETag must match If-None-Match: "custom-v1" and return 304 via send
+    const etagRes = await httpGet('/custom-etag', {
+      'if-none-match': '"custom-v1"',
+    })
+    expect(etagRes.status).toBe(304)
+
+    // Custom future Last-Modified must not falsely return 304 against an older If-Modified-Since
+    const lmRes = await httpGet('/custom-lm', {
+      'if-modified-since': new Date(Date.now() + 60_000).toUTCString(),
+    })
+    expect(lmRes.status).toBe(200)
+    expect(lmRes.body).toBe('{"ok":true}')
+  })
 })

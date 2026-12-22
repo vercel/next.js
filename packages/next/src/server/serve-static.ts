@@ -450,6 +450,9 @@ export function serveStaticAssetFast(
   }
 
   const preserve = Boolean(opts?.preserveExistingHeaders)
+  if (preserve && (res.hasHeader('etag') || res.hasHeader('last-modified'))) {
+    return false
+  }
   const hasCompression = Boolean(opts?.hasCompression)
 
   // Immutable /_next/static/* build assets never change after startup, so skip fs.lstat.
