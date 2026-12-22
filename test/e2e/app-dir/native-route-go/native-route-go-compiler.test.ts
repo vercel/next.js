@@ -83,11 +83,15 @@ func GET(w http.ResponseWriter, r *http.Request) {
             'Conflicting App Router handlers'
           )
         }, 30_000)
-        const response = await next.fetch('/native/example')
-        expect(response.status).toBe(500)
-        expect(await response.text()).toContain(
-          'Conflicting App Router handlers'
-        )
+        // The conflict can be printed before the watcher sees route.go being
+        // recreated, so retry until the request sees the final state.
+        await retry(async () => {
+          const response = await next.fetch('/native/example')
+          expect(response.status).toBe(500)
+          expect(await response.text()).toContain(
+            'Conflicting App Router handlers'
+          )
+        }, 30_000)
       } finally {
         await next.deleteFile(path)
       }
