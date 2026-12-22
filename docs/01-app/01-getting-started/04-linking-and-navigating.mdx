@@ -265,6 +265,8 @@ You can "debounce" the hint by adding an initial animation delay (e.g. 100ms) an
 
 > **Good to know**: You can use other visual feedback patterns like a progress bar. View an example [here](https://github.com/vercel/react-transition-progress).
 
+A navigation that only updates search params can keep the current page visible until the new content is ready. See [pending feedback](/docs/app/guides/interactive-apps#step-3-filter-with-pending-feedback) for an example.
+
 ### Disabling prefetching
 
 You can opt out of prefetching by setting the `prefetch` prop to `false` on the `<Link>` component. This is useful to avoid unnecessary usage of resources when rendering large lists of links (e.g. an infinite scroll table).

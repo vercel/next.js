@@ -12,6 +12,8 @@ related:
     - app/guides/optimizing-prefetching
     - app/getting-started/caching
     - app/getting-started/revalidating
+    - app/guides/interactive-apps
+    - app/api-reference/functions/use-link-status
     - app/guides/prefetching
 ---
 
@@ -346,7 +348,7 @@ Now click a link with `prefetch={true}` from `/store/shoes` to `/store/hats`. Th
 
 If clicking the link closes the panel, reopen **Navigation Inspector**. Turn off **Pause on navigations** to load the inventory and stop pausing subsequent navigations. This also works if the panel shows **Waiting for navigation...** instead of **Resume**.
 
-> **Good to know:** Page loads and client navigations can produce different shells. Client-side hooks like `useSearchParams` suspend on page loads (search params are not known at build time) but resolve synchronously on client navigations (the router already has the params).
+> **Good to know:** Page loads and client navigations can produce different shells. Client-side hooks like `useSearchParams` suspend on page loads (search params are not known at build time) but resolve synchronously on client navigations (the router already has the params). To update the DOM before the first paint, see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration).
 
 ### Inspect loading states with browser automation
 
