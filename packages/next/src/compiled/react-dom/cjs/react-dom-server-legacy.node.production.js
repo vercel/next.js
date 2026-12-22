@@ -2820,16 +2820,16 @@ function createRenderState(resumableState, generateStaticMarkup) {
       "\x3c/script>"
     ));
   bootstrapScriptContent = idPrefix + "P:";
-  var JSCompiler_object_inline_segmentPrefix_1729 = idPrefix + "S:";
+  var JSCompiler_object_inline_segmentPrefix_1730 = idPrefix + "S:";
   idPrefix += "B:";
-  var JSCompiler_object_inline_preconnects_1743 = new Set(),
-    JSCompiler_object_inline_fontPreloads_1744 = new Set(),
-    JSCompiler_object_inline_highImagePreloads_1745 = new Set(),
-    JSCompiler_object_inline_styles_1746 = new Map(),
-    JSCompiler_object_inline_bootstrapScripts_1747 = new Set(),
-    JSCompiler_object_inline_scripts_1748 = new Set(),
-    JSCompiler_object_inline_bulkPreloads_1749 = new Set(),
-    JSCompiler_object_inline_preloads_1750 = {
+  var JSCompiler_object_inline_preconnects_1744 = new Set(),
+    JSCompiler_object_inline_fontPreloads_1745 = new Set(),
+    JSCompiler_object_inline_highImagePreloads_1746 = new Set(),
+    JSCompiler_object_inline_styles_1747 = new Map(),
+    JSCompiler_object_inline_bootstrapScripts_1748 = new Set(),
+    JSCompiler_object_inline_scripts_1749 = new Set(),
+    JSCompiler_object_inline_bulkPreloads_1750 = new Set(),
+    JSCompiler_object_inline_preloads_1751 = {
       images: new Map(),
       stylesheets: new Map(),
       scripts: new Map(),
@@ -2866,7 +2866,7 @@ function createRenderState(resumableState, generateStaticMarkup) {
       scriptConfig.moduleScriptResources[href] = null;
       scriptConfig = [];
       pushLinkImpl(scriptConfig, props);
-      JSCompiler_object_inline_bootstrapScripts_1747.add(scriptConfig);
+      JSCompiler_object_inline_bootstrapScripts_1748.add(scriptConfig);
       bootstrapChunks.push('<script src="', escapeTextForBrowser(src), '"');
       "string" === typeof integrity &&
         bootstrapChunks.push(
@@ -2913,7 +2913,7 @@ function createRenderState(resumableState, generateStaticMarkup) {
         (props.moduleScriptResources[scriptConfig] = null),
         (props = []),
         pushLinkImpl(props, integrity),
-        JSCompiler_object_inline_bootstrapScripts_1747.add(props),
+        JSCompiler_object_inline_bootstrapScripts_1748.add(props),
         bootstrapChunks.push(
           '<script type="module" src="',
           escapeTextForBrowser(i),
@@ -2935,7 +2935,7 @@ function createRenderState(resumableState, generateStaticMarkup) {
         bootstrapChunks.push(' async="">\x3c/script>');
   return {
     placeholderPrefix: bootstrapScriptContent,
-    segmentPrefix: JSCompiler_object_inline_segmentPrefix_1729,
+    segmentPrefix: JSCompiler_object_inline_segmentPrefix_1730,
     boundaryPrefix: idPrefix,
     startInlineScript: "<script",
     startInlineStyle: "<style",
@@ -2955,14 +2955,14 @@ function createRenderState(resumableState, generateStaticMarkup) {
     charsetChunks: [],
     viewportChunks: [],
     hoistableChunks: [],
-    preconnects: JSCompiler_object_inline_preconnects_1743,
-    fontPreloads: JSCompiler_object_inline_fontPreloads_1744,
-    highImagePreloads: JSCompiler_object_inline_highImagePreloads_1745,
-    styles: JSCompiler_object_inline_styles_1746,
-    bootstrapScripts: JSCompiler_object_inline_bootstrapScripts_1747,
-    scripts: JSCompiler_object_inline_scripts_1748,
-    bulkPreloads: JSCompiler_object_inline_bulkPreloads_1749,
-    preloads: JSCompiler_object_inline_preloads_1750,
+    preconnects: JSCompiler_object_inline_preconnects_1744,
+    fontPreloads: JSCompiler_object_inline_fontPreloads_1745,
+    highImagePreloads: JSCompiler_object_inline_highImagePreloads_1746,
+    styles: JSCompiler_object_inline_styles_1747,
+    bootstrapScripts: JSCompiler_object_inline_bootstrapScripts_1748,
+    scripts: JSCompiler_object_inline_scripts_1749,
+    bulkPreloads: JSCompiler_object_inline_bulkPreloads_1750,
+    preloads: JSCompiler_object_inline_preloads_1751,
     nonce: { script: void 0, style: void 0 },
     stylesToHoist: !1,
     generateStaticMarkup: generateStaticMarkup
@@ -3480,9 +3480,6 @@ function unwrapThenable(thenable) {
   null === thenableState && (thenableState = []);
   return trackUsedThenable(thenableState, thenable, index);
 }
-function unsupportedRefresh() {
-  throw Error("Cache cannot be refreshed during server rendering.");
-}
 var HooksDispatcher = {
     readContext: function (context) {
       return context._currentValue2;
@@ -3565,23 +3562,12 @@ var HooksDispatcher = {
         data[i] = REACT_MEMO_CACHE_SENTINEL;
       return data;
     },
-    useCacheRefresh: function () {
-      return unsupportedRefresh;
-    },
     useEffectEvent: function () {
       return throwOnUseEffectEventCall;
     }
   },
   currentResumableState = null,
-  DefaultAsyncDispatcher = {
-    getCacheForType: function () {
-      throw Error("Not implemented.");
-    },
-    cacheSignal: function () {
-      throw Error("Not implemented.");
-    },
-    units: null
-  },
+  DefaultAsyncDispatcher = {},
   prefix,
   suffix;
 function describeBuiltInComponentFrame(name) {
@@ -3887,7 +3873,8 @@ function RequestInstance(
   this.onFatalError = void 0 === onFatalError ? noop : onFatalError;
   this.renderLifetimeController = null;
   this.formState = void 0 === formState ? null : formState;
-  this.requestContext = null;
+  this.dispatcher = DefaultAsyncDispatcher;
+  this.requestContext = this.cache = null;
 }
 function createRequest(
   children,
@@ -7135,4 +7122,4 @@ exports.renderToString = function (children, options) {
     'The server used "renderToString" which does not support Suspense. If you intended for this Suspense boundary to render the fallback content on the server consider throwing an Error somewhere within the Suspense boundary. If you intended to have the server wait for the suspended component please switch to "renderToPipeableStream" which supports Suspense on the server'
   );
 };
-exports.version = "19.3.0-canary-a1612768-20261130";
+exports.version = "19.3.0-canary-0572957b-20261221";

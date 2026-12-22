@@ -278,12 +278,6 @@ function lazyInitializer(payload) {
   if (1 === payload._status) return payload._result.default;
   throw payload._result;
 }
-function createCacheRoot() {
-  return new WeakMap();
-}
-function createCacheNode() {
-  return { s: 0, v: void 0, o: null, p: null, u: null };
-}
 function normalizeLedgerEntry(type, entry) {
   switch (type.kind) {
     case 0:
@@ -404,62 +398,16 @@ exports.addToLedger = function (ledger, entry) {
 exports.cache = function (fn) {
   return function () {
     var dispatcher = ReactSharedInternals.A;
-    if (!dispatcher) return fn.apply(null, arguments);
-    var fnMap = dispatcher.getCacheForType(createCacheRoot),
-      fnNode = fnMap.get(fn);
-    void 0 === fnNode && ((fnNode = createCacheNode()), fnMap.set(fn, fnNode));
-    fnMap = 0;
-    for (var l = arguments.length; fnMap < l; fnMap++) {
-      var arg = arguments[fnMap];
-      if (
-        "function" === typeof arg ||
-        ("object" === typeof arg && null !== arg)
-      ) {
-        var objectCache = fnNode.o;
-        null === objectCache && (fnNode.o = objectCache = new WeakMap());
-        fnNode = objectCache.get(arg);
-        void 0 === fnNode &&
-          ((fnNode = createCacheNode()), objectCache.set(arg, fnNode));
-      } else
-        (objectCache = fnNode.p),
-          null === objectCache && (fnNode.p = objectCache = new Map()),
-          (fnNode = objectCache.get(arg)),
-          void 0 === fnNode &&
-            ((fnNode = createCacheNode()), objectCache.set(arg, fnNode));
-    }
-    if (1 === fnNode.s)
-      return (
-        null !== dispatcher.units &&
-          null !== fnNode.u &&
-          dispatcher.units.hit(fnNode.u),
-        fnNode.v
-      );
-    if (2 === fnNode.s)
-      throw (
-        (null !== dispatcher.units &&
-          null !== fnNode.u &&
-          dispatcher.units.hit(fnNode.u),
-        fnNode.v)
-      );
-    dispatcher = dispatcher.units;
-    try {
-      if (null !== dispatcher) {
-        fnMap = [];
-        l = 0;
-        for (var l$3 = arguments.length; l < l$3; l++) fnMap[l] = arguments[l];
-        var result = dispatcher.miss(fnNode, fn, fnMap);
-      } else result = fn.apply(null, arguments);
-      l$3 = fnNode;
-      l$3.s = 1;
-      return (l$3.v = result);
-    } catch (error) {
-      throw ((result = fnNode), (result.s = 2), (result.v = error), error);
-    }
+    return null === dispatcher || void 0 === dispatcher.cache
+      ? fn.apply(null, arguments)
+      : dispatcher.cache(fn, arguments);
   };
 };
 exports.cacheSignal = function () {
   var dispatcher = ReactSharedInternals.A;
-  return dispatcher ? dispatcher.cacheSignal() : null;
+  return null === dispatcher || void 0 === dispatcher.cacheSignal
+    ? null
+    : dispatcher.cacheSignal();
 };
 exports.captureLedgers = function (input, ledgers) {
   for (var totals = [], i = 0; i < ledgers.length; i++)
@@ -640,7 +588,9 @@ exports.startTransition = function (scope) {
 exports.unstable_SuspenseList = REACT_SUSPENSE_LIST_TYPE;
 exports.unstable_getCacheForType = function (resourceType) {
   var dispatcher = ReactSharedInternals.A;
-  return dispatcher ? dispatcher.getCacheForType(resourceType) : resourceType();
+  return dispatcher && dispatcher.getCacheForType
+    ? dispatcher.getCacheForType(resourceType)
+    : resourceType();
 };
 exports.use = function (usable) {
   return ReactSharedInternals.H.use(usable);
@@ -655,4 +605,4 @@ exports.useId = function () {
 exports.useMemo = function (create, deps) {
   return ReactSharedInternals.H.useMemo(create, deps);
 };
-exports.version = "19.3.0-experimental-a1612768-20261130";
+exports.version = "19.3.0-experimental-0572957b-20261221";

@@ -757,6 +757,8 @@
         A: null,
         T: null,
         S: null,
+        C: null,
+        asyncContext: null,
         actQueue: null,
         asyncTransitions: 0,
         isBatchingLegacy: !1,
@@ -1233,9 +1235,6 @@
       return compare;
     };
     exports.startTransition = startTransition;
-    exports.unstable_useCacheRefresh = function () {
-      return resolveDispatcher().useCacheRefresh();
-    };
     exports.use = function (usable) {
       return resolveDispatcher().use(usable);
     };
@@ -1322,7 +1321,7 @@
     exports.useTransition = function () {
       return resolveDispatcher().useTransition();
     };
-    exports.version = "19.3.0-canary-a1612768-20261130";
+    exports.version = "19.3.0-canary-0572957b-20261221";
     "undefined" !== typeof __REACT_DEVTOOLS_GLOBAL_HOOK__ &&
       "function" ===
         typeof __REACT_DEVTOOLS_GLOBAL_HOOK__.registerInternalModuleStop &&

@@ -3487,9 +3487,6 @@ function unwrapThenable(thenable) {
   null === thenableState && (thenableState = []);
   return trackUsedThenable(thenableState, thenable, index);
 }
-function unsupportedRefresh() {
-  throw Error("Cache cannot be refreshed during server rendering.");
-}
 var HooksDispatcher = {
     readContext: function (context) {
       return context._currentValue;
@@ -3571,23 +3568,12 @@ var HooksDispatcher = {
         data[i] = REACT_MEMO_CACHE_SENTINEL;
       return data;
     },
-    useCacheRefresh: function () {
-      return unsupportedRefresh;
-    },
     useEffectEvent: function () {
       return throwOnUseEffectEventCall;
     }
   },
   currentResumableState = null,
-  DefaultAsyncDispatcher = {
-    getCacheForType: function () {
-      throw Error("Not implemented.");
-    },
-    cacheSignal: function () {
-      throw Error("Not implemented.");
-    },
-    units: null
-  },
+  DefaultAsyncDispatcher = {},
   prefix,
   suffix;
 function describeBuiltInComponentFrame(name) {
@@ -3922,7 +3908,8 @@ function RequestInstance(
   this.onFatalError = void 0 === onFatalError ? noop : onFatalError;
   this.renderLifetimeController = null;
   this.formState = void 0 === formState ? null : formState;
-  this.requestContext = null;
+  this.dispatcher = DefaultAsyncDispatcher;
+  this.requestContext = this.cache = null;
 }
 function createRequest(
   children,
@@ -7404,11 +7391,11 @@ function getPostponedState(request) {
 }
 function ensureCorrectIsomorphicReactVersion() {
   var isomorphicReactPackageVersion = React.version;
-  if ("19.3.0-canary-a1612768-20261130" !== isomorphicReactPackageVersion)
+  if ("19.3.0-canary-0572957b-20261221" !== isomorphicReactPackageVersion)
     throw Error(
       'Incompatible React versions: The "react" and "react-dom" packages must have the exact same version. Instead got:\n  - react:      ' +
         (isomorphicReactPackageVersion +
-          "\n  - react-dom:  19.3.0-canary-a1612768-20261130\nLearn more: https://react.dev/warnings/version-mismatch")
+          "\n  - react-dom:  19.3.0-canary-0572957b-20261221\nLearn more: https://react.dev/warnings/version-mismatch")
     );
 }
 ensureCorrectIsomorphicReactVersion();
@@ -7880,4 +7867,4 @@ exports.resumeToPipeableStream = function (children, postponedState, options) {
     }
   };
 };
-exports.version = "19.3.0-canary-a1612768-20261130";
+exports.version = "19.3.0-canary-0572957b-20261221";

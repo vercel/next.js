@@ -19,7 +19,7 @@ function jsxProd(type, config, maybeKey) {
       maybeKey === REACT_OPTIMISTIC_KEY ? REACT_OPTIMISTIC_KEY : "" + maybeKey);
   void 0 !== config.key &&
     (key =
-      maybeKey === REACT_OPTIMISTIC_KEY
+      config.key === REACT_OPTIMISTIC_KEY
         ? REACT_OPTIMISTIC_KEY
         : "" + config.key);
   if ("key" in config) {
