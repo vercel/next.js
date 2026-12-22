@@ -1,6 +1,7 @@
 // this file must not use the edge-runtime env setup
 // so that we test node runtime properly
 import { expectTypeOf } from 'expect-type'
+import { NextURL } from 'next/dist/server/web/next-url'
 import { NextRequest } from 'next/dist/server/web/spec-extension/request'
 
 it('should have 1 required parameter for constructor', () => {
@@ -56,4 +57,76 @@ it('should handle Request with body', () => {
 
   expect(nextRequest.body).toBeTruthy()
   expect(nextRequest.method).toBe('POST')
+})
+
+it('preserves url when nextUrl is mutated before the first url read', () => {
+  const req = new NextRequest('https://example.com/original?a=1')
+  const nextUrl = req.nextUrl
+  nextUrl.pathname = '/mutated'
+  expect(req.nextUrl).toBe(nextUrl)
+  expect(req.url).toBe('https://example.com/original?a=1')
+})
+
+it('uses the original host header to resolve the domain locale', () => {
+  const domain = { domain: 'fr.example.com', defaultLocale: 'fr' }
+  const req = new NextRequest('https://example.com/fr/page', {
+    headers: { host: 'fr.example.com:8080' },
+    nextConfig: {
+      i18n: { locales: ['en', 'fr'], defaultLocale: 'en', domains: [domain] },
+    },
+  })
+  req.headers.set('host', 'example.com')
+
+  expect(req.nextUrl.domainLocale).toEqual(domain)
+  expect(req.url).toBe('https://example.com/page')
+})
+
+it('uses the base path and default locale from construction', () => {
+  const nextConfig = {
+    basePath: '/shop',
+    i18n: { locales: ['en', 'nl'], defaultLocale: 'en' },
+  }
+  const req = new NextRequest('https://example.com/shop/en/page', {
+    nextConfig,
+  })
+  nextConfig.basePath = '/other'
+  nextConfig.i18n.defaultLocale = 'nl'
+
+  expect(req.url).toBe('https://example.com/shop/page')
+  expect(req.nextUrl.basePath).toBe('/shop')
+  expect(req.nextUrl.defaultLocale).toBe('en')
+  expect(req.nextUrl.pathname).toBe('/page')
+})
+
+it('keeps url independent of a nextUrl override in either access order', () => {
+  class CustomRequest extends NextRequest {
+    get nextUrl() {
+      const url = super.nextUrl.clone()
+      url.pathname = '/custom'
+      return url
+    }
+  }
+
+  const url = 'https://example.com/original'
+  const urlFirst = new CustomRequest(url)
+  expect(urlFirst.url).toBe(url)
+  expect(urlFirst.nextUrl.pathname).toBe('/custom')
+
+  const nextUrlFirst = new CustomRequest(url)
+  expect(nextUrlFirst.nextUrl.pathname).toBe('/custom')
+  expect(nextUrlFirst.url).toBe(url)
+})
+
+it('serializes the normalized url lazily and only once when read first', () => {
+  const serialize = jest.spyOn(NextURL.prototype, 'toString')
+  try {
+    const req = new NextRequest('https://127.0.0.1/page')
+    expect(serialize).not.toHaveBeenCalled()
+    expect(req.url).toBe('https://localhost/page')
+    expect(req.nextUrl.pathname).toBe('/page')
+    expect(req.url).toBe('https://localhost/page')
+    expect(serialize).toHaveBeenCalledTimes(1)
+  } finally {
+    serialize.mockRestore()
+  }
 })

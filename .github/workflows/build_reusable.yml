@@ -48,11 +48,6 @@ on:
         required: false
         description: 'if Rust JS dependencies should be installed'
         type: string
-      rustBuildProfile:
-        required: false
-        description: 'The profile to use for the build, default is `release-with-assertions`, also supports `` for debug and `release` for normal release'
-        type: string
-        default: 'release-with-assertions'
       uploadSwcArtifact:
         required: false
         description: 'if swc artifact needs uploading'
@@ -224,7 +219,7 @@ jobs:
         id: native-seed
         if: >-
           github.repository == 'vercel/next.js' && runner.os == 'Linux' && runner.arch == 'ARM64' &&
-          inputs.uploadNativeArtifact && inputs.skipNativeBuild != 'yes' && inputs.rustBuildProfile == 'release-with-assertions' &&
+          inputs.uploadNativeArtifact && inputs.skipNativeBuild != 'yes' &&
           ((inputs.seedNativeIncremental && github.event_name == 'push' && github.ref == 'refs/heads/canary') ||
            (!inputs.seedNativeIncremental && inputs.stepName == 'build-native' && github.event_name == 'pull_request' && github.base_ref == 'canary'))
         run: echo "name=native-arm64-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', '.cargo/config.toml', '.github/scripts/native-incremental.sh') }}" >> "$GITHUB_OUTPUT"
@@ -434,7 +429,6 @@ jobs:
       - name: Build native binary
         if: ${{ inputs.skipNativeBuild != 'yes' && (inputs.uploadNativeArtifact || steps.native-download.outcome != 'success') }}
         env:
-          RUST_BUILD_PROFILE: ${{ inputs.rustBuildProfile }}
           NATIVE_TARGET: ${{ steps.native-target.outputs.target }}
           SEED_NAME: ${{ steps.native-seed.outputs.name }}
           SEED_BUILD: ${{ inputs.seedNativeIncremental }}
@@ -459,7 +453,7 @@ jobs:
           else
             read -ra flags <<< "$TURBO_ARGS"
             native_build() {
-              pnpm dlx "turbo@$TURBO_VERSION" run "build-native-$RUST_BUILD_PROFILE" "${flags[@]}" --summarize -- --target "$NATIVE_TARGET"
+              pnpm dlx "turbo@$TURBO_VERSION" run build-native-release-with-assertions "${flags[@]}" --summarize -- --target "$NATIVE_TARGET"
             }
             if [[ -n "$SEED_NAME" && -d "$RUNNER_TEMP/native-incremental" ]]; then
               # Never publish a seeded binary under the clean build's shared key.

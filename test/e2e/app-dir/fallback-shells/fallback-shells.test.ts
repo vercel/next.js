@@ -1,5 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
-import { assertNoConsoleErrors } from 'next-test-utils'
+import { assertNoConsoleErrors, gate } from 'next-test-utils'
 import type * as Playwright from 'playwright'
 import { createRouterAct } from 'router-act'
 
@@ -24,15 +24,15 @@ describe('fallback-shells', () => {
     // Coverage for the head (metadata) surviving hydration of a fallback
     // shell page for an uncovered param: the title must be correct after
     // hydration, the head must be included in prefetched data, and a return
-    // navigation must be served entirely from the cache that was populated
-    // during the initial hydration.
+    // navigation must use the client cache. With onMiss, a prefetch fills
+    // that cache after the initial dynamic response.
     //
     // NOTE: This does not exercise the client resume path
     // (createInitialRSCPayloadFromFallbackPrerender). In deployed
-    // environments an uncovered param currently gets a blocking on-demand
-    // render rather than the prerendered fallback shell, and `next start`
-    // renders uncovered params on demand as well. The resume script is only
-    // present in the build-time fallback shell artifact.
+    // environments an uncovered param is rendered on demand, either blocking
+    // or dynamically with onMiss. `next start` renders uncovered params on
+    // demand as well. The resume script is only present in the build-time
+    // fallback shell artifact.
     describe('with metadata', () => {
       if (isNextDev) {
         // Fallback shells (and prefetching) only exist in production builds.
@@ -41,6 +41,7 @@ describe('fallback-shells', () => {
       }
 
       it('preserves metadata when hydrating a fallback shell page', async () => {
+        const onMiss = await gate((c) => c.vercel && c.adapter && c.onMiss)
         let act: ReturnType<typeof createRouterAct>
         const { browser, response } = await next.browserWithResponse(
           '/without-io/with-metadata/world',
@@ -83,15 +84,18 @@ describe('fallback-shells', () => {
         )
         expect(await browser.eval('document.title')).toBe('Metadata Hub Title')
 
-        // Navigate back to the fallback page. Hydrating the initial page
-        // wrote its data — including the head — into the segment cache, so
-        // the return navigation should be served entirely from the cache.
-        await act(async () => {
-          const toggle = await browser.elementByCss(
-            'input[data-link-accordion="/without-io/with-metadata/world"]'
-          )
-          await toggle.click()
-        }, 'no-requests')
+        // With onMiss, the initial response was dynamic, so revealing the
+        // link prefetches the completed prerender, including its head.
+        // Otherwise hydration already populated this segment cache entry.
+        await act(
+          async () => {
+            const toggle = await browser.elementByCss(
+              'input[data-link-accordion="/without-io/with-metadata/world"]'
+            )
+            await toggle.click()
+          },
+          onMiss ? { includes: 'Fallback Shell Metadata Title' } : 'no-requests'
+        )
         await act(async () => {
           const link = await browser.elementByCss(
             'a[href="/without-io/with-metadata/world"]'

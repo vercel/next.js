@@ -287,9 +287,10 @@ impl ReferencedAsset {
                                 None
                             };
 
-                            let referenced_asset =
-                                ReferencedAsset::from_resolve_result(esm_ref.resolve_reference())
-                                    .await?;
+                            let referenced_asset = ReferencedAsset::from_resolve_result(
+                                esm_ref.resolve_reference().await?,
+                            )
+                            .await?;
 
                             if let Some(&initial) = initial
                                 && referenced_asset == ReferencedAsset::Some(initial)
@@ -797,16 +798,14 @@ impl EsmAssetReference {
         }
     }
 
-    pub(crate) fn get_referenced_asset(
-        self: Vc<Self>,
-    ) -> impl Future<Output = Result<ReferencedAsset>> {
-        ReferencedAsset::from_resolve_result(self.resolve_reference())
+    pub(crate) async fn get_referenced_asset(self: Vc<Self>) -> Result<ReferencedAsset> {
+        ReferencedAsset::from_resolve_result(self.resolve_reference().await?).await
     }
 }
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for EsmAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         let extras = self.extras.as_deref();
         if let Some(resolved) = extras.and_then(|e| e.resolve_override) {
@@ -827,7 +826,8 @@ impl ModuleReference for EsmAssetReference {
                     ReferenceType::Loader,
                     loader_request,
                     origin_ref.resolve_options(),
-                );
+                )
+                .await?;
                 let loader_fs_path = if let Some(source) = resolved.await?.first_source() {
                     source.ident().await?.path.clone()
                 } else {
