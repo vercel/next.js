@@ -1543,18 +1543,15 @@ export async function initialize(opts: {
               pathname === '/index' ||
               pathname.includes('//') ||
               (pathname.length > 1 &&
-                pathname.charCodeAt(pathname.length - 1) === 47) /* '/' */
+                pathname.charCodeAt(pathname.length - 1) === 47) /* '/' */ ||
+              (hasLegacyStaticDir && pathname.startsWith('/static/'))
             ) {
               return false
             }
 
             // Nitro-style static asset fast path (`/_next/static/*` and `public/*`).
             // Precedence matches filesystem.ts: static assets come before App/Pages routes.
-            if (
-              staticAssetIndex !== undefined &&
-              staticAssetIndex.size > 0 &&
-              !(hasLegacyStaticDir && pathname.startsWith('/static/'))
-            ) {
+            if (staticAssetIndex !== undefined && staticAssetIndex.size > 0) {
               const staticAsset = staticAssetIndex.get(pathname)
               if (staticAsset !== undefined) {
                 if (canServeStaticAssetFast(req, staticAsset)) {
