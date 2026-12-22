@@ -77,8 +77,6 @@ export interface AcquireWithRetriesOrExitOptions extends TryAcquireOptions {
   relativeDistDir?: string
 }
 
-let warnedLockingUnsupported = false
-
 /**
  * A cross-platform on-disk best-effort advisory exclusive lockfile
  * implementation.
@@ -148,13 +146,10 @@ export class Lockfile {
         const error = new LockfileError(result.error)
         if (result.error.unsupported) {
           // Lockfiles can be acquired repeatedly (e.g. the types lock on
-          // every dev type regeneration), so only warn once per process.
-          if (!warnedLockingUnsupported) {
-            warnedLockingUnsupported = true
-            Log.warn(
-              `Skipping creating a lockfile at ${cyan(path)} because filesystem locking is unsupported (${error.message}). Avoid running multiple Next.js processes with the same build directory.`
-            )
-          }
+          // every dev type regeneration), so only warn once per lock path.
+          Log.warnOnce(
+            `Skipping creating a lockfile at ${cyan(path)} because filesystem locking is unsupported (${error.message}). Avoid running multiple Next.js processes with the same build directory.`
+          )
           return new Lockfile(bindings, undefined)
         }
         throw error

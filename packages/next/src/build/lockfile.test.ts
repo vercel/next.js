@@ -3,7 +3,11 @@ import * as Log from './output/log'
 import { getBindingsSync } from './swc'
 
 jest.mock('./swc', () => ({ getBindingsSync: jest.fn() }))
-jest.mock('./output/log', () => ({ info: jest.fn(), warn: jest.fn() }))
+jest.mock('./output/log', () => ({
+  info: jest.fn(),
+  warn: jest.fn(),
+  warnOnce: jest.fn(),
+}))
 
 const WAITING_MESSAGE = 'Waiting for the lock...'
 
