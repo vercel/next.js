@@ -1014,12 +1014,11 @@ impl PageEndpoint {
             .next_mode()
             .await?
             .is_development();
-        let chunk_loading_global = (*project
+        let chunk_loading_global = project
             .next_config()
             .turbopack_chunk_loading_global()
-            .await?)
-            .clone()
-            .unwrap_or_else(|| rcstr!("TURBOPACK"));
+            .owned()
+            .await?;
         let page_loader = PageLoaderAsset::new(
             node_root,
             this.pathname.clone(),
@@ -1459,14 +1458,13 @@ impl PageEndpoint {
                 (OrderedAutoMap::default(), OrderedAutoMap::default())
             };
 
-        let chunk_loading_global = (*self
+        let chunk_loading_global = self
             .pages_project
             .project()
             .next_config()
             .turbopack_chunk_loading_global()
-            .await?)
-            .clone()
-            .unwrap_or_else(|| rcstr!("TURBOPACK"));
+            .owned()
+            .await?;
 
         let manifest_path_prefix = get_asset_prefix_from_pathname(&self.pathname);
         let build_manifest = BuildManifest {

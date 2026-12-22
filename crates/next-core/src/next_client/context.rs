@@ -522,7 +522,7 @@ pub struct ClientChunkingContextOptions {
     pub css_url_suffix: Vc<Option<RcStr>>,
     pub hash_salt: ResolvedVc<RcStr>,
     pub cross_origin: Vc<CrossOrigin>,
-    pub chunk_loading_global: Vc<Option<RcStr>>,
+    pub chunk_loading_global: Vc<RcStr>,
     pub style_groups_algorithm: StyleGroupsAlgorithm,
     pub chunking_first_page_load_priority: Option<u32>,
     pub chunking_priority_boost_percent: Option<u32>,
@@ -627,14 +627,11 @@ pub async fn get_client_chunking_context(
     .nested_async_availability(*nested_async_chunking.await?)
     .worker_forwarded_globals(worker_forwarded_globals())
     .hash_salt(hash_salt)
+    .chunk_loading_global(chunk_loading_global.owned().await?)
     .default_url_behavior(UrlBehavior {
         suffix: AssetSuffix::Inferred,
         static_suffix: css_url_suffix.to_resolved().await?,
     });
-
-    if let Some(g) = &*chunk_loading_global.await? {
-        builder = builder.chunk_loading_global(g.clone());
-    }
 
     // Per-page graphs each see only one page, so none of them can decide what the shared runtime
     // chunk may leave out.

@@ -3561,12 +3561,11 @@ impl AppEndpoint {
                 m.insert(app_entry.original_name.clone(), page_hmr_chunks);
                 m
             };
-            let chunk_loading_global = (*project
+            let chunk_loading_global = project
                 .next_config()
                 .turbopack_chunk_loading_global()
-                .await?)
-                .clone()
-                .unwrap_or_else(|| rcstr!("TURBOPACK"));
+                .owned()
+                .await?;
             let build_manifest = BuildManifest {
                 output_path: node_root.join(&format!(
                     "server/app{manifest_path_prefix}/build-manifest.json",
