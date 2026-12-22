@@ -60,11 +60,12 @@ describe('static-worker-fork-server', () => {
     await next.stop()
   })
 
-  if (process.platform === 'linux') {
-    // `output: 'export'` renders Pages Router pages into the output directory
-    // with a second pool of static workers.
-    it("spawns all static workers the same way with output: 'export'", async () => {
-      await next.patchFile('pages/about.tsx', aboutPage)
+  // `output: 'export'` renders Pages Router pages into the output directory with
+  // a second pool of static workers. It isn't supported with Cache Components,
+  // and the workers' parents are read from Linux's /proc.
+  // @force-gate linux && !cacheComponents
+  it("spawns all static workers the same way with output: 'export'", async () => {
+    await next.patchFile('pages/about.tsx', aboutPage, async () => {
       await next.patchFile(
         'next.config.ts',
         `export default { output: 'export' }`,
@@ -83,9 +84,8 @@ describe('static-worker-fork-server', () => {
           )
         }
       )
-      await next.deleteFile('pages/about.tsx')
     })
-  }
+  })
 
   it('reports prerender errors and fails the build', async () => {
     await next.patchFile('app/broken/page.tsx', brokenPage, async () => {
