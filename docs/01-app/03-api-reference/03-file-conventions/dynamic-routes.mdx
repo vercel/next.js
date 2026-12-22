@@ -149,13 +149,11 @@ The `params` prop is a promise. Read its values with `await` or React's [`use`](
 
 ### With Cache Components
 
-When using [Cache Components](/docs/app/getting-started/caching) with dynamic route segments, how you handle params depends on whether you use [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params).
+With [Cache Components](/docs/app/getting-started/caching), where you read `params` depends on whether you use [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params) and whether you've enabled [Partial Prefetching](#with-partial-prefetching).
 
 Without `generateStaticParams`, param values are unknown during prerendering, making params runtime data. You must wrap param access in `<Suspense>` boundaries to provide fallback UI.
 
 With `generateStaticParams`, you provide sample param values that can be used at build time. The build process validates that dynamic content and other runtime APIs are correctly handled, then generates static HTML files for the samples. Next.js renders paths with other param values on demand and can cache the result for later requests.
-
-The sections below demonstrate both patterns.
 
 #### Without `generateStaticParams`
 
@@ -199,7 +197,9 @@ async function Content({ slug }: { slug: string }) {
 
 Return all or a subset of your slugs from `generateStaticParams` to prerender those pages at build time. In this example, Next.js prerenders `/blog/1`, `/blog/2`, and `/blog/3`.
 
-> **Good to know**: This example doesn't use Partial Prefetching. If you've enabled it, see the [Suspense example below](#with-partial-prefetching).
+> **Good to know**: This example doesn't use Partial Prefetching. If you've enabled it, see the [Suspense example below](#with-partial-prefetching) to show a fallback while Next.js generates an unlisted page.
+
+To [cache unlisted paths with ISR](/docs/app/guides/incremental-static-regeneration-cache-components) in this example, await `params` outside any `<Suspense>` boundary, including one created by [`loading.tsx`](/docs/app/api-reference/file-conventions/loading) in this segment or a parent.
 
 ```tsx filename="app/blog/[slug]/page.tsx" highlight={1-3,6}
 export async function generateStaticParams() {
@@ -234,13 +234,86 @@ async function getPost(slug: string) {
 }
 ```
 
-The first request for an unlisted path like `/blog/4` waits for Next.js to render the page. Later requests can use the [cached page](/docs/app/guides/incremental-static-regeneration-cache-components).
+The first request for an unlisted path like `/blog/4` waits for Next.js to render the page. Later requests can use the cached page.
 
-Here, `Page` awaits `params` outside any `<Suspense>` boundary. Adding [`loading.tsx`](/docs/app/api-reference/file-conventions/loading) in this segment or a parent would wrap the page in `<Suspense>`. Next.js would then keep serving the shared fallback for `/blog/4` even though `getPost` caches the post data.
+If a boundary wraps the `params` read, Next.js keeps serving the shared fallback for `/blog/4` on every request, even though `getPost` caches the post data.
+
+##### Validating unlisted paths
+
+Next.js validates the route as it renders each sample slug. The build fails if the route accesses runtime data incorrectly, but only for code paths that run during the build.
+
+As in the previous example, Partial Prefetching is off and `Page` awaits `params` before rendering. Neither sample slug starts with `private-`, so the build doesn't validate `PrivatePost`.
+
+```tsx filename="app/blog/[slug]/page.tsx"
+import { cookies } from 'next/headers'
+
+export async function generateStaticParams() {
+  return [{ slug: 'public-post' }, { slug: 'hello-world' }]
+}
+
+export default async function Page({ params }: PageProps<'/blog/[slug]'>) {
+  const { slug } = await params
+
+  if (slug.startsWith('private-')) {
+    // This branch is never executed at build time
+    // Runtime requests for 'private-*' slugs will error
+    return <PrivatePost slug={slug} />
+  }
+
+  return <PublicPost slug={slug} />
+}
+
+async function PrivatePost({ slug }: { slug: string }) {
+  const token = (await cookies()).get('token')
+  // ... fetch and render private post using token for auth
+}
+
+async function PublicPost({ slug }: { slug: string }) {
+  // ... fetch and render public post
+}
+```
+
+Next.js validates unlisted paths on the first request. A request for `/blog/private-draft` fails because `PrivatePost` reads `cookies()` outside a `<Suspense>` boundary.
+
+Keep `await params` in `Page` and wrap only `PrivatePost` in `<Suspense>`. Next.js can then cache the page with the fallback and render the private content using each visitor's cookies.
+
+```tsx filename="app/blog/[slug]/page.tsx" highlight={13-15}
+import { Suspense } from 'react'
+import { cookies } from 'next/headers'
+
+export async function generateStaticParams() {
+  return [{ slug: 'public-post' }, { slug: 'hello-world' }]
+}
+
+export default async function Page({ params }: PageProps<'/blog/[slug]'>) {
+  const { slug } = await params
+
+  if (slug.startsWith('private-')) {
+    return (
+      <Suspense fallback={<div>Loading...</div>}>
+        <PrivatePost slug={slug} />
+      </Suspense>
+    )
+  }
+
+  return <PublicPost slug={slug} />
+}
+
+async function PrivatePost({ slug }: { slug: string }) {
+  const token = (await cookies()).get('token')
+  // ... fetch and render private post using token for auth
+}
+
+async function PublicPost({ slug }: { slug: string }) {
+  // ... fetch and render public post
+}
+```
 
 ##### With Partial Prefetching
 
-With [`partialPrefetching: true`](/docs/app/api-reference/config/next-config-js/partialPrefetching) in `next.config`, pass the `params` promise to `Content` and [await it inside `<Suspense>`](/docs/app/guides/adopting-partial-prefetching#move-url-data-behind-suspense). This lets links to different posts share the same App Shell, even for slugs returned by `generateStaticParams`.
+With [`partialPrefetching: true`](/docs/app/api-reference/config/next-config-js/partialPrefetching) in `next.config`, Next.js can send the heading and loading fallback immediately on the first direct visit to an unlisted path like `/blog/4`. The post streams in while Next.js [generates and caches the page in the background](/docs/app/guides/incremental-static-regeneration-cache-components#at-runtime) for later requests.
+
+Pass the `params` promise to `Content` and [await it inside `<Suspense>`](/docs/app/guides/adopting-partial-prefetching#move-url-data-behind-suspense).
 
 ```tsx filename="app/blog/[slug]/page.tsx" highlight={11-13,19}
 import { Suspense } from 'react'
@@ -278,78 +351,7 @@ async function getPost(slug: string) {
 }
 ```
 
-On the first request for `/blog/4`, Next.js can send the heading and loading fallback immediately, then stream in the post. Next.js [generates and caches the page in the background](/docs/app/guides/incremental-static-regeneration-cache-components#at-runtime) for later requests.
-
-##### Validating unlisted paths
-
-Next.js validates the route as it renders each sample slug. The build fails if the route accesses runtime data incorrectly, but only for code paths that run during the build.
-
-In the following example without Partial Prefetching, neither sample slug starts with `private-`, so the build doesn't validate `PrivatePost`.
-
-```tsx filename="app/blog/[slug]/page.tsx"
-import { cookies } from 'next/headers'
-
-export async function generateStaticParams() {
-  return [{ slug: 'public-post' }, { slug: 'hello-world' }]
-}
-
-export default async function Page({ params }: PageProps<'/blog/[slug]'>) {
-  const { slug } = await params
-
-  if (slug.startsWith('private-')) {
-    // This branch is never executed at build time
-    // Runtime requests for 'private-*' slugs will error
-    return <PrivatePost slug={slug} />
-  }
-
-  return <PublicPost slug={slug} />
-}
-
-async function PrivatePost({ slug }: { slug: string }) {
-  const token = (await cookies()).get('token')
-  // ... fetch and render private post using token for auth
-}
-
-async function PublicPost({ slug }: { slug: string }) {
-  // ... fetch and render public post
-}
-```
-
-For runtime params not returned by `generateStaticParams`, validation occurs during the first request. In the example above, requests for slugs starting with `private-` will fail because `PrivatePost` accesses `cookies()` without a Suspense boundary. Other runtime params that don't hit the conditional branch will render successfully and be stored for later requests.
-
-To fix this, wrap `PrivatePost` with Suspense:
-
-```tsx filename="app/blog/[slug]/page.tsx" highlight={13-15}
-import { Suspense } from 'react'
-import { cookies } from 'next/headers'
-
-export async function generateStaticParams() {
-  return [{ slug: 'public-post' }, { slug: 'hello-world' }]
-}
-
-export default async function Page({ params }: PageProps<'/blog/[slug]'>) {
-  const { slug } = await params
-
-  if (slug.startsWith('private-')) {
-    return (
-      <Suspense fallback={<div>Loading...</div>}>
-        <PrivatePost slug={slug} />
-      </Suspense>
-    )
-  }
-
-  return <PublicPost slug={slug} />
-}
-
-async function PrivatePost({ slug }: { slug: string }) {
-  const token = (await cookies()).get('token')
-  // ... fetch and render private post using token for auth
-}
-
-async function PublicPost({ slug }: { slug: string }) {
-  // ... fetch and render public post
-}
-```
+During client-side navigation, links to different posts can reuse the same [App Shell](/docs/app/glossary#app-shell). Reading `params` inside `<Suspense>` keeps the slug out of the shell, even for paths returned by `generateStaticParams`.
 
 ## Examples
 
