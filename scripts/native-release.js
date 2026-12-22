@@ -9,10 +9,12 @@ const overlay = path.join(root, '.cargo/native-release.toml')
 const ltoTargets = new Set([
   'x86_64-unknown-linux-gnu',
   'aarch64-unknown-linux-gnu',
-  'aarch64-apple-darwin',
 ])
 
 function usesNativeLto(target, task = 'build-native-release') {
+  // Never on macOS: rustc passes ELF-style `-plugin-opt=` flags for
+  // -Clinker-plugin-lto, which the Mach-O rust-lld rejects.
+  if (target.endsWith('-apple-darwin')) return false
   return task === 'build-native-release' && ltoTargets.has(target)
 }
 
@@ -107,10 +109,6 @@ function configureLto(target, env, cargoArgs, hostVersion) {
   const cxxflags = `CXXFLAGS_${suffix}`
   env[cxxflags] ||= env[cflags] || ''
   const flags = ['-flto=thin']
-  if (target === 'aarch64-apple-darwin') {
-    env.MACOSX_DEPLOYMENT_TARGET ||= '11.0'
-    flags.push(`-mmacosx-version-min=${env.MACOSX_DEPLOYMENT_TARGET}`)
-  }
   for (const key of [cflags, cxxflags]) {
     env[key] = [
       env[key],
