@@ -104,7 +104,11 @@ describe('storm starter cache invalidation', () => {
               bin: next ? { next: 'cli.js' } : undefined,
             })
           )
-          if (next) writeFile(dir, 'package/cli.js', '#!/usr/bin/env node\n')
+          if (next) {
+            writeFile(dir, 'package/cli.js', '#!/usr/bin/env node\n')
+            writeFile(dir, 'package/go/go.mod', 'module nextjs.org/go\n')
+            writeFile(dir, 'package/go/proxy/proxy.go', 'package proxy\n')
+          }
           await tar.c({ file: tarball, cwd: dir, gzip: true }, ['package'])
           return [name, tarball]
         })
@@ -123,7 +127,7 @@ describe('storm starter cache invalidation', () => {
       fs.rmSync(root, { recursive: true, force: true })
     })
 
-    it('preserves relative symlinks and isolates pnpm metadata and shims', async () => {
+    it('preserves relative symlinks and isolates pnpm metadata, shims and Go inputs', async () => {
       const { installDir } = await createNextInstall({ ...options, starterDir })
       expect(fs.existsSync(path.join(installDir, marker))).toBe(
         process.platform !== 'win32'
@@ -133,6 +137,17 @@ describe('storm starter cache invalidation', () => {
       const relativeNextPath = (dir: string) =>
         path.relative(dir, fs.realpathSync(path.join(dir, 'node_modules/next')))
       expect(relativeNextPath(installDir)).toBe(relativeNextPath(starterDir))
+
+      // Even read-only SDK files need private inodes: creating a sibling
+      // fixture changes ctime on every hard link to the starter.
+      if (process.platform === 'linux') {
+        for (const file of ['go.mod', 'proxy/proxy.go']) {
+          const sdkFile = path.join('node_modules/next/go', file)
+          const original = fs.statSync(path.join(starterDir, sdkFile))
+          const copy = fs.statSync(path.join(installDir, sdkFile))
+          expect([copy.dev, copy.ino]).not.toEqual([original.dev, original.ino])
+        }
+      }
 
       for (const file of [
         'pnpm-lock.yaml',

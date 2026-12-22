@@ -527,8 +527,9 @@ export function createRouterAct(
         ResponseKind | undefined
       >()
 
+      let lastWaitedAt = -1
+      let releasedPrerequisite = false
       while (batch.pendingRequests.size > 0) {
-        const previousMatches = actualResponses.length
         const pending = batch.pendingRequests
         batch.pendingRequests = new Set()
         for (const item of pending) {
@@ -538,8 +539,14 @@ export function createRouterAct(
           let shouldBlock = false
           const fulfilled = await item.result
           if (item.didProcess) {
-            // This response was already processed by an inner `act` call.
+            // Releasing a response blocked by an inner act can start queued work.
+            releasedPrerequisite = true
           } else {
+            // A route tree or static segment can unblock another prefetch,
+            // as can a shell excluded from matching.
+            if (item.kind === 'static' || item.isAppShell) {
+              releasedPrerequisite = true
+            }
             item.didProcess = true
             if (!item.isAppShell && expectedResponses === null) {
               error.message = `
@@ -832,18 +839,19 @@ ${fulfilled.body}
 
         await waitForPendingRequestChecks()
 
-        // A matched shell can schedule its prefetch after the idle callback.
-        // Give each newly matched part of an expected sequence the same
-        // chance to trigger a request as the initial action. On timeout,
-        // preserve the missing-response diagnostic below.
+        // Don't spend a watchdog interval on an ordinary mismatch. Before the
+        // first match, only wait if we released a prerequisite. Wait at most
+        // once per match count, even if more unrelated requests arrive.
         if (
           !didHardNavigate &&
           remaining.size === 0 &&
           batch.pendingRequests.size === 0 &&
           expectedResponses !== null &&
-          actualResponses.length > previousMatches &&
+          (releasedPrerequisite || actualResponses.length > 0) &&
+          actualResponses.length > lastWaitedAt &&
           actualResponses.length < expectedResponses.length
         ) {
+          lastWaitedAt = actualResponses.length
           await waitForRouterRequest()
         }
       }

@@ -13,6 +13,7 @@ use next_core::{
         get_entrypoints,
     },
     get_edge_resolve_options_context, get_next_package,
+    mode::NextMode,
     next_app::{
         AppEntry, AppPage, AppPath, get_app_client_references_chunks,
         get_app_client_references_rsc_chunks, get_app_client_shared_chunk_group,
@@ -28,11 +29,12 @@ use next_core::{
         NextEcmascriptClientReferenceTransition, ServerEntries, find_server_entries,
     },
     next_config::NextConfig,
-    next_dynamic::NextDynamicTransition,
+    next_dynamic::{NextDynamicClientTransition, NextDynamicTransition},
     next_edge::route_regex::get_named_middleware_regex,
     next_manifests::{
         AppPathsManifest, BuildManifest, EdgeFunctionDefinition, MiddlewaresManifestV2,
         PagesManifest, ProxyMatcher, Regions, client_reference_manifest::ClientReferenceManifest,
+        manifest_to_string,
     },
     next_server::{
         ServerContextType, get_server_module_options_context, get_server_resolve_options_context,
@@ -425,7 +427,7 @@ impl AppProject {
                 (
                     rcstr!("next-dynamic-client"),
                     ResolvedVc::upcast(
-                        NextDynamicTransition::new_client(Vc::upcast(self.client_transition()))
+                        NextDynamicClientTransition::new(Vc::upcast(self.client_transition()))
                             .to_resolved()
                             .await?,
                     ),
@@ -529,7 +531,7 @@ impl AppProject {
             (
                 rcstr!("next-dynamic-client"),
                 ResolvedVc::upcast(
-                    NextDynamicTransition::new_client(Vc::upcast(self.client_transition()))
+                    NextDynamicClientTransition::new(Vc::upcast(self.client_transition()))
                         .to_resolved()
                         .await?,
                 ),
@@ -580,7 +582,7 @@ impl AppProject {
             (
                 rcstr!("next-dynamic-client"),
                 ResolvedVc::upcast(
-                    NextDynamicTransition::new_client(Vc::upcast(self.client_transition()))
+                    NextDynamicClientTransition::new(Vc::upcast(self.client_transition()))
                         .to_resolved()
                         .await?,
                 ),
@@ -717,7 +719,7 @@ impl AppProject {
             (
                 rcstr!("next-dynamic-client"),
                 ResolvedVc::upcast(
-                    NextDynamicTransition::new_client(Vc::upcast(self.client_transition()))
+                    NextDynamicClientTransition::new(Vc::upcast(self.client_transition()))
                         .to_resolved()
                         .await?,
                 ),
@@ -789,7 +791,7 @@ impl AppProject {
             (
                 rcstr!("next-dynamic-client"),
                 ResolvedVc::upcast(
-                    NextDynamicTransition::new_client(Vc::upcast(self.client_transition()))
+                    NextDynamicClientTransition::new(Vc::upcast(self.client_transition()))
                         .to_resolved()
                         .await?,
                 ),
@@ -3111,8 +3113,9 @@ impl Endpoint for GoEndpoint {
                 VirtualOutputAsset::new(
                     node_root.join("server/middleware/middleware-manifest.json")?,
                     AssetContent::file(
-                        FileContent::Content(File::from(serde_json::to_string_pretty(
+                        FileContent::Content(File::from(manifest_to_string(
                             &middleware_manifest,
+                            *project.next_mode().await?,
                         )?))
                         .cell(),
                     ),
@@ -3121,7 +3124,15 @@ impl Endpoint for GoEndpoint {
                 .await?,
             ));
         } else {
-            assets.push(create_app_paths_manifest(node_root, &original_name, entry.into()).await?);
+            assets.push(
+                create_app_paths_manifest(
+                    node_root,
+                    &original_name,
+                    entry.into(),
+                    *project.next_mode().await?,
+                )
+                .await?,
+            );
         }
         // Validate again before these assets are offered to the output writer.
         ensure!(
@@ -3617,6 +3628,7 @@ impl AppEndpoint {
                     })
                     .unwrap_or_default(),
                 chunk_loading_global,
+                mode: *project.next_mode().await?,
             };
             server_assets.insert(ResolvedVc::upcast(build_manifest.resolved_cell()));
         }
@@ -3696,11 +3708,10 @@ impl AppEndpoint {
             // The page server component is not chunked as a separate group of the chain, but
             // as part of the RSC entry chunk group, which continues into its shared chunk group.
             // That shared group is available as well.
+            let chunk_group_info = module_graphs.full.chunk_group_info();
             if let Some(&page) = client_references.await?.server_component_entries.last() {
                 let page_group = ChunkGroupKey::Shared(ResolvedVc::upcast(page));
-                let page_is_shared_group = module_graphs
-                    .full
-                    .chunk_group_info()
+                let page_is_shared_group = chunk_group_info
                     .get_chunk_groups_for_module(Vc::upcast(*page))
                     .await?
                     .iter()
@@ -3710,6 +3721,25 @@ impl AppEndpoint {
                         .with_chunk_group(module_graphs.full, page_group)
                         .await?;
                 }
+            }
+            // So is the merged group of the server utilities of this entry. Without a per-page
+            // module graph it is chunked as part of the RSC entry chunk group too (see
+            // `node_app_entry_chunk_group`), but its key isn't part of that availability. The
+            // framework client reference proxies (e.g. of the layout router) are in that group.
+            // Keeping them would select the merged RSC groups of the server utilities of every
+            // page, and so chunk proxies of every page for each page.
+            let entry_index = chunk_group_info
+                .get_index_of(ChunkGroupKey::Entry(vec![app_entry.rsc_entry]))
+                .await?;
+            if let Some(server_utilities_group) = chunk_group_info
+                .get_shared_merged_chunk_group(entry_index, NEXT_SERVER_UTILITY_MERGE_TAG.clone())
+                .await?
+                .as_ref()
+                .and_then(|group| group.kind.key())
+            {
+                rsc_entry_availability_info = rsc_entry_availability_info
+                    .with_chunk_group(module_graphs.full, server_utilities_group)
+                    .await?;
             }
             let rsc_chunks = get_app_client_references_rsc_chunks(
                 app_entry.rsc_entry.ident(),
@@ -3825,6 +3855,7 @@ impl AppEndpoint {
                     pathname: app_entry.original_name.clone(),
                     client_assets,
                     app_dir: true,
+                    mode: *project.next_mode().await?,
                 }
                 .resolved_cell(),
             );
@@ -3908,6 +3939,7 @@ impl AppEndpoint {
                             app_entry.original_name
                         ))?,
                         NextRuntime::Edge,
+                        *project.next_mode().await?,
                     )
                     .await?;
 
@@ -3961,8 +3993,9 @@ impl AppEndpoint {
                                 "server/app{manifest_path_prefix}/middleware-manifest.json",
                             ))?,
                             AssetContent::file(
-                                FileContent::Content(File::from(serde_json::to_string_pretty(
+                                FileContent::Content(File::from(manifest_to_string(
                                     &middleware_manifest_v2,
+                                    *project.next_mode().await?,
                                 )?))
                                 .cell(),
                             ),
@@ -3978,6 +4011,7 @@ impl AppEndpoint {
                         node_root.clone(),
                         &app_entry.original_name,
                         entry_file,
+                        *project.next_mode().await?,
                     )
                     .await?;
                     server_assets.insert(app_paths_manifest_output);
@@ -4007,6 +4041,7 @@ impl AppEndpoint {
                                 "RSC chunk path should be within app paths manifest directory",
                             )?
                             .into(),
+                        *project.next_mode().await?,
                     )
                     .await?;
                     server_assets.insert(app_paths_manifest_output);
@@ -4033,6 +4068,7 @@ impl AppEndpoint {
                             app_entry.original_name
                         ))?,
                         NextRuntime::NodeJs,
+                        *project.next_mode().await?,
                     )
                     .await?;
 
@@ -4360,6 +4396,7 @@ async fn create_app_paths_manifest(
     node_root: FileSystemPath,
     original_name: &str,
     filename: RcStr,
+    mode: NextMode,
 ) -> Result<ResolvedVc<Box<dyn OutputAsset>>> {
     let manifest_path_prefix = original_name;
     let path = node_root.join(&format!(
@@ -4375,10 +4412,8 @@ async fn create_app_paths_manifest(
         VirtualOutputAsset::new(
             path,
             AssetContent::file(
-                FileContent::Content(File::from(serde_json::to_string_pretty(
-                    &app_paths_manifest,
-                )?))
-                .cell(),
+                FileContent::Content(File::from(manifest_to_string(&app_paths_manifest, mode)?))
+                    .cell(),
             ),
         )
         .to_resolved()
