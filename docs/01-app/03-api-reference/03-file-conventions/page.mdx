@@ -119,7 +119,7 @@ export default function Page({ searchParams }) {
 - `searchParams` is a **[Request-time API](/docs/app/glossary#request-time-apis)** whose values cannot be known ahead of time. Using it will opt the page into **[dynamic rendering](/docs/app/glossary#dynamic-rendering)** at request time.
 - With [Cache Components](/docs/app/getting-started/caching), where you access `searchParams` in the component tree determines how much of the page can be prerendered. See [Maximizing the static shell](/docs/app/getting-started/caching#maximizing-the-static-shell).
 - `searchParams` is a plain JavaScript object, not a `URLSearchParams` instance.
-- To build controls that update `searchParams`, such as a search field or filters, and show feedback while the page re-renders, see [Filter with pending feedback](/docs/app/guides/interactive-apps#step-3-filter-with-pending-feedback) in the Building interactive apps guide.
+- To show a pending state while a navigation updates `searchParams`, see [Filter with pending feedback](/docs/app/guides/interactive-apps#step-3-filter-with-pending-feedback) in the Building interactive apps guide.
 
 ### Page Props Helper
 

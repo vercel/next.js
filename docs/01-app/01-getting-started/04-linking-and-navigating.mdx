@@ -265,7 +265,7 @@ You can "debounce" the hint by adding an initial animation delay (e.g. 100ms) an
 
 > **Good to know**: You can use other visual feedback patterns like a progress bar. View an example [here](https://github.com/vercel/react-transition-progress).
 
-A navigation that only updates search params, such as a filter, may also need its own feedback, whether it uses a `<Link>` or `router.push()`. See [Filter with pending feedback](/docs/app/guides/interactive-apps#step-3-filter-with-pending-feedback) in the Building interactive apps guide.
+A navigation that only updates search params, from a `<Link>` or `router.push()`, can keep the current page visible until the new content is ready. To show a pending state, see [Filter with pending feedback](/docs/app/guides/interactive-apps#step-3-filter-with-pending-feedback) in the Building interactive apps guide.
 
 ### Disabling prefetching
 
