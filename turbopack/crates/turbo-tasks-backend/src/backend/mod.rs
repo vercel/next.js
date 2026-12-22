@@ -2467,40 +2467,38 @@ impl TurboTasksBackend {
                 // so reallocates the task's lazy fields, on every execution. Most tasks have no
                 // keyed or collectibles dependencies, and many have no output dependencies. A
                 // missing outdated set reads as empty. A stale one, left by an execution that
-                // didn't complete, is still emptied, as before.
+                // didn't complete, is removed.
                 macro_rules! make_outdated {
-                    ($iter:ident, $set:ident, $is_empty:ident) => {{
+                    ($iter:ident, $set:ident, $take:ident) => {{
                         let mut dependencies = task.$iter().peekable();
                         if dependencies.peek().is_some() {
                             let dependencies = dependencies.collect();
                             task.$set(dependencies);
                         } else {
                             drop(dependencies);
-                            if !task.$is_empty() {
-                                task.$set(Default::default());
-                            }
+                            task.$take();
                         }
                     }};
                 }
                 make_outdated!(
                     iter_cell_dependencies,
                     set_outdated_cell_dependencies,
-                    is_outdated_cell_dependencies_empty
+                    take_outdated_cell_dependencies
                 );
                 make_outdated!(
                     iter_cell_dependencies_keyed,
                     set_outdated_cell_dependencies_keyed,
-                    is_outdated_cell_dependencies_keyed_empty
+                    take_outdated_cell_dependencies_keyed
                 );
                 make_outdated!(
                     iter_output_dependencies,
                     set_outdated_output_dependencies,
-                    is_outdated_output_dependencies_empty
+                    take_outdated_output_dependencies
                 );
                 make_outdated!(
                     iter_collectibles_dependencies,
                     set_outdated_collectibles_dependencies,
-                    is_outdated_collectibles_dependencies_empty
+                    take_outdated_collectibles_dependencies
                 );
             }
 
