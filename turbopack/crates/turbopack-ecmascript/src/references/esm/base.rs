@@ -1317,13 +1317,20 @@ pub(crate) fn linked_import_stmts(
         ),
         span,
     );
+    // The call needs the span of the import too: no source mapping is emitted for the statement
+    // itself, and the call is what shows up in the stack trace of an error in the imported module.
+    let mut evaluate_call = quote!(
+        "$turbopack_evaluate($id)" as Expr,
+        turbopack_evaluate: Expr = TURBOPACK_EVALUATE.into(),
+        id: Expr = module_id_to_lit(id),
+    );
+    evaluate_call.set_span(span);
     let evaluate = Stmt::Expr(ExprStmt {
         span,
         expr: Box::new(quote!(
-            "$name = $turbopack_evaluate($id)" as Expr,
+            "$name = $call" as Expr,
             name = name,
-            turbopack_evaluate: Expr = TURBOPACK_EVALUATE.into(),
-            id: Expr = module_id_to_lit(id),
+            call: Expr = evaluate_call,
         )),
     });
     (
