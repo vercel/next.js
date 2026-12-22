@@ -260,6 +260,12 @@ export function generateLinkTypesFile(
 
 // Type definitions for Next.js routes
 
+// The top-level \`export {}\` makes this file a module, which turns the
+// \`declare module 'next'\` block below into a module augmentation that
+// merges into the package types instead of shadowing \`next\`, \`next/link\`,
+// \`next/navigation\`, and \`next/form\` and duplicating their auto-imports.
+export {}
+
 /**
  * Internal types used by the Next.js router and Link component.
  * These types are not meant to be used directly.
@@ -309,122 +315,9 @@ declare namespace __next_route_internal_types__ {
 }
 
 declare module 'next' {
-  export { default } from 'next/types.js'
-  export * from 'next/types.js'
-
-  export type Route<T extends string = string> =
-    __next_route_internal_types__.RouteImpl<T>
-}
-
-declare module 'next/link' {
-  export { useLinkStatus } from 'next/dist/client/link.js'
-
-  import type { LinkProps as OriginalLinkProps } from 'next/dist/client/link.js'
-  import type { AnchorHTMLAttributes, DetailedHTMLProps } from 'react'
-  import type { UrlObject } from 'url'
-
-  type LinkRestProps = Omit<
-    Omit<
-      DetailedHTMLProps<
-        AnchorHTMLAttributes<HTMLAnchorElement>,
-        HTMLAnchorElement
-      >,
-      keyof OriginalLinkProps
-    > &
-      OriginalLinkProps,
-    'href'
-  >
-
-  export type LinkProps<RouteInferType> = LinkRestProps & {
-    /**
-     * The path or URL to navigate to. This is the only required prop. It can also be an object.
-     * @see https://nextjs.org/docs/api-reference/next/link
-     */
-    href: __next_route_internal_types__.RouteImpl<RouteInferType> | UrlObject
+  export interface TypedRouteTypes<T extends string = string> {
+    route: __next_route_internal_types__.RouteImpl<T>
   }
-
-  export default function Link<RouteType>(props: LinkProps<RouteType>): JSX.Element
-}
-
-declare module 'next/navigation' {
-  export * from 'next/dist/client/components/navigation.js'
-
-  import type { NavigateOptions, PrefetchOptions, AppRouterInstance as OriginalAppRouterInstance } from 'next/dist/shared/lib/app-router-context.shared-runtime.js'
-  import type { RedirectType } from 'next/dist/client/components/redirect-error.js'
-  
-  interface AppRouterInstance extends OriginalAppRouterInstance {
-    /**
-     * Navigate to the provided href.
-     * Pushes a new history entry.
-     */
-    push<RouteType>(href: __next_route_internal_types__.RouteImpl<RouteType>, options?: NavigateOptions): void
-    /**
-     * Navigate to the provided href.
-     * Replaces the current history entry.
-     */
-    replace<RouteType>(href: __next_route_internal_types__.RouteImpl<RouteType>, options?: NavigateOptions): void
-    /**
-     * Prefetch the provided href.
-     */
-    prefetch<RouteType>(href: __next_route_internal_types__.RouteImpl<RouteType>, options?: PrefetchOptions): void
-  }
-
-  export function useRouter(): AppRouterInstance;
-  
-  /**
-   * This function allows you to redirect the user to another URL. It can be used in
-   * [Server Components](https://nextjs.org/docs/app/building-your-application/rendering/server-components),
-   * [Route Handlers](https://nextjs.org/docs/app/building-your-application/routing/route-handlers), and
-   * [Server Actions](https://nextjs.org/docs/app/building-your-application/data-fetching/server-actions-and-mutations).
-   *
-   * - In a Server Component, this will insert a meta tag to redirect the user to the target page.
-   * - In a Route Handler, it will serve a 307 to the caller.
-   * - In a Server Action, it will perform a client-side navigation when JavaScript is available or serve a 303 for a progressive enhancement form submission.
-   * - In a Server Action, type defaults to 'push' and 'replace' elsewhere.
-   *
-   * Read more: [Next.js Docs: redirect](https://nextjs.org/docs/app/api-reference/functions/redirect)
-   */
-  export function redirect<RouteType>(
-    /** The URL to redirect to */
-    url: __next_route_internal_types__.RouteImpl<RouteType>,
-    type?: RedirectType
-  ): never;
-  
-  /**
-   * This function allows you to redirect the user to another URL. It can be used in
-   * [Server Components](https://nextjs.org/docs/app/building-your-application/rendering/server-components),
-   * [Route Handlers](https://nextjs.org/docs/app/building-your-application/routing/route-handlers), and
-   * [Server Actions](https://nextjs.org/docs/app/building-your-application/data-fetching/server-actions-and-mutations).
-   *
-   * - In a Server Component, this will insert a meta tag to redirect the user to the target page.
-   * - In a Route Handler, it will serve a 308 to the caller.
-   * - In a Server Action, it will perform a client-side navigation when JavaScript is available or serve a 303 for a progressive enhancement form submission.
-   *
-   * Read more: [Next.js Docs: redirect](https://nextjs.org/docs/app/api-reference/functions/redirect)
-   */
-  export function permanentRedirect<RouteType>(
-    /** The URL to redirect to */
-    url: __next_route_internal_types__.RouteImpl<RouteType>,
-    type?: RedirectType
-  ): never;
-}
-
-declare module 'next/form' {
-  import type { FormProps as OriginalFormProps } from 'next/dist/client/form.js'
-
-  type FormRestProps = Omit<OriginalFormProps, 'action'>
-
-  export type FormProps<RouteInferType> = {
-    /**
-     * \`action\` can be either a \`string\` or a function.
-     * - If \`action\` is a string, it will be interpreted as a path or URL to navigate to when the form is submitted.
-     *   The path will be prefetched when the form becomes visible.
-     * - If \`action\` is a function, it will be called when the form is submitted. See the [React docs](https://react.dev/reference/react-dom/components/form#props) for more.
-     */
-    action: __next_route_internal_types__.RouteImpl<RouteInferType> | ((formData: FormData) => void)
-  } & FormRestProps
-
-  export default function Form<RouteType>(props: FormProps<RouteType>): JSX.Element
 }
 `
 }

@@ -1,3 +1,4 @@
+import type { Route } from '../../types'
 import { RedirectStatusCode } from './redirect-status-code'
 import {
   type RedirectType,
@@ -30,9 +31,9 @@ export function getRedirectError(
  *
  * Read more: [Next.js Docs: `redirect`](https://nextjs.org/docs/app/api-reference/functions/redirect)
  */
-export function redirect(
+export function redirect<RouteType extends string = string>(
   /** The URL to redirect to */
-  url: string,
+  url: Route<RouteType>,
   type?: RedirectType
 ): never {
   type ??= actionAsyncStorage?.getStore()?.isAction ? 'push' : 'replace'
@@ -52,9 +53,9 @@ export function redirect(
  *
  * Read more: [Next.js Docs: `redirect`](https://nextjs.org/docs/app/api-reference/functions/redirect)
  */
-export function permanentRedirect(
+export function permanentRedirect<RouteType extends string = string>(
   /** The URL to redirect to */
-  url: string,
+  url: Route<RouteType>,
   type: RedirectType = 'replace'
 ): never {
   throw getRedirectError(url, type, RedirectStatusCode.PermanentRedirect)
