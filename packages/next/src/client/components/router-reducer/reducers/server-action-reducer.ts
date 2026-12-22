@@ -187,18 +187,13 @@ async function fetchServerAction(
   }
 
   const redirectHeader = res.headers.get('x-action-redirect')
-  const [location, _redirectType] = redirectHeader?.split(';') || []
-  let redirectType: RedirectType | undefined
-  switch (_redirectType) {
-    case 'push':
-      redirectType = 'push'
-      break
-    case 'replace':
-      redirectType = 'replace'
-      break
-    default:
-      redirectType = undefined
-  }
+  // Only the last semicolon separates the URL from the redirect type.
+  const separator = redirectHeader?.lastIndexOf(';') ?? -1
+  const location =
+    separator === -1 ? redirectHeader : redirectHeader?.slice(0, separator)
+  const type =
+    separator === -1 ? undefined : redirectHeader?.slice(separator + 1)
+  const redirectType = type === 'push' || type === 'replace' ? type : undefined
 
   const isPrerender = !!res.headers.get(NEXT_IS_PRERENDER_HEADER)
 
