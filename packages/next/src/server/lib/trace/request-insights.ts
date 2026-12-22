@@ -206,7 +206,7 @@ class InMemoryRequestInsightsStore {
 
   isInstantInsightsRender(requestId: string): boolean {
     return (
-      this.activeRequests.get(requestId) !== undefined ||
+      this.activeRequests.get(requestId)?.parentRequestId !== undefined ||
       this.requests.get(requestId)?.kind === 'instant-insights'
     )
   }

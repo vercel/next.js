@@ -38,8 +38,8 @@ import type {
 /**
  * Raw Flight bytes buffered for analysis before giving up. Analysis runs
  * synchronously on the dev server's main thread, and its cost grows with the
- * number of JSON values. At this size, a payload of many tiny values takes
- * roughly 0.4 s; larger payloads are reported as too large instead.
+ * number of JSON values, so larger payloads are reported as too large instead
+ * of being analyzed.
  */
 export const RSC_PAYLOAD_ANALYSIS_MAX_BYTES = 4 * 1024 * 1024
 const MAX_LISTED_BOUNDARIES = 10
