@@ -1,5 +1,5 @@
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::{
     Fields, Ident, ItemStruct, Meta, Token, Type, Visibility, punctuated::Punctuated,
     spanned::Spanned,
@@ -53,7 +53,7 @@ struct FieldInfo {
     field_type: Type,
     storage_type: StorageType,
     category: Category,
-    /// If true, field is lazily allocated in `Vec<LazyField>` (the default).
+    /// If true, field is stored in the task's `LazyStore` only while present (the default).
     /// If false (marked with `inline`), field is stored directly on TaskStorage.
     lazy: bool,
     /// If true, filter out values that reference transient tasks during encoding.
@@ -64,7 +64,7 @@ struct FieldInfo {
     /// The field type should be `T` (not `Option<T>`), and empty is represented by `T::default()`.
     use_default: bool,
     /// If true, shrink this collection after task execution completes.
-    /// Empty collections are removed entirely from the lazy vec.
+    /// Empty collections are removed entirely from the `LazyStore`.
     shrink_on_completion: bool,
     /// If true, drop this collection after task execution completes. For transient bookkeeping
     /// that is only meaningful while an execution is in progress.
@@ -315,50 +315,20 @@ impl FieldInfo {
     // operating on `self` directly rather than `self.typed()`.
     // =========================================================================
 
-    /// Generate the find_lazy extractor closure for this lazy field.
-    ///
-    /// Returns `|f| match f { LazyField::Variant(v) => Some(v), _ => None }`
-    fn lazy_extractor_closure(&self) -> TokenStream {
-        let variant_name = &self.variant_name;
-        quote! {
-            |f| match f {
-                LazyField::#variant_name(v) => Some(v),
-                _ => None,
-            }
-        }
+    /// The name of this lazy field's `LazyStore` key constant on `LazyField`.
+    fn lazy_tag_name(&self) -> syn::Ident {
+        format_ident!("TAG_{}", self.field_name.to_string().to_uppercase())
     }
 
-    /// Generate the lazy field constructor expression.
-    ///
-    /// Returns `LazyField::Variant(value)` or `LazyField::Variant(Default::default())`
-    fn lazy_constructor(&self, value_expr: TokenStream) -> TokenStream {
-        let variant_name = &self.variant_name;
-        quote! { LazyField::#variant_name(#value_expr) }
+    /// The name of this lazy field's zero-sized `LazyKey` type.
+    fn lazy_key_name(&self) -> syn::Ident {
+        format_ident!("{}LazyKey", self.variant_name)
     }
 
-    /// Generate a matches closure for get_or_create_lazy.
-    ///
-    /// Returns `|f| matches!(f, LazyField::Variant(_))`
-    fn lazy_matches_closure(&self) -> TokenStream {
-        let variant_name = &self.variant_name;
-        quote! {
-            |f| matches!(f, LazyField::#variant_name(_))
-        }
-    }
-
-    /// Generate an unwrap closure that extracts the inner value from a LazyField variant.
-    ///
-    /// Returns `|f| match f { LazyField::Variant(v) => v, _ => unreachable!() }`
-    ///
-    /// Works for both borrowed and owned contexts (get_or_create_lazy, take_lazy, set_lazy).
-    fn lazy_unwrap_closure(&self) -> TokenStream {
-        let variant_name = &self.variant_name;
-        quote! {
-            |f| match f {
-                LazyField::#variant_name(v) => v,
-                _ => unreachable!(),
-            }
-        }
+    /// This lazy field's `LazyStore` tag: `LazyField::TAG_*`.
+    fn lazy_tag(&self) -> TokenStream {
+        let tag_name = self.lazy_tag_name();
+        quote! { LazyField::#tag_name }
     }
 
     // =========================================================================
@@ -721,7 +691,7 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
     // Validate that shrink_on_completion and drop_on_completion_if_immutable are only used on
     // collection types (auto_set, auto_map, counter_map) for inline fields.
     // Lazy non-collection fields can still use drop_on_completion_if_immutable (removes from the
-    // lazy vec), but shrink_on_completion is meaningless for non-collection types.
+    // `LazyStore`), but shrink_on_completion is meaningless for non-collection types.
     let is_collection = matches!(
         storage_type,
         StorageType::AutoSet | StorageType::AutoMap | StorageType::CounterMap
@@ -1055,7 +1025,7 @@ fn gen_lazy_match_arms<'a>(
             let variant_name = &field.variant_name;
             let body = body_fn(idx, field);
             quote! {
-                LazyField::#variant_name(data) => {
+                LazyFieldRef::#variant_name(data) => {
                     #body
                 }
             }
@@ -1317,7 +1287,7 @@ fn generate_lazy_field_enum(grouped_fields: &GroupedFields) -> TokenStream {
             match field.storage_type {
                 StorageType::Direct => {
                     // For direct types, presence of the variant means it's non-empty
-                    // (the Vec<LazyField> provides optionality, not Option<T>)
+                    // (the `LazyStore` provides optionality, not Option<T>)
                     quote! {
                         LazyField::#variant_name(_) => false
                     }
@@ -1380,42 +1350,165 @@ fn generate_lazy_field_enum(grouped_fields: &GroupedFields) -> TokenStream {
         quote! { matches!(self, #(#data_patterns)|*) }
     };
 
-    // (discriminant, is_meta, is_data) arms for the restore prescan — each
-    // variant maps to its position in the enum definition (used as a
-    // fixed-size array offset) paired with its category bits. Transient
-    // variants have both category bits false; persistent variants set
-    // exactly one. `is_meta || is_data` therefore doubles as `is_persistent`.
-    let index_and_category_arms: Vec<_> = all_lazy_fields
+    // The `LazyStore` side: a tag per variant (its position), borrowed views of a stored field,
+    // and the conversions between a variant and its untyped slot.
+    let slot_members: Vec<_> = all_lazy_fields
+        .iter()
+        .map(|field| {
+            let field_name = &field.field_name;
+            let field_type = &field.field_type;
+            quote! { #field_name: ::std::mem::ManuallyDrop<#field_type> }
+        })
+        .collect();
+    // A zero-sized key per field, naming its tag, type and member of `LazySlot`, and a
+    // `LazyField::TAG_*` constant holding it.
+    let lazy_keys: Vec<_> = all_lazy_fields
+        .iter()
+        .enumerate()
+        .map(|(idx, field)| {
+            let key_name = field.lazy_key_name();
+            let field_name = &field.field_name;
+            let field_type = &field.field_type;
+            let idx = idx as u8;
+            let doc = format!("The `LazyStore` key of `{}`.", field.field_name);
+            quote! {
+                #[doc = #doc]
+                #[automatically_derived]
+                #[derive(Clone, Copy)]
+                pub(crate) struct #key_name;
+
+                // SAFETY: the tag is the field's position, and `LazySchemaImpl::drop_slot` drops
+                // the same member for it.
+                #[automatically_derived]
+                unsafe impl crate::backend::lazy_store::LazyKey<LazySchemaImpl> for #key_name {
+                    type Value = #field_type;
+                    const TAG: u8 = #idx;
+
+                    unsafe fn member(
+                        slot: *mut LazySlot,
+                    ) -> *mut ::std::mem::ManuallyDrop<#field_type> {
+                        // SAFETY: by the trait's contract, `slot` points into an allocation.
+                        unsafe { &raw mut (*slot).#field_name }
+                    }
+                }
+            }
+        })
+        .collect();
+    let tag_consts: Vec<_> = all_lazy_fields
+        .iter()
+        .map(|field| {
+            let tag_name = field.lazy_tag_name();
+            let key_name = field.lazy_key_name();
+            let doc = format!("The `LazyStore` key of `{}`.", field.field_name);
+            quote! {
+                #[doc = #doc]
+                pub(crate) const #tag_name: #key_name = #key_name;
+            }
+        })
+        .collect();
+    let ref_variants: Vec<_> = all_lazy_fields
+        .iter()
+        .map(|field| {
+            let variant_name = &field.variant_name;
+            let field_type = &field.field_type;
+            quote! { #variant_name(&'a #field_type) }
+        })
+        .collect();
+    let mut_variants: Vec<_> = all_lazy_fields
+        .iter()
+        .map(|field| {
+            let variant_name = &field.variant_name;
+            let field_type = &field.field_type;
+            quote! { #variant_name(&'a mut #field_type) }
+        })
+        .collect();
+    let into_slot_arms: Vec<_> = all_lazy_fields
         .iter()
         .enumerate()
         .map(|(idx, field)| {
             let variant_name = &field.variant_name;
+            let field_name = &field.field_name;
             let idx = idx as u8;
-            let is_meta = field.category == Category::Meta;
-            let is_data = field.category == Category::Data;
             quote! {
-                LazyField::#variant_name(_) => (#idx, #is_meta, #is_data)
+                LazyField::#variant_name(v) => (
+                    #idx,
+                    LazySlot { #field_name: ::std::mem::ManuallyDrop::new(v) },
+                )
             }
         })
         .collect();
-    let num_variants = all_lazy_fields.len();
-    let num_variants_tok = quote::quote! { #num_variants };
+    let from_slot_arms: Vec<_> = all_lazy_fields
+        .iter()
+        .enumerate()
+        .map(|(idx, field)| {
+            let variant_name = &field.variant_name;
+            let field_name = &field.field_name;
+            let idx = idx as u8;
+            quote! {
+                #idx => LazyField::#variant_name(
+                    unsafe { ::std::mem::ManuallyDrop::into_inner(slot.#field_name) }
+                )
+            }
+        })
+        .collect();
+    let ref_from_slot_arms: Vec<_> = all_lazy_fields
+        .iter()
+        .enumerate()
+        .map(|(idx, field)| {
+            let variant_name = &field.variant_name;
+            let field_name = &field.field_name;
+            let idx = idx as u8;
+            quote! { #idx => LazyFieldRef::#variant_name(unsafe { &*(*slot).#field_name }) }
+        })
+        .collect();
+    let mut_from_slot_arms: Vec<_> = all_lazy_fields
+        .iter()
+        .enumerate()
+        .map(|(idx, field)| {
+            let variant_name = &field.variant_name;
+            let field_name = &field.field_name;
+            let idx = idx as u8;
+            quote! { #idx => LazyFieldMut::#variant_name(unsafe { &mut *(*slot).#field_name }) }
+        })
+        .collect();
+    let drop_slot_arms: Vec<_> = all_lazy_fields
+        .iter()
+        .enumerate()
+        .map(|(idx, field)| {
+            let field_name = &field.field_name;
+            let idx = idx as u8;
+            quote! {
+                #idx => unsafe { ::std::mem::ManuallyDrop::drop(&mut (*slot).#field_name) }
+            }
+        })
+        .collect();
+    let shrink_arms: Vec<_> = all_lazy_fields
+        .iter()
+        .map(|field| {
+            let variant_name = &field.variant_name;
+            quote! {
+                LazyFieldMut::#variant_name(v) => {
+                    // Like the derive: a no-op for types without a `ShrinkToFit` impl.
+                    turbo_tasks::macro_helpers::shrink_to_fit::helpers::ShrinkToFitDerefSpecialization::new(v)
+                        .shrink_to_fit()
+                }
+            }
+        })
+        .collect();
+    let ref_predicates = gen_lazy_view_predicates(&all_lazy_fields, quote! { LazyFieldRef });
+    let mut_predicates = gen_lazy_view_predicates(&all_lazy_fields, quote! { LazyFieldMut });
 
     quote! {
-        #[doc = "All lazily-allocated fields stored in a single Vec."]
-        #[doc = "Fields are stored directly (unboxed) to avoid allocation overhead."]
+        #[doc = "A lazy field by value. The fields are stored untagged in the task's `LazyStore`;"]
+        #[doc = "this is how one is moved in or out, e.g. by decoding and restoring."]
         #[automatically_derived]
-        #[derive(Debug, Clone, PartialEq, turbo_tasks::ShrinkToFit)]
-        #[shrink_to_fit(crate = "turbo_tasks::macro_helpers::shrink_to_fit")]
+        #[derive(Debug)]
         pub enum LazyField {
             #(#variants),*
         }
 
         #[automatically_derived]
         impl LazyField {
-            #[doc = "Total number of LazyField variants."]
-            pub const NUM_VARIANTS: usize = #num_variants_tok;
-
             #[doc = "Returns true if this field is empty (can be removed from the Vec)"]
             pub fn is_empty(&self) -> bool {
                 match self {
@@ -1451,21 +1544,214 @@ fn generate_lazy_field_enum(grouped_fields: &GroupedFields) -> TokenStream {
                 #is_data_body
             }
 
-            #[doc = "Variant index paired with its category bits."]
-            #[doc = ""]
-            #[doc = "Index is the variant's position in the LazyField enum"]
-            #[doc = "definition, usable as an array offset of size `NUM_VARIANTS`."]
-            #[doc = "The two bools report the variant's category: transient"]
-            #[doc = "variants have both false, persistent variants set exactly"]
-            #[doc = "one (so `is_meta || is_data` is equivalent to `is_persistent`)."]
-            #[doc = "Used by the restore prescan to answer both \"where does this"]
-            #[doc = "variant live?\" and \"which category's residue does it count"]
-            #[doc = "toward?\" in a single match."]
-            const fn index_and_category(&self) -> (u8, bool, bool) {
+            #(#tag_consts)*
+
+            #[doc = "This variant's tag and its value moved into a slot."]
+            fn into_slot(self) -> (u8, LazySlot) {
                 match self {
-                    #(#index_and_category_arms),*
+                    #(#into_slot_arms),*
                 }
             }
+
+            #[doc = "The variant with tag `tag` from its slot."]
+            #[doc = ""]
+            #[doc = "# Safety"]
+            #[doc = "`slot`'s member for `tag` must be initialized."]
+            unsafe fn from_slot(tag: u8, slot: LazySlot) -> Self {
+                match tag {
+                    #(#from_slot_arms,)*
+                    _ => unreachable!("unknown lazy field tag {tag}"),
+                }
+            }
+        }
+
+        #[doc = "A borrowed [`LazyField`] stored in a `LazyStore`."]
+        #[automatically_derived]
+        #[derive(Debug, Clone, Copy)]
+        pub enum LazyFieldRef<'a> {
+            #(#ref_variants),*
+        }
+
+        #[automatically_derived]
+        impl LazyFieldRef<'_> {
+            #ref_predicates
+        }
+
+        #[doc = "A mutably borrowed [`LazyField`] stored in a `LazyStore`."]
+        #[automatically_derived]
+        #[derive(Debug)]
+        pub enum LazyFieldMut<'a> {
+            #(#mut_variants),*
+        }
+
+        #[automatically_derived]
+        impl LazyFieldMut<'_> {
+            #mut_predicates
+        }
+
+        #[doc = "A `LazyStore` slot of the task storage: one member per lazy field, so it is as"]
+        #[doc = "large and as aligned as the largest one."]
+        #[automatically_derived]
+        pub(crate) union LazySlot {
+            #(#slot_members),*
+        }
+
+        #(#lazy_keys)*
+
+        #[doc = "The schema of the task storage's `LazyStore`: tag `i` is the `i`th `LazyField`"]
+        #[doc = "variant, stored in its member of `LazySlot`."]
+        #[automatically_derived]
+        pub struct LazySchemaImpl;
+
+        // SAFETY: each tag drops the member that its `LazyKey` projects to.
+        #[automatically_derived]
+        unsafe impl crate::backend::lazy_store::LazySchema for LazySchemaImpl {
+            type Slot = LazySlot;
+
+            unsafe fn drop_slot(tag: u8, slot: *mut LazySlot) {
+                match tag {
+                    #(#drop_slot_arms,)*
+                    _ => unreachable!("unknown lazy field tag {tag}"),
+                }
+            }
+        }
+
+        #[doc = "The `LazyStore` of a task's lazy fields."]
+        pub(crate) type LazyFields = crate::backend::lazy_store::LazyStore<LazySchemaImpl>;
+
+        #[automatically_derived]
+        impl crate::backend::lazy_store::LazyStore<LazySchemaImpl> {
+            #[doc = "The present fields, in tag order."]
+            pub(crate) fn iter_fields(&self) -> impl Iterator<Item = LazyFieldRef<'_>> {
+                self.iter_slots().map(|(tag, slot)| {
+                    // SAFETY: a present slot holds its tag's type.
+                    unsafe {
+                        match tag {
+                            #(#ref_from_slot_arms,)*
+                            _ => unreachable!("unknown lazy field tag {tag}"),
+                        }
+                    }
+                })
+            }
+
+            #[doc = "The present fields, mutably, in tag order."]
+            pub(crate) fn iter_fields_mut(&mut self) -> impl Iterator<Item = LazyFieldMut<'_>> {
+                let this: &Self = self;
+                this.iter_slots().map(|(tag, slot)| {
+                    // SAFETY: a present slot holds its tag's type; each slot is yielded once, and
+                    // `&mut self` makes the access unique.
+                    unsafe {
+                        match tag {
+                            #(#mut_from_slot_arms,)*
+                            _ => unreachable!("unknown lazy field tag {tag}"),
+                        }
+                    }
+                })
+            }
+
+            #[doc = "Keeps the fields for which `keep` returns true, dropping the others."]
+            pub(crate) fn retain_fields(&mut self, mut keep: impl FnMut(LazyFieldMut<'_>) -> bool) {
+                self.retain(|tag, slot| {
+                    // SAFETY: a present slot holds its tag's type, and is visited once.
+                    let field = unsafe {
+                        match tag {
+                            #(#mut_from_slot_arms,)*
+                            _ => unreachable!("unknown lazy field tag {tag}"),
+                        }
+                    };
+                    keep(field)
+                })
+            }
+
+            #[doc = "Stores a field, returning the one it replaced."]
+            pub(crate) fn push(&mut self, field: LazyField) -> Option<LazyField> {
+                let (tag, slot) = field.into_slot();
+                // SAFETY: `slot` holds `tag`'s type, and so does a slot it replaces.
+                unsafe { self.insert_slot(tag, slot).map(|old| LazyField::from_slot(tag, old)) }
+            }
+
+            #[doc = "Removes all fields, in tag order."]
+            pub(crate) fn take_fields(&mut self) -> impl Iterator<Item = LazyField> + use<> {
+                // SAFETY: each drained slot holds its tag's type.
+                self.drain().map(|(tag, slot)| unsafe { LazyField::from_slot(tag, slot) })
+            }
+        }
+
+        #[automatically_derived]
+        impl ::std::fmt::Debug for crate::backend::lazy_store::LazyStore<LazySchemaImpl> {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.debug_list().entries(self.iter_fields()).finish()
+            }
+        }
+
+        #[automatically_derived]
+        impl turbo_tasks::macro_helpers::shrink_to_fit::ShrinkToFit
+            for crate::backend::lazy_store::LazyStore<LazySchemaImpl>
+        {
+            fn shrink_to_fit(&mut self) {
+                // The slots are always exactly sized; only the fields themselves can shrink.
+                for field in self.iter_fields_mut() {
+                    match field {
+                        #(#shrink_arms,)*
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The `is_empty` / `is_persistent` / `is_meta` / `is_data` predicates of a borrowed view of
+/// `LazyField` (`enum_name` is `LazyFieldRef` or `LazyFieldMut`), matching `LazyField`'s own.
+fn gen_lazy_view_predicates(fields: &[&FieldInfo], enum_name: TokenStream) -> TokenStream {
+    let is_empty_arms = fields.iter().map(|field| {
+        let variant_name = &field.variant_name;
+        match field.storage_type {
+            StorageType::Direct => quote! { #enum_name::#variant_name(_) => false },
+            _ => quote! { #enum_name::#variant_name(v) => v.is_empty() },
+        }
+    });
+    let matches_any = |keep: &dyn Fn(&FieldInfo) -> bool| {
+        let patterns: Vec<_> = fields
+            .iter()
+            .filter(|field| keep(field))
+            .map(|field| {
+                let variant_name = &field.variant_name;
+                quote! { #enum_name::#variant_name(_) }
+            })
+            .collect();
+        if patterns.is_empty() {
+            quote! { false }
+        } else {
+            quote! { matches!(self, #(#patterns)|*) }
+        }
+    };
+    let is_persistent = matches_any(&|field| !field.is_transient());
+    let is_meta = matches_any(&|field| field.category == Category::Meta);
+    let is_data = matches_any(&|field| field.category == Category::Data);
+    quote! {
+        #[doc = "See [`LazyField::is_empty`]."]
+        pub fn is_empty(&self) -> bool {
+            match self {
+                #(#is_empty_arms),*
+            }
+        }
+
+        #[doc = "See [`LazyField::is_persistent`]."]
+        #[inline]
+        pub fn is_persistent(&self) -> bool {
+            #is_persistent
+        }
+
+        #[doc = "See [`LazyField::is_meta`]."]
+        #[inline]
+        pub fn is_meta(&self) -> bool {
+            #is_meta
+        }
+
+        #[doc = "See [`LazyField::is_data`]."]
+        #[inline]
+        pub fn is_data(&self) -> bool {
+            #is_data
         }
     }
 }
@@ -1499,18 +1785,13 @@ fn generate_typed_storage_struct(grouped_fields: &GroupedFields) -> TokenStream 
     };
 
     let lazy_field = if has_lazy {
-        let max_lazy: usize = grouped_fields.all_lazy().count();
         quote! {
-            #[doc = "Lazily-allocated fields stored in a compact TinyVec for memory efficiency"]
-            lazy: TinyVec<LazyField, #max_lazy>,
+            #[doc = "The lazily-present fields: untyped slots plus a presence bitmap."]
+            lazy: LazyFields,
         }
     } else {
         quote! {}
     };
-
-    // Note: Helper methods like find_lazy, find_lazy_mut, get_or_create_lazy, and
-    // remove_if_empty are defined in storage_schema.rs rather than generated here.
-    // This provides better IDE support (autocomplete, go-to-definition, etc.).
 
     // Note: We don't derive bincode::Encode/Decode here since serialization
     // will be handled manually via encode_data/encode_meta/decode_data/decode_meta methods
@@ -1637,32 +1918,29 @@ fn generate_direct_field_accessors(field: &FieldInfo) -> TokenStream {
             }
         }
     } else {
-        // Lazy: field is stored in Vec<LazyField>
-        let extractor = field.lazy_extractor_closure();
-        let matches_closure = field.lazy_matches_closure();
-        let unwrap_owned = field.lazy_unwrap_closure();
-        let constructor = field.lazy_constructor(quote! { value });
+        // Lazy: field is stored in the `LazyStore` under its tag
+        let tag = field.lazy_tag();
 
         quote! {
             #vis fn #get_name(&self) -> Option<&#field_type> {
-                self.find_lazy(#extractor)
+                self.lazy.get(#tag)
             }
 
             #[doc = "Set the field value, returning the old value if present."]
             #vis fn #set_name(&mut self, value: #field_type) -> Option<#field_type> {
-                self.set_lazy(#matches_closure, #unwrap_owned, #constructor)
+                self.lazy.insert(#tag, value)
             }
 
             #vis fn #take_name(&mut self) -> Option<#field_type> {
-                self.take_lazy(#matches_closure, #unwrap_owned)
+                self.lazy.remove(#tag)
             }
 
             #[doc = "Get a mutable reference to the field value (if present)."]
             #[doc = ""]
-            #[doc = "Unlike `get_or_create_lazy` for collections, this does NOT allocate"]
+            #[doc = "Unlike the `_mut` accessor of a collection, this does NOT create the field"]
             #[doc = "if the field is absent - it returns None instead."]
             #vis fn #get_mut_name(&mut self) -> Option<&mut #field_type> {
-                self.find_lazy_mut(#extractor)
+                self.lazy.get_mut(#tag)
             }
         }
     }
@@ -1705,30 +1983,20 @@ fn generate_collection_field_accessors(
             }
         }
     } else {
-        // Lazy: use find_lazy / get_or_create_lazy
-        let extractor = field.lazy_extractor_closure();
-        let matches_closure = field.lazy_matches_closure();
-        let unwrap_closure = field.lazy_unwrap_closure();
-        let constructor = field.lazy_constructor(quote! { Default::default() });
+        // Lazy: addressed by its `LazyStore` tag
+        let tag = field.lazy_tag();
 
         quote! {
             #vis fn #ref_name(&self) -> Option<&#field_type> {
-                self.find_lazy(#extractor)
+                self.lazy.get(#tag)
             }
 
             #vis fn #mut_name(&mut self) -> &mut #field_type {
-                self.get_or_create_lazy(
-                    #matches_closure,
-                    #unwrap_closure,
-                    || #constructor,
-                )
+                self.lazy.get_or_insert_with(#tag, Default::default)
             }
 
             #vis fn #take_name(&mut self) -> Option<#field_type> {
-                self.take_lazy(
-                    #matches_closure,
-                    #unwrap_closure,
-                )
+                self.lazy.remove(#tag)
             }
         }
     }
@@ -2069,12 +2337,8 @@ fn generate_direct_accessors(field: &FieldInfo) -> TokenStream {
             #set_expr(value)
         }
     } else if field.lazy {
-        // For lazy fields, combine equality check and set into one operation to avoid
-        // double-scanning the lazy vec (get_expr scans via find_lazy, then set_expr
-        // scans again via set_lazy).
-        let extractor = field.lazy_extractor_closure();
-        let unwraper = field.lazy_unwrap_closure();
-        let constructor = field.lazy_constructor(quote! { value });
+        // For lazy fields, compare against the stored value before replacing it.
+        let tag = field.lazy_tag();
         // Replace branch. For filter_transient fields we must capture the
         // old/new transience into a bool BEFORE the `&mut self` track call so the
         // immutable borrow of `old_ref` has ended; non-filter_transient fields
@@ -2091,16 +2355,16 @@ fn generate_direct_accessors(field: &FieldInfo) -> TokenStream {
         // Fresh insert: only the new value matters.
         let track_insert = gen_track(quote! { !value.is_transient() });
         quote! {
-            if let Some((idx, old_ref)) = self.typed().find_lazy_ref(#extractor) {
+            if let Some(old_ref) = self.typed().lazy.get(#tag) {
                 if old_ref == &value {
                     return None;
                 }
                 #replace_track
-                let old = std::mem::replace(&mut self.typed_mut().lazy[idx], #constructor);
-                Some((#unwraper)(old))
+                let old = std::mem::replace(&mut self.typed_mut().lazy[#tag], value);
+                Some(old)
             } else {
                 #track_insert
-                self.typed_mut().lazy.push_exact(#constructor);
+                self.typed_mut().lazy.insert(#tag, value);
                 None
             }
         }
@@ -2124,11 +2388,8 @@ fn generate_direct_accessors(field: &FieldInfo) -> TokenStream {
             #take_expr
         }
     } else if field.lazy {
-        // For lazy fields, combine existence check and take into one operation to avoid
-        // double-scanning the lazy vec (get_expr scans via find_lazy, then take_expr
-        // scans again via take_lazy).
-        let extractor = field.lazy_extractor_closure();
-        let unwraper = field.lazy_unwrap_closure();
+        // For lazy fields, check the stored value's existence (and transience) before taking it.
+        let tag = field.lazy_tag();
         // Track before taking. For filter_transient fields, capture the removed
         // value's transience into a bool before the `&mut self` track call so the
         // `old_ref` borrow has ended.
@@ -2142,9 +2403,9 @@ fn generate_direct_accessors(field: &FieldInfo) -> TokenStream {
             field.track_modification_call()
         };
         quote! {
-            let (idx, old_ref) = self.typed().find_lazy_ref(#extractor)?;
+            let old_ref = self.typed().lazy.get(#tag)?;
             #take_track
-            Some(self.typed_mut().lazy_take_at(idx, #unwraper))
+            self.typed_mut().lazy.remove(#tag)
         }
     } else {
         // Track before taking, gated on the existing value's transience.
@@ -2232,10 +2493,10 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
     // creating it.
     let edge_set_fns = if is_edge_set(field_type) {
         let inflate_body = if is_option {
-            let extractor = field.lazy_extractor_closure();
+            let tag = field.lazy_tag();
             quote! {
-                if let Some((idx, _)) = self.typed().find_lazy_ref(#extractor) {
-                    self.typed_mut().lazy_at_mut(idx, #extractor).inflate();
+                if self.typed().lazy.contains(#tag) {
+                    self.typed_mut().lazy[#tag].inflate();
                 }
             }
         } else {
@@ -2289,11 +2550,9 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
             #mut_expr.push(item);
         };
         set_body = if is_option {
-            let unwraper = field.lazy_unwrap_closure();
-            let matches = field.lazy_matches_closure();
-            let ctor = field.lazy_constructor(quote! {set});
+            let tag = field.lazy_tag();
             quote! {
-                self.typed_mut().set_lazy(#matches, #unwraper, #ctor)
+                self.typed_mut().lazy.insert(#tag, set)
             }
         } else {
             quote! {
@@ -2317,13 +2576,13 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
         // For lazy fields we still must locate the set without allocating it, but we use the
         // index found to remove directly and rely on `remove`'s return for the undo decision.
         remove_body = if is_option {
-            let extractor = field.lazy_extractor_closure();
+            let tag = field.lazy_tag();
             quote! {
-                let Some((idx, _)) = self.typed().find_lazy_ref(#extractor) else {
+                let Some(_) = self.typed().lazy.get(#tag) else {
                     return false;
                 };
                 let _track_outcome = #track_item_outcome;
-                let removed = self.typed_mut().lazy_at_mut(idx, #extractor).remove(item);
+                let removed = self.typed_mut().lazy[#tag].remove(item);
                 if !removed { #undo }
                 removed
             }
@@ -2352,23 +2611,19 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
         };
 
         if is_option {
-            // For lazy fields, combine guard and set into one operation to avoid
-            // double-scanning the lazy vec (set_guard would scan via find_lazy,
-            // then set_lazy would scan again via position).
-            let extractor = field.lazy_extractor_closure();
-            let unwraper = field.lazy_unwrap_closure();
-            let ctor = field.lazy_constructor(quote! {set});
+            // For lazy fields, compare against the stored set before replacing it.
+            let tag = field.lazy_tag();
             set_body = quote! {
-                if let Some((idx, old_ref)) = self.typed().find_lazy_ref(#extractor) {
+                if let Some(old_ref) = self.typed().lazy.get(#tag) {
                     if old_ref == &set {
                         return None;
                     }
                     #track_modification
-                    let old = std::mem::replace(&mut self.typed_mut().lazy[idx], #ctor);
-                    Some((#unwraper)(old))
+                    let old = std::mem::replace(&mut self.typed_mut().lazy[#tag], set);
+                    Some(old)
                 } else {
                     #track_modification
-                    self.typed_mut().lazy.push_exact(#ctor);
+                    self.typed_mut().lazy.insert(#tag, set);
                     None
                 }
             };
@@ -2385,7 +2640,7 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
         }
 
         // Extend: use peekable iterator to avoid Vec allocation.
-        // For lazy fields, look up the set once via find_lazy_ref to avoid repeated scans.
+        // For lazy fields, look up the set once to skip the items already in it.
         //
         // `filter_transient` fields track once for the batch, and must do so
         // BEFORE mutating (under snapshot mode `track_modification` clones the
@@ -2419,11 +2674,10 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
                 }
             }
         } else if is_option {
-            let extractor = field.lazy_extractor_closure();
-            let ctor = field.lazy_constructor(quote! { set });
+            let tag = field.lazy_tag();
             quote! {
                 let mut iter = items.into_iter().peekable();
-                if let Some((idx, existing)) = self.typed().find_lazy_ref(#extractor) {
+                if let Some(existing) = self.typed().lazy.get(#tag) {
                     // Skip items already in the set
                     loop {
                         match iter.peek() {
@@ -2434,7 +2688,7 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
                     }
                     // Found a new item - track and extend using the known index
                     #track_modification
-                    self.typed_mut().lazy_at_mut(idx, #extractor).extend(iter);
+                    self.typed_mut().lazy[#tag].extend(iter);
                 } else {
                     // Set doesn't exist yet - if iterator is empty, nothing to do
                     if iter.peek().is_none() {
@@ -2442,7 +2696,7 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
                     }
                     #track_modification
                     let set: #field_type = iter.collect();
-                    self.typed_mut().lazy.push_exact(#ctor);
+                    self.typed_mut().lazy.insert(#tag, set);
                 }
             }
         } else {
@@ -2624,17 +2878,14 @@ fn generate_countermap_ops(field: &FieldInfo) -> TokenStream {
     // `drop_if_empty` can remove the `LazyField` variant by that index once a mutation left the
     // map empty (`is_empty` is O(1)).
     let (bind_map, drop_if_empty) = if is_option {
-        let matches = field.lazy_matches_closure();
-        let extractor = field.lazy_extractor_closure();
-        let constructor = field.lazy_constructor(quote! { Default::default() });
+        let tag = field.lazy_tag();
         (
             quote! {
-                let idx = self.typed_mut().get_or_create_lazy_index(#matches, || #constructor);
-                let map = self.typed_mut().lazy_at_mut(idx, #extractor);
+                let map = self.typed_mut().lazy.get_or_insert_with(#tag, Default::default);
             },
             quote! {
                 if map.is_empty() {
-                    self.typed_mut().remove_lazy_at(idx);
+                    self.typed_mut().lazy.remove(#tag);
                 }
             },
         )
@@ -2653,16 +2904,16 @@ fn generate_countermap_ops(field: &FieldInfo) -> TokenStream {
     } else if is_option {
         // Lazy: still locate the map without allocating it (a bare `field_mut()` would create an
         // empty map on a remove), but drop the separate membership probe.
-        let extractor = field.lazy_extractor_closure();
+        let tag = field.lazy_tag();
         quote! {
-            let (idx, _) = self.typed().find_lazy_ref(#extractor)?;
+            self.typed().lazy.get(#tag)?;
             let _track_outcome = #remove_outcome;
-            let map = self.typed_mut().lazy_at_mut(idx, #extractor);
+            let map = &mut self.typed_mut().lazy[#tag];
             let removed = map.remove(key);
             if removed.is_none() {
                 #remove_undo
             } else if map.is_empty() {
-                self.typed_mut().remove_lazy_at(idx);
+                self.typed_mut().lazy.remove(#tag);
             }
             removed
         }
@@ -2700,15 +2951,14 @@ fn generate_countermap_ops(field: &FieldInfo) -> TokenStream {
     // (tracking is a no-op for transient fields).
     let take_name = field.prefixed_ident("take");
     let take_body = if is_option {
-        let extractor = field.lazy_extractor_closure();
-        let unwraper = field.lazy_unwrap_closure();
+        let tag = field.lazy_tag();
         quote! {
-            let (idx, val) = self.typed().find_lazy_ref(#extractor)?;
+            let val = self.typed().lazy.get(#tag)?;
             if val.is_empty() {
                 return None;
             }
             #track_modification
-            Some(self.typed_mut().lazy_take_at(idx, #unwraper))
+            self.typed_mut().lazy.remove(#tag)
         }
     } else {
         let typed_take_name = field.take_ident();
@@ -2847,35 +3097,34 @@ fn generate_countermap_ops(field: &FieldInfo) -> TokenStream {
             #mut_expr.update_with(key, f)
         }
     } else if is_option {
-        let extractor = field.lazy_extractor_closure();
-        let constructor = field.lazy_constructor(quote! {new_map});
+        let tag = field.lazy_tag();
         quote! {
-            let (position, old_value) = if let Some((index, map)) = self.typed().find_lazy_ref(#extractor) {
-                // This copy is very cheap
-                (Some(index), map.get(&key).copied())
-            } else {
-                (None, None)
+            // This copy is very cheap
+            let (present, old_value) = match self.typed().lazy.get(#tag) {
+                Some(map) => (true, map.get(&key).copied()),
+                None => (false, None),
             };
             let new_value = f(old_value);
             if old_value != new_value {
                 #track_modification_key
                 match new_value {
                     Some(value) => {
-                        if let Some(position) = position {
-                            self.typed_mut().lazy_at_mut(position, #extractor).insert(key, value);
+                        if present {
+                            self.typed_mut().lazy[#tag].insert(key, value);
                         } else {
                             let mut new_map = CounterMap::default();
                             new_map.insert(key, value);
-                            self.typed_mut().lazy.push_exact(#constructor);
+                            self.typed_mut().lazy.insert(#tag, new_map);
                         }
                     }
                     None => {
-                        // the position must be available, otherwise `f` would have mapped None to None and thus the != check above would have failed.
-                        let position = position.unwrap();
-                        let map = self.typed_mut().lazy_at_mut(position, #extractor);
+                        // The map must be present, otherwise `f` would have mapped None to None and the
+                        // != check above would have failed.
+                        debug_assert!(present);
+                        let map = &mut self.typed_mut().lazy[#tag];
                         map.remove(&key);
                         if map.is_empty() {
-                            self.typed_mut().remove_lazy_at(position);
+                            self.typed_mut().lazy.remove(#tag);
                         }
                     }
                 }
@@ -3069,11 +3318,11 @@ fn generate_automap_ops(field: &FieldInfo) -> TokenStream {
         }
     } else if is_option {
         // Lazy: still locate the map without allocating it, but drop the separate membership probe.
-        let extractor = field.lazy_extractor_closure();
+        let tag = field.lazy_tag();
         quote! {
-            let (idx, _) = self.typed().find_lazy_ref(#extractor)?;
+            self.typed().lazy.get(#tag)?;
             let _track_outcome = #remove_outcome;
-            let removed = self.typed_mut().lazy_at_mut(idx, #extractor).remove(key);
+            let removed = self.typed_mut().lazy[#tag].remove(key);
             if removed.is_none() { #remove_undo }
             removed
         }
@@ -3091,17 +3340,15 @@ fn generate_automap_ops(field: &FieldInfo) -> TokenStream {
             #take_expression
         }
     } else if is_option {
-        // For lazy fields, use find_lazy_ref to check existence and emptiness in one scan,
-        // then lazy_take_at to take by known index without re-scanning.
-        let extractor = field.lazy_extractor_closure();
-        let unwraper = field.lazy_unwrap_closure();
+        // For lazy fields, check existence and emptiness before taking.
+        let tag = field.lazy_tag();
         quote! {
-            let (idx, val) = self.typed().find_lazy_ref(#extractor)?;
+            let val = self.typed().lazy.get(#tag)?;
             if val.is_empty() {
                 return None;
             }
             #track_modification
-            Some(self.typed_mut().lazy_take_at(idx, #unwraper))
+            self.typed_mut().lazy.remove(#tag)
         }
     } else {
         quote! {
@@ -3186,7 +3433,7 @@ fn generate_automap_ops(field: &FieldInfo) -> TokenStream {
 /// 1. Queries `self.typed().flags.immutable()` once
 /// 2. Shrinks any inline collection fields with `shrink_on_completion` and drops any with
 ///    `drop_on_completion`
-/// 3. Uses swap_retain pattern to process all lazy fields in one pass
+/// 3. Processes all lazy fields in one `retain_fields` pass
 /// 4. For fields with `shrink_on_completion`: shrink or remove if empty
 /// 5. For fields with `drop_on_completion`: remove
 /// 6. For fields with `drop_on_completion_if_immutable` when task is immutable: remove
@@ -3235,7 +3482,7 @@ fn generate_cleanup_after_execution(grouped_fields: &GroupedFields) -> TokenStre
 
         if field.drop_on_completion {
             match_arms.push(quote! {
-                LazyField::#variant_name(_) => false,
+                LazyFieldMut::#variant_name(_) => false,
             });
             continue;
         }
@@ -3281,7 +3528,7 @@ fn generate_cleanup_after_execution(grouped_fields: &GroupedFields) -> TokenStre
         };
 
         match_arms.push(quote! {
-            LazyField::#variant_name(c) => #arm_body,
+            LazyFieldMut::#variant_name(c) => #arm_body,
         });
     }
 
@@ -3295,32 +3542,19 @@ fn generate_cleanup_after_execution(grouped_fields: &GroupedFields) -> TokenStre
         #[doc = "- Drop fields marked with `drop_on_completion_if_immutable` for immutable tasks"]
         #[doc = ""]
         #[doc = "This is more efficient than calling individual shrink_* methods, which would"]
-        #[doc = "each scan the lazy vec separately (O(n²) vs O(n))."]
-        #[doc = ""]
-        #[doc = "Uses swap_remove pattern for O(1) removal (order not preserved)."]
+        #[doc = "each visit the lazy fields separately."]
         fn cleanup_after_execution(&mut self) {
             let typed = self.typed_mut();
             let is_immutable = typed.flags.immutable();
 
-            // Clean up inline collection fields (always present, not in lazy vec)
+            // Clean up inline collection fields (always present, not in the `LazyStore`)
             #(#inline_cleanups)*
 
-            // swap_retain pattern: iterate with manual index, swap_remove to delete
-            let mut i = 0;
-            while i < typed.lazy.len() {
-                let keep = match &mut typed.lazy[i] {
-                    #(#match_arms)*
-                    // Fields without cleanup attributes - keep as-is
-                    _ => true,
-                };
-                if keep {
-                    i += 1;
-                } else {
-                    typed.lazy.swap_remove(i);
-                }
-            }
-
-            typed.lazy.shrink_to_fit();
+            typed.lazy.retain_fields(|field| match field {
+                #(#match_arms)*
+                // Fields without cleanup attributes - keep as-is
+                _ => true,
+            });
         }
     }
 }
@@ -3354,14 +3588,14 @@ fn generate_shrink_edge_sets_method(grouped_fields: &GroupedFields) -> TokenStre
         .filter(|f| is_edge_set(&f.field_type))
         .map(|f| {
             let variant_name = &f.variant_name;
-            quote! { LazyField::#variant_name(set) => set.shrink_to_fit(), }
+            quote! { LazyFieldMut::#variant_name(set) => set.shrink_to_fit(), }
         })
         .collect();
     let lazy = if lazy_arms.is_empty() {
         quote! {}
     } else {
         quote! {
-            for field in self.lazy.iter_mut() {
+            for field in self.lazy.iter_fields_mut() {
                 match field {
                     #(#lazy_arms)*
                     _ => {}
@@ -3449,7 +3683,7 @@ fn generate_drop_method(grouped_fields: &GroupedFields) -> TokenStream {
             #[inline]
             fn is_empty_data(&self) -> bool {
                 self.flags.persisted_data_bits() == 0
-                    && self.lazy.iter().all(|f| !f.is_data() || f.is_empty())
+                    && self.lazy.iter_fields().all(|f| !f.is_data() || f.is_empty())
                     #(&& #inline_data_checks)*
             }
 
@@ -3458,7 +3692,7 @@ fn generate_drop_method(grouped_fields: &GroupedFields) -> TokenStream {
             #[inline]
             fn is_empty_meta(&self) -> bool {
                 self.flags.persisted_meta_bits() == 0
-                    && self.lazy.iter().all(|f| !f.is_meta() || f.is_empty())
+                    && self.lazy.iter_fields().all(|f| !f.is_meta() || f.is_empty())
                     #(&& #inline_meta_checks)*
             }
 
@@ -3470,7 +3704,7 @@ fn generate_drop_method(grouped_fields: &GroupedFields) -> TokenStream {
             fn is_empty_transient(&self) -> bool {
                 // Transient flag bits are everything outside `PERSISTED_MASK`.
                 (self.flags.bits() & !TaskFlags::PERSISTED_MASK) == 0
-                    && self.lazy.iter().all(|f| f.is_persistent() || f.is_empty())
+                    && self.lazy.iter_fields().all(|f| f.is_persistent() || f.is_empty())
                     #(&& #inline_transient_checks)*
             }
 
@@ -3527,13 +3761,9 @@ fn generate_drop_method(grouped_fields: &GroupedFields) -> TokenStream {
                 // Walk lazy variants: non-persistent are preserved; persistent ones
                 // are either fully removed (non-filter_transient) or scanned for
                 // transient residue (filter_transient), dropping the variant only if
-                // it becomes empty. `swap_remove` doesn't advance the index on a
-                // removal (the swapped-in element still needs to be checked) and
-                // doesn't preserve order, which lazy fields don't rely on.
-                let mut __i = 0;
-                while __i < self.lazy.len() {
-                    let f = &mut self.lazy[__i];
-                    let keep = if !f.is_persistent() {
+                // it becomes empty.
+                self.lazy.retain_fields(|f| {
+                    if !f.is_persistent() {
                         // Transient variants normally stay put, but drop
                         // empty ones. They accumulate as zombies when cells
                         // get consumed without the task re-running (so
@@ -3548,14 +3778,8 @@ fn generate_drop_method(grouped_fields: &GroupedFields) -> TokenStream {
                             #(#drop_lazy_arms)*
                             _ => false,
                         }
-                    };
-                    if keep {
-                        __i += 1;
-                    } else {
-                        self.lazy.swap_remove(__i);
                     }
-                }
-                self.lazy.shrink_to_fit();
+                });
                 if __has_residue {
                     // Some `filter_transient` field kept transient entries;
                     // the entry must stay regardless of what other state is
@@ -3630,7 +3854,7 @@ fn gen_drop_lazy_match_arm(field: &FieldInfo) -> TokenStream {
     assert!(field.filter_transient || field.custom_drop_partial);
 
     quote! {
-        LazyField::#variant_name(v) => {
+        LazyFieldMut::#variant_name(v) => {
             let has_residue = v.drop_partial() == DropPartialOutcome::HasResidue;
             __has_residue |= has_residue;
             has_residue
@@ -4150,7 +4374,7 @@ fn generate_encode_lazy_fields(fields: &[&FieldInfo]) -> TokenStream {
 
     quote! {
         // Encode each persistent lazy field in this category
-        for field in &self.lazy {
+        for field in self.lazy.iter_fields() {
             match field {
                 #(#encode_arms)*
                 _ => {} // Skip fields not in this category
@@ -4197,7 +4421,7 @@ fn generate_decode_lazy_fields(fields: &[&FieldInfo]) -> TokenStream {
                     ));
                 }
             };
-            self.lazy.push_exact(field);
+            self.lazy.push(field);
         }
     }
 }
@@ -4232,15 +4456,11 @@ fn generate_snapshot_restore_methods(grouped_fields: &GroupedFields) -> TokenStr
     //
     // filter_transient variants get their own arm with a variant-specific merge
     // body (retain/extend on the inner collection). Non-filter_transient
-    // variants all share the same "push it" behavior — we collapse them into a
-    // single or-pattern arm below. The `enumerate()` index matches
-    // `LazyField::discriminant_index()` (both walk `all_lazy()` in declaration
-    // order), so we emit it as a literal and skip the method call.
+    // variants all share the same "push it" behavior in the catch-all arm.
     let merge_lazy_arms: Vec<_> = grouped_fields
         .all_lazy()
-        .enumerate()
-        .filter(|(_, f)| !f.is_transient() && (f.filter_transient || f.custom_drop_partial))
-        .map(|(idx, f)| gen_restore_lazy_merge_arm(f, idx as u8))
+        .filter(|f| !f.is_transient() && (f.filter_transient || f.custom_drop_partial))
+        .map(gen_restore_lazy_merge_arm)
         .collect();
 
     // Generate flags handling for restore - per category
@@ -4302,18 +4522,13 @@ fn generate_snapshot_restore_methods(grouped_fields: &GroupedFields) -> TokenStr
 
                 #restore_meta_flags
 
-                // `source.lazy` contains only persistent meta variants. If
-                // `self.lazy` has no persistent meta residue we can bulk-extend
-                // regardless of transient or data residue — those can't collide
-                // with the incoming meta variants. Otherwise build the index
-                // and merge each source variant in O(1).
-                let (any_meta, _any_data, index) = Self::build_lazy_index(&self.lazy);
-                if !any_meta {
-                    self.lazy.extend_exact(source.lazy);
-                } else {
-                    for field in source.lazy {
+                // `source.lazy` contains only persistent meta variants. Unless `self.lazy` holds
+                // residue of one of them, they're moved over in one allocation; otherwise each
+                // variant is merged into its residue or added.
+                if let Err(mut source_lazy) = self.lazy.try_absorb(source.lazy) {
+                    for field in source_lazy.take_fields() {
                         debug_assert!(field.is_persistent() && field.is_meta());
-                        self.restore_lazy_field(field, &index);
+                        self.restore_lazy_field(field);
                     }
                 }
             }
@@ -4328,67 +4543,24 @@ fn generate_snapshot_restore_methods(grouped_fields: &GroupedFields) -> TokenStr
 
                 #restore_data_flags
 
-                // Mirror image of `restore_meta_from`: `source.lazy` contains
-                // only persistent data variants, so meta or transient residue
-                // in `self.lazy` is never a collision risk.
-                let (_any_meta, any_data, index) = Self::build_lazy_index(&self.lazy);
-                if !any_data {
-                    self.lazy.extend_exact(source.lazy);
-                } else {
-                    for field in source.lazy {
+                // Mirror image of `restore_meta_from`.
+                if let Err(mut source_lazy) = self.lazy.try_absorb(source.lazy) {
+                    for field in source_lazy.take_fields() {
                         debug_assert!(field.is_persistent() && field.is_data());
-                        self.restore_lazy_field(field, &index);
+                        self.restore_lazy_field(field);
                     }
                 }
             }
 
 
-            /// Build a discriminant → position lookup table over `lazy`, plus
-            /// per-category "any persistent residue?" bits.
-            ///
-            /// The bits let each restore entry point skip per-field dispatch
-            /// when its category has no residue to collide with — e.g.
-            /// `restore_meta_from` only cares about meta residue, since the
-            /// incoming source is all meta. A cold restore after a
-            /// `restore_meta_from` + `drop_partial(data)` can still have data
-            /// residue present but not collide with the incoming meta source,
-            /// so the data bit staying false lets meta restore stay on the
-            /// bulk-extend fast path.
-            ///
-            /// `u8::MAX` marks "variant not present" in the index. Relies on
-            /// `lazy.len() < 255`, which is trivially true (at most
-            /// `LazyField::NUM_VARIANTS` entries, well under 255).
-            fn build_lazy_index(
-                lazy: &[LazyField],
-            ) -> (bool, bool, [u8; LazyField::NUM_VARIANTS]) {
-                debug_assert!(lazy.len() < u8::MAX as usize);
-                let mut index = [u8::MAX; LazyField::NUM_VARIANTS];
-                let mut any_meta = false;
-                let mut any_data = false;
-                for (i, f) in lazy.iter().enumerate() {
-                    let (d, is_meta, is_data) = f.index_and_category();
-                    index[d as usize] = i as u8;
-                    any_meta |= is_meta;
-                    any_data |= is_data;
-                }
-                (any_meta, any_data, index)
-            }
-
             /// Merge a single persistent `LazyField` from a decoded snapshot into
-            /// `self.lazy`. Uses the precomputed `index` for O(1) residue lookup
-            /// on `filter_transient` variants; non-filter_transient variants are
-            /// pushed unconditionally. `source.lazy` never contains duplicate
-            /// variants (encode emits each exactly once), so `index` is
-            /// read-only here.
-            fn restore_lazy_field(
-                &mut self,
-                incoming: LazyField,
-                index: &[u8; LazyField::NUM_VARIANTS],
-            ) {
+            /// `self.lazy`: `filter_transient` and `custom_drop_partial` variants
+            /// merge into their residue, the others are added.
+            fn restore_lazy_field(&mut self, incoming: LazyField) {
                 match incoming {
                     #(#merge_lazy_arms)*
                     _ => {
-                        self.lazy.push_exact(incoming);
+                        self.lazy.push(incoming);
                     }
                 }
             }
@@ -4405,20 +4577,16 @@ fn generate_snapshot_restore_methods(grouped_fields: &GroupedFields) -> TokenStr
 /// On miss: push the variant. `source.lazy` never contains duplicate variants,
 /// so the pushed variant is never looked up again within this call — no need
 /// to update `index`.
-fn gen_restore_lazy_merge_arm(field: &FieldInfo, discriminant: u8) -> TokenStream {
+fn gen_restore_lazy_merge_arm(field: &FieldInfo) -> TokenStream {
     debug_assert!(field.filter_transient || field.custom_drop_partial);
     let variant_name = &field.variant_name;
+    let tag_name = field.lazy_tag_name();
     quote! {
         LazyField::#variant_name(incoming) => {
-            let slot = index[#discriminant as usize];
-            if slot != u8::MAX {
-                let residue = match &mut self.lazy[slot as usize] {
-                    LazyField::#variant_name(v) => v,
-                    _ => unreachable!(),
-                };
+            if let Some(residue) = self.lazy.get_mut(LazyField::#tag_name) {
                 residue.merge_restore(incoming);
             } else {
-                self.lazy.push_exact(LazyField::#variant_name(incoming));
+                self.lazy.insert(LazyField::#tag_name, incoming);
             }
         }
     }
