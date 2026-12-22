@@ -77,6 +77,8 @@ export interface AcquireWithRetriesOrExitOptions extends TryAcquireOptions {
   relativeDistDir?: string
 }
 
+let warnedLockingUnsupported = false
+
 /**
  * A cross-platform on-disk best-effort advisory exclusive lockfile
  * implementation.
@@ -102,8 +104,6 @@ export interface AcquireWithRetriesOrExitOptions extends TryAcquireOptions {
  * - If we fail to ever release the lockfile, the operating system will clean up
  *   the lock and file descriptor upon process exit.
  */
-let warnedLockingUnsupported = false
-
 export class Lockfile {
   /**
    * The underlying `Lockfile` object returned by the native bindings.
