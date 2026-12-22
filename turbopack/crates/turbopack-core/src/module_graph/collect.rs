@@ -20,6 +20,8 @@ use crate::{
 /// are conditional based on the current page being chunked.
 ///
 /// (Collecting Module) -> Vec<(ChunkGroup::Entry Modules, Vec<(Reference, Collected Module)>)>
+///
+/// `ChunkGroup::NestedEntry` groups are included like `ChunkGroup::Entry` ones.
 pub struct CollectedModules(
     OrderedAutoMap<
         ResolvedVc<Box<dyn Module>>,
@@ -46,6 +48,9 @@ pub async fn collect_graph(graph: Vc<ModuleGraph>) -> Result<Vc<CollectedModules
         .all_chunk_group_entries()
         .flat_map(|g| match g {
             ChunkGroupEntry::Entry {
+                modules: entries, ..
+            }
+            | ChunkGroupEntry::NestedEntry {
                 modules: entries, ..
             } => Some(entries),
             _ => None,

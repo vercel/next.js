@@ -56,7 +56,7 @@ use turbopack_core::{
     json::RcJsonRawValue,
     module::Module,
     module_graph::{
-        EntryAvailability, GraphEntries, ModuleGraph, SingleModuleGraph, VisitedModules,
+        GraphEntries, ModuleGraph, SingleModuleGraph, VisitedModules,
         binding_usage_info::compute_binding_usage_info,
         chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
     },
@@ -673,6 +673,39 @@ async fn client_entry_modules(
         .collect())
 }
 
+/// The chunk group the client modules of a page are registered as.
+///
+/// `/_app` is always loaded before a page, and `client_chunk_group` chunks every page with the
+/// chunk group of `/_app` available, so a page is nested in the entry of `/_app`. That entry has to
+/// be registered in the same module graph.
+async fn client_chunk_group_entry(
+    endpoint: Vc<PageEndpoint>,
+    heuristics: EntryHeuristics,
+) -> Result<ChunkGroupEntry> {
+    let this = endpoint.await?;
+    let modules = client_entry_modules(endpoint.client_evaluatable_assets()).await?;
+    Ok(if this.pathname == "/_app" {
+        ChunkGroupEntry::Entry {
+            modules,
+            heuristics,
+        }
+    } else {
+        ChunkGroupEntry::NestedEntry {
+            parent: Box::new(ChunkGroupEntry::Entry {
+                modules: client_entry_modules(
+                    this.pages_project
+                        .app_page_endpoint()
+                        .client_evaluatable_assets(),
+                )
+                .await?,
+                heuristics: EntryHeuristics::default(),
+            }),
+            modules,
+            heuristics,
+        }
+    })
+}
+
 /// The chunks to preload for the `next/dynamic` imports of a page's client graph, including the
 /// ones of `/_app` (which is rendered as part of every page).
 async fn page_next_dynamic_chunks(
@@ -853,15 +886,13 @@ impl PageEndpoint {
 
         if this.pathname != "/_app" {
             let graph = SingleModuleGraph::new_with_entries_visited_intern(
-                GraphEntries::from_chunk_groups(vec![ChunkGroupEntry::Entry {
-                    modules: client_entry_modules(
-                        this.pages_project
-                            .app_page_endpoint()
-                            .client_evaluatable_assets(),
+                GraphEntries::from_chunk_groups(vec![
+                    client_chunk_group_entry(
+                        this.pages_project.app_page_endpoint(),
+                        EntryHeuristics::default(),
                     )
                     .await?,
-                    heuristics: EntryHeuristics::default(),
-                }]),
+                ]),
                 visited_modules,
                 graph_options,
             );
@@ -870,10 +901,9 @@ impl PageEndpoint {
         }
 
         let graph = SingleModuleGraph::new_with_entries_visited_intern(
-            GraphEntries::from_chunk_groups(vec![ChunkGroupEntry::Entry {
-                modules: client_entry_modules(self.client_evaluatable_assets()).await?,
-                heuristics: EntryHeuristics::default(),
-            }]),
+            GraphEntries::from_chunk_groups(vec![
+                client_chunk_group_entry(self, EntryHeuristics::default()).await?,
+            ]),
             visited_modules,
             graph_options,
         );
@@ -961,27 +991,39 @@ impl PageEndpoint {
             // already available so the page's chunks don't include modules that the browser
             // already downloaded with `/_app`. `client_module_graph` chains `/_app`'s entry group
             // into this page's graph, so the group resolves within the very graph this page is
-            // chunked with.
-            let availability_info = if this.pathname == "/_app" {
-                AvailabilityInfo::root()
+            // chunked with. The page's own entry group is nested in it, see
+            // `client_chunk_group_entry`.
+            let (chunk_group, availability_info) = if this.pathname == "/_app" {
+                (
+                    ChunkGroupKey::Entry(evaluatable_assets),
+                    AvailabilityInfo::root(),
+                )
             } else {
-                AvailabilityInfo::root()
-                    .with_chunk_group(
-                        module_graph.to_resolved().await?,
-                        ChunkGroupKey::Entry(
-                            client_entry_modules(
-                                this.pages_project
-                                    .app_page_endpoint()
-                                    .client_evaluatable_assets(),
-                            )
-                            .await?,
-                        ),
+                let app_chunk_group = ChunkGroupKey::Entry(
+                    client_entry_modules(
+                        this.pages_project
+                            .app_page_endpoint()
+                            .client_evaluatable_assets(),
                     )
-                    .await?
+                    .await?,
+                );
+                let app_chunk_group_index = module_graph
+                    .chunk_group_info()
+                    .get_index_of(app_chunk_group.clone())
+                    .await?;
+                (
+                    ChunkGroupKey::NestedEntry {
+                        parent: app_chunk_group_index.into(),
+                        entries: evaluatable_assets,
+                    },
+                    AvailabilityInfo::root()
+                        .with_chunk_group(module_graph.to_resolved().await?, app_chunk_group)
+                        .await?,
+                )
             };
             let client_chunk_group = client_chunking_context.evaluated_chunk_group(
                 AssetIdent::from_path(this.page.await?.base_path.clone()).into_vc(),
-                ChunkGroupKey::Entry(evaluatable_assets),
+                chunk_group,
                 module_graph,
                 OutputAssets::empty(),
                 availability_info,
@@ -2079,7 +2121,7 @@ impl Endpoint for PageEndpoint {
         ];
 
         let client_entry = if this.ty == PageEndpointType::Html {
-            Some(client_entry_modules(self.client_evaluatable_assets()).await?)
+            Some(client_chunk_group_entry(self, heuristics.clone()).await?)
         } else {
             None
         };
@@ -2090,30 +2132,12 @@ impl Endpoint for PageEndpoint {
             .map(layout_chunk_group_entry)
             .chain(std::iter::once(ChunkGroupEntry::Entry {
                 modules: vec![ssr_chunk_module.ssr_module],
-                heuristics: heuristics.clone(),
-            }))
-            .chain(client_entry.clone().map(|modules| ChunkGroupEntry::Entry {
-                modules,
                 heuristics,
             }))
+            .chain(client_entry)
             .collect::<Vec<_>>();
 
-        let mut entries = GraphEntries::from_chunk_groups(modules);
-        // `client_chunk_group` always chunks a page with the chunk group of `/_app` available.
-        if let Some(entry) = client_entry
-            && this.pathname != "/_app"
-        {
-            entries = entries.with_entry_availability(EntryAvailability {
-                entry,
-                available: client_entry_modules(
-                    this.pages_project
-                        .app_page_endpoint()
-                        .client_evaluatable_assets(),
-                )
-                .await?,
-            });
-        }
-        Ok(entries.cell())
+        Ok(GraphEntries::from_chunk_groups(modules).cell())
     }
 
     #[turbo_tasks::function]

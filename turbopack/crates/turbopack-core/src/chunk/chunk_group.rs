@@ -337,8 +337,8 @@ pub struct ChunkGroupContentOptions {
 /// The groups are chunked together, in a single task: the traversal starts from the entries of each
 /// group in list order and shares its state, so a module reached from an earlier group is not
 /// collected again for a later one. The resulting availability includes all of them. The modules
-/// of all [`ChunkGroup::Entry`] groups together form the entry group. Groups listed more than once
-/// are chunked once; an empty list is an error.
+/// of all [`ChunkGroup::Entry`] and [`ChunkGroup::NestedEntry`] groups together form the entry
+/// group. Groups listed more than once are chunked once; an empty list is an error.
 pub async fn chunk_group_content(
     module_graph: ResolvedVc<ModuleGraph>,
     chunk_groups: SmallVec<[ChunkGroup; 1]>,
@@ -387,13 +387,13 @@ fn dedup_chunk_groups(
         .collect())
 }
 
-/// The modules of all [`ChunkGroup::Entry`] groups in `chunk_groups`, in list order, or `None` if
-/// there are none.
+/// The modules of all [`ChunkGroup::Entry`] and [`ChunkGroup::NestedEntry`] groups in
+/// `chunk_groups`, in list order, or `None` if there are none.
 fn entry_group_modules(chunk_groups: &[ChunkGroup]) -> Option<Vec<ResolvedVc<Box<dyn Module>>>> {
     let mut modules = FxIndexSet::default();
     let mut has_entry_group = false;
     for chunk_group in chunk_groups {
-        if let ChunkGroup::Entry(entries) = chunk_group {
+        if let ChunkGroup::Entry(entries) | ChunkGroup::NestedEntry { entries, .. } = chunk_group {
             has_entry_group = true;
             modules.extend(entries.iter().copied());
         }
@@ -1074,7 +1074,10 @@ mod tests {
             entry_group_modules(&[
                 ChunkGroup::Entry(vec![a, b]),
                 ChunkGroup::Shared(c),
-                ChunkGroup::Entry(vec![b, c]),
+                ChunkGroup::NestedEntry {
+                    parent: 0,
+                    entries: vec![b, c],
+                },
             ]),
             Some(vec![a, b, c])
         );
