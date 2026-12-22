@@ -950,6 +950,7 @@ mod tests {
     }
 
     /// The number of cached and fresh directory listings so far.
+    #[cfg(target_os = "linux")]
     async fn listing_counts(root: &RcStr) -> anyhow::Result<(usize, usize)> {
         let fs = test_fs_operation(root.clone())
             .read_strongly_consistent()
@@ -1904,11 +1905,10 @@ mod tests {
         write_file(&out.join("Foo/Page.js"), "previous");
         if !out.join("foo/page.js").exists() {
             // Windows CI runs this test: it must not pass without checking anything.
-            assert!(
-                !cfg!(windows),
-                "expected a case-insensitive file system on Windows"
-            );
+            #[cfg(windows)]
+            panic!("expected a case-insensitive file system on Windows");
             // A case-sensitive volume
+            #[cfg(not(windows))]
             return;
         }
         new_turbo_tasks()
