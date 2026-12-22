@@ -58,6 +58,8 @@ import { DevBundlerService } from './dev-bundler-service'
 import { type Span, trace } from '../../trace'
 import { ensureLeadingSlash } from '../../shared/lib/page-path/ensure-leading-slash'
 import { getNextPathnameInfo } from '../../shared/lib/router/utils/get-next-pathname-info'
+import { isInterceptionRouteRewrite } from '../../lib/is-interception-route-rewrite'
+import type { Rewrite } from '../../lib/load-custom-routes'
 import { getHostname } from '../../shared/lib/get-hostname'
 import { detectDomainLocale } from '../../shared/lib/i18n/detect-domain-locale'
 import { MockedResponse } from './mock-request'
@@ -1217,7 +1219,15 @@ export async function initialize(opts: {
             namedRegex?: string
             routeKeys?: Record<string, string>
           }>
+          rewrites?: {
+            beforeFiles?: Array<Rewrite & { regex: string }>
+          }
         }
+        const interceptionRoutePatterns = (
+          routesManifest.rewrites?.beforeFiles ?? []
+        )
+          .filter(isInterceptionRouteRewrite)
+          .map((rewrite) => new RegExp(rewrite.regex))
         const prerenderManifest = fsSync.existsSync(prerenderManifestPath)
           ? (JSON.parse(fsSync.readFileSync(prerenderManifestPath, 'utf8')) as {
               routes?: Record<string, any>
@@ -1240,6 +1250,7 @@ export async function initialize(opts: {
             prerenderRoutes: prerenderedRoutes,
             generateEtags: config.generateEtags !== false,
             poweredByHeader: config.poweredByHeader !== false,
+            interceptionRoutePatterns,
           })
           if (indexedStaticRoutes.size > 0) {
             fastStaticRoutes = indexedStaticRoutes
@@ -1508,7 +1519,10 @@ export async function initialize(opts: {
               }
             }
 
-            if (rawUrl.charCodeAt(1) === 95 /* '_' -> /_next */) {
+            if (
+              rawUrl.charCodeAt(1) === 95 /* '_' -> /_next */ ||
+              pathname.includes('%')
+            ) {
               return false
             }
             if (

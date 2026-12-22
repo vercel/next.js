@@ -289,6 +289,26 @@ describe('Nitro-style production static asset index & fast delivery', () => {
       poweredByHeader: true,
     })
 
+    // Verify interceptionRoutePatterns appends next-url to Vary for interceptable App pages
+    const interceptableIndex = buildProductionStaticRouteIndex({
+      serverDir,
+      prerenderRoutes: {
+        '/app-static': {
+          routeType: 'page',
+          response: 'complete',
+          initialRevalidateSeconds: false,
+        },
+      },
+      generateEtags: true,
+      poweredByHeader: true,
+      interceptionRoutePatterns: [/^\/app-static(?:\/)?$/],
+    })
+    const interceptableVaryIdx =
+      interceptableIndex.get('/app-static')!.rawHeaders200.indexOf('vary') + 1
+    expect(
+      interceptableIndex.get('/app-static')!.rawHeaders200[interceptableVaryIdx]
+    ).toContain('next-url')
+
     expect(index.has('/app-static')).toBe(true)
     expect(index.has('/api/static-route')).toBe(true)
     expect(index.has('/pages-static')).toBe(true)
@@ -319,8 +339,74 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     expect(appRes.headers.get('cache-control')).toBe('s-maxage=31536000')
     expect(appRes.headers.get('content-type')).toBe('text/html; charset=utf-8')
     expect(appRes.headers.get('x-next-cache-tags')).toBeNull()
-    expect(appRes.headers.get('etag')).toBeTruthy()
+    const appEtag = appRes.headers.get('etag')
+    expect(appEtag).toBeTruthy()
     expect(await appRes.text()).toContain('App Static')
+
+    // HEAD request on static route returns headers with empty body
+    const headRes = await fetch(`${url}/app-static`, { method: 'HEAD' })
+    expect(headRes.status).toBe(200)
+    expect(headRes.headers.get('x-nextjs-cache')).toBe('HIT')
+    expect(headRes.headers.get('etag')).toBe(appEtag)
+    expect(await headRes.text()).toBe('')
+
+    const httpGet = (
+      reqPath: string,
+      headers: Record<string, string>
+    ): Promise<{
+      status: number
+      headers: http.IncomingHttpHeaders
+      body: string
+    }> =>
+      new Promise((resolve, reject) => {
+        const parsed = new URL(reqPath, url)
+        const req = http.request(
+          {
+            host: parsed.hostname,
+            port: Number(parsed.port),
+            path: parsed.pathname,
+            method: 'GET',
+            headers,
+          },
+          (res) => {
+            const chunks: Buffer[] = []
+            res.on('data', (c) => chunks.push(c))
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode || 0,
+                headers: res.headers,
+                body: Buffer.concat(chunks).toString('utf8'),
+              })
+            )
+          }
+        )
+        req.on('error', reject)
+        req.end()
+      })
+
+    // Conditional GET with matching If-None-Match returns 304 Not Modified
+    const notModRes = await httpGet('/app-static', {
+      'if-none-match': appEtag!,
+    })
+    expect(notModRes.status).toBe(304)
+    expect(notModRes.headers.etag).toBe(appEtag)
+    expect(notModRes.headers.vary).toBeTruthy()
+    expect(notModRes.body).toBe('')
+
+    // Cache-Control: no-cache bypasses 304 and returns 200
+    const noCacheRes = await httpGet('/app-static', {
+      'if-none-match': appEtag!,
+      'cache-control': 'no-cache',
+    })
+    expect(noCacheRes.status).toBe(200)
+    expect(noCacheRes.body).toContain('App Static')
+
+    // Non-matching If-None-Match returns 200 with full body
+    const missEtagRes = await httpGet('/app-static', {
+      'if-none-match': '"other"',
+    })
+    expect(missEtagRes.status).toBe(200)
+    expect(missEtagRes.body).toContain('App Static')
 
     // Force-static App Route
     const apiRes = await fetch(`${url}/api/static-route`)
@@ -358,5 +444,37 @@ describe('Nitro-style production static asset index & fast delivery', () => {
         })
       ).status
     ).toBe(299)
+    expect(
+      (
+        await fetch(`${url}/app-static`, {
+          headers: { 'next-url': '/feed' },
+        })
+      ).status
+    ).toBe(299)
+  })
+
+  it('does not collide literal percent filenames with encoded space filenames in static asset index', () => {
+    const pctPublicDir = path.join(tmpDir, 'public-pct')
+    const pctStaticDir = path.join(tmpDir, 'static-pct')
+    fs.mkdirSync(pctPublicDir, { recursive: true })
+    fs.mkdirSync(pctStaticDir, { recursive: true })
+    fs.writeFileSync(path.join(pctPublicDir, 'a%20b.txt'), 'literal-percent')
+    fs.writeFileSync(path.join(pctPublicDir, 'a b.txt'), 'with-space')
+
+    const index = buildProductionStaticAssetIndex({
+      publicDir: pctPublicDir,
+      nextStaticDir: pctStaticDir,
+      generateEtags: true,
+      basePath: '',
+    })
+
+    // /a%20b.txt decodes to `a b.txt`, while /a%2520b.txt decodes to `a%20b.txt`.
+    expect(index.get('/a%20b.txt')?.fsPath).toBe(
+      path.join(pctPublicDir, 'a b.txt')
+    )
+    expect(index.get('/a%2520b.txt')?.fsPath).toBe(
+      path.join(pctPublicDir, 'a%20b.txt')
+    )
+    expect(index.has('/a b.txt')).toBe(false)
   })
 })

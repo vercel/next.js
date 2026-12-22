@@ -6,6 +6,7 @@ import { encodeURIPath } from '../shared/lib/encode-uri-path'
 import { normalizePathSep } from '../shared/lib/page-path/normalize-path-sep'
 import { generateETag } from './lib/etag'
 import { NEXT_CACHE_TAGS_HEADER } from '../lib/constants'
+import { isInterceptionRouteAppPath } from '../shared/lib/router/utils/interception-routes'
 
 // TODO: Remove this once "send" has updated the "mime", or next.js use custom version of "mime"
 // Although "mime" has already add avif in version 2.4.7, "send" is still using mime@1.6.0
@@ -194,10 +195,6 @@ function indexStaticDirectory(
         rawHeaders304,
       }
       out.set(urlPath, meta)
-      // Also index decoded path when percent-encoded so lookup hits directly.
-      if (urlPath !== `${urlPrefix}${rel}` && !out.has(`${urlPrefix}${rel}`)) {
-        out.set(`${urlPrefix}${rel}`, meta)
-      }
     }
   }
 }
@@ -442,6 +439,7 @@ export interface StaticRouteMeta {
 
 const APP_ROUTER_VARY =
   'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch'
+const APP_ROUTER_INTERCEPTABLE_VARY = `${APP_ROUTER_VARY}, next-url`
 const STATIC_CACHE_CONTROL = 's-maxage=31536000'
 const INTERNAL_PRERENDER_META_HEADERS = new Set([
   NEXT_CACHE_TAGS_HEADER,
@@ -474,6 +472,7 @@ export function buildProductionStaticRouteIndex(opts: {
   >
   generateEtags: boolean
   poweredByHeader: boolean
+  interceptionRoutePatterns?: readonly RegExp[]
 }): Map<string, StaticRouteMeta> {
   const index = new Map<string, StaticRouteMeta>()
 
@@ -585,7 +584,17 @@ export function buildProductionStaticRouteIndex(opts: {
     }
 
     if (includeAppVary) {
-      addHeader('vary', APP_ROUTER_VARY, true)
+      const couldBeIntercepted =
+        isAppPage &&
+        (isInterceptionRouteAppPath(pathname) ||
+          Boolean(
+            opts.interceptionRoutePatterns?.some((re) => re.test(pathname))
+          ))
+      addHeader(
+        'vary',
+        couldBeIntercepted ? APP_ROUTER_INTERCEPTABLE_VARY : APP_ROUTER_VARY,
+        true
+      )
     }
     addHeader('x-nextjs-cache', 'HIT', true)
 
@@ -647,6 +656,7 @@ export function canServeStaticRouteFast(req: IncomingMessage): boolean {
     headers['next-router-prefetch'] !== undefined ||
     headers['next-router-segment-prefetch'] !== undefined ||
     headers['next-router-state-tree'] !== undefined ||
+    headers['next-url'] !== undefined ||
     headers['x-nextjs-data'] !== undefined ||
     headers['x-prerender-revalidate'] !== undefined ||
     headers['x-next-revalidated-tags'] !== undefined ||
