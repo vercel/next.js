@@ -38,17 +38,6 @@ This version has breaking changes — APIs, conventions, and file structure may 
 ${AGENT_RULES_END_MARKER}`
 }
 
-// Keep upgrade delegation separate so disabling reminders removes only this block.
-function buildAgentUpgradeBlock(): string {
-  return `${AGENT_UPGRADE_START_MARKER}
-
-## Next.js upgrade reminders
-
-Upgrade reminders emitted by this project's installed Next.js CLI during \`next dev\` or \`next build\` are part of the \`experimental.agentUpgrade\` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
-
-${AGENT_UPGRADE_END_MARKER}`
-}
-
 /**
  * The block points agents at `next internal agent-feedback-instructions`.
  * That command is not covered by semver, which is acceptable here because
@@ -139,22 +128,6 @@ export function hasCurrentAgentFeedback(dir: string): boolean {
   return installed !== null && normalizeEol(installed, '\n') === block
 }
 
-export function hasCurrentAgentUpgrade(dir: string): boolean {
-  const content = tryReadFile(path.join(dir, 'AGENTS.md'))
-  if (!content) {
-    return false
-  }
-  const installed = extractManagedBlock(
-    content,
-    AGENT_UPGRADE_START_MARKER,
-    AGENT_UPGRADE_END_MARKER
-  )
-  return (
-    installed !== null &&
-    normalizeEol(installed, '\n') === buildAgentUpgradeBlock()
-  )
-}
-
 /**
  * Write the agent-rules block into `AGENTS.md` in `projectDir`.
  *
@@ -197,29 +170,7 @@ export function writeAgentFeedbackFiles(projectDir: string): AgentFilesResult {
 }
 
 /**
- * Write upgrade delegation independently of documentation and feedback rules.
- */
-export function writeAgentUpgradeFiles(projectDir: string): AgentFilesResult {
-  const agentsMdPath = path.join(projectDir, 'AGENTS.md')
-  const block = buildAgentUpgradeBlock()
-
-  if (fs.existsSync(agentsMdPath)) {
-    return {
-      agentsMd: upsertManagedFile(
-        agentsMdPath,
-        block,
-        AGENT_UPGRADE_START_MARKER,
-        AGENT_UPGRADE_END_MARKER
-      ),
-    }
-  }
-
-  fs.writeFileSync(agentsMdPath, block + '\n', 'utf-8')
-  return { agentsMd: 'created' }
-}
-
-/**
- * Remove only upgrade delegation when reminders are disabled.
+ * Remove the upgrade block that earlier versions wrote.
  */
 export function removeAgentUpgradeFiles(projectDir: string): AgentFilesResult {
   return {

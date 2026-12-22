@@ -161,7 +161,7 @@ npx next@canary upgrade --agent=latest
 
 The experimental [`agentUpgrade`](/docs/app/api-reference/config/next-config-js/agentUpgrade) option shows security upgrade reminders during `next dev` and `next build` by default. See [Upgrade with a coding agent](/docs/app/guides/upgrading/agent-upgrade) for the available policies and workflow.
 
-When upgrade reminders are enabled, `next dev` also creates or updates a separate managed upgrade block in `AGENTS.md`. Set `experimental.agentUpgrade: false` to disable reminders and remove this block. Documentation rules and feedback instructions have independent settings.
+Reminders appear only in command output and don't add anything to `AGENTS.md`. Set `experimental.agentUpgrade: false` to disable them.
 
 <span id="step-2-give-agents-runtime-visibility" />
 

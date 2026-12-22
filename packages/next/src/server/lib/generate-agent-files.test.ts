@@ -7,9 +7,7 @@ import {
   AGENT_RULES_START_MARKER,
   AGENT_UPGRADE_START_MARKER,
   AGENT_UPGRADE_END_MARKER,
-  hasCurrentAgentUpgrade,
   removeAgentUpgradeFiles,
-  writeAgentUpgradeFiles,
   removeAgentFeedbackFiles,
   writeAgentFeedbackFiles,
   writeAgentFiles,
@@ -104,7 +102,6 @@ describe('removeAgentFeedbackFiles', () => {
 describe.each([
   ['agent rules', writeAgentFiles, AGENT_RULES_START_MARKER],
   ['agent feedback', writeAgentFeedbackFiles, AGENT_FEEDBACK_START_MARKER],
-  ['agent upgrade', writeAgentUpgradeFiles, AGENT_UPGRADE_START_MARKER],
 ] as const)('%s file generation', (_name, writeFiles, marker) => {
   let dir: string
 
@@ -155,7 +152,7 @@ describe('agent feedback block wording', () => {
 })
 
 // Turning off upgrade reminders must preserve documentation, feedback and user rules.
-describe('independent upgrade instructions', () => {
+describe('stale upgrade instructions', () => {
   let dir: string
 
   beforeEach(() => {
@@ -166,30 +163,25 @@ describe('independent upgrade instructions', () => {
     fs.rmSync(dir, { recursive: true, force: true })
   })
 
-  it('removes only upgrade instructions and restores them when enabled again', () => {
+  const staleBlock = `${AGENT_UPGRADE_START_MARKER}\nstale\n${AGENT_UPGRADE_END_MARKER}`
+
+  it('removes only the stale upgrade block', () => {
     const filePath = path.join(dir, 'AGENTS.md')
     fs.writeFileSync(filePath, '# Team rules\n')
     writeAgentFiles(dir)
     writeAgentFeedbackFiles(dir)
     const baseline = fs.readFileSync(filePath, 'utf-8')
 
-    expect(baseline).toContain(AGENT_RULES_START_MARKER)
-    expect(baseline).toContain(AGENT_FEEDBACK_START_MARKER)
-    writeAgentUpgradeFiles(dir)
-    expect(hasCurrentAgentUpgrade(dir)).toBe(true)
+    fs.writeFileSync(filePath, `${baseline}\n${staleBlock}\n`)
     expect(removeAgentUpgradeFiles(dir).agentsMd).toBe('removed')
     expect(fs.readFileSync(filePath, 'utf-8')).toBe(baseline)
-    expect(hasCurrentAgentUpgrade(dir)).toBe(false)
-
-    writeAgentUpgradeFiles(dir)
-    expect(hasCurrentAgentUpgrade(dir)).toBe(true)
     expect(writeAgentFiles(dir).agentsMd).toBe('unchanged')
     expect(writeAgentFeedbackFiles(dir).agentsMd).toBe('unchanged')
   })
 
   it('removes an upgrade-only file and skips a missing file', () => {
     const filePath = path.join(dir, 'AGENTS.md')
-    writeAgentUpgradeFiles(dir)
+    fs.writeFileSync(filePath, `${staleBlock}\n`)
     expect(removeAgentUpgradeFiles(dir).agentsMd).toBe('removed')
     expect(fs.existsSync(filePath)).toBe(false)
     expect(removeAgentUpgradeFiles(dir).agentsMd).toBe('skipped')
