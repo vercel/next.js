@@ -15,6 +15,7 @@ import { printAndExit } from '../server/lib/utils'
 import { REQUEST_INSIGHTS_DEV_ENDPOINT } from '../shared/lib/constants'
 
 const DEFAULT_FETCH_LIMIT = 5
+const DEFAULT_DEV_DIST_DIR = path.join('.next', 'dev')
 const DEV_SERVER_DISCOVERY_TIMEOUT_MS = 1000
 const DEV_SERVER_DISCOVERY_RETRY_MS = 50
 
@@ -38,9 +39,10 @@ export async function listRequestInsights(
   directory?: string,
   rawJson = false
 ) {
-  const snapshot = await loadSnapshot(options, directory)
+  const { snapshot, loadedConfig } = await loadSnapshot(options, directory)
   if (rawJson && options.json) {
     console.log(JSON.stringify(snapshot, null, 2))
+    if (loadedConfig) await exitAfterOutput()
     return
   }
   const { route } = options
@@ -63,6 +65,7 @@ export async function listRequestInsights(
         2
       )
     )
+    if (loadedConfig) await exitAfterOutput()
     return
   }
 
@@ -72,6 +75,7 @@ export async function listRequestInsights(
         ? `No retained requests match "${route}".`
         : 'No request insights captured yet.'
     )
+    if (loadedConfig) await exitAfterOutput()
     return
   }
 
@@ -89,6 +93,7 @@ export async function listRequestInsights(
       byStart ? firstStart : undefined
     )
   }
+  if (loadedConfig) await exitAfterOutput()
 }
 
 export async function getRequestInsight(
@@ -96,12 +101,13 @@ export async function getRequestInsight(
   options: GetRequestInsightOptions,
   directory?: string
 ) {
-  const snapshot = await loadSnapshot(options, directory)
+  const { snapshot, loadedConfig } = await loadSnapshot(options, directory)
   const found = findRequest(snapshot.requests, requestId)
 
   if (options.json) {
     const { request = null, instantInsights } = found
     console.log(JSON.stringify({ request, instantInsights }, null, 2))
+    if (loadedConfig) await exitAfterOutput()
     return
   }
   if (found.request) {
@@ -114,16 +120,24 @@ export async function getRequestInsight(
     console.log('Instant Insights validation:')
     printRequestDetails(entry, snapshot.requests)
   }
+  if (loadedConfig) await exitAfterOutput()
+}
+
+async function exitAfterOutput(): Promise<never> {
+  await new Promise<void>((resolve) => {
+    process.stdout.write('', () => resolve())
+  })
+  process.exit(0)
 }
 
 async function loadSnapshot(
   options: DevServerOptions,
   directory: string | undefined
-): Promise<RequestInsightsSnapshot> {
-  const devServerUrl = options.url
-    ? parseDevServerUrl(options.url)
+): Promise<{ snapshot: RequestInsightsSnapshot; loadedConfig: boolean }> {
+  const discovery = options.url
+    ? { url: parseDevServerUrl(options.url), loadedConfig: false }
     : await discoverDevServerUrl(directory)
-  const endpoint = new URL(REQUEST_INSIGHTS_DEV_ENDPOINT, devServerUrl)
+  const endpoint = new URL(REQUEST_INSIGHTS_DEV_ENDPOINT, discovery.url)
 
   const response = await fetch(endpoint).catch((error) =>
     printAndExit(
@@ -149,7 +163,7 @@ async function loadSnapshot(
     )
   }
 
-  return data
+  return { snapshot: data, loadedConfig: discovery.loadedConfig }
 }
 
 function printRequestSummary(
@@ -320,16 +334,29 @@ function findRequest(
   return { requestId, ...findRequestInsight(requests, requestId) }
 }
 
-async function discoverDevServerUrl(directory?: string): Promise<URL> {
+async function discoverDevServerUrl(
+  directory?: string
+): Promise<{ url: URL; loadedConfig: boolean }> {
   const projectDir = getProjectDir(directory)
-  // This command doesn't know which bundler the dev server uses.
+  const defaultLockfilePath = path.join(
+    projectDir,
+    DEFAULT_DEV_DIST_DIR,
+    'lock'
+  )
+  const defaultServerUrl = readDevServerUrl(defaultLockfilePath)
+  if (defaultServerUrl) {
+    return { url: defaultServerUrl, loadedConfig: false }
+  }
+
+  // Only evaluate next.config when the default dev lockfile has no live server,
+  // avoiding plugin side effects (such as dev collectors holding the CLI open).
   const { distDir } = await loadDistDirForDevServer(projectDir)
   const lockfilePath = path.join(projectDir, distDir, 'lock')
   const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS
 
   while (Date.now() < deadline) {
     const serverUrl = readDevServerUrl(lockfilePath)
-    if (serverUrl) return serverUrl
+    if (serverUrl) return { url: serverUrl, loadedConfig: true }
 
     await new Promise((resolve) =>
       setTimeout(resolve, DEV_SERVER_DISCOVERY_RETRY_MS)
