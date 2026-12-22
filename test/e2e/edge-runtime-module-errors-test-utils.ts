@@ -111,17 +111,47 @@ function createVariants(
   return [variants[target]]
 }
 
-export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
-  // Production-mode tests here run a full `next build` followed by
-  // `next start` per case, which on webpack regularly takes 30-60s (see the
-  // original `test/e2e/edge-runtime-module-errors` which also used
-  // `jest.setTimeout(1000 * 60 * 2)`). The default 60s-per-test jest
-  // timeout is too tight for webpack and causes intermittent cascading
-  // "server is running" failures on subsequent tests when one barely
-  // overruns.
-  jest.setTimeout(120 * 1000)
+// Webpack production builds can exceed Jest's default timeout on busy runners.
+jest.setTimeout(120 * 1000)
 
-  describe('Edge runtime module errors', () => {
+const suiteName = 'Edge runtime module errors'
+
+function setupProduction(files: string) {
+  const { next, isTurbopack, skipped } = nextTestSetup({
+    files,
+    skipStart: true,
+    dependencies: {
+      nanoid: 'latest',
+    },
+  })
+  if (skipped) return { next, isTurbopack, skipped }
+
+  let originalApi: string
+  let originalMiddleware: string
+  let originalLib: string
+
+  beforeAll(async () => {
+    originalApi = await next.readFile('pages/api/route.js')
+    originalMiddleware = await next.readFile('middleware.js')
+    originalLib = await next.readFile('lib.js')
+  })
+
+  afterEach(async () => {
+    try {
+      await next.stop()
+    } catch {}
+    await next.patchFile('pages/api/route.js', originalApi)
+    await next.patchFile('middleware.js', originalMiddleware)
+    await next.patchFile('lib.js', originalLib)
+  })
+
+  return { next, isTurbopack, skipped }
+}
+
+// Keep development in one file per target: webpack's lazy compilation state
+// depends on the order of patches. Production builds can run independently.
+export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
+  describe(suiteName, () => {
     // ==================== DEVELOPMENT MODE ====================
     ;(isNextDev ? describe : describe.skip)('development mode', () => {
       const { next, isTurbopack, skipped } = nextTestSetup({
@@ -587,35 +617,9 @@ export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
       )
     })
 
-    // ==================== PRODUCTION MODE ====================
     ;(isNextStart ? describe : describe.skip)('production mode', () => {
-      const { next, isTurbopack, skipped } = nextTestSetup({
-        files,
-        skipStart: true,
-        dependencies: {
-          nanoid: 'latest',
-        },
-      })
+      const { next, isTurbopack, skipped } = setupProduction(files)
       if (skipped) return
-
-      let originalApi: string
-      let originalMiddleware: string
-      let originalLib: string
-
-      beforeAll(async () => {
-        originalApi = await next.readFile('pages/api/route.js')
-        originalMiddleware = await next.readFile('middleware.js')
-        originalLib = await next.readFile('lib.js')
-      })
-
-      afterEach(async () => {
-        try {
-          await next.stop()
-        } catch {}
-        await next.patchFile('pages/api/route.js', originalApi)
-        await next.patchFile('middleware.js', originalMiddleware)
-        await next.patchFile('lib.js', originalLib)
-      })
 
       // --- Dynamic import of node.js module ---
 
@@ -723,6 +727,60 @@ export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
         }
       )
 
+      // --- Static import of node.js module ---
+
+      describe.each(
+        createVariants(target, {
+          edgeApi: (imp) => `
+          ${imp}
+          export default async function handler(request) {
+            basename()
+            return Response.json({ ok: basename() })
+          }
+          export const config = { runtime: 'edge' }
+        `,
+          middleware: (imp) => `
+          import { NextResponse } from 'next/server'
+          ${imp}
+          export async function middleware(request) {
+            basename()
+            return NextResponse.next()
+          }
+        `,
+        })
+      )(
+        '$title statically importing node.js module',
+        ({ url, file, getContent }) => {
+          const moduleName = 'fs'
+          const importStatement = `import { basename } from "${moduleName}"`
+
+          it('throws unsupported module error at runtime and prints warning in build', async () => {
+            await next.patchFile(file, getContent(importStatement))
+            const { cliOutput: buildOutput } = await next.build()
+            expect(buildOutput).toContain(
+              getUnsupportedModuleWarning(moduleName)
+            )
+            await next.start()
+            const runtimeIndex = next.cliOutput.length
+            const res = await next.fetch(url)
+            expect(res.status).toBe(500)
+            expectUnsupportedModuleProdError(
+              moduleName,
+              next.cliOutput.slice(runtimeIndex)
+            )
+          })
+        }
+      )
+    })
+  })
+}
+
+export function runMissingModules(files: string, target: Target) {
+  describe(suiteName, () => {
+    ;(isNextStart ? describe : describe.skip)('production mode', () => {
+      const { next, skipped } = setupProduction(files)
+      if (skipped) return
+
       // --- Static import of non-existent 3rd party module ---
 
       describe.each(
@@ -758,6 +816,84 @@ export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
           })
         }
       )
+
+      // --- Dynamic import of non-existent 3rd party module ---
+
+      describe.each(
+        createVariants(target, {
+          edgeApi: (imp) => `
+          export default async function handler(request) {
+            new (${imp})()
+            return Response.json({ ok: true })
+          }
+          export const config = { runtime: 'edge' }
+        `,
+          middleware: (imp) => `
+          import { NextResponse } from 'next/server'
+          export async function middleware(request) {
+            new (${imp})()
+            return NextResponse.next()
+          }
+        `,
+        })
+      )(
+        '$title dynamically importing 3rd party module',
+        ({ file, getContent }) => {
+          const moduleName = 'not-exist'
+          const importStatement = `await import("${moduleName}")`
+
+          it('does not build and reports module not found error', async () => {
+            await next.patchFile(file, getContent(importStatement))
+            const { exitCode, cliOutput: buildOutput } = await next.build()
+            expect(exitCode).toEqual(1)
+            expectModuleNotFoundProdError(moduleName, buildOutput)
+          })
+        }
+      )
+
+      // --- Dynamic import of unused non-existent 3rd party module ---
+
+      describe.each(
+        createVariants(target, {
+          edgeApi: (imp) => `
+          export default async function handler(request) {
+            if (process.env === 'production') {
+              new (${imp})()
+            }
+            return Response.json({ ok: true })
+          }
+          export const config = { runtime: 'edge' }
+        `,
+          middleware: (imp) => `
+          import { NextResponse } from 'next/server'
+          export async function middleware(request) {
+            if (process.env === 'production') {
+              new (${imp})()
+            }
+            return NextResponse.next()
+          }
+        `,
+        })
+      )('$title importing unused 3rd party module', ({ file, getContent }) => {
+        const moduleName = 'not-exist'
+        const importStatement = `await import("${moduleName}")`
+
+        it('does not build and reports module not found error', async () => {
+          await next.patchFile(file, getContent(importStatement))
+          const { exitCode, cliOutput: buildOutput } = await next.build()
+          expect(exitCode).toEqual(1)
+          expectModuleNotFoundProdError(moduleName, buildOutput)
+        })
+      })
+    })
+  })
+}
+
+export function runSupportedImports(files: string, target: Target) {
+  describe(suiteName, () => {
+    ;(isNextStart ? describe : describe.skip)('production mode', () => {
+      const { next, skipped } = setupProduction(files)
+      if (skipped) return
 
       // --- Import vanilla 3rd party module (nanoid) ---
 
@@ -840,120 +976,6 @@ export function runEdgeRuntimeModuleErrors(files: string, target: Target) {
           expect(res.status).toBe(200)
           expect(res.headers.get('x-from-runtime')).toBe('false')
           expectNoError(moduleName, next.cliOutput.slice(runtimeIndex))
-        })
-      })
-
-      // --- Static import of node.js module ---
-
-      describe.each(
-        createVariants(target, {
-          edgeApi: (imp) => `
-          ${imp}
-          export default async function handler(request) {
-            basename()
-            return Response.json({ ok: basename() })
-          }
-          export const config = { runtime: 'edge' }
-        `,
-          middleware: (imp) => `
-          import { NextResponse } from 'next/server'
-          ${imp}
-          export async function middleware(request) {
-            basename()
-            return NextResponse.next()
-          }
-        `,
-        })
-      )(
-        '$title statically importing node.js module',
-        ({ url, file, getContent }) => {
-          const moduleName = 'fs'
-          const importStatement = `import { basename } from "${moduleName}"`
-
-          it('throws unsupported module error at runtime and prints warning in build', async () => {
-            await next.patchFile(file, getContent(importStatement))
-            const { cliOutput: buildOutput } = await next.build()
-            expect(buildOutput).toContain(
-              getUnsupportedModuleWarning(moduleName)
-            )
-            await next.start()
-            const runtimeIndex = next.cliOutput.length
-            const res = await next.fetch(url)
-            expect(res.status).toBe(500)
-            expectUnsupportedModuleProdError(
-              moduleName,
-              next.cliOutput.slice(runtimeIndex)
-            )
-          })
-        }
-      )
-
-      // --- Dynamic import of non-existent 3rd party module ---
-
-      describe.each(
-        createVariants(target, {
-          edgeApi: (imp) => `
-          export default async function handler(request) {
-            new (${imp})()
-            return Response.json({ ok: true })
-          }
-          export const config = { runtime: 'edge' }
-        `,
-          middleware: (imp) => `
-          import { NextResponse } from 'next/server'
-          export async function middleware(request) {
-            new (${imp})()
-            return NextResponse.next()
-          }
-        `,
-        })
-      )(
-        '$title dynamically importing 3rd party module',
-        ({ file, getContent }) => {
-          const moduleName = 'not-exist'
-          const importStatement = `await import("${moduleName}")`
-
-          it('does not build and reports module not found error', async () => {
-            await next.patchFile(file, getContent(importStatement))
-            const { exitCode, cliOutput: buildOutput } = await next.build()
-            expect(exitCode).toEqual(1)
-            expectModuleNotFoundProdError(moduleName, buildOutput)
-          })
-        }
-      )
-
-      // --- Dynamic import of unused non-existent 3rd party module ---
-
-      describe.each(
-        createVariants(target, {
-          edgeApi: (imp) => `
-          export default async function handler(request) {
-            if (process.env === 'production') {
-              new (${imp})()
-            }
-            return Response.json({ ok: true })
-          }
-          export const config = { runtime: 'edge' }
-        `,
-          middleware: (imp) => `
-          import { NextResponse } from 'next/server'
-          export async function middleware(request) {
-            if (process.env === 'production') {
-              new (${imp})()
-            }
-            return NextResponse.next()
-          }
-        `,
-        })
-      )('$title importing unused 3rd party module', ({ file, getContent }) => {
-        const moduleName = 'not-exist'
-        const importStatement = `await import("${moduleName}")`
-
-        it('does not build and reports module not found error', async () => {
-          await next.patchFile(file, getContent(importStatement))
-          const { exitCode, cliOutput: buildOutput } = await next.build()
-          expect(exitCode).toEqual(1)
-          expectModuleNotFoundProdError(moduleName, buildOutput)
         })
       })
 

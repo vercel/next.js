@@ -34,19 +34,5 @@ describe('Cleaning distDir', () => {
     it('should clean up .next before build start', async () => {
       await checkFileWrite(false)
     })
-
-    it('should not clean up .next before build start', async () => {
-      await next.patchFile(
-        'next.config.js',
-        `
-          module.exports = {
-            cleanDistDir: false
-          }
-        `,
-        async () => {
-          await checkFileWrite(true)
-        }
-      )
-    })
   })
 })

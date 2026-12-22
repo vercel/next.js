@@ -157,6 +157,9 @@ Test files that are modified or created in your PR will have their deploy tests 
 Alternatively, you can manually trigger the deploy test workflow via the
 [GitHub Actions UI](https://github.com/vercel/next.js/actions/workflows/test_e2e_deploy_release.yml)
 and point it at your branch (this requires passing a custom tarball).
+Manual runs run the Turbopack adapter suite by default; the Webpack (`runWebpack`) and
+Turbopack non-adapter (`runTurbopackNonAdapter`) suites are opt-in inputs (all three still run
+automatically on releases).
 
 #### Running Deploy Tests Locally
 

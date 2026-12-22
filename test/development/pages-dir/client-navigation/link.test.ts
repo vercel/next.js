@@ -1,6 +1,6 @@
 /* eslint-env jest */
 
-import { waitFor, check } from 'next-test-utils'
+import { check, retry } from 'next-test-utils'
 import path from 'path'
 import { nextTestSetup } from 'e2e-utils'
 
@@ -30,12 +30,14 @@ describe('Client Navigation with <Link/>', () => {
     await browser.elementByCss('#about-link').click()
     await browser.waitForElementByCss('.nav-about')
     await browser.refresh()
-    await waitFor(3000)
+    await browser.waitForElementByCss('.nav-about')
+    await browser.waitForCondition('window.__NEXT_HYDRATED')
     await browser.back()
-    await waitFor(3000)
-    const text = await browser.elementByCss('#about-link').text()
+    await retry(async () => {
+      const text = await browser.elementByCss('#about-link').text()
+      expect(text).toMatch(/About/)
+    })
     if (browser) await browser.close()
-    expect(text).toMatch(/About/)
   })
 
   it('should navigate forwards after reload', async () => {
@@ -43,13 +45,16 @@ describe('Client Navigation with <Link/>', () => {
     await browser.elementByCss('#about-link').click()
     await browser.waitForElementByCss('.nav-about')
     await browser.back()
+    await browser.waitForElementByCss('#about-link')
     await browser.refresh()
-    await waitFor(3000)
+    await browser.waitForElementByCss('#about-link')
+    await browser.waitForCondition('window.__NEXT_HYDRATED')
     await browser.forward()
-    await waitFor(3000)
-    const text = await browser.elementByCss('p').text()
+    await retry(async () => {
+      const text = await browser.elementByCss('p').text()
+      expect(text).toMatch(/this is the about page/i)
+    })
     if (browser) await browser.close()
-    expect(text).toMatch(/this is the about page/i)
   })
 
   it('should navigate via the client side', async () => {

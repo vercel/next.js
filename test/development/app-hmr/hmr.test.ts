@@ -220,7 +220,9 @@ describe(`app-dir-hmr`, () => {
 
       const getCliOutput = next.getCliOutputFromHere()
       await next.patchFile(envFile, 'MY_DEVICE="ipad"', async () => {
-        await waitFor(() => getCliOutput().includes('Reload env'))
+        await retry(() => {
+          expect(getCliOutput()).toContain('Reload env')
+        }, 10_000)
 
         // use an extra-long timeout since the environment reload can be a
         // little slow (especially on overloaded CI servers)
