@@ -1323,6 +1323,11 @@ export async function initialize(opts: {
                 }
               },
             }
+            // Register on globalThis via Symbol.for() because compiled route
+            // modules bundle their own copy of IncrementalCache and do not
+            // share module-level state with router-server. Chain onto any
+            // existing invalidator so multiple router-server instances in the
+            // same process all evict stale entries.
             const g = globalThis as Record<
               symbol,
               StaticRouteInvalidator | undefined

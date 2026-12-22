@@ -378,6 +378,10 @@ export class IncrementalCache implements IncrementalCacheType {
     tags: string | string[],
     durations?: { expire?: number }
   ): Promise<void> {
+    // Notify router-server's in-process static-route index across bundle
+    // boundaries via globalThis (compiled route modules and router-server do
+    // not share module-level singletons) so tagged routes stop serving stale
+    // build-time HTML/body fast paths immediately.
     ;(
       globalThis as Record<
         symbol,
@@ -820,6 +824,9 @@ export class IncrementalCache implements IncrementalCacheType {
       throw new InvariantError('Images must use the image optimizer cache')
     }
     if (data?.kind !== CachedRouteKind.FETCH) {
+      // Evict this pathname from router-server's static-route fast index via
+      // globalThis (bridging separate compiled route-module and router-server
+      // module graphs) so regenerated pages/routes serve the updated cache.
       ;(globalThis as Record<symbol, { onSet?: (p: string) => void }>)[
         Symbol.for('next.staticRouteInvalidator')
       ]?.onSet?.(pathname)

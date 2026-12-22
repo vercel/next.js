@@ -532,6 +532,14 @@ function applyStaticHeaders(
   }
 }
 
+/**
+ * Process-wide `globalThis` slot bridging `IncrementalCache` mutations inside
+ * compiled route-module bundles back to `router-server`'s in-process static
+ * route index. Route modules and `router-server` are bundled separately so
+ * module-level state is not shared across them; `Symbol.for(...)` on
+ * `globalThis` lets `IncrementalCache.set()` and `revalidateTag()` evict stale
+ * fast-path entries synchronously without a circular import or shared chunk.
+ */
 export const STATIC_ROUTE_INVALIDATOR_SYMBOL = Symbol.for(
   'next.staticRouteInvalidator'
 )
