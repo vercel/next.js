@@ -43,16 +43,33 @@ const CLIENT_HOOK_DYNAMIC = 'CLIENT_HOOK_DYNAMIC'
 
 export class ClientHookDynamicError extends Error {
   public readonly digest = CLIENT_HOOK_DYNAMIC
+  declare public readonly expression: string
 
-  constructor(route: string, expression: string) {
+  constructor(
+    route: string,
+    expression: string,
+    isInSuspenseFallback: boolean = false
+  ) {
+    const placement = isInSuspenseFallback
+      ? 'inside a `<Suspense>` fallback'
+      : 'outside of `<Suspense>`'
+    const fallbackExplanation = isInSuspenseFallback
+      ? ' A `<Suspense>` boundary does not cover its own fallback.'
+      : ''
+    const streamFix = isInSuspenseFallback
+      ? `Use a fallback that does not call \`${expression}\`, or add another \`<Suspense fallback={...}>\` above the boundary whose fallback calls it`
+      : 'Wrap the component in `<Suspense fallback={...}>` so the hook value streams in after prerendering'
+
     super(
-      `Route "${route}": Next.js encountered URL data \`${expression}\` in a Client Component outside of \`<Suspense>\`.\n\n` +
-        `This blocks prerendering because the value is only available at runtime.\n\n` +
+      `Route "${route}": Next.js encountered URL data \`${expression}\` in a Client Component ${placement}.\n\n` +
+        `This blocks prerendering because the value is only available at runtime.${fallbackExplanation}\n\n` +
         `Ways to fix this:\n` +
-        `  - [stream] Wrap the component in \`<Suspense fallback={...}>\` so the hook value streams in after prerendering\n` +
+        `  - [stream] ${streamFix}\n` +
         `  - [block] Set \`export const instant = false\` to allow a blocking route\n\n` +
         `Learn more: https://nextjs.org/docs/messages/blocking-prerender-client-hook`
     )
+    // Not enumerable, so that it isn't printed when the error is logged.
+    Object.defineProperty(this, 'expression', { value: expression })
   }
 }
 

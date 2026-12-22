@@ -181,6 +181,7 @@ type StaticRouteErrorDetails = {
 type ClientHookErrorDetails = {
   type: 'client-hook'
   expression: string
+  inSuspenseFallback: boolean
 }
 
 type DynamicMetadataErrorDetails = {
@@ -477,13 +478,14 @@ export function getBlockingRouteErrorDetails(
   }
 
   const clientHookMatch =
-    /Next\.js encountered URL data `([^`]+)` in a Client Component outside of `<Suspense>`\./.exec(
+    /Next\.js encountered URL data `([^`]+)` in a Client Component (?:outside of `<Suspense>`|(inside a `<Suspense>` fallback))\./.exec(
       message
     )
   if (clientHookMatch) {
     return {
       type: 'client-hook',
       expression: clientHookMatch[1],
+      inSuspenseFallback: clientHookMatch[2] !== undefined,
     }
   }
 
@@ -1032,18 +1034,23 @@ export function Errors({
         </ErrorOverlayLayout>
       )
     }
-    case 'client-hook':
+    case 'client-hook': {
+      const guidanceKind = errorDetails.inSuspenseFallback
+        ? 'client-hook-fallback'
+        : 'client-hook'
       return (
         <ErrorOverlayLayout
           errorType={errorType}
           errorMessage={
             <>
               Next.js encountered URL data{' '}
-              <code>{errorDetails.expression}</code> in a Client Component
-              outside of Suspense.
+              <code>{errorDetails.expression}</code> in a Client Component{' '}
+              {errorDetails.inSuspenseFallback
+                ? 'inside a Suspense fallback.'
+                : 'outside of Suspense.'}
             </>
           }
-          headerChildren={<InstantHeaderExplanation kind="client-hook" />}
+          headerChildren={<InstantHeaderExplanation kind={guidanceKind} />}
           renderTabBar={renderTabBar}
           canGoPrevious={canGoPrevious}
           canGoNext={canGoNext}
@@ -1063,7 +1070,7 @@ export function Errors({
               key={activeError.id.toString()}
               error={activeError}
               variant="runtime"
-              kind="client-hook"
+              kind={guidanceKind}
               cause={errorDetails.expression}
               showExplanation={false}
               generateErrorInfo={generateErrorInfo}
@@ -1071,6 +1078,7 @@ export function Errors({
           </Suspense>
         </ErrorOverlayLayout>
       )
+    }
     case 'static-route': {
       return (
         <ErrorOverlayLayout

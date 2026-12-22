@@ -26,6 +26,8 @@ During [prerendering](/docs/app/glossary#prerendering), a Client Component calle
 
 The `useSearchParams` hook triggers this error on any prerendered route because search params come from the request URL. The other four hooks trigger it when the route has dynamic params and is rendered per-request.
 
+A `<Suspense>` boundary covers its children, but not its own `fallback`. If the error says the hook was called inside a `<Suspense>` fallback, see [Change or cover the fallback](#change-or-cover-the-fallback).
+
 Server-side request-bound reads ([`cookies()`](/docs/app/api-reference/functions/cookies), [`headers()`](/docs/app/api-reference/functions/headers)) have different fixes. See [Next.js encountered runtime data during prerendering](/docs/messages/blocking-prerender-runtime). For unstable values like [`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random) in Client Components, see [Next.js encountered the unstable value Math.random() in a Client Component](/docs/messages/blocking-prerender-random-client).
 
 ## Ways to fix this
@@ -38,6 +40,16 @@ Server-side request-bound reads ([`cookies()`](/docs/app/api-reference/functions
     snippets={[
       { text: '<Suspense fallback={…}>', highlight: true },
       { text: '  <SidebarNav />' },
+      { text: '</Suspense>', highlight: true },
+    ]}
+  />
+  <FixCard
+    group="stream"
+    title="Change or cover the fallback"
+    href="#change-or-cover-the-fallback"
+    snippets={[
+      { text: '<Suspense fallback={<Skeleton />}>', highlight: true },
+      { text: '  <Content />' },
       { text: '</Suspense>', highlight: true },
     ]}
   />
@@ -202,6 +214,81 @@ The user sees the fallback on the first paint of the suspended region. When the 
 - A nav rendered in a layout suspends on any page below it that reads URL data the layout's static shell doesn't know. Push the hook read down to the smallest leaf that needs the value so the rest of the nav stays prerendered.
 - The static shell does not include the active state. The fallback paints first, then the indicator hydrates and the active style appears. For active-link patterns where the flash is visible, add an [inline script that runs before paint](/docs/app/guides/preventing-flash-before-hydration) to set the active attribute from `location.pathname` so the correct link is styled on the first paint.
 - [`usePathname`](/docs/app/api-reference/functions/use-pathname#avoid-hydration-mismatch-with-rewrites) reads the rewrite destination on the server when the request was rewritten in `next.config` or middleware, while the browser sees the URL it requested. The active state on a rewritten route resolves to the wrong link on the server and corrects itself on hydration. If your app uses rewrites, defer the read to the browser as the [docs recommend](/docs/app/api-reference/functions/use-pathname#avoid-hydration-mismatch-with-rewrites).
+
+## Change or cover the fallback
+
+Choose this fix when the hook is called by a component in the `fallback` of a [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary. If a fallback suspends, React looks for the next boundary above it. Without one, the route has nothing to prerender in that place.
+
+The same applies to [`loading.js`](/docs/app/api-reference/file-conventions/loading), because Next.js uses it as a Suspense fallback.
+
+### Patterns
+
+#### Use a fallback that does not call the hook
+
+Render a placeholder that does not depend on the URL. Next.js can then include it in the [static shell](/docs/app/glossary#static-shell).
+
+```jsx filename="app/blog/layout.js"
+import { Suspense } from 'react'
+import { RecentPosts } from './recent-posts'
+
+export default function Layout({ children }) {
+  return (
+    <>
+      <Suspense fallback={<p>Loading posts…</p>}>
+        <RecentPosts />
+      </Suspense>
+      {children}
+    </>
+  )
+}
+```
+
+Learn more: [Streaming](/docs/app/guides/streaming#choosing-a-fallback)
+
+#### Add a boundary above the fallback
+
+When the fallback needs the URL value, wrap the whole boundary in another `<Suspense>`. Next.js prerenders the outer fallback, which must not call the hook.
+
+```jsx filename="app/blog/layout.js"
+import { Suspense } from 'react'
+import { PathnameFallback } from './pathname-fallback'
+import { RecentPosts } from './recent-posts'
+
+export default function Layout({ children }) {
+  return (
+    <>
+      <Suspense fallback={<p>Loading posts…</p>}>
+        <Suspense fallback={<PathnameFallback />}>
+          <RecentPosts />
+        </Suspense>
+      </Suspense>
+      {children}
+    </>
+  )
+}
+```
+
+```jsx filename="app/blog/pathname-fallback.js"
+'use client'
+
+import { usePathname } from 'next/navigation'
+
+export function PathnameFallback() {
+  const pathname = usePathname()
+  return <p>Loading posts for {pathname}…</p>
+}
+```
+
+Learn more: [`usePathname`](/docs/app/api-reference/functions/use-pathname)
+
+### Trade-off
+
+A fallback without the hook cannot show URL-specific content. An additional boundary keeps that content, but the user can see two loading states before the final content.
+
+### Gotchas
+
+- Wrapping the component inside the fallback also works. Give that inner boundary a fallback that does not call the hook.
+- Adding a boundary around the children of the existing `<Suspense>` does not help, because the fallback is still uncovered.
 
 ## Allow blocking route
 

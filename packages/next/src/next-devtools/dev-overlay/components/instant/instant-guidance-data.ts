@@ -157,11 +157,14 @@ const runtimeCards: FixCard[] = [
   },
 ]
 
+const CLIENT_HOOK_DOCS_URL =
+  'https://nextjs.org/docs/messages/blocking-prerender-client-hook'
+
 const clientHookSuspenseCard: FixCard = {
   id: 'wrap-in-or-move-into-suspense',
   title: 'Wrap in or move into Suspense',
   group: 'stream',
-  link: 'https://nextjs.org/docs/messages/blocking-prerender-client-hook#wrap-in-or-move-into-suspense',
+  link: `${CLIENT_HOOK_DOCS_URL}#wrap-in-or-move-into-suspense`,
   snippets: [
     { text: '<Suspense fallback={…}>', highlight: true },
     { text: '  <SidebarNav />' },
@@ -174,7 +177,7 @@ const clientHookBlockCard: FixCard = {
   id: 'allow-blocking-route',
   title: 'Allow blocking route',
   group: 'block',
-  link: 'https://nextjs.org/docs/messages/blocking-prerender-client-hook#allow-blocking-route',
+  link: `${CLIENT_HOOK_DOCS_URL}#allow-blocking-route`,
   snippets: [
     { text: '// page.tsx or layout.tsx' },
     { text: 'export const instant = false', highlight: true },
@@ -182,7 +185,25 @@ const clientHookBlockCard: FixCard = {
   copyable: true,
 }
 
+const clientHookFallbackCard: FixCard = {
+  id: 'change-or-cover-the-fallback',
+  title: 'Change or cover the fallback',
+  group: 'stream',
+  link: `${CLIENT_HOOK_DOCS_URL}#change-or-cover-the-fallback`,
+  snippets: [
+    { text: '<Suspense fallback={<Skeleton />}>', highlight: true },
+    { text: '  <Content />' },
+    { text: '</Suspense>', highlight: true },
+  ],
+  copyable: true,
+}
+
 const clientHookCards: FixCard[] = [clientHookSuspenseCard, clientHookBlockCard]
+
+const clientHookFallbackCards: FixCard[] = [
+  clientHookFallbackCard,
+  clientHookBlockCard,
+]
 
 const dynamicCards: FixCard[] = [
   {
@@ -864,6 +885,7 @@ export type GuidanceKind =
   | 'static-viewport'
   | 'blocking-route'
   | 'client-hook'
+  | 'client-hook-fallback'
   | 'metadata'
   | 'viewport'
   | 'sync-io'
@@ -883,8 +905,8 @@ export const DOCS_URLS: Record<GuidanceKind, string> = {
   'static-metadata': 'https://nextjs.org/docs/messages/static-metadata',
   'static-route': 'https://nextjs.org/docs/messages/static-route',
   'blocking-route': 'https://nextjs.org/docs/messages/blocking-route',
-  'client-hook':
-    'https://nextjs.org/docs/messages/blocking-prerender-client-hook',
+  'client-hook': CLIENT_HOOK_DOCS_URL,
+  'client-hook-fallback': CLIENT_HOOK_DOCS_URL,
   metadata:
     'https://nextjs.org/docs/messages/blocking-prerender-metadata-dynamic',
   viewport:
@@ -999,6 +1021,8 @@ export const EXPLANATIONS: Record<GuidanceKind, string> = {
     'This prevents the route from being prerendered, blocking navigation and leading to a slower user experience.',
   'client-hook':
     'This blocks prerendering because the value is only available at runtime.',
+  'client-hook-fallback':
+    'This blocks prerendering because the value is only available at runtime. A Suspense boundary does not cover its own fallback.',
   metadata:
     "This route's metadata is blocked, but the rest of its content can be prerendered.",
   viewport:
@@ -1103,6 +1127,8 @@ export function getCards(
     }
     case 'client-hook':
       return clientHookCards
+    case 'client-hook-fallback':
+      return clientHookFallbackCards
     case 'metadata': {
       switch (variant) {
         case 'link':

@@ -317,6 +317,7 @@ describe('getBlockingRouteErrorDetails', () => {
     ).toEqual({
       type: 'client-hook',
       expression: 'useSearchParams()',
+      inSuspenseFallback: false,
     })
   })
 
@@ -328,6 +329,25 @@ describe('getBlockingRouteErrorDetails', () => {
     ).toEqual({
       type: 'client-hook',
       expression: 'useParams()',
+      inSuspenseFallback: false,
+    })
+  })
+
+  it.each([
+    'usePathname()',
+    'useParams()',
+    'useSearchParams()',
+    'useSelectedLayoutSegment()',
+    'useSelectedLayoutSegments()',
+  ])('classifies %s in a Suspense fallback', (expression) => {
+    expect(
+      getBlockingRouteErrorDetails(
+        new ClientHookDynamicError(ROUTE, expression, true)
+      )
+    ).toEqual({
+      type: 'client-hook',
+      expression,
+      inSuspenseFallback: true,
     })
   })
 
@@ -629,6 +649,15 @@ describe('getBlockingRouteErrorDetails', () => {
 })
 
 describe('client hook guidance', () => {
+  it('shows fallback-specific cards for hooks in a Suspense fallback', () => {
+    const cards = getCards('client-hook-fallback', 'runtime', 'usePathname()')
+    expect(cards.map((card) => card.id)).toEqual([
+      'change-or-cover-the-fallback',
+      'allow-blocking-route',
+    ])
+    expect(cards.map((card) => card.group)).toEqual(['stream', 'block'])
+  })
+
   it('shows Stream and Block cards for useSearchParams', () => {
     const cards = getCards('client-hook', 'runtime', 'useSearchParams()')
     expect(cards.map((card) => card.id)).toEqual([

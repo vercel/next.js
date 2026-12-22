@@ -273,6 +273,7 @@ export function InstantGuidance({
       docsUrl = BLOCKING_VIEWPORT_DOCS_URLS[variant]
       break
     case 'client-hook':
+    case 'client-hook-fallback':
     case 'unrendered-segment':
     case 'link-prefetch-partial':
       docsUrl = DOCS_URLS[kind]
