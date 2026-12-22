@@ -3,6 +3,14 @@
 // subclassing, status/header validation, and body consumption semantics while
 // avoiding undici ReadableStream and Headers allocations until materialized.
 
+import stream from 'node:stream'
+
+const isStreamDisturbed = (
+  stream as typeof stream & {
+    isDisturbed?: (s: ReadableStream) => boolean
+  }
+).isDisturbed
+
 const NATIVE_RESPONSE_KEY = Symbol.for('next.nativeResponse')
 const FAST_SEND_KEY = Symbol.for('next.response.fastSend')
 const LAZY_REQUEST_MATERIALIZE_KEY = Symbol.for('next.request.materialize')
@@ -199,7 +207,11 @@ if (
     if (typeof body === 'string') return true
     if (body instanceof Uint8Array) return true
     if (body instanceof ArrayBuffer) return true
-    if (body instanceof ReadableStream) return true
+    if (body instanceof ReadableStream) {
+      // Delegate locked or already-disturbed streams to NativeResponse so the
+      // Fetch spec TypeError is thrown synchronously at construction time.
+      return !body.locked && !(isStreamDisturbed?.(body) ?? false)
+    }
     return false
   }
 
@@ -232,7 +244,9 @@ if (
     if (st.native) return st.native
     const hadExistingHeaders = st.headers !== undefined
     const headers = ensureHeaders(st)
-    const rawBody = st.body
+    // Never pass a locked/consumed body (e.g. a ReadableStream already read by
+    // sendResponse's fastSend path) to NativeResponse, which would throw.
+    const rawBody = st.used ? null : st.body
     const native = new NativeResponse(
       rawBody === undefined ? null : (rawBody as BodyInit | null),
       {
@@ -241,11 +255,6 @@ if (
         headers,
       }
     )
-    if (st.used && native.body) {
-      try {
-        native.body.cancel().catch(() => {})
-      } catch {}
-    }
     st.native = native
     st.body = undefined
     st.headersInit = undefined
@@ -423,6 +432,9 @@ if (
     get body(): ReadableStream<Uint8Array<ArrayBuffer>> | null {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeBodyGet.call(this)
+      if (st.used && st.body instanceof ReadableStream) {
+        return st.body as ReadableStream<Uint8Array<ArrayBuffer>>
+      }
       return materialize(st).body
     }
 
@@ -454,42 +466,75 @@ if (
     arrayBuffer(): Promise<ArrayBuffer> {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeProto.arrayBuffer.call(this)
+      if (st.used) {
+        return Promise.reject(
+          new TypeError('Body is unusable: Body has already been read')
+        )
+      }
       return materialize(st).arrayBuffer()
     }
 
     blob(): Promise<Blob> {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeProto.blob.call(this)
+      if (st.used) {
+        return Promise.reject(
+          new TypeError('Body is unusable: Body has already been read')
+        )
+      }
       return materialize(st).blob()
     }
 
     bytes(): Promise<Uint8Array<ArrayBuffer>> {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeProto.bytes.call(this)
+      if (st.used) {
+        return Promise.reject(
+          new TypeError('Body is unusable: Body has already been read')
+        )
+      }
       return materialize(st).bytes()
     }
 
     formData(): Promise<FormData> {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeProto.formData.call(this)
+      if (st.used) {
+        return Promise.reject(
+          new TypeError('Body is unusable: Body has already been read')
+        )
+      }
       return materialize(st).formData()
     }
 
     json(): Promise<any> {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeProto.json.call(this)
+      if (st.used) {
+        return Promise.reject(
+          new TypeError('Body is unusable: Body has already been read')
+        )
+      }
       return materialize(st).json()
     }
 
     text(): Promise<string> {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeProto.text.call(this)
+      if (st.used) {
+        return Promise.reject(
+          new TypeError('Body is unusable: Body has already been read')
+        )
+      }
       return materialize(st).text()
     }
 
     clone(): Response {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeProto.clone.call(this)
+      if (st.used) {
+        throw new TypeError('Response body is already used')
+      }
       const native = materialize(st)
       const cloned = native.clone()
       if (st.headers && st.headers !== native.headers) {
@@ -573,6 +618,80 @@ if (
         return Reflect.construct(target, args, newTarget)
       },
     })
+
+    // Also handle direct `Request.prototype.<method|getter>.call(lazyReq)` calls
+    // with zero overhead on branded native Request instances (fallback runs only on throw).
+    const nativeReqProto = NativeRequest.prototype
+    for (const methodName of [
+      'text',
+      'json',
+      'arrayBuffer',
+      'blob',
+      'formData',
+      'bytes',
+      'clone',
+    ] as const) {
+      const origMethod = nativeReqProto[methodName] as (
+        ...args: unknown[]
+      ) => unknown
+      if (typeof origMethod !== 'function') continue
+      Object.defineProperty(nativeReqProto, methodName, {
+        configurable: true,
+        writable: true,
+        enumerable: false,
+        value(this: unknown, ...args: unknown[]) {
+          const mat =
+            typeof this === 'object' && this !== null
+              ? (this as Record<symbol, unknown>)[LAZY_REQUEST_MATERIALIZE_KEY]
+              : undefined
+          if (typeof mat === 'function') {
+            return origMethod.apply((mat as () => Request).call(this), args)
+          }
+          return origMethod.apply(this, args)
+        },
+      })
+    }
+    for (const propName of [
+      'method',
+      'url',
+      'headers',
+      'body',
+      'bodyUsed',
+      'signal',
+      'cache',
+      'credentials',
+      'destination',
+      'integrity',
+      'keepalive',
+      'mode',
+      'redirect',
+      'referrer',
+      'referrerPolicy',
+    ] as const) {
+      const desc = Object.getOwnPropertyDescriptor(nativeReqProto, propName)
+      const origGet = desc?.get
+      if (typeof origGet !== 'function') continue
+      Object.defineProperty(nativeReqProto, propName, {
+        configurable: true,
+        enumerable: desc!.enumerable,
+        get(this: unknown) {
+          try {
+            return origGet.call(this)
+          } catch (err) {
+            const mat =
+              typeof this === 'object' && this !== null
+                ? (this as Record<symbol, unknown>)[
+                    LAZY_REQUEST_MATERIALIZE_KEY
+                  ]
+                : undefined
+            if (typeof mat === 'function') {
+              return origGet.call((mat as () => Request).call(this))
+            }
+            throw err
+          }
+        },
+      })
+    }
   }
 
   if (typeof globalThis.fetch === 'function') {

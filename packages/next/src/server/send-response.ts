@@ -4,7 +4,7 @@ import { isNodeNextResponse } from './base-http/helpers'
 
 import { NextNodeServerSpan } from './lib/trace/constants'
 import { getTracer } from './lib/trace/tracer'
-import { streamToNodeResponse } from './pipe-readable'
+import { isAbortError, streamToNodeResponse } from './pipe-readable'
 import {
   NEXT_RESPONSE_BUFFERED_BODY,
   NEXT_RESPONSE_FAST_SEND,
@@ -501,6 +501,13 @@ export async function sendResponse(
         )
       }
       if (waitUntil) {
+        const canCoalesce =
+          !NON_ASCII.test(fast.statusText) &&
+          !hasNonAsciiHeaders(originalResponse) &&
+          !originalResponse.hasHeader('trailer')
+        if (!canCoalesce) {
+          originalResponse.flushHeaders()
+        }
         if (byteLen > 0) {
           originalResponse.write(rawBody)
           if (hasCompression) {
@@ -508,7 +515,7 @@ export async function sendResponse(
               originalResponse as ServerResponse & { flush: () => void }
             ).flush()
           }
-        } else {
+        } else if (canCoalesce) {
           originalResponse.flushHeaders()
         }
         if (
@@ -519,7 +526,9 @@ export async function sendResponse(
           return
         }
         // Race waitUntil against client disconnect (matching streamToNodeResponse)
-        // so a disconnected response does not hang awaiting background work.
+        // so a disconnected response does not hang awaiting background work, and
+        // swallow AbortError/ResponseAborted rejections consistently with
+        // streamToNodeResponse.
         const disconnected = await new Promise<boolean>((resolve, reject) => {
           let settled = false
           const onClose = () => {
@@ -539,6 +548,10 @@ export async function sendResponse(
               if (settled) return
               settled = true
               originalResponse.off('close', onClose)
+              if (isAbortError(err)) {
+                resolve(false)
+                return
+              }
               reject(new Error('failed to pipe response', { cause: err }))
             }
           )

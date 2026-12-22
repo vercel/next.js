@@ -621,4 +621,56 @@ describe('sendResponse', () => {
     await started
     await expect(sendPromise).resolves.toBeUndefined()
   })
+
+  it('swallows AbortError waitUntil rejections and preserves non-ASCII header bytes with waitUntil', async () => {
+    const abortErr = new Error('aborted')
+    abortErr.name = 'AbortError'
+
+    server = http.createServer(async (req, res) => {
+      if (req.url === '/abort') {
+        await sendResponse(
+          new NodeNextRequest(req),
+          new NodeNextResponse(res),
+          NextResponse.json({ ok: true }),
+          Promise.reject(abortErr)
+        )
+        return
+      }
+      const response = NextResponse.json(
+        { ok: true },
+        {
+          headers: { 'content-disposition': 'attachment; filename="café.txt"' },
+        }
+      )
+      await sendResponse(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        response,
+        Promise.resolve()
+      )
+    })
+    const baseUrl = await listen(server)
+
+    const abortRes = await fetch(`${baseUrl}/abort`)
+    expect(abortRes.status).toBe(200)
+    expect(await abortRes.json()).toEqual({ ok: true })
+
+    // Verify non-ASCII header bytes with waitUntil match flushHeaders UTF-8 encoding (C3 A9, not E9)
+    const rawBytes = await new Promise<Buffer>((resolve, reject) => {
+      const parsed = new URL(`${baseUrl}/non-ascii`)
+      const net = require('node:net') as typeof import('node:net')
+      const sock = net.connect(Number(parsed.port), parsed.hostname, () => {
+        sock.write(
+          `GET /non-ascii HTTP/1.1\r\nHost: ${parsed.host}\r\nConnection: close\r\n\r\n`
+        )
+      })
+      const chunks: Buffer[] = []
+      sock.on('data', (c) => chunks.push(c))
+      sock.on('end', () => resolve(Buffer.concat(chunks)))
+      sock.on('error', reject)
+    })
+    const headEnd = rawBytes.indexOf('\r\n\r\n')
+    const headBuf = rawBytes.subarray(0, headEnd)
+    expect(headBuf.includes(Buffer.from('café', 'utf8'))).toBe(true)
+  })
 })
