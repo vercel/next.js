@@ -92,4 +92,16 @@ describe('app-route-response-delivery', () => {
     expect(data.revalidated).toBe(true)
     expect(data.padding).toBe('x'.repeat(2048))
   })
+
+  it('delivers retained headers and cookies mutations made after NextResponse.clone()', async () => {
+    const res = await next.fetch('/api/cloned-headers')
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ retained: true })
+    expect(res.headers.get('x-after-clone')).toBe('live')
+    expect(res.headers.get('x-clone-had-after')).toBe('null')
+    expect(res.headers.get('x-clone-cookie-count')).toBe('1')
+    const cookies = res.headers.getSetCookie()
+    expect(cookies.some((c) => c.startsWith('before_clone=1'))).toBe(true)
+    expect(cookies.some((c) => c.startsWith('after_clone=2'))).toBe(true)
+  })
 })

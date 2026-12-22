@@ -673,4 +673,31 @@ describe('sendResponse', () => {
     const headBuf = rawBytes.subarray(0, headEnd)
     expect(headBuf.includes(Buffer.from('café', 'utf8'))).toBe(true)
   })
+
+  it('keeps fast-sent NextResponse.json bodies consumed across bodyUsed, body, clone, and text()', async () => {
+    let sentResponse: NextResponse | undefined
+    server = http.createServer(async (req, res) => {
+      sentResponse = NextResponse.json({ consumed: true })
+      await sendResponse(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        sentResponse
+      )
+    })
+    const baseUrl = await listen(server)
+
+    const res = await fetch(`${baseUrl}/`)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ consumed: true })
+
+    expect(sentResponse).toBeDefined()
+    expect(sentResponse!.bodyUsed).toBe(true)
+    await expect(sentResponse!.text()).rejects.toThrow(TypeError)
+    expect(() => sentResponse!.clone()).toThrow(TypeError)
+    // Accessing .body materializes the underlying native Response; it must stay consumed.
+    expect(sentResponse!.body).not.toBeNull()
+    expect(sentResponse!.bodyUsed).toBe(true)
+    await expect(sentResponse!.text()).rejects.toThrow(TypeError)
+    expect(() => sentResponse!.clone()).toThrow(TypeError)
+  })
 })
