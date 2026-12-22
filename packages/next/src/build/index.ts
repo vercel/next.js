@@ -58,7 +58,11 @@ import type {
   RouteHas,
 } from '../lib/load-custom-routes'
 import { nonNullable } from '../lib/non-nullable'
-import { recursiveDeleteSyncWithAsyncRetries } from '../lib/recursive-delete'
+import {
+  recursiveDeleteInBackground,
+  recursiveDeleteSyncWithAsyncRetries,
+  type BackgroundDeletion,
+} from '../lib/recursive-delete'
 import { verifyPartytownSetup } from '../lib/verify-partytown-setup'
 import {
   BUILD_ID_FILE,
@@ -1427,6 +1431,25 @@ export default async function build(
   let deferWarningsToExit = false
   process.once('exit', () => flushTurbopackWarnings())
 
+  // With Turbopack, the previous build output is deleted in the background
+  // while compiling.
+  let oldOutputDeletion: BackgroundDeletion | undefined
+  let oldOutputDeleted: Promise<void> | undefined
+  // Called only after the cleanup started (or in the final `finally`). Later
+  // calls return the same promise, so a failure is reported once.
+  const waitForOldOutputDeletion = () =>
+    (oldOutputDeleted ??= (async () => {
+      const deletion = oldOutputDeletion
+      const err = await deletion?.wait()
+      if (deletion && err) {
+        // The old output was moved out of the way, so it can't affect this
+        // build. The next build retries the deletion.
+        Log.warn(
+          `Failed to delete the previous build output in ${deletion.path}, the next build will retry: ${isError(err) ? err.message : String(err)}`
+        )
+      }
+    })())
+
   try {
     const nextBuildSpan = trace('next-build', undefined, {
       buildMode: experimentalBuildMode,
@@ -1671,14 +1694,34 @@ export default async function build(
       )
 
       if (config.cleanDistDir && !isGenerateMode) {
-        await nextBuildSpan
-          .traceChild('clean')
-          .traceAsyncFn(() =>
-            recursiveDeleteSyncWithAsyncRetries(
+        const exclude = new Set([
+          'cache',
+          'dev',
+          'diagnostics',
+          'lock',
+          'trace',
+        ])
+        // Only when nothing reads the distDir while compiling: Turbopack can't
+        // access `config.distDir`, but webpack traces files during compilation,
+        // which can include the distDir. With a custom export output, the
+        // build output is not in `config.distDir`.
+        const deleteInBackground =
+          bundler === Bundler.Turbopack && !hasCustomExportOutput(config)
+        await nextBuildSpan.traceChild('clean').traceAsyncFn(async () => {
+          if (deleteInBackground) {
+            oldOutputDeletion = await recursiveDeleteInBackground(
               distDir,
-              new Set(['cache', 'dev', 'diagnostics', 'lock', 'trace'])
+              exclude
             )
-          )
+          } else {
+            await recursiveDeleteSyncWithAsyncRetries(
+              distDir,
+              exclude,
+              undefined,
+              { removeWholeSubtrees: true }
+            )
+          }
+        })
       }
 
       const publicDir = path.join(dir, 'public')
@@ -2135,6 +2178,8 @@ export default async function build(
 
       // For pages directory, we run type checking after route collection but before build.
       if (!appDir && !isCompileMode) {
+        // `tsconfig.json` may include files of the previous build output.
+        await waitForOldOutputDeletion()
         await startTypeChecking(typeCheckingOptions)
       }
 
@@ -2400,6 +2445,10 @@ export default async function build(
             )
           }
         }
+        // Nothing after compiling may see the previous build output.
+        await nextBuildSpan
+          .traceChild('wait-for-clean')
+          .traceAsyncFn(waitForOldOutputDeletion)
         await runAfterProductionCompile({
           config,
           buildSpan: nextBuildSpan,
@@ -5448,6 +5497,8 @@ export default async function build(
     }
     throw e
   } finally {
+    // When the build failed before it waited for this. Never rejects.
+    await waitForOldOutputDeletion()
     try {
       // @ts-expect-error Existence of staticWorker is checked here intentionally.
       if (staticWorker) {
