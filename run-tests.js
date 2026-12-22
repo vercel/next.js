@@ -611,12 +611,6 @@ const testFilters = {
   e2e: 'test/e2e/',
 }
 
-const mockTrace = () => ({
-  traceAsyncFn: (fn) => fn(mockTrace()),
-  traceFn: (fn) => fn(mockTrace()),
-  traceChild: () => mockTrace(),
-})
-
 // which types we have configured to run separate
 // `examples/` additionally excludes test files inside example apps, which run
 // with each example's own jest/vitest setup instead of this runner.
@@ -1265,7 +1259,6 @@ ${ENDGROUP}`)
     } else {
       console.log(`${GROUP}Creating shared Next.js install`)
       const { installDir, pkgPaths } = await createNextInstall({
-        parentSpan: mockTrace(),
         dependencies: getDefaultTestDependencies(),
       })
 

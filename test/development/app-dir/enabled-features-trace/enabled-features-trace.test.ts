@@ -4,7 +4,10 @@ import { readFileSync } from 'fs'
 import { createServer } from 'http'
 import { spawn } from 'child_process'
 import { retry } from 'next-test-utils'
-import { parseTraceFile } from '../../../lib/parse-trace-file'
+import {
+  expectTraceEventContract,
+  parseTraceFile,
+} from '../../../lib/parse-trace-file'
 
 describe('enabled features in trace', () => {
   const { next, isNextDev } = nextTestSetup({
@@ -12,11 +15,10 @@ describe('enabled features in trace', () => {
     startArgs: ['--no-server-fast-refresh'],
     env: {
       // Trace events are buffered in memory, and `render-path` is recorded when
-      // the response closes, too late for any flush other than the one the dev
-      // server performs while shutting down. The parent `next dev` process
-      // escalates to SIGKILL 100ms after signalling the child, and on a busy
-      // machine the child does not reliably get scheduled to run its cleanup
-      // within that window, so the span never reaches the trace file.
+      // the response closes, so it can remain buffered until shutdown. The
+      // parent `next dev` process escalates to SIGKILL shortly after signalling
+      // the child. On a busy machine, the child may not run cleanup in time
+      // to write the span.
       // `NEXT_EXIT_TIMEOUT_MS` raises that budget for cases like this one,
       // where the flushed output matters more than how quickly the server
       // exits.
@@ -34,9 +36,8 @@ describe('enabled features in trace', () => {
   beforeAll(async () => {
     tracePath = join(next.testDir, '.next/dev/trace')
 
-    // Request a page so that the spans under test get recorded. The dev server
-    // creates the trace file on its own as soon as the first compile finishes,
-    // so its existence says nothing about whether this request has happened.
+    // Request a page to record the spans under test. Trace file existence
+    // alone does not tell us which events have been written.
     const $ = await next.render$('/')
     const pageText = $('p').text()
     if (pageText !== 'hello world') {
@@ -57,7 +58,8 @@ describe('enabled features in trace', () => {
   })
 
   it('should record enabled features on root span', async () => {
-    const { eventsByName } = parseTraceFile(tracePath)
+    const { events, eventsByName } = parseTraceFile(tracePath)
+    expectTraceEventContract(events)
 
     // Verify start-dev-server span has feature tags
     const [startDevServerEvent] = eventsByName.get('start-dev-server') ?? []

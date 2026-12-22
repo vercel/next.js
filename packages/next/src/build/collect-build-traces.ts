@@ -1,7 +1,7 @@
 import type { FunctionsConfigManifest } from './index'
 // Import cpu-profile to start profiling early if enabled
 import '../server/lib/cpu-profile'
-import { Span } from '../trace'
+import { trace, type Span } from '../trace'
 import type { NextConfigComplete } from '../server/config-shared'
 
 import {
@@ -100,7 +100,7 @@ export async function collectBuildTraces({
   distDir,
   edgeRuntimeRoutes,
   staticPages,
-  nextBuildSpan = new Span({ name: 'build' }),
+  nextBuildSpan = trace('build'),
   buildTraceContext,
   outputFileTracingRoot,
 }: {

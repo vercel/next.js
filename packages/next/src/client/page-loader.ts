@@ -90,7 +90,8 @@ export default class PageLoader {
   }
 
   getMiddleware() {
-    // Webpack production
+    // Webpack production, and Turbopack production without middleware (both
+    // inline the matchers)
     if (
       process.env.NODE_ENV === 'production' &&
       process.env.__NEXT_MIDDLEWARE_MATCHERS
@@ -102,7 +103,8 @@ export default class PageLoader {
           (middlewareMatchers as any as ProxyMatcher[])
         : undefined
       return window.__MIDDLEWARE_MATCHERS
-      // Turbopack production
+      // Turbopack production with middleware: matchers are loaded from
+      // `_clientMiddlewareManifest.js`
     } else if (process.env.NODE_ENV === 'production') {
       if (window.__MIDDLEWARE_MATCHERS) {
         return window.__MIDDLEWARE_MATCHERS
