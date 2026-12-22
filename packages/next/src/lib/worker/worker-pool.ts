@@ -89,6 +89,11 @@ function deserializeCause(cause: SerializedErrorCause): unknown {
 
 /** Set `cause` as a non-enumerable property, like `new Error(msg, { cause })`. */
 function setErrorCause(error: Error, cause: SerializedErrorCause): void {
+  // Neither a wrapped value nor an error description, e.g. `{}` after JSON
+  // dropped a value it can't represent: there's no cause to restore.
+  if (!('value' in cause) && typeof cause.message !== 'string') {
+    return
+  }
   Object.defineProperty(error, 'cause', {
     value: deserializeCause(cause),
     enumerable: false,

@@ -66,6 +66,11 @@ exports.errorWithThrowingCauseGetter = (nested) => {
 exports.errorWithNullishCause = (cause) => {
   throw new Error('nullish cause', { cause: cause === 'null' ? null : undefined })
 }
+exports.errorWithFunctionOrSymbolCause = (kind, nested) => {
+  const value = kind === 'symbol' ? Symbol('cause') : function cause() {}
+  const cause = nested ? new Error('middle boom', { cause: value }) : value
+  throw Object.assign(new Error('outer boom', { cause }), { code: 'E_KEEP' })
+}
 exports.errorWithDeepCause = () => {
   let error = new Error('cause 10')
   for (let i = 9; i >= 0; i--) {
@@ -122,6 +127,7 @@ exports.strayThrow = () =>
         'errorWithPrototypeName',
         'errorWithOwnName',
         'errorWithNullishCause',
+        'errorWithFunctionOrSymbolCause',
         'errorWithThrowingGetter',
         'errorWithThrowingCauseGetter',
         'strayThrow',
@@ -253,6 +259,30 @@ exports.strayThrow = () =>
       .catch((err) => err)
     expect(withUndefined.message).toBe('nullish cause')
     expect(withUndefined.cause).toBeUndefined()
+  })
+
+  it.each([
+    ['a function', 'function'],
+    ['a symbol', 'symbol'],
+  ])('drops a cause that is %s', async (_, kind) => {
+    const worker = createWorker()
+    const error: any = await worker
+      .errorWithFunctionOrSymbolCause(kind, false)
+      .catch((err) => err)
+    expect(error.message).toBe('outer boom')
+    expect(error.code).toBe('E_KEEP')
+    expect(Object.prototype.hasOwnProperty.call(error, 'cause')).toBe(false)
+
+    const nested: any = await worker
+      .errorWithFunctionOrSymbolCause(kind, true)
+      .catch((err) => err)
+    expect(nested.message).toBe('outer boom')
+    expect(nested.code).toBe('E_KEEP')
+    expect(nested.cause).toBeInstanceOf(Error)
+    expect(nested.cause.message).toBe('middle boom')
+    expect(Object.prototype.hasOwnProperty.call(nested.cause, 'cause')).toBe(
+      false
+    )
   })
 
   it('recreates nested causes up to a fixed depth', async () => {

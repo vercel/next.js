@@ -37,9 +37,17 @@ function hasOwnCause(error: unknown): error is { cause: unknown } {
 
 /**
  * Serialize the `cause` of an error. It's usually a non-enumerable own
- * property, so spreading the error doesn't include it.
+ * property, so spreading the error doesn't include it. Returns `undefined` for
+ * a cause that can't be sent (a function or a symbol): JSON would silently drop
+ * it, and the parent would see an empty wrapper.
  */
-function serializeCause(cause: unknown, depth: number): SerializedErrorCause {
+function serializeCause(
+  cause: unknown,
+  depth: number
+): SerializedErrorCause | undefined {
+  if (typeof cause === 'function' || typeof cause === 'symbol') {
+    return undefined
+  }
   if (!(cause instanceof Error)) {
     return { value: cause }
   }
