@@ -201,6 +201,7 @@ import {
   isStaticWorkerKillRecoveryEnabled,
   recoverMemoryAfterWorkerKill,
 } from './static-worker-memory'
+import { waitWhileUnderMemoryPressure } from '../lib/memory/pressure'
 import { removeStaleDevTypes } from '../lib/typescript/remove-stale-dev-types'
 import { generateInterceptionRoutesRewrites } from '../lib/generate-interception-routes-rewrites'
 
@@ -2223,6 +2224,25 @@ export default async function build(
       // Static workers killed (possibly by the OOM killer) during this build
       // share one recovery budget, across all static worker pools.
       const workerKillBudget = createWorkerKillBudget()
+      // Turbopack keeps shutting down (e.g. persisting its cache) while the
+      // build moves on. When memory is tight, hold off starting the next
+      // memory-hungry step until it has released its memory. A no-op for
+      // webpack, which has nothing to wait for.
+      const waitForTurbopackShutdownUnderMemoryPressure = async (
+        nextStep: string
+      ) => {
+        if (
+          bundler !== Bundler.Turbopack ||
+          !config.experimental.adaptBuildToMemoryPressure
+        ) {
+          return
+        }
+        await waitWhileUnderMemoryPressure(shutdownPromise, () =>
+          Log.info(
+            `Memory is low, waiting for Turbopack to release its memory before ${nextStep}`
+          )
+        )
+      }
       if (!isGenerateMode) {
         if (bundler === Bundler.Turbopack) {
           if (config.experimental.goRoutes) {
@@ -2389,6 +2409,7 @@ export default async function build(
         await updateBuildDiagnostics({
           buildStage: 'type-checking',
         })
+        await waitForTurbopackShutdownUnderMemoryPressure('type checking')
         await startTypeChecking(typeCheckingOptions)
         traceMemoryUsage('Finished type checking', nextBuildSpan)
       }
@@ -2689,6 +2710,7 @@ export default async function build(
 
       process.env.NEXT_PHASE = PHASE_PRODUCTION_BUILD
 
+      await waitForTurbopackShutdownUnderMemoryPressure('collecting page data')
       staticWorker = createStaticWorker(config, {
         numberOfWorkers,
         // Port offset 0: export-page workers get the first debugger port after
@@ -3813,6 +3835,9 @@ export default async function build(
           }
 
           const outdir = path.join(distDir, 'export')
+          await waitForTurbopackShutdownUnderMemoryPressure(
+            'generating static pages'
+          )
           const exportResult = await exportApp(
             dir,
             {

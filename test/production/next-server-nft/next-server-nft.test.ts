@@ -275,6 +275,7 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/lib/known-edge-safe-packages.json",
            "/node_modules/next/dist/lib/load-custom-routes.js",
            "/node_modules/next/dist/lib/memory/gc-observer.js",
+           "/node_modules/next/dist/lib/memory/pressure.js",
            "/node_modules/next/dist/lib/memory/shutdown.js",
            "/node_modules/next/dist/lib/memory/startup.js",
            "/node_modules/next/dist/lib/memory/trace.js",
