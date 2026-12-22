@@ -290,19 +290,22 @@ exports.strayThrow = () =>
     )
   })
 
-  it('recreates an AggregateError with its message, also as a cause', async () => {
+  it('recreates an AggregateError with its message', async () => {
     const worker = createWorker()
     const error: any = await worker.aggregateError(false).catch((err) => err)
     expect(error).toBeInstanceOf(AggregateError)
     expect(error.message).toBe('all failed')
     // Its `errors` aren't sent.
     expect(error.errors).toEqual([])
+  })
 
-    const outer: any = await worker.aggregateError(true).catch((err) => err)
-    expect(outer.message).toBe('outer boom')
-    expect(outer.cause).toBeInstanceOf(AggregateError)
-    expect(outer.cause.message).toBe('all failed')
-    expect(outer.cause.errors).toEqual([])
+  it('recreates an AggregateError cause with its message', async () => {
+    const worker = createWorker()
+    const error: any = await worker.aggregateError(true).catch((err) => err)
+    expect(error.message).toBe('outer boom')
+    expect(error.cause).toBeInstanceOf(AggregateError)
+    expect(error.cause.message).toBe('all failed')
+    expect(error.cause.errors).toEqual([])
   })
 
   it('recreates nested causes up to a fixed depth', async () => {

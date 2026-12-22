@@ -25,46 +25,19 @@ import {
 
 /**
  * Create an error with the named global constructor (e.g. TypeError,
- * RangeError) when there is one, or a plain `Error`.
+ * RangeError) when there is one, or a plain `Error`. AggregateError takes
+ * `(errors, message)`; its `errors` aren't sent, so they're empty.
  */
-/**
- * Built-in error constructors whose first argument isn't the message. The
- * other arguments (e.g. an AggregateError's `errors`) aren't sent.
- */
-const ERROR_CONSTRUCTOR_ARGS: Record<string, (message: string) => unknown[]> = {
-  AggregateError: (message) => [[], message],
-  SuppressedError: (message) => [undefined, undefined, message],
-}
-
 function createError(name: string, message: string): Error {
   const ErrorConstructor = (globalThis as Record<string, unknown>)[name]
+  if (name === 'AggregateError' && typeof ErrorConstructor === 'function') {
+    return new (ErrorConstructor as AggregateErrorConstructor)([], message)
+  }
   if (
     typeof ErrorConstructor === 'function' &&
     (ErrorConstructor === Error || ErrorConstructor.prototype instanceof Error)
   ) {
-    const args = Object.prototype.hasOwnProperty.call(
-      ERROR_CONSTRUCTOR_ARGS,
-      name
-    )
-      ? ERROR_CONSTRUCTOR_ARGS[name](message)
-      : [message]
-    let error: Error
-    try {
-      error = Reflect.construct(ErrorConstructor, args)
-    } catch {
-      return new Error(message)
-    }
-    // A constructor that takes its arguments in another order still gets the
-    // message.
-    if (error.message !== message) {
-      Object.defineProperty(error, 'message', {
-        value: message,
-        enumerable: false,
-        configurable: true,
-        writable: true,
-      })
-    }
-    return error
+    return new (ErrorConstructor as ErrorConstructor)(message)
   }
   return new Error(message)
 }
