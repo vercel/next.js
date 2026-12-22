@@ -56,7 +56,7 @@ impl DiskFileSystem {
     /// An entry whose name only differs in case from a kept path (or one of its ancestors), e.g.
     /// the directory with the previous spelling after a case-only rename, is treated like that
     /// path when it is the same entry on a case-insensitive file system (an alias, which the write
-    /// corrects to the requested spelling, see [`crate::casing::Casing`]), and removed when it
+    /// corrects to the requested spelling, see `crate::casing::Casing`), and removed when it
     /// is a distinct entry. A kept path wins over a traversed one. The comparison lowercases names,
     /// which doesn't cover every equivalence a file system might apply (e.g. Unicode
     /// normalization).
