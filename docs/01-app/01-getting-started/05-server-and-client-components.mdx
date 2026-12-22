@@ -128,12 +128,16 @@ Then, on the client:
 >
 > Hydration is React's process for attaching [event handlers](https://react.dev/learn/responding-to-events) to the DOM, to make the static HTML interactive.
 
+If the first render depends on a value that only exists in the browser, such as a theme or time zone, see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration).
+
 ### Subsequent Navigations
 
 On subsequent navigations:
 
 - The **RSC Payload** is prefetched and cached for instant navigation.
 - **Client Components** are rendered entirely on the client, without the server-rendered HTML.
+
+When [`cacheComponents`](/docs/app/api-reference/config/next-config-js/cacheComponents) is enabled, the App Router preserves Client Component state across navigations using React `<Activity>`. See [Preserving UI state](/docs/app/guides/preserving-ui-state).
 
 ## Examples
 
