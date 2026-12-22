@@ -31,12 +31,6 @@ export function registerAppShellExcludedCacheTests(
           // Caches with `stale < MIN_SHELL_STALE` are not allowed in app shells
           // (although they are allowed in runtime prefetches).
 
-          // TODO(app-shells): We're reporting caches that only resolve in a prefetch
-          // as URL data (same as `prefetch()`) which is a bit misleading.
-          // The suggested fixes might also be confusing, because they don't mention
-          // that increasing `stale` would help.
-          // We should improve this.
-
           beforeEach(async () => {
             await restartDevServerToEnsureColdCaches()
           })
@@ -61,7 +55,7 @@ export function registerAppShellExcludedCacheTests(
                        ],
                      },
                    ],
-                   "description": "Next.js encountered URL data outside of Suspense.",
+                   "description": "Next.js encountered a short-lived cache during a navigation.",
                    "environmentLabel": "Server",
                    "label": "Instant",
                    "source": "app/shells/(default)/invalid-non-shell-cache/page.tsx (23:9) @ PrefetchContent
@@ -77,15 +71,16 @@ export function registerAppShellExcludedCacheTests(
               const result = await prerender(routeInBuild)
               expect(extractBuildValidationError(result.cliOutput))
                 .toMatchInlineSnapshot(`
-                    "Error: Route "/shells/invalid-non-shell-cache": Next.js encountered URL data during prerendering or a navigation.
+                    "Error: Route "/shells/invalid-non-shell-cache": Next.js encountered a short-lived cache during prerendering or a navigation.
 
-                    \`params\` or \`searchParams\` accessed outside of \`<Suspense>\` may prevent the navigation from being instant, leading to a slower user experience.
+                    Accessing a short-lived cache outside of \`<Suspense>\` prevents the navigation from being instant, leading to a slower user experience.
 
                     Ways to fix this:
-                      - [stream] Provide a placeholder with \`<Suspense fallback={...}>\` around the data access
+                      - [cache] Increase the cache lifetime
+                      - [stream] Wrap the short-lived cache access in \`<Suspense fallback={...}>\`
                       - [block] Set \`export const instant = false\` to allow a blocking route
 
-                    Learn more: https://nextjs.org/docs/messages/instant-shell-url-data
+                    Learn more: https://nextjs.org/docs/messages/short-lived-cache#route-content
                         at main (<anonymous>)
                         at body (<anonymous>)
                         at html (<anonymous>)
@@ -116,7 +111,7 @@ export function registerAppShellExcludedCacheTests(
                        ],
                      },
                    ],
-                   "description": "Next.js encountered URL data outside of Suspense.",
+                   "description": "Next.js encountered a short-lived cache during a navigation.",
                    "environmentLabel": "Server",
                    "label": "Instant",
                    "source": "app/shells/(default)/invalid-non-shell-cache/page.tsx (23:9) @ PrefetchContent

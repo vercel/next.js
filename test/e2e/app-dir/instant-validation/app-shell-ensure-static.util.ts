@@ -234,6 +234,7 @@ export function registerAppShellEnsureStaticTests(
 
                Ways to fix this:
                  - [cache] For uncached data (\`fetch\`, database calls): cache the access with \`"use cache"\` (does not apply to \`connection()\`)
+                 - [cache] For short-lived caches: increase the cache lifetime. See https://nextjs.org/docs/messages/static-short-lived-cache#route-content
                  - [remove] Remove the data access
                  - [client] Read the data on the client
 

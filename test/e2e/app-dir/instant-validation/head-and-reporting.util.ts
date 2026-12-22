@@ -684,10 +684,6 @@ export function registerNonAppShellValidationTests(
         // Caches with `expire < MIN_PRERENDERABLE_EXPIRE` are not allowed
         // in static prerenders.
 
-        // TODO(app-shells): We currently report these caches as runtime data.
-        // The suggested fixes might be confusing, because they don't mention
-        // that increasing `expire` would help.
-
         beforeEach(async () => {
           await restartDevServerToEnsureColdCaches()
         })
@@ -712,7 +708,7 @@ export function registerNonAppShellValidationTests(
                    ],
                  },
                ],
-               "description": "Next.js encountered runtime data during a navigation.",
+               "description": "Next.js encountered a short-lived cache during a navigation.",
                "environmentLabel": "Server",
                "label": "Instant",
                "source": "app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (22:9) @ SessionContent
@@ -728,15 +724,16 @@ export function registerNonAppShellValidationTests(
             const result = await prerender(route)
             expect(extractBuildValidationError(result.cliOutput))
               .toMatchInlineSnapshot(`
-             "Error: Route "/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache": Next.js encountered runtime data during prerendering or a navigation.
+             "Error: Route "/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache": Next.js encountered a short-lived cache during prerendering or a navigation.
 
-             \`cookies()\`, \`headers()\`, \`params\`, or \`searchParams\` accessed outside of \`<Suspense>\` prevents the route from being prerendered or the navigation from being instant, leading to a slower user experience.
+             Accessing a short-lived cache outside of \`<Suspense>\` prevents the navigation from being instant, leading to a slower user experience.
 
              Ways to fix this:
-               - [stream] Provide a placeholder with \`<Suspense fallback={...}>\` around the data access
+               - [cache] Increase the cache lifetime
+               - [stream] Wrap the short-lived cache access in \`<Suspense fallback={...}>\`
                - [block] Set \`export const instant = false\` to allow a blocking route
 
-             Learn more: https://nextjs.org/docs/messages/blocking-prerender-runtime
+             Learn more: https://nextjs.org/docs/messages/short-lived-cache#route-content
                  at main (<anonymous>)
                  at body (<anonymous>)
                  at html (<anonymous>)
@@ -768,7 +765,7 @@ export function registerNonAppShellValidationTests(
                    ],
                  },
                ],
-               "description": "Next.js encountered runtime data during a navigation.",
+               "description": "Next.js encountered a short-lived cache during a navigation.",
                "environmentLabel": "Server",
                "label": "Instant",
                "source": "app/suspense-in-root/non-app-shell/invalid-unguarded-non-prerenderable-cache/page.tsx (22:9) @ SessionContent
