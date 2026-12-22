@@ -16,7 +16,10 @@ use crate::{
         GraphTraversalAction, ModuleGraph,
         module_batch::ModuleOrBatch,
         module_batches::ModuleBatchesGraphEdge,
-        style_groups::{StyleGroups, StyleGroupsConfig, StyleItemInfo},
+        style_groups::{
+            ChunkGroupStyles, StyleGroups, StyleGroupsConfig, StyleItemInfo,
+            remove_styles_available_from_parents,
+        },
     },
 };
 
@@ -63,7 +66,8 @@ struct StyleCollection {
 }
 
 /// Walk every chunk group in `module_graph` post-order, collecting:
-///  * the ordered list of CSS modules each chunk group loads,
+///  * the ordered list of CSS modules each chunk group loads, without the CSS that is always
+///    available from the contexts it is chunked in (see [`remove_styles_available_from_parents`]),
 ///  * per-module metadata (style type, ident, size, chunk item, and per-group position).
 async fn collect_style_modules_per_chunk_group(
     module_graph: Vc<ModuleGraph>,
@@ -74,12 +78,14 @@ async fn collect_style_modules_per_chunk_group(
         .module_batches(chunking_context.batching_config())
         .await?;
     let async_module_info = module_graph.async_module_info();
+    // Per discovered chunkable module: `Some(info)` for style modules (with empty per-group
+    // positions until all lists are final) and `None` for other modules, which still occupy an
+    // entry so they are only classified once.
     let mut module_info_map: FxIndexMap<ResolvedVc<Box<dyn ChunkableModule>>, Option<ModuleInfo>> =
         FxIndexMap::default();
 
     // Compute the style modules in each chunk group
-    let mut chunk_group_state: Vec<ChunkGroupState> = Vec::new();
-    let mut idx = 0;
+    let mut styles_per_chunk_group: ChunkGroupStyles = Vec::with_capacity(all_chunk_groups.len());
     for (i, chunk_group) in all_chunk_groups.iter().enumerate() {
         let ordered_entries = batches_graph.get_ordered_entries(chunk_group, i)?;
         let mut entries = Vec::with_capacity(chunk_group.entries_count());
@@ -118,10 +124,8 @@ async fn collect_style_modules_per_chunk_group(
         let mut styles = FxIndexSet::default();
         let mut handle_module = async |module| {
             match module_info_map.entry(module) {
-                Entry::Occupied(mut e) => {
-                    if let Some(info) = e.get_mut() {
-                        info.chunk_group_indices.insert(idx, styles.len());
-                        info.index_sum += styles.len();
+                Entry::Occupied(e) => {
+                    if e.get().is_some() {
                         styles.insert(module);
                     }
                 }
@@ -130,10 +134,8 @@ async fn collect_style_modules_per_chunk_group(
                         ResolvedVc::try_sidecast::<Box<dyn StyleModule>>(module)
                     {
                         let style_type = *style_module.style_type().await?;
-                        let mut info =
+                        let info =
                             ModuleInfo::new(style_type, module.ident_string().owned().await?);
-                        info.chunk_group_indices.insert(idx, styles.len());
-                        info.index_sum += styles.len();
                         styles.insert(module);
                         e.insert(Some(info));
                     } else {
@@ -160,16 +162,43 @@ async fn collect_style_modules_per_chunk_group(
             }
         }
 
-        if !styles.is_empty() {
-            chunk_group_state.push(ChunkGroupState {
-                requests: styles.len(),
-                styles,
-            });
-            idx += 1;
-        }
+        styles_per_chunk_group.push(styles.into_iter().collect());
     }
 
-    module_info_map.retain(|_, info| info.is_some());
+    remove_styles_available_from_parents(
+        module_graph,
+        chunking_context,
+        &batches_graph,
+        &all_chunk_groups,
+        &mut styles_per_chunk_group,
+    )
+    .await?;
+
+    // Record each module's position in the chunk groups that still list it. Chunk groups without
+    // style modules get no state.
+    let mut chunk_group_state: Vec<ChunkGroupState> = Vec::new();
+    for styles in styles_per_chunk_group {
+        if styles.is_empty() {
+            continue;
+        }
+        let idx = chunk_group_state.len();
+        for (pos, module) in styles.iter().enumerate() {
+            if let Some(Some(info)) = module_info_map.get_mut(module) {
+                info.chunk_group_indices.insert(idx, pos);
+                info.index_sum += pos;
+            }
+        }
+        chunk_group_state.push(ChunkGroupState {
+            requests: styles.len(),
+            styles: styles.into_iter().collect(),
+        });
+    }
+
+    // Drop non-style modules, and style modules that no chunk group lists anymore.
+    module_info_map.retain(|_, info| {
+        info.as_ref()
+            .is_some_and(|info| !info.chunk_group_indices.is_empty())
+    });
 
     module_info_map.sort_by(|_, a, _, b| {
         let a = a.as_ref().unwrap();

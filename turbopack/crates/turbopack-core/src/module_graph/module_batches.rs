@@ -149,6 +149,17 @@ impl ModuleBatchesGraph {
         Ok(*self.graph.node_weight(entry).unwrap())
     }
 
+    /// Every page entry that scopes an edge of this graph (see
+    /// [`ModuleBatchesGraphEdge::active_for_page_entry`]). Passing all of them as the active page
+    /// entries of [`ModuleBatchesGraph::traverse_edges_from_entries_dfs`] follows every scoped
+    /// edge, which visits a superset of what chunking for any single page entry visits.
+    pub(crate) fn all_page_entry_scopes(&self) -> FxHashSet<ResolvedVc<Box<dyn Module>>> {
+        self.graph
+            .edge_weights()
+            .filter_map(|edge| edge.active_for_page_entry)
+            .collect()
+    }
+
     pub(crate) fn get_first_module(
         &self,
         item: ChunkableModuleOrBatch,
