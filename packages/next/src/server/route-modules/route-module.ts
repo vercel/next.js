@@ -172,17 +172,17 @@ function tryParseSimpleRelativeUrl(url: string): UrlWithParsedQuery | null {
   }
   if (qIdx === -1) {
     return {
-      auth: null,
-      hash: null,
-      host: null,
-      hostname: null,
+      auth: '',
+      hash: '',
+      host: '',
+      hostname: '',
       href: url,
       path: url,
       pathname: url,
-      port: null,
-      protocol: null,
+      port: '',
+      protocol: '',
       query: {},
-      search: null,
+      search: '',
       slashes: null,
     }
   }
@@ -206,7 +206,16 @@ function tryParseSimpleRelativeUrl(url: string): UrlWithParsedQuery | null {
           key = qs.slice(start, eq)
           val = qs.slice(eq + 1, amp)
         }
-        const existing = query[key]
+        if (
+          key === '__proto__' ||
+          key === 'constructor' ||
+          key === 'prototype'
+        ) {
+          return null
+        }
+        const existing = Object.prototype.hasOwnProperty.call(query, key)
+          ? query[key]
+          : undefined
         if (existing === undefined) {
           query[key] = val
         } else if (Array.isArray(existing)) {
@@ -220,15 +229,15 @@ function tryParseSimpleRelativeUrl(url: string): UrlWithParsedQuery | null {
     }
   }
   return {
-    auth: null,
-    hash: null,
-    host: null,
-    hostname: null,
+    auth: '',
+    hash: '',
+    host: '',
+    hostname: '',
     href: url,
-    path: url,
+    path: pathname,
     pathname,
-    port: null,
-    protocol: null,
+    port: '',
+    protocol: '',
     query,
     search,
     slashes: null,
@@ -715,6 +724,7 @@ export abstract class RouteModule<
     }
   }
 
+  /** @internal */
   public isIncrementalCacheReady(nextConfig: NextConfigRuntime): boolean {
     if (process.env.NEXT_RUNTIME === 'edge') return true
     const hasCustomHandler = Boolean(nextConfig.cacheHandler)
@@ -731,6 +741,7 @@ export abstract class RouteModule<
     return true
   }
 
+  /** @internal */
   public createIncrementalCacheSync(
     req: IncomingMessage | BaseNextRequest,
     nextConfig: NextConfigRuntime,
@@ -1004,6 +1015,8 @@ export abstract class RouteModule<
   /**
    * Synchronous fast path for warm requests once instrumentation is registered
    * and tracing is inactive — avoids an async Promise/microtask hop per request.
+   *
+   * @internal
    */
   public prepareSync(
     req: IncomingMessage | BaseNextRequest,
@@ -1023,6 +1036,8 @@ export abstract class RouteModule<
    * common clean request case with minimal allocations and falls back to
    * `prepareImplBody` for any non-trivial case (cookies, rewrites, basePath,
    * on-demand revalidation, middleware cookies, or non-simple URLs).
+   *
+   * @internal
    */
   public prepareAppRouteFast(
     req: IncomingMessage,
@@ -1283,20 +1298,7 @@ export abstract class RouteModule<
     }
   }
 
-  /**
-   * Makes sure `instrumentation.ts` is registered for the Node.js runtime.
-   * Safe to call more than once per request. Returns the absolute project
-   * directory (`undefined` in the edge runtime, which handles loading
-   * instrumentation at the edge adapter level).
-   *
-   * With `deferSpans` (callers of `traceRequest`), it also returns the
-   * `instrumentation` to pass to `traceRequest`: when this call triggered
-   * registration, the lifecycle spans of `instrumentation.ts` are not emitted
-   * yet but emitted inside the request span.
-   *
-   * @internal - called by `prepare` and by the Next.js build templates before
-   * `traceRequest`.
-   */
+  /** @internal */
   public ensureInstrumentationSync(req: IncomingMessage | BaseNextRequest): {
     absoluteProjectDir: string | undefined
     instrumentation: RequestInstrumentation | undefined
@@ -1334,10 +1336,25 @@ export abstract class RouteModule<
     return { absoluteProjectDir, instrumentation: undefined }
   }
 
+  /** @internal */
   public isInstrumentationReady(): boolean {
     return isInstrumentationRegistered
   }
 
+  /**
+   * Makes sure `instrumentation.ts` is registered for the Node.js runtime.
+   * Safe to call more than once per request. Returns the absolute project
+   * directory (`undefined` in the edge runtime, which handles loading
+   * instrumentation at the edge adapter level).
+   *
+   * With `deferSpans` (callers of `traceRequest`), it also returns the
+   * `instrumentation` to pass to `traceRequest`: when this call triggered
+   * registration, the lifecycle spans of `instrumentation.ts` are not emitted
+   * yet but emitted inside the request span.
+   *
+   * @internal - called by `prepare` and by the Next.js build templates before
+   * `traceRequest`.
+   */
   public async ensureInstrumentation(
     req: IncomingMessage | BaseNextRequest,
     { deferSpans = false }: { deferSpans?: boolean } = {}
@@ -1545,7 +1562,7 @@ export abstract class RouteModule<
       return
     }
     const hasInitialQuery = simpleParsed
-      ? simpleParsed.search !== null && simpleParsed.search.length > 1
+      ? Boolean(simpleParsed.search && simpleParsed.search.length > 1)
       : Object.keys(parsedUrl.query).length > 0
     addRequestMeta(
       req,

@@ -6363,6 +6363,9 @@ async function stagedRenderWithCachesInDev({
         // context and exclude its fetches from the request's metrics.
         const validationWorkStore: WorkStore = {
           ...ctx.workStore,
+          incrementalCache: ctx.workStore.incrementalCache,
+          refreshTagsByCacheKind: ctx.workStore.refreshTagsByCacheKind,
+          reactServerErrorsByDigest: ctx.workStore.reactServerErrorsByDigest,
           afterContext: createNoopAfterContext(),
           shouldTrackFetchMetrics: false,
         }

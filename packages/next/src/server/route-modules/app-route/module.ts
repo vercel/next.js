@@ -125,12 +125,8 @@ type AppRouteRequestInsightsRuntime = {
 
 let appRouteRequestInsightsRuntime: AppRouteRequestInsightsRuntime | undefined
 
-const IS_DEV_SERVER_WITH_INSIGHTS = Boolean(
-  process.env.__NEXT_DEV_SERVER && process.env.__NEXT_REQUEST_INSIGHTS
-)
-
 function markAppRouteRequestSource(): void {
-  if (IS_DEV_SERVER_WITH_INSIGHTS) {
+  if (process.env.__NEXT_DEV_SERVER && process.env.__NEXT_REQUEST_INSIGHTS) {
     if (!appRouteRequestInsightsRuntime) {
       const { getRequestInsightsIdentity } =
         require('../../lib/trace/request-insights-identity') as typeof import('../../lib/trace/request-insights-identity')
