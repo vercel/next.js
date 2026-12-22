@@ -1593,24 +1593,6 @@ export default async function build(
       // Install the native bindings early so we can have synchronous access later.
       await installBindings(config.experimental?.useWasmBinary)
 
-      if (
-        bundler === Bundler.Turbopack &&
-        config.experimental.turbopackBuildWorker &&
-        !isGenerateMode &&
-        experimentalBuildMode !== 'generate-env'
-      ) {
-        // Spawn the worker now, so it starts up while the build gets ready to
-        // compile. It inherits the environment, so this must happen after the
-        // build has set the environment variables it needs (e.g.
-        // `NEXT_DEPLOYMENT_ID` above). It also loads the native bindings, so
-        // it must start after `installBindings()` has finished: that may
-        // download and extract them, and a second, concurrent download would
-        // find the half-extracted directory and load incomplete files.
-        turbopackBuildWorker = new TurbopackBuildWorker({
-          useWasmBinary: !!config.experimental.useWasmBinary,
-        })
-      }
-
       // Set up code frame renderer for error formatting
       const { installCodeFrameSupport } =
         require('../server/lib/install-code-frame') as typeof import('../server/lib/install-code-frame')
@@ -1649,6 +1631,24 @@ export default async function build(
       // need to populate in normal runtime env
       if (isCompileMode || isGenerateMode) {
         populateStaticEnv(config, config.deploymentId)
+      }
+
+      if (
+        bundler === Bundler.Turbopack &&
+        config.experimental.turbopackBuildWorker &&
+        !isGenerateMode
+      ) {
+        // Spawn the worker now, so it starts up while the build gets ready to
+        // compile. It inherits the environment, so this must happen after the
+        // build has set the environment variables it needs (e.g.
+        // `NEXT_DEPLOYMENT_ID` and compile mode's static env above). It also
+        // loads the native bindings, so it must start after
+        // `installBindings()` has finished: that may download and extract
+        // them, and a second, concurrent download would find the
+        // half-extracted directory and load incomplete files.
+        turbopackBuildWorker = new TurbopackBuildWorker({
+          useWasmBinary: !!config.experimental.useWasmBinary,
+        })
       }
 
       const customRoutes: CustomRoutes = await nextBuildSpan

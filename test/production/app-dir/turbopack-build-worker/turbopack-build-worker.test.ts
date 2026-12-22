@@ -148,6 +148,34 @@ describe('turbopack-build-worker', () => {
         }
       )
     })
+
+    it('should run Node.js plugins with the static environment set in compile mode', async () => {
+      // Compile mode doesn't inline `env` from the config later, so it sets it
+      // in `process.env` before compiling. Plugins in worker threads only see
+      // it when the worker starts after that.
+      await next.patchFile(
+        'next.config.ts',
+        (content) =>
+          content!.replace(
+            'turbopackBuildWorker: true,',
+            `turbopackBuildWorker: true,
+    turbopackPluginRuntimeStrategy: 'workerThreads',
+  },
+  env: {
+    TURBOPACK_BUILD_WORKER_COMPILE_ENV: 'from-next-config',`
+          ),
+        () =>
+          next
+            .patchFile('app/compile-env.probe', 'required\n', async () => {
+              const { exitCode, cliOutput } = await next.build({
+                args: ['--experimental-build-mode', 'compile'],
+              })
+              expect(cliOutput).not.toContain('missing compile-mode env')
+              expect(exitCode).toBe(0)
+            })
+            .then(() => {})
+      )
+    })
   })
 
   describe('with debugger options in NODE_OPTIONS', () => {
@@ -230,9 +258,8 @@ describe('turbopack-build-worker', () => {
     })
 
     it('should exit when the build fails before compiling', async () => {
-      // `generateBuildId` runs after the build worker has been spawned, but
-      // before the compilation starts. The worker must not keep the build
-      // process alive.
+      // `generateBuildId` runs before the compilation starts. The build must
+      // still report the failure and exit with the worker enabled.
       await next.patchFile(
         'next.config.ts',
         (content) =>

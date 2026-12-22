@@ -4,7 +4,17 @@
 // worker.
 const inspector = require('inspector')
 
-module.exports = function () {
+module.exports = function (source) {
+  if (this.resourcePath.endsWith('compile-env.probe')) {
+    // `next build --experimental-build-mode compile` sets this from the
+    // config's `env` in `process.env`, as the normal build inlines it later.
+    const value = process.env.TURBOPACK_BUILD_WORKER_COMPILE_ENV
+    if (source.trim() === 'required' && value !== 'from-next-config') {
+      throw new Error(`missing compile-mode env: ${String(value)}`)
+    }
+    return `export default ${JSON.stringify(String(value))}`
+  }
+
   const value = this.resourcePath.endsWith('inspector.probe')
     ? // Whether the loader's process has an open inspector.
       inspector.url()
