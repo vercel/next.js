@@ -4,8 +4,8 @@
 //!
 //! Each case writes a small synthetic project to a temporary directory, builds a module graph with
 //! one entry chunk group per entry module, and chunks every entry and, recursively, every async
-//! chunk group with the availability runtime chunking passes to its async loader. Every case runs
-//! for the default ("loose") and the graph style-groups algorithm, and with nested async
+//! chunk group and web worker with the availability runtime chunking passes to its loader. Every
+//! case runs for the default ("loose") and the graph style-groups algorithm, and with nested async
 //! availability enabled and disabled.
 //!
 //! The generic checks run for every case:
@@ -13,8 +13,8 @@
 //! - completeness: a chunk group context loads every CSS file its group imports (listed by hand in
 //!   each case), either through its own CSS assets or through the CSS already loaded by the
 //!   contexts it was chunked from;
-//! - no global leak: a context's own CSS assets only contain CSS that its group imports or that is
-//!   already loaded.
+//! - no global leak: a context's own CSS assets only contain global CSS that its group imports or
+//!   that is already loaded. CSS Modules may be loaded by groups that don't import them.
 //!
 //! The individual cases add expectations on the number of CSS assets and on the CSS order.
 
@@ -29,7 +29,10 @@ use turbo_tasks::{ResolvedVc, TryJoinIterExt, TurboTasks, Vc};
 use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
 use turbo_tasks_fs::{DiskFileSystem, FileContent, FileSystem};
 use turbo_unix_path::sys_to_unix;
-use turbopack::{ModuleAssetContext, module_options::ModuleOptionsContext};
+use turbopack::{
+    ModuleAssetContext,
+    module_options::{EcmascriptOptionsContext, ModuleOptionsContext, TypescriptTransformOptions},
+};
 use turbopack_browser::BrowserChunkingContext;
 use turbopack_core::{
     asset::Asset,
@@ -44,7 +47,7 @@ use turbopack_core::{
     module::Module,
     module_graph::{
         GraphEntries, ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
-        chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
+        chunk_group_info::{ChunkGroup, ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
         style_groups::StyleGroupsAlgorithm,
     },
     output::OutputAsset,
@@ -65,6 +68,8 @@ struct Case {
     entries: &'static [&'static str],
     /// Modules that are additionally registered as explicit async chunk group roots.
     async_roots: &'static [&'static str],
+    /// `(chunk group, worker module)`: the web workers each chunk group starts.
+    workers: &'static [(&'static str, &'static str)],
     /// The CSS files each chunk group imports, directly or through its modules. Written by hand,
     /// so that the checks don't depend on what chunking produces. Every chunk group must be
     /// listed.
@@ -72,12 +77,12 @@ struct Case {
 }
 
 fn css(name: &str) -> String {
-    let stem = name.trim_end_matches(".css");
+    let stem = name.trim_end_matches(".css").replace('.', "-");
     format!(".{stem} {{ --css-{stem}: 1; }}\n")
 }
 
-/// One chunking context of one chunk group: an entry, or an async chunk group chunked with the
-/// availability of one of its loaders.
+/// One chunking context of one chunk group: an entry, or an async chunk group or web worker chunked
+/// with the availability of one of its loaders.
 #[derive(
     Debug,
     Clone,
@@ -177,6 +182,13 @@ async fn observe_operation(
         CompileTimeInfo::builder(env).cell().await?,
         ModuleOptionsContext {
             environment: Some(env),
+            ecmascript: EcmascriptOptionsContext {
+                // The runtime helper that starts workers is a TypeScript module.
+                enable_typescript_transform: Some(
+                    TypescriptTransformOptions::default().resolved_cell(),
+                ),
+                ..Default::default()
+            },
             ..Default::default()
         }
         .cell(),
@@ -274,9 +286,16 @@ async fn observe_operation(
         Ok(AssetIdent::from_path(project_root.join(name)?).into_vc())
     };
 
+    let mut worker_modules = Vec::new();
+    for chunk_group in module_graph.chunk_group_info().chunk_groups().await?.iter() {
+        if let ChunkGroup::Worker(module) = chunk_group {
+            worker_modules.push((file_name(**module).await?, *module));
+        }
+    }
+
     // Walk every context: the entries, then every async chunk group with the availability its
-    // loader was created with. A module that is already on the path is not entered again, which
-    // ends the walk for async cycles.
+    // loader was created with, and every web worker. A module that is already on the path is not
+    // entered again, which ends the walk for async cycles.
     struct Pending {
         key: ChunkGroupKey,
         availability: AvailabilityInfo,
@@ -329,10 +348,37 @@ async fn observe_operation(
         }
         contexts.push(ObservedContext {
             label: label.clone(),
-            group,
+            group: group.clone(),
             own,
             loaded_before,
         });
+
+        for (_, name) in case.workers.iter().filter(|(from, _)| group == *from) {
+            let (_, module) = worker_modules
+                .iter()
+                .find(|(worker, _)| worker == name)
+                .with_context(|| format!("the graph has no worker {name}"))?;
+            // Same as `make_chunk_group`: only a worker started inside of a worker inherits the
+            // availability.
+            let is_nested = availability.is_in_web_worker();
+            let inherited = if is_nested {
+                result.availability_info
+            } else {
+                AvailabilityInfo::root()
+            };
+            pending.push(Pending {
+                key: ChunkGroupKey::Worker(*module),
+                availability: inherited.in_web_worker(),
+                label: format!("{label} > {name}").into(),
+                group: format!("worker {name}").into(),
+                loaded_before: if is_nested {
+                    loaded.clone()
+                } else {
+                    Vec::new()
+                },
+                path: path.clone(),
+            });
+        }
 
         let mut children = Vec::new();
         for map in &result.async_loader_availability {
@@ -410,6 +456,7 @@ static CASES: &[Case] = &[
         ],
         entries: &["entry.js"],
         async_roots: &[],
+        workers: &[],
         imported_css: &[
             ("entry entry.js", &["g1.css", "g2.css", "g3.css", "g4.css"]),
             ("async child.js", &["g3.css", "g2.css", "own.css"]),
@@ -428,6 +475,7 @@ static CASES: &[Case] = &[
         ],
         entries: &["a.js", "b.js"],
         async_roots: &[],
+        workers: &[],
         imported_css: &[
             ("entry a.js", &["s.css"]),
             ("entry b.js", &["b.css"]),
@@ -454,6 +502,7 @@ static CASES: &[Case] = &[
         ],
         entries: &["entry.js"],
         async_roots: &[],
+        workers: &[],
         imported_css: &[
             ("entry entry.js", &["g1.css", "g2.css"]),
             ("async mid.js", &["m.css"]),
@@ -479,6 +528,7 @@ static CASES: &[Case] = &[
         ],
         entries: &["entry.js"],
         async_roots: &[],
+        workers: &[],
         imported_css: &[
             ("entry entry.js", &["g1.css"]),
             ("async x.js", &["x.css", "g1.css"]),
@@ -498,6 +548,7 @@ static CASES: &[Case] = &[
         ],
         entries: &["entry.js", "entry2.js"],
         async_roots: &[],
+        workers: &[],
         imported_css: &[
             ("entry entry.js", &["g1.css"]),
             ("async child.js", &["g3.css", "g4.css"]),
@@ -521,6 +572,7 @@ static CASES: &[Case] = &[
         ],
         entries: &["entry.js"],
         async_roots: &[],
+        workers: &[],
         imported_css: &[
             // Chunking follows the shared reference inline.
             ("entry entry.js", &["g1.css", "l.css"]),
@@ -542,9 +594,85 @@ static CASES: &[Case] = &[
         ],
         entries: &["entry.js"],
         async_roots: &["lazy.js"],
+        workers: &[],
         imported_css: &[
             ("entry entry.js", &["g1.css", "g2.css"]),
             ("async lazy.js", &["g1.css", "t.css"]),
+        ],
+    },
+    // 7: a web worker started by an async chunk group inside of another web worker.
+    Case {
+        name: "nested-worker",
+        files: &[
+            (
+                "entry.js",
+                "new Worker(new URL('./outer.js', import.meta.url))\n",
+            ),
+            ("outer.js", "import('./mid.js')\n"),
+            (
+                "mid.js",
+                "import './m.css'\nnew Worker(new URL('./inner.js', import.meta.url))\n",
+            ),
+            (
+                "inner.js",
+                "import './s.css'\nimport './i.css'\nimport('./leaf.js')\n",
+            ),
+            ("leaf.js", "import './s.css'\nimport './l.css'\n"),
+            ("m.css", ""),
+            ("s.css", ""),
+            ("i.css", ""),
+            ("l.css", ""),
+        ],
+        entries: &["entry.js"],
+        async_roots: &[],
+        workers: &[("entry entry.js", "outer.js"), ("async mid.js", "inner.js")],
+        imported_css: &[
+            ("entry entry.js", &[]),
+            ("worker outer.js", &[]),
+            ("async mid.js", &["m.css"]),
+            ("worker inner.js", &["s.css", "i.css"]),
+            ("async leaf.js", &["s.css", "l.css"]),
+        ],
+    },
+    // 8: like 0, but with CSS Modules between the global stylesheets.
+    Case {
+        name: "css-modules",
+        files: &[
+            (
+                "entry.js",
+                "import './g1.css'\nimport './a.module.css'\nimport './g2.css'\nimport \
+                 './b.module.css'\nimport('./child.js')\n",
+            ),
+            (
+                "child.js",
+                "import './b.module.css'\nimport './g2.css'\nimport './a.module.css'\nimport \
+                 './own.module.css'\nimport './own.css'\n",
+            ),
+            ("g1.css", ""),
+            ("g2.css", ""),
+            ("a.module.css", ""),
+            ("b.module.css", ""),
+            ("own.module.css", ""),
+            ("own.css", ""),
+        ],
+        entries: &["entry.js"],
+        async_roots: &[],
+        workers: &[],
+        imported_css: &[
+            (
+                "entry entry.js",
+                &["g1.css", "a.module.css", "g2.css", "b.module.css"],
+            ),
+            (
+                "async child.js",
+                &[
+                    "b.module.css",
+                    "g2.css",
+                    "a.module.css",
+                    "own.module.css",
+                    "own.css",
+                ],
+            ),
         ],
     },
 ];
@@ -684,10 +812,12 @@ impl Observed {
                     context.label
                 );
             }
-            // No leak (every CSS file in these cases is global).
+            // No leak of global CSS.
             for module in own {
                 assert!(
-                    imported.contains(&module.as_str()) || context.loaded_before.contains(module),
+                    module.ends_with(".module.css")
+                        || imported.contains(&module.as_str())
+                        || context.loaded_before.contains(module),
                     "{what}: {} loads {module}, which it doesn't import:\n{self:#?}",
                     context.label
                 );
@@ -843,6 +973,62 @@ async fn explicit_async_root() -> Result<()> {
         observed
             .find("(root) lazy.js")
             .assert_order(&what, &["g1.css", "t.css"]);
+    }
+    Ok(())
+}
+
+/// Without nested async availability, `leaf.js` is chunked without the CSS of the inner worker
+/// being available, because the worker inherits being inside of an async chunk group. So `leaf.js`
+/// emits `s.css` again, and it must not share a chunk with `i.css`, which `leaf.js` doesn't import.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_worker_inside_an_async_chunk_group() -> Result<()> {
+    for (graph_algorithm, nested) in VARIANTS {
+        let what = describe(graph_algorithm, nested);
+        let observed = observe("nested-worker", graph_algorithm, nested).await?;
+        observed.check_invariants(&what);
+        let leaf = observed.find("entry.js > outer.js > mid.js > inner.js > leaf.js");
+        let own = leaf
+            .own
+            .iter()
+            .flat_map(|(_, modules)| modules)
+            .map(|module| module.as_str())
+            .collect::<Vec<_>>();
+        let expected: &[&str] = if nested {
+            &["l.css"]
+        } else {
+            &["s.css", "l.css"]
+        };
+        assert_eq!(own, expected, "{what}: {observed:#?}");
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn css_modules_between_global_css() -> Result<()> {
+    for (graph_algorithm, nested) in VARIANTS {
+        let what = describe(graph_algorithm, nested);
+        let observed = observe("css-modules", graph_algorithm, nested).await?;
+        observed.check_invariants(&what);
+
+        let entry = observed.find("entry.js");
+        assert_eq!(
+            entry.own.len(),
+            1,
+            "{what}: the entry's CSS must be in one chunk:\n{entry:#?}"
+        );
+        entry.assert_order(&what, &["g1.css", "a.module.css", "g2.css", "b.module.css"]);
+        // The parent's order wins, and the child's own CSS comes after it.
+        observed.find("entry.js > child.js").assert_order(
+            &what,
+            &[
+                "g1.css",
+                "a.module.css",
+                "g2.css",
+                "b.module.css",
+                "own.module.css",
+                "own.css",
+            ],
+        );
     }
     Ok(())
 }

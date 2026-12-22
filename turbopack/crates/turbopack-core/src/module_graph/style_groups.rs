@@ -195,10 +195,15 @@ pub(super) async fn remove_styles_available_from_parents(
         .iter()
         .map(|group| matches!(group, ChunkGroup::Async(_)))
         .collect::<Vec<_>>();
+    let may_be_in_async_module = chunk_groups
+        .iter()
+        .map(|group| matches!(group, ChunkGroup::Async(_) | ChunkGroup::Worker(_)))
+        .collect::<Vec<_>>();
 
     let parents = async_loader_parents(batches_graph, chunk_groups, &async_group_index).await?;
     let Some(contexts) = async_contexts(
         &is_async,
+        &may_be_in_async_module,
         &is_explicit_root,
         &parents,
         nested_async_availability,
@@ -313,8 +318,11 @@ pub(super) async fn async_loader_parents(
 ///
 /// - Only async chunk groups that have parents and aren't explicit roots get contexts.
 /// - The context through parent `P` makes `available(P) ∪ {P}` available. When nested async
-///   availability is disabled and `P` is itself an async chunk group, chunking passes on `P`'s own
-///   incoming availability instead, which doesn't contain `P`.
+///   availability is disabled and `P` is chunked inside of an async chunk group, chunking passes on
+///   `P`'s own incoming availability instead, which doesn't contain `P`. That applies to async
+///   chunk groups, and to web workers started from one, because they inherit being inside of it.
+///   Where a worker is started from isn't tracked, so every worker is treated like that
+///   (`may_be_in_async_module`), which only makes the result more conservative.
 /// - `available(i)` is what is available in *every* context of `i` (the intersection of its
 ///   contexts). It is computed as a least fixed point starting from nothing, so async cycles can
 ///   only under-approximate it.
@@ -323,6 +331,7 @@ pub(super) async fn async_loader_parents(
 /// bug; the caller then keeps all lists unchanged.
 fn async_contexts(
     is_async: &[bool],
+    may_be_in_async_module: &[bool],
     is_explicit_root: &[bool],
     parents: &[Vec<usize>],
     nested_async_availability: bool,
@@ -332,7 +341,7 @@ fn async_contexts(
         |index: usize| is_async[index] && !is_explicit_root[index] && !parents[index].is_empty();
     let available_through = |parent: usize, available: &[Bitset]| {
         let mut groups = available[parent].clone();
-        if nested_async_availability || !is_async[parent] {
+        if nested_async_availability || !may_be_in_async_module[parent] {
             groups.insert(parent as u32);
         }
         groups
@@ -476,7 +485,13 @@ mod tests {
     #[test]
     fn async_child_is_chunked_with_its_parent_available() {
         // 0: entry, 1: async child of 0
-        let contexts = async_contexts(&[false, true], &[false, false], &[vec![], vec![0]], true);
+        let contexts = async_contexts(
+            &[false, true],
+            &[false, true],
+            &[false, false],
+            &[vec![], vec![0]],
+            true,
+        );
         assert_eq!(
             contexts_as_bits(&contexts.unwrap()),
             vec![None, Some(vec![vec![0]])]
@@ -488,18 +503,37 @@ mod tests {
         // 0: entry, 1: async child of 0, 2: async child of 1
         let is_async = [false, true, true];
         let parents = [vec![], vec![0], vec![1]];
-        let nested = async_contexts(&is_async, &[false; 3], &parents, true).unwrap();
+        let nested = async_contexts(&is_async, &is_async, &[false; 3], &parents, true).unwrap();
         assert_eq!(contexts_as_bits(&nested)[2], Some(vec![vec![0, 1]]));
         // Without nested async availability, chunking passes the parent's incoming availability
         // on, which doesn't contain the parent itself.
-        let flat = async_contexts(&is_async, &[false; 3], &parents, false).unwrap();
+        let flat = async_contexts(&is_async, &is_async, &[false; 3], &parents, false).unwrap();
         assert_eq!(contexts_as_bits(&flat)[2], Some(vec![vec![0]]));
+    }
+
+    #[test]
+    fn workers_may_be_inside_of_an_async_chunk_group() {
+        // 0: worker, 1: async child of 0
+        let contexts = |nested| {
+            let contexts = async_contexts(
+                &[false, true],
+                &[true, true],
+                &[false; 2],
+                &[vec![], vec![0]],
+                nested,
+            );
+            contexts_as_bits(&contexts.unwrap())
+        };
+        assert_eq!(contexts(true), vec![None, Some(vec![vec![0]])]);
+        // The worker might have been started from an async chunk group, so it isn't available.
+        assert_eq!(contexts(false), vec![None, Some(vec![vec![]])]);
     }
 
     #[test]
     fn descendants_only_inherit_what_every_parent_provides() {
         // 0, 1: entries, 2: async child of both, 3: async child of 2
         let contexts = async_contexts(
+            &[false, false, true, true],
             &[false, false, true, true],
             &[false; 4],
             &[vec![], vec![], vec![0, 1], vec![2]],
@@ -516,6 +550,7 @@ mod tests {
         // 0: entry, 1: async child of 0 and of 2, 2: async child of 1
         let contexts = async_contexts(
             &[false, true, true],
+            &[false, true, true],
             &[false; 3],
             &[vec![], vec![0, 2], vec![1]],
             true,
@@ -530,6 +565,7 @@ mod tests {
     fn explicit_roots_and_unreached_async_groups_keep_everything() {
         // 0: entry, 1: async child of 0 that is also an explicit root, 2: async without parents
         let contexts = async_contexts(
+            &[false, true, true],
             &[false, true, true],
             &[false, true, false],
             &[vec![], vec![0], vec![]],
