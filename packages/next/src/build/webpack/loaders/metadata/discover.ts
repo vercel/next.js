@@ -66,7 +66,7 @@ export async function createStaticMetadataFromRoute(
     icon: [],
     apple: [],
     twitter: [],
-    openGraph: [],
+    openGraphImage: [],
     openGraphVideo: [],
     manifest: undefined,
   }
@@ -146,7 +146,7 @@ export async function createStaticMetadataFromRoute(
   // Intentionally make these serial to reuse directory access cache.
   await collectIconModuleIfExists('icon')
   await collectIconModuleIfExists('apple')
-  await collectIconModuleIfExists('openGraph')
+  await collectIconModuleIfExists('openGraphImage')
   await collectIconModuleIfExists('twitter')
   await collectIconModuleIfExists('openGraphVideo')
   if (isRootLayoutOrRootPage) {
@@ -164,7 +164,7 @@ export function createMetadataExportsCode(
     ? `${METADATA_TYPE}: {
     icon: [${metadata.icon.join(',')}],
     apple: [${metadata.apple.join(',')}],
-    openGraph: [${metadata.openGraph.join(',')}],
+    openGraphImage: [${metadata.openGraphImage.join(',')}],
     twitter: [${metadata.twitter.join(',')}],
     openGraphVideo: [${metadata.openGraphVideo.join(',')}],
     manifest: ${metadata.manifest ? metadata.manifest : 'undefined'}

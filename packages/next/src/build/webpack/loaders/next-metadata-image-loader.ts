@@ -44,7 +44,7 @@ async function nextMetadataImageLoader(
   const { type, segment, pageExtensions, basePath } = options
   const { resourcePath, rootContext: context } = this
   const { name: fileNameBase, ext } = path.parse(resourcePath)
-  const useNumericSizes = type === 'twitter' || type === 'openGraph'
+  const useNumericSizes = type === 'twitter' || type === 'openGraphImage'
 
   let extension = ext.slice(1)
   if (extension === 'jpg') {
@@ -123,7 +123,7 @@ async function nextMetadataImageLoader(
       const { size } = imageMetadata
       if (size) {
         ${
-          type === 'twitter' || type === 'openGraph'
+          type === 'twitter' || type === 'openGraphImage'
             ? 'data.width = size.width; data.height = size.height;'
             : 'data.sizes = size.width + "x" + size.height;'
         }
@@ -178,7 +178,7 @@ async function nextMetadataImageLoader(
               : 'any',
         }),
   }
-  if (type === 'openGraph' || type === 'twitter') {
+  if (type === 'openGraphImage' || type === 'twitter') {
     const altPath = path.join(
       path.dirname(resourcePath),
       fileNameBase + '.alt.txt'

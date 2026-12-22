@@ -4,11 +4,14 @@
   "rules": {
     "include": [
       "test/e2e/routing-server/**/*.test.ts",
+      "test/development/app-dir/parallel-routes-navigation-trailing-slash.test.ts",
+      "test/development/app-dir/parallel-routes-navigation.test.ts",
+      "test/development/app-dir/route-interception-dynamic-trailing-slash.test.ts",
+      "test/development/app-dir/route-interception-dynamic.test.ts",
       "test/development/basic/allowed-dev-origins.test.ts",
       "test/e2e/api-support/api-support.test.ts",
       "test/e2e/app-dir/actions/app-action-progressive-enhancement.test.ts",
       "test/e2e/app-dir/adapter-rsc-query-leak/adapter-rsc-query-leak.test.ts",
-      "test/e2e/app-dir/adapter-rsc-query-leak/adapter-rsc-query-leak-collapsed.test.ts",
       "test/e2e/app-dir/app-routes/app-custom-route-base-path.test.ts",
       "test/e2e/app-dir/asset-prefix-with-basepath/asset-prefix-with-basepath.test.ts",
       "test/e2e/app-dir/cache-components-segment-configs/cache-components-segment-configs.test.ts",

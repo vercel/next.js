@@ -58,3 +58,59 @@ it('can return JSON', async () => {
   const response = NextResponse.json({ hello: 'world' })
   expect(await response.json()).toEqual({ hello: 'world' })
 })
+
+it('preserves custom content-type and rejects non-serializable values in NextResponse.json', async () => {
+  const custom = NextResponse.json(
+    { ok: true },
+    { headers: { 'content-type': 'application/problem+json' } }
+  )
+  expect(custom.headers.get('content-type')).toBe('application/problem+json')
+  expect(await custom.json()).toEqual({ ok: true })
+
+  expect(() => NextResponse.json(undefined)).toThrow(TypeError)
+})
+
+it('preserves inherited status, statusText, and headers when a Response is passed as init to NextResponse.json', async () => {
+  const upstream = new Response(null, {
+    status: 422,
+    statusText: 'Unprocessable Entity',
+    headers: { 'x-upstream': 'true' },
+  })
+  const response = NextResponse.json({ error: 'invalid' }, upstream)
+
+  expect(response.status).toBe(422)
+  expect(response.statusText).toBe('Unprocessable Entity')
+  expect(response.headers.get('x-upstream')).toBe('true')
+  expect(response.headers.get('content-type')).toBe('application/json')
+  expect(await response.json()).toEqual({ error: 'invalid' })
+})
+
+it('converts only Fetch init fields once, before serializing the body', () => {
+  let reads = 0
+  const init = {
+    get status() {
+      return ++reads === 1 ? 422 : 200
+    },
+    get unrelated() {
+      throw new Error('not a ResponseInit member')
+    },
+    url: '/relative',
+  }
+  const response = NextResponse.json({}, init)
+  expect(response.status).toBe(422)
+  expect(reads).toBe(1)
+
+  const mutable = { status: 409, headers: { 'x-test': 'before' } }
+  const result = NextResponse.json(
+    {
+      toJSON() {
+        mutable.status = 200
+        mutable.headers['x-test'] = 'after'
+        return {}
+      },
+    },
+    mutable
+  )
+  expect(result.status).toBe(409)
+  expect(result.headers.get('x-test')).toBe('before')
+})

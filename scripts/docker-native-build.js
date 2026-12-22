@@ -12,6 +12,7 @@ const { execFileSync } = require('child_process')
 const path = require('path')
 const fs = require('fs')
 const os = require('os')
+const { usesNativeLto } = require('./native-release')
 
 const REPO_ROOT = path.resolve(__dirname, '..')
 const DOCKER_IMAGE = 'next-swc-builder:latest'
@@ -85,12 +86,27 @@ if (targets.length === 0) {
   process.exit(1)
 }
 
+const buildTask = quick
+  ? 'build-native-release-with-assertions'
+  : 'build-native-release'
+
 function buildImage() {
   console.log(`Building Docker image: ${DOCKER_IMAGE}`)
   const ctx = fs.mkdtempSync(path.join(os.tmpdir(), 'next-swc-docker-'))
+  const scriptsDir = path.join(ctx, 'scripts')
+  fs.mkdirSync(scriptsDir)
   fs.copyFileSync(
     path.join(REPO_ROOT, 'rust-toolchain.toml'),
     path.join(ctx, 'rust-toolchain.toml')
+  )
+  for (const file of ['install-native-llvm.sh', 'native-llvm-version.txt']) {
+    fs.copyFileSync(
+      path.join(REPO_ROOT, 'scripts', file),
+      path.join(scriptsDir, file)
+    )
+  }
+  const installNativeLlvm = targets.some(({ target }) =>
+    usesNativeLto(target, buildTask)
   )
   try {
     execFileSync(
@@ -98,6 +114,8 @@ function buildImage() {
       [
         'build',
         ...(rebuild ? ['--no-cache'] : []),
+        '--build-arg',
+        `INSTALL_NATIVE_LLVM=${installNativeLlvm ? '1' : '0'}`,
         '-t',
         DOCKER_IMAGE,
         '-f',
@@ -114,10 +132,6 @@ function buildImage() {
 buildImage()
 
 // --- Build targets ---
-const buildTask = quick
-  ? 'build-native-release-with-assertions'
-  : 'build-native-release'
-
 if (quick) {
   console.log(
     'Quick mode: using release-with-assertions profile (no LTO, 64 codegen units)'

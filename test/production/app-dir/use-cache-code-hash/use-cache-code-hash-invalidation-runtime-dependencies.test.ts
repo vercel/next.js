@@ -24,11 +24,6 @@ import { getCodeHashes } from '../use-cache-code-hash-utils'
             content: "export const value = 'import-v2'\n",
           },
           {
-            route: 'use-cache-worker',
-            file: 'worker.ts',
-            content: "console.log('worker-v2')\n",
-          },
-          {
             route: 'use-cache-node-worker',
             file: 'worker.ts',
             content:

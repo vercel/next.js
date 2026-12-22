@@ -149,6 +149,7 @@ pub async fn create_web_entry_source(
                 asset_context
                     .resolve_asset(origin_path, request, resolve_options, ty)
                     .await?
+                    .await?
                     .first_module()
                     .await
             }

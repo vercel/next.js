@@ -80,9 +80,18 @@ describe('instant-nav-panel', () => {
       await clickStartCapturing(browser)
       await expectPendingPanel(browser)
 
+      // The pending text appears before the panel finishes expanding. Its
+      // header can move out from under the pointer during the click.
+      await browser
+        .locator('.instant-nav-content-container')
+        .evaluate(async (el) => {
+          await Promise.all(
+            el.getAnimations().map((animation) => animation.finished)
+          )
+        })
       await closePanelViaHeader(browser)
-      await waitForPanelRouterTransition()
       await waitForInstantModeCookieAbsent(browser)
+      await browser.locator('.instant-nav-panel').waitFor({ state: 'detached' })
       await browser.waitForElementByCss('[data-testid="home-title"]')
       await waitForAppHydration(browser)
 

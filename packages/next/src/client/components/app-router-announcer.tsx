@@ -42,28 +42,27 @@ export function AppRouterAnnouncer({ tree }: { tree: FlightRouterState }) {
   }, [])
 
   const [routeAnnouncement, setRouteAnnouncement] = useState('')
-  const previousTitle = useRef<string | undefined>(undefined)
+  const previousText = useRef<string | undefined>(undefined)
 
   useEffect(() => {
-    let currentTitle = ''
-    if (document.title) {
-      currentTitle = document.title
-    } else {
+    let currentText = document.title
+    if (!currentText) {
       const pageHeader = document.querySelector('h1')
-      if (pageHeader) {
-        currentTitle = pageHeader.innerText || pageHeader.textContent || ''
-      }
+      // HistoryUpdater commits the new URL in an insertion effect.
+      currentText =
+        pageHeader?.innerText ||
+        pageHeader?.textContent ||
+        window.location.pathname
     }
 
-    // Only announce the title change, but not for the first load because screen
-    // readers do that automatically.
+    // Skip the first load because screen readers announce it automatically.
     if (
-      previousTitle.current !== undefined &&
-      previousTitle.current !== currentTitle
+      previousText.current !== undefined &&
+      previousText.current !== currentText
     ) {
-      setRouteAnnouncement(currentTitle)
+      setRouteAnnouncement(currentText)
     }
-    previousTitle.current = currentTitle
+    previousText.current = currentText
   }, [tree])
 
   return portalNode ? createPortal(routeAnnouncement, portalNode) : null

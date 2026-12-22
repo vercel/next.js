@@ -24,7 +24,7 @@ import { deobfuscateText } from '../../shared/lib/magic-identifier'
 import { findPagesDir } from '../../lib/find-pages-dir'
 import { setupFsCheck } from './router-utils/filesystem'
 import { proxyRequest } from './router-utils/proxy-request'
-import { isAbortError, pipeToNodeResponse } from '../pipe-readable'
+import { isAbortError, streamToNodeResponse } from '../pipe-readable'
 import { getResolveRoutes } from './router-utils/resolve-routes'
 import { addRequestMeta, getRequestMeta } from '../request-meta'
 import { pathHasPrefix } from '../../shared/lib/router/utils/path-has-prefix'
@@ -74,6 +74,7 @@ import {
   completeRequestInsight,
   getRequestInsightsSnapshot,
   isRequestInsightsEnabled,
+  recordRequestInsightMatchedRoute,
   recordRequestInsightSource,
 } from './trace/request-insights'
 import {
@@ -553,14 +554,26 @@ export async function initialize(opts: {
       try {
         const initResult =
           await renderServer?.instance?.initialize(renderServerOpts)
+        let retrying = false
         try {
           await initResult?.requestHandler(req, res)
         } catch (err) {
           if (err instanceof NoFallbackError) {
+            retrying = true
             await handleRequest(handleIndex + 1)
             return
           }
           throw err
+        } finally {
+          // A declined match can be replaced on retry. A 404/500 render, on
+          // the other hand, does not replace the application route we matched.
+          if (!retrying && opts.dev && isRequestInsightsEnabled()) {
+            const route = additionalRequestMeta?.match?.definition.pathname
+            const identity = getRequestMeta(req, 'requestInsightsIdentity')
+            if (route && identity) {
+              recordRequestInsightMatchedRoute(identity.requestId, route)
+            }
+          }
         }
         return
       } catch (e) {
@@ -693,7 +706,7 @@ export async function initialize(opts: {
       // handle middleware body response
       if (bodyStream) {
         res.statusCode = statusCode || 200
-        return await pipeToNodeResponse(bodyStream, res)
+        return await streamToNodeResponse(bodyStream, res)
       }
 
       if (finished && parsedUrl.protocol) {

@@ -12,11 +12,11 @@ use next_core::{
         ClientContextType, get_client_module_options_context, get_client_resolve_options_context,
         get_client_runtime_entries,
     },
-    next_dynamic::NextDynamicTransition,
+    next_dynamic::{NextDynamicClientTransition, NextDynamicTransition},
     next_edge::route_regex::get_named_middleware_regex,
     next_manifests::{
         BuildManifest, ClientBuildManifest, EdgeFunctionDefinition, MiddlewaresManifestV2,
-        PagesManifest, ProxyMatcher, Regions,
+        PagesManifest, ProxyMatcher, Regions, manifest_to_string,
     },
     next_pages::{PagesEntryKind, create_page_ssr_entry_module},
     next_server::{
@@ -80,7 +80,7 @@ use crate::{
         DynamicImportEntriesWithImporter, NextDynamicGraphs, validate_pages_css_imports,
     },
     nft::{EndpointTraceResult, trace_endpoint},
-    nft_json::NftJsonAsset,
+    nft_json::{NftJsonAsset, pages_prerender_manifest_path},
     paths::{
         all_asset_paths, all_paths_in_root, get_asset_paths_from_root, get_js_paths_from_root,
         get_wasm_paths_from_root, paths_to_bindings, wasm_paths_to_bindings,
@@ -353,7 +353,7 @@ impl PagesProject {
                 (
                     rcstr!("next-dynamic-client"),
                     ResolvedVc::upcast(
-                        NextDynamicTransition::new_client(self.client_transition())
+                        NextDynamicClientTransition::new(self.client_transition())
                             .to_resolved()
                             .await?,
                     ),
@@ -384,6 +384,7 @@ impl PagesProject {
             self.project().next_config(),
             self.project().encryption_key(),
             self.project().client_source_map_generation_options(),
+            self.project().client_emitted_files_location(),
         ))
     }
 
@@ -473,6 +474,8 @@ impl PagesProject {
             self.project().client_compile_time_info().environment(),
             *self.project().should_trace().await?,
             self.project().server_source_map_generation_options(),
+            self.project()
+                .server_emitted_files_location(NextRuntime::NodeJs),
         ))
     }
 
@@ -493,6 +496,8 @@ impl PagesProject {
             // There is no NFT on edge,
             false,
             self.project().server_source_map_generation_options(),
+            self.project()
+                .server_emitted_files_location(NextRuntime::Edge),
         ))
     }
 
@@ -512,6 +517,8 @@ impl PagesProject {
             self.project().client_compile_time_info().environment(),
             *self.project().should_trace().await?,
             self.project().server_source_map_generation_options(),
+            self.project()
+                .server_emitted_files_location(NextRuntime::NodeJs),
         ))
     }
 
@@ -532,6 +539,8 @@ impl PagesProject {
             // There is no NFT on edge
             false,
             self.project().server_source_map_generation_options(),
+            self.project()
+                .server_emitted_files_location(NextRuntime::Edge),
         ))
     }
 
@@ -1254,6 +1263,9 @@ impl PageEndpoint {
                         NftJsonAsset::new(
                             project,
                             Some(pages_function_name(&this.original_name).into()),
+                            // `_app` and `_document` are not route modules and never load one.
+                            (!matches!(&*this.original_name, "/_app" | "/_document"))
+                                .then(|| pages_prerender_manifest_path(&this.pathname)),
                             *ssr_entry_chunk,
                             additional_assets,
                             self.trace_result(),
@@ -1368,8 +1380,11 @@ impl PageEndpoint {
                 "server/pages{manifest_path_prefix}/pages-manifest.json",
             ))?,
             AssetContent::file(
-                FileContent::Content(File::from(serde_json::to_string_pretty(&pages_manifest)?))
-                    .cell(),
+                FileContent::Content(File::from(manifest_to_string(
+                    &pages_manifest,
+                    *self.pages_project.project().next_mode().await?,
+                )?))
+                .cell(),
             ),
         ));
         Ok(asset)
@@ -1398,6 +1413,7 @@ impl PageEndpoint {
                 "server/pages{loadable_path_prefix}/react-loadable-manifest",
             ))?,
             runtime,
+            *self.pages_project.project().next_mode().await?,
         ))
     }
 
@@ -1455,6 +1471,7 @@ impl PageEndpoint {
             root_main_files_per_page: Default::default(),
             pages_chunk_group_bootstrap_params,
             chunk_loading_global,
+            mode: *self.pages_project.project().next_mode().await?,
         };
         Ok(Vc::upcast(build_manifest.cell()))
     }
@@ -1487,6 +1504,7 @@ impl PageEndpoint {
             ))?,
             client_relative_path,
             pages,
+            mode: *self.pages_project.project().next_mode().await?,
         };
 
         Ok(Vc::upcast(client_build_manifest.cell()))
@@ -1563,6 +1581,7 @@ impl PageEndpoint {
                     pathname: this.pathname.clone(),
                     client_assets,
                     app_dir: false,
+                    mode: *this.pages_project.project().next_mode().await?,
                 }
                 .resolved_cell(),
             );
@@ -1748,8 +1767,9 @@ impl PageEndpoint {
                             "server/pages{manifest_path_prefix}/middleware-manifest.json",
                         ))?,
                         AssetContent::file(
-                            FileContent::Content(File::from(serde_json::to_string_pretty(
+                            FileContent::Content(File::from(manifest_to_string(
                                 &middleware_manifest_v2,
+                                *this.pages_project.project().next_mode().await?,
                             )?))
                             .cell(),
                         ),

@@ -16,7 +16,7 @@ export const STATIC_METADATA_IMAGES = {
     filename: 'favicon',
     extensions: ['ico'],
   },
-  openGraph: {
+  openGraphImage: {
     filename: 'opengraph-image',
     extensions: ['jpg', 'jpeg', 'png', 'gif'],
   },
@@ -155,7 +155,7 @@ function getCompiledRegexes(
     ),
     new RegExp(
       `[\\\\/]opengraph-image${suffixMatcher}${getExtensionRegexString(
-        STATIC_METADATA_IMAGES.openGraph.extensions,
+        STATIC_METADATA_IMAGES.openGraphImage.extensions,
         pageExtensions
       )}${trailingMatcher}`
     ),

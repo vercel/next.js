@@ -51,9 +51,21 @@ RUN HOST_ARCH=$(dpkg --print-architecture) && \
 # works on either host architecture.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates \
-    clang lld llvm pkg-config wget git xz-utils libssl-dev \
+    clang lld llvm pkg-config wget git xz-utils libssl-dev libtinfo5 libtinfo6 \
     crossbuild-essential-amd64 crossbuild-essential-arm64 \
     && rm -rf /var/lib/apt/lists/*
+
+# Primary release targets compile C/C++ dependencies with pinned upstream LLVM.
+# Extract only the compiler, archive tools, and resource headers (~237 MB), not
+# the full 7.5 GB SDK. Target libc and headers still come from the GNU sysroots.
+# Excluded targets skip the large download and keep using the distro toolchain.
+ARG INSTALL_NATIVE_LLVM=1
+COPY scripts/install-native-llvm.sh scripts/native-llvm-version.txt /tmp/
+ENV NATIVE_LLVM_BIN=/opt/native-llvm/bin
+RUN if [ "$INSTALL_NATIVE_LLVM" = "1" ]; then \
+      /tmp/install-native-llvm.sh "${NATIVE_LLVM_BIN%/bin}"; \
+    fi && \
+    rm /tmp/install-native-llvm.sh /tmp/native-llvm-version.txt
 
 # Node.js 20 (glibc-linked, used as a build tool for all targets).
 # Installed from the official nodejs.org static tarball rather than via
