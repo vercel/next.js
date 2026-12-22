@@ -226,6 +226,7 @@ test/production/{root-catchall-cache,route-scoped-cache-export}/**
 [router-server-request-handling] @timneutkens @devjiwonchoi
 packages/next/src/server/lib/router-server.ts
 packages/next/src/server/lib/router-utils/{resolve-routes,filesystem,proxy-request,block-cross-site-dev,router-server-context,normalize-catchall-routes,decode-path-params,strict-route-matching-config,types}.ts
+packages/next/src/server/lib/start-server.mts
 packages/next/src/server/lib/{start-server,render-server,i18n-provider,format-hostname,is-ipv6,to-route,match-next-data-pathname,decode-query-path-parameter,encode-header-safe}.ts
 packages/next/src/server/lib/server-ipc/**
 packages/next/src/server/lib/{patch-set-header,is-non-html-sec-fetch-dest}.ts
@@ -373,6 +374,7 @@ packages/next/src/build/turborepo-access-trace/**
 packages/next/src/build/{turbopack-build,webpack-build}/**
 packages/next/src/build/webpack/plugins/{build-manifest-plugin,build-manifest-plugin-utils,pages-manifest-plugin,flight-manifest-plugin,next-trace-entrypoints-plugin,subresource-integrity-plugin,next-font-manifest-plugin,copy-file-plugin,deferred-entries-plugin}.ts
 packages/next/src/export/**
+packages/next/src/cli/next-build.mts
 packages/next/src/cli/{next-build,next-export,next-post-build,next-analyze}.ts
 packages/next/src/shared/lib/{constants,entry-constants,deployment-id}.ts
 packages/next/src/server/load-manifest.external.ts
@@ -592,7 +594,7 @@ packages/next/src/server/lib/dev-bundler-service.ts
 packages/next/src/server/lib/chrome-devtools-workspace.ts
 packages/next/src/client/dev/{hot-middleware-client,on-demand-entries-client,report-hmr-latency}.ts
 packages/next/src/client/dev/hot-reloader/**
-packages/next/src/cli/next-dev.ts
+packages/next/src/cli/next-dev.{ts,mts}
 packages/next/src/lib/memory/**
 packages/next/src/lib/mkcert.ts
 packages/next/src/build/webpack/plugins/nextjs-require-cache-hot-reloader.ts
@@ -638,7 +640,7 @@ test/e2e/agent-upgrade-terminal/**
 [cli-and-process-lifecycle] @devjiwonchoi @aurorascharff
 packages/next/src/bin/**
 packages/next/src/cli/internal/**
-packages/next/src/cli/next-start.ts
+packages/next/src/cli/next-start.{ts,mts}
 packages/next/src/lib/{format-cli-help-output,get-project-dir,find-pages-dir,find-root,get-network-host,get-package-version,has-necessary-dependencies,install-dependencies,patch-incorrect-lockfile,download-swc,setup-exception-listeners,verify-root-layout,verify-partytown-setup,warn-missing-react-dependencies,git-worktree,profiles-dir,worker,batcher,coalesced-function,scheduler,wait,with-promise-cache,file-exists,get-files-in-dir,recursive-readdir,recursive-delete,realpath,resolve-from,normalize-path,picocolors,pretty-bytes,oxford-comma-list,pick,non-nullable,is-error,interop-default,semver-noop,constants,page-types,is-api-route,is-app-page-route,is-app-route-route,is-internal-component,import-next-warning,mime-type}.ts
 packages/next/src/lib/{framework,fs,helpers}/**
 packages/next/src/build/swc/install-bindings.ts

@@ -12,7 +12,6 @@ import './node-polyfill-crypto'
 
 import type { default as NextNodeServer } from './next-server'
 import * as log from '../build/output/log'
-import loadConfig from './config'
 import path from 'node:path'
 import { NON_STANDARD_NODE_ENV } from '../lib/constants'
 import { warnWebpackDeprecated } from '../lib/bundler'
@@ -349,6 +348,8 @@ export class NextServer implements NextWrapperServer {
       /* turbopackIgnore: true */ this.options.dir || '.'
     )
 
+    const { default: loadConfig } =
+      require('./config') as typeof import('./config')
     const config = await loadConfig(
       this.options.dev ? PHASE_DEVELOPMENT_SERVER : PHASE_PRODUCTION_SERVER,
       dir,

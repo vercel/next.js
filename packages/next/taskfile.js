@@ -2528,6 +2528,7 @@ export async function next_compile(task, opts) {
       'lib',
       'lib_esm',
       'client',
+      'client_bootstrap',
       'client_esm',
       'diagnostics',
       'telemetry',
@@ -2634,7 +2635,7 @@ export async function bin(task, opts) {
 
 export async function cli(task, opts) {
   await task
-    .source('src/cli/**/*.+(js|ts|tsx)')
+    .source('src/cli/**/*.+(js|mts|ts|tsx)')
     .swc('server', { dev: opts.dev })
     .target('dist/cli')
 }
@@ -2655,14 +2656,14 @@ export async function lib_esm(task, opts) {
 
 export async function server(task, opts) {
   await task
-    .source('src/server/**/!(*.test).+(js|ts|tsx)')
+    .source('src/server/**/!(*.test).+(js|mts|ts|tsx)')
     .swc('server', { dev: opts.dev })
     .target('dist/server')
 }
 
 export async function server_esm(task, opts) {
   await task
-    .source('src/server/**/!(*.test).+(js|mts|ts|tsx)')
+    .source('src/server/**/!(*.test).+(js|ts|tsx)')
     .swc('server', { dev: opts.dev, esm: true })
     .target('dist/esm/server')
 }
@@ -2677,10 +2678,16 @@ export async function api_esm(task, opts) {
     .target('dist/esm/api')
 }
 
+// These templates are expanded by both bundlers from dist/esm. The two
+// helpers imported by the expanded modules still resolve from dist/build.
+const entryTemplates =
+  'src/build/templates/!(helpers|app-page-runtime).+(js|ts|tsx)'
+
 export async function nextbuild(task, opts) {
   await task
     .source('src/build/**/*.+(js|ts|tsx)', {
       ignore: [
+        entryTemplates,
         '**/fixture/**',
         '**/tests/**',
         '**/jest/**',
@@ -2721,16 +2728,32 @@ export async function nextbuildjest(task, opts) {
     .target('dist/build/jest')
 }
 
+// Only the bundlers load these entry points. Keep their existing identities
+// (also used by the Flight manifests) and emit ESM there, not a CJS mirror.
+const clientBootstrap =
+  'src/client/{app-bootstrap,app-globals,app-index,app-link-gc,app-next,app-next-dev,app-next-turbopack,app-webpack,next,next-dev,next-dev-turbopack,next-turbopack,page-bootstrap,register-deployment-id-global,webpack}.{ts,tsx}'
+
+export async function client_bootstrap(task, opts) {
+  await task
+    .source(clientBootstrap)
+    .swc('client', { dev: opts.dev, esmOnly: true })
+    .target('dist/client')
+}
+
 export async function client(task, opts) {
   await task
-    .source('src/client/**/!(*.test|*.stories).+(js|ts|tsx|woff2)')
+    .source('src/client/**/!(*.test|*.stories).+(js|ts|tsx|woff2)', {
+      ignore: [clientBootstrap],
+    })
     .swc('client', { dev: opts.dev, interopClientDefaultExport: true })
     .target('dist/client')
 }
 
 export async function client_esm(task, opts) {
   await task
-    .source('src/client/**/!(*.test|*.stories).+(js|ts|tsx|woff2)')
+    .source('src/client/**/!(*.test|*.stories).+(js|ts|tsx|woff2)', {
+      ignore: [clientBootstrap],
+    })
     .swc('client', { dev: opts.dev, esm: true })
     .target('dist/esm/client')
 }
@@ -2958,7 +2981,7 @@ export default async function (task) {
   await task.watch('src/experimental/testmode', 'experimental_testmode', opts)
   await task.watch('src/export', 'nextbuildstatic', opts)
   await task.watch('src/export', 'nextbuildstatic_esm', opts)
-  await task.watch('src/client', 'client', opts)
+  await task.watch('src/client', ['client', 'client_bootstrap'], opts)
   await task.watch('src/client', 'client_esm', opts)
   await task.watch('src/diagnostics', 'diagnostics', opts)
   await task.watch('src/lib', 'lib', opts)
@@ -3094,6 +3117,7 @@ export async function release_code(task) {
   await task.parallel(compiledAssets)
   // Both consume the compiled tree, but neither consumes the other's output.
   await task.parallel(['generate_types', 'next_bundle'], { skipDevtools: true })
+  await require('./taskfile-esm')()
   recordOutputs('dist', '.next-build/code.json', {
     exclude: ['docs/', 'compiled/next-devtools/'],
   })

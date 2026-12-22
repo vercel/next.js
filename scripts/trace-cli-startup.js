@@ -76,7 +76,7 @@ process.exit = () => {
 
 // Start profiling
 session.post('Profiler.enable', () => {
-  session.post('Profiler.start', () => {
+  session.post('Profiler.start', async () => {
     console.log('Starting CLI with profiling...')
     console.log('')
 
@@ -85,7 +85,7 @@ session.post('Profiler.enable', () => {
     // Load the CLI
     try {
       process.argv = [process.argv[0], 'next', command]
-      require('../packages/next/dist/bin/next')
+      await import('../packages/next/dist/bin/next.mjs')
     } catch (e) {
       // Expected - CLI might throw
     }

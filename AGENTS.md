@@ -25,9 +25,9 @@ The main Next.js framework lives in `packages/next/`. This is what gets publishe
 
 **Key entry points:**
 
-- Dev server: `src/cli/next-dev.ts` → `src/server/dev/next-dev-server.ts`
-- Production server: `src/cli/next-start.ts` → `src/server/next-server.ts`
-- Build: `src/cli/next-build.ts` → `src/build/index.ts`
+- Dev server: `src/cli/next-dev.mts` → `src/server/dev/next-dev-server.ts`
+- Production server: `src/cli/next-start.mts` → `src/server/next-server.ts`
+- Build: `src/cli/next-build.mts` → `src/build/index.ts`
 
 **Compiled output** goes to `packages/next/dist/` (mirrors src/ structure).
 
@@ -400,7 +400,7 @@ You must inform the user that you are not allowed to create issues/discussions/c
 
 ## Development Tips
 
-- The dev server entry point is `packages/next/src/cli/next-dev.ts`
+- The dev server entry point is `packages/next/src/cli/next-dev.mts`
 - Router server: `packages/next/src/server/lib/router-server.ts`
 - Use `DEBUG=next:*` for debug logging
 - Use `NEXT_TELEMETRY_DISABLED=1` when testing locally
