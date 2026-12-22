@@ -1687,11 +1687,21 @@ export default async function build(
           // time for large apps, while most output files are unchanged. Only
           // remove the BUILD_ID, so that a failed build isn't mistaken for a
           // valid one.
-          await nextBuildSpan
-            .traceChild('clean')
-            .traceAsyncFn(() =>
-              fs.rm(path.join(distDir, BUILD_ID_FILE), { force: true })
-            )
+          await nextBuildSpan.traceChild('clean').traceAsyncFn(async () => {
+            await fs.rm(path.join(distDir, BUILD_ID_FILE), { force: true })
+
+            // Stale types are removed from the types directory below. When it
+            // is a symlink, only remove the link (like cleaning the distDir
+            // does), so that no files are written to or deleted from its target.
+            const typesDir = path.join(distDir, 'types')
+            const typesDirStat = await fs.lstat(typesDir).catch((err) => {
+              if (err.code === 'ENOENT') return undefined
+              throw err
+            })
+            if (typesDirStat?.isSymbolicLink()) {
+              await fs.unlink(typesDir)
+            }
+          })
         } else {
           await nextBuildSpan
             .traceChild('clean')

@@ -211,6 +211,25 @@ describe('Cleaning distDir', () => {
       )
     })
 
+    it('should replace a symlinked types directory without touching its target', async () => {
+      const typesDir = path.join(next.testDir, '.next/types')
+      const target = path.join(next.testDir, 'types-target')
+      await next.patchFile('types-target/keep.txt', 'keep')
+      fs.mkdirSync(path.dirname(typesDir), { recursive: true })
+      // Creating a junction doesn't need elevated permissions on Windows
+      fs.symlinkSync(target, typesDir, 'junction')
+
+      try {
+        expect((await next.build()).exitCode).toBe(0)
+
+        expect(fs.readdirSync(target)).toEqual(['keep.txt'])
+        expect(fs.lstatSync(typesDir).isDirectory()).toBe(true)
+        expect(await next.hasFile('.next/types/routes.d.ts')).toBe(true)
+      } finally {
+        await next.remove('types-target')
+      }
+    })
+
     it('should not leave a startable build behind when the build fails', async () => {
       await next.build()
       expect(await next.hasFile('.next/BUILD_ID')).toBe(true)
