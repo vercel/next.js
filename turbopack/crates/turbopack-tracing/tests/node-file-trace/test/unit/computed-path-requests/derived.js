@@ -1,0 +1,1 @@
+require('./derived-dep.js')
