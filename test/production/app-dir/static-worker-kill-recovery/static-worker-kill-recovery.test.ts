@@ -4,8 +4,8 @@ const RECOVERY_WARNING =
   'A static worker was killed while collecting page data, possibly for running out of memory.'
 
 // A page kills its static worker with SIGKILL during `next build`, as the OOM
-// killer would. The suite runs `next build` itself, twice, so it can't run in
-// deploy mode, and the recovery is Linux-only.
+// killer would. The suite runs `next build` itself, so it can't run in deploy
+// mode, and the recovery is Linux-only.
 // @force-gate !deploy && linux
 describe('static worker kill recovery', () => {
   const { next } = nextTestSetup({
@@ -13,7 +13,7 @@ describe('static worker kill recovery', () => {
     skipStart: true,
   })
 
-  it('retries the killed work and completes the build with staticGenerationAdaptive', async () => {
+  it('retries the killed work and completes the build', async () => {
     const { exitCode, cliOutput } = await next.build()
     expect(exitCode).toBe(0)
     expect(cliOutput.split(RECOVERY_WARNING)).toHaveLength(2)
@@ -30,19 +30,5 @@ describe('static worker kill recovery', () => {
     } finally {
       await next.stop()
     }
-  })
-
-  it('fails the build without staticGenerationAdaptive', async () => {
-    await next.deleteFile('worker-killed.txt')
-    await next.patchFile(
-      'next.config.ts',
-      'export default { experimental: { staticGenerationAdaptive: false } }'
-    )
-    const { exitCode, cliOutput } = await next.build()
-    expect(exitCode).not.toBe(0)
-    expect(cliOutput).toContain(
-      'Next.js static worker exited with code: null and signal: SIGKILL'
-    )
-    expect(cliOutput).not.toContain(RECOVERY_WARNING)
   })
 })

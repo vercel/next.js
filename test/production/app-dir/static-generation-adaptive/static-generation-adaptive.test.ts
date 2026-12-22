@@ -27,7 +27,6 @@ describe.each([
     },
     nextConfig: {
       experimental: {
-        staticGenerationAdaptive: true,
         cpus: 2,
         workerThreads,
       },

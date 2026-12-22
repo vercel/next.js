@@ -37,7 +37,6 @@ describe('loadConfig', () => {
       const config = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
         customConfig: {
           experimental: {
-            staticGenerationAdaptive: true,
             staticGenerationMaxConcurrency: configured,
           },
         },
@@ -62,12 +61,11 @@ describe('loadConfig', () => {
   })
 
   it.each([
-    { adaptive: false, limit: 4, maximum: 4 },
-    { adaptive: true, limit: 4, maximum: 4 },
-    { adaptive: true, limit: undefined, maximum: 8 },
+    { limit: 4, maximum: 4 },
+    { limit: undefined, maximum: 8 },
   ])(
-    'passes the default cap to adapters selecting adaptive=$adaptive and limit=$limit',
-    async ({ adaptive, limit, maximum }) => {
+    'passes the default static generation cap to adapters with limit=$limit',
+    async ({ limit, maximum }) => {
       // Jest resolves the adapter's dynamic import as a file URL.
       const adapterPath = __filename
       const adapterUrl = pathToFileURL(adapterPath).href
@@ -75,7 +73,6 @@ describe('loadConfig', () => {
         ...config,
         experimental: {
           ...config.experimental,
-          staticGenerationAdaptive: adaptive,
           ...(limit === undefined
             ? {}
             : {
@@ -93,17 +90,13 @@ describe('loadConfig', () => {
       )
       try {
         const config = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
-          customConfig: {
-            adapterPath,
-            experimental: { staticGenerationAdaptive: false },
-          },
+          customConfig: { adapterPath },
         })
         expect(modifyConfig).toHaveBeenCalledTimes(1)
         expect(
           modifyConfig.mock.calls[0][0].experimental
             .staticGenerationMaxConcurrency
         ).toBe(8)
-        expect(config.experimental.staticGenerationAdaptive).toBe(adaptive)
         expect(config.experimental.staticGenerationMaxConcurrency).toBe(maximum)
       } finally {
         jest.dontMock(adapterUrl)

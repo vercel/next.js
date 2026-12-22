@@ -13,15 +13,14 @@ export function createWorkerKillBudget(): WorkerKillBudget {
 }
 
 /**
- * Calls that are safe to retry on a new worker: they analyze a page or
- * (re)write its output. Adaptive static generation keeps state in the worker
- * and retries its own pages instead.
+ * Calls that are safe to retry on a new worker: they analyze a page. Adaptive
+ * static generation keeps state in the worker and retries its own pages
+ * instead.
  */
 const REPLAYABLE_METHODS = new Set([
   'hasCustomGetInitialProps',
   'isPageStatic',
   'getDefinedNamedExports',
-  'exportPages',
 ])
 
 /** What a killed static worker was doing, for the warning. */
@@ -33,9 +32,8 @@ function describeKilledWork(methods: string[]): string {
 }
 
 /**
- * Worker options that help `next build` survive running out of memory with
- * `experimental.staticGenerationAdaptive`, on Linux with child process
- * workers (`enabled`; elsewhere nothing changes):
+ * Worker options that help `next build` survive running out of memory on Linux
+ * with child process workers (`enabled`; elsewhere nothing changes):
  *
  * - Static workers raise their `oom_score_adj` to 1000, which biases the OOM
  *   killer toward them. The build process can hold most of the build's memory
@@ -79,19 +77,13 @@ export function getStaticWorkerMemoryOptions({
 }
 
 /**
- * Whether static workers recover from being killed: with
- * `experimental.staticGenerationAdaptive`, on Linux, with child process
- * workers (the OOM killer bias needs a separate process).
+ * Whether static workers recover from being killed: on Linux, with child
+ * process workers (the OOM killer bias needs a separate process).
  */
 export function isStaticWorkerKillRecoveryEnabled(config: {
-  staticGenerationAdaptive?: boolean
   workerThreads?: boolean
 }): boolean {
-  return (
-    !!config.staticGenerationAdaptive &&
-    !config.workerThreads &&
-    process.platform === 'linux'
-  )
+  return !config.workerThreads && process.platform === 'linux'
 }
 
 /**

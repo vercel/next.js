@@ -1,15 +1,27 @@
+import type { NextConfigComplete } from '../../server/config-shared'
 import type {
-  ExportPagesInput,
   ExportPagesResult,
   ExportPathEntry,
+  WorkerRenderOptsPartial,
 } from '../types'
 import type { StaticGenerationPhase } from '../static-generation-profile'
 
-/** Everything an adaptive session needs that doesn't change per page. */
-export type AdaptiveSessionInput = Omit<
-  ExportPagesInput,
-  'exportPaths' | 'renderResumeDataCachesByPage' | 'phase' | 'placement'
->
+/** Shared across all pages and phases of one export run. */
+export type AdaptiveSessionInput = {
+  buildId: string
+  deploymentId: string
+  clientAssetToken: string
+  dir: string
+  distDir: string
+  outDir: string
+  pagesDataDir: string
+  renderOpts: WorkerRenderOptsPartial
+  nextConfig: NextConfigComplete
+  buildExport: boolean
+  debugOutput?: boolean
+  /** The parent disables profiling for all workers if profile cleanup fails. */
+  profileStaticGeneration: boolean
+}
 
 export type AdaptiveTaskInput = {
   id: number
