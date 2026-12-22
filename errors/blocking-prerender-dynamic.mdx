@@ -155,34 +155,9 @@ export default function Loading() {
 
 Learn more: [`loading.js` and instant loading states](/docs/app/api-reference/file-conventions/loading).
 
-### Trade-off
+#### Cover a Suspense fallback
 
-The shell ships immediately, but the user sees a loading state for the streamed region on every request. Design the fallback so it approximates the final layout. A generic spinner causes a layout shift when content arrives. See [minimizing layout shift](/docs/app/guides/streaming#cls-cumulative-layout-shift).
-
-### Choosing where to place the boundary
-
-The location of the boundary controls what the user sees during the navigation:
-
-- A high boundary (around the whole page) gives one loading state for everything. Less work to set up, but the user loses context about where they were going.
-- A low boundary (around the specific component that fetches) keeps surrounding content visible and only shows a fallback for the part that is in flight. Preferred when the surrounding shell has cached content.
-
-A useful rule: **push the boundary as low as possible** while keeping the fallback meaningful. The cached content above the boundary becomes part of the [static shell](/docs/app/glossary#static-shell) on navigation. Wrapping individual pieces or wrapping the whole page in one boundary stream the same way, but a lower boundary keeps more prerendered content visible during the navigation. See [Maximizing the static shell](/docs/app/getting-started/caching#streaming-uncached-data) for the canonical pattern.
-
-### Gotchas
-
-- The fallback must be deterministic. Calling [`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random) or [`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now) inside the fallback raises a separate [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) error during prerendering.
-- Do not pass `{children}` through in the fallback. Child pages may include dynamic reads (for example, `/_not-found` calling [`cookies()`](/docs/app/api-reference/functions/cookies) or an uncached [`fetch()`](https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch)) that propagate into what should be a static fallback. Render a placeholder that doesn't include `{children}`.
-- If the failing route is `/_not-found` and you don't have a `not-found.tsx` file, the read is in the root layout. `/_not-found` is a real prerendered route that inherits the root layout, so an uncached read there fails on the synthetic route too. Run `next build --debug-prerender` to confirm the originating file, and fix it at the layout, not by adding a `not-found.tsx`.
-- Boundary placement affects client navigations between sibling routes differently than initial page loads. Validation surfaces this in the dev server and at build time. See [Ensuring instant navigations](/docs/app/guides/instant-navigation) for the full model.
-- Root-element attributes (`<html lang>`, `<html dir>`, `<html data-theme>`) can't be wrapped in `<Suspense>`. You can't suspend the document root, and a boundary inside `<html>` still leaves the attribute itself server-cookie-dependent. Move the read to a pre-paint client script per [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration) and add `suppressHydrationWarning` on `<html>` so React doesn't flag the script's mutation as a mismatch.
-
-## Change or cover the fallback
-
-A `<Suspense>` boundary covers its children, not its own `fallback`. If the fallback suspends, React looks for a boundary further up the tree.
-
-Prefer a placeholder that does not fetch data. If the fallback needs data that can be shared across requests, [cache the component or data](#cache-the-component-or-data) with a lifetime that lets it be prerendered. The fallback can then appear in the static shell without streaming.
-
-If the data must be fresh on every request, wrap the whole boundary in another `<Suspense>`. In this example, `LiveStatus` fetches fresh data; the outer fallback does not.
+Prefer a placeholder that does not fetch data. If the fallback needs data that must be fresh on every request, wrap the whole boundary in another `<Suspense>` whose outer fallback does not fetch:
 
 ```jsx filename="app/dashboard/page.js"
 import { Suspense } from 'react'
@@ -199,6 +174,30 @@ export default function Page() {
   )
 }
 ```
+
+If the fallback's data can be shared across requests, [cache it instead](#cache-data-read-in-a-suspense-fallback) so it renders directly in the static shell.
+
+### Trade-off
+
+The shell ships immediately, but the user sees a loading state for the streamed region on every request. Design the fallback so it approximates the final layout. A generic spinner causes a layout shift when content arrives. See [minimizing layout shift](/docs/app/guides/streaming#cls-cumulative-layout-shift).
+
+### Choosing where to place the boundary
+
+The location of the boundary controls what the user sees during the navigation:
+
+- A high boundary (around the whole page) gives one loading state for everything. Less work to set up, but the user loses context about where they were going.
+- A low boundary (around the specific component that fetches) keeps surrounding content visible and only shows a fallback for the part that is in flight. Preferred when the surrounding shell has cached content.
+
+A useful rule: **push the boundary as low as possible** while keeping the fallback meaningful. The cached content above the boundary becomes part of the [static shell](/docs/app/glossary#static-shell) on navigation. Wrapping individual pieces or wrapping the whole page in one boundary stream the same way, but a lower boundary keeps more prerendered content visible during the navigation. See [Maximizing the static shell](/docs/app/getting-started/caching#streaming-uncached-data) for the canonical pattern.
+
+### Gotchas
+
+- The fallback must be deterministic. Calling [`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random) or [`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now) inside the fallback raises a separate [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) error during prerendering.
+- A [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary (and [`loading.js`](/docs/app/api-reference/file-conventions/loading)) covers its children, not its own `fallback`. If a fallback fetches uncached data, prefer a static placeholder, [cache the fallback data](#cache-data-read-in-a-suspense-fallback), or [cover the fallback with another boundary](#cover-a-suspense-fallback).
+- Do not pass `{children}` through in the fallback. Child pages may include dynamic reads (for example, `/_not-found` calling [`cookies()`](/docs/app/api-reference/functions/cookies) or an uncached [`fetch()`](https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch)) that propagate into what should be a static fallback. Render a placeholder that doesn't include `{children}`.
+- If the failing route is `/_not-found` and you don't have a `not-found.tsx` file, the read is in the root layout. `/_not-found` is a real prerendered route that inherits the root layout, so an uncached read there fails on the synthetic route too. Run `next build --debug-prerender` to confirm the originating file, and fix it at the layout, not by adding a `not-found.tsx`.
+- Boundary placement affects client navigations between sibling routes differently than initial page loads. Validation surfaces this in the dev server and at build time. See [Ensuring instant navigations](/docs/app/guides/instant-navigation) for the full model.
+- Root-element attributes (`<html lang>`, `<html dir>`, `<html data-theme>`) can't be wrapped in `<Suspense>`. You can't suspend the document root, and a boundary inside `<html>` still leaves the attribute itself server-cookie-dependent. Move the read to a pre-paint client script per [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration) and add `suppressHydrationWarning` on `<html>` so React doesn't flag the script's mutation as a mismatch.
 
 ## Cache the component or data
 
@@ -281,12 +280,25 @@ async function getDashboard() {
 
 Learn more: [How to configure cache lifetimes](/docs/app/api-reference/functions/cacheLife).
 
+#### Cache data read in a Suspense fallback
+
+When a fallback needs data that can be shared across requests, add [`use cache`](/docs/app/api-reference/directives/use-cache) to the fallback's data fetch or component so Next.js can prerender it into the static shell:
+
+```jsx filename="app/dashboard/status-fallback.js"
+export async function StatusFallback() {
+  'use cache'
+  const banner = await getStatusBanner()
+  return <p>Loading dashboard… ({banner})</p>
+}
+```
+
 ### Trade-off
 
 Freshness becomes a property of the cache configuration, not the data source. The cached response is reused until [`cacheLife`](/docs/app/api-reference/functions/cacheLife) revalidates or expires, or until [`cacheTag`](/docs/app/api-reference/functions/cacheTag) is invalidated. Plan invalidations alongside the code that mutates the data. Call [`updateTag`](/docs/app/api-reference/functions/updateTag) from a [Server Action](/docs/app/getting-started/mutating-data) when the user performed the mutation and should see fresh data on the next request, or [`revalidateTag`](/docs/app/api-reference/functions/revalidateTag) from a route handler, cron, or webhook for stale-while-revalidate refreshes.
 
 ### Gotchas
 
+- If a [`<Suspense>`](https://react.dev/reference/react/Suspense) fallback (or [`loading.js`](/docs/app/api-reference/file-conventions/loading)) fetches shared data, [cache the fallback data](#cache-data-read-in-a-suspense-fallback) so it resolves into the static shell. If it must be fresh on every request, [cover the fallback with another boundary](#cover-a-suspense-fallback) instead.
 - Variables captured from the surrounding scope are automatically bound as part of the cache key. That keeps cached entries per-value, but it also means a wide closure can balloon the key surface. Prefer passing the dependencies you care about as function arguments so the contract is explicit.
 - The `"use cache"` directive runs on the server. It can't wrap a function that uses runtime APIs such as [`cookies()`](/docs/app/api-reference/functions/cookies) or [`headers()`](/docs/app/api-reference/functions/headers). Read those outside the cached scope and pass the values as arguments, or use [`"use cache: private"`](/docs/app/api-reference/directives/use-cache-private).
 - The default in-memory cache is per-server-instance. If the upstream call is expensive and you want a shared cache across instances, use [`"use cache: remote"`](/docs/app/api-reference/directives/use-cache-remote) instead. It trades a network roundtrip for a single cache shared by all servers.

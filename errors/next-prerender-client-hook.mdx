@@ -63,13 +63,11 @@ export default function Page() {
 }
 ```
 
-Use a synchronous, deterministic placeholder when the fallback should be part of the static shell. Place the boundary close to the component that uses the hook so the rest of the route can remain in the prerendered shell.
+Use a synchronous, deterministic placeholder when the fallback should be part of the static shell. Place the boundary close to the component that uses the hook so the rest of the route can remain in the prerendered shell. A `<Suspense>` boundary does not cover its own `fallback` — see [Cover a Suspense fallback](#cover-a-suspense-fallback).
 
-### Change or cover the fallback
+#### Cover a Suspense fallback
 
-A `<Suspense>` boundary covers its children, not its own `fallback`. If the fallback suspends, React looks for a boundary further up the tree.
-
-Prefer a placeholder that does not call a navigation hook. For example, if a `SearchFallback` component calls `useSearchParams`, use `fallback={<p>Loading search…</p>}` instead. If that fallback needs to display the query, wrap the whole boundary in another `<Suspense>`:
+Prefer a placeholder that does not call a navigation hook. If a `SearchFallback` component needs `useSearchParams`, wrap the whole boundary in another `<Suspense>` whose outer fallback does not call the hook:
 
 ```jsx filename="app/dashboard/page.js"
 import { Suspense } from 'react'
