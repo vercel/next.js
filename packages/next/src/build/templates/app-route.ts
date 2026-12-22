@@ -341,7 +341,8 @@ function handleRequestFast(
   const isMinimalMode = Boolean(getRequestMeta(req, 'minimalMode'))
   const existingIncrementalCache = getRequestMeta(req, 'incrementalCache')
 
-  // Delegate ISR, cold incremental cache, or on-demand revalidation to full async handler.
+  // Delegate ISR, cold incremental cache, or on-demand revalidation to full async handler,
+  // reusing prepareResult so req.url is not mutated twice (e.g. basePath stripping).
   if (
     isIsr ||
     (!existingIncrementalCache &&
@@ -356,7 +357,8 @@ function handleRequestFast(
       multiZoneDraftMode,
       undefined,
       undefined,
-      false
+      false,
+      prepareResult
     )
   }
 
@@ -496,10 +498,9 @@ function handleRequestFast(
   try {
     const maybePromise = routeModule.handleSyncOrAsync(nextReq, context, false)
     if (maybePromise instanceof Promise) {
-      return maybePromise.then((response) => {
-        const sent = finishResponse(response)
-        return sent instanceof Promise ? sent.catch(handleError) : undefined
-      }, handleError)
+      return maybePromise
+        .then((response) => finishResponse(response))
+        .catch(handleError)
     }
     const sent = finishResponse(maybePromise)
     return sent instanceof Promise ? sent.catch(handleError) : undefined
@@ -519,10 +520,12 @@ async function handleRequest(
   multiZoneDraftMode: boolean,
   requestSpan: Span | undefined,
   requestRootSpan: Span | undefined,
-  tracingActive: boolean
+  tracingActive: boolean,
+  existingPrepareResult?: ReturnType<typeof routeModule.prepareAppRouteFast>
 ) {
   const prepareResult =
-    !tracingActive && routeModule.isInstrumentationReady()
+    existingPrepareResult ??
+    (!tracingActive && routeModule.isInstrumentationReady()
       ? routeModule.prepareSync(req, res, {
           srcPage,
           multiZoneDraftMode,
@@ -530,7 +533,7 @@ async function handleRequest(
       : await routeModule.prepare(req, res, {
           srcPage,
           multiZoneDraftMode,
-        })
+        }))
 
   if (!prepareResult) {
     res.statusCode = 400

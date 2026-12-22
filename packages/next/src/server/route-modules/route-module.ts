@@ -1275,9 +1275,17 @@ export abstract class RouteModule<
       installedProcessErrorHandlersOption = removeListeners
     }
 
-    const deploymentId = nextConfig.experimental?.runtimeServerDeploymentId
-      ? process.env.NEXT_DEPLOYMENT_ID || ''
-      : nextConfig.deploymentId || ''
+    let deploymentId: string
+    if (nextConfig.experimental?.runtimeServerDeploymentId) {
+      if (!process.env.NEXT_DEPLOYMENT_ID) {
+        throw new Error(
+          'process.env.NEXT_DEPLOYMENT_ID is missing but runtimeServerDeploymentId is enabled'
+        )
+      }
+      deploymentId = process.env.NEXT_DEPLOYMENT_ID
+    } else {
+      deploymentId = nextConfig.deploymentId || ''
+    }
 
     return {
       buildId: manifests.buildId,

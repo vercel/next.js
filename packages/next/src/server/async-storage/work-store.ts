@@ -14,10 +14,7 @@ import { AfterContext } from '../after/after-context'
 import { normalizeAppPath } from '../../shared/lib/router/utils/app-paths'
 import { createLazyResult, type LazyResult } from '../lib/lazy-result'
 import { getCacheHandlerEntries } from '../use-cache/handlers'
-import {
-  createSnapshot,
-  runWithRequestStores,
-} from '../app-render/async-local-storage'
+import { createSnapshot } from '../app-render/async-local-storage'
 import type { DigestedError } from '../app-render/create-error-handler'
 
 export type WorkStoreContext = {
@@ -129,15 +126,6 @@ export function getCreatedAfterContext(
   return store.afterContext
 }
 
-function runInCleanRequestStores<R, TArgs extends any[]>(
-  fn: (...args: TArgs) => R,
-  ...args: TArgs
-): R {
-  return runWithRequestStores(undefined, undefined, undefined, () =>
-    fn(...args)
-  )
-}
-
 abstract class WorkStoreBase implements WorkStore {
   readonly [WORK_STORE_IMPL] = true
   public readonly page: string
@@ -209,9 +197,7 @@ abstract class WorkStoreBase implements WorkStore {
     this.validationLevel = renderOpts.validationLevel
     this.previouslyRevalidatedTags = previouslyRevalidatedTags
     this.requestStartTime = performance.timeOrigin + performance.now()
-    this.runInCleanSnapshot = renderOpts.cacheComponents
-      ? createSnapshot()
-      : runInCleanRequestStores
+    this.runInCleanSnapshot = createSnapshot()
     this.shouldTrackFetchMetrics = shouldTrackFetchMetrics
     // Eagerly initialize refreshTagsByCacheKind when cacheComponents is enabled
     // so cache-handler setup (which may read Date.now()) runs outside the
