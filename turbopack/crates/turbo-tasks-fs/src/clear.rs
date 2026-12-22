@@ -963,11 +963,11 @@ mod tests {
     }
 
     fn scratch_root(scratch: &tempfile::TempDir) -> (RcStr, std::path::PathBuf) {
-        let root_path = scratch.path();
-        (
-            RcStr::from(root_path.to_str().unwrap()),
-            root_path.join("out"),
-        )
+        // Canonical, like the roots used outside of tests: on Windows `DiskFileSystem` expects
+        // verbatim (`\\?\`) paths, and on macOS the temp dir is behind a link.
+        let root = crate::canonicalize_to_rcstr(scratch.path()).unwrap();
+        let out = std::path::Path::new(root.as_str()).join("out");
+        (root, out)
     }
 
     /// On a case-sensitive file system, an entry with another spelling is a distinct entry: the
