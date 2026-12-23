@@ -1,13 +1,4 @@
-import {
-  DecoderPromise,
-  decoderConsole,
-  decoderPerformance,
-  decoderSetTimeout,
-} from '../../../client/dev/react-decoder-host'
-import {
-  createBrowserReactTiming,
-  setReactTimingSender,
-} from '../../../client/dev/react-render-timing'
+import type * as BrowserTimings from '../../../client/dev/react-render-timing'
 import { createBrowserReactTimingReceiver } from './browser-react-timings'
 import {
   clearRequestInsightsForTest,
@@ -23,11 +14,14 @@ import {
   setSpanRecorderForTest,
   type SpanStoreRecord,
 } from './span-store'
-import { NEXT_REQUEST_ID_HEADER } from '../../../client/components/app-router-headers'
 import { HMR_MESSAGE_SENT_TO_SERVER } from '../../dev/hot-reloader-types'
 
 const originalDevServer = process.env.__NEXT_DEV_SERVER
 const originalRequestInsights = process.env.__NEXT_REQUEST_INSIGHTS
+const originalObserver = Object.getOwnPropertyDescriptor(
+  globalThis,
+  'PerformanceObserver'
+)
 
 function start(requestId = 'server-owned', debugRequestId = 'abc') {
   startRequestInsight({
@@ -109,6 +103,11 @@ describe('browser React timing transport', () => {
     if (originalRequestInsights === undefined) {
       delete process.env.__NEXT_REQUEST_INSIGHTS
     } else process.env.__NEXT_REQUEST_INSIGHTS = originalRequestInsights
+    if (originalObserver) {
+      Object.defineProperty(globalThis, 'PerformanceObserver', originalObserver)
+    } else {
+      Reflect.deleteProperty(globalThis, 'PerformanceObserver')
+    }
     jest.useRealTimers()
   })
 
@@ -120,6 +119,8 @@ describe('browser React timing transport', () => {
       parentSpanId: 'forged',
       requestId: 'forged',
       props: { secret: 'must not leave browser' },
+      ownerName: 'forged',
+      source: { file: 'forged' },
     })
     ingest.receive(payload, JSON.stringify(payload).length)
     expect(spans).toEqual([])
@@ -185,27 +186,21 @@ describe('browser React timing transport', () => {
   it('bounds retained UTF-8 bytes as well as the number of records', () => {
     startFinishedRequest()
     const ingest = receiver()
-    for (let i = 0; i < 1000; i++) {
+    for (let i = 0; i < 8192; i++) {
       ingest.receive(
         message({
           id: `decoded:${i}`,
           name: '界'.repeat(256),
-          componentPath: '界'.repeat(2048),
-          source: {
-            file: '界'.repeat(2048),
-            line: 1,
-            column: 1,
-            methodName: 'Page',
-          },
+          environment: '界'.repeat(64),
         }),
-        32_000
+        1200
       )
     }
     const timings = spans.filter(
       (span) => span.name === 'ReactServerComponents.component'
     )
     expect(timings.length).toBeGreaterThan(0)
-    expect(timings.length).toBeLessThan(1000)
+    expect(timings.length).toBeLessThan(8192)
     expect(
       timings.reduce(
         (bytes, span) => bytes + Buffer.byteLength(JSON.stringify(span)),
@@ -262,25 +257,61 @@ describe('browser React timing transport', () => {
     })
   })
 
-  function measureComponents(count: number) {
-    for (let index = 0; index < count; index++) {
-      decoderPerformance.measure(`Page${index}`, {
-        start: index,
-        end: index + 1,
-        detail: { devtools: { trackGroup: 'Server Components ⚛' } },
-      })
+  function createObserverHarness() {
+    let deliver!: (entries: object[]) => void
+    class TestObserver {
+      constructor(callback: (list: { getEntries(): object[] }) => void) {
+        deliver = (entries) => callback({ getEntries: () => entries })
+      }
+      observe() {}
     }
+    Object.defineProperty(globalThis, 'PerformanceObserver', {
+      configurable: true,
+      value: TestObserver,
+    })
+    let timings!: typeof BrowserTimings
+    jest.isolateModules(() => {
+      timings = jest.requireActual('../../../client/dev/react-render-timing')
+    })
+    return { ...timings, deliver: (entries: object[]) => deliver(entries) }
+  }
+
+  function measure(requestId: string, name: string, overrides = {}) {
+    return {
+      entryType: 'measure',
+      name,
+      startTime: 1,
+      duration: 1,
+      detail: {
+        react: {
+          version: 1,
+          requestId,
+          kind: 'component',
+          outcome: 'completed',
+          environment: 'Server',
+          ...overrides,
+        },
+      },
+    }
+  }
+
+  function measures(count: number) {
+    return Array.from({ length: count }, (_, index) =>
+      measure('abc', `Page${index}`)
+    )
   }
 
   it('drains a synchronous pass past the queue limit while connected', () => {
     jest.useFakeTimers({ doNotFake: ['performance'] })
     startFinishedRequest()
     const ingest = receiver()
+    const { deliver, observeReactTimings, setReactTimingSender } =
+      createObserverHarness()
     setReactTimingSender((payload) => {
       ingest.receive(JSON.parse(payload), payload.length)
     })
-    const timing = createBrowserReactTiming({ [NEXT_REQUEST_ID_HEADER]: 'abc' })
-    timing.run(() => measureComponents(300))
+    observeReactTimings('abc')
+    deliver(measures(300))
     jest.runOnlyPendingTimers()
     expect(
       spans.filter((span) => span.name === 'ReactServerComponents.component')
@@ -315,9 +346,10 @@ describe('browser React timing transport', () => {
     jest.useFakeTimers({ doNotFake: ['performance'] })
     startFinishedRequest()
     const ingest = receiver()
-    setReactTimingSender(undefined)
-    const timing = createBrowserReactTiming({ [NEXT_REQUEST_ID_HEADER]: 'abc' })
-    timing.run(() => measureComponents(257))
+    const { deliver, observeReactTimings, setReactTimingSender } =
+      createObserverHarness()
+    observeReactTimings('abc')
+    deliver(measures(257))
     jest.runOnlyPendingTimers()
     setReactTimingSender((payload) => {
       expect(payload.length).toBeLessThanOrEqual(64 * 1024)
@@ -355,7 +387,6 @@ describe('browser React timing transport', () => {
     { name: 'x'.repeat(257) },
     { environment: {} },
     { kind: 'request' },
-    { source: { file: 'app.tsx', methodName: 'Page', line: -1, column: 1 } },
   ])('rejects malformed timing records %p', (record) => {
     startFinishedRequest()
     receiver().receive(message(record), 1000)
@@ -380,115 +411,45 @@ describe('browser React timing transport', () => {
     expect(spans).toEqual([])
   })
 
-  it('queues native timings before HMR connects and sends late callbacks after EOF', async () => {
+  it('keeps late measures attributed while HMR is offline', () => {
     jest.useFakeTimers({ doNotFake: ['performance'] })
-    setReactTimingSender(undefined)
-    const send = jest.fn()
-    const timing = createBrowserReactTiming({ [NEXT_REQUEST_ID_HEADER]: 'abc' })
-    const reader = timing
-      .wrapStream(
-        new ReadableStream({
-          start(controller) {
-            controller.close()
-          },
-        })
-      )
-      .getReader()
-    await reader.read()
-    timing.run(() => {
-      decoderSetTimeout(() => {
-        decoderPerformance.measure('Page', {
-          start: 1,
-          end: 2,
-          detail: { devtools: { trackGroup: 'Server Components ⚛' } },
-        })
-      }, 0)
-    })
+    const { deliver, observeReactTimings, setReactTimingSender } =
+      createObserverHarness()
+    expect(observeReactTimings('a')).toBe('a')
+    expect(observeReactTimings('b')).toBe('b')
+    deliver([measure('b', '\u200bSecond [Server]'), measure('a', 'First')])
     jest.runAllTimers()
-    expect(send).not.toHaveBeenCalled()
+    const send = jest.fn()
     setReactTimingSender(send)
-    expect(send).toHaveBeenCalledTimes(1)
-    expect(JSON.parse(send.mock.calls[0][0])).toMatchObject({
-      requestId: 'abc',
-      records: [{ name: 'Page', durationMs: 1 }],
-    })
+    expect(
+      send.mock.calls.map(([payload]) => JSON.parse(payload))
+    ).toMatchObject([
+      { requestId: 'b', records: [{ name: 'Second', durationMs: 1 }] },
+      { requestId: 'a', records: [{ name: 'First', durationMs: 1 }] },
+    ])
     expect(jest.getTimerCount()).toBe(0)
   })
 
-  it('keeps overlapping Promise.all continuations in their original requests', async () => {
-    const send = jest.fn()
-    setReactTimingSender(send)
-    const globalPromise = Promise
-    let release!: () => void
-    const sharedChunk = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const first = createBrowserReactTiming({ [NEXT_REQUEST_ID_HEADER]: 'a' })
-    const second = createBrowserReactTiming({ [NEXT_REQUEST_ID_HEADER]: 'b' })
-    function render(timing: typeof first, name: string) {
-      return timing.run(() =>
-        DecoderPromise.all([sharedChunk]).then(() => {
-          decoderPerformance.measure(name, {
-            start: 1,
-            end: 3,
-            detail: { devtools: { trackGroup: 'Server Components ⚛' } },
-          })
-        })
-      )
-    }
-    const a = render(first, 'First')
-    const b = render(second, 'Second')
-    release()
-    await Promise.all([a, b])
-    await new Promise<void>((resolve) => setTimeout(resolve, 0))
-    expect(
-      send.mock.calls.map(([payload]) => {
-        const parsed = JSON.parse(payload)
-        return [parsed.requestId, parsed.records[0].name]
-      })
-    ).toEqual([
-      ['a', 'First'],
-      ['b', 'Second'],
-    ])
-    expect(Promise).toBe(globalPromise)
-  })
-
-  it('forwards timestamp-only events without forwarding IO descriptions or props', async () => {
+  it('ignores unregistered and unsupported measures and strips await descriptions', () => {
     jest.useFakeTimers({ doNotFake: ['performance'] })
+    const { deliver, observeReactTimings, setReactTimingSender } =
+      createObserverHarness()
     const send = jest.fn()
     setReactTimingSender(send)
-    const timing = createBrowserReactTiming({ [NEXT_REQUEST_ID_HEADER]: 'a' })
-    const timeStamp = console.timeStamp
-    console.timeStamp = jest.fn()
-    timing.run(() => {
-      Reflect.apply(decoderConsole.timeStamp, decoderConsole, [
-        'Component',
-        1,
-        2,
-        'Primary',
-        'Server Components ⚛',
-      ])
-      decoderPerformance.measure(
-        'await fetch (https://example.test/?secret=1)',
-        {
-          start: 2,
-          end: 3,
-          detail: {
-            devtools: {
-              trackGroup: 'Server Components ⚛',
-              properties: [['password', 'secret']],
-            },
-          },
-        }
-      )
-    })
+    observeReactTimings('a')
+    deliver([
+      measure('unknown', 'Wrong request'),
+      measure('a', 'Bad version', { version: 2 }),
+      measure('a', 'Bad type', { kind: 'unknown' }),
+      measure('a', 'await fetch (https://example.test/?secret=1)', {
+        kind: 'await',
+        debugInfo: { password: 'secret' },
+      }),
+    ])
     jest.runAllTimers()
+    expect(send).toHaveBeenCalledTimes(1)
     const payload = send.mock.calls[0][0]
-    expect(
-      JSON.parse(payload).records.map((record: { name: string }) => record.name)
-    ).toEqual(['Component', 'async work'])
-    expect(payload).not.toContain('secret')
-    expect(payload).not.toContain('password')
-    console.timeStamp = timeStamp
+    expect(JSON.parse(payload).records).toMatchObject([{ name: 'async work' }])
+    expect(payload).not.toMatch(/debugInfo|password|secret/)
   })
 })

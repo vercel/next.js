@@ -72,6 +72,8 @@ The trace places each server operation on the request timeline, nested under the
 
 This shows that `generateMetadata` blocked the response while waiting on `/metadata`, so the next step is to inspect `generateMetadata` and that endpoint.
 
+In Turbopack development with browser support, **React Server Components** shows render and await measures emitted by React, grouped by render pass and environment. These intervals can overlap, and the panel is not a complete record of React work: it does not include timing events that React reports only to the browser's performance track without emitting a measure, or component source locations.
+
 When part of a span bar is not covered by a child span, that unattributed time belongs to its nearest visible parent. Turn on **Verbose traces** in the Request Insights settings menu (the gear icon) to show framework spans hidden by default.
 
 ## Include database queries and other OpenTelemetry spans
