@@ -59,7 +59,6 @@ export function Trace({
   const [locationMessage, setLocationMessage] = useState<string | null>(null)
   useEffect(() => {
     const generation = locationGenerationRef.current
-    setLocationMessage(null)
     return () => {
       locationGenerationRef.current = generation + 1
     }
