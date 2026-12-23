@@ -27,6 +27,7 @@ import { AppNormalizers } from '../../normalizers/built/app'
 import { isAppPageRouteDefinition } from '../../route-definitions/app-page-route-definition'
 import {
   getRouterFolders,
+  lookupRouteDefinition,
   readBuildOutput,
   setRouteDefinition,
   type BuildOutput,
@@ -135,6 +136,7 @@ async function getDevelopmentDefaults(
         .randomBytes(32)
         .toString('hex'),
     },
+    proxyMatchers: undefined,
     middlewareMatcher: () => false,
     publicFolderItems: new Set(),
     publicFiles: [],
@@ -152,6 +154,7 @@ async function getDevelopmentDefaults(
 }
 
 export async function setupFsCheck(opts: {
+  build?: BuildOutput
   dir: string
   dev: boolean
   minimalMode?: boolean
@@ -212,7 +215,7 @@ export async function setupFsCheck(opts: {
     routeDefinitions,
   } = opts.dev
     ? await getDevelopmentDefaults(opts.config)
-    : await readBuildOutput(opts)
+    : (opts.build ?? (await readBuildOutput(opts)))
 
   const staticAssetIndex =
     opts.dev || opts.minimalMode
@@ -230,20 +233,7 @@ export async function setupFsCheck(opts: {
     type: 'appFile' | 'pageFile',
     itemPath: string,
     locale: string | undefined
-  ) => {
-    const definitions = routeDefinitions[type].get(itemPath)
-    if (!definitions?.length) return undefined
-
-    if (type === 'pageFile') {
-      return (
-        definitions.find((definition) => definition.i18n?.locale === locale) ??
-        definitions.find((definition) => !definition.i18n?.locale) ??
-        definitions[0]
-      )
-    }
-
-    return definitions[0]
-  }
+  ) => lookupRouteDefinition(routeDefinitions, type, itemPath, locale)
 
   const appNormalizers = new AppNormalizers(distDir)
 

@@ -290,3 +290,33 @@ describe('switchyard-go direct path with a basePath', () => {
     expect(res.body.toString()).toBe('from public\n')
   })
 })
+
+// @force-gate turbopack
+// @force-gate switchyardBinary
+describe('switchyard-go with only a Proxy', () => {
+  const { next, skipped } = nextTestSetup({
+    files: __dirname,
+    overrideFiles: {
+      'proxy.ts': `
+        import { NextResponse } from 'next/server'
+        export function proxy() {
+          const response = NextResponse.next()
+          response.headers.set('x-proxy-ran', 'yes')
+          return response
+        }
+      `,
+    },
+    skipDeployment: true,
+    env: { [SWITCHYARD_ENV]: '1' },
+  })
+  if (skipped) return
+
+  it('still runs Proxy once the route.go worker is ready', async () => {
+    for (const id of ['cold', 'warm']) {
+      const res = await getFrom(Number(next.appPort), '/go/users/' + id)
+      expect(res.status).toBe(200)
+      expect(JSON.parse(res.body.toString()).params.id).toBe(id)
+      expect(res.headers['x-proxy-ran']).toBe('yes')
+    }
+  })
+})

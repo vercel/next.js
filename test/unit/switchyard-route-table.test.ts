@@ -6,11 +6,10 @@ import {
   collectSwitchyardRouteTable,
   patternOf,
   type SwitchyardConfig,
-  type SwitchyardFsChecker,
+  type SwitchyardBuildOutput,
   type SwitchyardRouteTableInput,
 } from 'next/dist/server/switchyard/router/table'
 import { RouteKind } from 'next/dist/server/route-kind'
-import { getMiddlewareRouteMatcher } from 'next/dist/shared/lib/router/utils/middleware-route-matcher'
 
 // The route table Node sends Switchyard: page paths
 // become the segment lists Switchyard matches, and an app gets no direct
@@ -164,8 +163,6 @@ describe('switchyard-route-table', () => {
       expect(table).toMatchObject({ nodeRequestHeaders: ['rsc'] })
     })
   })
-  // collectSwitchyardRouteTable reads the router's own data; these check the
-  // parts that aren't a plain copy.
   describe('collectSwitchyardRouteTable', () => {
     let dir: string
     // Tests may run with NEXT_PRIVATE_TEST_HEADERS set; start each without
@@ -193,46 +190,52 @@ describe('switchyard-route-table', () => {
       useFileSystemPublicRoutes: true,
       experimental: { goRoutes: true },
     }
-    const fsChecker = (
-      overrides: Partial<SwitchyardFsChecker> = {}
-    ): SwitchyardFsChecker => ({
-      // The router's matcher when the app has no proxy.
-      getMiddlewareMatchers: () => () => false,
-      headers: [],
-      onMatchHeaders: [],
-      redirects: [],
-      rewrites: { beforeFiles: [], afterFiles: [], fallback: [] },
-      publicFolderItems: new Set(),
-      appFiles: new Set(['/api/health']),
-      pageFiles: new Set(),
-      getDynamicRoutes: () => [],
-      getRouteDefinition: (_type, pathname) => ({
-        kind: RouteKind.APP_ROUTE_GO,
-        bundlePath: '',
-        filename: '',
-        page: `${pathname}/route`,
-        pathname,
-      }),
-      ...overrides,
-    })
-    const collect = (overrides?: Partial<SwitchyardFsChecker>) =>
+    const collect = (overrides?: Partial<SwitchyardBuildOutput>) =>
       collectSwitchyardRouteTable({
         dir,
         config,
-        fsChecker: fsChecker(overrides),
+        build: {
+          proxyMatchers: undefined,
+          customRoutes: {
+            headers: [],
+            onMatchHeaders: [],
+            redirects: [],
+            rewrites: { beforeFiles: [], afterFiles: [], fallback: [] },
+          },
+          publicFolderItems: new Set(),
+          appFiles: new Set(['/api/health']),
+          pageFiles: new Set(),
+          dynamicRoutes: [],
+          routeDefinitions: {
+            appFile: new Map([
+              [
+                '/api/health',
+                [
+                  {
+                    kind: RouteKind.APP_ROUTE_GO,
+                    bundlePath: '',
+                    filename: '',
+                    page: '/api/health/route',
+                    pathname: '/api/health',
+                  },
+                ],
+              ],
+            ]),
+            pageFile: new Map(),
+          },
+          ...overrides,
+        },
       })
 
-    it("builds the table from the router's routes", () => {
+    it('builds the table from the installed routes', () => {
       expect(collect()).toMatchObject({
         goExact: { '/api/health': '/api/health/route' },
       })
     })
 
-    it('sees a proxy as the router does', () => {
-      const matcher = getMiddlewareRouteMatcher([
-        { regexp: '^/.*$', originalSource: '/:path*' },
-      ])
-      expect(collect({ getMiddlewareMatchers: () => matcher })).toEqual({
+    it('keeps requests on Node when the build declares a Proxy', () => {
+      const proxyMatchers = [{ regexp: '^/.*$', originalSource: '/:path*' }]
+      expect(collect({ proxyMatchers })).toEqual({
         contract: { version: 2 },
         reason: 'proxy',
       })

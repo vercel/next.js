@@ -46,6 +46,7 @@ import { InvalidGoProxyRequestError } from './native-proxy-matcher'
 import { deobfuscateText } from '../../shared/lib/magic-identifier'
 import { findPagesDir } from '../../lib/find-pages-dir'
 import { setupFsCheck } from './router-utils/filesystem'
+import { readBuildOutput } from './router-utils/read-build-output'
 import { proxyRequest } from './router-utils/proxy-request'
 import { isAbortError, streamToNodeResponse } from '../pipe-readable'
 import { getResolveRoutes } from './router-utils/resolve-routes'
@@ -259,7 +260,12 @@ export async function initialize(opts: {
     })
   }
 
+  // Switchyard and Node need the same snapshot of installed routes and files.
+  const build = opts.startRoutes
+    ? await readBuildOutput({ dir: opts.dir, config })
+    : undefined
   const fsChecker = await setupFsCheck({
+    build,
     dev: opts.dev,
     dir: opts.dir,
     config,
@@ -1136,13 +1142,14 @@ export async function initialize(opts: {
         development?.service
       ),
       routerServerHandler: requestHandlerImpl,
-      ...(opts.startRoutes && {
-        switchyardRoutes: opts.startRoutes({
-          dir: opts.dir,
-          config,
-          fsChecker,
+      ...(opts.startRoutes &&
+        build && {
+          switchyardRoutes: opts.startRoutes({
+            dir: opts.dir,
+            config,
+            build,
+          }),
         }),
-      }),
     } satisfies ServerFields,
     experimentalTestProxy: !!config.experimental.testProxy,
     experimentalHttpsServer: !!opts.experimentalHttpsServer,

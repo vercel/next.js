@@ -1,3 +1,4 @@
+import type { ProxyMatcher } from '../../../build/analysis/get-page-static-info'
 import type {
   FunctionsConfigManifest,
   ManifestRoute,
@@ -106,6 +107,26 @@ type RouteDefinitions = {
   pageFile: Map<string, FilesystemRouteDefinition[]>
 }
 
+export const lookupRouteDefinition = (
+  routeDefinitions: RouteDefinitions,
+  type: 'appFile' | 'pageFile',
+  itemPath: string,
+  locale: string | undefined
+) => {
+  const definitions = routeDefinitions[type].get(itemPath)
+  if (!definitions?.length) return undefined
+
+  if (type === 'pageFile') {
+    return (
+      definitions.find((definition) => definition.i18n?.locale === locale) ??
+      definitions.find((definition) => !definition.i18n?.locale) ??
+      definitions[0]
+    )
+  }
+
+  return definitions[0]
+}
+
 export const setRouteDefinition = (
   routeDefinitions: RouteDefinitions,
   type: 'appFile' | 'pageFile',
@@ -150,6 +171,8 @@ export type BuildOutput = {
    * tell the two apart by the function's `length`.
    */
   middlewareMatcher: MiddlewareRouteMatch
+  /** The declared patterns, including the default for a Proxy without a matcher. */
+  proxyMatchers: ProxyMatcher[] | undefined
   /** Files in `public/`, as URL paths. */
   publicFolderItems: Set<string>
   /** Original filenames for Node's static asset index. */
@@ -459,20 +482,17 @@ export async function readBuildOutput(opts: {
 
   dynamicRoutes.push(...sortDynamicRoutes(filesystemDynamicRoutes))
 
-  if (middlewareManifest.middleware?.['/']?.matchers) {
-    middlewareMatcher = getMiddlewareRouteMatcher(
-      middlewareManifest.middleware?.['/']?.matchers
-    )
+  let proxyMatchers = middlewareManifest.middleware?.['/']?.matchers
+  if (proxyMatchers) {
+    middlewareMatcher = getMiddlewareRouteMatcher(proxyMatchers)
   } else if (functionsConfigManifest?.functions['/_middleware']) {
+    const proxy = functionsConfigManifest.functions['/_middleware']
     const getMatcher =
-      functionsConfigManifest.functions['/_middleware'].runtime === 'go'
-        ? getGoProxyMatcher
-        : getMiddlewareRouteMatcher
-    middlewareMatcher = getMatcher(
-      functionsConfigManifest.functions['/_middleware'].matchers ?? [
-        { regexp: '.*', originalSource: '/:path*' },
-      ]
-    )
+      proxy.runtime === 'go' ? getGoProxyMatcher : getMiddlewareRouteMatcher
+    proxyMatchers = proxy.matchers ?? [
+      { regexp: '.*', originalSource: '/:path*' },
+    ]
+    middlewareMatcher = getMatcher(proxyMatchers)
   }
 
   const customRoutes: CustomRoutes = {
@@ -499,6 +519,7 @@ export async function readBuildOutput(opts: {
     previewProps,
     customRoutes,
     middlewareMatcher,
+    proxyMatchers,
     publicFolderItems,
     publicFiles,
     nextStaticFiles,
