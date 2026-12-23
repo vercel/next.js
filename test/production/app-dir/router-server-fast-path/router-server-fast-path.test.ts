@@ -60,13 +60,86 @@ describe('router-server-fast-path', () => {
     await next.stop()
   })
 
-  it('serves static App Pages, public assets, and dynamic App Routes and honors revalidation across server restart', async () => {
-    // 1. Dynamic App Route fast path
-    const itemRes = await next.fetch('/api/items/42')
-    expect(itemRes.status).toBe(200)
-    expect(await itemRes.json()).toEqual({ id: '42' })
+  it('ignores nxtP query parameters on cold-start direct App Route requests', async () => {
+    const item = await next.fetch('/api/items/42?nxtPid=999')
+    expect(item.status).toBe(200)
+    expect(await item.json()).toEqual({ id: '42' })
 
-    // 2. Public static asset fast path (GET, HEAD, 304, and mutable refresh)
+    const catchAll = await next.fetch(
+      '/api/items/42/details?nxtPparts=spoofed&q=a'
+    )
+    expect(catchAll.status).toBe(200)
+    expect(await catchAll.json()).toMatchObject({
+      parts: ['items', '42', 'details'],
+      query: ['a'],
+    })
+  })
+
+  it('keeps public assets with unencoded RFC 3986 characters ahead of dynamic App Routes', async () => {
+    const plus = await next.fetch('/api/foo+bar.txt')
+    expect(plus.status).toBe(200)
+    expect((await plus.text()).trim()).toBe('public-plus')
+
+    const at = await next.fetch('/api/@handle.json')
+    expect(at.status).toBe(200)
+    expect(await at.json()).toEqual({ public: true })
+  })
+
+  it('keeps the first filesystem match, even when only a later handler could run directly', async () => {
+    const page = await next.fetch('/api/items/featured/42')
+    expect(page.status).toBe(200)
+    expect(await page.text()).toContain('<p id="featured">42</p>')
+
+    const summary = await next.fetch('/api/items/summary?q=a&q=b')
+    expect(await summary.json()).toEqual({ summary: ['a', 'b'] })
+
+    const item = await next.fetch('/api/items/42')
+    expect(await item.json()).toEqual({ id: '42' })
+
+    const encodedPage = await next.fetch('/encoded/100%25')
+    expect(encodedPage.status).toBe(200)
+    expect(await encodedPage.text()).toContain('<p id="slug">100%25</p>')
+
+    const dynamicMeta = await next.fetch('/dynamic-meta/-/icon.svg?v=1')
+    expect(dynamicMeta.status).toBe(200)
+    expect(await dynamicMeta.text()).toContain('<svg')
+  })
+
+  it('passes catch-all params, query and forwarded headers to the selected handler', async () => {
+    const response = await next.fetch('/api/items/42/details?q=a&q=b', {
+      headers: {
+        'x-forwarded-proto': 'https',
+        'x-forwarded-host': 'example.org',
+      },
+    })
+    expect(await response.json()).toEqual({
+      parts: ['items', '42', 'details'],
+      query: ['a', 'b'],
+      protocol: 'https:',
+      forwardedHost: 'example.org',
+    })
+
+    const directDefault = await next.fetch('/api/items/42/details')
+    const resolvedDefault = await next.fetch('/api/items/%34%32/details')
+    expect(await directDefault.json()).toEqual(await resolvedDefault.json())
+  })
+
+  it('matches params and Vary on direct and normally resolved requests', async () => {
+    // Percent-encoding forces the ordinary resolver for the same segment.
+    const direct = await next.fetch('/api/items/_NEXTSEP_42')
+    const resolved = await next.fetch('/api/items/%5FNEXTSEP_42')
+    expect(direct.status).toBe(200)
+    expect(resolved.status).toBe(200)
+    expect(await direct.json()).toEqual(await resolved.json())
+    expect(direct.headers.get('vary')).toContain('rsc')
+    expect(direct.headers.get('vary')).toBe(resolved.headers.get('vary'))
+
+    const encoded = await next.fetch('/api/items/a%20b')
+    expect(await encoded.json()).toEqual({ id: 'a b' })
+  })
+
+  it('serves static App Pages and public assets and honors revalidation across server restart', async () => {
+    // Public static asset fast path (GET, HEAD, 304, and mutable refresh)
     const asset1 = await rawGet(next.url, '/hello.txt')
     expect(asset1.status).toBe(200)
     expect(asset1.body.trim()).toBe('hello-public-v1')
@@ -82,6 +155,21 @@ describe('router-server-fast-path', () => {
       asset1.headers['last-modified']
     )
 
+    // Matching ETag combined with an older If-Modified-Since returns 200 to
+    // match `send`/`fresh`, while a non-`no-cache` Cache-Control token stays 304.
+    const assetCombined = await rawGet(next.url, '/hello.txt', {
+      'if-none-match': asset1.headers.etag!,
+      'if-modified-since': 'Sat, 01 Jan 2000 00:00:00 GMT',
+    })
+    expect(assetCombined.status).toBe(200)
+    expect(assetCombined.body.trim()).toBe('hello-public-v1')
+
+    const assetCustomCacheControl = await rawGet(next.url, '/hello.txt', {
+      'if-none-match': asset1.headers.etag!,
+      'cache-control': 'x-no-cache-test',
+    })
+    expect(assetCustomCacheControl.status).toBe(304)
+
     const publicFile = path.join(next.testDir, 'public', 'hello.txt')
     await fs.writeFile(publicFile, 'hello-public-v2\n')
     const future = new Date(Date.now() + 5000)
@@ -94,7 +182,7 @@ describe('router-server-fast-path', () => {
     expect(assetUpdated.body.trim()).toBe('hello-public-v2')
     expect(assetUpdated.headers.etag).not.toBe(asset1.headers.etag)
 
-    // 3. Static App Page fast path (GET, HEAD, 304)
+    // Static App Page fast path (GET, HEAD, 304)
     const initial = await rawGet(next.url, '/static-page')
     expect(initial.status).toBe(200)
     expect(initial.headers['x-nextjs-cache']).toBe('HIT')
@@ -111,7 +199,20 @@ describe('router-server-fast-path', () => {
     })
     expect(page304.status).toBe(304)
 
-    // 4. On-demand revalidatePath invalidates the fast static route index
+    const pageCombined = await rawGet(next.url, '/static-page', {
+      'if-none-match': initial.headers.etag!,
+      'if-modified-since': 'Sat, 01 Jan 2000 00:00:00 GMT',
+    })
+    expect(pageCombined.status).toBe(200)
+    expect(extractToken(pageCombined.body)).toBe('build-v1')
+
+    const pageCustomCacheControl = await rawGet(next.url, '/static-page', {
+      'if-none-match': initial.headers.etag!,
+      'cache-control': 'x-no-cache-test',
+    })
+    expect(pageCustomCacheControl.status).toBe(304)
+
+    // On-demand revalidatePath invalidates the fast static route index
     expect(initialToken).toBe('build-v1')
     await fs.writeFile(path.join(next.testDir, 'token.txt'), 'regenerated-v2\n')
     const revalRes = await next.fetch('/api/revalidate', { method: 'POST' })
@@ -129,7 +230,7 @@ describe('router-server-fast-path', () => {
     })
     expect(regeneratedEtag).not.toBe(initial.headers.etag)
 
-    // 5. Restarting next start against the same .next directory must keep serving
+    // Restarting next start against the same .next directory must keep serving
     // the persisted regenerated response instead of reinstating the stale build seed.
     await next.stop()
     await next.start({ skipBuild: true })

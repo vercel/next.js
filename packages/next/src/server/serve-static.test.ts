@@ -7,6 +7,13 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
+import { buffer } from 'node:stream/consumers'
+import { gunzipSync } from 'node:zlib'
+import compression from 'next/dist/compiled/compression'
+import { recursiveReadDir } from '../lib/recursive-readdir'
+import { HTML_CONTENT_TYPE_HEADER } from '../lib/constants'
+import RenderResult from './render-result'
+import { sendRenderResult } from './send-payload'
 import {
   buildProductionStaticAssetIndex,
   buildProductionStaticRouteIndex,
@@ -21,7 +28,44 @@ async function listen(server: http.Server): Promise<string> {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 }
 
-describe('Nitro-style production static asset index & fast delivery', () => {
+// fetch adds Cache-Control: no-cache to conditional requests. Send the exact
+// headers under test, and ignore only the server's wall-clock timestamp.
+async function request(
+  url: string,
+  method: string,
+  headers: http.OutgoingHttpHeaders = {}
+) {
+  const response = await new Promise<http.IncomingMessage>(
+    (resolve, reject) => {
+      http.request(url, { method, headers }, resolve).on('error', reject).end()
+    }
+  )
+  const body = await buffer(response)
+  delete response.headers.date
+  return {
+    status: response.statusCode,
+    headers: response.headers,
+    body: (body.length && response.headers['content-encoding'] === 'gzip'
+      ? gunzipSync(body)
+      : body
+    ).toString(),
+  }
+}
+
+async function readAssets(opts: {
+  publicDir: string
+  nextStaticDir: string
+  generateEtags: boolean
+  basePath: string
+}) {
+  return buildProductionStaticAssetIndex({
+    ...opts,
+    publicFiles: await recursiveReadDir(opts.publicDir),
+    nextStaticFiles: await recursiveReadDir(opts.nextStaticDir),
+  })
+}
+
+describe('production static file delivery', () => {
   let tmpDir: string
   let publicDir: string
   let nextStaticDir: string
@@ -58,8 +102,38 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   })
 
+  it('leaves files below directory symlinks and hidden directories to send', async () => {
+    fs.symlinkSync(
+      path.join(publicDir, 'sub'),
+      path.join(publicDir, 'link'),
+      'junction'
+    )
+    fs.mkdirSync(path.join(publicDir, '.hidden'))
+    fs.writeFileSync(path.join(publicDir, '.hidden', 'file.txt'), 'hidden')
+    const index = await readAssets({
+      publicDir,
+      nextStaticDir,
+      generateEtags: true,
+      basePath: '',
+    })
+    expect(index.has('/link/hello%20world.txt')).toBe(false)
+    expect(index.has('/.hidden/file.txt')).toBe(false)
+    expect(index.has('/sub/hello%20world.txt')).toBe(true)
+
+    const trailingSlashIndex = buildProductionStaticAssetIndex({
+      publicDir: publicDir + path.sep,
+      publicFiles: await recursiveReadDir(publicDir),
+      nextStaticDir: nextStaticDir + path.sep,
+      nextStaticFiles: await recursiveReadDir(nextStaticDir),
+      generateEtags: true,
+      basePath: '',
+    })
+    expect(trailingSlashIndex.has('/sub/hello%20world.txt')).toBe(true)
+    expect(trailingSlashIndex.has('/link/hello%20world.txt')).toBe(false)
+  })
+
   it('indexes public and _next/static files, excluding dotfiles, with exact send-compatible headers', async () => {
-    const index = buildProductionStaticAssetIndex({
+    const index = await readAssets({
       publicDir,
       nextStaticDir,
       generateEtags: true,
@@ -106,7 +180,7 @@ describe('Nitro-style production static asset index & fast delivery', () => {
   })
 
   it('supports HEAD, 304 If-None-Match / If-Modified-Since, immutable _next/static, and falls back on Range / POST', async () => {
-    const index = buildProductionStaticAssetIndex({
+    const index = await readAssets({
       publicDir,
       nextStaticDir,
       generateEtags: true,
@@ -136,49 +210,22 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     expect(headRes.headers.get('content-length')).toBe('11')
     expect(await headRes.text()).toBe('')
 
-    const httpGet = (
-      reqPath: string,
-      headers: Record<string, string>
-    ): Promise<{ status: number; body: string }> =>
-      new Promise((resolve, reject) => {
-        const parsed = new URL(reqPath, url)
-        const req = http.request(
-          {
-            host: parsed.hostname,
-            port: Number(parsed.port),
-            path: parsed.pathname,
-            method: 'GET',
-            headers,
-          },
-          (res) => {
-            const chunks: Buffer[] = []
-            res.on('data', (c) => chunks.push(c))
-            res.on('end', () =>
-              resolve({
-                status: res.statusCode || 0,
-                body: Buffer.concat(chunks).toString('utf8'),
-              })
-            )
-          }
-        )
-        req.on('error', reject)
-        req.end()
-      })
-
     // 304 via If-None-Match (and 200 when Cache-Control: no-cache is set, matching send)
     const etag = headRes.headers.get('etag')!
-    const notModEtag = await httpGet('/asset.json', { 'if-none-match': etag })
+    const notModEtag = await request(`${url}/asset.json`, 'GET', {
+      'if-none-match': etag,
+    })
     expect(notModEtag.status).toBe(304)
     expect(notModEtag.body).toBe('')
 
-    const noCacheEtag = await httpGet('/asset.json', {
+    const noCacheEtag = await request(`${url}/asset.json`, 'GET', {
       'if-none-match': etag,
       'cache-control': 'no-cache',
     })
     expect(noCacheEtag.status).toBe(200)
 
     // 304 via If-Modified-Since
-    const notModDate = await httpGet('/asset.json', {
+    const notModDate = await request(`${url}/asset.json`, 'GET', {
       'if-modified-since': new Date(Date.now() + 60_000).toUTCString(),
     })
     expect(notModDate.status).toBe(304)
@@ -241,6 +288,11 @@ describe('Nitro-style production static asset index & fast delivery', () => {
         },
       })
     )
+    fs.mkdirSync(path.join(serverDir, 'app', 'blog'), { recursive: true })
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'blog', '100%.html'),
+      '<!DOCTYPE html><html><body>100%</body></html>'
+    )
     fs.writeFileSync(
       path.join(serverDir, 'pages', 'pages-static.html'),
       '<!DOCTYPE html><html><body>Pages Static</body></html>'
@@ -250,6 +302,11 @@ describe('Nitro-style production static asset index & fast delivery', () => {
       serverDir,
       prerenderRoutes: {
         '/app-static': {
+          routeType: 'page',
+          response: 'complete',
+          initialRevalidateSeconds: false,
+        },
+        '/blog/100%': {
           routeType: 'page',
           response: 'complete',
           initialRevalidateSeconds: false,
@@ -312,6 +369,7 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     ).toContain('next-url')
 
     expect(index.has('/app-static')).toBe(true)
+    expect(index.has('/blog/100%')).toBe(false)
     expect(index.has('/api/static-route')).toBe(true)
     expect(index.has('/pages-static')).toBe(true)
     expect(index.has('/isr-route')).toBe(false)
@@ -352,42 +410,8 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     expect(headRes.headers.get('etag')).toBe(appEtag)
     expect(await headRes.text()).toBe('')
 
-    const httpGet = (
-      reqPath: string,
-      headers: Record<string, string>
-    ): Promise<{
-      status: number
-      headers: http.IncomingHttpHeaders
-      body: string
-    }> =>
-      new Promise((resolve, reject) => {
-        const parsed = new URL(reqPath, url)
-        const req = http.request(
-          {
-            host: parsed.hostname,
-            port: Number(parsed.port),
-            path: parsed.pathname,
-            method: 'GET',
-            headers,
-          },
-          (res) => {
-            const chunks: Buffer[] = []
-            res.on('data', (c) => chunks.push(c))
-            res.on('end', () =>
-              resolve({
-                status: res.statusCode || 0,
-                headers: res.headers,
-                body: Buffer.concat(chunks).toString('utf8'),
-              })
-            )
-          }
-        )
-        req.on('error', reject)
-        req.end()
-      })
-
     // Conditional GET with matching If-None-Match returns 304 Not Modified
-    const notModRes = await httpGet('/app-static', {
+    const notModRes = await request(`${url}/app-static`, 'GET', {
       'if-none-match': appEtag!,
     })
     expect(notModRes.status).toBe(304)
@@ -396,7 +420,7 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     expect(notModRes.body).toBe('')
 
     // Cache-Control: no-cache bypasses 304 and returns 200
-    const noCacheRes = await httpGet('/app-static', {
+    const noCacheRes = await request(`${url}/app-static`, 'GET', {
       'if-none-match': appEtag!,
       'cache-control': 'no-cache',
     })
@@ -404,7 +428,7 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     expect(noCacheRes.body).toContain('App Static')
 
     // Non-matching If-None-Match returns 200 with full body
-    const missEtagRes = await httpGet('/app-static', {
+    const missEtagRes = await request(`${url}/app-static`, 'GET', {
       'if-none-match': '"other"',
     })
     expect(missEtagRes.status).toBe(200)
@@ -424,8 +448,11 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     ])
     expect(await apiRes.text()).toBe('{"ok":true}')
 
-    // Verify multiple Set-Cookie headers are also preserved on the compression path
+    // Verify multiple Set-Cookie and Vary headers are preserved on the compression path
     const compServer = http.createServer(async (req, res) => {
+      res.setHeader('Cache-Control', 'private')
+      res.setHeader('Set-Cookie', 'preset=1; Path=/')
+      res.setHeader('Vary', 'Origin')
       await serveStaticRouteFast(req, res, index.get('/api/static-route')!, {
         hasCompression: true,
       })
@@ -434,11 +461,15 @@ describe('Nitro-style production static asset index & fast delivery', () => {
       const compUrl = await listen(compServer)
       const compRes = await fetch(compUrl)
       expect(compRes.status).toBe(200)
+      expect(compRes.headers.get('cache-control')).toBe('private')
       expect(compRes.headers.getSetCookie()).toEqual([
+        'preset=1; Path=/',
         'a=1; Path=/',
         'b=2; Path=/',
       ])
+      expect(compRes.headers.get('vary')).toContain('Origin')
       expect(compRes.headers.get('vary')).toContain('Accept-Language')
+      expect(compRes.headers.get('vary')).toContain('rsc')
     } finally {
       compServer.closeAllConnections()
       await new Promise<void>((resolve) => compServer.close(() => resolve()))
@@ -450,6 +481,11 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     expect(pagesRes.headers.get('x-nextjs-cache')).toBe('HIT')
     expect(pagesRes.headers.get('x-powered-by')).toBe('Next.js')
     expect(await pagesRes.text()).toContain('Pages Static')
+
+    const rangeRes = await request(`${url}/app-static`, 'GET', {
+      range: 'bytes=0-3',
+    })
+    expect(rangeRes.status).toBe(299)
 
     // Bypass checks: RSC, draft-mode cookie, POST, x-prerender-revalidate
     expect(
@@ -481,7 +517,7 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     ).toBe(299)
   })
 
-  it('does not collide literal percent filenames with encoded space filenames in static asset index', () => {
+  it('does not collide literal percent filenames with encoded space filenames in static asset index', async () => {
     const pctPublicDir = path.join(tmpDir, 'public-pct')
     const pctStaticDir = path.join(tmpDir, 'static-pct')
     fs.mkdirSync(pctPublicDir, { recursive: true })
@@ -489,7 +525,7 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     fs.writeFileSync(path.join(pctPublicDir, 'a%20b.txt'), 'literal-percent')
     fs.writeFileSync(path.join(pctPublicDir, 'a b.txt'), 'with-space')
 
-    const index = buildProductionStaticAssetIndex({
+    const index = await readAssets({
       publicDir: pctPublicDir,
       nextStaticDir: pctStaticDir,
       generateEtags: true,
@@ -507,7 +543,7 @@ describe('Nitro-style production static asset index & fast delivery', () => {
   })
 
   it('refreshes validators for mutable public files on modification and falls back on deletion', async () => {
-    const index = buildProductionStaticAssetIndex({
+    const index = await readAssets({
       publicDir,
       nextStaticDir,
       generateEtags: true,
@@ -539,42 +575,7 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     })
     const url = await listen(server)
 
-    const httpReq = (
-      method: string,
-      reqPath: string,
-      headers: Record<string, string> = {}
-    ): Promise<{
-      status: number
-      headers: http.IncomingHttpHeaders
-      body: string
-    }> =>
-      new Promise((resolve, reject) => {
-        const parsed = new URL(reqPath, url)
-        const req = http.request(
-          {
-            host: parsed.hostname,
-            port: Number(parsed.port),
-            path: parsed.pathname,
-            method,
-            headers,
-          },
-          (res) => {
-            const chunks: Buffer[] = []
-            res.on('data', (c) => chunks.push(c))
-            res.on('end', () =>
-              resolve({
-                status: res.statusCode || 0,
-                headers: res.headers,
-                body: Buffer.concat(chunks).toString('utf8'),
-              })
-            )
-          }
-        )
-        req.on('error', reject)
-        req.end()
-      })
-
-    const initial = await httpReq('GET', '/asset.json')
+    const initial = await request(`${url}/asset.json`, 'GET')
     expect(initial.status).toBe(200)
     const oldEtag = initial.headers.etag!
     expect(initial.body).toBe('{"ok":true}')
@@ -586,7 +587,7 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     fs.utimesSync(assetPath, future, future)
 
     // Revalidating with old ETag must return 200 with updated bytes & new ETag
-    const reval = await httpReq('GET', '/asset.json', {
+    const reval = await request(`${url}/asset.json`, 'GET', {
       'if-none-match': oldEtag,
     })
     expect(reval.status).toBe(200)
@@ -594,28 +595,28 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     expect(reval.headers.etag).not.toBe(oldEtag)
 
     // HEAD reflects updated Content-Length
-    const headUpdated = await httpReq('HEAD', '/asset.json')
+    const headUpdated = await request(`${url}/asset.json`, 'HEAD')
     expect(headUpdated.status).toBe(200)
     expect(headUpdated.headers['content-length']).toBe(
       String('{"ok":true,"updated":123}'.length)
     )
 
     // Revalidating with new ETag returns 304
-    const notMod = await httpReq('GET', '/asset.json', {
+    const notMod = await request(`${url}/asset.json`, 'GET', {
       'if-none-match': reval.headers.etag!,
     })
     expect(notMod.status).toBe(304)
 
     // Deleting the file causes conditional GET and HEAD to fall back to 404
     fs.unlinkSync(assetPath)
-    const afterDelete = await httpReq('GET', '/asset.json', {
+    const afterDelete = await request(`${url}/asset.json`, 'GET', {
       'if-none-match': reval.headers.etag!,
     })
     expect(afterDelete.status).toBe(404)
   })
 
   it('falls back to send streaming when a mutable public file grows beyond 2MB or becomes a symlink', async () => {
-    const index = buildProductionStaticAssetIndex({
+    const index = await readAssets({
       publicDir,
       nextStaticDir,
       generateEtags: true,
@@ -663,7 +664,7 @@ describe('Nitro-style production static asset index & fast delivery', () => {
   })
 
   it('falls back to send when custom ETag or Last-Modified headers are already set on res', async () => {
-    const index = buildProductionStaticAssetIndex({
+    const index = await readAssets({
       publicDir,
       nextStaticDir,
       generateEtags: true,
@@ -694,43 +695,14 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     })
     const url = await listen(server)
 
-    const httpGet = (
-      reqPath: string,
-      headers: Record<string, string>
-    ): Promise<{ status: number; body: string }> =>
-      new Promise((resolve, reject) => {
-        const parsed = new URL(reqPath, url)
-        const req = http.request(
-          {
-            host: parsed.hostname,
-            port: Number(parsed.port),
-            path: parsed.pathname,
-            method: 'GET',
-            headers,
-          },
-          (res) => {
-            const chunks: Buffer[] = []
-            res.on('data', (c) => chunks.push(c))
-            res.on('end', () =>
-              resolve({
-                status: res.statusCode || 0,
-                body: Buffer.concat(chunks).toString('utf8'),
-              })
-            )
-          }
-        )
-        req.on('error', reject)
-        req.end()
-      })
-
     // Custom ETag must match If-None-Match: "custom-v1" and return 304 via send
-    const etagRes = await httpGet('/custom-etag', {
+    const etagRes = await request(`${url}/custom-etag`, 'GET', {
       'if-none-match': '"custom-v1"',
     })
     expect(etagRes.status).toBe(304)
 
     // Custom future Last-Modified must not falsely return 304 against an older If-Modified-Since
-    const lmRes = await httpGet('/custom-lm', {
+    const lmRes = await request(`${url}/custom-lm`, 'GET', {
       'if-modified-since': new Date(Date.now() + 60_000).toUTCString(),
     })
     expect(lmRes.status).toBe(200)
@@ -785,7 +757,7 @@ describe('Nitro-style production static asset index & fast delivery', () => {
   })
 
   it('honors wildcard If-None-Match: * on GET and HEAD even when generateEtags is false', async () => {
-    const index = buildProductionStaticAssetIndex({
+    const index = await readAssets({
       publicDir,
       nextStaticDir,
       generateEtags: false,
@@ -801,111 +773,163 @@ describe('Nitro-style production static asset index & fast delivery', () => {
     })
     const url = await listen(server)
 
-    const rawReq = (
-      method: string,
-      headers: Record<string, string>
-    ): Promise<{ status: number; body: string }> =>
-      new Promise((resolve, reject) => {
-        const parsed = new URL('/asset.json', url)
-        const req = http.request(
-          {
-            host: parsed.hostname,
-            port: Number(parsed.port),
-            path: parsed.pathname,
-            method,
-            headers,
-          },
-          (res) => {
-            const chunks: Buffer[] = []
-            res.on('data', (c) => chunks.push(c))
-            res.on('end', () =>
-              resolve({
-                status: res.statusCode || 0,
-                body: Buffer.concat(chunks).toString('utf8'),
-              })
-            )
-          }
-        )
-        req.on('error', reject)
-        req.end()
-      })
-
-    const getWildcard = await rawReq('GET', { 'if-none-match': '*' })
+    const getWildcard = await request(`${url}/asset.json`, 'GET', {
+      'if-none-match': '*',
+    })
     expect(getWildcard.status).toBe(304)
     expect(getWildcard.body).toBe('')
 
-    const headWildcard = await rawReq('HEAD', { 'if-none-match': '*' })
+    const headWildcard = await request(`${url}/asset.json`, 'HEAD', {
+      'if-none-match': '*',
+    })
     expect(headWildcard.status).toBe(304)
     expect(headWildcard.body).toBe('')
   })
 
-  it('preserves 304 ETag, Cache-Control, and Last-Modified headers when compression middleware wraps writeHead', async () => {
-    const compression =
-      require('next/dist/compiled/compression') as typeof import('next/dist/compiled/compression')
-    const compress = compression()
-    const index = buildProductionStaticAssetIndex({
-      publicDir,
-      nextStaticDir,
-      generateEtags: true,
-      basePath: '',
-    })
-    const fastAsset = index.get('/asset.json')!
+  const html = `<p>${'static'.repeat(300)}</p>`
+
+  function indexStaticPage(generateEtags: boolean) {
+    const serverDir = path.join(tmpDir, '.next', 'server')
+    fs.mkdirSync(path.join(serverDir, 'pages'), { recursive: true })
+    fs.writeFileSync(path.join(serverDir, 'pages', 'page.html'), html)
+    return buildProductionStaticRouteIndex({
+      serverDir,
+      prerenderRoutes: {
+        '/page': {
+          initialRevalidateSeconds: false,
+          dataRoute: '/_next/data/build/page.json',
+        },
+      },
+      generateEtags,
+      poweredByHeader: true,
+    }).get('/page')!
+  }
+
+  it.each([
+    { generateEtags: true, hasCompression: false },
+    { generateEtags: true, hasCompression: true },
+    { generateEtags: false, hasCompression: false },
+    { generateEtags: false, hasCompression: true },
+  ])(
+    'matches send and sendRenderResult on GET and HEAD (ETags: $generateEtags, compression: $hasCompression)',
+    async ({ generateEtags, hasCompression }) => {
+      fs.writeFileSync(path.join(publicDir, 'asset.html'), html)
+      const asset = (
+        await readAssets({
+          publicDir,
+          nextStaticDir,
+          generateEtags,
+          basePath: '',
+        })
+      ).get('/asset.html')!
+      const page = indexStaticPage(generateEtags)
+      const compress = compression()
+      server = http.createServer(async (req, res) => {
+        const beforeDeliver = hasCompression
+          ? () => {
+              // @ts-expect-error not express req/res
+              compress(req, res, () => {})
+            }
+          : undefined
+        const opts = { hasCompression, beforeDeliver }
+        if (req.url === '/asset') {
+          await serveStaticAssetFast(req, res, asset, opts)
+        } else if (req.url === '/page') {
+          await serveStaticRouteFast(req, res, page, opts)
+        } else if (req.url === '/send') {
+          beforeDeliver?.()
+          await serveStatic(req, res, '/asset.html', {
+            root: publicDir,
+            etag: generateEtags,
+          })
+        } else {
+          beforeDeliver?.()
+          res.setHeader('X-Nextjs-Cache', 'HIT')
+          await sendRenderResult({
+            req,
+            res,
+            result: RenderResult.fromStatic(html, HTML_CONTENT_TYPE_HEADER),
+            generateEtags,
+            poweredByHeader: true,
+            cacheControl: { revalidate: false, expire: undefined },
+          })
+        }
+      })
+      const url = await listen(server)
+      const older = { 'if-modified-since': 'Sat, 01 Jan 2000 00:00:00 GMT' }
+      const current = { 'if-modified-since': asset.lastModified }
+      for (const { fast, reference, etag } of [
+        { fast: '/asset', reference: '/send', etag: asset.etag },
+        { fast: '/page', reference: '/render', etag: page.etag },
+      ]) {
+        const matching = { 'if-none-match': etag ?? '*' }
+        for (const method of ['GET', 'HEAD']) {
+          for (const condition of [
+            {},
+            ...(etag ? [matching] : []),
+            { 'if-none-match': '"other"' },
+            { 'if-none-match': '*' },
+            current,
+            { ...matching, ...older },
+            { ...matching, ...current },
+            { 'if-none-match': '"other"', ...current },
+            { ...matching, 'cache-control': 'max-age=0, no-cache' },
+            { ...matching, 'cache-control': 'x-no-cache-test' },
+          ]) {
+            const headers = { ...condition, 'accept-encoding': 'gzip' }
+            const [actual, expected] = await Promise.all([
+              request(url + fast, method, headers),
+              request(url + reference, method, headers),
+            ])
+            expect(actual).toEqual(expected)
+          }
+        }
+      }
+    }
+  )
+
+  it('delivers HEAD and 304 without reading, but leaves failed GETs untouched for fallback', async () => {
+    const asset = (
+      await readAssets({
+        publicDir,
+        nextStaticDir,
+        generateEtags: true,
+        basePath: '',
+      })
+    ).get('/_next/static/chunks/main.js')!
+    const page = indexStaticPage(true)
+    fs.unlinkSync(asset.fsPath)
+    fs.unlinkSync(page.fsPath)
 
     server = http.createServer(async (req, res) => {
-      const served = serveStaticAssetFast(req, res, fastAsset, {
-        hasCompression: true,
-        beforeDeliver: () => {
-          // @ts-expect-error not express req/res
-          compress(req, res, () => {})
+      const opts = {
+        beforeDeliver: () => res.setHeader('X-Delivered', 'yes'),
+        onErrorFallback: async () => {
+          res.statusCode = 299
+          res.end('fallback')
         },
-      })
-      expect(served).not.toBe(false)
-      await served
+      }
+      if (req.url === '/asset') {
+        await serveStaticAssetFast(req, res, asset, opts)
+      } else {
+        await serveStaticRouteFast(req, res, page, opts)
+      }
     })
     const url = await listen(server)
-
-    const rawGet = (
-      headers: Record<string, string> = {}
-    ): Promise<{
-      status: number
-      headers: http.IncomingHttpHeaders
-      body: string
-    }> =>
-      new Promise((resolve, reject) => {
-        const parsed = new URL('/asset.json', url)
-        const req = http.request(
-          {
-            host: parsed.hostname,
-            port: Number(parsed.port),
-            path: parsed.pathname,
-            method: 'GET',
-            headers,
-          },
-          (res) => {
-            const chunks: Buffer[] = []
-            res.on('data', (c) => chunks.push(c))
-            res.on('end', () =>
-              resolve({
-                status: res.statusCode || 0,
-                headers: res.headers,
-                body: Buffer.concat(chunks).toString('utf8'),
-              })
-            )
-          }
-        )
-        req.on('error', reject)
-        req.end()
+    for (const pathname of ['/asset', '/page']) {
+      const head = await request(url + pathname, 'HEAD')
+      expect(head.status).toBe(200)
+      expect(head.headers['x-delivered']).toBe('yes')
+      const notModified = await request(url + pathname, 'GET', {
+        'if-none-match': head.headers.etag,
       })
-
-    const initial = await rawGet()
-    expect(initial.status).toBe(200)
-    const notMod = await rawGet({ 'if-none-match': initial.headers.etag! })
-    expect(notMod.status).toBe(304)
-    expect(notMod.headers.etag).toBe(initial.headers.etag)
-    expect(notMod.headers['cache-control']).toBe('public, max-age=0')
-    expect(notMod.headers['last-modified']).toBe(
-      initial.headers['last-modified']
-    )
-    expect(notMod.headers['c']).toBeUndefined()
+      expect(notModified.status).toBe(304)
+      expect(notModified.headers['x-delivered']).toBe('yes')
+      const fallback = await request(url + pathname, 'GET')
+      expect(fallback.status).toBe(299)
+      expect(fallback.body).toBe('fallback')
+      expect(fallback.headers['x-delivered']).toBeUndefined()
+      expect(fallback.headers.etag).toBeUndefined()
+    }
   })
 })
