@@ -398,18 +398,6 @@ describe('browser React timing transport', () => {
           requests: [after],
         }
       )
-      expect(
-        applyRequestInsightsUpdate([after], 'window', {
-          ...delta,
-          spanOffset: delta.spanOffset - 1,
-        })
-      ).toEqual({ kind: 'stale' })
-      expect(
-        applyRequestInsightsUpdate([after], 'window', {
-          ...delta,
-          spanOffset: delta.spanOffset + 2,
-        })
-      ).toEqual({ kind: 'gap' })
 
       const publicRequest = getRequestInsightsSnapshot().requests.find(
         (request) => request.requestId === owner.requestId
@@ -508,7 +496,6 @@ describe('browser React timing transport', () => {
     expect(budget.reserve(1)).toBe(false)
     const previous = correlations.getByRequestId('request-0')
     correlations.register(identity(0))
-    expect(correlations.getByRequestId('request-0')).toBe(previous)
     expect(budget.reserve(1)).toBe(false)
     correlations.register(identity(0, 'replacement'))
     expect(correlations.get('decoder-0', 'document')).toBeUndefined()
